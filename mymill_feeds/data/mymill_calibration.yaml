@@ -1,0 +1,7 @@
+spindle_power_kw: 0.746
+peak_torque_rpm: 3500
+min_rpm: 300
+power_scale: 0.9
+torque_scale: 0.9
+surface_speed_scale: 0.9
+chipload_scale: 0.9

@@ -1,0 +1,6 @@
+name: slotting
+description: Full-width or high-engagement slotting with reduced chipload, speed, and plunge.
+adaptive: false
+surface_speed_scale: 0.8
+chipload_scale: 0.7
+plunge_rate_scale: 0.45

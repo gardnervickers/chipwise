@@ -1,0 +1,13 @@
+name: mymill
+description: >
+  Primary machine definition for the local calculator. Tune spindle power, peak torque
+  RPM, and the safety scales here as you calibrate the mill.
+min_rpm: 300
+max_rpm: 4250
+peak_torque_rpm: 3500
+max_feed_mm_min: 6000
+spindle_power_kw: 0.746
+power_scale: 0.9
+torque_scale: 0.9
+surface_speed_scale: 0.9
+chipload_scale: 0.9

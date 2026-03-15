@@ -1,0 +1,371 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict, replace
+
+from .engine import NoValidCutError, recommend_cut
+from .models import CutConstraints, RecommendationRequest, Range, ToolProfile
+from .profiles import (
+    default_constraints,
+    default_machine_calibration_path,
+    default_tool_database_path,
+    default_tool_metadata_path,
+    default_tool_table_path,
+    list_builtin_profiles,
+    list_tool_catalog,
+    load_machine_profile,
+    load_machine_profile_from_ini,
+    load_material_profile,
+    load_strategy_profile,
+    load_tool_profile,
+    resolve_tool_by_id,
+    resolve_tool_by_number,
+)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Local feeds and speeds calculator for mymill.")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    list_parser = subparsers.add_parser("list-profiles", help="List bundled machine/tool/material/strategy/family profiles.")
+    list_parser.add_argument(
+        "kind",
+        choices=["machines", "tools", "materials", "strategies", "tool_families", "all"],
+        nargs="?",
+        default="all",
+    )
+
+    list_tools_parser = subparsers.add_parser("list-tools", help="List tools from the YAML tool database.")
+    list_tools_parser.add_argument("--tool-database", default=str(default_tool_database_path()))
+    list_tools_parser.add_argument("--json", action="store_true", help="Emit JSON instead of human-readable output.")
+
+    show_tool_parser = subparsers.add_parser("show-tool", help="Show the resolved calculator definition for one tool.")
+    show_tool_group = show_tool_parser.add_mutually_exclusive_group(required=True)
+    show_tool_group.add_argument("--tool-id", help="Tool ID from the YAML tool database.")
+    show_tool_group.add_argument("--tool-number", type=int, help="Convenience lookup by tool number.")
+    show_tool_parser.add_argument("--tool-database", default=str(default_tool_database_path()))
+    show_tool_parser.add_argument("--tool-table", default=str(default_tool_table_path()))
+    show_tool_parser.add_argument("--tool-metadata", default=str(default_tool_metadata_path()))
+    show_tool_parser.add_argument("--json", action="store_true", help="Emit JSON instead of human-readable output.")
+
+    recommend_parser = subparsers.add_parser("recommend", help="Recommend feeds and speeds for a toolpath envelope.")
+    recommend_parser.add_argument("--machine", default="mymill", help="Machine profile name or YAML path.")
+    recommend_parser.add_argument("--machine-ini", help="Optional LinuxCNC INI path to import a machine envelope from.")
+    recommend_parser.add_argument(
+        "--machine-calibration",
+        help="Optional calibration YAML used only with --machine-ini for power, torque RPM, and safety scales.",
+    )
+    tool_group = recommend_parser.add_mutually_exclusive_group(required=True)
+    tool_group.add_argument("--tool", help="Bundled tool profile name or YAML path.")
+    tool_group.add_argument("--tool-id", help="Tool ID from the YAML tool database.")
+    tool_group.add_argument("--tool-number", type=int, help="Tool number from tool.tbl.")
+    recommend_parser.add_argument("--tool-database", default=str(default_tool_database_path()))
+    recommend_parser.add_argument("--tool-table", default=str(default_tool_table_path()))
+    recommend_parser.add_argument("--tool-metadata", default=str(default_tool_metadata_path()))
+    recommend_parser.add_argument("--material", required=True, help="Bundled material profile name or YAML path.")
+    recommend_parser.add_argument("--strategy", default="standard", help="Strategy profile name or YAML path.")
+    recommend_parser.add_argument("--doc-mm", type=float, help="Fixed axial DOC in mm.")
+    recommend_parser.add_argument("--doc-min-mm", type=float, help="Minimum DOC in mm.")
+    recommend_parser.add_argument("--doc-max-mm", type=float, help="Maximum DOC in mm.")
+    recommend_parser.add_argument("--woc-mm", type=float, help="Fixed radial WOC in mm.")
+    recommend_parser.add_argument("--woc-min-mm", type=float, help="Minimum WOC in mm.")
+    recommend_parser.add_argument("--woc-max-mm", type=float, help="Maximum WOC in mm.")
+    recommend_parser.add_argument("--surface-speed-min-m-min", type=float, help="Override minimum surface speed.")
+    recommend_parser.add_argument("--surface-speed-max-m-min", type=float, help="Override maximum surface speed.")
+    recommend_parser.add_argument("--chipload-min-mm", type=float, help="Override minimum chipload per tooth.")
+    recommend_parser.add_argument("--chipload-max-mm", type=float, help="Override maximum chipload per tooth.")
+    recommend_parser.add_argument("--spindle-power-kw", type=float, help="Override spindle power for the machine.")
+    recommend_parser.add_argument("--peak-torque-rpm", type=float, help="Override peak torque RPM.")
+    recommend_parser.add_argument("--max-feed-mm-min", type=float, help="Override machine max feed.")
+    recommend_parser.add_argument("--min-rpm", type=float, help="Override machine minimum RPM.")
+    recommend_parser.add_argument("--max-rpm", type=float, help="Override machine maximum RPM.")
+    recommend_parser.add_argument("--max-deflection-mm", type=float, help="Override maximum allowable tool deflection.")
+    recommend_parser.add_argument("--adaptive", action="store_true", help="Enable adaptive / constant engagement math.")
+    recommend_parser.add_argument("--seed", type=int, default=0, help="Deterministic optimizer seed.")
+    recommend_parser.add_argument("--restarts", type=int, default=48, help="Optimizer restarts.")
+    recommend_parser.add_argument("--json", action="store_true", help="Emit JSON instead of human-readable output.")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "list-profiles":
+        return _run_list_profiles(args.kind)
+    if args.command == "list-tools":
+        return _run_list_tools(args)
+    if args.command == "show-tool":
+        return _run_show_tool(args)
+    if args.command == "recommend":
+        return _run_recommend(args)
+    parser.error(f"unsupported command: {args.command}")
+    return 2
+
+
+def _run_list_profiles(kind: str) -> int:
+    kinds = ["machines", "tools", "materials", "strategies", "tool_families"] if kind == "all" else [kind]
+    for profile_kind in kinds:
+        print(f"{profile_kind}:")
+        for name in list_builtin_profiles(profile_kind):
+            print(f"  {name}")
+    return 0
+
+
+def _run_list_tools(args: argparse.Namespace) -> int:
+    catalog = list_tool_catalog(args.tool_database)
+    if args.json:
+        print(json.dumps([entry.as_dict() for entry in catalog], indent=2, sort_keys=True))
+        return 0
+
+    for entry in catalog:
+        number = "-" if entry.tool_number is None else f"T{entry.tool_number}"
+        diameter = "-" if entry.diameter_mm is None else f"{entry.diameter_mm:.3f} mm"
+        print(f"{entry.tool_id:<32} {number:<6} {diameter:<10} {entry.label}")
+    return 0
+
+
+def _run_show_tool(args: argparse.Namespace) -> int:
+    try:
+        tool = _load_tool_from_selector(args)
+    except (ValueError, FileNotFoundError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(asdict(tool), indent=2, sort_keys=True))
+    else:
+        print(_render_tool_text(tool))
+    return 0
+
+
+def _run_recommend(args: argparse.Namespace) -> int:
+    try:
+        machine = _load_machine(args)
+        tool = _load_tool(args)
+        material = load_material_profile(args.material)
+        strategy = load_strategy_profile(args.strategy)
+    except (ValueError, FileNotFoundError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if args.spindle_power_kw is not None:
+        machine = replace(machine, spindle_power_kw=args.spindle_power_kw)
+    if args.peak_torque_rpm is not None:
+        machine = replace(machine, peak_torque_rpm=args.peak_torque_rpm)
+    if args.max_feed_mm_min is not None:
+        machine = replace(machine, max_feed_mm_min=args.max_feed_mm_min)
+    if args.min_rpm is not None:
+        machine = replace(machine, min_rpm=args.min_rpm)
+    if args.max_rpm is not None:
+        machine = replace(machine, max_rpm=args.max_rpm)
+
+    default_surface_speed, default_chipload = default_constraints(machine, tool, material)
+    default_surface_speed = _scale_range(default_surface_speed, strategy.surface_speed_scale)
+    default_chipload = _scale_range(default_chipload, strategy.chipload_scale)
+    constraints = CutConstraints(
+        doc_mm=_range_from_args(args.doc_mm, args.doc_min_mm, args.doc_max_mm, "DOC"),
+        woc_mm=_range_from_args(args.woc_mm, args.woc_min_mm, args.woc_max_mm, "WOC"),
+        surface_speed_m_min=_range_from_args(
+            None,
+            args.surface_speed_min_m_min,
+            args.surface_speed_max_m_min,
+            "surface speed",
+            fallback=default_surface_speed,
+        ),
+        chipload_mm=_range_from_args(
+            None,
+            args.chipload_min_mm,
+            args.chipload_max_mm,
+            "chipload",
+            fallback=default_chipload,
+        ),
+        adaptive=args.adaptive or strategy.adaptive,
+        plunge_rate_scale=strategy.plunge_rate_scale,
+        max_deflection_mm=args.max_deflection_mm or tool.max_deflection_mm,
+    )
+
+    request = RecommendationRequest(
+        machine=machine,
+        tool=tool,
+        material=material,
+        constraints=constraints,
+        strategy=strategy,
+        restarts=args.restarts,
+        seed=args.seed,
+    )
+
+    try:
+        result = recommend_cut(request)
+    except NoValidCutError as exc:
+        if isinstance(exc, NoValidCutError) and exc.best_attempt is not None:
+            if args.json:
+                print(json.dumps({"error": str(exc), "best_attempt": exc.best_attempt.as_dict()}, indent=2, sort_keys=True))
+            else:
+                print(str(exc), file=sys.stderr)
+                print(_render_text(machine.name, tool.name, material.name, strategy.name, exc.best_attempt), file=sys.stderr)
+        else:
+            print(str(exc), file=sys.stderr)
+        return 1
+
+    payload = {
+        "machine": machine.name,
+        "tool": tool.name,
+        "tool_id": tool.tool_id,
+        "tool_number": tool.tool_number,
+        "material": material.name,
+        "strategy": strategy.name,
+        "adaptive": constraints.adaptive,
+        "recommendation": result.as_dict(),
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(_render_text(machine.name, tool.name, material.name, strategy.name, result))
+    return 0
+
+
+def _load_machine(args: argparse.Namespace):
+    if args.machine_ini:
+        calibration_path = args.machine_calibration or default_machine_calibration_path()
+        return load_machine_profile_from_ini(args.machine_ini, calibration_path)
+    return load_machine_profile(args.machine)
+
+
+def _load_tool(args: argparse.Namespace) -> ToolProfile:
+    if getattr(args, "tool_id", None):
+        return resolve_tool_by_id(args.tool_id, args.tool_database)
+    if args.tool_number is not None:
+        return resolve_tool_by_number(
+            args.tool_number,
+            args.tool_table,
+            args.tool_metadata,
+            tool_database_path=args.tool_database,
+        )
+    return load_tool_profile(args.tool)
+
+
+def _load_tool_from_selector(args: argparse.Namespace) -> ToolProfile:
+    return _load_tool(args)
+
+
+def _range_from_args(
+    fixed: float | None,
+    minimum: float | None,
+    maximum: float | None,
+    label: str,
+    *,
+    fallback: Range | None = None,
+) -> Range:
+    if fixed is not None:
+        return Range.fixed(fixed)
+    if minimum is not None and maximum is not None:
+        return Range(minimum, maximum)
+    if fallback is not None and minimum is None and maximum is None:
+        return fallback
+    raise SystemExit(f"{label} requires either a fixed value or both min and max values.")
+
+
+def _scale_range(value_range: Range, scale: float) -> Range:
+    return Range(
+        minimum=value_range.minimum * scale,
+        maximum=value_range.maximum * scale,
+    )
+
+
+def _render_tool_text(tool: ToolProfile) -> str:
+    lines = [
+        f"Tool ID:             {tool.tool_id or '-'}",
+        f"Tool:                T{tool.tool_number} {tool.name}" if tool.tool_number is not None else f"Tool:                {tool.name}",
+        f"Family:              {tool.family}",
+        f"Status:              {tool.status}",
+        f"Manufacturer:        {tool.manufacturer or '-'}",
+        f"Product:             {tool.product_name or '-'}",
+        f"Coating:             {tool.coating or '-'}",
+        f"Source Label:        {tool.source_label or '-'}",
+        f"Diameter:            {tool.diameter_mm:.3f} mm",
+        f"Flutes:              {tool.flutes}",
+        f"Tool Material:       {tool.tool_material}",
+        f"Stickout:            {tool.stickout_mm:.3f} mm",
+        f"Flute Length:        {'-' if tool.flute_length_mm is None else f'{tool.flute_length_mm:.3f} mm'}",
+        f"Helix Angle:         {tool.helix_angle_deg:.1f} deg",
+        f"Ballnose:            {'yes' if tool.ballnose else 'no'}",
+        f"Max Deflection:      {tool.max_deflection_mm:.4f} mm",
+    ]
+    if tool.product_url:
+        lines.append(f"Product URL:         {tool.product_url}")
+    if tool.material_adjustments:
+        lines.extend(["", "Material Adjustments"])
+        for material_name, adjustment in sorted(tool.material_adjustments.items()):
+            parts = [material_name]
+            if adjustment.surface_speed_scale != 1.0:
+                parts.append(f"surface x{adjustment.surface_speed_scale:.2f}")
+            if adjustment.chipload_scale != 1.0:
+                parts.append(f"chipload x{adjustment.chipload_scale:.2f}")
+            if len(parts) == 1:
+                parts.append("no change")
+            lines.append(f"  {'; '.join(parts)}")
+    if tool.material_overrides:
+        lines.extend(["", "Material Overrides"])
+        for material_name, override in sorted(tool.material_overrides.items()):
+            parts = [material_name]
+            if override.surface_speed_m_min is not None:
+                parts.append(
+                    f"surface {override.surface_speed_m_min.minimum:.1f}-{override.surface_speed_m_min.maximum:.1f} m/min"
+                )
+            if override.chipload_mm is not None:
+                parts.append(f"chipload {override.chipload_mm.minimum:.4f}-{override.chipload_mm.maximum:.4f} mm")
+            lines.append(f"  {'; '.join(parts)}")
+    if tool.notes:
+        lines.extend(["", f"Notes: {tool.notes}"])
+    return "\n".join(lines)
+
+
+def _render_text(machine_name: str, tool_name: str, material_name: str, strategy_name: str, result) -> str:
+    lines = [
+        f"Machine: {machine_name}",
+        f"Tool:    {tool_name}",
+        f"Material:{material_name}",
+        f"Strategy:{strategy_name}",
+        "",
+        "Recommendation",
+        f"  RPM:                {result.rpm:.0f}",
+        f"  Feed:               {result.feed_mm_min:.1f} mm/min",
+        f"  Plunge:             {result.plunge_mm_min:.1f} mm/min",
+        f"  DOC:                {result.doc_mm:.3f} mm",
+        f"  WOC:                {result.woc_mm:.3f} mm",
+        f"  Surface Speed:      {result.surface_speed_m_min:.1f} m/min",
+        f"  Chipload:           {result.chipload_mm:.4f} mm/tooth",
+        f"  Adjusted Chipload:  {result.adjusted_chipload_mm:.4f} mm/tooth",
+        "",
+        "Loads",
+        f"  MRR:                {result.mrr_cm3_min:.2f} cm^3/min",
+        f"  Power:              {result.power_kw:.3f} kW",
+        f"  Torque:             {result.torque_nm:.3f} Nm",
+        f"  Avail. Torque:      {result.available_torque_nm:.3f} Nm",
+        f"  Cutting Force:      {result.cutting_force_n:.1f} N",
+        f"  Deflection:         {result.deflection_mm:.4f} mm",
+        "",
+        "Geometry",
+        f"  Effective Diameter: {result.effective_diameter_mm:.3f} mm",
+        f"  Engagement Angle:   {result.tool_engagement_angle_deg:.1f} deg",
+        f"  Axial Thin Factor:  {result.axial_chip_thinning_factor:.4f}",
+        f"  Radial Thin Factor: {result.radial_chip_thinning_factor:.4f}",
+        f"  Feed Factor:        {result.feed_correction_factor:.4f}",
+        "",
+        "Limiting Constraints",
+    ]
+    for name in result.limiting_constraints:
+        utilization = result.constraint_utilization.get(name, 0.0) * 100.0
+        lines.append(f"  {name}: {utilization:.1f}%")
+    if result.violations:
+        lines.extend(["", "Violations"])
+        lines.extend(f"  {name}: {value:.4f}" for name, value in sorted(result.violations.items()))
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

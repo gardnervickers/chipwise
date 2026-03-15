@@ -1,0 +1,6 @@
+name: adaptive_roughing
+description: Constant-engagement roughing with chip thinning enabled and a conservative plunge rate.
+adaptive: true
+surface_speed_scale: 1.0
+chipload_scale: 1.1
+plunge_rate_scale: 0.6

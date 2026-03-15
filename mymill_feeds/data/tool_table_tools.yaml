@@ -1,0 +1,187 @@
+tools:
+  12:
+    tool_material: carbide
+    flutes: 2
+    stickout_mm: 22.0
+    flute_length_mm: 12.7
+    helix_angle_deg: 30
+    ballnose: true
+    max_deflection_mm: 0.02
+    tags: [ballnose, aluminum]
+  13:
+    tool_material: hss
+    flutes: 2
+    stickout_mm: 18.0
+    flute_length_mm: 12.0
+    helix_angle_deg: 30
+    max_deflection_mm: 0.015
+    tags: [hss]
+  20:
+    name: SpeTool 1/32 Carbide
+    tool_material: carbide
+    flutes: 2
+    stickout_mm: 10.0
+    flute_length_mm: 3.0
+    helix_angle_deg: 30
+    max_deflection_mm: 0.01
+  22:
+    tool_material: carbide
+    flutes: 3
+    stickout_mm: 20.0
+    flute_length_mm: 19.05
+    helix_angle_deg: 45
+    max_deflection_mm: 0.02
+    tags: [aluminum, roughing]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 55.0
+          max: 84.0
+        chipload_mm:
+          min: 0.018
+          max: 0.040
+  23:
+    tool_material: carbide
+    flutes: 2
+    stickout_mm: 18.0
+    flute_length_mm: 12.7
+    helix_angle_deg: 45
+    max_deflection_mm: 0.018
+    tags: [aluminum, stub]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 50.0
+          max: 84.0
+        chipload_mm:
+          min: 0.015
+          max: 0.032
+  24:
+    tool_material: carbide
+    flutes: 2
+    stickout_mm: 14.0
+    flute_length_mm: 6.35
+    helix_angle_deg: 45
+    max_deflection_mm: 0.012
+    tags: [aluminum, stub]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 35.0
+          max: 42.0
+        chipload_mm:
+          min: 0.008
+          max: 0.020
+  25:
+    tool_material: carbide
+    flutes: 2
+    stickout_mm: 16.0
+    flute_length_mm: 12.7
+    helix_angle_deg: 45
+    max_deflection_mm: 0.012
+    tags: [aluminum, corner-radius]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 35.0
+          max: 42.0
+        chipload_mm:
+          min: 0.008
+          max: 0.018
+  26:
+    tool_material: carbide
+    flutes: 2
+    stickout_mm: 18.0
+    flute_length_mm: 15.875
+    helix_angle_deg: 30
+    ballnose: true
+    max_deflection_mm: 0.015
+    tags: [ballnose, aluminum]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 45.0
+          max: 56.0
+        chipload_mm:
+          min: 0.010
+          max: 0.022
+  27:
+    tool_material: carbide
+    flutes: 2
+    stickout_mm: 18.0
+    flute_length_mm: 12.7
+    helix_angle_deg: 45
+    max_deflection_mm: 0.018
+    tags: [aluminum, corner-radius, stub]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 50.0
+          max: 84.0
+        chipload_mm:
+          min: 0.014
+          max: 0.028
+  28:
+    tool_material: carbide
+    flutes: 2
+    stickout_mm: 22.0
+    flute_length_mm: 19.05
+    helix_angle_deg: 45
+    max_deflection_mm: 0.018
+    tags: [aluminum, corner-radius]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 50.0
+          max: 84.0
+        chipload_mm:
+          min: 0.012
+          max: 0.026
+  29:
+    tool_material: carbide
+    flutes: 2
+    stickout_mm: 22.0
+    flute_length_mm: 19.05
+    helix_angle_deg: 45
+    max_deflection_mm: 0.018
+    tags: [aluminum]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 50.0
+          max: 84.0
+        chipload_mm:
+          min: 0.014
+          max: 0.028
+  31:
+    tool_material: carbide
+    flutes: 1
+    stickout_mm: 24.0
+    flute_length_mm: 20.0
+    helix_angle_deg: 45
+    max_deflection_mm: 0.02
+    tags: [aluminum, single-flute]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 65.0
+          max: 105.0
+        chipload_mm:
+          min: 0.025
+          max: 0.060
+  32:
+    tool_material: carbide
+    flutes: 3
+    stickout_mm: 24.0
+    flute_length_mm: 19.05
+    helix_angle_deg: 45
+    max_deflection_mm: 0.02
+    tags: [aluminum, roughing]
+    material_overrides:
+      aluminum:
+        surface_speed_m_min:
+          min: 70.0
+          max: 125.0
+        chipload_mm:
+          min: 0.025
+          max: 0.055

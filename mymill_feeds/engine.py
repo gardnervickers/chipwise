@@ -1,0 +1,483 @@
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import replace
+
+from .models import CutConstraints, CutResult, RecommendationRequest, ToolProfile
+
+TORQUE_CONSTANT = 9549.296585513721
+DEFAULT_MODULUS_GPA = {
+    "hss": 186.0,
+    "carbide": 517.0,
+}
+
+
+class NoValidCutError(RuntimeError):
+    def __init__(self, message: str, best_attempt: CutResult | None = None) -> None:
+        super().__init__(message)
+        self.best_attempt = best_attempt
+
+
+def evaluate_cut(
+    request: RecommendationRequest,
+    *,
+    surface_speed_m_min: float,
+    chipload_mm: float,
+    woc_mm: float,
+    doc_mm: float,
+) -> CutResult:
+    tool = _normalized_tool(request.tool)
+    machine = request.machine
+    constraints = request.constraints
+
+    radius_mm = tool.diameter_mm / 2.0
+    if radius_mm <= 0 or surface_speed_m_min <= 0:
+        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "geometry", 1.0)
+
+    effective_diameter_mm = (
+        tool.diameter_mm
+        if (not tool.ballnose or doc_mm >= radius_mm)
+        else 2.0 * math.sqrt(max(0.0, (radius_mm**2) - ((radius_mm - doc_mm) ** 2)))
+    )
+    if effective_diameter_mm <= 0:
+        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "effective_diameter", 1.0)
+
+    axial_factor = (
+        1.0
+        if (not tool.ballnose or doc_mm >= radius_mm)
+        else min(1.0, math.sqrt(max(0.0, 1.0 - ((1.0 - (doc_mm / radius_mm)) ** 2))))
+    )
+    radial_factor = (
+        1.0
+        if (not constraints.adaptive or woc_mm >= effective_diameter_mm / 2.0)
+        else min(1.0, math.sqrt(max(0.0, 1.0 - ((1.0 - ((2.0 * woc_mm) / effective_diameter_mm)) ** 2))))
+    )
+    feed_factor = axial_factor * radial_factor
+    if feed_factor <= 0:
+        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "feed_factor", 1.0)
+
+    tool_engagement_angle = math.degrees(
+        math.acos(max(-1.0, min(1.0, 1.0 - (min(woc_mm, tool.diameter_mm) / radius_mm))))
+    )
+    rpm = (surface_speed_m_min * 1000.0) / (math.pi * effective_diameter_mm)
+
+    adjusted_chipload_mm = chipload_mm / feed_factor
+    feed_mm_min = adjusted_chipload_mm * tool.flutes * rpm
+    plunge_mm_min = rpm * chipload_mm * constraints.plunge_rate_scale
+    mrr_cm3_min = (feed_mm_min * woc_mm * doc_mm) / 1000.0
+
+    helix_adjustment = 1.0 - (0.01 * (tool.helix_angle_deg - 14.0))
+    unit_power_kw_per_cm3 = request.material.unit_power_kw_per_cm3_min * helix_adjustment
+    power_kw = mrr_cm3_min * unit_power_kw_per_cm3
+
+    torque_nm = (power_kw * TORQUE_CONSTANT) / rpm
+    max_torque_nm = (machine.spindle_power_kw * TORQUE_CONSTANT) / machine.peak_torque_rpm
+    available_torque_nm = min(1.0, machine.peak_torque_rpm / rpm) * max_torque_nm * machine.torque_scale
+    cutting_force_n = (60000.0 * power_kw) / surface_speed_m_min
+
+    modulus_n_mm2 = tool.modulus_gpa * 1000.0
+    second_moment_mm4 = (math.pi * (tool.diameter_mm**4)) / 64.0
+    deflection_mm = (cutting_force_n * (tool.stickout_mm**3)) / (3.0 * modulus_n_mm2 * second_moment_mm4)
+    effective_power_limit_kw = machine.spindle_power_kw * machine.power_scale
+
+    violations = _collect_violations(
+        request=request,
+        rpm=rpm,
+        feed_mm_min=feed_mm_min,
+        power_kw=power_kw,
+        effective_power_limit_kw=effective_power_limit_kw,
+        torque_nm=torque_nm,
+        available_torque_nm=available_torque_nm,
+        deflection_mm=deflection_mm,
+        surface_speed_m_min=surface_speed_m_min,
+        chipload_mm=chipload_mm,
+        woc_mm=woc_mm,
+        doc_mm=doc_mm,
+        tool=tool,
+    )
+    constraint_utilization = _constraint_utilization(
+        request=request,
+        rpm=rpm,
+        feed_mm_min=feed_mm_min,
+        power_kw=power_kw,
+        effective_power_limit_kw=effective_power_limit_kw,
+        torque_nm=torque_nm,
+        available_torque_nm=available_torque_nm,
+        deflection_mm=deflection_mm,
+        tool=tool,
+    )
+    valid = not violations
+    limiting_constraints = [
+        name for name, _ratio in sorted(constraint_utilization.items(), key=lambda item: item[1], reverse=True)[:3]
+    ]
+    score = -mrr_cm3_min if valid else 1.0 + sum(violations.values())
+
+    return CutResult(
+        rpm=rpm,
+        feed_mm_min=feed_mm_min,
+        plunge_mm_min=plunge_mm_min,
+        doc_mm=doc_mm,
+        woc_mm=woc_mm,
+        surface_speed_m_min=surface_speed_m_min,
+        chipload_mm=chipload_mm,
+        adjusted_chipload_mm=adjusted_chipload_mm,
+        mrr_cm3_min=mrr_cm3_min,
+        power_kw=power_kw,
+        torque_nm=torque_nm,
+        available_torque_nm=available_torque_nm,
+        cutting_force_n=cutting_force_n,
+        deflection_mm=deflection_mm,
+        effective_diameter_mm=effective_diameter_mm,
+        tool_engagement_angle_deg=tool_engagement_angle,
+        axial_chip_thinning_factor=axial_factor,
+        radial_chip_thinning_factor=radial_factor,
+        feed_correction_factor=feed_factor,
+        valid=valid,
+        violations=violations,
+        constraint_utilization=constraint_utilization,
+        limiting_constraints=limiting_constraints,
+        score=score,
+    )
+
+
+def recommend_cut(request: RecommendationRequest) -> CutResult:
+    rng = random.Random(request.seed)
+    active_variables = _active_variables(request.constraints)
+    fixed_point = _fixed_point(request.constraints)
+
+    if not active_variables:
+        result = evaluate_cut(request, **fixed_point)
+        if not result.valid:
+            raise NoValidCutError("fixed inputs do not satisfy machine constraints", result)
+        return result
+
+    best_result: CutResult | None = None
+    best_invalid: CutResult | None = None
+
+    for _ in range(request.restarts):
+        start = _sample_valid_start(request, rng)
+        if start is None:
+            continue
+        vector = [start[name] for name in active_variables]
+        best_score = _amoeba(active_variables, vector, request, fixed_point)
+        candidate = _vector_to_result(active_variables, vector, request, fixed_point)
+        if candidate.valid and (best_result is None or candidate.mrr_cm3_min > best_result.mrr_cm3_min):
+            best_result = candidate
+        if not candidate.valid and (best_invalid is None or candidate.score < best_invalid.score):
+            best_invalid = candidate
+        if best_score < 0 and best_result is not None:
+            continue
+
+    if best_result is None:
+        midpoint = _vector_to_result(
+            active_variables,
+            [_range_for_name(request.constraints, name).midpoint for name in active_variables],
+            request,
+            fixed_point,
+        )
+        if best_invalid is None or midpoint.score < best_invalid.score:
+            best_invalid = midpoint
+        raise NoValidCutError("no valid cut found for the requested machine/tool/material envelope", best_invalid)
+
+    return best_result
+
+
+def _normalized_tool(tool: ToolProfile) -> ToolProfile:
+    if tool.modulus_gpa is not None:
+        return tool
+    return replace(tool, modulus_gpa=DEFAULT_MODULUS_GPA[tool.tool_material.lower()])
+
+
+def _collect_violations(
+    *,
+    request: RecommendationRequest,
+    rpm: float,
+    feed_mm_min: float,
+    power_kw: float,
+    effective_power_limit_kw: float,
+    torque_nm: float,
+    available_torque_nm: float,
+    deflection_mm: float,
+    surface_speed_m_min: float,
+    chipload_mm: float,
+    woc_mm: float,
+    doc_mm: float,
+    tool: ToolProfile,
+) -> dict[str, float]:
+    violations: dict[str, float] = {}
+    machine = request.machine
+    constraints = request.constraints
+
+    _range_violation("surface_speed_m_min", surface_speed_m_min, constraints.surface_speed_m_min, violations)
+    _range_violation("chipload_mm", chipload_mm, constraints.chipload_mm, violations)
+    _range_violation("doc_mm", doc_mm, constraints.doc_mm, violations)
+    _range_violation("woc_mm", woc_mm, constraints.woc_mm, violations)
+
+    if rpm < machine.min_rpm:
+        violations["rpm_min"] = (machine.min_rpm - rpm) / max(machine.min_rpm, 1.0)
+    if rpm > machine.max_rpm:
+        violations["rpm_max"] = (rpm - machine.max_rpm) / max(machine.max_rpm, 1.0)
+    if feed_mm_min > machine.max_feed_mm_min:
+        violations["feed_max"] = (feed_mm_min - machine.max_feed_mm_min) / max(machine.max_feed_mm_min, 1.0)
+    if power_kw > effective_power_limit_kw:
+        violations["power_max"] = (power_kw - effective_power_limit_kw) / max(effective_power_limit_kw, 1.0)
+    if torque_nm > available_torque_nm:
+        violations["torque_max"] = (torque_nm - available_torque_nm) / max(available_torque_nm, 1.0)
+
+    max_deflection = constraints.max_deflection_mm or tool.max_deflection_mm
+    if deflection_mm > max_deflection:
+        violations["deflection_max"] = (deflection_mm - max_deflection) / max(max_deflection, 1e-6)
+
+    if woc_mm > tool.diameter_mm:
+        violations["woc_vs_tool"] = (woc_mm - tool.diameter_mm) / max(tool.diameter_mm, 1.0)
+    if doc_mm > tool.stickout_mm:
+        violations["doc_vs_stickout"] = (doc_mm - tool.stickout_mm) / max(tool.stickout_mm, 1.0)
+    if tool.flute_length_mm is not None and doc_mm > tool.flute_length_mm:
+        violations["doc_vs_flute_length"] = (doc_mm - tool.flute_length_mm) / max(tool.flute_length_mm, 1.0)
+
+    return violations
+
+
+def _constraint_utilization(
+    *,
+    request: RecommendationRequest,
+    rpm: float,
+    feed_mm_min: float,
+    power_kw: float,
+    effective_power_limit_kw: float,
+    torque_nm: float,
+    available_torque_nm: float,
+    deflection_mm: float,
+    tool: ToolProfile,
+) -> dict[str, float]:
+    machine = request.machine
+    max_deflection = request.constraints.max_deflection_mm or tool.max_deflection_mm
+
+    utilization = {
+        "rpm": max(rpm / max(machine.max_rpm, 1.0), machine.min_rpm / max(rpm, 1.0)),
+        "feed": feed_mm_min / max(machine.max_feed_mm_min, 1.0),
+        "power": power_kw / max(effective_power_limit_kw, 1e-6),
+        "torque": torque_nm / max(available_torque_nm, 1e-6),
+        "deflection": deflection_mm / max(max_deflection, 1e-6),
+    }
+    return {name: max(0.0, ratio) for name, ratio in utilization.items()}
+
+
+def _range_violation(name: str, value: float, value_range, violations: dict[str, float]) -> None:
+    if value < value_range.minimum:
+        violations[f"{name}_min"] = (value_range.minimum - value) / max(value_range.minimum, 1.0)
+    if value > value_range.maximum:
+        violations[f"{name}_max"] = (value - value_range.maximum) / max(value_range.maximum, 1.0)
+
+
+def _invalid_result(surface_speed_m_min: float, chipload_mm: float, woc_mm: float, doc_mm: float, key: str, penalty: float) -> CutResult:
+    return CutResult(
+        rpm=0.0,
+        feed_mm_min=0.0,
+        plunge_mm_min=0.0,
+        doc_mm=doc_mm,
+        woc_mm=woc_mm,
+        surface_speed_m_min=surface_speed_m_min,
+        chipload_mm=chipload_mm,
+        adjusted_chipload_mm=0.0,
+        mrr_cm3_min=0.0,
+        power_kw=0.0,
+        torque_nm=0.0,
+        available_torque_nm=0.0,
+        cutting_force_n=0.0,
+        deflection_mm=0.0,
+        effective_diameter_mm=0.0,
+        tool_engagement_angle_deg=0.0,
+        axial_chip_thinning_factor=0.0,
+        radial_chip_thinning_factor=0.0,
+        feed_correction_factor=0.0,
+        valid=False,
+        violations={key: penalty},
+        score=1.0 + penalty,
+    )
+
+
+def _active_variables(constraints: CutConstraints) -> list[str]:
+    names = [
+        "surface_speed_m_min",
+        "chipload_mm",
+        "woc_mm",
+        "doc_mm",
+    ]
+    return [name for name in names if getattr(constraints, name).span > 1e-9]
+
+
+def _fixed_point(constraints: CutConstraints) -> dict[str, float]:
+    return {
+        "surface_speed_m_min": constraints.surface_speed_m_min.midpoint,
+        "chipload_mm": constraints.chipload_mm.midpoint,
+        "woc_mm": constraints.woc_mm.midpoint,
+        "doc_mm": constraints.doc_mm.midpoint,
+    }
+
+
+def _sample_valid_start(request: RecommendationRequest, rng: random.Random) -> dict[str, float] | None:
+    for _ in range(request.initialization_tries):
+        point = {
+            "surface_speed_m_min": _sample_from_range(request.constraints.surface_speed_m_min, rng),
+            "chipload_mm": _sample_from_range(request.constraints.chipload_mm, rng),
+            "woc_mm": _sample_from_range(request.constraints.woc_mm, rng),
+            "doc_mm": _sample_from_range(request.constraints.doc_mm, rng),
+        }
+        result = evaluate_cut(request, **point)
+        if result.valid:
+            return point
+    return None
+
+
+def _sample_from_range(value_range, rng: random.Random) -> float:
+    if value_range.is_fixed:
+        return value_range.minimum
+    return value_range.minimum + (rng.random() * value_range.span)
+
+
+def _amoeba(active_variables: list[str], point: list[float], request: RecommendationRequest, fixed_point: dict[str, float]) -> float:
+    dimension = len(active_variables)
+    simplex = _make_simplex(active_variables, point, request)
+    fx = [_objective(active_variables, vertex, request, fixed_point) for vertex in simplex]
+    count = 100
+    extremes = {"hi": 0, "lo": 0, "nhi": 0}
+    while count > 0:
+        count -= 1
+        _simplex_extremes(dimension, fx, extremes)
+        midpoint, line = _simplex_bearings(dimension, simplex, extremes["hi"])
+        if _check_tolerance(fx[extremes["hi"]], fx[extremes["lo"]], 1e-5):
+            break
+        _update_simplex(dimension, simplex, fx, extremes["hi"], midpoint, line, -1.0, active_variables, request, fixed_point)
+        if fx[extremes["hi"]] < fx[extremes["lo"]]:
+            _update_simplex(dimension, simplex, fx, extremes["hi"], midpoint, line, -2.0, active_variables, request, fixed_point)
+        elif fx[extremes["hi"]] >= fx[extremes["nhi"]]:
+            updated = _update_simplex(
+                dimension,
+                simplex,
+                fx,
+                extremes["hi"],
+                midpoint,
+                line,
+                0.5,
+                active_variables,
+                request,
+                fixed_point,
+            )
+            if updated == 0:
+                _contract_simplex(dimension, simplex, fx, extremes["lo"], active_variables, request, fixed_point)
+
+    best_index = min(range(len(fx)), key=fx.__getitem__)
+    for index, value in enumerate(simplex[best_index]):
+        point[index] = value
+    return fx[best_index]
+
+
+def _make_simplex(active_variables: list[str], point: list[float], request: RecommendationRequest) -> list[list[float]]:
+    simplex: list[list[float]] = []
+    ranges = [_range_for_name(request.constraints, name) for name in active_variables]
+    for _ in range(len(active_variables) + 1):
+        simplex.append(list(point))
+    for index, value_range in enumerate(ranges):
+        delta = max(value_range.span / 100.0, max(abs(point[index]), 1.0) * 0.01)
+        simplex[index][index] += delta
+    return simplex
+
+
+def _simplex_extremes(dimension: int, fx: list[float], extremes: dict[str, int]) -> None:
+    if fx[0] > fx[1]:
+        extremes["hi"] = 0
+        extremes["lo"] = 1
+        extremes["nhi"] = 1
+    else:
+        extremes["hi"] = 1
+        extremes["lo"] = 0
+        extremes["nhi"] = 0
+    for index in range(2, dimension + 1):
+        if fx[index] <= fx[extremes["lo"]]:
+            extremes["lo"] = index
+        elif fx[index] > fx[extremes["hi"]]:
+            extremes["nhi"] = extremes["hi"]
+            extremes["hi"] = index
+        elif fx[index] > fx[extremes["nhi"]]:
+            extremes["nhi"] = index
+
+
+def _simplex_bearings(dimension: int, simplex: list[list[float]], hi: int) -> tuple[list[float], list[float]]:
+    midpoint = [0.0] * dimension
+    for row_index, row in enumerate(simplex):
+        if row_index == hi:
+            continue
+        for col_index in range(dimension):
+            midpoint[col_index] += row[col_index]
+    for col_index in range(dimension):
+        midpoint[col_index] /= dimension
+    line = [simplex[hi][col_index] - midpoint[col_index] for col_index in range(dimension)]
+    return midpoint, line
+
+
+def _update_simplex(
+    dimension: int,
+    simplex: list[list[float]],
+    fx: list[float],
+    idx: int,
+    midpoint: list[float],
+    line: list[float],
+    scale: float,
+    active_variables: list[str],
+    request: RecommendationRequest,
+    fixed_point: dict[str, float],
+) -> int:
+    next_point = [midpoint[index] + (scale * line[index]) for index in range(dimension)]
+    new_fx = _objective(active_variables, next_point, request, fixed_point)
+    if new_fx < fx[idx]:
+        simplex[idx] = next_point
+        fx[idx] = new_fx
+        return 1
+    return 0
+
+
+def _contract_simplex(
+    dimension: int,
+    simplex: list[list[float]],
+    fx: list[float],
+    lo: int,
+    active_variables: list[str],
+    request: RecommendationRequest,
+    fixed_point: dict[str, float],
+) -> None:
+    for row_index in range(dimension + 1):
+        if row_index == lo:
+            continue
+        simplex[row_index] = [
+            (simplex[lo][col_index] + simplex[row_index][col_index]) / 2.0 for col_index in range(dimension)
+        ]
+        fx[row_index] = _objective(active_variables, simplex[row_index], request, fixed_point)
+
+
+def _check_tolerance(fmax: float, fmin: float, tolerance: float) -> bool:
+    delta = abs(fmax - fmin)
+    accuracy = (abs(fmax) + abs(fmin)) * tolerance
+    return delta < (accuracy + 1e-6)
+
+
+def _objective(active_variables: list[str], vector: list[float], request: RecommendationRequest, fixed_point: dict[str, float]) -> float:
+    result = _vector_to_result(active_variables, vector, request, fixed_point)
+    return result.score
+
+
+def _vector_to_result(
+    active_variables: list[str],
+    vector: list[float],
+    request: RecommendationRequest,
+    fixed_point: dict[str, float],
+) -> CutResult:
+    point = dict(fixed_point)
+    for index, name in enumerate(active_variables):
+        point[name] = vector[index]
+    return evaluate_cut(request, **point)
+
+
+def _range_for_name(constraints: CutConstraints, name: str):
+    return getattr(constraints, name)

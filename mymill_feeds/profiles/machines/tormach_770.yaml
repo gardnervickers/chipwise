@@ -1,0 +1,11 @@
+name: tormach_770
+description: Classic example profile carried over from the original calculator.
+min_rpm: 525
+max_rpm: 10350
+peak_torque_rpm: 5020
+max_feed_mm_min: 3429
+spindle_power_kw: 0.746
+power_scale: 0.9
+torque_scale: 0.9
+surface_speed_scale: 0.9
+chipload_scale: 0.9

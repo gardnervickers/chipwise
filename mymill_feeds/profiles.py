@@ -1,0 +1,528 @@
+from __future__ import annotations
+
+import configparser
+import re
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .models import (
+    MachineProfile,
+    MaterialProfile,
+    Range,
+    StrategyProfile,
+    ToolCatalogEntry,
+    ToolFamilyProfile,
+    ToolMaterialAdjustment,
+    ToolMaterialOverride,
+    ToolProfile,
+    ToolTableEntry,
+    ToolingRecommendation,
+)
+
+TOOL_TABLE_PATTERN = re.compile(
+    r"^T(?P<tool>\d+)\s+P(?P<pocket>\d+)"
+    r"(?:\s+D\+(?P<diameter>[-+]?\d+(?:\.\d+)?))?"
+    r"(?:\s+Z\+(?P<zoffset>[-+]?\d+(?:\.\d+)?))?"
+    r"\s*;\s*(?P<label>.*)$"
+)
+
+DEFAULT_MACHINE_SCALES = {
+    "power_scale": 0.9,
+    "torque_scale": 0.9,
+    "surface_speed_scale": 0.9,
+    "chipload_scale": 0.9,
+}
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def default_machine_ini_path() -> Path:
+    return repo_root() / "mymill.ini"
+
+
+def default_machine_calibration_path() -> Path:
+    return repo_root() / "mymill_feeds" / "data" / "mymill_calibration.yaml"
+
+
+def default_tool_table_path() -> Path:
+    return repo_root() / "tool.tbl"
+
+
+def default_tool_database_path() -> Path:
+    return repo_root() / "mymill_feeds" / "data" / "tools.yaml"
+
+
+def default_tool_metadata_path() -> Path:
+    return repo_root() / "mymill_feeds" / "data" / "tool_table_tools.yaml"
+
+
+def list_builtin_profiles(kind: str) -> list[str]:
+    base = resources.files("mymill_feeds") / "profiles" / kind
+    return sorted(path.stem for path in base.iterdir() if path.suffix == ".yaml")
+
+
+def load_machine_profile(name_or_path: str) -> MachineProfile:
+    return _load_profile("machines", name_or_path)
+
+
+def load_tool_profile(name_or_path: str) -> ToolProfile:
+    return _load_profile("tools", name_or_path)
+
+
+def load_material_profile(name_or_path: str) -> MaterialProfile:
+    return _load_profile("materials", name_or_path)
+
+
+def load_strategy_profile(name_or_path: str) -> StrategyProfile:
+    return _load_profile("strategies", name_or_path)
+
+
+def load_tool_family_profile(name_or_path: str) -> ToolFamilyProfile:
+    return _load_profile("tool_families", name_or_path)
+
+
+def load_machine_profile_from_ini(path: str | Path, calibration_path: str | Path | None = None) -> MachineProfile:
+    parser = configparser.ConfigParser(strict=False)
+    parser.read(path)
+
+    machine_name = parser.get("EMC", "machine", fallback=Path(path).stem)
+    default_rpm = parser.getfloat("DISPLAY", "default_spindle_speed", fallback=300.0)
+    max_rpm = parser.getfloat("SPINDLE_0", "output_max_limit", fallback=default_rpm)
+    display_feed = parser.getfloat("DISPLAY", "max_linear_velocity", fallback=100.0) * 60.0
+    traj_feed = parser.getfloat("TRAJ", "max_linear_velocity", fallback=display_feed / 60.0) * 60.0
+    calibration = load_machine_calibration(calibration_path or default_machine_calibration_path(), max_rpm, default_rpm)
+
+    return MachineProfile(
+        name=machine_name,
+        min_rpm=float(calibration["min_rpm"]),
+        max_rpm=max_rpm,
+        peak_torque_rpm=float(calibration["peak_torque_rpm"]),
+        max_feed_mm_min=min(display_feed, traj_feed),
+        spindle_power_kw=float(calibration["spindle_power_kw"]),
+        description=(
+            "Merged from LinuxCNC INI and machine calibration. INI remains authoritative for feed and "
+            "maximum spindle envelope; calibration is authoritative for power, peak torque RPM, "
+            "minimum RPM, and safety scales."
+        ),
+        power_scale=float(calibration["power_scale"]),
+        torque_scale=float(calibration["torque_scale"]),
+        surface_speed_scale=float(calibration["surface_speed_scale"]),
+        chipload_scale=float(calibration["chipload_scale"]),
+    )
+
+
+def load_machine_calibration(
+    path: str | Path,
+    max_rpm: float,
+    default_rpm: float,
+) -> dict[str, float]:
+    calibration_path = Path(path)
+    data = _load_yaml(calibration_path) if calibration_path.exists() else {}
+    merged = {
+        "spindle_power_kw": 1.5,
+        "peak_torque_rpm": max_rpm,
+        "min_rpm": max(1.0, default_rpm),
+        **DEFAULT_MACHINE_SCALES,
+        **data,
+    }
+    return {key: float(value) for key, value in merged.items()}
+
+
+def default_constraints(machine: MachineProfile, tool: ToolProfile, material: MaterialProfile) -> tuple[Range, Range]:
+    family = load_tool_family_profile(tool.family)
+    family_adjustment = family.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
+    tool_adjustment = tool.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
+    override = tool.material_overrides.get(material.name.lower())
+    tooling = material.tooling[tool.tool_material.lower()]
+
+    if override and override.surface_speed_m_min is not None:
+        surface_speed = override.surface_speed_m_min
+    else:
+        surface_speed = _scale_range(
+            Range(
+                minimum=tooling.surface_speed_m_min.minimum,
+                maximum=max(
+                    tooling.surface_speed_m_min.minimum,
+                    tooling.surface_speed_m_min.maximum * machine.surface_speed_scale,
+                ),
+            ),
+            family_adjustment.surface_speed_scale * tool_adjustment.surface_speed_scale,
+        )
+
+    if override and override.chipload_mm is not None:
+        chipload = override.chipload_mm
+    else:
+        chipload = _scale_range(
+            Range(
+                minimum=tooling.chipload_ratio.minimum * tool.diameter_mm,
+                maximum=max(
+                    tooling.chipload_ratio.minimum * tool.diameter_mm,
+                    tooling.chipload_ratio.maximum * tool.diameter_mm * machine.chipload_scale,
+                ),
+            ),
+            family_adjustment.chipload_scale * tool_adjustment.chipload_scale,
+        )
+
+    return surface_speed, chipload
+
+
+def parse_tool_table(path: str | Path) -> list[ToolTableEntry]:
+    entries: list[ToolTableEntry] = []
+    with Path(path).open("r", encoding="utf-8") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line:
+                continue
+            match = TOOL_TABLE_PATTERN.match(line)
+            if not match:
+                continue
+            entries.append(
+                ToolTableEntry(
+                    tool_number=int(match.group("tool")),
+                    pocket=int(match.group("pocket")),
+                    diameter_mm=_maybe_float(match.group("diameter")),
+                    z_offset_mm=_maybe_float(match.group("zoffset")),
+                    label=match.group("label").strip(),
+                )
+            )
+    return entries
+
+
+def list_tool_catalog(
+    tool_database_path: str | Path | None = None,
+) -> list[ToolCatalogEntry]:
+    database = load_tool_database(tool_database_path or default_tool_database_path())
+    catalog: list[ToolCatalogEntry] = []
+    for tool_id, tool in sorted(database.items()):
+        catalog.append(
+            ToolCatalogEntry(
+                tool_id=tool_id,
+                tool_number=tool.tool_number,
+                diameter_mm=tool.diameter_mm,
+                label=tool.name,
+                has_metadata=True,
+                missing_fields=(),
+                tool=tool,
+            )
+        )
+    return catalog
+
+
+def resolve_tool_by_id(
+    tool_id: str,
+    tool_database_path: str | Path | None = None,
+) -> ToolProfile:
+    database = load_tool_database(tool_database_path or default_tool_database_path())
+    if tool_id not in database:
+        available = ", ".join(sorted(database))
+        raise FileNotFoundError(f"unknown tool id '{tool_id}'. Available: {available}")
+    return database[tool_id]
+
+
+def load_tool_database(path: str | Path) -> dict[str, ToolProfile]:
+    database_path = Path(path)
+    data = _load_yaml(database_path)
+    tools = data.get("tools", {})
+    return {str(tool_id): _build_tool_profile(tool_data, default_name=str(tool_id), tool_id=str(tool_id)) for tool_id, tool_data in tools.items()}
+
+
+def list_tool_table_catalog(
+    tool_table_path: str | Path | None = None,
+    tool_metadata_path: str | Path | None = None,
+) -> list[ToolCatalogEntry]:
+    table_path = Path(tool_table_path or default_tool_table_path())
+    metadata_path = Path(tool_metadata_path or default_tool_metadata_path())
+    entries = parse_tool_table(table_path)
+    metadata = load_tool_metadata(metadata_path)
+    catalog: list[ToolCatalogEntry] = []
+
+    for entry in entries:
+        raw = metadata.get(entry.tool_number)
+        missing = _missing_tool_fields(entry, raw)
+        tool = None
+        if not missing:
+            tool = _build_tool_from_table_entry(entry, raw)
+        catalog.append(
+            ToolCatalogEntry(
+                tool_id=f"t{entry.tool_number}",
+                tool_number=entry.tool_number,
+                diameter_mm=entry.diameter_mm,
+                label=entry.label,
+                has_metadata=not missing,
+                missing_fields=tuple(missing),
+                tool=tool,
+            )
+        )
+
+    return catalog
+
+
+def resolve_tool_by_number(
+    tool_number: int,
+    tool_table_path: str | Path | None = None,
+    tool_metadata_path: str | Path | None = None,
+    *,
+    tool_database_path: str | Path | None = None,
+) -> ToolProfile:
+    database_match = _resolve_tool_by_number_from_database(tool_number, tool_database_path)
+    if database_match is not None:
+        return database_match
+
+    table_path = Path(tool_table_path or default_tool_table_path())
+    metadata_path = Path(tool_metadata_path or default_tool_metadata_path())
+    metadata = load_tool_metadata(metadata_path)
+    entries = {entry.tool_number: entry for entry in parse_tool_table(table_path)}
+
+    if tool_number not in entries:
+        raise FileNotFoundError(f"tool T{tool_number} was not found in {table_path}")
+
+    entry = entries[tool_number]
+    raw = metadata.get(tool_number)
+    missing = _missing_tool_fields(entry, raw)
+    if missing:
+        raise ValueError(
+            f"tool T{tool_number} is missing calculator metadata: {', '.join(missing)}. "
+            f"Add it to {metadata_path}."
+        )
+
+    return _build_tool_from_table_entry(entry, raw)
+
+
+def _resolve_tool_by_number_from_database(
+    tool_number: int,
+    tool_database_path: str | Path | None = None,
+) -> ToolProfile | None:
+    database = load_tool_database(tool_database_path or default_tool_database_path())
+    for tool in database.values():
+        if tool.tool_number == tool_number:
+            return tool
+    return None
+
+
+def load_tool_metadata(path: str | Path) -> dict[int, dict[str, Any]]:
+    metadata_path = Path(path)
+    data = _load_yaml(metadata_path)
+    tools = data.get("tools", {})
+    return {int(tool_number): values for tool_number, values in tools.items()}
+
+
+def _load_profile(kind: str, name_or_path: str) -> Any:
+    path = Path(name_or_path)
+    if path.exists():
+        data = _load_yaml(path)
+    else:
+        base = resources.files("mymill_feeds") / "profiles" / kind / f"{name_or_path}.yaml"
+        if not base.is_file():
+            available = ", ".join(list_builtin_profiles(kind))
+            raise FileNotFoundError(f"unknown {kind[:-1]} profile '{name_or_path}'. Available: {available}")
+        data = _load_yaml(base)
+
+    if kind == "machines":
+        return _build_machine_profile(data)
+    if kind == "tools":
+        return _build_tool_profile(data)
+    if kind == "materials":
+        return _build_material_profile(data)
+    if kind == "strategies":
+        return _build_strategy_profile(data)
+    if kind == "tool_families":
+        return _build_tool_family_profile(data)
+    raise ValueError(f"unsupported profile kind: {kind}")
+
+
+def _load_yaml(path: Any) -> dict[str, Any]:
+    if hasattr(path, "open"):
+        handle = path.open("r", encoding="utf-8")
+    else:
+        handle = Path(path).open("r", encoding="utf-8")
+    with handle:
+        return yaml.safe_load(handle) or {}
+
+
+def _build_machine_profile(data: dict[str, Any]) -> MachineProfile:
+    return MachineProfile(
+        name=data["name"],
+        description=data.get("description", ""),
+        min_rpm=float(data["min_rpm"]),
+        max_rpm=float(data["max_rpm"]),
+        peak_torque_rpm=float(data["peak_torque_rpm"]),
+        max_feed_mm_min=float(data["max_feed_mm_min"]),
+        spindle_power_kw=float(data["spindle_power_kw"]),
+        power_scale=float(data.get("power_scale", 1.0)),
+        torque_scale=float(data.get("torque_scale", 1.0)),
+        surface_speed_scale=float(data.get("surface_speed_scale", 1.0)),
+        chipload_scale=float(data.get("chipload_scale", 1.0)),
+    )
+
+
+def _build_tool_profile(
+    data: dict[str, Any],
+    *,
+    default_name: str | None = None,
+    tool_id: str | None = None,
+) -> ToolProfile:
+    family_name = str(data.get("family", "flat_endmill"))
+    family = load_tool_family_profile(family_name)
+    return ToolProfile(
+        name=data.get("name", default_name or "unnamed-tool"),
+        description=data.get("description", ""),
+        tool_material=str(data["tool_material"]).lower(),
+        diameter_mm=float(data["diameter_mm"]),
+        flutes=int(data["flutes"]),
+        stickout_mm=float(data["stickout_mm"]),
+        flute_length_mm=(None if data.get("flute_length_mm") is None else float(data["flute_length_mm"])),
+        helix_angle_deg=float(data.get("helix_angle_deg", 30.0)),
+        modulus_gpa=(None if data.get("modulus_gpa") is None else float(data["modulus_gpa"])),
+        ballnose=bool(data.get("ballnose", family.ballnose)),
+        max_deflection_mm=float(data.get("max_deflection_mm", 0.0254)),
+        tool_id=tool_id,
+        tool_number=(None if data.get("tool_number") is None else int(data["tool_number"])),
+        family=family_name,
+        status=str(data.get("status", "draft")),
+        manufacturer=data.get("manufacturer", ""),
+        product_name=data.get("product_name", ""),
+        product_url=data.get("product_url", ""),
+        coating=data.get("coating", ""),
+        source_label=data.get("source_label", ""),
+        notes=data.get("notes", ""),
+        tags=tuple(data.get("tags", [])),
+        material_adjustments=_parse_material_adjustments(data.get("material_adjustments", {})),
+        material_overrides=_parse_material_overrides(data.get("material_overrides", {})),
+    )
+
+
+def _build_material_profile(data: dict[str, Any]) -> MaterialProfile:
+    tooling: dict[str, ToolingRecommendation] = {}
+    for tool_material, values in data["tooling"].items():
+        tooling[tool_material.lower()] = ToolingRecommendation(
+            surface_speed_m_min=Range(
+                minimum=float(values["surface_speed_m_min"]["min"]),
+                maximum=float(values["surface_speed_m_min"]["max"]),
+            ),
+            chipload_ratio=Range(
+                minimum=float(values["chipload_ratio"]["min"]),
+                maximum=float(values["chipload_ratio"]["max"]),
+            ),
+        )
+
+    return MaterialProfile(
+        name=data["name"],
+        description=data.get("description", ""),
+        unit_power_kw_per_cm3_min=float(data["unit_power_kw_per_cm3_min"]),
+        tooling=tooling,
+    )
+
+
+def _build_strategy_profile(data: dict[str, Any]) -> StrategyProfile:
+    return StrategyProfile(
+        name=data["name"],
+        adaptive=bool(data.get("adaptive", False)),
+        surface_speed_scale=float(data.get("surface_speed_scale", 1.0)),
+        chipload_scale=float(data.get("chipload_scale", 1.0)),
+        plunge_rate_scale=float(data.get("plunge_rate_scale", 1.0)),
+        description=data.get("description", ""),
+    )
+
+
+def _build_tool_family_profile(data: dict[str, Any]) -> ToolFamilyProfile:
+    return ToolFamilyProfile(
+        name=data["name"],
+        geometry=str(data.get("geometry", "flat")),
+        ballnose=bool(data.get("ballnose", False)),
+        description=data.get("description", ""),
+        material_adjustments=_parse_material_adjustments(data.get("material_adjustments", {})),
+    )
+
+
+def _build_tool_from_table_entry(entry: ToolTableEntry, raw: dict[str, Any]) -> ToolProfile:
+    tool = _build_tool_profile(
+        {
+            "name": raw.get("name", entry.label or f"T{entry.tool_number}"),
+            "description": raw.get("description", ""),
+            "tool_material": raw["tool_material"],
+            "diameter_mm": entry.diameter_mm,
+            "flutes": raw["flutes"],
+            "stickout_mm": raw["stickout_mm"],
+            "flute_length_mm": raw.get("flute_length_mm"),
+            "helix_angle_deg": raw.get("helix_angle_deg", 30.0),
+            "modulus_gpa": raw.get("modulus_gpa"),
+            "ballnose": raw.get("ballnose", False),
+            "max_deflection_mm": raw.get("max_deflection_mm", 0.0254),
+            "tool_number": entry.tool_number,
+            "family": raw.get("family", "flat_endmill"),
+            "status": raw.get("status", "draft"),
+            "manufacturer": raw.get("manufacturer", ""),
+            "product_name": raw.get("product_name", ""),
+            "product_url": raw.get("product_url", ""),
+            "coating": raw.get("coating", ""),
+            "source_label": entry.label,
+            "notes": raw.get("notes", ""),
+            "tags": raw.get("tags", []),
+            "material_adjustments": raw.get("material_adjustments", {}),
+            "material_overrides": raw.get("material_overrides", {}),
+        },
+        tool_id=f"t{entry.tool_number}",
+    )
+    return tool
+
+
+def _parse_material_adjustments(data: dict[str, Any]) -> dict[str, ToolMaterialAdjustment]:
+    adjustments: dict[str, ToolMaterialAdjustment] = {}
+    for material_name, values in data.items():
+        adjustments[material_name.lower()] = ToolMaterialAdjustment(
+            surface_speed_scale=float(values.get("surface_speed_scale", 1.0)),
+            chipload_scale=float(values.get("chipload_scale", 1.0)),
+        )
+    return adjustments
+
+
+def _parse_material_overrides(data: dict[str, Any]) -> dict[str, ToolMaterialOverride]:
+    overrides: dict[str, ToolMaterialOverride] = {}
+    for material_name, values in data.items():
+        surface_speed = None
+        chipload = None
+        if "surface_speed_m_min" in values:
+            surface_speed = Range(
+                minimum=float(values["surface_speed_m_min"]["min"]),
+                maximum=float(values["surface_speed_m_min"]["max"]),
+            )
+        if "chipload_mm" in values:
+            chipload = Range(
+                minimum=float(values["chipload_mm"]["min"]),
+                maximum=float(values["chipload_mm"]["max"]),
+            )
+        overrides[material_name.lower()] = ToolMaterialOverride(
+            surface_speed_m_min=surface_speed,
+            chipload_mm=chipload,
+        )
+    return overrides
+
+
+def _missing_tool_fields(entry: ToolTableEntry, raw: dict[str, Any] | None) -> list[str]:
+    missing: list[str] = []
+    if entry.diameter_mm is None:
+        missing.append("diameter_mm (tool.tbl)")
+    if raw is None:
+        return ["flutes", "tool_material", "stickout_mm", *missing]
+    for field_name in ("flutes", "tool_material", "stickout_mm"):
+        if field_name not in raw:
+            missing.append(field_name)
+    return missing
+
+
+def _maybe_float(raw: str | None) -> float | None:
+    if raw is None:
+        return None
+    return float(raw)
+
+
+def _scale_range(value_range: Range, scale: float) -> Range:
+    return Range(
+        minimum=value_range.minimum * scale,
+        maximum=value_range.maximum * scale,
+    )
