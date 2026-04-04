@@ -1,4 +1,22 @@
 tools:
+  11:
+    name: Chicago Latrobe 57723 6mm Drill
+    family: drill
+    tool_material: hss
+    flutes: 2
+    stickout_mm: 70.0
+    flute_length_mm: 70.0
+    helix_angle_deg: 30
+    max_deflection_mm: 0.08
+    tags: [drill, steel]
+    material_overrides:
+      a36_hot_rolled:
+        surface_speed_m_min:
+          min: 16.0221
+          max: 16.0221
+        chipload_mm:
+          min: 0.08235
+          max: 0.08235
   12:
     tool_material: carbide
     flutes: 2
@@ -16,6 +34,33 @@ tools:
     helix_angle_deg: 30
     max_deflection_mm: 0.015
     tags: [hss]
+  14:
+    name: 50mm Face Mill APKT1604
+    tool_material: carbide
+    flutes: 4
+    stickout_mm: 29.0
+    flute_length_mm: 12.0
+    helix_angle_deg: 0
+    max_deflection_mm: 0.05
+    tags: [face-mill, steel]
+  16:
+    name: 5mm HSS Spot Drill
+    family: spot_drill
+    tool_material: hss
+    flutes: 2
+    stickout_mm: 29.0
+    flute_length_mm: 22.0
+    helix_angle_deg: 0
+    max_deflection_mm: 0.05
+    tags: [spot-drill, steel]
+    material_overrides:
+      a36_hot_rolled:
+        surface_speed_m_min:
+          min: 13.3518
+          max: 13.3518
+        chipload_mm:
+          min: 0.04706
+          max: 0.04706
   20:
     name: SpeTool 1/32 Carbide
     tool_material: carbide
@@ -24,6 +69,16 @@ tools:
     flute_length_mm: 3.0
     helix_angle_deg: 30
     max_deflection_mm: 0.01
+  21:
+    name: 90deg 6mm Engraver
+    family: chamfer_mill
+    tool_material: carbide
+    flutes: 3
+    stickout_mm: 29.0
+    flute_length_mm: 3.0
+    helix_angle_deg: 0
+    max_deflection_mm: 0.03
+    tags: [chamfer, engraver, steel]
   22:
     tool_material: carbide
     flutes: 3
@@ -169,6 +224,24 @@ tools:
         chipload_mm:
           min: 0.025
           max: 0.060
+  33:
+    name: Chicago Latrobe 57723 8mm Drill
+    family: drill
+    tool_material: hss
+    flutes: 2
+    stickout_mm: 70.0
+    flute_length_mm: 70.0
+    helix_angle_deg: 30
+    max_deflection_mm: 0.08
+    tags: [drill, steel]
+    material_overrides:
+      a36_hot_rolled:
+        surface_speed_m_min:
+          min: 16.0221
+          max: 16.0221
+        chipload_mm:
+          min: 0.1098
+          max: 0.1098
   32:
     tool_material: carbide
     flutes: 3

@@ -16,6 +16,12 @@ Use the bundled flake app:
 nix run .#mymill-feeds -- list-profiles
 ```
 
+For automation or LLM-driven workflows, there is also a machine-oriented CLI that always returns JSON:
+
+```sh
+nix run .#mymill-feeds-agent -- list-tools
+```
+
 Primary workflow: list the YAML tool catalog, inspect one tool definition, then recommend a cut by tool ID.
 
 ```sh
@@ -87,3 +93,40 @@ That means most new tools should only need geometry, family, and basic metadata 
 If you want to keep using tool numbers, `show-tool --tool-number ...` and `recommend --tool-number ...` first look for a matching `tool_number` in `mymill_feeds/data/tools.yaml`, then fall back to `tool.tbl` plus `mymill_feeds/data/tool_table_tools.yaml`.
 
 The named `--tool` profile path still exists as a fallback, but the intended v2 path is `--tool-id`.
+
+## Agent CLI
+
+`mymill-feeds-agent` keeps the same core operations as the human CLI, but always emits stable JSON with a top-level `ok` flag and exits non-zero on errors.
+
+Examples:
+
+```sh
+nix run .#mymill-feeds-agent -- list-profiles
+
+nix run .#mymill-feeds-agent -- show-tool --tool-id speed_tiger_1_4_3fl
+
+nix run .#mymill-feeds-agent -- recommend \
+  --tool-id speed_tiger_1_4_3fl \
+  --material aluminum \
+  --strategy adaptive_roughing \
+  --doc-mm 2.0 \
+  --woc-mm 1.0
+```
+
+`recommend` also accepts a single JSON request object from a file or stdin, which is usually easier for agents to construct:
+
+```sh
+cat <<'JSON' | nix run .#mymill-feeds-agent -- recommend --input -
+{
+  "tool_id": "speed_tiger_1_4_3fl",
+  "material": "aluminum",
+  "strategy": "adaptive_roughing",
+  "doc_mm": 2.0,
+  "woc_mm": 1.0
+}
+JSON
+```
+
+CLI flags override the JSON payload when both are present.
+
+There is also a repo-local Codex/OpenAI skill at `.codex/skills/mymill-feeds-agent`. Invoke it explicitly as `$mymill-feeds-agent` when you want an agent to use this calculator through the machine-readable CLI rather than the TUI.

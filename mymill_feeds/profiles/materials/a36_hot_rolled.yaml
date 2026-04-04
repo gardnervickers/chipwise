@@ -1,0 +1,21 @@
+name: a36_hot_rolled
+description: >-
+  Conservative starting values for A36 hot rolled mild steel on lighter bench
+  mills. Tuned to avoid crawl-feed recommendations on small HSS tools while
+  staying meaningfully below typical aggressive carbide data.
+unit_power_kw_per_cm3_min: 0.043000
+tooling:
+  hss:
+    surface_speed_m_min:
+      min: 12.0
+      max: 24.0
+    chipload_ratio:
+      min: 0.0022
+      max: 0.0045
+  carbide:
+    surface_speed_m_min:
+      min: 45.0
+      max: 95.0
+    chipload_ratio:
+      min: 0.0019
+      max: 0.0042

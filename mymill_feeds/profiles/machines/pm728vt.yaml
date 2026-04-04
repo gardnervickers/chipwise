@@ -1,0 +1,14 @@
+name: pm728vt
+description: >-
+  Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and
+  speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower
+  in the RPM range than the default mymill profile.
+min_rpm: 75
+max_rpm: 4000
+peak_torque_rpm: 1000
+max_feed_mm_min: 6000
+spindle_power_kw: 0.746
+power_scale: 0.9
+torque_scale: 0.9
+surface_speed_scale: 0.9
+chipload_scale: 0.9

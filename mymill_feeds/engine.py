@@ -5,6 +5,7 @@ import random
 from dataclasses import replace
 
 from .models import CutConstraints, CutResult, RecommendationRequest, ToolProfile
+from .profiles import load_tool_family_profile
 
 TORQUE_CONSTANT = 9549.296585513721
 DEFAULT_MODULUS_GPA = {
@@ -30,6 +31,8 @@ def evaluate_cut(
     tool = _normalized_tool(request.tool)
     machine = request.machine
     constraints = request.constraints
+    family = load_tool_family_profile(tool.family)
+    drill_like = family.geometry == "drill"
 
     radius_mm = tool.diameter_mm / 2.0
     if radius_mm <= 0 or surface_speed_m_min <= 0:
@@ -50,21 +53,27 @@ def evaluate_cut(
     )
     radial_factor = (
         1.0
-        if (not constraints.adaptive or woc_mm >= effective_diameter_mm / 2.0)
+        if (drill_like or not constraints.adaptive or woc_mm >= effective_diameter_mm / 2.0)
         else min(1.0, math.sqrt(max(0.0, 1.0 - ((1.0 - ((2.0 * woc_mm) / effective_diameter_mm)) ** 2))))
     )
     feed_factor = axial_factor * radial_factor
     if feed_factor <= 0:
         return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "feed_factor", 1.0)
 
-    tool_engagement_angle = math.degrees(
-        math.acos(max(-1.0, min(1.0, 1.0 - (min(woc_mm, tool.diameter_mm) / radius_mm))))
+    tool_engagement_angle = (
+        180.0
+        if drill_like
+        else math.degrees(math.acos(max(-1.0, min(1.0, 1.0 - (min(woc_mm, tool.diameter_mm) / radius_mm)))))
     )
     rpm = (surface_speed_m_min * 1000.0) / (math.pi * effective_diameter_mm)
 
     adjusted_chipload_mm = chipload_mm / feed_factor
-    feed_mm_min = adjusted_chipload_mm * tool.flutes * rpm
-    plunge_mm_min = rpm * chipload_mm * constraints.plunge_rate_scale
+    if drill_like:
+        feed_mm_min = adjusted_chipload_mm * rpm
+        plunge_mm_min = feed_mm_min * constraints.plunge_rate_scale
+    else:
+        feed_mm_min = adjusted_chipload_mm * tool.flutes * rpm
+        plunge_mm_min = rpm * chipload_mm * constraints.plunge_rate_scale
     mrr_cm3_min = (feed_mm_min * woc_mm * doc_mm) / 1000.0
 
     helix_adjustment = 1.0 - (0.01 * (tool.helix_angle_deg - 14.0))
@@ -76,9 +85,12 @@ def evaluate_cut(
     available_torque_nm = min(1.0, machine.peak_torque_rpm / rpm) * max_torque_nm * machine.torque_scale
     cutting_force_n = (60000.0 * power_kw) / surface_speed_m_min
 
-    modulus_n_mm2 = tool.modulus_gpa * 1000.0
-    second_moment_mm4 = (math.pi * (tool.diameter_mm**4)) / 64.0
-    deflection_mm = (cutting_force_n * (tool.stickout_mm**3)) / (3.0 * modulus_n_mm2 * second_moment_mm4)
+    if drill_like:
+        deflection_mm = 0.0
+    else:
+        modulus_n_mm2 = tool.modulus_gpa * 1000.0
+        second_moment_mm4 = (math.pi * (tool.diameter_mm**4)) / 64.0
+        deflection_mm = (cutting_force_n * (tool.stickout_mm**3)) / (3.0 * modulus_n_mm2 * second_moment_mm4)
     effective_power_limit_kw = machine.spindle_power_kw * machine.power_scale
 
     violations = _collect_violations(

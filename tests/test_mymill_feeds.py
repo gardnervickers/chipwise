@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import io
 import json
+import sys
 from dataclasses import replace
 
+from mymill_feeds.agent_cli import main as agent_main
+from mymill_feeds.calculator import calculate
 from mymill_feeds.cli import main
 from mymill_feeds.engine import recommend_cut
 from mymill_feeds.models import CutConstraints, RecommendationRequest, Range
@@ -87,6 +91,14 @@ def test_load_tool_family_profile_from_yaml() -> None:
     assert family.material_adjustments["aluminum"].chipload_scale == 0.75
 
 
+def test_load_drill_family_profile_from_yaml() -> None:
+    family = load_tool_family_profile("drill")
+
+    assert family.name == "drill"
+    assert family.geometry == "drill"
+    assert family.ballnose is False
+
+
 def test_resolve_tool_by_id_uses_yaml_database() -> None:
     tool = resolve_tool_by_id("speed_tiger_1_4_3fl")
 
@@ -104,6 +116,14 @@ def test_resolve_tool_by_number_uses_yaml_database_first() -> None:
 
     assert tool.tool_id == "speed_tiger_1_4_3fl"
     assert tool.tool_number == 22
+
+
+def test_resolve_drill_tool_by_number_uses_yaml_database() -> None:
+    tool = resolve_tool_by_number(11)
+
+    assert tool.tool_id == "chicago_latrobe_57723_6mm_drill"
+    assert tool.tool_number == 11
+    assert tool.family == "drill"
 
 
 def test_recommend_cut_with_derating_reduces_mrr() -> None:
@@ -211,6 +231,59 @@ def test_strategy_changes_adaptive_behavior_and_plunge() -> None:
     assert adaptive_result.plunge_mm_min < standard_result.plunge_mm_min
 
 
+def test_drill_family_uses_feed_per_revolution_semantics() -> None:
+    machine = load_machine_profile("pm728vt")
+    tool = resolve_tool_by_number(11)
+    material = load_material_profile("a36_hot_rolled")
+    strategy = load_strategy_profile("standard")
+
+    result = recommend_cut(
+        RecommendationRequest(
+            machine=machine,
+            tool=tool,
+            material=material,
+            constraints=CutConstraints(
+                doc_mm=Range.fixed(10.0),
+                woc_mm=Range.fixed(6.0),
+                surface_speed_m_min=Range.fixed(16.0221),
+                chipload_mm=Range.fixed(0.08235),
+                adaptive=strategy.adaptive,
+                plunge_rate_scale=strategy.plunge_rate_scale,
+                max_deflection_mm=tool.max_deflection_mm,
+            ),
+            strategy=strategy,
+        )
+    )
+
+    assert result.valid
+    assert abs(result.rpm - 850.0) < 0.1
+    assert abs(result.feed_mm_min - 70.0) < 0.1
+    assert abs(result.plunge_mm_min - 70.0) < 0.1
+
+
+def test_a36_hot_rolled_avoids_crawl_feed_for_small_hss_on_pm728vt() -> None:
+    machine = load_machine_profile("pm728vt")
+    tool = resolve_tool_by_id("hss_1_8_precision_mathews")
+    material = load_material_profile("a36_hot_rolled")
+    strategy = load_strategy_profile("adaptive_roughing")
+
+    outcome = calculate(
+        machine,
+        tool,
+        material,
+        strategy,
+        doc_mm=Range.fixed(1.5),
+        woc_mm=Range.fixed(0.4),
+        seed=7,
+        restarts=64,
+    )
+
+    assert outcome.error is None
+    assert outcome.result is not None
+    assert outcome.result.valid
+    assert outcome.result.feed_mm_min >= 90.0
+
+
 def test_cli_list_tools_includes_live_tool(capsys) -> None:
     exit_code = main(["list-tools"])
     captured = capsys.readouterr()
@@ -236,6 +309,16 @@ def test_cli_list_profiles_includes_tool_families(capsys) -> None:
     assert exit_code == 0
     assert "ball_endmill" in captured.out
     assert "flat_endmill" in captured.out
+
+
+def test_cli_list_profiles_includes_a36_material(capsys) -> None:
+    exit_code = main(["list-profiles", "materials"])
+    captured = capsys.readouterr()
+    materials = set(captured.out.split())
+
+    assert exit_code == 0
+    assert "a36_hot_rolled" in materials
+    assert "steel" not in materials
 
 
 def test_cli_show_tool_json_for_known_tool_id(capsys) -> None:
@@ -299,3 +382,55 @@ def test_cli_recommend_missing_metadata_fails_cleanly(capsys) -> None:
 
     assert exit_code == 1
     assert "missing calculator metadata" in captured.err
+
+
+def test_agent_cli_list_tools_returns_json_object(capsys) -> None:
+    exit_code = agent_main(["list-tools"])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+
+    assert exit_code == 0
+    assert payload["ok"] is True
+    assert payload["command"] == "list-tools"
+    assert any(tool["tool_id"] == "speed_tiger_1_4_3fl" for tool in payload["tools"])
+
+
+def test_agent_cli_recommend_accepts_json_stdin(capsys, monkeypatch) -> None:
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps(
+                {
+                    "tool_id": "speed_tiger_1_4_3fl",
+                    "material": "aluminum",
+                    "strategy": "adaptive_roughing",
+                    "doc_mm": 2.0,
+                    "woc_mm": 1.0,
+                }
+            )
+        ),
+    )
+
+    exit_code = agent_main(["recommend", "--input", "-"])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+
+    assert exit_code == 0
+    assert payload["ok"] is True
+    assert payload["command"] == "recommend"
+    assert payload["tool"]["tool_id"] == "speed_tiger_1_4_3fl"
+    assert payload["strategy"]["name"] == "adaptive_roughing"
+    assert payload["constraints"]["doc_mm"]["minimum"] == 2.0
+    assert payload["result"]["valid"] is True
+
+
+def test_agent_cli_recommend_reports_usage_errors_as_json(capsys) -> None:
+    exit_code = agent_main(["recommend", "--tool-id", "speed_tiger_1_4_3fl"])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+
+    assert exit_code == 1
+    assert payload["ok"] is False
+    assert payload["error"]["type"] == "ValueError"
+    assert "material is required" in payload["error"]["message"]

@@ -1,0 +1,7 @@
+interface:
+  display_name: "Mymill Feeds Agent"
+  short_description: "Query mymill feeds and speeds"
+  default_prompt: "Use $mymill-feeds-agent to inspect tools or compute a feeds-and-speeds recommendation in this repo."
+
+policy:
+  allow_implicit_invocation: true

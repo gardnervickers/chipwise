@@ -55,6 +55,150 @@ tools:
       steel:
         surface_speed_scale: 1.0
         chipload_scale: 1.0
+  chicago_latrobe_57723_6mm_drill:
+    name: Chicago Latrobe 57723 6mm Drill
+    description: Jobber-length 6 mm HSS drill from the Fusion CAM library.
+    family: drill
+    status: trusted
+    manufacturer: Chicago Latrobe
+    product_name: '57723'
+    product_url: ''
+    coating: uncoated
+    tool_number: 11
+    source_label: 150 Series High-Speed Steel Jobber - Chicago Latrobe 57723
+    tool_material: hss
+    diameter_mm: 6.0
+    flutes: 2
+    stickout_mm: 70.0
+    flute_length_mm: 70.0
+    helix_angle_deg: 30.0
+    modulus_gpa: null
+    ballnose: false
+    max_deflection_mm: 0.08
+    tags:
+    - drill
+    - steel
+    notes: Derived from Fusion tool parameters for Setup1 drilling.
+    material_adjustments:
+      aluminum:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
+      steel:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
+    material_overrides:
+      a36_hot_rolled:
+        surface_speed_m_min:
+          min: 16.0221
+          max: 16.0221
+        chipload_mm:
+          min: 0.08235
+          max: 0.08235
+  hss_5mm_spot_drill:
+    name: 5mm HSS Spot Drill
+    description: 90 degree HSS spotting tool from the Fusion CAM library.
+    family: spot_drill
+    status: trusted
+    manufacturer: Unknown
+    product_name: 5mm HSS Spotting
+    product_url: ''
+    coating: uncoated
+    tool_number: 16
+    source_label: 5mm HSS Spotting
+    tool_material: hss
+    diameter_mm: 5.0
+    flutes: 2
+    stickout_mm: 29.0
+    flute_length_mm: 22.0
+    helix_angle_deg: 0.0
+    modulus_gpa: null
+    ballnose: false
+    max_deflection_mm: 0.05
+    tags:
+    - spot-drill
+    - steel
+    notes: Derived from Fusion tool parameters for Setup1 spotting.
+    material_adjustments:
+      aluminum:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
+      steel:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
+    material_overrides:
+      a36_hot_rolled:
+        surface_speed_m_min:
+          min: 13.3518
+          max: 13.3518
+        chipload_mm:
+          min: 0.04706
+          max: 0.04706
+  face_mill_50mm_apkt1604:
+    name: 50mm Face Mill APKT1604
+    description: >-
+      400R 50-22 face mill with APKT1604 inserts. Modeled as a flat end mill in
+      the calculator until a dedicated face-mill family exists.
+    family: flat_endmill
+    status: trusted
+    manufacturer: Generic
+    product_name: 400R 50-22 Face Mill APKT1604
+    product_url: ''
+    coating: uncoated
+    tool_number: 14
+    source_label: Face Mill
+    tool_material: carbide
+    diameter_mm: 50.0
+    flutes: 4
+    stickout_mm: 29.0
+    flute_length_mm: 12.0
+    helix_angle_deg: 0.0
+    modulus_gpa: null
+    ballnose: false
+    max_deflection_mm: 0.05
+    tags:
+    - face-mill
+    - steel
+    notes: Derived from Fusion tool parameters for the PM728VT facing setup.
+    material_adjustments:
+      aluminum:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
+      steel:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
+  engraver_90deg_6mm:
+    name: 90deg 6mm Engraver
+    description: >-
+      90 degree carbide engraver/chamfer tool used for light steel edge breaking.
+    family: chamfer_mill
+    status: draft
+    manufacturer: Unknown
+    product_name: 90deg 6mm Engraver
+    product_url: ''
+    coating: uncoated
+    tool_number: 21
+    source_label: unknown - 90deg 6mm engraver
+    tool_material: carbide
+    diameter_mm: 6.0
+    flutes: 3
+    stickout_mm: 29.0
+    flute_length_mm: 3.0
+    helix_angle_deg: 0.0
+    modulus_gpa: null
+    ballnose: false
+    max_deflection_mm: 0.03
+    tags:
+    - chamfer
+    - engraver
+    - steel
+    notes: Chamfer tool surrogate profile derived from Fusion tool parameters.
+    material_adjustments:
+      aluminum:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
+      steel:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
   spetool_1_32_carbide:
     name: SpeTool Carbide 1/32
     family: flat_endmill

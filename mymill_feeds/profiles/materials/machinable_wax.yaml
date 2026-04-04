@@ -1,0 +1,18 @@
+name: machinable_wax
+description: Generic starting values for machinable wax and other very low-load materials.
+unit_power_kw_per_cm3_min: 0.005000
+tooling:
+  hss:
+    surface_speed_m_min:
+      min: 183.0
+      max: 366.0
+    chipload_ratio:
+      min: 0.0050
+      max: 0.0100
+  carbide:
+    surface_speed_m_min:
+      min: 366.0
+      max: 762.0
+    chipload_ratio:
+      min: 0.0100
+      max: 0.0200

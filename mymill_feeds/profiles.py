@@ -22,12 +22,8 @@ from .models import (
     ToolingRecommendation,
 )
 
-TOOL_TABLE_PATTERN = re.compile(
-    r"^T(?P<tool>\d+)\s+P(?P<pocket>\d+)"
-    r"(?:\s+D\+(?P<diameter>[-+]?\d+(?:\.\d+)?))?"
-    r"(?:\s+Z\+(?P<zoffset>[-+]?\d+(?:\.\d+)?))?"
-    r"\s*;\s*(?P<label>.*)$"
-)
+TOOL_TABLE_PATTERN = re.compile(r"^T(?P<tool>\d+)\s+P(?P<pocket>\d+)\s*(?P<body>.*?)\s*;\s*(?P<label>.*)$")
+TOOL_TABLE_VALUE_PATTERN = re.compile(r"(?P<key>[A-Z])\+(?P<value>[-+]?\d+(?:\.\d+)?)")
 
 DEFAULT_MACHINE_SCALES = {
     "power_scale": 0.9,
@@ -181,12 +177,13 @@ def parse_tool_table(path: str | Path) -> list[ToolTableEntry]:
             match = TOOL_TABLE_PATTERN.match(line)
             if not match:
                 continue
+            values = {item.group("key"): item.group("value") for item in TOOL_TABLE_VALUE_PATTERN.finditer(match.group("body"))}
             entries.append(
                 ToolTableEntry(
                     tool_number=int(match.group("tool")),
                     pocket=int(match.group("pocket")),
-                    diameter_mm=_maybe_float(match.group("diameter")),
-                    z_offset_mm=_maybe_float(match.group("zoffset")),
+                    diameter_mm=_maybe_float(values.get("D")),
+                    z_offset_mm=_maybe_float(values.get("Z")),
                     label=match.group("label").strip(),
                 )
             )
