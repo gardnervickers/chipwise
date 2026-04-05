@@ -543,6 +543,41 @@ tools:
         chipload_mm:
           min: 0.025
           max: 0.055
+  kodiak_3_8_3fl_bullnose:
+    name: Kodiak 3/8in 3 Flute Bull Nose
+    description: >-
+      Draft profile from user-supplied cutter details for Kodiak 573014:
+      3/8in single-end 3-flute solid micrograin carbide end mill, 5/8in LOC,
+      2in OAL. Corner radius assumed to be 0.010in from the provided 0.10r notation.
+    family: bullnose_endmill
+    status: draft
+    manufacturer: Kodiak Cutting Tools
+    product_name: 3/8in 3 Flute Bull Nose End Mill
+    product_url: ''
+    coating: unknown
+    tool_number: 34
+    source_label: Kodiak Cutting Tools - Kodiak 0.3750 (3/8) Carbide End Mill -
+      3 Flute Bull Nose .010R, 5/8 LOC, 2 OAL
+    tool_material: carbide
+    diameter_mm: 9.525
+    flutes: 3
+    stickout_mm: 24.0
+    flute_length_mm: 15.875
+    helix_angle_deg: 45.0
+    modulus_gpa: null
+    ballnose: false
+    max_deflection_mm: 0.02
+    tags:
+    - corner-radius
+    - bullnose
+    notes: Created from user-provided Kodiak 573014 dimensions; verify coating and corner radius against the vendor listing.
+    material_adjustments:
+      aluminum:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
+      steel:
+        surface_speed_scale: 1.0
+        chipload_scale: 1.0
   pm_3_16_hss_2flute:
     name: PM 3/16 HSS 2Flute
     description: PM 3/16 HSS 2Flute
