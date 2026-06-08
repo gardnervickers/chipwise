@@ -2735,7 +2735,9 @@ function writeInitialPositioning(position, isRequired, codes1, codes2) {
     break;
   }
   var feed = (highFeedMapping != HIGH_FEED_NO_MAPPING) ? getFeed(highFeedrate) : "";
-  var hOffset = getSetting("outputToolLengthOffset", true) ? hFormat.format(tool.lengthOffset) : "";
+  // Tool touch-off updates LinuxCNC offset slot P#5400, so keep Fusion's H number
+  // tied to the tool number instead of Fusion's separate lengthOffset field.
+  var hOffset = getSetting("outputToolLengthOffset", true) ? hFormat.format(tool.number) : "";
   var additionalCodes = [formatWords(codes1), formatWords(codes2)];
 
   forceModals(gMotionModal);
