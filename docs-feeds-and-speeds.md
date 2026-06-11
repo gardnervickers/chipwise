@@ -130,3 +130,26 @@ JSON
 CLI flags override the JSON payload when both are present.
 
 There is also a repo-local Codex/OpenAI skill at `.codex/skills/mymill-feeds-agent`. Invoke it explicitly as `$mymill-feeds-agent` when you want an agent to use this calculator through the machine-readable CLI rather than the TUI.
+
+## Fusion Tool Library Recipes
+
+`mymill-fusion-recipes` reads exported CAM tool-library JSON, extracts tool geometry, runs the same `mymill_feeds` calculator for selected materials and strategies, and writes auditable recipe JSON. It does not mutate Fusion libraries directly.
+
+```sh
+nix run .#mymill-fusion-recipes -- \
+  --input fusion-tools.json \
+  --output fusion-recipes.json \
+  --material aluminum \
+  --strategy adaptive_roughing \
+  --strategy profile_finishing
+```
+
+It is also pipe-friendly:
+
+```sh
+cat fusion-tools.json | nix run .#mymill-fusion-recipes -- --input - --output -
+```
+
+The output includes one `fusion_preset` object per valid tool/material/strategy combination with spindle speed, cutting feed, plunge feed, DOC, WOC, chipload, MRR, power, and limiting constraints. Incomplete tools are listed under `skipped_tools` with a reason so a bad library entry does not fail the whole batch.
+
+The importer is intentionally tolerant of Fusion-style JSON fields such as `data[]`, `geometry.DC`, `geometry.LCF`, `geometry.NOF`, `geometry.LB`, `post-process.number`, `description`, `type`, `unit`, and `GRADE`. Missing tool material defaults to carbide unless overridden with `--default-tool-material hss`.

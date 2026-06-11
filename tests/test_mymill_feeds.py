@@ -10,6 +10,7 @@ from mymill_feeds.calculator import calculate
 from mymill_feeds.cli import main
 from mymill_feeds.engine import recommend_cut
 from mymill_feeds.models import CutConstraints, RecommendationRequest, Range
+from mymill_feeds.recipe_cli import main as recipe_main
 from mymill_feeds.profiles import (
     default_constraints,
     default_machine_calibration_path,
@@ -434,3 +435,111 @@ def test_agent_cli_recommend_reports_usage_errors_as_json(capsys) -> None:
     assert payload["ok"] is False
     assert payload["error"]["type"] == "ValueError"
     assert "material is required" in payload["error"]["message"]
+
+
+def test_recipe_cli_generates_presets_from_fusion_style_json(tmp_path: Path) -> None:
+    library_path = tmp_path / "fusion-tools.json"
+    output_path = tmp_path / "recipes.json"
+    library_path.write_text(
+        json.dumps(
+            {
+                "data": [
+                    {
+                        "description": "Test 1/4in 3 flute carbide flat end mill",
+                        "type": "flat end mill",
+                        "unit": "inches",
+                        "geometry": {
+                            "DC": 0.25,
+                            "LCF": 0.75,
+                            "NOF": 3,
+                            "LB": 0.85,
+                        },
+                        "post-process": {
+                            "number": 22,
+                            "comment": "T22 test cutter",
+                        },
+                        "GRADE": "carbide",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = recipe_main(
+        [
+            "--input",
+            str(library_path),
+            "--output",
+            str(output_path),
+            "--material",
+            "aluminum",
+            "--strategy",
+            "adaptive_roughing",
+            "--restarts",
+            "8",
+        ]
+    )
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+    assert exit_code == 0
+    assert payload["ok"] is True
+    assert payload["tools"][0]["tool"]["diameter_mm"] == 6.35
+    assert payload["tools"][0]["tool"]["flutes"] == 3
+    assert payload["tools"][0]["recipes"][0]["ok"] is True
+    assert payload["tools"][0]["recipes"][0]["fusion_preset"]["spindle_speed_rpm"] <= 4250
+    assert payload["tools"][0]["recipes"][0]["fusion_preset"]["cutting_feedrate_mm_min"] > 0
+
+
+def test_recipe_cli_reports_skipped_tools_without_failing_batch(tmp_path: Path) -> None:
+    library_path = tmp_path / "fusion-tools.json"
+    output_path = tmp_path / "recipes.json"
+    library_path.write_text(
+        json.dumps(
+            {
+                "data": [
+                    {
+                        "description": "Missing diameter cutter",
+                        "type": "flat end mill",
+                        "geometry": {
+                            "NOF": 2,
+                        },
+                    },
+                    {
+                        "description": "Metric ball end mill",
+                        "type": "ball end mill",
+                        "unit": "millimeters",
+                        "geometry": {
+                            "DC": 3.0,
+                            "LCF": 8.0,
+                            "NOF": 2,
+                            "LB": 12.0,
+                        },
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = recipe_main(
+        [
+            "--input",
+            str(library_path),
+            "--output",
+            str(output_path),
+            "--material",
+            "aluminum",
+            "--strategy",
+            "profile_finishing",
+            "--restarts",
+            "8",
+        ]
+    )
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+    assert exit_code == 0
+    assert len(payload["tools"]) == 1
+    assert payload["tools"][0]["tool"]["family"] == "ball_endmill"
+    assert len(payload["skipped_tools"]) == 1
+    assert "diameter" in payload["skipped_tools"][0]["reason"]

@@ -1,0 +1,554 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from .calculator import calculate, resolve_defaults
+from .models import Range, ToolProfile
+from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
+
+SCHEMA_VERSION = 1
+
+DEFAULT_MATERIALS = ["aluminum"]
+DEFAULT_STRATEGIES = ["adaptive_roughing", "profile_finishing"]
+SUPPORTED_TOOL_FAMILIES = {
+    "ball_endmill",
+    "bullnose_endmill",
+    "chamfer_mill",
+    "drill",
+    "flat_endmill",
+    "single_flute_endmill",
+    "spot_drill",
+}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Generate mymill feeds/speeds recipes from exported CAM tool-library data."
+    )
+    parser.add_argument(
+        "--input",
+        "-i",
+        default="-",
+        help="Tool library JSON file. Use '-' to read from stdin.",
+    )
+    parser.add_argument(
+        "--output",
+        "-o",
+        default="-",
+        help="Output recipe JSON file. Use '-' to write to stdout.",
+    )
+    parser.add_argument("--machine", default="mymill", help="Machine profile name or YAML path.")
+    parser.add_argument(
+        "--material",
+        "--materials",
+        action="append",
+        default=None,
+        help="Material profile name. May be repeated or comma-separated. Defaults to aluminum.",
+    )
+    parser.add_argument(
+        "--strategy",
+        "--strategies",
+        action="append",
+        default=None,
+        help="Strategy profile name. May be repeated or comma-separated. Defaults to adaptive_roughing,profile_finishing.",
+    )
+    parser.add_argument(
+        "--default-tool-material",
+        default="carbide",
+        choices=["carbide", "hss"],
+        help="Tool material to use when the library record does not specify one.",
+    )
+    parser.add_argument(
+        "--restarts",
+        type=int,
+        default=48,
+        help="Optimizer restarts per recipe.",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="Deterministic optimizer seed.",
+    )
+    parser.add_argument(
+        "--max-tools",
+        type=int,
+        default=None,
+        help="Optional limit for quick test runs.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        library = _read_json(args.input)
+        tools, skipped = _extract_tools(library, default_tool_material=args.default_tool_material)
+        if args.max_tools is not None:
+            tools = tools[: args.max_tools]
+
+        materials = [_load_material(name) for name in _split_csv_args(args.material, DEFAULT_MATERIALS)]
+        strategies = [_load_strategy(name) for name in _split_csv_args(args.strategy, DEFAULT_STRATEGIES)]
+        machine = load_machine_profile(args.machine)
+
+        payload = {
+            "ok": True,
+            "schema_version": SCHEMA_VERSION,
+            "command": "generate-recipes",
+            "machine": asdict(machine),
+            "materials": [material.name for material in materials],
+            "strategies": [strategy.name for strategy in strategies],
+            "envelope_policy": "diameter-scaled defaults from mymill_feeds.recipe_cli",
+            "tools": [
+                _recipe_payload(
+                    indexed_tool,
+                    machine=machine,
+                    materials=materials,
+                    strategies=strategies,
+                    seed=args.seed,
+                    restarts=args.restarts,
+                )
+                for indexed_tool in tools
+            ],
+            "skipped_tools": skipped,
+        }
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        payload = {
+            "ok": False,
+            "schema_version": SCHEMA_VERSION,
+            "command": "generate-recipes",
+            "error": {
+                "type": type(exc).__name__,
+                "message": str(exc),
+            },
+        }
+        _write_json(args.output, payload)
+        return 1
+
+    _write_json(args.output, payload)
+    return 0 if tools else 1
+
+
+def _read_json(path: str) -> Any:
+    if path == "-":
+        return json.loads(sys.stdin.read())
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _write_json(path: str, payload: dict[str, Any]) -> None:
+    data = json.dumps(payload, indent=2, sort_keys=True)
+    if path == "-":
+        print(data)
+        return
+    Path(path).write_text(f"{data}\n", encoding="utf-8")
+
+
+def _split_csv_args(values: list[str] | None, default: list[str]) -> list[str]:
+    if not values:
+        return default
+    result: list[str] = []
+    for value in values:
+        for item in value.split(","):
+            item = item.strip()
+            if item:
+                result.append(item)
+    return result or default
+
+
+def _load_material(name: str):
+    material = load_material_profile(name)
+    return material
+
+
+def _load_strategy(name: str):
+    strategy = load_strategy_profile(name)
+    return strategy
+
+
+def _extract_tools(library: Any, *, default_tool_material: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    records = list(_iter_tool_records(library))
+    tools: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for index, record in enumerate(records):
+        try:
+            tool, warnings = _tool_from_record(record, index=index, default_tool_material=default_tool_material)
+        except ValueError as exc:
+            skipped.append(
+                {
+                    "source_index": index,
+                    "reason": str(exc),
+                    "label": _record_label(record) if isinstance(record, dict) else "",
+                }
+            )
+            continue
+        tools.append(
+            {
+                "source_index": index,
+                "source_label": _record_label(record),
+                "tool": tool,
+                "warnings": warnings,
+            }
+        )
+    return tools, skipped
+
+
+def _iter_tool_records(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        records: list[dict[str, Any]] = []
+        for item in value:
+            records.extend(_iter_tool_records(item))
+        return records
+    if not isinstance(value, dict):
+        return []
+
+    if _looks_like_tool_record(value):
+        return [value]
+
+    for key in ("data", "tools", "items", "children"):
+        child = value.get(key)
+        if isinstance(child, dict):
+            if key == "tools" and all(isinstance(item, dict) for item in child.values()):
+                return list(child.values())
+            nested: list[dict[str, Any]] = []
+            for item in child.values():
+                nested.extend(_iter_tool_records(item))
+            if nested:
+                return nested
+        if isinstance(child, list):
+            nested = []
+            for item in child:
+                nested.extend(_iter_tool_records(item))
+            if nested:
+                return nested
+
+    return []
+
+
+def _looks_like_tool_record(record: dict[str, Any]) -> bool:
+    diameter = _first_number(record, ("diameter_mm", "diameter", "DC", "tool_diameter"))
+    flutes = _first_number(record, ("flutes", "number_of_flutes", "NOF", "flute_count"))
+    has_type = bool(_first_string(record, ("type", "tool_type", "family")))
+    has_geometry = isinstance(record.get("geometry"), dict)
+    return (diameter is not None and (flutes is not None or has_type)) or (has_type and has_geometry)
+
+
+def _tool_from_record(
+    record: dict[str, Any],
+    *,
+    index: int,
+    default_tool_material: str,
+) -> tuple[ToolProfile, list[str]]:
+    warnings: list[str] = []
+    unit_scale = _unit_scale(record)
+
+    diameter_mm = _scaled_required_number(
+        record,
+        ("diameter_mm", "diameter", "DC", "tool_diameter"),
+        unit_scale=unit_scale,
+        label="diameter",
+    )
+    flutes_value = _first_number(record, ("flutes", "number_of_flutes", "NOF", "flute_count"))
+    flutes = max(1, int(flutes_value or 2))
+    if flutes_value is None:
+        warnings.append("missing flute count; using 2 flutes")
+
+    flute_length_mm = _scaled_optional_number(
+        record,
+        ("flute_length_mm", "flute_length", "LCF", "length_of_cut"),
+        unit_scale=unit_scale,
+    )
+    stickout_mm = _scaled_optional_number(
+        record,
+        ("stickout_mm", "stickout", "LB", "length_below_holder", "body_length"),
+        unit_scale=unit_scale,
+    )
+    if stickout_mm is None:
+        stickout_mm = max(diameter_mm * 3.0, (flute_length_mm or diameter_mm) * 1.5)
+        warnings.append(f"missing stickout; using {stickout_mm:.3f} mm estimated stickout")
+
+    tool_material, material_was_defaulted = _tool_material(record, default_tool_material)
+    if material_was_defaulted:
+        warnings.append(f"tool material not specified clearly; using {default_tool_material}")
+
+    tool_type = " ".join(
+        item.lower()
+        for item in (
+            _first_string(record, ("type", "tool_type", "family")) or "",
+            _record_label(record),
+        )
+    )
+    corner_radius_mm = _scaled_optional_number(record, ("corner_radius_mm", "corner_radius", "RE"), unit_scale=unit_scale)
+    family = _family_from_type(tool_type, flutes=flutes, corner_radius_mm=corner_radius_mm)
+    ballnose = family == "ball_endmill"
+    helix_angle = _first_number(record, ("helix_angle_deg", "helix_angle", "SIG")) or 30.0
+
+    tool_number = _optional_int(_first_number(record, ("tool_number", "number", "toolNumber")))
+    name = _record_label(record) or f"Imported tool {index + 1}"
+    source_id = _first_string(record, ("guid", "id", "product-id", "product_id"))
+    tool_id = _slugify(source_id or name or f"imported_tool_{index + 1}")
+    if family not in SUPPORTED_TOOL_FAMILIES:
+        raise ValueError(f"unsupported tool family inferred from record: {family}")
+
+    return (
+        ToolProfile(
+            name=name,
+            description=_first_string(record, ("description", "comment")) or "",
+            tool_material=tool_material,
+            diameter_mm=diameter_mm,
+            flutes=flutes,
+            stickout_mm=stickout_mm,
+            flute_length_mm=flute_length_mm,
+            helix_angle_deg=float(helix_angle),
+            ballnose=ballnose,
+            max_deflection_mm=0.0254,
+            tool_id=tool_id,
+            tool_number=tool_number,
+            family=family,
+            status="draft",
+            manufacturer=_first_string(record, ("manufacturer", "vendor", "BMC")) or "",
+            product_name=_first_string(record, ("product_name", "product-id", "product_id")) or "",
+            coating=_first_string(record, ("coating", "TA")) or "",
+            source_label=name,
+            notes="Imported from CAM tool-library JSON.",
+            tags=("imported",),
+        ),
+        warnings,
+    )
+
+
+def _recipe_payload(
+    indexed_tool: dict[str, Any],
+    *,
+    machine,
+    materials,
+    strategies,
+    seed: int,
+    restarts: int,
+) -> dict[str, Any]:
+    tool = indexed_tool["tool"]
+    recipes = []
+    for material in materials:
+        for strategy in strategies:
+            doc_range, woc_range = _default_envelope(tool, strategy.name)
+            outcome = calculate(
+                machine,
+                tool,
+                material,
+                strategy,
+                doc_mm=doc_range,
+                woc_mm=woc_range,
+                surface_speed=_machine_limited_surface_speed(tool, machine, material, strategy),
+                seed=seed,
+                restarts=restarts,
+            )
+            recipe = {
+                "material": material.name,
+                "strategy": strategy.name,
+                "doc_mm": asdict(doc_range),
+                "woc_mm": asdict(woc_range),
+                "constraints": asdict(outcome.request.constraints),
+                "defaults": {name: asdict(resolution) for name, resolution in outcome.defaults.items()},
+                "ok": outcome.result is not None,
+                "result": outcome.result.as_dict() if outcome.result is not None else None,
+                "fusion_preset": None,
+            }
+            if outcome.result is None:
+                recipe["error"] = {
+                    "type": "NoValidCutError",
+                    "message": outcome.error or "no valid cut found",
+                    "best_attempt": outcome.best_attempt.as_dict() if outcome.best_attempt is not None else None,
+                }
+            else:
+                recipe["fusion_preset"] = _fusion_preset(tool, material.name, strategy.name, outcome.result)
+            recipes.append(recipe)
+
+    return {
+        "source_index": indexed_tool["source_index"],
+        "source_label": indexed_tool["source_label"],
+        "warnings": indexed_tool["warnings"],
+        "tool": asdict(tool),
+        "recipes": recipes,
+    }
+
+
+def _default_envelope(tool: ToolProfile, strategy_name: str) -> tuple[Range, Range]:
+    diameter = tool.diameter_mm
+    axial_limit = min(tool.stickout_mm * 0.75, tool.flute_length_mm or tool.stickout_mm)
+
+    if tool.family in {"drill", "spot_drill"}:
+        doc = min(axial_limit, diameter * (2.0 if tool.family == "drill" else 0.35))
+        return Range.fixed(max(0.1, doc)), Range.fixed(diameter)
+
+    strategy = strategy_name.lower()
+    if strategy == "adaptive_roughing":
+        return _doc_range(diameter * 0.5, diameter * 1.5, axial_limit), Range(diameter * 0.08, diameter * 0.2)
+    if strategy == "slotting":
+        return _doc_range(diameter * 0.2, diameter * 0.6, axial_limit), Range.fixed(diameter)
+    if strategy == "profile_finishing":
+        return _doc_range(diameter * 0.25, diameter * 1.0, axial_limit), Range(diameter * 0.02, diameter * 0.08)
+    if strategy == "pocket_finishing":
+        return _doc_range(diameter * 0.25, diameter * 0.75, axial_limit), Range(diameter * 0.03, diameter * 0.1)
+    if strategy == "facing":
+        return _doc_range(diameter * 0.02, diameter * 0.12, axial_limit), Range(diameter * 0.35, diameter * 0.75)
+    return _doc_range(diameter * 0.25, diameter * 0.75, axial_limit), Range(diameter * 0.15, diameter * 0.4)
+
+
+def _machine_limited_surface_speed(tool: ToolProfile, machine, material, strategy) -> Range | None:
+    defaults = resolve_defaults(machine, tool, material, strategy)
+    surface_speed = defaults["surface_speed"].final_range
+    max_reachable = 3.141592653589793 * tool.diameter_mm * machine.max_rpm / 1000.0
+    if max_reachable >= surface_speed.maximum:
+        return None
+    return Range(
+        minimum=min(surface_speed.minimum, max_reachable),
+        maximum=max(0.001, max_reachable),
+    )
+
+
+def _doc_range(minimum: float, maximum: float, axial_limit: float) -> Range:
+    capped_maximum = max(0.1, min(maximum, axial_limit))
+    capped_minimum = max(0.05, min(minimum, capped_maximum))
+    return Range(capped_minimum, capped_maximum)
+
+
+def _fusion_preset(tool: ToolProfile, material_name: str, strategy_name: str, result) -> dict[str, Any]:
+    return {
+        "name": f"mymill {material_name} {strategy_name}",
+        "description": (
+            f"Generated by mymill_feeds for {tool.name}: "
+            f"DOC {result.doc_mm:.3f} mm, WOC {result.woc_mm:.3f} mm."
+        ),
+        "spindle_speed_rpm": round(result.rpm, 1),
+        "cutting_feedrate_mm_min": round(result.feed_mm_min, 1),
+        "plunge_feedrate_mm_min": round(result.plunge_mm_min, 1),
+        "lead_in_feedrate_mm_min": round(result.feed_mm_min * 0.6, 1),
+        "lead_out_feedrate_mm_min": round(result.feed_mm_min * 0.6, 1),
+        "ramp_feedrate_mm_min": round(result.plunge_mm_min, 1),
+        "doc_mm": round(result.doc_mm, 4),
+        "woc_mm": round(result.woc_mm, 4),
+        "surface_speed_m_min": round(result.surface_speed_m_min, 4),
+        "chipload_mm": round(result.chipload_mm, 5),
+        "mrr_cm3_min": round(result.mrr_cm3_min, 4),
+        "power_kw": round(result.power_kw, 4),
+        "limiting_constraints": result.limiting_constraints,
+    }
+
+
+def _record_label(record: dict[str, Any]) -> str:
+    label = _first_string(record, ("name", "description", "comment", "product_name", "product-id", "product_id"))
+    if label:
+        return label
+    post = record.get("post-process") or record.get("postProcess")
+    if isinstance(post, dict):
+        return str(post.get("comment") or post.get("name") or "")
+    return ""
+
+
+def _tool_material(record: dict[str, Any], default_tool_material: str) -> tuple[str, bool]:
+    raw = (_first_string(record, ("tool_material", "material", "grade", "GRADE")) or "").lower()
+    if "hss" in raw or "high speed steel" in raw:
+        return "hss", False
+    if "carbide" in raw:
+        return "carbide", False
+    if raw in {"", "mill generic"}:
+        return default_tool_material, True
+    return default_tool_material, True
+
+
+def _family_from_type(tool_type: str, *, flutes: int, corner_radius_mm: float | None) -> str:
+    if "spot" in tool_type or "center drill" in tool_type:
+        return "spot_drill"
+    if "drill" in tool_type:
+        return "drill"
+    if "chamfer" in tool_type or "engraver" in tool_type or "v-bit" in tool_type:
+        return "chamfer_mill"
+    if "ball" in tool_type:
+        return "ball_endmill"
+    if "bull" in tool_type or (corner_radius_mm is not None and corner_radius_mm > 0):
+        return "bullnose_endmill"
+    if flutes == 1:
+        return "single_flute_endmill"
+    return "flat_endmill"
+
+
+def _unit_scale(record: dict[str, Any]) -> float:
+    raw = (_first_string(record, ("unit", "units")) or "").lower()
+    if raw in {"in", "inch", "inches"}:
+        return 25.4
+    return 1.0
+
+
+def _scaled_required_number(record: dict[str, Any], aliases: tuple[str, ...], *, unit_scale: float, label: str) -> float:
+    value = _first_number(record, aliases)
+    if value is None:
+        raise ValueError(f"missing required {label}")
+    return value * unit_scale
+
+
+def _scaled_optional_number(record: dict[str, Any], aliases: tuple[str, ...], *, unit_scale: float) -> float | None:
+    value = _first_number(record, aliases)
+    if value is None:
+        return None
+    return value * unit_scale
+
+
+def _first_number(record: dict[str, Any], aliases: tuple[str, ...]) -> float | None:
+    value = _first_value(record, aliases)
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _first_string(record: dict[str, Any], aliases: tuple[str, ...]) -> str | None:
+    value = _first_value(record, aliases)
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _first_value(record: dict[str, Any], aliases: tuple[str, ...]) -> Any:
+    for alias in aliases:
+        if alias in record:
+            return record[alias]
+    for container_name in ("geometry", "cutter", "post-process", "postProcess", "metadata"):
+        container = record.get(container_name)
+        if not isinstance(container, dict):
+            continue
+        for alias in aliases:
+            if alias in container:
+                return container[alias]
+    return None
+
+
+def _optional_int(value: float | None) -> int | None:
+    if value is None:
+        return None
+    return int(value)
+
+
+def _slugify(value: str) -> str:
+    chars: list[str] = []
+    previous_underscore = False
+    for char in value.lower():
+        if char.isalnum():
+            chars.append(char)
+            previous_underscore = False
+        elif not previous_underscore:
+            chars.append("_")
+            previous_underscore = True
+    return "".join(chars).strip("_") or "imported_tool"
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
