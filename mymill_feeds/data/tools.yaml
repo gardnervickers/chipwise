@@ -64,7 +64,7 @@ tools:
     product_name: '57723'
     product_url: ''
     coating: uncoated
-    tool_number: 11
+    tool_number: null
     source_label: 150 Series High-Speed Steel Jobber - Chicago Latrobe 57723
     tool_material: hss
     diameter_mm: 6.0

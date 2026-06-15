@@ -1,22 +1,4 @@
 tools:
-  11:
-    name: Chicago Latrobe 57723 6mm Drill
-    family: drill
-    tool_material: hss
-    flutes: 2
-    stickout_mm: 70.0
-    flute_length_mm: 70.0
-    helix_angle_deg: 30
-    max_deflection_mm: 0.08
-    tags: [drill, steel]
-    material_overrides:
-      a36_hot_rolled:
-        surface_speed_m_min:
-          min: 16.0221
-          max: 16.0221
-        chipload_mm:
-          min: 0.08235
-          max: 0.08235
   12:
     tool_material: carbide
     flutes: 2
@@ -224,24 +206,6 @@ tools:
         chipload_mm:
           min: 0.025
           max: 0.060
-  33:
-    name: Chicago Latrobe 57723 8mm Drill
-    family: drill
-    tool_material: hss
-    flutes: 2
-    stickout_mm: 70.0
-    flute_length_mm: 70.0
-    helix_angle_deg: 30
-    max_deflection_mm: 0.08
-    tags: [drill, steel]
-    material_overrides:
-      a36_hot_rolled:
-        surface_speed_m_min:
-          min: 16.0221
-          max: 16.0221
-        chipload_mm:
-          min: 0.1098
-          max: 0.1098
   32:
     tool_material: carbide
     flutes: 3

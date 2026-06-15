@@ -5,6 +5,8 @@ import json
 import sys
 from dataclasses import replace
 
+import pytest
+
 from mymill_feeds.agent_cli import main as agent_main
 from mymill_feeds.calculator import calculate
 from mymill_feeds.cli import main
@@ -119,12 +121,9 @@ def test_resolve_tool_by_number_uses_yaml_database_first() -> None:
     assert tool.tool_number == 22
 
 
-def test_resolve_drill_tool_by_number_uses_yaml_database() -> None:
-    tool = resolve_tool_by_number(11)
-
-    assert tool.tool_id == "chicago_latrobe_57723_6mm_drill"
-    assert tool.tool_number == 11
-    assert tool.family == "drill"
+def test_removed_drill_tool_number_is_not_resolved() -> None:
+    with pytest.raises(FileNotFoundError, match="tool T11 was not found"):
+        resolve_tool_by_number(11)
 
 
 def test_recommend_cut_with_derating_reduces_mrr() -> None:
@@ -234,7 +233,7 @@ def test_strategy_changes_adaptive_behavior_and_plunge() -> None:
 
 def test_drill_family_uses_feed_per_revolution_semantics() -> None:
     machine = load_machine_profile("pm728vt")
-    tool = resolve_tool_by_number(11)
+    tool = resolve_tool_by_id("chicago_latrobe_57723_6mm_drill")
     material = load_material_profile("a36_hot_rolled")
     strategy = load_strategy_profile("standard")
 
@@ -370,7 +369,7 @@ def test_cli_recommend_missing_metadata_fails_cleanly(capsys) -> None:
         [
             "recommend",
             "--tool-number",
-            "1",
+            "200",
             "--material",
             "aluminum",
             "--doc-mm",
