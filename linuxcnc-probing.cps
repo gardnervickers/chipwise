@@ -147,6 +147,22 @@ properties = {
     ],
     value      : "0",
     scope      : "post"
+  },
+  reverseAAxisOutput: {
+    title      : "Reverse A-axis output",
+    description: "Negates posted A-axis angles when the physical rotary turns opposite Fusion's machine direction.",
+    group      : "preferences",
+    type       : "boolean",
+    value      : false,
+    scope      : "post"
+  },
+  wrapAAxisOutputPositive: {
+    title      : "Wrap A-axis output positive",
+    description: "Outputs equivalent A-axis angles in the 0..360 degree range, for example A-90 becomes A270.",
+    group      : "preferences",
+    type       : "boolean",
+    value      : true,
+    scope      : "post"
   }
 };
 
@@ -281,6 +297,21 @@ function programHasProbeOperations() {
     }
   }
   return false;
+}
+
+function getAAxisOutputAngle(angle) {
+  angle = getProperty("reverseAAxisOutput") ? -angle : angle;
+  if (getProperty("wrapAAxisOutputPositive")) {
+    var fullTurn = Math.PI * 2;
+    angle = angle % fullTurn;
+    if (angle < 0) {
+      angle += fullTurn;
+    }
+    if (Math.abs(angle - fullTurn) < 1e-9) {
+      angle = 0;
+    }
+  }
+  return angle;
 }
 
 function onOpen() {
@@ -2430,7 +2461,7 @@ function positionABC(abc, force) {
   if (force) {
     forceABC();
   }
-  var a = aOutput.format(abc.x);
+  var a = aOutput.format(getAAxisOutputAngle(abc.x));
   var b = bOutput.format(abc.y);
   var c = cOutput.format(abc.z);
   if (a || b || c) {
@@ -2442,7 +2473,7 @@ function positionABC(abc, force) {
     gMotionModal.reset();
     writeBlock(gMotionModal.format(0), a, b, c);
     setCurrentABC(abc); // required for machine simulation
-    machineSimulation({a:abc.x, b:abc.y, c:abc.z, coordinates:MACHINE});
+    machineSimulation({a:getAAxisOutputAngle(abc.x), b:abc.y, c:abc.z, coordinates:MACHINE});
   }
 }
 // <<<<< INCLUDED FROM include_files/positionABC.cpi
@@ -2511,7 +2542,7 @@ function onRapid5D(_x, _y, _z, _a, _b, _c) {
   var x = xOutput.format(_x);
   var y = yOutput.format(_y);
   var z = zOutput.format(_z);
-  var a = currentSection.isOptimizedForMachine() ? aOutput.format(_a) : toolVectorOutputI.format(_a);
+  var a = currentSection.isOptimizedForMachine() ? aOutput.format(getAAxisOutputAngle(_a)) : toolVectorOutputI.format(_a);
   var b = currentSection.isOptimizedForMachine() ? bOutput.format(_b) : toolVectorOutputJ.format(_b);
   var c = currentSection.isOptimizedForMachine() ? cOutput.format(_c) : toolVectorOutputK.format(_c);
 
@@ -2533,7 +2564,7 @@ function onLinear5D(_x, _y, _z, _a, _b, _c, feed, feedMode) {
   var x = xOutput.format(_x);
   var y = yOutput.format(_y);
   var z = zOutput.format(_z);
-  var a = currentSection.isOptimizedForMachine() ? aOutput.format(_a) : toolVectorOutputI.format(_a);
+  var a = currentSection.isOptimizedForMachine() ? aOutput.format(getAAxisOutputAngle(_a)) : toolVectorOutputI.format(_a);
   var b = currentSection.isOptimizedForMachine() ? bOutput.format(_b) : toolVectorOutputJ.format(_b);
   var c = currentSection.isOptimizedForMachine() ? cOutput.format(_c) : toolVectorOutputK.format(_c);
   if (feedMode == FEED_INVERSE_TIME) {
@@ -2700,7 +2731,7 @@ function setWorkPlane(abc) {
           "I" + abcFormat.format(abc.x), "J" + abcFormat.format(abc.y), "K" + abcFormat.format(abc.z)
         ); // set frame
         writeBlock(gFormat.format(53.1)); // turn machine
-        machineSimulation({a:getCurrentABC().x, b:getCurrentABC().y, c:getCurrentABC().z, coordinates:MACHINE, eulerAngles:abc});
+        machineSimulation({a:getAAxisOutputAngle(getCurrentABC().x), b:getCurrentABC().y, c:getCurrentABC().z, coordinates:MACHINE, eulerAngles:abc});
       }
     } else {
       positionABC(abc, true);
