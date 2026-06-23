@@ -121,9 +121,9 @@ def test_resolve_tool_by_number_uses_yaml_database_first() -> None:
     assert tool.tool_number == 22
 
 
-def test_removed_drill_tool_number_is_not_resolved() -> None:
-    with pytest.raises(FileNotFoundError, match="tool T11 was not found"):
-        resolve_tool_by_number(11)
+def test_absent_tool_number_is_not_resolved() -> None:
+    with pytest.raises(FileNotFoundError, match="tool T9999 was not found"):
+        resolve_tool_by_number(9999)
 
 
 def test_recommend_cut_with_derating_reduces_mrr() -> None:
