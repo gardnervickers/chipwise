@@ -130,39 +130,6 @@ properties = {
     type       : "boolean",
     value      : true,
     scope      : "post"
-  },
-  probeInUseChannel: {
-    title      : "Probe in-use channel",
-    description: "Optional LinuxCNC motion digital output (1-6) asserted while probe macros run.",
-    group      : "probing",
-    type       : "enum",
-    values     : [
-      {title:"None", id:"0"},
-      {title:"Motion DOUT 0", id:"1"},
-      {title:"Motion DOUT 1", id:"2"},
-      {title:"Motion DOUT 2", id:"3"},
-      {title:"Motion DOUT 3", id:"4"},
-      {title:"Motion DOUT 4", id:"5"},
-      {title:"Motion DOUT 5", id:"6"}
-    ],
-    value      : "0",
-    scope      : "post"
-  },
-  reverseAAxisOutput: {
-    title      : "Reverse A-axis output",
-    description: "Negates posted A-axis angles when the physical rotary turns opposite Fusion's machine direction.",
-    group      : "preferences",
-    type       : "boolean",
-    value      : false,
-    scope      : "post"
-  },
-  wrapAAxisOutputPositive: {
-    title      : "Wrap A-axis output positive",
-    description: "Outputs equivalent A-axis angles in the 0..360 degree range, for example A-90 becomes A270.",
-    group      : "preferences",
-    type       : "boolean",
-    value      : true,
-    scope      : "post"
   }
 };
 
@@ -190,7 +157,6 @@ var toolFormat = createFormat({decimals:0});
 var rpmFormat = createFormat({decimals:0});
 var secFormat = createFormat({decimals:3, type:FORMAT_REAL}); // seconds - range 0.001-99999.999
 var taperFormat = createFormat({decimals:1, scale:DEG});
-var pFormat = createFormat({prefix:"P", decimals:0});
 var probeAngleFormat = createFormat({decimals:3, forceDecimal:true});
 var probe100Format = createFormat({decimals:3, zeropad:true, width:3, forceDecimal:true});
 
@@ -299,21 +265,6 @@ function programHasProbeOperations() {
   return false;
 }
 
-function getAAxisOutputAngle(angle) {
-  angle = getProperty("reverseAAxisOutput") ? -angle : angle;
-  if (getProperty("wrapAAxisOutputPositive")) {
-    var fullTurn = Math.PI * 2;
-    angle = angle % fullTurn;
-    if (angle < 0) {
-      angle += fullTurn;
-    }
-    if (Math.abs(angle - fullTurn) < 1e-9) {
-      angle = 0;
-    }
-  }
-  return angle;
-}
-
 function onOpen() {
   // define and enable machine configuration
   receivedMachineConfiguration = machineConfiguration.isReceived();
@@ -348,10 +299,10 @@ function onParameter(name, value) {
   case "probe-output-work-offset":
     if (inspectionRunning) {
       probeOutputWorkOffset = 1000;
-    } else if (value > PROBE_MAX_WORK_OFFSET) {
+    } else if (value <= 0 || value > PROBE_MAX_WORK_OFFSET) {
       error(localize("Probe output work offset out of range. This post supports G54..G59.3 only."));
     } else {
-      probeOutputWorkOffset = (value > 0) ? value : 1;
+      probeOutputWorkOffset = value;
     }
     break;
   case "display":
@@ -374,6 +325,7 @@ function doInspectionCommand(command) {
   case "off":
   case "end":
     inspectionRunning = false;
+    probeOutputWorkOffset = undefined;
     break;
   default:
     error("Unknown inspection command - " + command);
@@ -550,30 +502,6 @@ function isProbeCycle(cycleName) {
   return cycleName && (cycleName.indexOf("probing-") === 0);
 }
 
-function TurnOutputOn(channel) {
-  var channelNumber = parseInt(channel, 10);
-  if (!channelNumber) {
-    return;
-  }
-  if (channelNumber < 1 || channelNumber > 6) {
-    error(localize("This post is configured for LinuxCNC motion digital outputs P0..P5 only."));
-    return;
-  }
-  writeBlock("M64", pFormat.format(channelNumber - 1));
-}
-
-function TurnOutputOff(channel) {
-  var channelNumber = parseInt(channel, 10);
-  if (!channelNumber) {
-    return;
-  }
-  if (channelNumber < 1 || channelNumber > 6) {
-    error(localize("This post is configured for LinuxCNC motion digital outputs P0..P5 only."));
-    return;
-  }
-  writeBlock("M65", pFormat.format(channelNumber - 1));
-}
-
 function ShowProbeHeader() {
   if (isProbeOperation() && inspectionRunning) {
     var comment = getParameter("operation-comment", "Probe");
@@ -598,6 +526,16 @@ function getProbingArguments(cycle) {
     formatParameter(cycle.angleAskewAction == "stop-message" ? 1 : 0),
     formatParameter(cycle.printResults ? (xyzFormat.format(2 + cycle.incrementComponent)) : 0)
   ];
+}
+
+function validateProbeOutputWorkOffset() {
+  if (inspectionRunning) {
+    probeOutputWorkOffset = 1000;
+    return;
+  }
+  if (probeOutputWorkOffset === undefined) {
+    error(localize("Probe output work offset is missing. Select a G54..G59.3 output WCS for Fusion probing."));
+  }
 }
 
 function validatePositiveProbeValue(cycleType, label, value) {
@@ -702,9 +640,7 @@ function writeProbeMacroCall(x, y, z, F, cycleArgs) {
 
   writeComment(cycleType);
   ShowProbeHeader();
-  TurnOutputOn(getProperty("probeInUseChannel"));
   writeBlock.apply(undefined, args);
-  TurnOutputOff(getProperty("probeInUseChannel"));
 
   // Probing macros can leave modal state changed; force the next move to restate it.
   forceXYZ();
@@ -716,6 +652,7 @@ function emitProbeCycle(x, y, z, F) {
     return false;
   }
 
+  validateProbeOutputWorkOffset();
   validateProbeCycle(cycleType, cycle, tool);
 
   switch (cycleType) {
@@ -1152,7 +1089,7 @@ var optionalSection = false;
 var currentWorkOffset;
 var forceSpindleSpeed = false;
 var operationNeedsSafeStart = false; // used to convert blocks to optional for safeStartAllOperations
-var probeOutputWorkOffset = 1;
+var probeOutputWorkOffset = undefined;
 var inspectionRunning = false;
 var inspectPartno = 1;
 var inspectFeatureno = 1;
@@ -2461,7 +2398,7 @@ function positionABC(abc, force) {
   if (force) {
     forceABC();
   }
-  var a = aOutput.format(getAAxisOutputAngle(abc.x));
+  var a = aOutput.format(abc.x);
   var b = bOutput.format(abc.y);
   var c = cOutput.format(abc.z);
   if (a || b || c) {
@@ -2473,7 +2410,7 @@ function positionABC(abc, force) {
     gMotionModal.reset();
     writeBlock(gMotionModal.format(0), a, b, c);
     setCurrentABC(abc); // required for machine simulation
-    machineSimulation({a:getAAxisOutputAngle(abc.x), b:abc.y, c:abc.z, coordinates:MACHINE});
+    machineSimulation({a:abc.x, b:abc.y, c:abc.z, coordinates:MACHINE});
   }
 }
 // <<<<< INCLUDED FROM include_files/positionABC.cpi
@@ -2542,7 +2479,7 @@ function onRapid5D(_x, _y, _z, _a, _b, _c) {
   var x = xOutput.format(_x);
   var y = yOutput.format(_y);
   var z = zOutput.format(_z);
-  var a = currentSection.isOptimizedForMachine() ? aOutput.format(getAAxisOutputAngle(_a)) : toolVectorOutputI.format(_a);
+  var a = currentSection.isOptimizedForMachine() ? aOutput.format(_a) : toolVectorOutputI.format(_a);
   var b = currentSection.isOptimizedForMachine() ? bOutput.format(_b) : toolVectorOutputJ.format(_b);
   var c = currentSection.isOptimizedForMachine() ? cOutput.format(_c) : toolVectorOutputK.format(_c);
 
@@ -2564,7 +2501,7 @@ function onLinear5D(_x, _y, _z, _a, _b, _c, feed, feedMode) {
   var x = xOutput.format(_x);
   var y = yOutput.format(_y);
   var z = zOutput.format(_z);
-  var a = currentSection.isOptimizedForMachine() ? aOutput.format(getAAxisOutputAngle(_a)) : toolVectorOutputI.format(_a);
+  var a = currentSection.isOptimizedForMachine() ? aOutput.format(_a) : toolVectorOutputI.format(_a);
   var b = currentSection.isOptimizedForMachine() ? bOutput.format(_b) : toolVectorOutputJ.format(_b);
   var c = currentSection.isOptimizedForMachine() ? cOutput.format(_c) : toolVectorOutputK.format(_c);
   if (feedMode == FEED_INVERSE_TIME) {
@@ -2731,7 +2668,7 @@ function setWorkPlane(abc) {
           "I" + abcFormat.format(abc.x), "J" + abcFormat.format(abc.y), "K" + abcFormat.format(abc.z)
         ); // set frame
         writeBlock(gFormat.format(53.1)); // turn machine
-        machineSimulation({a:getAAxisOutputAngle(getCurrentABC().x), b:getCurrentABC().y, c:getCurrentABC().z, coordinates:MACHINE, eulerAngles:abc});
+        machineSimulation({a:getCurrentABC().x, b:getCurrentABC().y, c:getCurrentABC().z, coordinates:MACHINE, eulerAngles:abc});
       }
     } else {
       positionABC(abc, true);
