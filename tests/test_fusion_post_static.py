@@ -4,6 +4,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POST_PATH = REPO_ROOT / "linuxcnc-probing.cps"
 FUSION_PROBING_DIR = REPO_ROOT / "subroutines" / "fusion_probing"
+PROGRAM_COOLANT_PATH = REPO_ROOT / "subroutines" / "program_coolant.ngc"
 
 
 def test_fusion_probe_subroutines_do_not_use_cpp_comments():
@@ -45,3 +46,10 @@ def test_low_level_probe_moves_require_probe_ready_guard():
         text = (FUSION_PROBING_DIR / name).read_text()
         assert "o<f360_probe_ready> call" in text
         assert text.index("o<f360_probe_ready> call") < text.index("G38.2")
+
+
+def test_programmable_coolant_uses_applied_tool_offset_parameter():
+    text = PROGRAM_COOLANT_PATH.read_text()
+
+    assert "#<pc_tool_length> = #5083" in text
+    assert "#<pc_tool_length> = #5403" not in text
