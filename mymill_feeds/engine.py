@@ -71,10 +71,14 @@ def evaluate_cut(
     if drill_like:
         feed_mm_min = adjusted_chipload_mm * rpm
         plunge_mm_min = feed_mm_min * constraints.plunge_rate_scale
+        # Axial drilling removes a circular cross section, independent of hole
+        # depth. Without point geometry this is a full-engagement load estimate
+        # (an upper bound on removal rate during entry and spot drilling).
+        mrr_cm3_min = (feed_mm_min * math.pi * radius_mm**2) / 1000.0
     else:
         feed_mm_min = adjusted_chipload_mm * tool.flutes * rpm
         plunge_mm_min = rpm * chipload_mm * constraints.plunge_rate_scale
-    mrr_cm3_min = (feed_mm_min * woc_mm * doc_mm) / 1000.0
+        mrr_cm3_min = (feed_mm_min * woc_mm * doc_mm) / 1000.0
 
     helix_adjustment = 1.0 - (0.01 * (tool.helix_angle_deg - 14.0))
     unit_power_kw_per_cm3 = request.material.unit_power_kw_per_cm3_min * helix_adjustment
