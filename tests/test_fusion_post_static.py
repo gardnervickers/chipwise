@@ -37,10 +37,7 @@ def test_probe_output_wcs_must_be_explicit_for_non_inspection_probing():
 
 def test_low_level_probe_moves_require_probe_ready_guard():
     helper = (FUSION_PROBING_DIR / "f360_probe_ready.ngc").read_text()
-    assert "#3014" in helper
-    assert "#5400 NE #<probe_tool_number>" in helper
-    assert "#5410 LE 0" in helper
-    assert "#<_hal[motion.probe-input]>" in helper
+    assert "o<mymill_probe_ready> call" in helper
 
     for name in ("f360_probe_x.ngc", "f360_probe_y.ngc", "f360_probe_z.ngc", "f360_probe_xy.ngc"):
         text = (FUSION_PROBING_DIR / name).read_text()
