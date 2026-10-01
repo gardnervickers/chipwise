@@ -35,14 +35,14 @@ def test_probe_output_wcs_must_be_explicit_for_non_inspection_probing():
     assert "probeOutputWorkOffset = (value > 0) ? value : 1" not in post
 
 
-def test_low_level_probe_moves_require_probe_ready_guard():
+def test_low_level_probe_moves_use_native_probing_without_custom_preflight():
     helper = (FUSION_PROBING_DIR / "f360_probe_ready.ngc").read_text()
-    assert "o<mymill_probe_ready> call" in helper
+    assert " call" not in helper
 
     for name in ("f360_probe_x.ngc", "f360_probe_y.ngc", "f360_probe_z.ngc", "f360_probe_xy.ngc"):
         text = (FUSION_PROBING_DIR / name).read_text()
-        assert "o<f360_probe_ready> call" in text
-        assert text.index("o<f360_probe_ready> call") < text.index("G38.2")
+        assert "o<f360_probe_ready> call" not in text
+        assert "G38.2" in text
 
 
 def test_programmable_coolant_uses_applied_tool_offset_parameter():
