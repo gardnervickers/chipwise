@@ -6,7 +6,7 @@ from typing import Any
 
 import yaml
 
-from .profiles import repo_root
+from .profiles import config_root
 
 
 DEFAULT_SESSION_FILE = ".mymill-feeds-session.yaml"
@@ -34,7 +34,7 @@ class SessionState:
 
 
 def default_session_path() -> Path:
-    return repo_root() / DEFAULT_SESSION_FILE
+    return config_root() / DEFAULT_SESSION_FILE
 
 
 def load_session(path: Path | None = None) -> SessionState:

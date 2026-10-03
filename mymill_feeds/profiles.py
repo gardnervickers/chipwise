@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import configparser
+import os
 import re
 from importlib import resources
 from pathlib import Path
@@ -37,29 +38,38 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def config_root() -> Path:
+    """Optional external machine/catalog workspace; never inferred from a sibling checkout."""
+    value = os.environ.get("FUSION_CAM_CONFIG_ROOT")
+    return Path(value).expanduser().resolve() if value else repo_root()
+
+
 def default_machine_ini_path() -> Path:
-    return repo_root() / "mymill.ini"
+    return config_root() / "mymill.ini"
 
 
 def default_machine_calibration_path() -> Path:
-    return repo_root() / "mymill_feeds" / "data" / "mymill_calibration.yaml"
+    return config_root() / "mymill_feeds" / "data" / "mymill_calibration.yaml"
 
 
 def default_tool_table_path() -> Path:
-    return repo_root() / "tool.tbl"
+    return config_root() / "tool.tbl"
 
 
 def default_tool_database_path() -> Path:
-    return repo_root() / "mymill_feeds" / "data" / "tools.yaml"
+    return config_root() / "mymill_feeds" / "data" / "tools.yaml"
 
 
 def default_tool_metadata_path() -> Path:
-    return repo_root() / "mymill_feeds" / "data" / "tool_table_tools.yaml"
+    return config_root() / "mymill_feeds" / "data" / "tool_table_tools.yaml"
 
 
 def list_builtin_profiles(kind: str) -> list[str]:
     base = resources.files("mymill_feeds") / "profiles" / kind
-    return sorted(path.stem for path in base.iterdir() if path.suffix == ".yaml")
+    names = {path.stem for path in base.iterdir() if path.suffix == ".yaml"}
+    external = config_root() / "mymill_feeds" / "profiles" / kind
+    names.update(path.stem for path in external.glob("*.yaml"))
+    return sorted(names)
 
 
 def load_machine_profile(name_or_path: str) -> MachineProfile:
@@ -130,6 +140,10 @@ def load_machine_calibration(
 
 
 def default_constraints(machine: MachineProfile, tool: ToolProfile, material: MaterialProfile) -> tuple[Range, Range]:
+    if tool.family == "face_mill":
+        from .calculator import resolve_defaults
+        defaults = resolve_defaults(machine, tool, material, load_strategy_profile("standard"))
+        return defaults["surface_speed"].final_range, defaults["chipload"].final_range
     family = load_tool_family_profile(tool.family)
     family_adjustment = family.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
     tool_adjustment = tool.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
@@ -310,6 +324,9 @@ def load_tool_metadata(path: str | Path) -> dict[int, dict[str, Any]]:
 
 def _load_profile(kind: str, name_or_path: str) -> Any:
     path = Path(name_or_path)
+    external = config_root() / "mymill_feeds" / "profiles" / kind / f"{name_or_path}.yaml"
+    if not path.exists() and external.is_file():
+        path = external
     if path.exists():
         data = _load_yaml(path)
     else:

@@ -1,0 +1,18 @@
+name: cast_iron
+description: Generic starting values for gray cast iron and similar grades.
+unit_power_kw_per_cm3_min: 0.038000
+tooling:
+  hss:
+    surface_speed_m_min:
+      min: 15.0
+      max: 30.0
+    chipload_ratio:
+      min: 0.0015
+      max: 0.0030
+  carbide:
+    surface_speed_m_min:
+      min: 61.0
+      max: 122.0
+    chipload_ratio:
+      min: 0.0025
+      max: 0.0050

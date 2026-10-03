@@ -1,3 +1,5 @@
+> Run these commands from fusion-cam-tools. Set `FUSION_CAM_CONFIG_ROOT` to the mill configuration checkout; machine/catalog paths below are relative to that checkout, not this utility repository. See README.md.
+
 # Feeds And Speeds
 
 This repo now includes a local calculator at `mymill_feeds`.
@@ -152,4 +154,85 @@ cat fusion-tools.json | nix run .#mymill-fusion-recipes -- --input - --output -
 
 The output includes one `fusion_preset` object per valid tool/material/strategy combination with spindle speed, cutting feed, plunge feed, DOC, WOC, chipload, MRR, power, and limiting constraints. Incomplete tools are listed under `skipped_tools` with a reason so a bad library entry does not fail the whole batch.
 
-The importer is intentionally tolerant of Fusion-style JSON fields such as `data[]`, `geometry.DC`, `geometry.LCF`, `geometry.NOF`, `geometry.LB`, `post-process.number`, `description`, `type`, `unit`, and `GRADE`. Missing tool material defaults to carbide unless overridden with `--default-tool-material hss`.
+The importer is intentionally tolerant of Fusion-style JSON fields such as `data[]`, `geometry.DC`, `geometry.LCF`, `geometry.NOF`, `geometry.LB`, `post-process.number`, `description`, `type`, `unit`, and `BMC` (cutter material), with `GRADE` as a fallback. `SIG` is a drill-point angle and is never imported as helix angle. An explicit zero helix is preserved; a missing helix defaults to 30 degrees with a warning. Missing tool material defaults to carbide unless overridden with `--default-tool-material hss`.
+
+
+## Operation cutting-data add-in direction
+
+The existing `fusion_addins/MymillRecipeGenerator` is a generic recipe preview
+prototype. The intended replacement calculates cutting data for one operation,
+using its current engagement settings rather than choosing a generic
+geometry envelope from cutter diameter.
+
+The intended interaction is a compact persistent Fusion palette with the target
+operation, machine, material, an aggressiveness control, Calculate, and Apply.
+The aggressiveness control should choose within the tool/material chipload
+range and re-evaluate machine power, torque, feed and cutter-deflection limits;
+it must not simply multiply the final feed or relax machine limits. Initially,
+stepdown and stepover stay fixed at the operation's values. If those values do
+not admit a valid cut, show the limiting constraint instead of silently changing
+them. A later explicit option can recommend different engagement settings.
+
+Read the setup's Fusion machine and associate it with a calculator profile.
+Use exposed Fusion limits together with the profile's calibrated power/torque
+model and derating, taking the stricter limit where both describe the same
+quantity. If there is no known profile, require an explicit machine choice and
+remember it for the setup. The profile is an estimate of machine capability,
+not a prediction of chatter or workholding stiffness.
+
+The adapter must read evaluated CAM parameter values with correct API units,
+not parse numeric prefixes of expressions. For example, the current Fusion
+adapter document reports a 6.35 mm cutter as `tool_diameter.value.value = 0.635`
+and an 18 mm flute length as `1.8` (length values are in centimeters). Resolve
+actual below-holder reach separately from body length, axial stepdown and total
+feature depth. Surface-relative height offsets alone are not the feature depth.
+
+Start with a single saved 2D adaptive operation and verified tool geometry.
+Calculate from its actual optimal load and enabled stepdown, preview current
+and proposed cutting data, and apply only the fields shown in the preview.
+Invalidate the preview if its input snapshot changes before Apply. Unsupported
+strategies should be identified explicitly; bores need engagement and internal
+circular-feed handling, and face mills need appropriate insert geometry/modeling
+before they are added.
+
+A persistent palette is supported while Fusion commands are open:
+https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/Palettes_UM.htm
+The API exposes setup machines and stored operation parameters:
+https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/cam_Setup_machine.htm
+https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/CAMParameters_UM.htm
+
+Live access/UI experiment (2026-10-02) on the ER-M100 CAM document verified
+that a palette can read the operation's unsaved native-editor values. A spindle
+edit from 2000 to 2123 rpm was visible through `Operation.parameters` before
+OK. Adaptive optimal load changed from 1.302 to 1.111 mm and maximum stepdown
+from 3 to 2.222 mm were also visible before OK, in API centimeters.
+
+A palette HTML event wrote `tool_feedCutting.expression = "1037 mm/min"`
+while the native editor remained open. The visible cutting-feed field updated
+immediately, including in a second test with the Tool tab already displayed.
+Cancel restored the original RPM, feed, stepdown and optimal load. The linked
+lead-in, lead-out and transition feeds followed cutting feed automatically;
+the eventual Apply preview must show dependent changes and preserve formulas.
+All temporary panel/event handlers were removed after verification.
+
+Right-side palette docking was tested: the native CAM editor appears beside
+the docked panel. This provides a supported UI route for Calculate, the
+aggressiveness control, and Apply without a close/reopen cycle. Capture the
+operation from `activeSelections` before the native edit command starts, since
+selection becomes empty while editing. Treat the target as document-scoped and
+clear it when the editor ends or the document changes.
+
+The native `IronEditOperation` application starting/created events were
+observable, but attaching a `CommandDefinition.commandCreated` handler did not
+produce a native Command object. Adding a button inside the native editor is
+therefore not established; use the adjacent palette. New-operation creation,
+unsaved tool changes, full machine capability extraction, and calculator
+latency remain to be tested. The working access prototype did not calculate
+feeds or install a production add-in.
+
+Keep the calculator separate from the Fusion UI. It can run in the repo's Nix
+Python environment through a worker process, using a structured JSON request
+and response; Fusion API reads and writes stay on Fusion's main thread. This
+avoids a network service and avoids loading the calculator's YAML dependency
+into Fusion's embedded Python. Installation, calculation latency, and the remaining editor cases still
+need live Fusion testing before calling the replacement usable.

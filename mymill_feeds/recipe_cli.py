@@ -16,6 +16,7 @@ SCHEMA_VERSION = 1
 DEFAULT_MATERIALS = ["aluminum"]
 DEFAULT_STRATEGIES = ["adaptive_roughing", "profile_finishing"]
 SUPPORTED_TOOL_FAMILIES = {
+    "face_mill",
     "ball_endmill",
     "bullnose_endmill",
     "chamfer_mill",
@@ -287,7 +288,11 @@ def _tool_from_record(
     corner_radius_mm = _scaled_optional_number(record, ("corner_radius_mm", "corner_radius", "RE"), unit_scale=unit_scale)
     family = _family_from_type(tool_type, flutes=flutes, corner_radius_mm=corner_radius_mm)
     ballnose = family == "ball_endmill"
-    helix_angle = _first_number(record, ("helix_angle_deg", "helix_angle", "SIG")) or 30.0
+    # Fusion SIG is the drill-point angle, not the flute helix angle.
+    helix_angle = _first_number(record, ("helix_angle_deg", "helix_angle"))
+    if helix_angle is None:
+        helix_angle = 30.0
+        warnings.append("missing helix angle; using 30 degrees")
 
     tool_number = _optional_int(_first_number(record, ("tool_number", "number", "toolNumber")))
     name = _record_label(record) or f"Imported tool {index + 1}"
@@ -312,7 +317,7 @@ def _tool_from_record(
             tool_number=tool_number,
             family=family,
             status="draft",
-            manufacturer=_first_string(record, ("manufacturer", "vendor", "BMC")) or "",
+            manufacturer=_first_string(record, ("manufacturer", "vendor")) or "",
             product_name=_first_string(record, ("product_name", "product-id", "product_id")) or "",
             coating=_first_string(record, ("coating", "TA")) or "",
             source_label=name,
@@ -337,6 +342,18 @@ def _recipe_payload(
     for material in materials:
         for strategy in strategies:
             doc_range, woc_range = _default_envelope(tool, strategy.name)
+            if tool.family == "face_mill":
+                try:
+                    resolve_defaults(machine, tool, material, strategy)
+                except ValueError as exc:
+                    recipes.append({
+                        "material": material.name, "strategy": strategy.name,
+                        "doc_mm": asdict(doc_range), "woc_mm": asdict(woc_range),
+                        "constraints": None, "defaults": {}, "ok": False,
+                        "result": None, "fusion_preset": None,
+                        "error": {"type": "MissingCuttingData", "message": str(exc), "best_attempt": None},
+                    })
+                    continue
             outcome = calculate(
                 machine,
                 tool,
@@ -452,7 +469,7 @@ def _record_label(record: dict[str, Any]) -> str:
 
 
 def _tool_material(record: dict[str, Any], default_tool_material: str) -> tuple[str, bool]:
-    raw = (_first_string(record, ("tool_material", "material", "grade", "GRADE")) or "").lower()
+    raw = (_first_string(record, ("tool_material", "BMC", "material", "grade", "GRADE")) or "").lower()
     if "hss" in raw or "high speed steel" in raw:
         return "hss", False
     if "carbide" in raw:
@@ -463,6 +480,8 @@ def _tool_material(record: dict[str, Any], default_tool_material: str) -> tuple[
 
 
 def _family_from_type(tool_type: str, *, flutes: int, corner_radius_mm: float | None) -> str:
+    if "face mill" in tool_type or "face_mill" in tool_type or "facemill" in tool_type:
+        return "face_mill"
     if "spot" in tool_type or "center drill" in tool_type:
         return "spot_drill"
     if "drill" in tool_type:

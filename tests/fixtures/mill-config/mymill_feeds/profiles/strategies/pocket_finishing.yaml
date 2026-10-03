@@ -1,0 +1,6 @@
+name: pocket_finishing
+description: Light finishing passes in pockets with conservative feed per tooth and plunge.
+adaptive: false
+surface_speed_scale: 1.0
+chipload_scale: 0.5
+plunge_rate_scale: 0.4

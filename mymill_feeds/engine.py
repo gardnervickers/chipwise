@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import math
 import random
+from itertools import product
 from dataclasses import replace
 
-from .models import CutConstraints, CutResult, RecommendationRequest, ToolProfile
+from .models import CutConstraints, CutResult, FeedDiagnostics, RecommendationRequest, ToolProfile
 from .profiles import load_tool_family_profile
 
 TORQUE_CONSTANT = 9549.296585513721
@@ -16,6 +17,14 @@ DEFAULT_MODULUS_GPA = {
 
 class NoValidCutError(RuntimeError):
     def __init__(self, message: str, best_attempt: CutResult | None = None) -> None:
+        if best_attempt is not None and best_attempt.violations:
+            failures = ", ".join(sorted(best_attempt.violations))
+            message += f"; closest evaluated candidate violates: {failures}"
+            if "torque_max" in best_attempt.violations:
+                message += (
+                    f" (torque {best_attempt.torque_nm:.3f} N m required, "
+                    f"{best_attempt.available_torque_nm:.3f} N m available)"
+                )
         super().__init__(message)
         self.best_attempt = best_attempt
 
@@ -34,6 +43,25 @@ def evaluate_cut(
     family = load_tool_family_profile(tool.family)
     drill_like = family.geometry == "drill"
 
+    # Reject malformed angles instead of allowing a nonphysical load estimate
+    # to pass the upper-bound power/torque constraints. Zero is a valid helix.
+    if not math.isfinite(tool.helix_angle_deg) or not 0.0 <= tool.helix_angle_deg < 90.0:
+        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "helix_angle", 1.0)
+    unit_power = request.material.unit_power_kw_per_cm3_min
+    if not math.isfinite(unit_power) or unit_power <= 0:
+        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "unit_power", 1.0)
+
+    error = _input_error(request)
+    for name, value in {
+        "surface_speed_m_min": surface_speed_m_min, "chipload_mm": chipload_mm,
+        "woc_mm": woc_mm, "doc_mm": doc_mm,
+    }.items():
+        if not math.isfinite(value) or value <= 0:
+            error = name
+            break
+    if error:
+        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, error, 1.0)
+
     radius_mm = tool.diameter_mm / 2.0
     if radius_mm <= 0 or surface_speed_m_min <= 0:
         return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "geometry", 1.0)
@@ -51,9 +79,14 @@ def evaluate_cut(
         if (not tool.ballnose or doc_mm >= radius_mm)
         else min(1.0, math.sqrt(max(0.0, 1.0 - ((1.0 - (doc_mm / radius_mm)) ** 2))))
     )
+    radial_enabled = not drill_like and (
+        constraints.adaptive
+        if constraints.radial_chip_thinning is None
+        else constraints.radial_chip_thinning
+    )
     radial_factor = (
         1.0
-        if (drill_like or not constraints.adaptive or woc_mm >= effective_diameter_mm / 2.0)
+        if (not radial_enabled or woc_mm >= effective_diameter_mm / 2.0)
         else min(1.0, math.sqrt(max(0.0, 1.0 - ((1.0 - ((2.0 * woc_mm) / effective_diameter_mm)) ** 2))))
     )
     feed_factor = axial_factor * radial_factor
@@ -154,10 +187,23 @@ def evaluate_cut(
         constraint_utilization=constraint_utilization,
         limiting_constraints=limiting_constraints,
         score=score,
+        feed_diagnostics=FeedDiagnostics(
+            feed_per_revolution_mm=feed_mm_min / rpm,
+            feed_per_tooth_mm=None if drill_like else feed_mm_min / (rpm * tool.flutes),
+            radial_chip_thinning_enabled=radial_enabled,
+            radial_feed_multiplier=1.0 / radial_factor,
+            axial_feed_multiplier=1.0 / axial_factor,
+        ),
     )
 
 
 def recommend_cut(request: RecommendationRequest) -> CutResult:
+    error = _input_error(request)
+    if error:
+        raise NoValidCutError(
+            f"invalid input: {error}",
+            _invalid_result(**_fixed_point(request.constraints), key=error, penalty=1.0),
+        )
     rng = random.Random(request.seed)
     active_variables = _active_variables(request.constraints)
     fixed_point = _fixed_point(request.constraints)
@@ -171,10 +217,22 @@ def recommend_cut(request: RecommendationRequest) -> CutResult:
     best_result: CutResult | None = None
     best_invalid: CutResult | None = None
 
-    for _ in range(request.restarts):
-        start = _sample_valid_start(request, rng)
+    def starts():
+        yield from _boundary_starts(request)
+        for _ in range(request.restarts):
+            yield _sample_valid_start(request, rng)
+
+    for start in starts():
         if start is None:
             continue
+        initial = evaluate_cut(request, **start)
+        if not initial.valid:
+            if best_invalid is None or initial.score < best_invalid.score:
+                best_invalid = initial
+            continue
+        # Keep the feasible seed even if numerical optimization fails to improve it.
+        if best_result is None or initial.mrr_cm3_min > best_result.mrr_cm3_min:
+            best_result = initial
         vector = [start[name] for name in active_variables]
         best_score = _amoeba(active_variables, vector, request, fixed_point)
         candidate = _vector_to_result(active_variables, vector, request, fixed_point)
@@ -197,6 +255,55 @@ def recommend_cut(request: RecommendationRequest) -> CutResult:
         raise NoValidCutError("no valid cut found for the requested machine/tool/material envelope", best_invalid)
 
     return best_result
+
+
+def _input_error(request: RecommendationRequest) -> str | None:
+    if request.constraints.radial_chip_thinning is not None and type(request.constraints.radial_chip_thinning) is not bool:
+        return "radial_chip_thinning must be a boolean or None"
+    for name in ("surface_speed_m_min", "chipload_mm", "woc_mm", "doc_mm"):
+        bounds = getattr(request.constraints, name)
+        if any(not math.isfinite(v) or v <= 0 for v in (bounds.minimum, bounds.maximum)):
+            return name
+    for prefix, obj, names in (
+        ("tool", request.tool, ("diameter_mm", "flutes", "stickout_mm", "max_deflection_mm")),
+        ("machine", request.machine, ("min_rpm", "max_rpm", "peak_torque_rpm",
+                                      "max_feed_mm_min", "spindle_power_kw", "power_scale", "torque_scale")),
+        ("constraints", request.constraints, ("plunge_rate_scale",)),
+    ):
+        for name in names:
+            value = getattr(obj, name)
+            if not math.isfinite(value) or value <= 0:
+                return f"{prefix}.{name}"
+    for name, value in (
+        ("tool.modulus_gpa", request.tool.modulus_gpa),
+        ("tool.flute_length_mm", request.tool.flute_length_mm),
+        ("constraints.max_deflection_mm", request.constraints.max_deflection_mm),
+    ):
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            return name
+    return None
+
+
+def _boundary_starts(request: RecommendationRequest):
+    """Check deterministic engagement points at the actual spindle-speed bounds.
+
+    This supplements the stochastic search; it is not a global optimality proof.
+    Recompute effective diameter per DOC so ballnose RPM limits are respected.
+    """
+    c, tool, machine = request.constraints, request.tool, request.machine
+    def samples(bounds):
+        return sorted({bounds.minimum, bounds.midpoint, bounds.maximum})
+
+    for doc, woc, chip in product(samples(c.doc_mm), samples(c.woc_mm), samples(c.chipload_mm)):
+        diameter = tool.diameter_mm
+        if tool.ballnose and doc < diameter / 2:
+            diameter = 2 * math.sqrt(doc * (diameter - doc))
+        low = max(c.surface_speed_m_min.minimum, machine.min_rpm * math.pi * diameter / 1000)
+        high = min(c.surface_speed_m_min.maximum, machine.max_rpm * math.pi * diameter / 1000)
+        if low > high:
+            continue
+        for speed in sorted({low, (low + high) / 2, high}):
+            yield dict(surface_speed_m_min=speed, chipload_mm=chip, woc_mm=woc, doc_mm=doc)
 
 
 def _normalized_tool(tool: ToolProfile) -> ToolProfile:

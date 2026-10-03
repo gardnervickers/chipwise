@@ -20,7 +20,7 @@ By default it does not modify anything. If `Apply to selected operation after co
 
 ## Install For Testing
 
-Copy or symlink this directory into Fusion's add-ins folder, then load it from `Utilities -> Add-ins -> Scripts and Add-ins`.
+Run `python3 scripts/install_fusion_addins.py --config-root /path/to/mymill` from the repository root, then load it from `Utilities -> Add-ins -> Scripts and Add-ins`. The shared installer registers both add-ins and saves the external configuration path; a standalone copy does not preserve the repository path.
 
 On macOS the folder is usually:
 

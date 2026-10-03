@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+from pathlib import Path
 from dataclasses import replace
 
 import pytest
@@ -10,9 +11,9 @@ import pytest
 from mymill_feeds.agent_cli import main as agent_main
 from mymill_feeds.calculator import calculate
 from mymill_feeds.cli import main
-from mymill_feeds.engine import recommend_cut
+from mymill_feeds.engine import evaluate_cut, recommend_cut
 from mymill_feeds.models import CutConstraints, RecommendationRequest, Range
-from mymill_feeds.recipe_cli import main as recipe_main
+from mymill_feeds.recipe_cli import _tool_from_record, main as recipe_main
 from mymill_feeds.profiles import (
     default_constraints,
     default_machine_calibration_path,
@@ -31,7 +32,7 @@ from mymill_feeds.profiles import (
 
 
 def test_parse_tool_table_returns_known_live_tool() -> None:
-    entries = parse_tool_table("/Users/gardnervickers/src/github.com/gardnervickers/mymill/tool.tbl")
+    entries = parse_tool_table(Path(__file__).parent / "fixtures/mill-config/tool.tbl")
 
     tool_22 = next(entry for entry in entries if entry.tool_number == 22)
 
@@ -40,7 +41,7 @@ def test_parse_tool_table_returns_known_live_tool() -> None:
 
 
 def test_load_tool_database_returns_seeded_tool() -> None:
-    tools = load_tool_database("/Users/gardnervickers/src/github.com/gardnervickers/mymill/mymill_feeds/data/tools.yaml")
+    tools = load_tool_database(Path(__file__).parent / "fixtures/mill-config/mymill_feeds/data/tools.yaml")
 
     tool = tools["speed_tiger_1_4_3fl"]
 
@@ -542,3 +543,138 @@ def test_recipe_cli_reports_skipped_tools_without_failing_batch(tmp_path: Path) 
     assert payload["tools"][0]["tool"]["family"] == "ball_endmill"
     assert len(payload["skipped_tools"]) == 1
     assert "diameter" in payload["skipped_tools"][0]["reason"]
+
+
+@pytest.mark.parametrize("tool_type", ["drill", "flat end mill"])
+def test_fusion_bmc_material_and_drill_point_are_imported_correctly(tool_type: str) -> None:
+    tool, warnings = _tool_from_record(
+        {
+            "description": "HSS cutter",
+            "type": tool_type,
+            "unit": "millimeters",
+            "BMC": "hss",
+            "GRADE": "Mill Generic",
+            "geometry": {"DC": 6.5, "NOF": 2, "LCF": 18, "LB": 25, "SIG": 118},
+        },
+        index=0,
+        default_tool_material="carbide",
+    )
+    assert tool.tool_material == "hss"
+    assert tool.manufacturer == ""
+    assert tool.helix_angle_deg == 30.0
+    assert not any("tool material" in warning for warning in warnings)
+    assert any("missing helix" in warning for warning in warnings)
+    request = RecommendationRequest(
+        machine=load_machine_profile("mymill"), tool=tool,
+        material=load_material_profile("aluminum"),
+        constraints=CutConstraints(Range.fixed(1), Range.fixed(6.5), Range.fixed(60), Range.fixed(.05)),
+    )
+    result = evaluate_cut(request, surface_speed_m_min=60, chipload_mm=.05, woc_mm=6.5, doc_mm=1)
+    assert result.power_kw > 0
+    assert result.torque_nm > 0
+    assert result.cutting_force_n > 0
+
+
+@pytest.mark.parametrize("helix", [0.0, 45.0])
+def test_fusion_explicit_helix_is_preserved(helix: float) -> None:
+    tool, warnings = _tool_from_record(
+        {"type": "flat end mill", "diameter_mm": 6, "flutes": 2,
+         "stickout_mm": 20, "helix_angle_deg": helix, "BMC": "carbide"},
+        index=0, default_tool_material="hss",
+    )
+    assert tool.helix_angle_deg == helix
+    assert tool.tool_material == "carbide"
+    assert not any("helix" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize("helix", [-1.0, 90.0, 118.0, float("nan"), float("inf")])
+def test_engine_rejects_invalid_helix_angles(helix: float) -> None:
+    tool = replace(load_tool_profile("hss_3_8_3fl"), helix_angle_deg=helix)
+    request = RecommendationRequest(
+        machine=load_machine_profile("mymill"), tool=tool,
+        material=load_material_profile("aluminum"),
+        constraints=CutConstraints(Range.fixed(1), Range.fixed(1), Range.fixed(60), Range.fixed(.01)),
+    )
+    result = evaluate_cut(request, surface_speed_m_min=60, chipload_mm=.01, woc_mm=1, doc_mm=1)
+    assert not result.valid
+    assert "helix_angle" in result.violations
+    assert result.power_kw == 0
+
+
+@pytest.mark.parametrize("unit_power", [-1.0, 0.0, float("nan"), float("inf")])
+def test_engine_rejects_nonphysical_unit_power(unit_power: float) -> None:
+    request = RecommendationRequest(
+        machine=load_machine_profile("mymill"), tool=load_tool_profile("hss_3_8_3fl"),
+        material=replace(load_material_profile("aluminum"), unit_power_kw_per_cm3_min=unit_power),
+        constraints=CutConstraints(Range.fixed(1), Range.fixed(1), Range.fixed(60), Range.fixed(.01)),
+    )
+    result = evaluate_cut(request, surface_speed_m_min=60, chipload_mm=.01, woc_mm=1, doc_mm=1)
+    assert not result.valid
+    assert "unit_power" in result.violations
+
+
+def _math_review_request() -> RecommendationRequest:
+    return RecommendationRequest(
+        machine=load_machine_profile("mymill"),
+        tool=resolve_tool_by_id("speed_tiger_1_4_3fl"),
+        material=load_material_profile("aluminum"),
+        constraints=CutConstraints(Range.fixed(2), Range.fixed(1), Range.fixed(70), Range.fixed(.025), adaptive=True),
+    )
+
+
+@pytest.mark.parametrize("name", ["surface_speed_m_min", "chipload_mm", "woc_mm", "doc_mm"])
+@pytest.mark.parametrize("value", [-.025, 0, float("nan"), float("inf")])
+def test_nonphysical_cut_inputs_are_rejected(name, value):
+    from mymill_feeds.engine import NoValidCutError
+    request = _math_review_request()
+    point = dict(surface_speed_m_min=70, chipload_mm=.025, woc_mm=1, doc_mm=2)
+    point[name] = value
+    assert not evaluate_cut(request, **point).valid
+    request = replace(request, constraints=replace(request.constraints, **{name: Range.fixed(value)}))
+    with pytest.raises(NoValidCutError, match="invalid input"):
+        recommend_cut(request)
+
+
+@pytest.mark.parametrize("group,name", [
+    ("tool", "diameter_mm"), ("tool", "stickout_mm"), ("tool", "flutes"),
+    ("tool", "modulus_gpa"), ("tool", "flute_length_mm"),
+    ("machine", "peak_torque_rpm"), ("machine", "max_feed_mm_min"),
+    ("machine", "power_scale"), ("constraints", "max_deflection_mm"),
+])
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf")])
+def test_nonphysical_profile_inputs_are_rejected(group, name, value):
+    request = _math_review_request()
+    request = replace(request, **{group: replace(getattr(request, group), **{name: value})})
+    result = evaluate_cut(request, surface_speed_m_min=70, chipload_mm=.025, woc_mm=1, doc_mm=2)
+    assert not result.valid
+    assert f"{group}.{name}" in result.violations
+
+
+@pytest.mark.parametrize("ballnose", [False, True])
+@pytest.mark.parametrize("boundary", ["min", "max"])
+def test_solver_finds_narrow_rpm_feasible_interval_without_random_starts(ballnose, boundary):
+    import math
+    request = _math_review_request()
+    tool = replace(request.tool, ballnose=ballnose)
+    diameter = 2 * math.sqrt(2 * (tool.diameter_mm - 2)) if ballnose else tool.diameter_mm
+    if boundary == "max":
+        speed = request.machine.max_rpm * math.pi * diameter / 1000
+        bounds = Range(speed - 1e-6, 200)
+    else:
+        speed = request.machine.min_rpm * math.pi * diameter / 1000
+        bounds = Range(1, speed + 1e-6)
+    request = replace(request, tool=tool, restarts=0,
+                      constraints=replace(request.constraints, surface_speed_m_min=bounds))
+    result = recommend_cut(request)
+    assert result.valid
+    assert request.machine.min_rpm <= result.rpm <= request.machine.max_rpm
+    assert bounds.contains(result.surface_speed_m_min)
+
+
+def test_deterministic_search_does_not_relax_impossible_rpm_range():
+    from mymill_feeds.engine import NoValidCutError
+    request = _math_review_request()
+    request = replace(request, restarts=0,
+                      constraints=replace(request.constraints, surface_speed_m_min=Range(200, 300)))
+    with pytest.raises(NoValidCutError):
+        recommend_cut(request)

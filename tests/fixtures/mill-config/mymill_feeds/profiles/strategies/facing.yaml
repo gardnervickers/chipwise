@@ -1,0 +1,6 @@
+name: facing
+description: Broad, shallow facing cuts with a conservative plunge recommendation.
+adaptive: false
+surface_speed_scale: 0.95
+chipload_scale: 0.9
+plunge_rate_scale: 0.5

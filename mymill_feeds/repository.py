@@ -25,7 +25,7 @@ from .profiles import (
     _build_tool_family_profile,
     _parse_material_adjustments,
     _parse_material_overrides,
-    repo_root,
+    config_root,
 )
 
 
@@ -46,7 +46,7 @@ class ReferentialIntegrityError(RepositoryError):
 
 class YamlRepository:
     def __init__(self, root: Path | None = None) -> None:
-        self.root = root or repo_root()
+        self.root = root or config_root()
         self.profile_root = self.root / "mymill_feeds" / "profiles"
         self.tool_database_path = self.root / "mymill_feeds" / "data" / "tools.yaml"
 

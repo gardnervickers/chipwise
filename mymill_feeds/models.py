@@ -130,6 +130,8 @@ class CutConstraints:
     adaptive: bool = False
     plunge_rate_scale: float = 1.0
     max_deflection_mm: float | None = None
+    # None preserves legacy strategy behavior. False lets CAM own radial correction.
+    radial_chip_thinning: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +173,17 @@ class ToolCatalogEntry:
 
 
 @dataclass(frozen=True)
+class FeedDiagnostics:
+    """Programmed advance and applied multipliers, separate from input chipload."""
+
+    feed_per_revolution_mm: float
+    feed_per_tooth_mm: float | None
+    radial_chip_thinning_enabled: bool
+    radial_feed_multiplier: float
+    axial_feed_multiplier: float
+
+
+@dataclass(frozen=True)
 class CutResult:
     rpm: float
     feed_mm_min: float
@@ -196,6 +209,7 @@ class CutResult:
     constraint_utilization: dict[str, float] = field(default_factory=dict)
     limiting_constraints: list[str] = field(default_factory=list)
     score: float = 0.0
+    feed_diagnostics: FeedDiagnostics | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -12,7 +12,7 @@ from mymill_feeds.session import SessionState, load_session, save_session
 from mymill_feeds.tui import CalculatorPane, MaterialEditor, MymillFeedsTui, ToolEditor, ToolFamilyEditor
 
 
-REPO_ROOT = Path("/Users/gardnervickers/src/github.com/gardnervickers/mymill")
+REPO_ROOT = Path(__file__).parent / "fixtures/mill-config"
 
 
 def _workspace_copy(tmp_path: Path) -> Path:

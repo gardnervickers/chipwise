@@ -28,9 +28,12 @@ class DefaultResolution:
     tool_scale: float
     strategy_scale: float
     exact_override: Range | None
+    input_source: str = "profile"
 
     @property
     def summary(self) -> str:
+        if self.input_source == "explicit":
+            return "explicit cutting data"
         parts = [f"material {self.material_name}/{self.tool_material}"]
         if self.exact_override is not None:
             parts.append("exact tool override")
@@ -58,7 +61,34 @@ def resolve_defaults(
     tool: ToolProfile,
     material: MaterialProfile,
     strategy: StrategyProfile,
+    *,
+    surface_speed: Range | None = None,
+    chipload: Range | None = None,
 ) -> dict[str, DefaultResolution]:
+    if tool.family == "face_mill":
+        override = tool.material_overrides.get(material.name.lower())
+        result = {}
+        for key, label, explicit, stored, scale in (
+            ("surface_speed", "Surface Speed", surface_speed,
+             override.surface_speed_m_min if override else None, strategy.surface_speed_scale),
+            ("chipload", "Chipload", chipload,
+             override.chipload_mm if override else None, strategy.chipload_scale),
+        ):
+            value = explicit if explicit is not None else stored
+            if value is None:
+                raise ValueError(
+                    f"face mill requires explicit {key} or a tool-specific material override; "
+                    "generic end-mill defaults are not applicable"
+                )
+            result[key] = DefaultResolution(
+                label=label, base_range=value,
+                final_range=value if explicit is not None else _scale_range(value, scale),
+                material_name=material.name, tool_material=tool.tool_material,
+                family_scale=1.0, tool_scale=1.0,
+                strategy_scale=1.0 if explicit is not None else scale,
+                exact_override=stored, input_source="explicit" if explicit is not None else "profile",
+            )
+        return result
     family = load_tool_family_profile(tool.family)
     family_adjustment = family.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
     tool_adjustment = tool.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
@@ -128,10 +158,11 @@ def calculate(
     rpm_cap: float | None = None,
     seed: int = 0,
     restarts: int = 48,
+    radial_chip_thinning: bool | None = None,
 ) -> CalculationOutcome:
     if rpm_cap is not None:
         machine = replace(machine, max_rpm=min(machine.max_rpm, rpm_cap))
-    defaults = resolve_defaults(machine, tool, material, strategy)
+    defaults = resolve_defaults(machine, tool, material, strategy, surface_speed=surface_speed, chipload=chipload)
     resolved_surface = surface_speed or defaults["surface_speed"].final_range
     resolved_chipload = chipload or defaults["chipload"].final_range
     constraints = CutConstraints(
@@ -141,7 +172,8 @@ def calculate(
         chipload_mm=resolved_chipload,
         adaptive=strategy.adaptive,
         plunge_rate_scale=strategy.plunge_rate_scale,
-        max_deflection_mm=max_deflection_mm or tool.max_deflection_mm,
+        max_deflection_mm=tool.max_deflection_mm if max_deflection_mm is None else max_deflection_mm,
+        radial_chip_thinning=radial_chip_thinning,
     )
     request = RecommendationRequest(
         machine=machine,

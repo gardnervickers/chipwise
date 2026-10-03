@@ -1,0 +1,11 @@
+name: hss_3_8_3fl
+description: Generic 3/8 inch HSS 3 flute end mill.
+tool_material: hss
+diameter_mm: 9.525
+flutes: 3
+stickout_mm: 22.86
+flute_length_mm: 19.05
+helix_angle_deg: 30
+modulus_gpa: 186
+ballnose: false
+max_deflection_mm: 0.0254

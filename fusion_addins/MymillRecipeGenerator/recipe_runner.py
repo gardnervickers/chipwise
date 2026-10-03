@@ -126,6 +126,11 @@ def run_recipe_generator(
         restarts=restarts,
     )
     env = os.environ.copy()
+    local_config = repo / "fusion_addins" / "MymillRecipeGenerator" / "runtime.json"
+    if local_config.is_file():
+        config = json.loads(local_config.read_text())
+        if config.get("config_root"):
+            env["FUSION_CAM_CONFIG_ROOT"] = config["config_root"]
     for key in (
         "PYTHONHOME",
         "PYTHONPATH",

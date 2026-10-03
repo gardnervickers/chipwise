@@ -1,0 +1,7 @@
+name: single_flute_endmill
+geometry: flat
+description: Single-flute end mills tuned for lighter radial engagement and higher chipload per tooth.
+material_adjustments:
+  aluminum:
+    surface_speed_scale: 1.0
+    chipload_scale: 1.2

@@ -1,0 +1,7 @@
+name: flat_endmill
+geometry: flat
+description: General-purpose flat end mills.
+material_adjustments:
+  aluminum:
+    surface_speed_scale: 1.0
+    chipload_scale: 1.0

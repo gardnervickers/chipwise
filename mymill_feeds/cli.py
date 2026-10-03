@@ -163,9 +163,24 @@ def _run_recommend(args: argparse.Namespace) -> int:
     if args.max_rpm is not None:
         machine = replace(machine, max_rpm=args.max_rpm)
 
-    default_surface_speed, default_chipload = default_constraints(machine, tool, material)
-    default_surface_speed = _scale_range(default_surface_speed, strategy.surface_speed_scale)
-    default_chipload = _scale_range(default_chipload, strategy.chipload_scale)
+    if tool.family == "face_mill":
+        from .calculator import resolve_defaults
+        explicit_surface = (
+            Range(args.surface_speed_min_m_min, args.surface_speed_max_m_min)
+            if args.surface_speed_min_m_min is not None and args.surface_speed_max_m_min is not None else None
+        )
+        explicit_chip = (
+            Range(args.chipload_min_mm, args.chipload_max_mm)
+            if args.chipload_min_mm is not None and args.chipload_max_mm is not None else None
+        )
+        defaults = resolve_defaults(machine, tool, material, strategy,
+                                    surface_speed=explicit_surface, chipload=explicit_chip)
+        default_surface_speed = defaults["surface_speed"].final_range
+        default_chipload = defaults["chipload"].final_range
+    else:
+        default_surface_speed, default_chipload = default_constraints(machine, tool, material)
+        default_surface_speed = _scale_range(default_surface_speed, strategy.surface_speed_scale)
+        default_chipload = _scale_range(default_chipload, strategy.chipload_scale)
     constraints = CutConstraints(
         doc_mm=_range_from_args(args.doc_mm, args.doc_min_mm, args.doc_max_mm, "DOC"),
         woc_mm=_range_from_args(args.woc_mm, args.woc_min_mm, args.woc_max_mm, "WOC"),
