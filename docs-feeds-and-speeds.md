@@ -45,8 +45,8 @@ If you want to import limits from LinuxCNC for comparison or one-off runs, you c
 
 ```sh
 nix run .#mymill-feeds -- recommend \
-  --machine-ini ./mymill.ini \
-  --machine-calibration ./mymill_feeds/data/mymill_calibration.yaml \
+  --machine-ini "$FUSION_CAM_CONFIG_ROOT/mymill.ini" \
+  --machine-calibration "$FUSION_CAM_CONFIG_ROOT/mymill_feeds/data/mymill_calibration.yaml" \
   --tool-id speed_tiger_1_4_3fl \
   --material aluminum \
   --doc-mm 3.0 \

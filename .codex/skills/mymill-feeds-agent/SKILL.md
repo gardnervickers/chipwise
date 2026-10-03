@@ -9,7 +9,7 @@ Use this skill when the task is to inspect the calculator data or compute feeds 
 
 ## Quick Start
 
-Run from the repo root. Prefer the packaged entrypoint:
+Run from the fusion-cam-tools repository root. For the local mill and catalog, first set `FUSION_CAM_CONFIG_ROOT=/Users/gardnervickers/src/github.com/gardnervickers/mymill`; machine-specific configuration remains in that checkout. Prefer the packaged entrypoint:
 
 ```sh
 nix run .#mymill-feeds-agent -- list-tools
