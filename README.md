@@ -5,6 +5,7 @@ Feeds-and-speeds calculations, tool catalogs, and Fusion CAM add-ins, extracted 
 - `mymill_feeds/`: reusable engine, profile loaders, JSON/terminal interfaces, and catalog editor.
 - `fusion_addins/MymillCuttingData/`: cutting-data palette for an open operation.
 - `fusion_addins/MymillRecipeGenerator/`: recipe preview and explicit operation updates.
+- `posts/linuxcnc/`: LinuxCNC Fusion post, installation notes, and known-issue review.
 - `scripts/`: shared installation tooling.
 - `docs/feeds/`: calculation contracts and research.
 - `tests/`: engine, adapter, and UI tests with frozen offline fixtures.
