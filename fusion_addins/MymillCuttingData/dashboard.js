@@ -44,7 +44,7 @@ function metrics(c,s){
  const big=[[c.capabilities?.css?'RPM cap':'RPM',0],[c.operation.strategy==='drill'?'Plunge · '+feedUnit:'Feed · '+feedUnit,1]].map(([label,i])=>
   '<div class="output"><div class="value">'+(W.changed(was[i],v[i])?'<span class="from" title="Current value in Fusion">'+esc(show(was[i],i))+'</span><span class="arrow" aria-label="changes to">→</span>':'')+'<span class="number">'+show(v[i],i)+'</span></div><div class="caption">'+esc(label)+'</div></div>').join('');
  const chips=[];
- const passLabel=i=>base?(p[i-2]?.label||''):i===2?(c.operation.strategy==='bore'?'Pitch':'Stepdown'):'WOC';
+ const passLabel=i=>base?(p[i-2]?.label||''):i===2?(['bore','thread'].includes(c.operation.strategy)?'Pitch':'Stepdown'):(c.operation.strategy==='thread'?'Radial/pass':'WOC');
  for(const i of [2,3])if(v[i]!=null)chips.push('<span class="chip">'+esc(passLabel(i))+' <b>'+show(v[i],i)+'</b>'+(base?'':' '+units)+'</span>');
  const limit=calculated&&!base?W.limitSummary(c):null;
  if(limit)chips.push('<span class="chip limit'+(limit.percent>=99?' at':'')+'" title="The constraint closest to its limit">Limited by <b>'+esc(limit.label)+'</b> '+limit.percent+'%</span>');
@@ -67,8 +67,8 @@ function bound(id,label,key){
  const c=get(id),s=states[id],percent=W.boundMode(s,key)==='percent';
  return '<div class="field"><span class="field-label">'+esc(label)+'</span><div class="unit-input"><input aria-label="'+esc(label)+'" type="text" inputmode="decimal" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-bound="true" title="'+esc(boundTitle(c,s,key))+'" aria-invalid="'+!!W.invalidFields(c,s)[key]+'" value="'+esc(W.boundInputText(c,s,key,scale()))+'" placeholder="'+esc(boundHint(c,s,key))+'" autocomplete="off" spellcheck="false"><button class="unit-toggle" type="button" data-action="bound-unit" data-id="'+esc(id)+'" data-key="'+esc(key)+'" title="Switch between '+units+' and % of '+(key==='max_woc_mm'?'diameter':'flute length')+'">'+(percent?'%':units)+'</button></div></div>';
 }
-const operationLabels={adaptive2d:'2D adaptive',adaptive:'3D adaptive',face:'Facing',contour2d:'2D contour',bore:'Bore',drill:'Drilling'};
-function operationLabel(c){return operationLabels[c.operation.strategy]||c.operation.name.replace(/\d+/g,'').trim()||c.operation.strategy}
+const operationLabels={adaptive2d:'2D adaptive',adaptive:'3D adaptive',face:'Facing',contour2d:'2D contour',bore:'Bore',drill:'Drilling',thread:'Thread milling'};
+function operationLabel(c){if(W.isTapping(c))return 'Tapping';return operationLabels[c.operation.strategy]||c.operation.name.replace(/\d+/g,'').trim()||c.operation.strategy}
 function hasDraft(id){return [...drafts.values()].some(d=>d.id===String(id))}
 function writeInput(s,input){
  if(input.kind==='choice')return W.setInput(s,input.field,input.field==='radial_chip_thinning'?(input.text==='auto'?null:input.text==='engine'):input.text,input.field==='calculation_mode'?input.text==='default':input.text==='auto');
@@ -111,7 +111,7 @@ function modeControl(c,s){
 }
 function detailControls(c,s){
  const id=String(c.operation.id),cap=c.capabilities||{},strategy=c.operation.strategy;let html='';
- const section=(title,body,note='')=>body?'<section class="group"><h3>'+esc(title)+'</h3>'+body+(note?'<p class="hint">'+note+'</p>':'')+'</section>':'';
+ const section=(title,body,note='')=>body||note?'<section class="group"><h3>'+esc(title)+'</h3>'+body+(note?'<p class="hint">'+note+'</p>':'')+'</section>':'';
  const level=setupLevel(group(id)?.id);
  html+=section('Intensity','<div class="slider"><span class="end">Light</span><input id="level-'+id+'" aria-label="Intensity for '+esc(c.operation.name)+'" type="range" data-id="'+id+'" data-field="aggressiveness" min="0" max="100" value="'+s.aggressiveness+'" '+(!c.supported?'disabled':'')+'><span class="end">Heavy</span><output data-level="'+id+'">'+s.aggressiveness+'%</output></div>',
   'Follows the setup ('+level+'%) unless you move it here.');
@@ -124,21 +124,21 @@ function detailControls(c,s){
  }else{
   html+=section('Cutting',modeControl(c,s)+(W.modeCapabilities(c).radial_chip_thinning_supported?choice(id,'Chip thinning','radial_chip_thinning',s.radial_chip_thinning==null?'auto':s.radial_chip_thinning?'engine':'off',[['auto','From cutting mode'],['engine','Calculated here'],['off','Handled in CAM']]):''));
   const opDoc=c.parameters?.maximumStepdown?.mm,opWoc=c.parameters?.optimalLoad?.mm,fromOperation=['adaptive','adaptive2d'].includes(strategy)&&opDoc>0&&opWoc>0;
-  let caps='';
-  if(strategy!=='drill')caps+=bound(id,strategy==='bore'?'Max helix pitch':'Max stepdown','max_doc_mm');
-  if(!['bore','drill'].includes(strategy))caps+=bound(id,strategy==='contour2d'&&!c.operation_context?.roughing_passes?'WOC':'Max WOC','max_woc_mm');
+  let caps='';const tapping=W.isTapping(c);
+  if(!['drill','thread'].includes(strategy))caps+=bound(id,strategy==='bore'?'Max helix pitch':'Max stepdown','max_doc_mm');
+  if(!['bore','drill','thread'].includes(strategy))caps+=bound(id,strategy==='contour2d'&&!c.operation_context?.roughing_passes?'WOC':'Max WOC','max_woc_mm');
   if(strategy==='face'&&!W.isIndexableFace(c))caps+=numeric(id,'Max feed/tooth · '+units,s.face_feed_per_tooth_mm,'face_feed_per_tooth_mm');
-  if(strategy==='drill'){caps+=numeric(id,'Max feed/rev · '+units,s.drill_feed_per_rev_mm,'drill_feed_per_rev_mm');caps+=numeric(id,'Hole depth · '+units,s.hole_depth_mm,'hole_depth_mm','length','placeholder="Not set"')}
+  if(strategy==='drill'&&!tapping){caps+=numeric(id,'Max feed/rev · '+units,s.drill_feed_per_rev_mm,'drill_feed_per_rev_mm');caps+=numeric(id,'Hole depth · '+units,s.hole_depth_mm,'hole_depth_mm','length','placeholder="Not set"')}
   html+=section('Limits',caps?'<div class="fields">'+caps+'</div>':'',
    fromOperation?'Stepdown '+dim(opDoc)+' '+units+' and WOC '+dim(opWoc)+' '+units+' (Fusion’s optimal load) come from the operation; these only cap them.'
-   :strategy==='drill'?'Holes 3×D and deeper reduce speed and feed.':'Leave a field empty to use its default.');
+   :tapping?'Feed follows the tap pitch; only spindle speed is calculated and written.':strategy==='thread'?'Pitch and thread diameter come from the operation; radial passes are added when one pass is too heavy.':strategy==='drill'?'Holes 3×D and deeper reduce speed and feed.':'Leave a field empty to use its default.');
   if(W.isIndexableFace(c)){
    html+='<section class="group tool-limits"><h3>Tool cutting limits <span class="tool-save" data-tool-save="'+id+'"></span></h3><div class="fields">'+
     numeric(id,'Axial depth · '+units,s.face_max_axial_doc_mm,'face_max_axial_doc_mm')+
     numeric(id,'Chipload min · '+units+'/tooth',s.face_chipload_min_mm,'face_chipload_min_mm')+
     numeric(id,'Chipload max · '+units+'/tooth',s.face_chipload_max_mm,'face_chipload_max_mm')+'</div><p class="hint">Saved on this tool for the setup material.</p></section>';
   }
-  if(['face','drill'].includes(strategy)){
+  if(['face','drill','thread'].includes(strategy)){
    html+=section('Speed','<div class="fields">'+numeric(id,'Maximum RPM',s.rpm_cap,'rpm_cap','rpm','placeholder="Machine limit"')+'</div>'+
     '<details class="advanced" data-advanced="'+id+'" '+(s.advanced_open?'open':'')+'><summary>Surface speed <span data-speed-active="'+id+'"></span></summary><div class="fields">'+
     numeric(id,'Min · m/min',s.surface_speed_min_m_min,'surface_speed_min_m_min','scalar','placeholder="Automatic"')+

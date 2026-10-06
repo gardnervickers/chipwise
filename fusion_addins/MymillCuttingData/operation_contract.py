@@ -5,12 +5,28 @@ STRATEGIES = {
     "contour2d": ("profile_finishing", "maximumStepdown", "maximumStepover"),
     "bore": ("slotting", "threadPitch", None),
     "drill": ("standard", None, None),
+    "thread": ("profile_finishing", None, None),
 }
 DRILL_CYCLES = {"drilling", "chip-breaking", "deep-drilling"}
 
 def operation_updates(strategy, values, capabilities=None):
     if strategy not in STRATEGIES and not (capabilities or {}).get("model_profile"):
         raise ValueError("No modeled engagement controls for this operation")
+    if values.get("tapping"):
+        # Fusion derives tapping feed from the tap pitch; only RPM is editable.
+        return {"tool_spindleSpeed": f"{values['spindle_speed_rpm']} rpm"}
+    if strategy == "thread":
+        updates = {
+            "tool_spindleSpeed": f"{values['spindle_speed_rpm']} rpm",
+            "tool_feedCutting": f"{values['cutting_feedrate_mm_min']} mm/min",
+            "tool_feedEntry": "tool_feedCutting * 0.6",
+            "tool_feedExit": "tool_feedCutting * 0.6",
+            "tool_feedTransition": "tool_feedCutting",
+        }
+        if int(values.get("radial_passes") or 1) > 1:
+            updates.update(doMultiplePasses="true", numberOfStepovers=str(int(values["radial_passes"])),
+                           stepover=f"{values['radial_stepover_mm']} mm")
+        return updates
     updates = {
         "tool_spindleSpeed": f"{values['spindle_speed_rpm']} rpm",
         "tool_feedPlunge": f"{values['plunge_feedrate_mm_min']} mm/min",
@@ -84,7 +100,14 @@ def apply_cutting_result(operation, context, result, baseline_writer):
         updates.pop("doMultipleDepths", None)
     checks = dict(values["readback"]) if baseline else {
         "tool_spindleSpeed": values["spindle_speed_rpm"], "tool_feedPlunge": values["plunge_feedrate_mm_min"]}
-    if not baseline and operation.strategy != "drill":
+    if not baseline and "tool_feedPlunge" not in updates:
+        checks.pop("tool_feedPlunge", None)
+    if not baseline and operation.strategy == "thread":
+        checks.update(tool_feedCutting=values["cutting_feedrate_mm_min"], tool_feedEntry=values["cutting_feedrate_mm_min"]*.6,
+                      tool_feedExit=values["cutting_feedrate_mm_min"]*.6, tool_feedTransition=values["cutting_feedrate_mm_min"])
+        if "stepover" in updates:
+            checks.update(doMultiplePasses=True, numberOfStepovers=int(values["radial_passes"]), stepover=values["radial_stepover_mm"]/10)
+    elif not baseline and operation.strategy != "drill":
         _, depth, width = STRATEGIES.get(operation.strategy, (None, context["capabilities"].get("depth_parameter"), context["capabilities"].get("width_parameter")))
         checks.update(tool_feedCutting=values["cutting_feedrate_mm_min"], tool_feedEntry=values["cutting_feedrate_mm_min"]*.6,
                       tool_feedExit=values["cutting_feedrate_mm_min"]*.6, tool_feedTransition=values["cutting_feedrate_mm_min"])

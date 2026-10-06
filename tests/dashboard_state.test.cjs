@@ -184,3 +184,10 @@ test('selection summary counts applied separately from ready',()=>{
  assert.equal(summary.text,'3 selected · 1 applied · 1 ready · 1 pending');
  assert.equal(W.changed(1000,1005),false);assert.equal(W.changed(1000,1100),true);assert.equal(W.changed(null,5),false);
 });
+
+test('tapping skips drill feed validation and threads skip stepdown caps',()=>{
+ const tap={...ctx,operation:{id:'t',strategy:'drill'},operation_context:{cycle_type:'tapping'},capabilities:{mode:'model'},parameters:{tool_spindleSpeed:{value:500},tool_feedPlunge:{value:0}}};
+ const s=W.initial(tap,null);assert.equal(W.isTapping(tap),true);assert.deepEqual(W.invalidFields(tap,s),{});
+ const thread={...ctx,operation:{id:'th',strategy:'thread'},capabilities:{mode:'model'},parameters:{threadPitch:{mm:1.5}}};
+ const t=W.initial(thread,null);t.max_doc_mm=0;t.max_woc_mm=0;assert.deepEqual(W.invalidFields(thread,t),{});
+});

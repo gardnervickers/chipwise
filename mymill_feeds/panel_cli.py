@@ -42,6 +42,105 @@ def operation_stepdown_and_woc(engagement,op_context):
     return max_step,woc,(" ("+"; ".join(notes)+")" if notes else "")
 
 
+def resolve_machine(data):
+    """Local machine profile, tightened by any populated Fusion machine limits."""
+    machine = load_machine_profile(data.get("machine_profile", "mymill"))
+    sources = {"speed":"local profile", "feed":"local profile", "power":"local profile", "torque":"local profile"}
+    live = data.get("machine_limits", {})
+    changes = {}
+    # A Fusion machine definition may be partially populated. Never use zero/NaN.
+    for key in ["max_rpm", "min_rpm", "max_feed_mm_min", "spindle_power_kw", "peak_torque_rpm"]:
+        raw = live.get(key)
+        if raw is not None and math.isfinite(float(raw)) and float(raw)>0:
+            value=float(raw)
+            if key in {"max_rpm","max_feed_mm_min","spindle_power_kw"}: value=min(value,getattr(machine,key))
+            if key=="min_rpm": value=max(value,machine.min_rpm)
+            changes[key]=value
+            sources[{"max_rpm":"speed","min_rpm":"speed","max_feed_mm_min":"feed","spindle_power_kw":"power","peak_torque_rpm":"torque"}[key]]="Fusion + local profile"
+    machine=replace(machine,**changes)
+    if machine.min_rpm>=machine.max_rpm: raise ValueError("Machine RPM limits do not overlap")
+    return machine,sources
+
+
+TAPPING_CYCLES={"tapping","left-tapping","right-tapping","tapping-with-chip-breaking",
+                "left-tapping-with-chip-breaking","right-tapping-with-chip-breaking"}
+
+
+def _aggression(data):
+    value=float(data["aggressiveness"])
+    if not math.isfinite(value) or not 0<=value<=100:raise ValueError("Aggressiveness must be between 0 and 100")
+    return value
+
+
+def _explicit_speed(data):
+    raw=data.get("surface_speed_m_min")
+    return None if raw is None else Range(positive(raw.get("minimum"),"Minimum cutting speed"),positive(raw.get("maximum"),"Maximum cutting speed"))
+
+
+def calculate_tapping_operation(data):
+    """Tap RPM from the tap speed table; Fusion keeps feed = pitch x RPM, so only RPM is written."""
+    from .holemaking import calculate_tapping
+    tool=data["tool"];geometry=tool.get("geometry") or {};factor=25.4 if tool.get("unit")=="inches" else 1.0
+    if "tap" not in tool.get("type","").lower():raise ValueError("Tapping cycle requires a tap tool")
+    diameter=positive((geometry.get("DC") or 0)*factor,"Tap diameter")
+    pitch=positive((geometry.get("TP") or 0)*factor,"Tap thread pitch")
+    machine,sources=resolve_machine(data)
+    rpm_cap=data.get("rpm_cap")
+    if rpm_cap is not None:rpm_cap=positive(rpm_cap,"Maximum RPM")
+    tap=calculate_tapping(machine,load_material_profile(data["material"]),nominal_diameter_mm=diameter,pitch_mm=pitch,
+                          tap_flutes=int(geometry.get("NOF") or 3),rpm_cap=rpm_cap,surface_speed=_explicit_speed(data),
+                          speed_fraction=_aggression(data)/100)
+    if not tap.valid:raise ValueError("Tapping is outside machine limits: "+", ".join(sorted(tap.violations)))
+    power=tap.torque_nm*tap.rpm/9549.296585513721
+    result={"rpm":tap.rpm,"feed_mm_min":tap.feed_mm_min,"surface_speed_m_min":tap.surface_speed_m_min,"chipload_mm":pitch,
+            "power_kw":power,"torque_nm":tap.torque_nm,"valid":True,"spindle_range":tap.spindle_range,
+            "constraint_utilization":{"rpm":tap.rpm/machine.max_rpm,"torque":tap.torque_nm/max(tap.available_torque_nm,1e-9)},
+            "recommendation_diagnostics":{"fixed_variables":[]}}
+    preset={"spindle_speed_rpm":tap.rpm,"cutting_feedrate_mm_min":tap.feed_mm_min,"plunge_feedrate_mm_min":tap.feed_mm_min,
+            "feed_per_revolution_mm":pitch,"tapping":True,"doc_mm":None,"woc_mm":None}
+    warnings=list(tap.warnings)+[f"Tap speed {tap.surface_speed_range_m_min.minimum:.0f}-{tap.surface_speed_range_m_min.maximum:.0f} m/min from the tap speed table; intensity moves within it. Only spindle speed is written: Fusion keeps feed at pitch ({pitch:.3f} mm) x RPM."]
+    return {"ok":True,"preset":preset,"result":result,"feed_reference":"pitch_synchronized","machine":asdict(machine),"sources":sources,
+            "calculation_mode":None,"ramp_feed":None,"speed_resolution":None,"facing_limits":None,"warnings":warnings}
+
+
+def calculate_thread_operation(data):
+    """Helical thread milling: RPM, tool-centre feed and radial passes for the selected thread."""
+    from .holemaking import calculate_thread_milling
+    op_context=data.get("operation_context",{})
+    if "thread mill" not in data["tool"].get("type","").lower():raise ValueError("Thread operation requires a thread mill")
+    if op_context.get("compensation_type","computer")!="computer":raise ValueError("Thread feed conversion requires computer compensation")
+    tool,warnings=_tool_from_record(data["tool"],index=0,default_tool_material="carbide")
+    major=positive(op_context.get("major_diameter_mm",0),"Thread major diameter")
+    pitch=positive(op_context.get("pitch_mm",0),"Thread pitch")
+    aggression=_aggression(data)
+    machine,sources=resolve_machine(data)
+    budget=0.5+0.5*aggression/100
+    machine=replace(machine,power_scale=machine.power_scale*budget,torque_scale=machine.torque_scale*budget)
+    rpm_cap=data.get("rpm_cap")
+    if rpm_cap is not None:machine=replace(machine,max_rpm=min(machine.max_rpm,positive(rpm_cap,"Maximum RPM")))
+    material=load_material_profile(data["material"]);strategy=load_strategy_profile("profile_finishing")
+    chip=resolve_defaults(machine,tool,material,strategy)["chipload"].final_range
+    chip=Range(chip.minimum,chip.minimum+(chip.maximum-chip.minimum)*aggression/100)
+    thread=calculate_thread_milling(machine,tool,material,strategy,major_diameter_mm=major,pitch_mm=pitch,
+                                    internal=bool(op_context.get("internal",True)),
+                                    engaged_length_mm=min(tool.flute_length_mm or pitch,op_context.get("thread_length_mm") or 1e9),
+                                    chipload=chip,surface_speed=_explicit_speed(data))
+    if not thread.valid:raise ValueError("No thread-milling cut within limits even with 4 radial passes: "+", ".join(sorted(thread.violations)))
+    result={"rpm":thread.rpm,"feed_mm_min":thread.tool_center_feed_mm_min,"surface_speed_m_min":thread.surface_speed_m_min,
+            "chipload_mm":thread.feed_per_tooth_mm,"power_kw":thread.power_kw,"torque_nm":thread.torque_nm,"deflection_mm":thread.deflection_mm,
+            "peak_cutting_force_n":thread.peak_cutting_force_n,"valid":True,"constraint_utilization":thread.constraint_utilization,
+            "radial_passes":thread.radial_passes,"recommendation_diagnostics":{"fixed_variables":["doc_mm","woc_mm"]}}
+    preset={"spindle_speed_rpm":thread.rpm,"cutting_feedrate_mm_min":thread.tool_center_feed_mm_min,
+            "plunge_feedrate_mm_min":thread.tool_center_feed_mm_min/3,"doc_mm":pitch,"woc_mm":thread.radial_depth_per_pass_mm,
+            "radial_passes":thread.radial_passes,"radial_stepover_mm":thread.radial_depth_per_pass_mm}
+    warnings+=list(thread.warnings)
+    warnings.append(f"Thread {major:.3f} mm x {pitch:.3f} mm {'internal' if op_context.get('internal',True) else 'external'}; contour feed {thread.contour_feed_mm_min:.0f} mm/min is written as tool-centre feed {thread.tool_center_feed_mm_min:.0f} mm/min."
+                    +(f" Needs {thread.radial_passes} radial passes; Apply turns on multiple passes." if thread.radial_passes>1 else ""))
+    if op_context.get("major_diameter_estimated"):warnings.append("No modeled thread on the selected face; major diameter is estimated from the hole as minor + 1.0825 x pitch.")
+    return {"ok":True,"preset":preset,"result":result,"feed_reference":"tool_center_xy","machine":asdict(machine),"sources":sources,
+            "calculation_mode":None,"ramp_feed":None,"speed_resolution":None,"facing_limits":None,"warnings":warnings}
+
+
 def calculate_operation(data):
     if data.get("capabilities",{}).get("mode")=="baseline":
         resolve_operation_mode(data.get("strategy", "baseline"), "baseline", "baseline",
@@ -49,6 +148,10 @@ def calculate_operation(data):
                                radial_chip_thinning=data.get("radial_chip_thinning"))
         from .baseline_cli import calculate_baseline
         return calculate_baseline(data)
+    if data["strategy"]=="drill" and data.get("operation_context",{}).get("cycle_type") in TAPPING_CYCLES:
+        return calculate_tapping_operation(data)
+    if data["strategy"]=="thread":
+        return calculate_thread_operation(data)
     strategy_name = STRATEGIES.get(data["strategy"]) or data.get("capabilities",{}).get("model_profile")
     if not strategy_name:
         raise ValueError("Supported operations: 2D Adaptive, Face, 2D Contour, internal cylindrical Bore, and Drill.")
@@ -81,21 +184,7 @@ def calculate_operation(data):
     positive(tool.flute_length_mm,"Flute length")
     if any("estimated stickout" in w or "missing flute count" in w or "tool material not specified" in w for w in warnings):
         raise ValueError("Set flute count, cutter material, and stickout in the tool before calculating")
-    machine = load_machine_profile(data.get("machine_profile", "mymill"))
-    sources = {"speed":"local profile", "feed":"local profile", "power":"local profile", "torque":"local profile"}
-    live = data.get("machine_limits", {})
-    changes = {}
-    # A Fusion machine definition may be partially populated. Never use zero/NaN.
-    for key in ["max_rpm", "min_rpm", "max_feed_mm_min", "spindle_power_kw", "peak_torque_rpm"]:
-        raw = live.get(key)
-        if raw is not None and math.isfinite(float(raw)) and float(raw)>0:
-            value=float(raw)
-            if key in {"max_rpm","max_feed_mm_min","spindle_power_kw"}: value=min(value,getattr(machine,key))
-            if key=="min_rpm": value=max(value,machine.min_rpm)
-            changes[key]=value
-            sources[{"max_rpm":"speed","min_rpm":"speed","max_feed_mm_min":"feed","spindle_power_kw":"power","peak_torque_rpm":"torque"}[key]]="Fusion + local profile"
-    machine=replace(machine,**changes)
-    if machine.min_rpm>=machine.max_rpm: raise ValueError("Machine RPM limits do not overlap")
+    machine,sources=resolve_machine(data)
     material=load_material_profile(data["material"])
     strategy=load_strategy_profile(strategy_name)
     if mode.requested != "default":

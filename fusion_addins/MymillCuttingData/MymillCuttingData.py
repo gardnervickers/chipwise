@@ -104,7 +104,12 @@ def context(op=None):
         operation_context["compensation_type"]=op.parameters.itemByName("compensationType").value.value
         operation_context["finishing_passes"]=bool(op.parameters.itemByName("doFinishingPasses").value.value)
         operation_context["multiple_passes"]=bool(op.parameters.itemByName("doMultiplePasses").value.value)
-    if op.strategy=="drill" and operation_context.get("cycle_type") not in {"drilling","chip-breaking","deep-drilling"}:capabilities["mode"]="baseline"
+    tool_type=tool.get("type","").lower()
+    tapping=op.strategy=="drill" and "tapping" in str(operation_context.get("cycle_type","")) and "tap" in tool_type
+    if op.strategy=="drill" and operation_context.get("cycle_type") not in {"drilling","chip-breaking","deep-drilling"}:capabilities["mode"]="model" if tapping else "baseline"
+    if op.strategy=="thread":
+        operation_context.update(thread_geometry(op))
+        capabilities["mode"]="model" if "thread mill" in tool_type and operation_context.get("major_diameter_mm") and operation_context.get("compensation_type")=="computer" else "baseline"
     if op.strategy=="bore" and (operation_context.get("multiple_passes") or operation_context.get("finishing_passes") or operation_context.get("compensation_type")!="computer"):capabilities["mode"]="baseline"
     capabilities["calculation_modes"]=operation_modes.operation_mode_capabilities(op.strategy,capability_contract.tool_mode_family(tool) if capabilities["mode"]=="model" else "baseline")
     machine=machine_limits(setup)
@@ -113,6 +118,32 @@ def context(op=None):
     timing=machining_time(cam,op,expressions)
     return {"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"tool":tool,"preset_id":preset.id if preset else None,
             "insert_metadata":insert_data,"facing_metadata":facing_data,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
+
+
+def thread_geometry(op):
+    """Selected thread: side, major diameter (modeled thread data, else estimated from the hole) and pitch in mm."""
+    def param(name):
+        p=op.parameters.itemByName(name)
+        return getattr(p.value,"value",None) if p else None
+    data={"compensation_type":param("compensationType"),"multiple_passes":bool(param("doMultiplePasses"))}
+    pitch=param("threadPitch")
+    if isinstance(pitch,(int,float)) and pitch>0:data["pitch_mm"]=pitch*10
+    sides=set();diameters=[]
+    faces=param("circularFaces") or []
+    for face in faces:
+        cylinder=adsk.core.Cylinder.cast(face.geometry)
+        if not cylinder:continue
+        sides.add(bool(face.isParamReversed));diameters.append(cylinder.radius*20)
+    if len(sides)!=1 or not diameters:return data
+    internal=sides.pop();data["internal"]=internal
+    major=param("auto_threadMajorDiameter") if param("auto_hasThreadData") else None
+    if isinstance(major,(int,float)) and major>0:
+        data["major_diameter_mm"]=major*10
+    elif "pitch_mm" in data:
+        # A plain hole is the minor diameter (ISO: D = D1 + 1.0825 P); a boss is the major.
+        data["major_diameter_mm"]=(min(diameters)+1.0825*data["pitch_mm"]) if internal else max(diameters)
+        data["major_diameter_estimated"]=internal
+    return data
 
 
 def adaptive_geometry(op):

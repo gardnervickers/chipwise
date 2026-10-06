@@ -25,7 +25,7 @@ def test_drill_uses_explicit_feed_per_revolution_and_leaves_cycle_alone():
 @pytest.mark.parametrize("cycle",["tapping","reaming","boring"])
 def test_drill_rejects_cycles_requiring_different_tool_model(cycle):
     r=request("drill");r["tool"]["type"]="drill";r["operation_context"]["cycle_type"]=cycle
-    with pytest.raises(ValueError,match="Supported drill cycles"):calculate_operation(r)
+    with pytest.raises(ValueError,match="tap tool" if cycle=="tapping" else "Supported drill cycles"):calculate_operation(r)
 
 def test_bore_rejects_unmodeled_radial_passes_and_no_clearance():
     r=request("bore");r["operation_context"]["multiple_passes"]=True
@@ -151,3 +151,43 @@ def test_tapping_baseline_reports_tap_table_reference_without_new_writes():
     result=calculate_operation({"strategy":"drill","capabilities":caps,"aggressiveness":50,"machine_profile":"mymill",
                                 "machine_limits":{},"pass_values":{},"material":"aluminum","tool":tool})
     assert any(w.startswith("Tap speed table reference") for w in result["warnings"])
+
+
+TAP = {"type": "tap right hand", "unit": "inches", "BMC": "hss", "geometry": {"DC": 0.086, "TP": 0.0178571, "NOF": 2}}
+THREAD_MILL = {"type": "thread mill", "unit": "inches", "BMC": "carbide",
+               "geometry": {"DC": 0.29, "NOF": 3, "LCF": 0.0625, "LB": 2.0, "SFDM": 0.3125, "shoulder-length": 0.75, "TP": 0.0625}}
+
+
+def test_tapping_calculates_rpm_only_and_writes_spindle_speed():
+    request = {"strategy": "drill", "aggressiveness": 0, "material": "aluminum", "machine_profile": "pm728vt",
+               "machine_limits": {"max_rpm": 1500}, "operation_context": {"cycle_type": "tapping"},
+               "capabilities": {"mode": "model"}, "tool": TAP}
+    out = calculate_operation(request)
+    preset = out["preset"]
+    assert preset["tapping"] and preset["spindle_speed_rpm"] <= 1500
+    assert preset["cutting_feedrate_mm_min"] == pytest.approx(preset["spindle_speed_rpm"] * 0.0178571 * 25.4)
+    assert operation_updates("drill", preset) == {"tool_spindleSpeed": f"{preset['spindle_speed_rpm']} rpm"}
+
+
+def test_thread_milling_writes_center_feed_and_passes_only_when_needed():
+    request = {"strategy": "thread", "aggressiveness": 50, "material": "aluminum", "machine_profile": "pm728vt",
+               "machine_limits": {}, "capabilities": {"mode": "model"}, "tool": THREAD_MILL,
+               "operation_context": {"compensation_type": "computer", "pitch_mm": 1.5875, "internal": True, "major_diameter_mm": 15.72}}
+    out = calculate_operation(request)
+    preset = out["preset"]
+    assert out["feed_reference"] == "tool_center_xy" and preset["radial_passes"] >= 1
+    updates = operation_updates("thread", preset)
+    assert updates["tool_feedCutting"] == f"{preset['cutting_feedrate_mm_min']} mm/min"
+    assert ("numberOfStepovers" in updates) == (preset["radial_passes"] > 1)
+    assert "tool_feedPlunge" not in updates
+    multi = operation_updates("thread", {**preset, "radial_passes": 3, "radial_stepover_mm": 0.3})
+    assert (multi["doMultiplePasses"], multi["numberOfStepovers"], multi["stepover"]) == ("true", "3", "0.3 mm")
+
+
+def test_thread_without_thread_mill_or_with_cam_compensation_is_rejected():
+    base = {"strategy": "thread", "aggressiveness": 50, "material": "aluminum", "machine_profile": "pm728vt", "machine_limits": {},
+            "capabilities": {"mode": "model"}, "operation_context": {"compensation_type": "computer", "pitch_mm": 1.5, "major_diameter_mm": 12}}
+    with pytest.raises(ValueError, match="thread mill"):
+        calculate_operation({**base, "tool": {**THREAD_MILL, "type": "flat end mill"}})
+    with pytest.raises(ValueError, match="compensation"):
+        calculate_operation({**base, "tool": THREAD_MILL, "operation_context": {**base["operation_context"], "compensation_type": "wear"}})

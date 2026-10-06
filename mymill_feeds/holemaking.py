@@ -6,7 +6,7 @@ which parts are table/rule-of-thumb data and which are modeled.
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
 from importlib import resources
 
@@ -93,6 +93,7 @@ def calculate_tapping(
     chamfer_threads: float = 3.0,
     rpm_cap: float | None = None,
     surface_speed: Range | None = None,
+    speed_fraction: float = 0.0,
 ) -> TappingResult:
     """Cutting-tap speed from a published HSS tap table; feed is exactly pitch x rpm.
 
@@ -125,9 +126,11 @@ def calculate_tapping(
     top_rpm = min(machine.max_rpm, rpm_cap) if rpm_cap is not None else machine.max_rpm
     rpm_low = surface_speed.minimum * 1000.0 / (math.pi * nominal_diameter_mm)
     rpm_high = surface_speed.maximum * 1000.0 / (math.pi * nominal_diameter_mm)
-    # Tap at the low end of the range: reversal at depth and chip packing
+    # Default to the low end of the range: reversal at depth and chip packing
     # favor conservative speed, and the feed is fixed by the pitch anyway.
-    rpm = max(machine.min_rpm, min(rpm_low, top_rpm))
+    # speed_fraction (0-1, the palette's intensity) moves toward the top.
+    fraction = min(1.0, max(0.0, speed_fraction))
+    rpm = max(machine.min_rpm, min(rpm_low + (rpm_high - rpm_low) * fraction, top_rpm))
     violations: dict[str, float] = {}
     if rpm > rpm_high * (1 + 1e-9):
         violations["surface_speed_max"] = (rpm - rpm_high) / rpm_high
@@ -283,6 +286,8 @@ class ThreadMillResult:
     valid: bool
     violations: dict[str, float]
     warnings: list[str]
+    constraint_utilization: dict[str, float] = field(default_factory=dict)
+    peak_cutting_force_n: float = 0.0
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -398,4 +403,5 @@ def calculate_thread_milling(
         radial_passes=passes, radial_depth_per_pass_mm=per_pass, engagement_angle_deg=angle,
         equivalent_woc_mm=woc, deflection_mm=cut.deflection_mm, power_kw=cut.power_kw, torque_nm=cut.torque_nm,
         valid=not violations, violations=violations, warnings=warnings,
+        constraint_utilization=dict(cut.constraint_utilization), peak_cutting_force_n=cut.peak_cutting_force_n,
     )

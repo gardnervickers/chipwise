@@ -1,6 +1,12 @@
 # Drilling, tapping, reaming and thread milling
 
-`mymill_feeds.holemaking` adds hole-making calculations that reuse the machine and material profiles. The agent CLI exposes them as `tap`, `ream` and `thread-mill`. The Fusion palette shows a tap-table reference for tapping cycles but does not yet write tapping, reaming or thread-milling parameters; those need live Fusion verification first.
+`mymill_feeds.holemaking` adds hole-making calculations that reuse the machine and material profiles. The agent CLI exposes them as `tap`, `ream` and `thread-mill`.
+
+In the Fusion palette, Drill operations with a tapping cycle and a tap tool, and Thread operations with a thread mill, calculate and Apply. Parameter names and Apply readback were verified in Fusion (2026-10-06) on a throwaway document:
+
+- Tapping writes only `tool_spindleSpeed`; Fusion locks feed to the tap pitch (`TP`) x RPM. Intensity moves within the tap speed range.
+- Thread milling writes spindle speed and tool-centre `tool_feedCutting` (lead-in/out 0.6x, transition 1x, plunge keeps Fusion's default). When one radial pass is too heavy it sets `doMultiplePasses`, `numberOfStepovers` and `stepover`. Side and diameter come from the selected `circularFaces`; the major diameter uses modeled thread data when present, otherwise minor + 1.0825 x pitch for internal threads. Computer compensation is required.
+- Reaming is still CLI-only.
 
 ## Drilling defaults
 
