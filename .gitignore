@@ -9,3 +9,5 @@ result
 runtime.json
 nix-runtime*
 .runtime*
+
+.direnv/

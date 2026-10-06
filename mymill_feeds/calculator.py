@@ -159,6 +159,7 @@ def calculate(
     seed: int = 0,
     restarts: int = 48,
     radial_chip_thinning: bool | None = None,
+    workholding_mode: str = "normal",
 ) -> CalculationOutcome:
     if rpm_cap is not None:
         machine = replace(machine, max_rpm=min(machine.max_rpm, rpm_cap))
@@ -183,6 +184,7 @@ def calculate(
         strategy=strategy,
         seed=seed,
         restarts=restarts,
+        workholding_mode=workholding_mode,
     )
     try:
         result = recommend_cut(request)

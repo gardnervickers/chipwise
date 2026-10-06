@@ -9,3 +9,15 @@ Existing discussions are preserved:
 - Fusion: `01a0fdb9-bb5e-7fa1-b053-90edbd8853a2`, Find SMW fixture adapter work.
 
 The supported task API does not expose arbitrary repository/cwd reassociation. Those discussions receive the new absolute working path without replacing their context.
+
+
+## Chipwise naming
+
+The extracted `fusion-cam-tools` checkout was renamed to `chipwise` on
+2026-10-05, preserving its Git history and current calculator/add-in work.
+The former checkout path is a compatibility symlink to the same project.
+The private GitHub repository is `gardnervickers/chipwise`. Machine configuration
+remains external in `mymill`; Fusion registrations and ignored runtime metadata
+are refreshed by the installer. Python imports, legacy CLI commands, add-in IDs,
+and tool-attribute namespaces stay compatible. No controller deployment is part
+of this move.

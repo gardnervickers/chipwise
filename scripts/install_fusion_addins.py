@@ -27,7 +27,7 @@ def main():
         source = repo/"fusion_addins"/name
         (source/"runtime.json").write_text(json.dumps({"repo":str(repo), "python":str(python), "config_root":str(config)}, indent=2)+"\n")
         dest = args.addins_dir/name
-        if dest.is_symlink() and dest.resolve() == source:
+        if dest.is_symlink() and os.readlink(dest) == str(source):
             print(f"Already registered: {dest} -> {source}")
             continue
         if dest.exists() or dest.is_symlink():

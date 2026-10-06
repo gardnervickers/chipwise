@@ -3,7 +3,7 @@ from fusion_addins.MymillCuttingData.operation_contract import operation_updates
 from mymill_feeds.panel_cli import calculate_operation
 
 def request(strategy):
-    return {"strategy":strategy,"face_rpm":2000,"face_feed_per_tooth_mm":.0375,"aggressiveness":50,"max_doc_mm":.5 if strategy=="bore" else 3,"max_woc_mm":1.27,"material":"aluminum","machine_profile":"mymill","machine_limits":{},"operation_context":{"hole_diameter_mm":12.7127,"cycle_type":"chip-breaking"},"tool":{"type":"flat end mill","BMC":"carbide","unit":"millimeters","geometry":{"DC":6.35,"NOF":3,"LCF":18,"LB":25}}}
+    return {"strategy":strategy,"surface_speed_m_min":{"minimum":50,"maximum":100},"face_feed_per_tooth_mm":.0375,"aggressiveness":50,"max_doc_mm":.5 if strategy=="bore" else 3,"max_woc_mm":1.27,"material":"aluminum","machine_profile":"mymill","machine_limits":{},"operation_context":{"hole_diameter_mm":12.7127,"cycle_type":"chip-breaking"},"tool":{"type":"flat end mill","BMC":"carbide","unit":"millimeters","geometry":{"DC":6.35,"NOF":3,"LCF":18,"LB":25}}}
 
 @pytest.mark.parametrize("strategy,depth,width",[("adaptive2d","maximumStepdown","optimalLoad"),("face","maximumStepdown","stepover"),("contour2d","maximumStepdown","maximumStepover"),("bore","threadPitch",None)])
 def test_strategy_maps_actual_pass_controls(strategy,depth,width):
@@ -17,9 +17,9 @@ def test_drill_uses_explicit_feed_per_revolution_and_leaves_cycle_alone():
     r=request("drill");r.update(drill_rpm=2500,drill_feed_per_rev_mm=.08)
     r["tool"].update(type="drill",BMC="hss");r["tool"]["geometry"]["NOF"]=2
     result=calculate_operation(r);p=result["preset"]
-    assert p["spindle_speed_rpm"]==pytest.approx(2500)
+    assert p["spindle_speed_rpm"]>2500
     assert .04<=p["feed_per_revolution_mm"]<=.06+1e-9
-    assert p["plunge_feedrate_mm_min"]==pytest.approx(p["feed_per_revolution_mm"]*2500)
+    assert p["plunge_feedrate_mm_min"]==pytest.approx(p["feed_per_revolution_mm"]*p["spindle_speed_rpm"])
     assert set(operation_updates("drill",p))=={"tool_spindleSpeed","tool_feedPlunge"}
 
 @pytest.mark.parametrize("cycle",["tapping","reaming","boring"])
@@ -34,11 +34,13 @@ def test_bore_rejects_unmodeled_radial_passes_and_no_clearance():
     with pytest.raises(ValueError,match="exceed cutter"):calculate_operation(r)
 
 def test_face_mill_honors_explicit_speed_chipload_and_engagement_bounds():
-    r=request("face");r.update(max_doc_mm=1,max_woc_mm=25)
+    r=request("face");r.update(max_doc_mm=1,max_woc_mm=25,surface_speed_m_min={"minimum":200,"maximum":300},rpm_cap=2000)
     r["tool"].update(type="face mill");r["tool"]["geometry"].update(DC=50,NOF=4,LCF=12,LB=48,RE=.7874)
+    r["facing_limits"]={"chipload_mm":{"minimum":.01875,"maximum":.0375},"max_axial_doc_mm":1,"source":"Test cutter limits","basis":"user_assumption"}
     result=calculate_operation(r)
     assert result["result"]["valid"] and 0<result["preset"]["doc_mm"]<=1
     assert result["result"]["rpm"]<=2000.00001 and result["result"]["chipload_mm"]<=.0375
+    assert 200<=result["result"]["surface_speed_m_min"]<=300
 
 
 def test_bore_feed_conversion_accounts_for_radial_stock_and_has_explicit_reference():
@@ -53,9 +55,9 @@ def test_bore_feed_conversion_accounts_for_radial_stock_and_has_explicit_referen
 
 @pytest.mark.parametrize("strategy",["face","drill"])
 def test_insert_and_drill_baselines_are_required(strategy):
-    r=request(strategy);r.pop("face_rpm",None);r.pop("face_feed_per_tooth_mm",None)
+    r=request(strategy);r.pop("surface_speed_m_min",None);r.pop("face_feed_per_tooth_mm",None)
     if strategy=="drill":r["tool"]["type"]="drill"
-    with pytest.raises(ValueError,match="Starting"):calculate_operation(r)
+    with pytest.raises(ValueError,match="Maximum|automatic RPM needs"):calculate_operation(r)
 
 
 @pytest.mark.parametrize("strategy",["face","drill"])
@@ -71,3 +73,52 @@ def test_explicit_cutting_data_bypasses_panel_generic_defaults(strategy,monkeypa
         r["tool"]["geometry"]["NOF"]=2
         r.update(drill_rpm=2500,drill_feed_per_rev_mm=.08)
     assert panel.calculate_operation(r)["result"]["valid"]
+
+
+@pytest.mark.parametrize("strategy",["face","drill"])
+def test_previous_operation_rpm_does_not_control_automatic_speed(strategy):
+    r=request(strategy)
+    if strategy=="drill":
+        r["tool"].update(type="drill",BMC="hss")
+        r["tool"]["geometry"]["NOF"]=2
+        r["drill_feed_per_rev_mm"]=.08
+    r["face_rpm"]=r["drill_rpm"]=100
+    low=calculate_operation(r)
+    r["face_rpm"]=r["drill_rpm"]=4000
+    high=calculate_operation(r)
+    assert low["result"]["rpm"]==pytest.approx(high["result"]["rpm"])
+    assert high["result"]["rpm"]>100
+    assert high["speed_resolution"]["source"]=="explicit"
+    r["rpm_cap"]=3000
+    capped=calculate_operation(r)
+    assert capped["result"]["rpm"]<=3000.00001
+    assert capped["speed_resolution"]["rpm_cap"]==3000
+
+
+@pytest.mark.parametrize("strategy",["face","drill"])
+def test_automatic_defaults_need_no_manual_speed_and_ignore_old_rpm(strategy):
+    r=request(strategy);r.pop("surface_speed_m_min")
+    if strategy=="drill":
+        r["tool"].update(type="drill",BMC="hss")
+        r["tool"]["geometry"]["NOF"]=2
+        r["drill_feed_per_rev_mm"]=.08
+    r["face_rpm"]=r["drill_rpm"]=500
+    first=calculate_operation(r)
+    r["face_rpm"]=r["drill_rpm"]=3000
+    second=calculate_operation(r)
+    assert first["result"]["valid"]
+    assert first["result"]["rpm"]==pytest.approx(second["result"]["rpm"])
+    assert first["speed_resolution"]["source"]!="explicit"
+    assert first["preset"]["spindle_speed_rpm"]>500
+
+
+@pytest.mark.parametrize("strategy",["adaptive2d","contour2d","bore"])
+def test_milling_honors_explicit_cutting_speed_bounds(strategy):
+    r=request(strategy);r["surface_speed_m_min"]={"minimum":40,"maximum":60}
+    result=calculate_operation(r)
+    assert 40<=result["result"]["surface_speed_m_min"]<=60
+
+
+def test_explicit_milling_speed_outside_machine_limits_fails():
+    r=request("adaptive2d");r["surface_speed_m_min"]={"minimum":200,"maximum":300}
+    with pytest.raises(ValueError):calculate_operation(r)

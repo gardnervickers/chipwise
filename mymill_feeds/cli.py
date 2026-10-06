@@ -83,6 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
     recommend_parser.add_argument("--max-rpm", type=float, help="Override machine maximum RPM.")
     recommend_parser.add_argument("--max-deflection-mm", type=float, help="Override maximum allowable tool deflection.")
     recommend_parser.add_argument("--adaptive", action="store_true", help="Enable adaptive / constant engagement math.")
+    recommend_parser.add_argument("--workholding-mode", choices=["normal", "gentle", "very_gentle"], default="normal")
     recommend_parser.add_argument("--seed", type=int, default=0, help="Deterministic optimizer seed.")
     recommend_parser.add_argument("--restarts", type=int, default=48, help="Optimizer restarts.")
     recommend_parser.add_argument("--json", action="store_true", help="Emit JSON instead of human-readable output.")
@@ -211,6 +212,7 @@ def _run_recommend(args: argparse.Namespace) -> int:
         strategy=strategy,
         restarts=args.restarts,
         seed=args.seed,
+        workholding_mode=args.workholding_mode,
     )
 
     try:

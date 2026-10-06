@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -70,6 +71,13 @@ class ToolFamilyProfile:
 
 
 @dataclass(frozen=True)
+class GeometrySource:
+    source: str
+    basis: str  # explicit, profile, legacy_proxy, estimated, or default
+    unit: str
+
+
+@dataclass(frozen=True)
 class ToolProfile:
     name: str
     tool_material: str
@@ -95,6 +103,25 @@ class ToolProfile:
     tags: tuple[str, ...] = ()
     material_adjustments: dict[str, ToolMaterialAdjustment] = field(default_factory=dict)
     material_overrides: dict[str, ToolMaterialOverride] = field(default_factory=dict)
+    corner_radius_mm: float | None = None
+    tip_diameter_mm: float | None = None
+    included_angle_deg: float | None = None
+    geometry_sources: dict[str, GeometrySource] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name in ("corner_radius_mm", "tip_diameter_mm", "included_angle_deg"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and nonnegative")
+        if self.corner_radius_mm is not None and self.corner_radius_mm > self.diameter_mm / 2:
+            raise ValueError("corner radius exceeds cutter radius")
+        if self.tip_diameter_mm is not None and self.tip_diameter_mm > self.diameter_mm:
+            raise ValueError("tip diameter exceeds cutter diameter")
+        if self.included_angle_deg is not None and not 0 < self.included_angle_deg < 180:
+            raise ValueError("included angle must be between 0 and 180 degrees")
+
 
 
 @dataclass(frozen=True)
@@ -132,6 +159,7 @@ class CutConstraints:
     max_deflection_mm: float | None = None
     # None preserves legacy strategy behavior. False lets CAM own radial correction.
     radial_chip_thinning: bool | None = None
+    max_cutting_force_n: float | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +172,7 @@ class RecommendationRequest:
     restarts: int = 48
     initialization_tries: int = 64
     seed: int = 0
+    workholding_mode: str = "normal"
 
 
 @dataclass(frozen=True)
@@ -210,6 +239,8 @@ class CutResult:
     limiting_constraints: list[str] = field(default_factory=list)
     score: float = 0.0
     feed_diagnostics: FeedDiagnostics | None = None
+    recommendation_diagnostics: dict[str, Any] | None = None
+    workholding_diagnostics: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

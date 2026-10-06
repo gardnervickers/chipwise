@@ -1,4 +1,4 @@
-# Fusion CAM tools
+# Chipwise
 
 Run tests with `nix develop -c python -m pytest -q`. Python import names and Fusion add-in IDs remain stable for compatibility.
 

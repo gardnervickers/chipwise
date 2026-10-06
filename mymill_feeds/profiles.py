@@ -10,6 +10,7 @@ from typing import Any
 import yaml
 
 from .models import (
+    GeometrySource,
     MachineProfile,
     MaterialProfile,
     Range,
@@ -405,6 +406,7 @@ def _build_tool_profile(
         source_label=data.get("source_label", ""),
         notes=data.get("notes", ""),
         tags=tuple(data.get("tags", [])),
+        **_tool_geometry_fields(data),
         material_adjustments=_parse_material_adjustments(data.get("material_adjustments", {})),
         material_overrides=_parse_material_overrides(data.get("material_overrides", {})),
     )
@@ -463,7 +465,7 @@ def _build_tool_from_table_entry(entry: ToolTableEntry, raw: dict[str, Any]) -> 
             "flutes": raw["flutes"],
             "stickout_mm": raw["stickout_mm"],
             "flute_length_mm": raw.get("flute_length_mm"),
-            "helix_angle_deg": raw.get("helix_angle_deg", 30.0),
+            **({"helix_angle_deg": raw["helix_angle_deg"]} if "helix_angle_deg" in raw else {}),
             "modulus_gpa": raw.get("modulus_gpa"),
             "ballnose": raw.get("ballnose", False),
             "max_deflection_mm": raw.get("max_deflection_mm", 0.0254),
@@ -479,6 +481,13 @@ def _build_tool_from_table_entry(entry: ToolTableEntry, raw: dict[str, Any]) -> 
             "tags": raw.get("tags", []),
             "material_adjustments": raw.get("material_adjustments", {}),
             "material_overrides": raw.get("material_overrides", {}),
+            "corner_radius_mm": raw.get("corner_radius_mm"),
+            "tip_diameter_mm": raw.get("tip_diameter_mm"),
+            "included_angle_deg": raw.get("included_angle_deg"),
+            "geometry_sources": {
+                **raw.get("geometry_sources", {}),
+                "diameter_mm": {"source": f"tool_table.T{entry.tool_number}.diameter", "basis": "profile", "unit": "mm"},
+            },
         },
         tool_id=f"t{entry.tool_number}",
     )
@@ -540,3 +549,21 @@ def _scale_range(value_range: Range, scale: float) -> Range:
         minimum=value_range.minimum * scale,
         maximum=value_range.maximum * scale,
     )
+
+
+def _tool_geometry_fields(data: dict[str, Any]) -> dict[str, Any]:
+    fields = {}
+    sources = {name: GeometrySource(**value) for name, value in data.get("geometry_sources", {}).items()}
+    for name in ("corner_radius_mm", "tip_diameter_mm", "included_angle_deg"):
+        raw = data.get(name)
+        if isinstance(raw, bool):
+            raise ValueError(f"{name} must be numeric")
+        fields[name] = None if raw is None else float(raw)
+    for name in ("diameter_mm", "stickout_mm", "flute_length_mm", "helix_angle_deg",
+                 "corner_radius_mm", "tip_diameter_mm", "included_angle_deg"):
+        if data.get(name) is not None:
+            sources.setdefault(name, GeometrySource(f"profile.{name}", "profile", "degrees" if name.endswith("_deg") else "mm"))
+    if data.get("helix_angle_deg") is None:
+        sources.setdefault("helix_angle_deg", GeometrySource("legacy helix default", "default", "degrees"))
+    fields["geometry_sources"] = sources
+    return fields

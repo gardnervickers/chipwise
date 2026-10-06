@@ -145,6 +145,8 @@ def evaluate_cut(
         doc_mm=doc_mm,
         tool=tool,
     )
+    if constraints.max_cutting_force_n is not None and cutting_force_n > constraints.max_cutting_force_n:
+        violations["cutting_force_max"] = (cutting_force_n - constraints.max_cutting_force_n) / constraints.max_cutting_force_n
     constraint_utilization = _constraint_utilization(
         request=request,
         rpm=rpm,
@@ -156,6 +158,8 @@ def evaluate_cut(
         deflection_mm=deflection_mm,
         tool=tool,
     )
+    if constraints.max_cutting_force_n is not None:
+        constraint_utilization["cutting_force"] = cutting_force_n / constraints.max_cutting_force_n
     valid = not violations
     limiting_constraints = [
         name for name, _ratio in sorted(constraint_utilization.items(), key=lambda item: item[1], reverse=True)[:3]
@@ -204,6 +208,8 @@ def recommend_cut(request: RecommendationRequest) -> CutResult:
             f"invalid input: {error}",
             _invalid_result(**_fixed_point(request.constraints), key=error, penalty=1.0),
         )
+    if request.workholding_mode != "normal":
+        return _recommend_workholding(request)
     rng = random.Random(request.seed)
     active_variables = _active_variables(request.constraints)
     fixed_point = _fixed_point(request.constraints)
@@ -212,7 +218,7 @@ def recommend_cut(request: RecommendationRequest) -> CutResult:
         result = evaluate_cut(request, **fixed_point)
         if not result.valid:
             raise NoValidCutError("fixed inputs do not satisfy machine constraints", result)
-        return result
+        return _explain_recommendation(request, result)
 
     best_result: CutResult | None = None
     best_invalid: CutResult | None = None
@@ -254,10 +260,15 @@ def recommend_cut(request: RecommendationRequest) -> CutResult:
             best_invalid = midpoint
         raise NoValidCutError("no valid cut found for the requested machine/tool/material envelope", best_invalid)
 
-    return best_result
+    return _explain_recommendation(request, best_result)
 
 
 def _input_error(request: RecommendationRequest) -> str | None:
+    if request.workholding_mode not in ("normal", "gentle", "very_gentle"):
+        return "workholding_mode must be normal, gentle or very_gentle"
+    force_limit = request.constraints.max_cutting_force_n
+    if force_limit is not None and (isinstance(force_limit, bool) or not math.isfinite(force_limit) or force_limit <= 0):
+        return "max_cutting_force_n must be finite and positive"
     if request.constraints.radial_chip_thinning is not None and type(request.constraints.radial_chip_thinning) is not bool:
         return "radial_chip_thinning must be a boolean or None"
     for name in ("surface_speed_m_min", "chipload_mm", "woc_mm", "doc_mm"):
@@ -294,7 +305,30 @@ def _boundary_starts(request: RecommendationRequest):
     def samples(bounds):
         return sorted({bounds.minimum, bounds.midpoint, bounds.maximum})
 
-    for doc, woc, chip in product(samples(c.doc_mm), samples(c.woc_mm), samples(c.chipload_mm)):
+    doc_high = min(c.doc_mm.maximum, tool.stickout_mm,
+                   tool.flute_length_mm or tool.stickout_mm)
+    woc_high = min(c.woc_mm.maximum, tool.diameter_mm)
+    if doc_high < c.doc_mm.minimum or woc_high < c.woc_mm.minimum:
+        return
+    docs = {c.doc_mm.minimum, (c.doc_mm.minimum + doc_high) / 2, doc_high}
+    widths = {c.woc_mm.minimum, (c.woc_mm.minimum + woc_high) / 2, woc_high}
+    if tool.ballnose:
+        # Speed/RPM intersections can define a very narrow feasible axial interval.
+        # Invert d_eff = 2*sqrt(ap*(D-ap)) on the lower hemisphere.
+        radius = tool.diameter_mm / 2
+        for speed, rpm in product(samples(c.surface_speed_m_min),
+                                  (machine.min_rpm, machine.max_rpm)):
+            effective_radius = speed * 1000 / (2 * math.pi * rpm)
+            if 0 < effective_radius <= radius:
+                depth = effective_radius**2 / (radius + math.sqrt(
+                    max(0.0, radius**2 - effective_radius**2)))
+                if c.doc_mm.minimum <= depth <= doc_high:
+                    docs.add(depth)
+        if c.doc_mm.minimum <= radius <= doc_high:
+            docs.add(radius)
+        knots = sorted(docs)
+        docs.update((a + b) / 2 for a, b in zip(knots, knots[1:]))
+    for doc, woc, chip in product(sorted(docs), sorted(widths), samples(c.chipload_mm)):
         diameter = tool.diameter_mm
         if tool.ballnose and doc < diameter / 2:
             diameter = 2 * math.sqrt(doc * (diameter - doc))
@@ -303,7 +337,15 @@ def _boundary_starts(request: RecommendationRequest):
         if low > high:
             continue
         for speed in sorted({low, (low + high) / 2, high}):
-            yield dict(surface_speed_m_min=speed, chipload_mm=chip, woc_mm=woc, doc_mm=doc)
+            point = dict(surface_speed_m_min=speed, chipload_mm=chip, woc_mm=woc, doc_mm=doc)
+            yield point
+            if c.max_cutting_force_n is not None and not tool.ballnose:
+                trial = evaluate_cut(request, **point)
+                if trial.cutting_force_n > c.max_cutting_force_n:
+                    # For these constant-diameter cutters force is linear in DOC.
+                    depth = doc * c.max_cutting_force_n / trial.cutting_force_n * (1 - 1e-10)
+                    if c.doc_mm.minimum <= depth <= doc_high:
+                        yield {**point, "doc_mm": depth}
 
 
 def _normalized_tool(tool: ToolProfile) -> ToolProfile:
@@ -604,3 +646,97 @@ def _vector_to_result(
 
 def _range_for_name(constraints: CutConstraints, name: str):
     return getattr(constraints, name)
+
+
+def _explain_recommendation(request: RecommendationRequest, result: CutResult) -> CutResult:
+    """Describe proximity to bounds, without claiming a causal/global optimum."""
+    constraints, machine, tool = request.constraints, request.machine, request.tool
+    limits = {}
+
+    def add(name, value, lower, upper, unit, source):
+        fixed = lower is not None and lower == upper
+        scale = upper - lower if lower is not None and not fixed else upper
+        tolerance = max(abs(scale) * 0.02, 1e-12)
+        limits[name] = dict(
+            value=value, lower=lower, upper=upper, unit=unit, source=source,
+            fixed=fixed,
+            near_lower_bound=(not fixed and lower is not None and abs(value - lower) <= tolerance),
+            near_upper_bound=(not fixed and abs(upper - value) <= tolerance),
+        )
+
+    for name, unit in (("doc_mm", "mm"), ("woc_mm", "mm"),
+                       ("surface_speed_m_min", "m/min"), ("chipload_mm", "mm")):
+        bounds = getattr(constraints, name)
+        add(name, getattr(result, name), bounds.minimum, bounds.maximum, unit, "request")
+    add("rpm", result.rpm, machine.min_rpm, machine.max_rpm, "rpm", "machine")
+    add("feed", result.feed_mm_min, None, machine.max_feed_mm_min, "mm/min", "machine")
+    add("power", result.power_kw, None, machine.spindle_power_kw * machine.power_scale, "kW", "machine")
+    add("torque", result.torque_nm, None, result.available_torque_nm, "N m", "machine_at_recommended_rpm")
+    add("deflection", result.deflection_mm, None,
+        constraints.max_deflection_mm or tool.max_deflection_mm, "mm",
+        "request" if constraints.max_deflection_mm is not None else "tool")
+    add("doc_vs_stickout", result.doc_mm, None, tool.stickout_mm, "mm", "tool")
+    if tool.flute_length_mm is not None:
+        add("doc_vs_flute_length", result.doc_mm, None, tool.flute_length_mm, "mm", "tool")
+    add("woc_vs_tool", result.woc_mm, None, tool.diameter_mm, "mm", "tool")
+    if constraints.max_cutting_force_n is not None:
+        add("cutting_force", result.cutting_force_n, None, constraints.max_cutting_force_n, "N", "request")
+    return replace(result, workholding_diagnostics=dict(mode="normal", applied=False), recommendation_diagnostics=dict(
+        objective="maximize_mrr", search_method=("fixed_evaluation" if not _active_variables(constraints)
+                                                 else "boundary_seeded_multistart_simplex"),
+        global_optimality_proven=False, bound_proximity_fraction=0.02,
+        optimized_variables=_active_variables(constraints),
+        fixed_variables=[name for name in _fixed_point(constraints) if name not in _active_variables(constraints)],
+        limits=limits,
+        scope="steady_cut_only",
+        phase_feed_basis={
+            "cutting": "steady_cut_model",
+            "plunge": ("drill_feed_per_revolution" if result.feed_diagnostics.feed_per_tooth_mm is None
+                       else "strategy_scaled_heuristic"),
+            "ramp": "not_modeled",
+            "lead_in_out": "not_modeled",
+        },
+    ))
+
+
+WORKHOLDING_FORCE_FRACTIONS = {"gentle": 0.60, "very_gentle": 0.35}
+
+
+def _recommend_workholding(request: RecommendationRequest) -> CutResult:
+    if request.tool.family not in {"flat_endmill", "single_flute_endmill", "bullnose_endmill", "face_mill"} or request.tool.ballnose:
+        raise NoValidCutError("workholding presets support constant-diameter modeled milling only; use normal for drilling, ballnose or other geometry")
+    normal_request = replace(request, workholding_mode="normal")
+    baseline = recommend_cut(normal_request)
+    fraction = WORKHOLDING_FORCE_FRACTIONS[request.workholding_mode]
+    force_cap = baseline.cutting_force_n * fraction
+    if request.constraints.max_cutting_force_n is not None:
+        force_cap = min(force_cap, request.constraints.max_cutting_force_n)
+    original_deflection = request.constraints.max_deflection_mm or request.tool.max_deflection_mm
+    deflection_cap = min(original_deflection, baseline.deflection_mm * fraction)
+    gentle_request = replace(
+        normal_request,
+        machine=replace(request.machine, max_rpm=min(request.machine.max_rpm, baseline.rpm),
+                        max_feed_mm_min=min(request.machine.max_feed_mm_min, baseline.feed_mm_min)),
+        constraints=replace(request.constraints, max_cutting_force_n=force_cap,
+                            max_deflection_mm=deflection_cap),
+    )
+    try:
+        selected = recommend_cut(gentle_request)
+    except NoValidCutError as exc:
+        raise NoValidCutError(
+            f"{request.workholding_mode} workholding: no cut found within the reduced load budget; "
+            "allow a smaller DOC/WOC or use normal; chipload and cutting-speed floors were preserved",
+            exc.best_attempt,
+        ) from exc
+    return replace(selected, workholding_diagnostics=dict(
+        mode=request.workholding_mode, applied=True, force_budget_fraction=fraction,
+        max_cutting_force_n=force_cap, max_deflection_mm=deflection_cap,
+        max_rpm=gentle_request.machine.max_rpm, max_feed_mm_min=gentle_request.machine.max_feed_mm_min,
+        baseline=dict(cutting_force_n=baseline.cutting_force_n, deflection_mm=baseline.deflection_mm,
+                      mrr_cm3_min=baseline.mrr_cm3_min, rpm=baseline.rpm, feed_mm_min=baseline.feed_mm_min,
+                      doc_mm=baseline.doc_mm, woc_mm=baseline.woc_mm),
+        force_ratio=selected.cutting_force_n / baseline.cutting_force_n,
+        deflection_ratio=selected.deflection_mm / baseline.deflection_mm,
+        mrr_ratio=selected.mrr_cm3_min / baseline.mrr_cm3_min,
+        scope="steady_milling_only", workholding_capacity_verified=False,
+    ))

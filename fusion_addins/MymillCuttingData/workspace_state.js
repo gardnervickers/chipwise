@@ -1,0 +1,185 @@
+/* Pure dashboard contracts. All dimensional data stays in millimeters. */
+(function(root){
+ let sequence=0;
+ const revision=()=>Date.now().toString(36)+'-'+(++sequence);
+ const primary=c=>(c.feeds||[]).find(p=>['tool_feedCutting','tool_feedCuttingRel','tool_feedPlunge'].includes(p.name))||(c.feeds||[])[0];
+ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+ const isIndexableFace=ctx=>ctx.operation?.strategy==='face'&&/face[ _-]*mill|facemill/i.test(ctx.tool?.type||'');
+ const modeCapabilities=ctx=>ctx.capabilities?.calculation_modes||{supported_modes:["default"],radial_chip_thinning_supported:false,radial_chip_thinning_choices:[null]};
+ function normalizedGeometry(type,geometry){
+  // Fusion fills a flat cutter's zero tip diameter with DC on native Apply.
+  // Both describe the same cutter; preserve all other geometry changes.
+  if(type==='flat end mill'&&geometry&&[0,geometry.DC].includes(geometry['tip-diameter']))return {...geometry,'tip-diameter':geometry.DC};
+  return geometry;
+ }
+ function normalizedIdentity(value){
+  try{const parts=JSON.parse(value);parts[3]=normalizedGeometry(parts[1],parts[3]);return JSON.stringify(canonical(parts))}catch(_){return value}
+ }
+ function identity(ctx){return JSON.stringify(canonical([ctx.tool?.guid,ctx.tool?.type,ctx.tool?.unit,normalizedGeometry(ctx.tool?.type,ctx.tool?.geometry),ctx.preset_id,ctx.capabilities?.mode,"automatic-speed-v2",ctx.capabilities?.speed?.name,(ctx.capabilities?.feeds||[]).map(p=>p.name).sort(),...(isIndexableFace(ctx)?['facing-limits-v1']:[])]))}
+ function initial(ctx,previous,defaultLevel=50){
+  const p=ctx.parameters||{},c=ctx.capabilities||{},g=ctx.tool?.geometry||{},scale=ctx.tool?.unit==='inches'?25.4:1;
+  const diameter=(g.DC||0)*scale,rpm=p.tool_spindleSpeed?.value||0;
+  const state={identity:identity(ctx),revision:revision(),selected:!!ctx.supported,open:false,aggressiveness:defaultLevel,baseline:{},pass_values:{}};
+  const reach=g.LB*scale,flutes=g.LCF*scale;
+  state.max_doc_mm=ctx.operation?.strategy==='bore'?p.threadPitch?.mm||Math.min(flutes*.8,reach):Math.min(flutes*.8,reach);
+  state.doc_default_policy='flute80';
+  state.face_chipload_min_mm=null;state.face_chipload_max_mm=null;state.face_max_axial_doc_mm=null;
+  if(isIndexableFace(ctx)){state.max_doc_mm=null;state.doc_default_policy='declared-axial-limit'}
+  const strategy=ctx.operation?.strategy;
+  const width=strategy==='face'?p.stepover:strategy==='contour2d'?p.maximumStepover:p.optimalLoad||p.maximumStepover||p.stepover;
+  state.max_woc_mm=diameter;
+  if(ctx.operation?.strategy==='contour2d'&&!ctx.operation_context?.roughing_passes)state.max_woc_mm=diameter;
+  state.calculation_mode="default";state.radial_chip_thinning=null;
+  state.surface_speed_min_m_min=null;state.surface_speed_max_m_min=null;state.rpm_cap=null;
+  state.face_feed_per_tooth_mm=g.NOF&&rpm?p.tool_feedCutting?.value/(rpm*g.NOF):0;
+  state.drill_feed_per_rev_mm=p.tool_feedPerRevolution?.mm|| (rpm?p.tool_feedPlunge?.value/rpm:0);
+  for(const f of c.feeds||[])state.baseline[f.name]=f.display_value;
+  if(c.speed)state.baseline[c.speed.name]=c.speed.value;
+  for(const p of c.passes||[])state.pass_values[p.name]=p.display_value;
+  state.defaults={calculation_mode:"default",radial_chip_thinning:null,face_chipload_min_mm:null,face_chipload_max_mm:null,face_max_axial_doc_mm:null,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,rpm_cap:null,surface_speed_min_m_min:null,surface_speed_max_m_min:null,aggressiveness:defaultLevel};
+  for(const [key,value] of Object.entries(state.baseline))state.defaults['baseline:'+key]=value;
+  for(const [key,value] of Object.entries(state.pass_values))state.defaults['pass_values:'+key]=value;
+  state.overrides={};state.bound_default_policy='flute80-diameter100';
+  if(previous&&normalizedIdentity(previous.identity)===state.identity){
+   previous.identity=state.identity;
+   if(previous.bound_default_policy!=='flute80-diameter100'&&c.mode!=='baseline'){
+    previous.revision=revision();previous.applied=null;
+   }
+   if(!previous.defaults){
+    previous.defaults=state.defaults;previous.overrides={};
+    for(const [key,value] of Object.entries(state.defaults))if(readField(previous,key)!==value)previous.overrides[key]=true;
+   }
+   // New controls inherit defaults without resetting saved operation bounds.
+   for(const key of ['calculation_mode','radial_chip_thinning']){
+    if(!Object.hasOwn(previous,key)){previous[key]=state[key];previous.revision=revision();previous.applied=null}
+    previous.defaults[key]=state.defaults[key];
+   }
+   previous.bound_default_policy=state.bound_default_policy;
+   return previous;
+  }
+  return state;
+ }
+ function ensureFacingMaterial(ctx,state,material){
+  if(!isIndexableFace(ctx))return false;
+  const saved=ctx.facing_metadata?.[material],signature=JSON.stringify(saved||null),same=state.face_limits_material===material;
+  if(same&&(state.facing_dirty||state.facing_saved_signature===signature))return false;
+  const keys=['face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm'];
+  const values=saved?[saved.chipload_mm.minimum,saved.chipload_mm.maximum,saved.max_axial_doc_mm]:[null,null,null];
+  const changed=keys.some((key,i)=>state[key]!==values[i])||!same;
+  keys.forEach((key,i)=>{state[key]=values[i];state.defaults[key]=values[i];delete state.overrides[key]});
+  state.defaults.max_doc_mm=values[2];if(!same||!state.overrides.max_doc_mm)state.max_doc_mm=values[2];
+  state.face_limits_material=material;state.facing_saved_signature=signature;state.facing_dirty=false;
+  if(!same){delete state.bound_invalid_text?.max_doc_mm;delete state.overrides.max_doc_mm}
+  if(changed){state.revision=revision();state.applied=null;state.error=''}
+  return changed;
+ }
+ function facingLimits(state){return {chipload_mm:{minimum:state.face_chipload_min_mm,maximum:state.face_chipload_max_mm},max_axial_doc_mm:state.face_max_axial_doc_mm,source:'User-entered tool facing limits',basis:'user_assumption'}}
+ function validFacingLimits(state){const v=[state.face_chipload_min_mm,state.face_chipload_max_mm,state.face_max_axial_doc_mm];return v.every(x=>typeof x==='number'&&Number.isFinite(x)&&x>0)&&v[0]<=v[1]}
+ function readField(state,key){const parts=key.split(':');return parts.length===2?state[parts[0]][parts[1]]:state[key]}
+ function setInput(state,key,value,empty=false){
+  const inherited=empty&&Object.hasOwn(state.defaults||{},key),next=inherited?state.defaults[key]:value;
+  const override=!empty,changed=!Object.is(readField(state,key),next)||!!state.overrides?.[key]!==override;
+  const parts=key.split(':');if(parts.length===2)state[parts[0]][parts[1]]=next;else state[key]=next;
+  (state.overrides||= {})[key]=override;
+  if(key==='face_max_axial_doc_mm'){state.defaults.max_doc_mm=next;if(!state.overrides.max_doc_mm)state.max_doc_mm=next}
+  return changed;
+ }
+ function boundBasis(ctx,state,key){
+  const g=ctx.tool?.geometry||{},factor=ctx.tool?.unit==='inches'?25.4:1;
+  if(key==='max_doc_mm')return isIndexableFace(ctx)?state.face_max_axial_doc_mm:ctx.operation.strategy==='bore'?state.defaults[key]:g.LCF*factor;
+  if(key==='max_woc_mm')return g.DC*factor;
+  return state.defaults?.[key];
+ }
+ function boundMode(state,key){return state.bound_modes?.[key]||'percent'}
+ function boundDisplay(ctx,state,key,unitScale=1){const value=readField(state,key);return boundMode(state,key)==='percent'?value/boundBasis(ctx,state,key)*100:value/unitScale}
+ function setBoundInput(ctx,state,key,value,empty=false,unitScale=1){return setInput(state,key,boundMode(state,key)==='percent'?value*boundBasis(ctx,state,key)/100:value*unitScale,empty)}
+ function boundText(ctx,state,key,unitScale=1){
+  if(Object.hasOwn(state.bound_invalid_text||{},key))return state.bound_invalid_text[key];
+  const value=boundDisplay(ctx,state,key,unitScale);
+  return Number.isFinite(value)?String(+value.toFixed(boundMode(state,key)==='percent'?2:6))+(boundMode(state,key)==='percent'?'%':''):'';
+ }
+ function setBoundText(ctx,state,key,text,unitScale=1){
+  const raw=text.trim();(state.bound_invalid_text||={});
+  if(!raw){delete state.bound_invalid_text[key];(state.bound_modes||={})[key]='percent';return setInput(state,key,null,true)}
+  const match=raw.match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*(%)?$/);
+  if(!match){const changed=state.bound_invalid_text[key]!==text;state.bound_invalid_text[key]=text;return setInput(state,key,NaN)||changed}
+  delete state.bound_invalid_text[key];(state.bound_modes||={})[key]=match[2]?'percent':'length';
+  return setBoundInput(ctx,state,key,Number(match[1]),false,unitScale);
+ }
+ function reset(ctx,state,defaultLevel=50){
+  const next=initial(ctx,null,defaultLevel);
+  next.defaults={...state.defaults,aggressiveness:defaultLevel};
+  for(const key of Object.keys(next.defaults))setInput(next,key,null,true);
+  if(isIndexableFace(ctx)){for(const key of ['face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm']){next[key]=state[key];next.overrides[key]=state.overrides?.[key]||false}next.face_limits_material=state.face_limits_material;next.facing_saved_signature=state.facing_saved_signature;next.facing_dirty=state.facing_dirty;next.defaults.max_doc_mm=next.face_max_axial_doc_mm;next.max_doc_mm=next.face_max_axial_doc_mm}
+  next.open=state.open;next.selected=state.selected;return next;
+ }
+ function resetSelected(workspace,states,defaultLevel=50){
+  const ids=[];for(const ctx of selected(workspace,states)){const id=String(ctx.operation.id);states[id]=reset(ctx,states[id],defaultLevel);ids.push(id)}return ids;
+ }
+ function warningSummary(warnings){
+  const details=[...new Set((warnings||[]).filter(Boolean))],short=[];
+  for(const text of details){
+   if(/stickout.*proxy/i.test(text))short.push('Verify tool stickout.');
+   else if(/missing helix angle/i.test(text))short.push('Helix angle assumed.');
+   else if(/face.*generic|facing.*generic|insert.*not modeled/i.test(text))short.push('Generic face-mill estimate.');
+   else if(!/generic cutting.speed starting|RPM is calculated|previous RPM/i.test(text))short.push(text);
+  }
+  return {summary:[...new Set(short)].join(' '),details};
+ }
+ function setupMaterial(workspace,configs,id,fallback){
+  let material=fallback||'';
+  for(const setup of workspace.setups){material=configs[setup.id]?.material||material;if(String(setup.id)===String(id))return material}
+  return material;
+ }
+ function invalidFields(ctx,state){
+  const bad={},cap=ctx.capabilities||{},strategy=ctx.operation.strategy;
+  const modes=modeCapabilities(ctx);
+  if(!modes.supported_modes.includes(state.calculation_mode))bad.calculation_mode=true;
+  if(!modes.radial_chip_thinning_choices.some(value=>Object.is(value,state.radial_chip_thinning)))bad.radial_chip_thinning=true;
+  const check=(key,value,zero=false)=>{if(value==null||!Number.isFinite(+value)||(zero?+value<0:+value<=0))bad[key]=true};
+  if(cap.mode==='baseline'){
+   if(cap.speed)check('baseline:'+cap.speed.name,state.baseline[cap.speed.name]);
+   for(const f of cap.feeds||[])check('baseline:'+f.name,state.baseline[f.name],f!==primary(cap));
+   for(const p of cap.passes||[])check('pass_values:'+p.name,state.pass_values[p.name]);
+  }else{
+   if(strategy!=='drill')check('max_doc_mm',state.max_doc_mm);
+   if(!['bore','drill'].includes(strategy))check('max_woc_mm',state.max_woc_mm);
+   if(['face','drill'].includes(strategy)){
+    if(state.surface_speed_min_m_min!=null||state.surface_speed_max_m_min!=null){
+     check('surface_speed_min_m_min',state.surface_speed_min_m_min);check('surface_speed_max_m_min',state.surface_speed_max_m_min);
+     if(+state.surface_speed_min_m_min>+state.surface_speed_max_m_min){bad.surface_speed_min_m_min=bad.surface_speed_max_m_min=true}
+    }
+    if(state.rpm_cap!=null)check('rpm_cap',state.rpm_cap);
+   }
+   if(strategy==='face'){if(isIndexableFace(ctx)){for(const key of ['face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm'])check(key,state[key]);if(+state.face_chipload_min_mm>+state.face_chipload_max_mm)bad.face_chipload_min_mm=bad.face_chipload_max_mm=true}else check('face_feed_per_tooth_mm',state.face_feed_per_tooth_mm);}
+   if(strategy==='drill')check('drill_feed_per_rev_mm',state.drill_feed_per_rev_mm);
+  }
+  for(const key of ['max_doc_mm','max_woc_mm',...Object.keys(state.pass_values||{}).map(k=>'pass_values:'+k)]){
+   const relevant=key.startsWith('pass_values:')?cap.mode==='baseline':cap.mode!=='baseline'&&strategy!=='drill'&&(key!=='max_woc_mm'||strategy!=='bore');
+   if(relevant){const basis=boundBasis(ctx,state,key);if(Number.isFinite(basis)&&readField(state,key)>basis+1e-9)bad[key]=true}
+  }
+  return bad;
+ }
+ function settings(ctx,state,global,setup){
+  return {calculation_mode:state.calculation_mode,radial_chip_thinning:state.radial_chip_thinning,facing_limits:isIndexableFace(ctx)?{chipload_mm:{minimum:state.face_chipload_min_mm,maximum:state.face_chipload_max_mm},max_axial_doc_mm:state.face_max_axial_doc_mm,source:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.source||'User-entered facing limits',basis:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.basis||'user_assumption'}:undefined,material:setup?.material||global.material,machine_profile:setup?.profile||global.profile,machine_overrides:{...global.machine_overrides},aggressiveness:state.aggressiveness,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,surface_speed_m_min:['face','drill'].includes(ctx.operation.strategy)&&(state.surface_speed_min_m_min!=null||state.surface_speed_max_m_min!=null)?{minimum:state.surface_speed_min_m_min,maximum:state.surface_speed_max_m_min}:undefined,rpm_cap:state.rpm_cap,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,baseline:{...state.baseline},pass_values:{...state.pass_values}};
+ }
+ function needsCalculation(ctx,state){
+  return !(ctx.result?.ok&&ctx.result_revision===state.revision)&&!(state.applied===state.revision&&state.applied_fingerprint===ctx.fingerprint);
+ }
+ function attemptKey(ctx,state){return JSON.stringify([ctx.fingerprint,state.revision])}
+ function ready(ctx,state){return !!(ctx.can_apply&&ctx.result?.ok&&ctx.result_revision===state.revision)}
+ function visible(workspace){return {...workspace,setups:workspace.setups.map(s=>({...s,operations:s.operations.filter(c=>!workspace.editing||c.editing)})).filter(s=>s.operations.length)}}
+ function selected(workspace,states){return visible(workspace).setups.flatMap(s=>s.operations).filter(c=>(workspace.editing||states[String(c.operation.id)]?.selected)&&c.supported)}
+ function sourceMetric(c){const p=c.parameters||{},base=c.capabilities||{},f=primary(base),strategy=c.operation.strategy;if(base.mode==='baseline')return [base.speed?.value,f?.display_value,base.passes?.[0]?.display_value,base.passes?.[1]?.display_value];const width=strategy==='face'?p.stepover:strategy==='contour2d'?p.maximumStepover:p.optimalLoad||p.maximumStepover||p.stepover;return [p.tool_spindleSpeed?.value,strategy==='drill'?p.tool_feedPlunge?.value:p.tool_feedCutting?.value||p.tool_feedPlunge?.value,strategy==='drill'?null:(p.maximumStepdown||p.threadPitch)?.mm,['bore','drill'].includes(strategy)?null:width?.mm]}
+ function metric(ctx){
+  const result=ctx.result;
+  if(!result?.ok)return [null,null,null,null];
+  if(result.mode==='baseline'){
+   const f=primary({feeds:result.display.feeds});const p=result.display.passes;
+   return [result.display.rpm,f?.value,p[0]?.value,p[1]?.value];
+  }
+  const p=result.preset;return [p.spindle_speed_rpm,p.cutting_feedrate_mm_min,ctx.operation.strategy==='drill'?null:p.doc_mm,['bore','drill'].includes(ctx.operation.strategy)?null:p.woc_mm];
+ }
+ const api={modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
+})(typeof window!=='undefined'?window:globalThis);

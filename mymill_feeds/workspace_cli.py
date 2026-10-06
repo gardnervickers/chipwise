@@ -1,0 +1,69 @@
+"""Local dashboard worker: isolated per-operation results and profile discovery."""
+import json, math, sys
+from dataclasses import asdict, replace
+from .repository import YamlRepository
+from .panel_cli import calculate_operation
+from .profiles import list_builtin_profiles, load_machine_profile, load_material_profile
+
+
+def catalog():
+    result={"materials":[],"machines":[]}
+    for kind,loader in (("materials",load_material_profile),("machines",load_machine_profile)):
+        for name in list_builtin_profiles(kind):
+            try:
+                profile=loader(name)
+                record={"id":name,"name":profile.name}
+                if kind=="machines":
+                    record.update(asdict(profile))
+                result[kind].append(record)
+            except (ValueError,OSError,KeyError):continue
+    return result
+
+
+MACHINE_FIELDS=("min_rpm","max_rpm","peak_torque_rpm","max_feed_mm_min","spindle_power_kw","power_scale","torque_scale","surface_speed_scale","chipload_scale")
+
+def save_machine(record_id, values, expected):
+    if record_id not in list_builtin_profiles("machines"):raise ValueError("Unknown machine configuration")
+    current=load_machine_profile(record_id)
+    if asdict(current)!=expected:raise ValueError("Machine configuration changed; reopen it before saving")
+    if set(values)!=set(MACHINE_FIELDS):raise ValueError("Supply all machine configuration fields")
+    normalized={key:float(values[key]) for key in MACHINE_FIELDS}
+    if any(not math.isfinite(value) or value<=0 for value in normalized.values()):raise ValueError("Machine values must be finite and positive")
+    if not normalized["min_rpm"]<=normalized["peak_torque_rpm"]<=normalized["max_rpm"]:raise ValueError("RPM limits must contain the peak torque RPM")
+    machine=replace(current,**normalized)
+    YamlRepository().save_machine(record_id,machine)
+    return {"ok":True,"machine":{**asdict(machine),"id":record_id},"catalog":catalog()}
+
+
+def calculate_batch(jobs):
+    results=[]
+    for job in jobs:
+        try:
+            request=dict(job["request"])
+            limits=dict(request.get("machine_limits",{}))
+            for key,value in request.pop("machine_overrides",{}).items():
+                if key not in {"max_rpm","min_rpm","max_feed_mm_min","spindle_power_kw"}:raise ValueError("Unknown machine limit")
+                value=float(value)
+                if not math.isfinite(value) or value<=0:raise ValueError("Machine limits must be finite and positive")
+                if limits.get(key) and limits[key]>0:
+                    value=max(value,limits[key]) if key=="min_rpm" else min(value,limits[key])
+                limits[key]=value
+            request["machine_limits"]=limits
+            payload=calculate_operation(request)
+        except Exception as error:
+            payload={"ok":False,"error":str(error)}
+        results.append({"id":job["id"],"fingerprint":job["fingerprint"],"revision":job.get("revision"),"payload":payload})
+    return results
+
+
+def main():
+    try:
+        data=json.load(sys.stdin)
+        if data.get("action")=="catalog":result={"ok":True,"catalog":catalog()}
+        elif data.get("action")=="save_machine":result=save_machine(data["id"],data["values"],data["expected"])
+        else:result={"ok":True,"results":calculate_batch(data["jobs"])}
+    except Exception as error:result={"ok":False,"error":str(error)}
+    print(json.dumps(result,allow_nan=False))
+    return 0 if result["ok"] else 1
+
+if __name__=="__main__":raise SystemExit(main())

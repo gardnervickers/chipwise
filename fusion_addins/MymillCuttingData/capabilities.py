@@ -39,3 +39,12 @@ def baseline_updates(capabilities, values):
     updates=values["parameter_updates"]
     if set(updates)-allowed:raise ValueError("Calculated result contains controls outside the operation capability contract")
     return dict(updates)
+
+
+def tool_mode_family(tool):
+    """Conservative family for canonical Fusion JSON before a worker calculation."""
+    kind=tool.get("type", "").lower()
+    geometry=tool.get("geometry") or {}
+    if kind not in {"flat end mill", "bull nose end mill"}:return "unsupported"
+    if kind=="bull nose end mill" or float(geometry.get("RE") or 0)>0:return "bullnose_endmill"
+    return "single_flute_endmill" if geometry.get("NOF")==1 else "flat_endmill"

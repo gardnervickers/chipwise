@@ -3,7 +3,7 @@
   "type": "addin",
   "id": "9fd9855c-5746-4b98-8527-6eb3ec513ce2",
   "author": "Gardner Vickers",
-  "description": "Generate mymill feeds and speeds recipes from Fusion tool-library JSON.",
+  "description": "Generate Chipwise feeds and speeds recipes from Fusion tool-library JSON.",
   "version": "0.1.0",
   "runOnStartup": false,
   "supportedOS": "mac"

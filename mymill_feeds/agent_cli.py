@@ -96,6 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     recommend_parser.add_argument("--max-rpm", type=float, default=None)
     recommend_parser.add_argument("--max-deflection-mm", type=float, default=None)
     recommend_parser.add_argument("--adaptive", action="store_true", default=None)
+    recommend_parser.add_argument("--workholding-mode", choices=["normal", "gentle", "very_gentle"], default=None)
     recommend_parser.add_argument("--seed", type=int, default=None)
     recommend_parser.add_argument("--restarts", type=int, default=None)
 
@@ -195,6 +196,7 @@ def _run_recommend(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         max_deflection_mm=_optional_float(_merged_value(args, request_payload, "max_deflection_mm")),
         seed=int(_merged_value(args, request_payload, "seed", 0)),
         restarts=int(_merged_value(args, request_payload, "restarts", 48)),
+        workholding_mode=_merged_value(args, request_payload, "workholding_mode", "normal"),
     )
 
     constraints = asdict(outcome.request.constraints)

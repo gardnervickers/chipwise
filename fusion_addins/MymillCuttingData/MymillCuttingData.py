@@ -8,6 +8,9 @@ EVENT_ID="mymillCuttingDataResult"
 COMMAND_ID="mymillShowCuttingData"
 app=adsk.core.Application.get();ui=app.userInterface
 bindings=[];palette=None;target=None;document=None;preview=None;busy=False;generation=0;custom_event=None;editor_open=False
+dashboard_results={}
+dashboard_catalog=None
+generation_future=None
 root=Path(__file__).parent
 if str(root) not in sys.path:sys.path.insert(0,str(root))
 def load_contract(name,filename):
@@ -16,15 +19,20 @@ def load_contract(name,filename):
     return module
 operation_contract=load_contract("_mymill_operation_contract","operation_contract.py")
 capability_contract=load_contract("_mymill_capability_contract","capabilities.py")
+insert_metadata=load_contract("_mymill_insert_metadata","insert_metadata.py")
+entry_contract=load_contract("_mymill_entry_context","entry_context.py")
+operation_modes=load_contract("_mymill_operation_modes",root.resolve().parents[1]/"mymill_feeds/operation_modes.py")
 STRATEGIES=operation_contract.STRATEGIES;operation_updates=operation_contract.operation_updates
+apply_parameters=operation_contract.apply_parameters
+apply_cutting_result=operation_contract.apply_cutting_result
 discover=capability_contract.discover;baseline_updates=capability_contract.baseline_updates
 
 def collection(c):return [c.item(i) for i in range(c.count)]
 
 def current_operation():
-    global target,document,preview,generation,editor_open
+    global target,document,preview,generation,editor_open,generation_future
     if document!=app.activeDocument:
-        document=app.activeDocument;target=None;preview=None;generation+=1;editor_open=False
+        document=app.activeDocument;target=None;preview=None;generation+=1;editor_open=False;dashboard_results.clear();generation_future=None
     selections=[s.entity for s in ui.activeSelections]
     ops=[e for e in selections if isinstance(e,adsk.cam.Operation)]
     if len(ops)==1 and not editor_open:target=ops[0]
@@ -51,16 +59,18 @@ def machine_limits(setup):
             except RuntimeError:notes.append("Fusion axis limits unavailable; using local profile")
     return {"name":machine.model,"limits":limits,"notes":notes}
 
-def context():
-    op=current_operation()
+def context(op=None):
+    op=op or current_operation()
     if not op:return {"operation":None,"editing":False}
     cam=adsk.cam.CAM.cast(app.activeDocument.products.itemByProductType("CAMProductType"))
     setup=next(s for s in cam.setups if any(o.operationId==op.operationId for o in s.allOperations))
     if not op.tool:raise ValueError("Assign a tool to this operation first")
     tool=json.loads(op.tool.toJson());preset=op.toolPreset
+    insert_data=insert_metadata.read(op.tool)
+    facing_data=insert_metadata.read_facing(op.tool)
     expressions={p.name:p.expression for p in op.parameters}
     parameters={}
-    for n in ["maximumStepdown","optimalLoad","stepover","maximumStepover","threadPitch","tool_spindleSpeed","tool_feedCutting","tool_feedPlunge","tool_feedPerRevolution"]:
+    for n in ["maximumStepdown","optimalLoad","stepover","maximumStepover","threadPitch","tool_spindleSpeed","tool_feedCutting","tool_feedRamp","tool_feedPlunge","tool_feedPerRevolution"]:
         p=op.parameters.itemByName(n)
         if p:parameters[n]={"expression":p.expression,"mm":float(p.value.value)*10,"value":float(p.value.value)}
     schema=[]
@@ -73,7 +83,7 @@ def context():
     capabilities=discover(op.strategy,category,schema,tool)
     simple_tool=tool.get("type","").lower() in {"flat end mill","bull nose end mill","face mill","drill","spot drill"}
     capabilities["mode"]="model" if op.strategy in STRATEGIES and simple_tool or capabilities.get("model_profile") else "baseline"
-    operation_context={}
+    operation_context={"ramp":entry_contract.ramp_context(op.strategy,schema)}
     if op.strategy=="contour2d":
         operation_context["roughing_passes"]=bool(op.parameters.itemByName("doRoughingPasses").value.value)
     if op.strategy=="drill":
@@ -94,17 +104,92 @@ def context():
         operation_context["multiple_passes"]=bool(op.parameters.itemByName("doMultiplePasses").value.value)
     if op.strategy=="drill" and operation_context.get("cycle_type") not in {"drilling","chip-breaking","deep-drilling"}:capabilities["mode"]="baseline"
     if op.strategy=="bore" and (operation_context.get("multiple_passes") or operation_context.get("finishing_passes") or operation_context.get("compensation_type")!="computer"):capabilities["mode"]="baseline"
+    capabilities["calculation_modes"]=operation_modes.operation_mode_capabilities(op.strategy,capability_contract.tool_mode_family(tool) if capabilities["mode"]=="model" else "baseline")
     machine=machine_limits(setup)
-    identity={"operation_id":op.operationId,"strategy":op.strategy,"tool":tool,"parameters":expressions,"machine":machine,"operation_context":operation_context}
+    identity={"operation_id":op.operationId,"strategy":op.strategy,"tool":tool,"preset_id":preset.id if preset else None,"parameters":expressions,"machine":machine,"operation_context":operation_context,"capabilities":capabilities,"insert_metadata":insert_data,"facing_metadata":facing_data}
     fingerprint=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
     return {"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"tool":tool,"preset_id":preset.id if preset else None,
-            "machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"editing":editor_open}
+            "insert_metadata":insert_data,"facing_metadata":facing_data,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"editing":bool(editor_open and target and target.operationId==op.operationId)}
+
+
+def document_key():
+    doc=document or app.activeDocument
+    if not doc:return None
+    file=doc.dataFile
+    return file.id if file else "session:"+str(id(document))
+
+
+def active_cam():
+    doc=app.activeDocument
+    if not doc:return None
+    try:return adsk.cam.CAM.cast(doc.products.itemByProductType("CAMProductType"))
+    except RuntimeError:return None
+
+
+def cam_operations():
+    cam=active_cam()
+    return [(setup,op) for setup in cam.setups for op in setup.allOperations if isinstance(op,adsk.cam.Operation)] if cam else []
+
+
+def active_theme():
+    try:
+        value=int(app.preferences.generalPreferences.activeUserInterfaceTheme)
+        return {0:"classic",1:"light",2:"dark",3:"dark-gray"}.get(value,"light")
+    except (AttributeError,RuntimeError):return "light"
+
+
+def workspace_snapshot():
+    current_operation()
+    groups={}
+    cam=active_cam()
+    for setup in cam.setups if cam else []:
+        group={"id":str(setup.operationId),"name":setup.name,"operations":[]}
+        groups[str(setup.operationId)]=group
+        for op in setup.allOperations:
+            if not isinstance(op,adsk.cam.Operation):continue
+            try:
+                ctx=context(op);saved=dashboard_results.get(str(op.operationId))
+                valid=bool(saved and saved["fingerprint"]==ctx["fingerprint"])
+                ctx["can_apply"]=valid and (not editor_open or ctx["editing"])
+                ctx["result"]=saved["payload"] if valid else None
+                ctx["result_revision"]=saved.get("revision") if valid else None
+            except Exception as error:
+                ctx={"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"supported":False,"error":str(error),"can_apply":False}
+            group["operations"].append(ctx)
+    return {"catalog":dashboard_catalog,"theme":active_theme(),"document_id":document_key(),"document_name":app.activeDocument.name if app.activeDocument else "", "editing":editor_open,"setups":list(groups.values()),"busy":busy,"toolpath_generation":generation_status()}
+
+
+
+def generation_status():
+    if generation_future is None:return None
+    try:return {"complete":generation_future.isGenerationCompleted,"total":generation_future.numberOfOperations,"completed":generation_future.numberOfCompleted}
+    except Exception:return None
+
+
+def regenerate_operations(operations):
+    global generation_future
+    collection=adsk.core.ObjectCollection.create()
+    for op in operations:collection.add(op)
+    cam=adsk.cam.CAM.cast(app.activeDocument.products.itemByProductType("CAMProductType"))
+    generation_future=cam.generateToolpath(collection)
+
+def start_dashboard_worker(data, action):
+    config=json.loads((root/"runtime.json").read_text());epoch=generation;doc_key=document_key()
+    def work():
+        try:
+            env=os.environ.copy();env.pop("PYTHONHOME",None);env["PYTHONPATH"]=config["repo"];env["FUSION_CAM_CONFIG_ROOT"]=config.get("config_root",config["repo"])
+            run=subprocess.run([config["python"],"-m","mymill_feeds.workspace_cli"],input=json.dumps(data),capture_output=True,text=True,timeout=max(30,35*len(data.get("jobs",[]))),cwd=config["repo"],env=env)
+            payload=json.loads(run.stdout) if run.stdout else {"ok":False,"error":run.stderr[-1000:] or "Calculator failed"}
+        except Exception as error:payload={"ok":False,"error":str(error)}
+        app.fireCustomEvent(EVENT_ID,json.dumps({"dashboard":True,"action":action,"generation":epoch,"document_id":doc_key,"payload":payload}))
+    threading.Thread(target=work,daemon=True).start()
 
 def send(action,data):
     if palette and palette.isValid:palette.sendInfoToHTML(action,json.dumps(data))
 
 def update():
-    try:send("context",context())
+    try:
+        send("workspace",workspace_snapshot())
     except Exception as e:send("error",{"error":str(e),"context_error":True})
 
 class Selection(adsk.core.ActiveSelectionEventHandler):
@@ -125,9 +210,27 @@ class DocumentChanged(adsk.core.DocumentEventHandler):
 
 class Result(adsk.core.CustomEventHandler):
     def notify(self,args):
-        global busy,preview
-        busy=False
+        global busy,preview,dashboard_catalog
         result=json.loads(args.additionalInfo)
+        if result.get("dashboard"):
+            action=result["action"]
+            if action in {"catalog","save_machine"}:
+                if result["payload"].get("ok"):dashboard_catalog=result["payload"]["catalog"]
+                send(action,result["payload"]);return
+            busy=False
+            if result["document_id"]!=document_key():
+                send("batch_result",{"ok":False,"error":"Document or operation editor changed; calculate again."});return
+            live={str(op.operationId):op for _,op in cam_operations()}
+            payload=result["payload"]
+            for row in payload.get("results",[]):
+                op=live.get(str(row["id"]))
+                try:valid=op is not None and context(op)["fingerprint"]==row["fingerprint"]
+                except Exception:valid=False
+                if not valid:row["payload"]={"ok":False,"error":"Tool or operation changed; calculate again."}
+                if row["payload"].get("ok"):dashboard_results[str(row["id"])]=row
+                else:dashboard_results.pop(str(row["id"]),None)
+            send("batch_result",payload);send("workspace",workspace_snapshot());return
+        busy=False
         if result["generation"]!=generation:send("error",{"error":"Operation changed; calculate again."});return
         now=context()
         if now.get("fingerprint")!=result["fingerprint"]:send("error",{"error":"Tool or operation changed; calculate again."});return
@@ -141,6 +244,81 @@ class Read(adsk.core.HTMLEventHandler):
         global busy,preview,generation
         try:
             data=json.loads(args.data or "{}")
+            if args.action=="workspace":args.returnData=json.dumps(workspace_snapshot());return
+            if args.action=="save_facing_limits":
+                if busy:raise ValueError("Wait for calculation to finish")
+                current_operation()
+                if editor_open:raise ValueError("Facing limits will save after the toolpath editor closes")
+                if data.get("document_id")!=document_key():raise ValueError("Document changed; reopen the operation")
+                op=next((op for _,op in cam_operations() if str(op.operationId)==str(data["id"])),None)
+                if op is None:raise ValueError("Operation no longer exists")
+                tool=op.tool
+                if json.loads(tool.toJson()).get("guid")!=data.get("tool_guid"):raise ValueError("Tool changed; reopen the operation")
+                if op.strategy!="face" or json.loads(tool.toJson()).get("type")!="face mill":raise ValueError("Facing limits require an indexable face mill")
+                cam=adsk.cam.CAM.cast(app.activeDocument.products.itemByProductType("CAMProductType"))
+                with insert_metadata.preserve_cutting_parameters([op for _,op in cam_operations()]):
+                    saved=insert_metadata.save_facing(tool,cam.documentToolLibrary,data["material"],data["limits"],data.get("expected"))
+                fresh=next((t for t in collection(cam.documentToolLibrary) if json.loads(t.toJson()).get("guid")==data["tool_guid"]),None)
+                if fresh is None or insert_metadata.read_facing(fresh).get(data["material"])!=saved:raise ValueError("Saved tool facing limits could not be read back")
+                args.returnData=json.dumps({"limits":saved,"workspace":workspace_snapshot()});return
+            if args.action=="save_insert":
+                if busy:raise ValueError("Wait for calculation to finish")
+                current_operation()
+                if editor_open:raise ValueError("Finish the toolpath editor before saving shared tool information")
+                if data.get("document_id")!=document_key():raise ValueError("Document changed; reopen insert information")
+                live={str(op.operationId):op for _,op in cam_operations()}
+                op=live.get(str(data["id"]))
+                if op is None:raise ValueError("Operation no longer exists")
+                if json.loads(op.tool.toJson()).get("guid")!=data.get("tool_guid"):raise ValueError("Tool changed; reopen insert information")
+                cam=adsk.cam.CAM.cast(app.activeDocument.products.itemByProductType("CAMProductType"))
+                with insert_metadata.preserve_cutting_parameters([op for _,op in cam_operations()]):
+                    saved=insert_metadata.save(op.tool,cam.documentToolLibrary,data["metadata"],data.get("expected"))
+                args.returnData=json.dumps({"metadata":saved,"workspace":workspace_snapshot()});return
+            if args.action=="catalog":start_dashboard_worker({"action":"catalog"},"catalog");args.returnData=json.dumps({"started":True});return
+            if args.action=="save_machine":
+                if busy:raise ValueError("Wait for calculation to finish")
+                start_dashboard_worker({"action":"save_machine","id":data["id"],"values":data["values"],"expected":data["expected"]},"save_machine");args.returnData=json.dumps({"started":True});return
+            if args.action=="calculate_batch":
+                if busy:raise ValueError("Calculation is already running")
+                current_operation()
+                if data.get("document_id")!=document_key():raise ValueError("Document changed; refresh the operations")
+                live={str(op.operationId):op for _,op in cam_operations()};jobs=[];seen=set()
+                for row in data.get("operations",[]):
+                    key=str(row["id"])
+                    if key in seen:raise ValueError("Duplicate operation")
+                    seen.add(key);op=live.get(key)
+                    if op is None:raise ValueError("Operation no longer exists")
+                    ctx=context(op)
+                    if not ctx["supported"]:raise ValueError("Operation has no editable cutting data")
+                    request={**row["settings"],"strategy":op.strategy,"tool":ctx["tool"],"machine_limits":ctx["machine"]["limits"],"operation_context":ctx["operation_context"],"capabilities":ctx["capabilities"]}
+                    jobs.append({"id":key,"fingerprint":ctx["fingerprint"],"revision":row["revision"],"request":request})
+                if not jobs:raise ValueError("Select at least one supported operation")
+                start_dashboard_worker({"jobs":jobs},"calculate_batch");busy=True;args.returnData=json.dumps({"started":True});return
+            if args.action=="apply_batch":
+                current_operation()
+                if data.get("document_id")!=document_key():raise ValueError("Document changed; refresh the operations")
+                if busy:raise ValueError("Wait for calculation to finish")
+                live={str(op.operationId):op for _,op in cam_operations()};rows=[];seen=set();applied=[]
+                for selection in data.get("operations",[]):
+                    key=str(selection["id"])
+                    if key in seen:continue
+                    seen.add(key)
+                    try:
+                        op=live.get(key)
+                        if op is None:raise ValueError("Operation no longer exists")
+                        ctx=context(op);saved=dashboard_results.get(key)
+                        if editor_open and not ctx["editing"]:raise ValueError("Finish or cancel the open editor before applying to other operations")
+                        if not saved or saved["fingerprint"]!=ctx["fingerprint"] or saved.get("revision")!=selection.get("revision"):raise ValueError("Tool, operation or settings changed; calculate again")
+                        apply_cutting_result(op,ctx,saved["payload"],baseline_updates)
+                        dashboard_results.pop(key,None);applied.append(op);rows.append({"id":key,"applied":True})
+                    except Exception as error:rows.append({"id":key,"error":str(error)})
+                generation_note=None
+                if data.get("regenerate") and applied:
+                    if editor_open:generation_note="Regenerate after closing the native operation editor."
+                    else:
+                        try:regenerate_operations(applied);generation_note="Toolpath generation requested."
+                        except Exception as error:generation_note="Values applied; toolpath generation failed: "+str(error)
+                args.returnData=json.dumps({"results":rows,"workspace":workspace_snapshot(),"generation_note":generation_note});return
             if args.action=="read":args.returnData=json.dumps(context());return
             if args.action=="calculate":
                 if busy:raise ValueError("Calculation is already running")
@@ -164,27 +342,7 @@ class Read(adsk.core.HTMLEventHandler):
                 ctx=context()
                 if not ctx.get("editing"):raise ValueError("Open the selected operation editor before applying")
                 if not preview or preview["fingerprint"]!=ctx.get("fingerprint"):raise ValueError("Tool or operation changed; calculate again before applying")
-                op=target;values=preview["payload"]["preset"]
-                # Keep the selected preset; override only this operation's cutting data.
-                old={p.name:p.expression for p in op.parameters}
-                baseline=preview["payload"].get("mode")=="baseline"
-                updates=baseline_updates(ctx["capabilities"],values) if baseline else operation_updates(op.strategy,values,ctx["capabilities"])
-                if not baseline and op.strategy=="contour2d" and not ctx["operation_context"].get("roughing_passes"):
-                    updates.pop("maximumStepover",None)
-                if op.parameters.itemByName("doMultipleDepths") is None:updates.pop("doMultipleDepths",None)
-                try:
-                    for n,expr in updates.items():op.parameters.itemByName(n).expression=expr
-                    checks=list(values["readback"].items()) if baseline else [("tool_spindleSpeed",values["spindle_speed_rpm"]),("tool_feedPlunge",values["plunge_feedrate_mm_min"])]
-                    if not baseline and op.strategy!="drill":
-                        _,depth,width=STRATEGIES.get(op.strategy,(None,ctx["capabilities"]["depth_parameter"],ctx["capabilities"]["width_parameter"]))
-                        checks.extend([("tool_feedCutting",values["cutting_feedrate_mm_min"]),(depth,values["doc_mm"]/10)])
-                        if width and width in updates:checks.append((width,values["woc_mm"]/10))
-                    for n,expected in checks:
-                        actual=float(op.parameters.itemByName(n).value.value)
-                        if abs(actual-expected)>max(1e-7,abs(expected)*1e-7):raise ValueError(f"Fusion readback mismatch for {n}: {actual} versus {expected}; operation restored")
-                except Exception:
-                    for n in updates:op.parameters.itemByName(n).expression=old[n]
-                    raise
+                apply_cutting_result(target,ctx,preview["payload"],baseline_updates)
                 preview=None;args.returnData=json.dumps({"applied":True,"operation_override":True,"context":context()});return
 
         except Exception as e:
@@ -197,7 +355,7 @@ def bind(event,handler):event.add(handler);bindings.append((event,handler))
 def show_panel():
     global palette
     if palette and palette.isValid:palette.isVisible=True;update();return
-    palette=ui.palettes.add(PALETTE_ID,"Cutting data",(root/"panel.html").as_uri()+"?v="+str((root/"panel.html").stat().st_mtime_ns),True,True,True,350,750,True)
+    palette=ui.palettes.add(PALETTE_ID,"Chipwise",(root/"panel.html").as_uri()+"?v="+str((root/"panel.html").stat().st_mtime_ns),True,True,True,470,850,True)
     palette.dockingState=adsk.core.PaletteDockingStates.PaletteDockStateRight
     bind(palette.incomingFromHTML,Read())
 
@@ -205,7 +363,7 @@ def run(context_arg):
     global custom_event
     custom_event=app.registerCustomEvent(EVENT_ID);bind(custom_event,Result())
     for event,h in [(ui.activeSelectionChanged,Selection()),(ui.commandStarting,Starting()),(ui.commandTerminated,Terminated()),(app.documentActivated,DocumentChanged())]:bind(event,h)
-    definition=ui.commandDefinitions.itemById(COMMAND_ID) or ui.commandDefinitions.addButtonDefinition(COMMAND_ID,"Cutting data","Calculate cutting data for the selected operation")
+    definition=ui.commandDefinitions.itemById(COMMAND_ID) or ui.commandDefinitions.addButtonDefinition(COMMAND_ID,"Chipwise","Calculate and apply cutting data for CAM operations")
     bind(definition.commandCreated,OpenPanel())
     toolbar=ui.allToolbarPanels.itemById("CAMManagePanel")
     if toolbar and not toolbar.controls.itemById(COMMAND_ID):toolbar.controls.addCommand(definition)
@@ -213,7 +371,7 @@ def run(context_arg):
 
 def stop(context_arg=None):
     global generation,busy,preview,target,editor_open
-    generation+=1;busy=False;preview=None;target=None;editor_open=False
+    generation+=1;busy=False;preview=None;target=None;editor_open=False;dashboard_results.clear()
     for event,h in bindings:
         try:event.remove(h)
         except:pass

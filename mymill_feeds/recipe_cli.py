@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .calculator import calculate, resolve_defaults
-from .models import Range, ToolProfile
+from .models import GeometrySource, Range, ToolProfile
 from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
 
 SCHEMA_VERSION = 1
@@ -248,31 +248,40 @@ def _tool_from_record(
 ) -> tuple[ToolProfile, list[str]]:
     warnings: list[str] = []
     unit_scale = _unit_scale(record)
+    sources: dict[str, GeometrySource] = {}
 
-    diameter_mm = _scaled_required_number(
-        record,
-        ("diameter_mm", "diameter", "DC", "tool_diameter"),
-        unit_scale=unit_scale,
-        label="diameter",
-    )
+    def geometry(name, aliases, *, angle=False):
+        located = _located_value(record, aliases)
+        if located is None or located[2] is None:
+            return None
+        path, alias, raw = located
+        if isinstance(raw, bool):
+            raise ValueError(f"{name} must be numeric")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be numeric") from exc
+        scale = 1.0 if angle or alias.endswith("_mm") else unit_scale
+        basis = "legacy_proxy" if name == "stickout_mm" and alias in {"LB", "body_length"} else "explicit"
+        sources[name] = GeometrySource(path, basis, "degrees" if angle else ("mm" if scale == 1 else "inches"))
+        return value * scale
+
+    diameter_mm = geometry("diameter_mm", ("diameter_mm", "diameter", "DC", "tool_diameter"))
+    if diameter_mm is None:
+        raise ValueError("missing required diameter")
     flutes_value = _first_number(record, ("flutes", "number_of_flutes", "NOF", "flute_count"))
     flutes = max(1, int(flutes_value or 2))
     if flutes_value is None:
         warnings.append("missing flute count; using 2 flutes")
 
-    flute_length_mm = _scaled_optional_number(
-        record,
-        ("flute_length_mm", "flute_length", "LCF", "length_of_cut"),
-        unit_scale=unit_scale,
-    )
-    stickout_mm = _scaled_optional_number(
-        record,
-        ("stickout_mm", "stickout", "LB", "length_below_holder", "body_length"),
-        unit_scale=unit_scale,
-    )
+    flute_length_mm = geometry("flute_length_mm", ("flute_length_mm", "flute_length", "LCF", "length_of_cut"))
+    stickout_mm = geometry("stickout_mm", ("stickout_mm", "stickout", "length_below_holder", "LB", "body_length"))
     if stickout_mm is None:
         stickout_mm = max(diameter_mm * 3.0, (flute_length_mm or diameter_mm) * 1.5)
         warnings.append(f"missing stickout; using {stickout_mm:.3f} mm estimated stickout")
+        sources["stickout_mm"] = GeometrySource("max(3 * diameter, 1.5 * flute_length)", "estimated", "mm")
+    elif sources["stickout_mm"].basis == "legacy_proxy":
+        warnings.append("stickout uses body length as a legacy proxy; verify actual below-holder reach")
 
     tool_material, material_was_defaulted = _tool_material(record, default_tool_material)
     if material_was_defaulted:
@@ -285,14 +294,18 @@ def _tool_from_record(
             _record_label(record),
         )
     )
-    corner_radius_mm = _scaled_optional_number(record, ("corner_radius_mm", "corner_radius", "RE"), unit_scale=unit_scale)
+    corner_radius_mm = geometry("corner_radius_mm", ("corner_radius_mm", "corner_radius", "RE"))
+    tip_diameter_mm = geometry("tip_diameter_mm", ("tip_diameter_mm", "tip_diameter", "tip-diameter"))
+    # Do not infer included angle from ambiguous TA/SIG fields or tool names.
+    included_angle_deg = geometry("included_angle_deg", ("included_angle_deg",), angle=True)
     family = _family_from_type(tool_type, flutes=flutes, corner_radius_mm=corner_radius_mm)
     ballnose = family == "ball_endmill"
     # Fusion SIG is the drill-point angle, not the flute helix angle.
-    helix_angle = _first_number(record, ("helix_angle_deg", "helix_angle"))
+    helix_angle = geometry("helix_angle_deg", ("helix_angle_deg", "helix_angle"), angle=True)
     if helix_angle is None:
         helix_angle = 30.0
         warnings.append("missing helix angle; using 30 degrees")
+        sources["helix_angle_deg"] = GeometrySource("legacy helix default", "default", "degrees")
 
     tool_number = _optional_int(_first_number(record, ("tool_number", "number", "toolNumber")))
     name = _record_label(record) or f"Imported tool {index + 1}"
@@ -323,6 +336,10 @@ def _tool_from_record(
             source_label=name,
             notes="Imported from CAM tool-library JSON.",
             tags=("imported",),
+            corner_radius_mm=corner_radius_mm,
+            tip_diameter_mm=tip_diameter_mm,
+            included_angle_deg=included_angle_deg,
+            geometry_sources=sources,
         ),
         warnings,
     )
@@ -534,6 +551,19 @@ def _first_string(record: dict[str, Any], aliases: tuple[str, ...]) -> str | Non
         return None
     text = str(value).strip()
     return text or None
+
+
+def _located_value(record: dict[str, Any], aliases: tuple[str, ...]):
+    for alias in aliases:
+        if alias in record:
+            return alias, alias, record[alias]
+    for name in ("geometry", "cutter", "post-process", "postProcess", "metadata"):
+        container = record.get(name)
+        if isinstance(container, dict):
+            for alias in aliases:
+                if alias in container:
+                    return f"{name}.{alias}", alias, container[alias]
+    return None
 
 
 def _first_value(record: dict[str, Any], aliases: tuple[str, ...]) -> Any:

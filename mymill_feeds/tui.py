@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
@@ -20,7 +22,7 @@ from textual.widgets import (
 )
 
 from .calculator import CalculationOutcome, calculate
-from .models import MachineProfile, MaterialProfile, Range, ToolFamilyProfile, ToolMaterialAdjustment, ToolMaterialOverride, ToolProfile, ToolingRecommendation
+from .models import GeometrySource, MachineProfile, MaterialProfile, Range, ToolFamilyProfile, ToolMaterialAdjustment, ToolMaterialOverride, ToolProfile, ToolingRecommendation
 from .profiles import load_strategy_profile
 from .repository import ReferentialIntegrityError, YamlRepository
 from .session import SessionState, default_session_path, load_session, save_session
@@ -1544,7 +1546,7 @@ class ToolEditor(BaseEditor):
                     surface_speed_m_min=(None if surface_min is None else Range(surface_min, surface_max)),
                     chipload_mm=(None if chip_min is None else Range(chip_min, chip_max)),
                 )
-        return record_id, ToolProfile(
+        tool = ToolProfile(
             name=self.query_one("#tools-name", Input).value.strip(),
             description=self.query_one("#tools-description", Input).value,
             tool_material=self.query_one("#tools-tool-material", Input).value.strip().lower(),
@@ -1570,6 +1572,21 @@ class ToolEditor(BaseEditor):
             material_adjustments=adjustments,
             material_overrides=overrides,
         )
+
+        if not self.creating and self.current_id:
+            original = self.repo.get_tool(self.current_id)
+            sources = dict(original.geometry_sources)
+            for name in ("diameter_mm", "stickout_mm", "flute_length_mm", "helix_angle_deg"):
+                if getattr(tool, name) != getattr(original, name):
+                    sources.pop(name, None)
+                    if getattr(tool, name) is not None:
+                        sources[name] = GeometrySource(f"tool_editor.{name}", "explicit",
+                                                       "degrees" if name.endswith("_deg") else "mm")
+            tool = replace(tool, corner_radius_mm=original.corner_radius_mm,
+                           tip_diameter_mm=original.tip_diameter_mm,
+                           included_angle_deg=original.included_angle_deg,
+                           geometry_sources=sources)
+        return record_id, tool
 
     async def _rebuild_form_rows(self) -> None:
         self.material_ids = self.repo.list_materials()

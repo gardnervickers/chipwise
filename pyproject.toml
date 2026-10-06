@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fusion-cam-tools"
+name = "chipwise"
 version = "0.1.0"
 description = "Feeds, speeds, and tool-management utilities for Fusion CAM"
 requires-python = ">=3.11"
@@ -13,6 +13,10 @@ dependencies = ["PyYAML>=6", "textual>=0.89"]
 test = ["pytest>=8", "pytest-asyncio>=0.24"]
 
 [project.scripts]
+chipwise = "mymill_feeds.cli:main"
+chipwise-agent = "mymill_feeds.agent_cli:main"
+chipwise-recipes = "mymill_feeds.recipe_cli:main"
+chipwise-tui = "mymill_feeds.tui:main"
 mymill-feeds = "mymill_feeds.cli:main"
 mymill-feeds-agent = "mymill_feeds.agent_cli:main"
 mymill-fusion-recipes = "mymill_feeds.recipe_cli:main"
@@ -23,5 +27,5 @@ include = ["mymill_feeds*", "fusion_addins*"]
 
 [tool.setuptools.package-data]
 mymill_feeds = ["profiles/*/*.yaml", "data/*.yaml"]
-"fusion_addins.MymillCuttingData" = ["*.html", "*.manifest"]
+"fusion_addins.MymillCuttingData" = ["*.html", "*.js", "*.manifest", "demo-workspace.json"]
 "fusion_addins.MymillRecipeGenerator" = ["*.manifest"]

@@ -1,0 +1,29 @@
+# Generic starting ranges in m/min, derived from primary RedLine drill tables.
+# Single-point HSS guidance is expanded downward to 50%-100% as an engine policy.
+# HSS acetal uses the broad plastics group; wax uses that group as an explicit proxy.
+# Carbide cast_iron uses the malleable-cast group as a conservative generic proxy.
+references:
+  hss: https://www.redlinetools.com/customer/docs/skudocs/Drill-Cobalt-HSS-Speeds-Feeds-p340.pdf
+  carbide: https://www.redlinetools.com/customer/docs/drills.pdf
+materials:
+  aluminum:
+    hss: [45.72, 91.44]
+    carbide: [45.72, 121.92]
+  a36_hot_rolled:
+    hss: [14.478, 28.956]
+    carbide: [25.908, 45.72]
+  brass:
+    hss: [27.432, 35.052]
+    carbide: [30.48, 91.44]
+  cast_iron:
+    hss: [24.384, 30.48]
+    carbide: [30.48, 91.44]
+  stainless_steel:
+    hss: [3.9624, 7.9248]
+    carbide: [9.144, 27.432]
+  acetal:
+    hss: [30.48, 38.1]
+    carbide: [76.2, 182.88]
+  machinable_wax:
+    hss: [30.48, 38.1]
+    carbide: [76.2, 182.88]

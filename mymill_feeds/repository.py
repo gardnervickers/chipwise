@@ -20,6 +20,7 @@ from .models import (
     ToolingRecommendation,
 )
 from .profiles import (
+    _tool_geometry_fields,
     _build_machine_profile,
     _build_material_profile,
     _build_tool_family_profile,
@@ -280,6 +281,7 @@ class YamlRepository:
             source_label=data.get("source_label", ""),
             notes=data.get("notes", ""),
             tags=tuple(data.get("tags", [])),
+            **_tool_geometry_fields(data),
             material_adjustments=_parse_material_adjustments(data.get("material_adjustments", {})),
             material_overrides=_parse_material_overrides(data.get("material_overrides", {})),
         )
@@ -367,6 +369,10 @@ def _tool_to_dict(tool: ToolProfile, record_id: str) -> dict[str, Any]:
         "diameter_mm": tool.diameter_mm,
         "flutes": tool.flutes,
         "stickout_mm": tool.stickout_mm,
+        "corner_radius_mm": tool.corner_radius_mm,
+        "tip_diameter_mm": tool.tip_diameter_mm,
+        "included_angle_deg": tool.included_angle_deg,
+        "geometry_sources": {name: asdict(source) for name, source in tool.geometry_sources.items()},
         "flute_length_mm": tool.flute_length_mm,
         "helix_angle_deg": tool.helix_angle_deg,
         "modulus_gpa": tool.modulus_gpa,

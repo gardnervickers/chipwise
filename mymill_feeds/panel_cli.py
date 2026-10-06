@@ -4,6 +4,9 @@ import json, math, sys
 from dataclasses import asdict, replace
 from .calculator import calculate, resolve_defaults
 from .models import Range
+from .operation_modes import resolve_operation_mode
+from .cutting_speed import resolve_automatic_surface_speed
+from .ramp_feed import adaptive_ramp_feed
 from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
 from .recipe_cli import _tool_from_record, _default_envelope, _machine_limited_surface_speed, _fusion_preset
 
@@ -18,6 +21,9 @@ def positive(value, label):
 
 def calculate_operation(data):
     if data.get("capabilities",{}).get("mode")=="baseline":
+        resolve_operation_mode(data.get("strategy", "baseline"), "baseline", "baseline",
+                               calculation_mode=data.get("calculation_mode", "default"),
+                               radial_chip_thinning=data.get("radial_chip_thinning"))
         from .baseline_cli import calculate_baseline
         return calculate_baseline(data)
     strategy_name = STRATEGIES.get(data["strategy"]) or data.get("capabilities",{}).get("model_profile")
@@ -29,8 +35,17 @@ def calculate_operation(data):
     tool, warnings = _tool_from_record(data["tool"], index=0, default_tool_material="carbide")
     if tool.family in {"chamfer_mill", "ball_endmill"}:
         raise ValueError("This tool geometry is not supported by this panel yet")
+    mode=resolve_operation_mode(data["strategy"], tool.family, strategy_name,
+                                calculation_mode=data.get("calculation_mode", "default"),
+                                radial_chip_thinning=data.get("radial_chip_thinning"))
+    envelope_profile=strategy_name
+    strategy_name=mode.profile
     drilling=data["strategy"]=="drill"
     facing=data["strategy"]=="face"
+    indexable_facing=facing and tool.family=="face_mill"
+    facing_limits=None
+    if indexable_facing and not data.get("facing_limits"):
+        raise ValueError("Needs facing limits: set the chipload range and maximum axial cutting depth")
     op_context=data.get("operation_context",{})
     if drilling:
         if tool.family not in {"drill","spot_drill"}:raise ValueError("Drill operation requires a twist or spot drill")
@@ -60,19 +75,27 @@ def calculate_operation(data):
     if machine.min_rpm>=machine.max_rpm: raise ValueError("Machine RPM limits do not overlap")
     material=load_material_profile(data["material"])
     strategy=load_strategy_profile(strategy_name)
-    doc_cap=min(tool.flute_length_mm,tool.stickout_mm) if drilling else positive(data.get("max_doc_mm",min(tool.flute_length_mm,tool.stickout_mm)),"Maximum stepdown")
-    woc_cap=tool.diameter_mm if drilling or data["strategy"]=="bore" else positive(data["max_woc_mm"],"Maximum engagement")
+    if mode.requested != "default":
+        native_strategy=load_strategy_profile(envelope_profile)
+        strategy=replace(strategy, plunge_rate_scale=native_strategy.plunge_rate_scale)
+    if indexable_facing:
+        from .facing_limits import resolve_facing_limits
+        facing_limits=resolve_facing_limits(data["facing_limits"],aggressiveness=aggression,requested_max_doc_mm=positive(data.get("max_doc_mm"),"Maximum stepdown"))
+        doc_cap=facing_limits.max_doc_mm
+    else:
+        doc_cap=min(tool.flute_length_mm,tool.stickout_mm) if drilling else positive(data.get("max_doc_mm",min(tool.flute_length_mm*.8,tool.stickout_mm)),"Maximum stepdown")
+    if mode.radial_chip_thinning is True and data.get("max_woc_mm") is None:
+        raise ValueError("Engine radial chip thinning requires explicit maximum engagement")
+    woc_cap=tool.diameter_mm if drilling or data["strategy"]=="bore" else positive(data.get("max_woc_mm",tool.diameter_mm),"Maximum engagement")
     if woc_cap>tool.diameter_mm:raise ValueError("Engagement cannot exceed cutter diameter")
     if doc_cap>min(tool.flute_length_mm,tool.stickout_mm):raise ValueError("Stepdown exceeds flute length or stickout")
-    drill_rpm=drill_feed=None
+    drill_feed=None
+    speed_resolution=None
     if drilling:
-        drill_rpm=positive(data.get("drill_rpm",0),"Starting drill RPM")
-        drill_feed=positive(data.get("drill_feed_per_rev_mm",0),"Starting drill feed per revolution")
-        drill_rpm=min(drill_rpm,machine.max_rpm)
-        if drill_rpm<machine.min_rpm:raise ValueError("Starting drill RPM is below the machine minimum")
-    doc, woc=_default_envelope(tool,strategy_name)
-    doc=Range(min(doc.minimum,doc_cap),min(doc.maximum,doc_cap))
-    if data["strategy"]=="face":doc=Range(min(.1,doc_cap),min(doc.maximum,doc_cap))
+        drill_feed=positive(data.get("drill_feed_per_rev_mm",0),"Maximum drill feed per revolution")
+    doc, woc=_default_envelope(tool,envelope_profile)
+    doc=Range(min(doc.minimum,doc_cap),min(doc.maximum,doc_cap) if drilling else doc_cap)
+    if facing:doc=Range(min(.1,doc_cap),doc_cap if indexable_facing else min(doc.maximum,doc_cap))
     if data["strategy"]=="bore":
         if op_context.get("multiple_passes") or op_context.get("finishing_passes"):raise ValueError("Bore with multiple radial passes needs engagement analysis; disable it or keep its existing cutting data")
         if op_context.get("compensation_type","computer")!="computer":raise ValueError("Bore feed conversion requires computer compensation")
@@ -82,7 +105,7 @@ def calculate_operation(data):
         if hole<=tool.diameter_mm:raise ValueError("Bore diameter must exceed cutter diameter")
         doc=Range(min(.05,doc_cap),doc_cap)
         warnings.append("Bore uses a full-width load estimate and the smallest selected cylinder minus radial stock for conservative circular-feed conversion; selected pitch is the Z advance per revolution. Circular feed uses XY center-path conversion; helix engagement and bore stock are not measured.")
-    woc=Range(min(woc.minimum,woc_cap),min(woc.maximum,woc_cap))
+    woc=Range(min(woc.minimum,woc_cap),min(woc.maximum,woc_cap) if drilling else woc_cap)
     if data["strategy"]=="contour2d":
         woc=Range.fixed(woc_cap)
         if not op_context.get("roughing_passes"):
@@ -90,25 +113,43 @@ def calculate_operation(data):
     # The slider expands the chipload and available-load budget within profile limits.
     budget=0.5+0.5*aggression/100
     machine=replace(machine,power_scale=machine.power_scale*budget,torque_scale=machine.torque_scale*budget)
-    if facing:
-        face_rpm=min(positive(data.get("face_rpm",0),"Starting face RPM"),machine.max_rpm)
-        face_chip=positive(data.get("face_feed_per_tooth_mm",0),"Starting face feed per tooth")
-        if face_rpm<machine.min_rpm:raise ValueError("Starting face RPM is below the machine minimum")
-        surface=Range.fixed(math.pi*tool.diameter_mm*face_rpm/1000)
-        chip=Range(face_chip*.5,face_chip*budget)
-        warnings.append("Facing uses your explicit starting RPM and feed/tooth, initially the open operation, as upper bounds; insert-specific cutting data is not inferred.")
-    elif drilling:
-        surface=Range.fixed(math.pi*tool.diameter_mm*drill_rpm/1000)
-        chip=Range(drill_feed*.5,drill_feed*budget)
+    rpm_cap=data.get("rpm_cap")
+    if rpm_cap is not None:rpm_cap=positive(rpm_cap,"Maximum RPM")
+    raw=data.get("surface_speed_m_min")
+    explicit=None
+    if raw is not None:
+        explicit=Range(positive(raw.get("minimum"),"Minimum cutting speed"),positive(raw.get("maximum"),"Maximum cutting speed"))
+    if facing or drilling:
+        speed_resolution=resolve_automatic_surface_speed(machine,tool,material,strategy,surface_speed=explicit,rpm_cap=rpm_cap)
+        surface=speed_resolution.surface_speed_m_min
+        warnings.extend(speed_resolution.warnings)
+        if indexable_facing:
+            chip=facing_limits.chipload_mm
+        elif facing:
+            face_chip=positive(data.get("face_feed_per_tooth_mm",0),"Maximum face feed per tooth")
+            chip=Range(face_chip*.5,face_chip*budget)
+        else:
+            chip=Range(drill_feed*.5,drill_feed*budget)
+        warnings.append("RPM is calculated from applicable cutting-speed bounds and machine limits; the operation's previous RPM is not a calculation input.")
     else:
         defaults=resolve_defaults(machine,tool,material,strategy)
         chip=defaults["chipload"].final_range
         chip=Range(chip.minimum,chip.minimum+(chip.maximum-chip.minimum)*aggression/100)
-        surface=_machine_limited_surface_speed(tool,machine,material,strategy)
+        speed_machine=replace(machine,max_rpm=min(machine.max_rpm,rpm_cap)) if rpm_cap is not None else machine
+        surface=explicit if explicit is not None else _machine_limited_surface_speed(tool,speed_machine,material,strategy)
     outcome=calculate(machine,tool,material,strategy,doc_mm=doc,woc_mm=woc,
-                      surface_speed=surface,chipload=chip,seed=0,restarts=16)
+                      surface_speed=surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
+                      radial_chip_thinning=mode.radial_chip_thinning)
     if outcome.result is None:raise ValueError(outcome.error or "No valid cut within these limits")
     result=outcome.result
+    mode_diagnostics=mode.as_dict()
+    mode_diagnostics["radial_chip_thinning_enabled"]=result.feed_diagnostics.radial_chip_thinning_enabled
+    if mode.requested=="finishing":
+        warnings.append("Finishing selects reduced-chipload cutting data; surface finish, tolerance and remaining stock are not modeled.")
+    if mode.requested=="hsm":
+        warnings.append("HSM uses the adaptive cutting-data profile; constant engagement and transient loads are not verified.")
+    if mode.radial_chip_thinning is True:
+        warnings.append("Engine radial chip thinning uses declared engagement; disable it if CAM already corrects feed.")
     preset=_fusion_preset(tool,material.name,strategy_name,result)
     # Keep full precision for Apply; display rounding belongs to the palette.
     preset.update(spindle_speed_rpm=result.rpm,cutting_feedrate_mm_min=result.feed_mm_min,
@@ -118,7 +159,7 @@ def calculate_operation(data):
     if drilling:
         preset["plunge_feedrate_mm_min"]=result.feed_mm_min
         preset["feed_per_revolution_mm"]=result.feed_mm_min/result.rpm
-        warnings.append("Drilling speed and feed/rev are bounded from your explicit starting inputs (initially the open operation), not generic milling defaults. Cycle, peck depth and hole depth stay unchanged.")
+        warnings.append("Drill feed/rev is bounded by your explicit maximum; RPM comes from cutting-speed data. Cycle, peck depth and hole depth stay unchanged.")
     if data["strategy"]=="bore":
         factor=(hole-tool.diameter_mm)/hole
         preset["circular_feed_factor"]=factor
@@ -127,8 +168,56 @@ def calculate_operation(data):
         preset["ramp_feedrate_mm_min"]=min(preset["ramp_feedrate_mm_min"],preset["cutting_feedrate_mm_min"])
         preset["lead_in_feedrate_mm_min"]=preset["cutting_feedrate_mm_min"]*.6
         preset["lead_out_feedrate_mm_min"]=preset["cutting_feedrate_mm_min"]*.6
+    # Entry uses its own full-width chipload reference at the operation RPM.
+    # Do not copy chip-thinned adaptive cutting feed into the ramp phase.
+    ramp_context=op_context.get("ramp")
+    ramp_diagnostics=None
+    if data["strategy"] in {"adaptive", "adaptive2d"} or ramp_context is not None:
+        slotting=load_strategy_profile("slotting")
+        slot_chip=resolve_defaults(machine,tool,material,slotting)["chipload"].final_range if tool.family in {"flat_endmill", "single_flute_endmill"} else None
+        slot_fz=(slot_chip.minimum+(slot_chip.maximum-slot_chip.minimum)*aggression/100) if slot_chip else None
+        ramp_diagnostics=adaptive_ramp_feed(
+            context=ramp_context,operation=data["strategy"],cutter_family=tool.family,
+            cutter_diameter_mm=tool.diameter_mm,
+            slotting_feed_mm_min=result.rpm*tool.flutes*slot_fz if slot_fz else result.feed_mm_min,
+            axial_feed_ceiling_mm_min=result.plunge_mm_min,
+            machine_feed_ceiling_mm_min=machine.max_feed_mm_min)
+        slot_reference=None
+        if ramp_diagnostics["status"]=="estimated":
+            pitch=ramp_diagnostics["pitch_ceiling_mm_per_orbit"]
+            slot_range=Range(slot_chip.minimum,slot_fz)
+            reference=calculate(machine,tool,material,slotting,
+                                doc_mm=Range.fixed(pitch),woc_mm=Range.fixed(tool.diameter_mm),
+                                surface_speed=Range.fixed(result.surface_speed_m_min),
+                                chipload=slot_range,rpm_cap=rpm_cap,seed=0,restarts=16,
+                                radial_chip_thinning=False)
+            slot_reference=reference.result
+            ramp_diagnostics=adaptive_ramp_feed(
+                context=ramp_context,operation=data["strategy"],cutter_family=tool.family,
+                cutter_diameter_mm=tool.diameter_mm,
+                slotting_feed_mm_min=slot_reference.feed_mm_min if slot_reference else result.feed_mm_min,
+                axial_feed_ceiling_mm_min=result.plunge_mm_min,
+                machine_feed_ceiling_mm_min=machine.max_feed_mm_min,
+                slotting_reference_valid=slot_reference is not None)
+            ramp_diagnostics["slotting_reference_doc_mm"]=pitch
+            ramp_diagnostics["slotting_reference_woc_mm"]=tool.diameter_mm
+            ramp_diagnostics["slotting_reference_load_model"]=slot_reference.as_dict() if slot_reference else None
+            ramp_diagnostics["slotting_reference_error"]=reference.error
+            if slot_reference:
+                slot_fz=slot_reference.chipload_mm
+        ramp_diagnostics["slotting_chipload_mm"]=slot_fz
+        ramp_diagnostics["reference_rpm"]=result.rpm
+        ramp_value=ramp_diagnostics["path_feed_mm_min"]
+        if ramp_value is None:
+            preset.pop("ramp_feedrate_mm_min",None)
+        else:
+            preset["ramp_feedrate_mm_min"]=ramp_value
+        if ramp_diagnostics["status"]=="estimated":
+            warnings.append("Ramp is a generic shallow-entry estimate from the reduced full-width slotting profile at cutting RPM, corrected for configured minimum helix diameter. Reference load is checked at configured pitch per orbit; center-cutting capability, generated geometry and bottom-edge loads are unverified; axial ceiling uses the plunge heuristic.")
+        else:
+            warnings.append("Ramp feed preserved or omitted: "+ramp_diagnostics["reason"]+".")
     if "face" in data["tool"].get("type","").lower():warnings.append("Face-mill load estimate uses the existing generic cutter model; insert geometry is not modeled.")
-    return {"ok":True,"preset":preset,"result":result.as_dict(),"feed_reference":("tool_center_xy" if data["strategy"]=="bore" else "linear"),"machine":asdict(machine),"sources":sources,"warnings":warnings}
+    return {"ok":True,"preset":preset,"result":result.as_dict(),"feed_reference":("tool_center_xy" if data["strategy"]=="bore" else "linear"),"machine":asdict(machine),"sources":sources,"calculation_mode":mode_diagnostics,"ramp_feed":ramp_diagnostics,"speed_resolution":speed_resolution.as_dict() if speed_resolution else None,"facing_limits":facing_limits.as_dict() if facing_limits else None,"warnings":warnings}
 
 def main():
     try: result=calculate_operation(json.load(sys.stdin))
