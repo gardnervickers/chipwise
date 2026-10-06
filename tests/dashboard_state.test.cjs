@@ -141,3 +141,46 @@ test('refresh preserves incomplete pending edits and saved changes refresh tool 
  s.facing_dirty=false;c.facing_metadata.aluminum={chipload_mm:{minimum:.05,maximum:.1},max_axial_doc_mm:3};W.ensureFacingMaterial(c,s,'aluminum');assert.equal(s.face_chipload_min_mm,.05);assert.equal(s.max_doc_mm,3);
  W.setInput(s,'max_doc_mm',1);c.facing_metadata.aluminum.max_axial_doc_mm=4;W.ensureFacingMaterial(c,s,'aluminum');assert.equal(s.max_doc_mm,1);assert.equal(s.defaults.max_doc_mm,4);
 });
+
+test('drill hole depth is optional, validated when set, and sent only for drilling',()=>{
+ const c={...ctx,operation:{id:'drill',strategy:'drill'},capabilities:{mode:'model'},parameters:{tool_spindleSpeed:{value:100},tool_feedPlunge:{value:10}}};
+ const s=W.initial(c,null);assert.equal(s.hole_depth_mm,null);assert.deepEqual(W.invalidFields(c,s),{});
+ assert.equal(W.settings(c,s,{material:'aluminum'},null).hole_depth_mm,undefined);
+ s.hole_depth_mm=0;assert.equal(W.invalidFields(c,s).hole_depth_mm,true);
+ s.hole_depth_mm=30;assert.deepEqual(W.invalidFields(c,s),{});
+ assert.equal(W.settings(c,s,{material:'aluminum'},null).hole_depth_mm,30);
+ const mill={...ctx,operation:{id:'m',strategy:'adaptive2d'},capabilities:{mode:'model'}};
+ assert.equal(W.settings(mill,{...W.initial(mill,null),hole_depth_mm:30},{material:'aluminum'},null).hole_depth_mm,undefined);
+});
+
+test('adaptive settings carry the operation stepdown and optimal load',()=>{
+ const c={...ctx,operation:{id:'a',strategy:'adaptive2d'},capabilities:{mode:'model'},parameters:{maximumStepdown:{mm:11.44},optimalLoad:{mm:1.29},tool_spindleSpeed:{value:4000}}};
+ const s=W.initial(c,null);
+ assert.deepEqual(W.settings(c,s,{material:'aluminum'},null).operation_engagement,{doc_mm:11.44,woc_mm:1.29});
+ const face={...c,operation:{id:'f',strategy:'face'}};
+ assert.equal(W.settings(face,W.initial(face,null),{material:'aluminum'},null).operation_engagement,undefined);
+});
+
+test('limit summary names the constraint closest to its limit',()=>{
+ const c={operation:{strategy:'adaptive'},result:{ok:true,result:{constraint_utilization:{rpm:1,power:.62,torque:.4},recommendation_diagnostics:{fixed_variables:['doc_mm','woc_mm']}}}};
+ assert.deepEqual(W.limitSummary(c),{name:'rpm',label:'Spindle RPM',percent:100});
+ assert.equal(W.fixedEngagement(c),true);
+ assert.equal(W.fixedEngagement({...c,operation:{strategy:'contour2d'}}),false);
+ assert.equal(W.limitSummary({result:{ok:false}}),null);
+});
+
+test('cycle estimate scales feed time by the cutting-feed ratio',()=>{
+ const c={machining_time:{total_s:2000,feed_s:1500,rapid_s:500,valid:true},parameters:{tool_feedCutting:{value:600}},result:{ok:true,preset:{cutting_feedrate_mm_min:1200}}};
+ assert.deepEqual(W.cycleEstimate(c),{before:2000,after:1250,stale:false});
+ assert.equal(W.cycleEstimate({}),null);
+ assert.equal(W.duration(2114),'35:14');assert.equal(W.duration(3725),'1:02:05');
+});
+
+test('selection summary counts applied separately from ready',()=>{
+ const mk=id=>({operation:{id},supported:true});
+ const w={editing:false,setups:[{id:'s',operations:[mk('a'),mk('b'),mk('c')]}]};
+ const states={a:{selected:true,applied:'r1',revision:'r1'},b:{selected:true,revision:'r2'},c:{selected:true,revision:'r3'}};
+ const summary=W.selectionSummary(w,states,(c)=>c.operation.id==='b');
+ assert.equal(summary.text,'3 selected · 1 applied · 1 ready · 1 pending');
+ assert.equal(W.changed(1000,1005),false);assert.equal(W.changed(1000,1100),true);assert.equal(W.changed(null,5),false);
+});

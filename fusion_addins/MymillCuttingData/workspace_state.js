@@ -33,10 +33,11 @@
   state.surface_speed_min_m_min=null;state.surface_speed_max_m_min=null;state.rpm_cap=null;
   state.face_feed_per_tooth_mm=g.NOF&&rpm?p.tool_feedCutting?.value/(rpm*g.NOF):0;
   state.drill_feed_per_rev_mm=p.tool_feedPerRevolution?.mm|| (rpm?p.tool_feedPlunge?.value/rpm:0);
+  state.hole_depth_mm=null;
   for(const f of c.feeds||[])state.baseline[f.name]=f.display_value;
   if(c.speed)state.baseline[c.speed.name]=c.speed.value;
   for(const p of c.passes||[])state.pass_values[p.name]=p.display_value;
-  state.defaults={calculation_mode:"default",radial_chip_thinning:null,face_chipload_min_mm:null,face_chipload_max_mm:null,face_max_axial_doc_mm:null,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,rpm_cap:null,surface_speed_min_m_min:null,surface_speed_max_m_min:null,aggressiveness:defaultLevel};
+  state.defaults={calculation_mode:"default",radial_chip_thinning:null,face_chipload_min_mm:null,face_chipload_max_mm:null,face_max_axial_doc_mm:null,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,operation_engagement:operationEngagement(ctx),hole_depth_mm:null,rpm_cap:null,surface_speed_min_m_min:null,surface_speed_max_m_min:null,aggressiveness:defaultLevel};
   for(const [key,value] of Object.entries(state.baseline))state.defaults['baseline:'+key]=value;
   for(const [key,value] of Object.entries(state.pass_values))state.defaults['pass_values:'+key]=value;
   state.overrides={};state.bound_default_policy='flute80-diameter100';
@@ -93,17 +94,33 @@
  function boundMode(state,key){return state.bound_modes?.[key]||'percent'}
  function boundDisplay(ctx,state,key,unitScale=1){const value=readField(state,key);return boundMode(state,key)==='percent'?value/boundBasis(ctx,state,key)*100:value/unitScale}
  function setBoundInput(ctx,state,key,value,empty=false,unitScale=1){return setInput(state,key,boundMode(state,key)==='percent'?value*boundBasis(ctx,state,key)/100:value*unitScale,empty)}
+ function boundInputText(ctx,state,key,unitScale=1){
+  // Overridden value without its unit (the toggle shows the unit); empty when inherited.
+  if(Object.hasOwn(state.bound_invalid_text||{},key))return state.bound_invalid_text[key];
+  if(!state.overrides?.[key])return '';
+  const value=boundDisplay(ctx,state,key,unitScale);
+  return Number.isFinite(value)?String(+value.toFixed(boundMode(state,key)==='percent'?2:unitScale===1?3:4)):'';
+ }
+ function boundPlaceholder(ctx,state,key,unitScale=1,unitLabel='mm'){
+  // The inherited default in both forms, e.g. "80% · 20.8 mm".
+  const value=state.defaults?.[key],basis=boundBasis(ctx,state,key);
+  if(value==null||!Number.isFinite(+value))return 'Auto';
+  const length=String(+(value/unitScale).toFixed(unitScale===1?2:3))+' '+unitLabel;
+  return Number.isFinite(basis)&&basis>0?String(+(value/basis*100).toFixed(1))+'% · '+length:length;
+ }
  function boundText(ctx,state,key,unitScale=1){
   if(Object.hasOwn(state.bound_invalid_text||{},key))return state.bound_invalid_text[key];
   const value=boundDisplay(ctx,state,key,unitScale);
   return Number.isFinite(value)?String(+value.toFixed(boundMode(state,key)==='percent'?2:6))+(boundMode(state,key)==='percent'?'%':''):'';
  }
- function setBoundText(ctx,state,key,text,unitScale=1){
+ function setBoundText(ctx,state,key,text,unitScale=1,bareMode='length'){
+  // Empty text restores the default. A trailing % or a length unit picks the
+  // mode; a bare number uses bareMode (the palette passes its unit toggle).
   const raw=text.trim();(state.bound_invalid_text||={});
   if(!raw){delete state.bound_invalid_text[key];(state.bound_modes||={})[key]='percent';return setInput(state,key,null,true)}
-  const match=raw.match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*(%)?$/);
+  const match=raw.match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*(%|mm|in|")?$/i);
   if(!match){const changed=state.bound_invalid_text[key]!==text;state.bound_invalid_text[key]=text;return setInput(state,key,NaN)||changed}
-  delete state.bound_invalid_text[key];(state.bound_modes||={})[key]=match[2]?'percent':'length';
+  delete state.bound_invalid_text[key];(state.bound_modes||={})[key]=match[2]==='%'?'percent':match[2]?'length':bareMode;
   return setBoundInput(ctx,state,key,Number(match[1]),false,unitScale);
  }
  function reset(ctx,state,defaultLevel=50){
@@ -152,7 +169,7 @@
     if(state.rpm_cap!=null)check('rpm_cap',state.rpm_cap);
    }
    if(strategy==='face'){if(isIndexableFace(ctx)){for(const key of ['face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm'])check(key,state[key]);if(+state.face_chipload_min_mm>+state.face_chipload_max_mm)bad.face_chipload_min_mm=bad.face_chipload_max_mm=true}else check('face_feed_per_tooth_mm',state.face_feed_per_tooth_mm);}
-   if(strategy==='drill')check('drill_feed_per_rev_mm',state.drill_feed_per_rev_mm);
+   if(strategy==='drill'){check('drill_feed_per_rev_mm',state.drill_feed_per_rev_mm);if(state.hole_depth_mm!=null)check('hole_depth_mm',state.hole_depth_mm)}
   }
   for(const key of ['max_doc_mm','max_woc_mm',...Object.keys(state.pass_values||{}).map(k=>'pass_values:'+k)]){
    const relevant=key.startsWith('pass_values:')?cap.mode==='baseline':cap.mode!=='baseline'&&strategy!=='drill'&&(key!=='max_woc_mm'||strategy!=='bore');
@@ -160,8 +177,14 @@
   }
   return bad;
  }
+ function operationEngagement(ctx){
+  // The operation's own stepdown and engagement; roughing keeps them as given.
+  if(!['adaptive','adaptive2d'].includes(ctx.operation?.strategy))return undefined;
+  const p=ctx.parameters||{},doc=p.maximumStepdown?.mm,woc=p.optimalLoad?.mm;
+  return Number.isFinite(doc)&&doc>0&&Number.isFinite(woc)&&woc>0?{doc_mm:doc,woc_mm:woc}:undefined;
+ }
  function settings(ctx,state,global,setup){
-  return {calculation_mode:state.calculation_mode,radial_chip_thinning:state.radial_chip_thinning,facing_limits:isIndexableFace(ctx)?{chipload_mm:{minimum:state.face_chipload_min_mm,maximum:state.face_chipload_max_mm},max_axial_doc_mm:state.face_max_axial_doc_mm,source:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.source||'User-entered facing limits',basis:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.basis||'user_assumption'}:undefined,material:setup?.material||global.material,machine_profile:setup?.profile||global.profile,machine_overrides:{...global.machine_overrides},aggressiveness:state.aggressiveness,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,surface_speed_m_min:['face','drill'].includes(ctx.operation.strategy)&&(state.surface_speed_min_m_min!=null||state.surface_speed_max_m_min!=null)?{minimum:state.surface_speed_min_m_min,maximum:state.surface_speed_max_m_min}:undefined,rpm_cap:state.rpm_cap,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,baseline:{...state.baseline},pass_values:{...state.pass_values}};
+  return {calculation_mode:state.calculation_mode,radial_chip_thinning:state.radial_chip_thinning,facing_limits:isIndexableFace(ctx)?{chipload_mm:{minimum:state.face_chipload_min_mm,maximum:state.face_chipload_max_mm},max_axial_doc_mm:state.face_max_axial_doc_mm,source:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.source||'User-entered facing limits',basis:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.basis||'user_assumption'}:undefined,material:setup?.material||global.material,machine_profile:setup?.profile||global.profile,machine_overrides:{...global.machine_overrides},aggressiveness:state.aggressiveness,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,surface_speed_m_min:['face','drill'].includes(ctx.operation.strategy)&&(state.surface_speed_min_m_min!=null||state.surface_speed_max_m_min!=null)?{minimum:state.surface_speed_min_m_min,maximum:state.surface_speed_max_m_min}:undefined,rpm_cap:state.rpm_cap,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,operation_engagement:operationEngagement(ctx),hole_depth_mm:ctx.operation.strategy==='drill'&&state.hole_depth_mm!=null?state.hole_depth_mm:undefined,baseline:{...state.baseline},pass_values:{...state.pass_values}};
  }
  function needsCalculation(ctx,state){
   return !(ctx.result?.ok&&ctx.result_revision===state.revision)&&!(state.applied===state.revision&&state.applied_fingerprint===ctx.fingerprint);
@@ -171,6 +194,36 @@
  function visible(workspace){return {...workspace,setups:workspace.setups.map(s=>({...s,operations:s.operations.filter(c=>!workspace.editing||c.editing)})).filter(s=>s.operations.length)}}
  function selected(workspace,states){return visible(workspace).setups.flatMap(s=>s.operations).filter(c=>(workspace.editing||states[String(c.operation.id)]?.selected)&&c.supported)}
  function sourceMetric(c){const p=c.parameters||{},base=c.capabilities||{},f=primary(base),strategy=c.operation.strategy;if(base.mode==='baseline')return [base.speed?.value,f?.display_value,base.passes?.[0]?.display_value,base.passes?.[1]?.display_value];const width=strategy==='face'?p.stepover:strategy==='contour2d'?p.maximumStepover:p.optimalLoad||p.maximumStepover||p.stepover;return [p.tool_spindleSpeed?.value,strategy==='drill'?p.tool_feedPlunge?.value:p.tool_feedCutting?.value||p.tool_feedPlunge?.value,strategy==='drill'?null:(p.maximumStepdown||p.threadPitch)?.mm,['bore','drill'].includes(strategy)?null:width?.mm]}
+ const limitLabels={rpm:'Spindle RPM',feed:'Machine feed',power:'Spindle power',torque:'Spindle torque',deflection:'Deflection',bending_stress:'Tool breakage',cutting_force:'Workholding force',thrust:'Drill thrust',cusp:'Surface finish',tool_life:'Tool life'};
+ function limitSummary(ctx){
+  // The constraint closest to its limit, for the card's "limited by" readout.
+  const r=ctx.result?.ok&&ctx.result.result;if(!r)return null;
+  const entries=Object.entries(r.constraint_utilization||{}).filter(([,v])=>Number.isFinite(v));
+  if(!entries.length)return null;
+  const [name,value]=entries.sort((a,b)=>b[1]-a[1])[0];
+  return {name,label:limitLabels[name]||name.replaceAll('_',' '),percent:Math.round(value*100)};
+ }
+ function fixedEngagement(ctx){
+  const d=ctx.result?.ok&&ctx.result.result?.recommendation_diagnostics;
+  return !!d&&['doc_mm','woc_mm'].every(n=>(d.fixed_variables||[]).includes(n))&&['adaptive','adaptive2d'].includes(ctx.operation?.strategy);
+ }
+ function changed(current,next){return Number.isFinite(+current)&&Number.isFinite(+next)&&+current>0&&Math.abs(next-current)>Math.max(1e-9,Math.abs(current)*.01)}
+ function cycleEstimate(ctx){
+  // Fusion machining time now, and an estimate after Apply: feed time scales
+  // with the cutting-feed ratio; rapids and tool changes are unchanged.
+  const t=ctx.machining_time;if(!t||!Number.isFinite(t.total_s))return null;
+  const before=t.total_s,current=ctx.parameters?.tool_feedCutting?.value,next=ctx.result?.ok&&ctx.result.preset?.cutting_feedrate_mm_min;
+  const after=Number.isFinite(+current)&&Number.isFinite(+next)&&+next>0?before-t.feed_s+t.feed_s*current/next:null;
+  return {before,after,stale:!t.valid};
+ }
+ function duration(seconds){if(!Number.isFinite(seconds))return '—';const s=Math.round(seconds),h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60;return h?h+':'+String(m).padStart(2,'0')+':'+String(r).padStart(2,'0'):m+':'+String(r).padStart(2,'0')}
+ function selectionSummary(workspace,states,canApply){
+  const chosen=selected(workspace,states);let applied=0,ready=0;
+  for(const c of chosen){const s=states[c.operation.id];if(s.applied===s.revision)applied++;else if(canApply(c,s))ready++}
+  const parts=[chosen.length+' selected'];if(applied)parts.push(applied+' applied');parts.push(ready+' ready');
+  const rest=chosen.length-applied-ready;if(rest)parts.push(rest+' pending');
+  return {text:parts.join(' · '),ready};
+ }
  function metric(ctx){
   const result=ctx.result;
   if(!result?.ok)return [null,null,null,null];
@@ -180,6 +233,6 @@
   }
   const p=result.preset;return [p.spindle_speed_rpm,p.cutting_feedrate_mm_min,ctx.operation.strategy==='drill'?null:p.doc_mm,['bore','drill'].includes(ctx.operation.strategy)?null:p.woc_mm];
  }
- const api={modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ const api={boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
  if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
 })(typeof window!=='undefined'?window:globalThis);

@@ -13,16 +13,17 @@ function loadDocument(d){drafts.clear();layoutSignature='';attempts={};queue.cle
 function theme(){const value=workspace.theme;document.documentElement.classList.toggle('light',value==='light'||value==='classic'||(!value&&!matchMedia('(prefers-color-scheme: dark)').matches));document.documentElement.classList.toggle('dark-gray',value==='dark-gray')}
 function fillSelect(element,rows,value,inherit){element.innerHTML=(inherit?'<option value="">Use shared setting</option>':'')+rows.map(r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>').join('');if(!rows.some(r=>r.id===value)&&value)element.insertAdjacentHTML('beforeend','<option value="'+esc(value)+'">'+esc(value)+'</option>');element.value=value||'';}
 function globals(){
- $('default-level').value=preferences.defaultLevel;$('default-level-value').textContent=preferences.defaultLevel+'%';$('auto-generate').checked=!!preferences.regenerate;$('units').textContent=units;
+ $('auto-generate').checked=!!preferences.regenerate;$('units').textContent=units;
  document.querySelectorAll('.feed-unit').forEach(e=>e.textContent=units+'/min');
 }
 function materialFor(id){return W.setupMaterial(workspace,setups,id,preferences.material)}
+function setupLevel(id){const v=setups[id]?.intensity;return Number.isFinite(v)?v:preferences.defaultLevel}
 
 function snapshot(d){
  if(d.error){status(d.error);return}
  if(d.document_id!==workspace.document_id)loadDocument(d);
  workspace=d;busy=!!d.busy;if(d.catalog)catalog=d.catalog;theme();if(machinePending&&catalog.machines.some(m=>m.id===preferences.profile)){machinePending=false;$('configure-machine').disabled=false;openMachine()}
- for(const c of allOps()){const id=String(c.operation.id);states[id]=W.initial(c,states[id],preferences.defaultLevel);if(W.ensureFacingMaterial(c,states[id],materialFor(group(id)?.id))&&states[id].selected)queue.add(id);if(W.isIndexableFace(c)&&!W.validFacingLimits(states[id]))states[id].open=true;if(states[id].applied&&states[id].applied_fingerprint!==c.fingerprint)states[id].applied=null}
+ for(const c of allOps()){const id=String(c.operation.id);states[id]=W.initial(c,states[id],setupLevel(group(id)?.id));if(W.ensureFacingMaterial(c,states[id],materialFor(group(id)?.id))&&states[id].selected)queue.add(id);if(W.isIndexableFace(c)&&!W.validFacingLimits(states[id]))states[id].open=true;if(states[id].applied&&states[id].applied_fingerprint!==c.fingerprint)states[id].applied=null}
  queueAutomatic();
  $('document-name').textContent=d.document_name||'No CAM document';$('editor-warning').hidden=!d.editing;$('select-all').hidden=!!d.editing;
  const next=JSON.stringify([d.document_id,d.theme,d.editing,d.busy,ops().map(c=>[c.operation.id,c.editing,c.fingerprint,c.can_apply,c.result_revision,c.error,c.insert_metadata,c.facing_metadata])]);
@@ -31,24 +32,49 @@ function snapshot(d){
  footer();if(d.toolpath_generation&&!d.toolpath_generation.complete)status(`Generating toolpaths: ${d.toolpath_generation.completed}/${d.toolpath_generation.total}.`);if(!busy&&queue.size)schedule();
 }
 const sourceMetric=W.sourceMetric;
-function metrics(c,s){const calculated=c.result?.ok&&c.result_revision===s.revision;const v=calculated?W.metric(c):s.applied===s.revision?sourceMetric(c):[null,null,null,null];const base=c.capabilities?.mode==='baseline';const p=calculated&&base?c.result.display.passes:base?(c.capabilities.passes||[]).map(p=>({label:p.title})):[];const f=calculated&&base?W.primary({feeds:c.result.display.feeds}):W.primary(c.capabilities||{});let captions=[c.capabilities?.css?'RPM cap':'RPM',units+'/min',c.operation.strategy==='bore'?'Pitch · '+units:'DOC · '+units,'WOC · '+units];if(base){captions[1]=f?.unit==='mm/rev'?units+'/rev':units+'/min';captions[2]=p[0]?.label||'DOC · '+units;captions[3]=p[1]?.label||'WOC · '+units}return '<div class="metrics">'+v.map((x,i)=>'<div class="metric"><div class="number">'+(x==null?'—':i===0?Math.round(x):i===1?feed(x):dim(x))+'</div><div class="caption">'+esc(captions[i])+'</div></div>').join('')+'</div>'}
-function numeric(id,label,value,key,kind='length',extra=''){const shown=value==null?NaN:kind==='rpm'||kind==='scalar'?value:value/scale();return '<div class="row"><label>'+esc(label)+'</label><input aria-label="'+esc(label)+'" type="number" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-kind="'+kind+'" class="'+(!states[id].overrides?.[key]?'is-default':'')+'" title="'+(!states[id].overrides?.[key]?'Default value; enter to override, clear to restore':'Override; clear to restore default')+'" aria-invalid="'+!!W.invalidFields(get(id),states[id])[key]+'" value="'+esc(Number.isFinite(shown)?+shown.toFixed(6):'')+'" min="0.000001" step="any" '+extra+'></div>'}
+function metrics(c,s){
+ const calculated=c.result?.ok&&c.result_revision===s.revision;
+ const v=calculated?W.metric(c):s.applied===s.revision?sourceMetric(c):[null,null,null,null];
+ const was=calculated&&s.applied!==s.revision?sourceMetric(c):[null,null,null,null];
+ const base=c.capabilities?.mode==='baseline';
+ const p=calculated&&base?c.result.display.passes:base?(c.capabilities.passes||[]).map(p=>({label:p.title})):[];
+ const f=calculated&&base?W.primary({feeds:c.result.display.feeds}):W.primary(c.capabilities||{});
+ const feedUnit=base&&f?.unit==='mm/rev'?units+'/rev':units+'/min';
+ const show=(x,i)=>x==null?'—':i===0?Math.round(x):i===1?feed(x):dim(x);
+ const big=[[c.capabilities?.css?'RPM cap':'RPM',0],[c.operation.strategy==='drill'?'Plunge · '+feedUnit:'Feed · '+feedUnit,1]].map(([label,i])=>
+  '<div class="output"><div class="value">'+(W.changed(was[i],v[i])?'<span class="from" title="Current value in Fusion">'+esc(show(was[i],i))+'</span><span class="arrow" aria-label="changes to">→</span>':'')+'<span class="number">'+show(v[i],i)+'</span></div><div class="caption">'+esc(label)+'</div></div>').join('');
+ const chips=[];
+ const passLabel=i=>base?(p[i-2]?.label||''):i===2?(c.operation.strategy==='bore'?'Pitch':'Stepdown'):'WOC';
+ for(const i of [2,3])if(v[i]!=null)chips.push('<span class="chip">'+esc(passLabel(i))+' <b>'+show(v[i],i)+'</b>'+(base?'':' '+units)+'</span>');
+ const limit=calculated&&!base?W.limitSummary(c):null;
+ if(limit)chips.push('<span class="chip limit'+(limit.percent>=99?' at':'')+'" title="The constraint closest to its limit">Limited by <b>'+esc(limit.label)+'</b> '+limit.percent+'%</span>');
+ const cycle=W.cycleEstimate(c),pending=calculated&&s.applied!==s.revision;
+ if(cycle)chips.push('<span class="chip" title="Fusion machining time'+(cycle.stale?'; toolpath needs regenerating':'')+'">Cycle <b>'+W.duration(cycle.before)+'</b>'+(pending&&cycle.after!=null?' → ≈'+W.duration(cycle.after):'')+(cycle.stale?' ⟳':'')+'</span>');
+ return '<div class="metrics"><div class="outputs">'+big+'</div>'+(chips.length?'<div class="chips">'+chips.join('')+'</div>':'')+'</div>';
+}
+function numeric(id,label,value,key,kind='length',extra=''){
+ const s=states[id],shown=v=>v==null||!Number.isFinite(+v)?'':String(+(kind==='rpm'||kind==='scalar'?+v:+v/scale()).toFixed(kind==='rpm'?0:6));
+ const placeholder=(extra.match(/placeholder="([^"]*)"/)||[])[1]||shown(s.defaults?.[key])||(W.invalidFields(get(id),s)[key]?'Required':'Auto');
+ extra=extra.replace(/placeholder="[^"]*"/,'');
+ return '<label class="field"><span class="field-label">'+esc(label)+'</span><input aria-label="'+esc(label)+'" type="number" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-kind="'+kind+'" placeholder="'+esc(placeholder)+'" title="Leave empty to use the default" aria-invalid="'+!!W.invalidFields(get(id),s)[key]+'" value="'+esc(s.overrides?.[key]?shown(value):'')+'" min="0.000001" step="any" '+extra+'></label>'
+}
 function boundTitle(c,s,key){
  const basis=W.boundBasis(c,s,key),basisLabel=key==='max_woc_mm'?'diameter':key==='max_doc_mm'&&W.isIndexableFace(c)?'tool axial limit':key==='max_doc_mm'&&c.operation.strategy!=='bore'?'flute length':'source maximum';
  return 'Maximum allowed; enter '+units+' or a percentage of '+basisLabel+' ('+(basis==null?'not set':dim(basis)+' '+units)+'). Clear to restore default.';
 }
+function boundHint(c,s,key){const text=W.boundPlaceholder(c,s,key,scale(),units);return text==='Auto'&&W.invalidFields(c,s)[key]?'Required':text}
 function bound(id,label,key){
- const c=get(id),s=states[id];
- return '<div class="bound-control"><label>'+esc(label)+' <span>'+units+' / %</span><button class="field-reset" type="button" data-action="reset-field" data-id="'+esc(id)+'" data-key="'+esc(key)+'" aria-label="Reset '+esc(label)+'" title="Restore default">↺</button></label><input aria-label="'+esc(label)+'" type="text" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-bound="true" class="bound-value '+(!s.overrides?.[key]?'is-default':'')+'" title="'+esc(boundTitle(c,s,key))+'" aria-invalid="'+!!W.invalidFields(c,s)[key]+'" value="'+esc(W.boundText(c,s,key,scale()))+'" placeholder="Auto" autocomplete="off" spellcheck="false"></div>';
+ const c=get(id),s=states[id],percent=W.boundMode(s,key)==='percent';
+ return '<div class="field"><span class="field-label">'+esc(label)+'</span><div class="unit-input"><input aria-label="'+esc(label)+'" type="text" inputmode="decimal" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-bound="true" title="'+esc(boundTitle(c,s,key))+'" aria-invalid="'+!!W.invalidFields(c,s)[key]+'" value="'+esc(W.boundInputText(c,s,key,scale()))+'" placeholder="'+esc(boundHint(c,s,key))+'" autocomplete="off" spellcheck="false"><button class="unit-toggle" type="button" data-action="bound-unit" data-id="'+esc(id)+'" data-key="'+esc(key)+'" title="Switch between '+units+' and % of '+(key==='max_woc_mm'?'diameter':'flute length')+'">'+(percent?'%':units)+'</button></div></div>';
 }
-const operationLabels={adaptive2d:'Adaptive roughing',face:'Facing',contour2d:'Contour milling',bore:'Boring',drill:'Drilling'};
+const operationLabels={adaptive2d:'2D adaptive',adaptive:'3D adaptive',face:'Facing',contour2d:'2D contour',bore:'Bore',drill:'Drilling'};
 function operationLabel(c){return operationLabels[c.operation.strategy]||c.operation.name.replace(/\d+/g,'').trim()||c.operation.strategy}
 function hasDraft(id){return [...drafts.values()].some(d=>d.id===String(id))}
 function writeInput(s,input){
  if(input.kind==='choice')return W.setInput(s,input.field,input.field==='radial_chip_thinning'?(input.text==='auto'?null:input.text==='engine'):input.text,input.field==='calculation_mode'?input.text==='default':input.text==='auto');
- if(input.bound)return W.setBoundText(get(input.id),s,input.field,input.text,scale());
- const optional=['rpm_cap','surface_speed_min_m_min','surface_speed_max_m_min'].includes(input.field);
- let value=input.text===''?(optional?null:NaN):Number(input.text);
+ if(input.bound)return W.setBoundText(get(input.id),s,input.field,input.text,scale(),W.boundMode(s,input.field));
+ if(input.text.trim()==='')return W.setInput(s,input.field,null,true);  // empty restores the default
+ let value=Number(input.text);
  if(input.kind==='length')value*=scale();
  return W.setInput(s,input.field,value,input.text==='');
 }
@@ -56,7 +82,7 @@ function draftState(c,s){
  if(!hasDraft(c.operation.id))return s;
  const copy={...s,baseline:{...s.baseline},pass_values:{...s.pass_values},defaults:{...s.defaults},overrides:{...s.overrides},bound_modes:{...s.bound_modes},bound_invalid_text:{...s.bound_invalid_text}};
  for(const d of drafts.values())if(d.id===String(c.operation.id)){
-  if(d.bound)W.setBoundText(c,copy,d.field,d.text,scale());else writeInput(copy,d);
+  if(d.bound)W.setBoundText(c,copy,d.field,d.text,scale(),W.boundMode(copy,d.field));else writeInput(copy,d);
  }
  return copy;
 }
@@ -74,7 +100,7 @@ function phase(c,s){
  if(c.result?.ok&&c.result_revision===s.revision)return {kind:'ready',text:'Ready'};
  return {kind:'idle',text:'Waiting'};
 }
-function phaseHtml(c,s){const p=phase(c,s);return '<span class="phase '+p.kind+'">'+(p.spinner?'<span class="spinner" aria-hidden="true"></span>':'')+esc(p.text)+'</span>'}
+function phaseHtml(c,s){const p=phase(c,s);return '<span class="phase '+p.kind+'">'+(p.spinner?'<span class="spinner" aria-hidden="true"></span>':'<span class="dot" aria-hidden="true"></span>')+esc(p.text)+'</span>'}
 const modeLabels={default:'From toolpath',roughing:'Roughing',finishing:'Finishing',hsm:'HSM'};
 function choice(id,label,key,value,rows){
  return '<div class="row mode-control"><label for="'+key+'-'+id+'">'+esc(label)+'</label><select id="'+key+'-'+id+'" aria-label="'+esc(label)+' for '+esc(get(id).operation.name)+'" data-id="'+id+'" data-field="'+key+'" data-kind="choice">'+rows.map(([v,text])=>'<option value="'+v+'" '+(v===value?'selected':'')+'>'+esc(text)+'</option>').join('')+'</select></div>';
@@ -85,49 +111,52 @@ function modeControl(c,s){
 }
 function detailControls(c,s){
  const id=String(c.operation.id),cap=c.capabilities||{},strategy=c.operation.strategy;let html='';
+ const section=(title,body,note='')=>body?'<section class="group"><h3>'+esc(title)+'</h3>'+body+(note?'<p class="hint">'+note+'</p>':'')+'</section>':'';
+ const level=setupLevel(group(id)?.id);
+ html+=section('Intensity','<div class="slider"><span class="end">Light</span><input id="level-'+id+'" aria-label="Intensity for '+esc(c.operation.name)+'" type="range" data-id="'+id+'" data-field="aggressiveness" min="0" max="100" value="'+s.aggressiveness+'" '+(!c.supported?'disabled':'')+'><span class="end">Heavy</span><output data-level="'+id+'">'+s.aggressiveness+'%</output></div>',
+  'Follows the setup ('+level+'%) unless you move it here.');
  if(cap.mode==='baseline'){
-  html+='<p class="hint">Uses the operation’s existing feeds as a starting point.</p>';
-  if(cap.speed)html+=numeric(id,cap.css?'RPM cap':'Starting RPM',s.baseline[cap.speed.name],'baseline:'+cap.speed.name,'rpm');
-  if(!cap.synchronized)for(const p of cap.feeds||[])html+=numeric(id,p.title+' · '+(p.unit==='mm/rev'?units+'/rev':units+'/min'),s.baseline[p.name],'baseline:'+p.name,'length','min="0"');
-  if(cap.passes?.length)html+='<div class="geometry-grid">'+cap.passes.map(p=>bound(id,p.title,'pass_values:'+p.name)).join('')+'</div>';
+  let body='';
+  if(cap.speed)body+=numeric(id,cap.css?'RPM cap':'Starting RPM',s.baseline[cap.speed.name],'baseline:'+cap.speed.name,'rpm');
+  if(!cap.synchronized)for(const p of cap.feeds||[])body+=numeric(id,p.title+' · '+(p.unit==='mm/rev'?units+'/rev':units+'/min'),s.baseline[p.name],'baseline:'+p.name,'length','min="0"');
+  if(cap.passes?.length)body+=cap.passes.map(p=>bound(id,p.title,'pass_values:'+p.name)).join('');
+  html+=section('Starting values','<div class="fields">'+body+'</div>','This operation type has no load model, so its existing feeds are scaled within machine limits.');
  }else{
-  html+='<div class="geometry-grid">';
-  if(strategy!=='drill')html+=bound(id,strategy==='bore'?'Max helix pitch':'Max stepdown','max_doc_mm');
-  if(!['bore','drill'].includes(strategy))html+=bound(id,strategy==='contour2d'&&!c.operation_context?.roughing_passes?'Radial engagement':'Max engagement','max_woc_mm');
-  html+='</div>';
-  if(strategy!=='drill')html+='<p class="hint">Caps for the calculation. Clear a field to restore its default.</p>';
+  html+=section('Cutting',modeControl(c,s)+(W.modeCapabilities(c).radial_chip_thinning_supported?choice(id,'Chip thinning','radial_chip_thinning',s.radial_chip_thinning==null?'auto':s.radial_chip_thinning?'engine':'off',[['auto','From cutting mode'],['engine','Calculated here'],['off','Handled in CAM']]):''));
+  const opDoc=c.parameters?.maximumStepdown?.mm,opWoc=c.parameters?.optimalLoad?.mm,fromOperation=['adaptive','adaptive2d'].includes(strategy)&&opDoc>0&&opWoc>0;
+  let caps='';
+  if(strategy!=='drill')caps+=bound(id,strategy==='bore'?'Max helix pitch':'Max stepdown','max_doc_mm');
+  if(!['bore','drill'].includes(strategy))caps+=bound(id,strategy==='contour2d'&&!c.operation_context?.roughing_passes?'WOC':'Max WOC','max_woc_mm');
+  if(strategy==='face'&&!W.isIndexableFace(c))caps+=numeric(id,'Max feed/tooth · '+units,s.face_feed_per_tooth_mm,'face_feed_per_tooth_mm');
+  if(strategy==='drill'){caps+=numeric(id,'Max feed/rev · '+units,s.drill_feed_per_rev_mm,'drill_feed_per_rev_mm');caps+=numeric(id,'Hole depth · '+units,s.hole_depth_mm,'hole_depth_mm','length','placeholder="Not set"')}
+  html+=section('Limits',caps?'<div class="fields">'+caps+'</div>':'',
+   fromOperation?'Stepdown '+dim(opDoc)+' '+units+' and WOC '+dim(opWoc)+' '+units+' (Fusion’s optimal load) come from the operation; these only cap them.'
+   :strategy==='drill'?'Holes 3×D and deeper reduce speed and feed.':'Leave a field empty to use its default.');
   if(W.isIndexableFace(c)){
-   html+='<section class="tool-limits"><div class="section-label">Tool cutting limits <span class="tool-save" data-tool-save="'+id+'"></span></div>';
-   html+=numeric(id,'Axial depth · '+units,s.face_max_axial_doc_mm,'face_max_axial_doc_mm');
-   html+=numeric(id,'Chipload min · '+units+'/tooth',s.face_chipload_min_mm,'face_chipload_min_mm');
-   html+=numeric(id,'Chipload max · '+units+'/tooth',s.face_chipload_max_mm,'face_chipload_max_mm');
-   html+='<p class="hint">Saved for this tool and material.</p></section>';
-  }
-  if(strategy==='face'&&!W.isIndexableFace(c))html+=numeric(id,'Max feed/tooth · '+units,s.face_feed_per_tooth_mm,'face_feed_per_tooth_mm');
-  if(strategy==='drill')html+=numeric(id,'Max feed/rev · '+units,s.drill_feed_per_rev_mm,'drill_feed_per_rev_mm');
-  if(W.modeCapabilities(c).radial_chip_thinning_supported){
-   html+=choice(id,'Radial chip thinning','radial_chip_thinning',s.radial_chip_thinning==null?'auto':s.radial_chip_thinning?'engine':'off',[['auto','From cutting mode'],['engine','Engine correction'],['off','Off / handled in CAM']]);
-   html+='<p class="hint">Engine correction uses declared engagement. Apply leaves Fusion’s feed-optimization settings unchanged.</p>';
+   html+='<section class="group tool-limits"><h3>Tool cutting limits <span class="tool-save" data-tool-save="'+id+'"></span></h3><div class="fields">'+
+    numeric(id,'Axial depth · '+units,s.face_max_axial_doc_mm,'face_max_axial_doc_mm')+
+    numeric(id,'Chipload min · '+units+'/tooth',s.face_chipload_min_mm,'face_chipload_min_mm')+
+    numeric(id,'Chipload max · '+units+'/tooth',s.face_chipload_max_mm,'face_chipload_max_mm')+'</div><p class="hint">Saved on this tool for the setup material.</p></section>';
   }
   if(['face','drill'].includes(strategy)){
-   html+=numeric(id,'Maximum RPM',s.rpm_cap,'rpm_cap','rpm','placeholder="Machine limit"');
-   html+='<details class="advanced" data-advanced="'+id+'" '+(s.advanced_open?'open':'')+'><summary>Advanced <span data-speed-active="'+id+'"></span></summary><p class="hint">Surface speed controls spindle RPM. Blank uses automatic tool/material data.</p>';
-   html+=numeric(id,'Surface speed min · m/min',s.surface_speed_min_m_min,'surface_speed_min_m_min','scalar');
-   html+=numeric(id,'Surface speed max · m/min',s.surface_speed_max_m_min,'surface_speed_max_m_min','scalar');
-   html+='</details>';
+   html+=section('Speed','<div class="fields">'+numeric(id,'Maximum RPM',s.rpm_cap,'rpm_cap','rpm','placeholder="Machine limit"')+'</div>'+
+    '<details class="advanced" data-advanced="'+id+'" '+(s.advanced_open?'open':'')+'><summary>Surface speed <span data-speed-active="'+id+'"></span></summary><div class="fields">'+
+    numeric(id,'Min · m/min',s.surface_speed_min_m_min,'surface_speed_min_m_min','scalar','placeholder="Automatic"')+
+    numeric(id,'Max · m/min',s.surface_speed_max_m_min,'surface_speed_max_m_min','scalar','placeholder="Automatic"')+'</div></details>');
   }
  }
- html+='<div class="tool-description" data-tool-description="'+id+'"></div><div class="diagnostics" data-diagnostics="'+id+'"></div>';
- html+='<div class="detail-actions"><button class="quiet" data-action="calculate" data-id="'+id+'" hidden>Retry calculation</button><button class="quiet" data-action="reset" data-id="'+id+'">Reset to defaults</button>'+(W.isIndexableFace(c)?'<button class="quiet" data-action="insert" data-id="'+id+'">Insert information</button>':'')+'</div>';
+ html+='<section class="group"><h3>Details</h3><div class="tool-description" data-tool-description="'+id+'"></div><div class="diagnostics" data-diagnostics="'+id+'"></div></section>';
+ html+='<div class="detail-actions"><button class="quiet" data-action="calculate" data-id="'+id+'" hidden>Retry calculation</button><button class="quiet" data-action="reset" data-id="'+id+'">Reset this operation</button>'+(W.isIndexableFace(c)?'<button class="quiet" data-action="insert" data-id="'+id+'">Insert information</button>':'')+'</div>';
  return html;
 }
 function card(c){
  const id=String(c.operation.id),s=states[id],g=c.tool?.geometry||{},factor=c.tool?.unit==='inches'?25.4:1;
- return '<article class="card" data-card="'+id+'"><div class="card-head"><input aria-label="Include '+esc(c.operation.name)+'" type="checkbox" '+(workspace.editing?'hidden':'')+' data-action="select" data-id="'+id+'" '+(s.selected?'checked':'')+' '+(!c.supported?'disabled':'')+'><span class="toolnum">T'+esc(c.tool?.['post-process']?.number||'—')+'</span><span class="opname" title="'+esc(c.operation.name)+'">'+esc(c.operation.name)+'</span><button class="details-button" data-action="details" data-id="'+id+'" aria-expanded="'+!!s.open+'" aria-label="Details for '+esc(c.operation.name)+'">Details</button></div>'+
- '<div class="opmeta"><span>'+esc(operationLabel(c))+'</span><span>'+dim(g.DC*factor)+' '+units+' · '+esc(g.NOF||'—')+' flutes</span></div>'+
- modeControl(c,s)+'<div class="tuning"><label for="level-'+id+'">Intensity</label><span class="intensity-end">Light</span><input id="level-'+id+'" aria-label="Intensity for '+esc(c.operation.name)+'" type="range" data-id="'+id+'" data-field="aggressiveness" min="0" max="100" value="'+s.aggressiveness+'" '+(!c.supported?'disabled':'')+'><span class="intensity-end">Heavy</span><output data-level="'+id+'">'+s.aggressiveness+'%</output></div>'+metrics(c,s)+
- '<div class="card-state"><div data-phase="'+id+'" role="status"></div><button class="primary apply-one" data-action="apply" data-id="'+id+'" disabled>Apply</button></div>'+
- '<div class="notice error" data-error="'+id+'" role="alert" hidden></div><div class="op-details" data-detail="'+id+'" '+(!s.open?'hidden':'')+'>'+detailControls(c,s)+'</div></article>';
+ const tool=[c.tool?.['post-process']?.number?'T'+c.tool['post-process'].number:null,Number.isFinite(g.DC*factor)?dim(g.DC*factor)+' '+units:null,g.NOF?g.NOF+'-flute':null,operationLabel(c)].filter(Boolean).join(' · ');
+ return '<article class="card" data-card="'+id+'"><div class="card-head"><input aria-label="Include '+esc(c.operation.name)+'" type="checkbox" '+(workspace.editing?'hidden':'')+' data-action="select" data-id="'+id+'" '+(s.selected?'checked':'')+' '+(!c.supported?'disabled':'')+'>'+
+ '<div class="title"><div class="opname" title="'+esc(c.operation.name)+'">'+esc(c.operation.name)+'</div><div class="opmeta">'+esc(tool)+'</div></div><div data-phase="'+id+'" role="status"></div></div>'+
+ metrics(c,s)+'<div class="notice error" data-error="'+id+'" role="alert" hidden></div>'+
+ '<div class="card-actions"><button class="details-button" data-action="details" data-id="'+id+'" aria-expanded="'+!!s.open+'" aria-label="Adjust '+esc(c.operation.name)+'">Adjust</button><span data-cycle="'+id+'"></span><button class="primary apply-one" data-action="apply" data-id="'+id+'" disabled>Apply</button></div>'+
+ '<div class="op-details" data-detail="'+id+'" '+(!s.open?'hidden':'')+'>'+detailControls(c,s)+'</div></article>';
 }
 function diagnostics(c,s){
  const r=c.result?.ok&&c.result_revision===s.revision?c.result:null;
@@ -140,7 +169,10 @@ function diagnostics(c,s){
    [Number.isFinite(cut.chipload_mm)?dim(cut.chipload_mm):'—',units+(c.operation.strategy==='drill'?'/rev':'/tooth')],
    ...(c.operation_context?.ramp?.enabled===true?[[Number.isFinite(preset.ramp_feedrate_mm_min)?feed(preset.ramp_feedrate_mm_min):'—','Ramp · '+units+'/min']]:[]),
    [Number.isFinite(preset.plunge_feedrate_mm_min)?feed(preset.plunge_feedrate_mm_min):'—','Plunge · '+units+'/min'],
-   [Number.isFinite(cut.power_kw)?cut.power_kw.toFixed(3):'—','Est. kW']
+   [Number.isFinite(cut.power_kw)?cut.power_kw.toFixed(3):'—','Est. kW'],
+   ...(c.operation.strategy==='drill'?(Number.isFinite(cut.thrust_force_n)?[[Math.round(cut.thrust_force_n),'Thrust · N']]:[]):[
+    [Number.isFinite(cut.peak_cutting_force_n)?Math.round(cut.peak_cutting_force_n):'—','Peak force · N'],
+    [Number.isFinite(cut.deflection_mm)?dim(cut.deflection_mm):'—','Deflection · '+units]])
   ].map(([value,label])=>'<div><strong>'+value+'</strong><span>'+label+'</span></div>').join('')+'</div>';
  }
  const notes=W.warningSummary(r.warnings),provenance=r.facing_limits?.source,mode=r.calculation_mode;
@@ -154,18 +186,22 @@ function updateCards(){
   const invalid=invalidFields(c,s),p=phase(c,s);
   article.classList.toggle('calculating',p.kind==='pending');article.classList.toggle('error',p.kind==='error');article.classList.toggle('editing',!!c.editing);article.classList.toggle('excluded',!workspace.editing&&!s.selected);
   setHtml(article.querySelector('[data-phase]'),phaseHtml(c,s));
+
   const values=document.createElement('div');values.innerHTML=metrics(c,s);const metric=article.querySelector('.metrics');if(metric.innerHTML!==values.firstElementChild.innerHTML)metric.innerHTML=values.firstElementChild.innerHTML;
   const error=article.querySelector('[data-error]');error.textContent=s.error||c.error||(!c.supported?c.capabilities?.reason:'')||'';error.hidden=!error.textContent;
   const retry=article.querySelector('[data-action="calculate"]');retry.hidden=p.text!=='Calculation failed'||!c.supported;retry.disabled=busy;
-  const detail=article.querySelector('[data-detail]');detail.hidden=!s.open;const toggle=article.querySelector('[data-action="details"]');toggle.textContent=s.open?'Hide details':'Details';toggle.setAttribute('aria-expanded',!!s.open);
+  const detail=article.querySelector('[data-detail]');detail.hidden=!s.open;const toggle=article.querySelector('[data-action="details"]');toggle.textContent=s.open?'Done':'Adjust';toggle.classList.toggle('open',!!s.open);toggle.setAttribute('aria-expanded',!!s.open);
   const selected=article.querySelector('[data-action="select"]');selected.checked=!!s.selected;
-  const level=article.querySelector('[data-level]');level.textContent=s.aggressiveness+'%';level.classList.toggle('is-default',!s.overrides?.aggressiveness);
+  const level=article.querySelector('[data-level]');if(level){level.textContent=s.aggressiveness+'%';level.classList.toggle('is-default',!s.overrides?.aggressiveness)}
   article.querySelectorAll('[data-field]').forEach(input=>{
    const key=input.dataset.field;input.setAttribute('aria-invalid',!!invalid[key]);input.classList.toggle('is-default',!s.overrides?.[key]);
    if(document.activeElement===input||drafts.has(id+':'+key))return;
-   let value;if(input.dataset.kind==='choice')value=key==='radial_chip_thinning'?(s[key]==null?'auto':s[key]?'engine':'off'):s[key];else if(input.dataset.bound)value=W.boundText(c,s,key,scale());else {const parts=key.split(':'),raw=parts.length===2?s[parts[0]][parts[1]]:s[key],shown=input.dataset.kind==='length'?raw/scale():raw;value=raw==null||!Number.isFinite(+shown)?'':String(+Number(shown).toFixed(6));}
+   let value;if(input.dataset.kind==='choice')value=key==='radial_chip_thinning'?(s[key]==null?'auto':s[key]?'engine':'off'):s[key];
+   else if(input.type==='range')value=String(s[key]);
+   else if(input.dataset.bound){value=W.boundInputText(c,s,key,scale());const placeholder=boundHint(c,s,key);if(input.placeholder!==placeholder)input.placeholder=placeholder;const unit=input.parentElement?.querySelector('.unit-toggle');if(unit){const label=W.boundMode(s,key)==='percent'?'%':units;if(unit.textContent!==label)unit.textContent=label}}
+   else {const parts=key.split(':'),raw=parts.length===2?s[parts[0]][parts[1]]:s[key],shown=input.dataset.kind==='length'?raw/scale():raw;value=!s.overrides?.[key]||raw==null||!Number.isFinite(+shown)?'':String(+Number(shown).toFixed(6));}
    if(input.value!==value)input.value=value;
-   input.title=input.dataset.bound?boundTitle(c,s,key):s.overrides?.[key]?'Override; clear to restore default':'Default value; enter to override';
+   if(input.dataset.bound)input.title=boundTitle(c,s,key);
   });
   const save=article.querySelector('[data-tool-save]');if(save)save.textContent=s.facing_dirty?(workspace.editing?'Saves after editor closes':'Saving…'):W.validFacingLimits(s)?'Saved':'';
   const active=article.querySelector('[data-speed-active]');if(active)active.textContent=s.surface_speed_min_m_min!=null||s.surface_speed_max_m_min!=null?'Override active':'';
@@ -174,7 +210,10 @@ function updateCards(){
   setHtml(article.querySelector('[data-tool-description]'),esc(c.tool?.description||'')+'<span>Flutes '+dim(g.LCF*factor)+' '+units+' · Reach '+dim(g.LB*factor)+' '+units+'</span>');
   const d=article.querySelector('[data-diagnostics]'),key=JSON.stringify([c.result_revision,s.revision,!!c.result]);if(d.dataset.key!==key){d.dataset.key=key;setHtml(d,diagnostics(c,s))}
  }
- for(const setup of view().setups){const el=document.querySelector('[data-setup="'+setup.id+'"]');if(el){const index=workspace.setups.findIndex(g=>g.id===setup.id),value=setups[setup.id]?.material||(index===0?preferences.material:'');if(el.value!==value)el.value=value;el.setAttribute('aria-invalid',!materialFor(setup.id));el.classList.toggle('is-default',!value)}}
+ for(const setup of view().setups){const total=setup.operations.map(W.cycleEstimate).filter(Boolean);setHtml(document.querySelector('[data-setup-cycle="'+setup.id+'"]'),total.length?' · cycle '+W.duration(total.reduce((a,t)=>a+t.before,0)):'');
+  const slider=document.querySelector('[data-setup-field="intensity"][data-setup="'+setup.id+'"]');if(slider&&document.activeElement!==slider&&!dragging){const level=setupLevel(setup.id);if(+slider.value!==level){slider.value=level;setHtml(document.querySelector('[data-setup-level="'+setup.id+'"]'),level+'%')}}
+ }
+ for(const setup of view().setups){const el=document.querySelector('select[data-setup="'+setup.id+'"]');if(el){const index=workspace.setups.findIndex(g=>g.id===setup.id),value=setups[setup.id]?.material||(index===0?preferences.material:'');if(el.value!==value)el.value=value;el.setAttribute('aria-invalid',!materialFor(setup.id));el.classList.toggle('is-default',!value)}}
 }
 function render(){
  const visible=view(),next=JSON.stringify([workspace.document_id,workspace.editing,units,catalog.materials.map(m=>m.id),visible.setups.map(g=>[g.id,g.name,g.operations.map(c=>[c.operation.id,c.operation.name,states[c.operation.id].identity,W.modeCapabilities(c)])])]);
@@ -182,7 +221,11 @@ function render(){
   layoutSignature=next;let html='';
   for(const setup of visible.setups){
    const index=workspace.setups.findIndex(g=>g.id===setup.id),chosen=setups[setup.id]?.material||(index===0?preferences.material:'');
-   html+='<section class="setup"><div class="setup-head"><span class="setup-title">'+esc(setup.name)+'</span><span class="sub">'+setup.operations.length+' op'+(setup.operations.length===1?'':'s')+'</span></div><div class="setup-material"><label for="material-'+esc(setup.id)+'">Material</label><select id="material-'+esc(setup.id)+'" aria-label="Material for '+esc(setup.name)+'" data-setup="'+esc(setup.id)+'" data-setup-field="material">'+(index>0?'<option value="">Use previous setup</option>':'<option value="">Choose material</option>')+options(catalog.materials.length?catalog.materials:[{id:'aluminum',name:'Aluminum'}],chosen,false)+'</select></div>'+setup.operations.map(card).join('')+'</section>';
+   const level=setupLevel(setup.id),opsLabel=setup.operations.length+' operation'+(setup.operations.length===1?'':'s');
+   html+='<section class="setup"><div class="setup-head"><h2 class="setup-title">'+esc(setup.name)+'</h2><span class="sub">'+opsLabel+'<span data-setup-cycle="'+esc(setup.id)+'"></span></span></div>'+
+    '<div class="setup-controls"><label class="field"><span class="field-label">Material</span><select id="material-'+esc(setup.id)+'" aria-label="Material for '+esc(setup.name)+'" data-setup="'+esc(setup.id)+'" data-setup-field="material">'+(index>0?'<option value="">Same as previous setup</option>':'<option value="">Choose material</option>')+options(catalog.materials.length?catalog.materials:[{id:'aluminum',name:'Aluminum'}],chosen,false)+'</select></label>'+
+    '<div class="field"><span class="field-label">Intensity <output data-setup-level="'+esc(setup.id)+'">'+level+'%</output></span><div class="slider"><span class="end">Light</span><input id="intensity-'+esc(setup.id)+'" type="range" min="0" max="100" value="'+level+'" aria-label="Intensity for every operation in '+esc(setup.name)+'" data-setup="'+esc(setup.id)+'" data-setup-field="intensity"><span class="end">Heavy</span></div></div></div>'+
+    setup.operations.map(card).join('')+'</section>';
   }
   $('operations').innerHTML=html||'<div class="empty"><h2>Select a toolpath</h2><p class="sub">Open a Manufacture document to see its operations.</p></div>';
  }
@@ -198,7 +241,7 @@ function queueAutomatic(){
 function options(rows,value,inherit){return (inherit?'<option value="">Use shared setting</option>':'')+rows.map(r=>'<option value="'+esc(r.id)+'" '+(r.id===value?'selected':'')+'>'+esc(r.name)+'</option>').join('')}
 function footer(){
  const selected=W.selected(workspace,states),ready=selected.filter(c=>canApply(c,states[c.operation.id]));
- $('selection-count').textContent=workspace.editing?'Editing one toolpath':selected.length+' selected · '+ready.length+' ready';
+ $('selection-count').textContent=workspace.editing?'Editing one toolpath':W.selectionSummary(workspace,states,canApply).text;
  $('apply-selected').disabled=busy||!ready.length;
  $('apply-selected').textContent=workspace.editing?'Apply to open toolpath':'Apply feeds & speeds'+(ready.length?' ('+ready.length+')':'');
  $('reset-selected').disabled=busy||!selected.length;const selectable=ops().filter(c=>c.supported).length;$('select-all').hidden=!!workspace.editing;$('select-all').disabled=!selectable;$('select-all').textContent=selectable&&selected.length===selectable?'Deselect all':'Select all';
@@ -249,6 +292,7 @@ async function apply(ids){
 function receive(action,data){if(action==='workspace')snapshot(data);if(action==='catalog'){$('configure-machine').disabled=false;if(data.ok){catalog=data.catalog;globals();render();if(machinePending){machinePending=false;openMachine()}}else {machinePending=false;status(data.error)}}if(action==='batch_result'){busy=false;calculating.clear();if(data.error)status(data.error);else {for(const r of data.results||[]){const s=states[r.id];if(s&&s.revision===r.revision&&!r.payload.ok)s.error=r.payload.error}status('Calculation complete. Review each recipe before Apply.')}render();if(queue.size)schedule()}if(action==='save_machine'){if(data.ok){catalog=data.catalog;preferences.machine_overrides={};$('machine-config').close();change(allOps().map(c=>String(c.operation.id)));status('Machine configuration saved.')}else $('machine-error').textContent=data.error;$('machine-save').disabled=false}if(action==='error')status(data.error)}
 window.fusionJavaScriptHandler={handle(action,data){try{receive(action,JSON.parse(data))}catch(e){status(e.message)}return 'OK'}};
 $('operations').addEventListener('input',e=>{
+ if(e.target.dataset.setupField==='intensity'){setHtml(document.querySelector('[data-setup-level="'+e.target.dataset.setup+'"]'),e.target.value+'%');return}
  const el=e.target,id=el.dataset.id,s=states[id];if(!s||!el.dataset.field)return;
  if(el.dataset.kind==='choice')return;
  if(el.type==='range'){if(W.setInput(s,el.dataset.field,Number(el.value)))change([id]);return}
@@ -257,6 +301,13 @@ $('operations').addEventListener('input',e=>{
 });
 $('operations').addEventListener('change',e=>{
  const el=e.target;
+ if(el.dataset.setupField==='intensity'){
+  // One intensity per setup: it becomes every operation's default and value.
+  const level=+el.value,st=setups[el.dataset.setup]||(setups[el.dataset.setup]={});st.intensity=level;
+  const ids=(workspace.setups.find(g=>g.id===el.dataset.setup)?.operations||[]).filter(c=>c.supported).map(c=>String(c.operation.id));
+  for(const id of ids){states[id].defaults.aggressiveness=level;W.setInput(states[id],'aggressiveness',level,true)}
+  if(ids.length)change(ids);else persist();return;
+ }
  if(el.dataset.setupField){
   const before=new Map(allOps().map(c=>[String(c.operation.id),materialFor(group(c.operation.id)?.id)]));
   const st=setups[el.dataset.setup]||(setups[el.dataset.setup]={});if(st.material===el.value)return;st.material=el.value;
@@ -276,8 +327,9 @@ $('operations').addEventListener('click',e=>{
  if(b.dataset.action==='details'){s.open=!s.open;persist();render()}
  if(b.dataset.action==='apply')apply([id]);
  if(b.dataset.action==='calculate')calculate([id],true);
+ if(b.dataset.action==='bound-unit'){const key=b.dataset.key;(s.bound_modes||={})[key]=W.boundMode(s,key)==='percent'?'length':'percent';persist();render();return}
  if(b.dataset.action==='reset-field'){drafts.delete(id+':'+b.dataset.key);W.setInput(s,b.dataset.key,null,true);delete s.bound_invalid_text?.[b.dataset.key];if(s.bound_modes)s.bound_modes[b.dataset.key]='percent';change([id])}
- if(b.dataset.action==='reset'){for(const [key,d] of drafts)if(d.id===id)drafts.delete(key);states[id]=W.reset(get(id),s,preferences.defaultLevel);change([id])}
+ if(b.dataset.action==='reset'){for(const [key,d] of drafts)if(d.id===id)drafts.delete(key);states[id]=W.reset(get(id),s,setupLevel(group(id)?.id));change([id])}
 });
 
 const machineFields={min_rpm:'Minimum RPM',max_rpm:'Maximum RPM',peak_torque_rpm:'Peak torque RPM',max_feed_mm_min:'Maximum feed · mm/min',spindle_power_kw:'Spindle power · kW',power_scale:'Power calibration scale',torque_scale:'Torque calibration scale',surface_speed_scale:'Surface speed scale',chipload_scale:'Chipload scale'};
@@ -287,9 +339,7 @@ $('machine-cancel').onclick=()=>$('machine-config').close();
 $('machine-fields').oninput=e=>{const v=e.target.value;e.target.setAttribute('aria-invalid',v===''||!Number.isFinite(Number(v))||Number(v)<=0)};
 $('auto-generate').onchange=()=>{preferences.regenerate=$('auto-generate').checked;persist()};
 $('machine-form').onsubmit=async e=>{e.preventDefault();const values=Object.fromEntries(Object.keys(machineFields).map(k=>[k,Number($('machine-'+k).value)]));if(Object.values(values).some(v=>!Number.isFinite(v)||v<=0)){ $('machine-error').textContent='Enter positive values for all fields.';return}const expected={...machineDraft};delete expected.id;$('machine-save').disabled=true;try{await bridge('save_machine',{id:machineDraft.id,values,expected})}catch(e){$('machine-error').textContent=e.message;$('machine-save').disabled=false}};
-$('default-level').oninput=()=>{preferences.defaultLevel=+$('default-level').value;$('default-level-value').textContent=preferences.defaultLevel+'%';persist()};
-$('use-defaults').onclick=()=>{const ids=W.selected(workspace,states).map(c=>String(c.operation.id));ids.forEach(id=>{states[id].defaults.aggressiveness=preferences.defaultLevel;W.setInput(states[id],'aggressiveness',null,true)});change(ids);render()};
-$('reset-selected').onclick=()=>{if(busy)return;const chosen=new Set(W.selected(workspace,states).map(c=>String(c.operation.id)));for(const [key,d] of drafts)if(chosen.has(d.id))drafts.delete(key);const ids=W.resetSelected(workspace,states,preferences.defaultLevel);change(ids);render();status('Defaults restored. Review calculations before Apply.')};
+$('reset-selected').onclick=()=>{if(busy)return;const chosen=new Set(W.selected(workspace,states).map(c=>String(c.operation.id)));for(const [key,d] of drafts)if(chosen.has(d.id))drafts.delete(key);const ids=W.resetSelected(workspace,states,preferences.defaultLevel);for(const id of ids){const level=setupLevel(group(id)?.id);states[id].defaults.aggressiveness=level;W.setInput(states[id],'aggressiveness',level,true)}change(ids);render();status('Defaults restored. Review calculations before Apply.')};
 $('calculate-selected').onclick=()=>calculate(W.selected(workspace,states).map(c=>String(c.operation.id)));
 $('apply-selected').onclick=()=>apply(W.selected(workspace,states).map(c=>String(c.operation.id)));
 $('select-all').onclick=()=>{const list=ops().filter(c=>c.supported),value=!list.every(c=>states[c.operation.id].selected);list.forEach(c=>{states[c.operation.id].selected=value;if(!value)queue.delete(String(c.operation.id))});persist();queueAutomatic();render();schedule()};
