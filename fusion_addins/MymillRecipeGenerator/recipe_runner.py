@@ -204,6 +204,8 @@ def summarize_payload(payload: dict[str, Any], *, max_lines: int = 12) -> str:
                     woc=float(preset.get("woc_mm", 0.0)),
                 )
             )
+            for warning in recipe.get("warnings", []):
+                lines.append(f"  note: {warning}")
             if len(lines) >= max_lines:
                 lines.append("...")
                 return "\n".join(lines)

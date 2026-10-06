@@ -108,8 +108,24 @@ def context(op=None):
     machine=machine_limits(setup)
     identity={"operation_id":op.operationId,"strategy":op.strategy,"tool":tool,"preset_id":preset.id if preset else None,"parameters":expressions,"machine":machine,"operation_context":operation_context,"capabilities":capabilities,"insert_metadata":insert_data,"facing_metadata":facing_data}
     fingerprint=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
+    timing=machining_time(cam,op,expressions)
     return {"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"tool":tool,"preset_id":preset.id if preset else None,
-            "insert_metadata":insert_data,"facing_metadata":facing_data,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"editing":bool(editor_open and target and target.operationId==op.operationId)}
+            "insert_metadata":insert_data,"facing_metadata":facing_data,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
+
+
+machining_times={}
+def machining_time(cam,op,expressions):
+    """Fusion's machining time for the existing toolpath, cached until it or its feeds change."""
+    if not op.hasToolpath:return None
+    key=(op.operationId,bool(op.isToolpathValid),hashlib.sha256(json.dumps({k:v for k,v in expressions.items() if k.startswith("tool_")},sort_keys=True).encode()).hexdigest())
+    if key not in machining_times:
+        try:
+            t=cam.getMachiningTime(op,1.0,500.0,0.0)  # rapid 500 cm/min (5 m/min), no tool-change time
+            machining_times[key]={"total_s":t.machiningTime,"feed_s":t.totalFeedTime,"rapid_s":t.totalRapidTime,"valid":bool(op.isToolpathValid)}
+        except RuntimeError:
+            machining_times[key]=None
+        if len(machining_times)>500:machining_times.clear()
+    return machining_times.get(key)
 
 
 def document_key():
@@ -355,6 +371,10 @@ def bind(event,handler):event.add(handler);bindings.append((event,handler))
 def show_panel():
     global palette
     if palette and palette.isValid:palette.isVisible=True;update();return
+    # A palette left behind by an earlier instance of this add-in (for example a
+    # restart whose stop() ran in another module copy) blocks add(); replace it.
+    stale=ui.palettes.itemById(PALETTE_ID)
+    if stale and stale.isValid:stale.deleteMe()
     palette=ui.palettes.add(PALETTE_ID,"Chipwise",(root/"panel.html").as_uri()+"?v="+str((root/"panel.html").stat().st_mtime_ns),True,True,True,470,850,True)
     palette.dockingState=adsk.core.PaletteDockingStates.PaletteDockStateRight
     bind(palette.incomingFromHTML,Read())
