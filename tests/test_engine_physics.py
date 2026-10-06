@@ -326,3 +326,16 @@ def test_palette_keeps_operation_engagement_for_roughing():
     assert "deflection" not in out["result"]["recommendation_diagnostics"]["limits"]
     capped = calculate_operation({**request, "max_woc_mm": 1.0})
     assert capped["result"]["woc_mm"] == 1.0
+
+
+@pytest.mark.parametrize("context,expected", [
+    ({}, (18.35, 1.59)),
+    ({"cut_depth_mm": 18.12, "maximum_load_mm": 1.75}, (18.12, 1.75)),
+    ({"cut_depth_mm": 30.0, "even_stepdowns": True}, (15.0, 1.59)),
+    ({"cut_depth_mm": 30.0, "even_stepdowns": False}, (18.35, 1.59)),
+    ({"maximum_load_mm": 1.0}, (18.35, 1.59)),
+])
+def test_operation_stepdown_and_woc_use_actual_toolpath_geometry(context, expected):
+    from mymill_feeds.panel_cli import operation_stepdown_and_woc
+    doc, woc, _ = operation_stepdown_and_woc({"doc_mm": 18.35, "woc_mm": 1.59}, context)
+    assert (doc, woc) == pytest.approx(expected)

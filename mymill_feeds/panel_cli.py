@@ -19,6 +19,29 @@ def positive(value, label):
         raise ValueError(f"{label} must be finite and positive")
     return value
 
+def operation_stepdown_and_woc(engagement,op_context):
+    """The heaviest pass the toolpath actually takes.
+
+    Stepdown is the max stepdown unless the cut is shallower (one pass at the
+    full depth), or even stepdowns split the depth into equal passes. WOC is
+    Fusion's maximum load (optimal load plus its allowed deviation) when known.
+    """
+    max_step=positive(engagement["doc_mm"],"Operation stepdown")
+    woc=positive(engagement["woc_mm"],"Operation optimal load")
+    notes=[]
+    depth=op_context.get("cut_depth_mm")
+    if isinstance(depth,(int,float)) and math.isfinite(depth) and depth>0:
+        passes=max(1,math.ceil(depth/max_step-1e-9))
+        step=depth/passes if op_context.get("even_stepdowns") or passes==1 else max_step
+        if step<max_step-1e-9:notes.append(f"{depth:.2f} mm deep in {passes} pass{'es' if passes>1 else ''} of {step:.2f} mm")
+        max_step=step
+    peak=op_context.get("maximum_load_mm")
+    if isinstance(peak,(int,float)) and math.isfinite(peak) and peak>=woc:
+        if peak>woc+1e-9:notes.append(f"peak WOC {peak:.2f} mm (optimal load plus Fusion's deviation)")
+        woc=peak
+    return max_step,woc,(" ("+"; ".join(notes)+")" if notes else "")
+
+
 def calculate_operation(data):
     if data.get("capabilities",{}).get("mode")=="baseline":
         resolve_operation_mode(data.get("strategy", "baseline"), "baseline", "baseline",
@@ -110,9 +133,10 @@ def calculate_operation(data):
     if data["strategy"] in {"adaptive","adaptive2d"} and engagement and strategy.resolved_deflection_policy=="report":
         # Roughing keeps the operation's own stepdown and optimal load (capped by
         # Max stepdown/engagement); only speed and feed are calculated.
-        doc=Range.fixed(min(positive(engagement["doc_mm"],"Operation stepdown"),doc_cap))
-        woc=Range.fixed(min(positive(engagement["woc_mm"],"Operation optimal load"),woc_cap))
-        warnings.append("Stepdown and optimal load are the operation's own values; deflection is reported and tool breakage is the limit for roughing.")
+        doc_value,woc_value,detail=operation_stepdown_and_woc(engagement,op_context)
+        doc=Range.fixed(min(doc_value,doc_cap))
+        woc=Range.fixed(min(woc_value,woc_cap))
+        warnings.append("Stepdown and WOC come from the operation"+detail+"; deflection is reported and tool breakage is the limit for roughing.")
     elif data["strategy"] in {"adaptive","adaptive2d"}:
         # Without operation values, keep the search inside 5-25% of diameter so
         # a binding limit cannot turn adaptive clearing into a slot or a skim.

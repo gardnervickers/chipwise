@@ -86,6 +86,8 @@ def context(op=None):
     operation_context={"ramp":entry_contract.ramp_context(op.strategy,schema)}
     if op.strategy=="contour2d":
         operation_context["roughing_passes"]=bool(op.parameters.itemByName("doRoughingPasses").value.value)
+    if op.strategy in ("adaptive","adaptive2d"):
+        operation_context.update(adaptive_geometry(op))
     if op.strategy=="drill":
         operation_context["cycle_type"]=op.parameters.itemByName("cycleType").value.value
     if op.strategy=="bore":
@@ -111,6 +113,21 @@ def context(op=None):
     timing=machining_time(cam,op,expressions)
     return {"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"tool":tool,"preset_id":preset.id if preset else None,
             "insert_metadata":insert_data,"facing_metadata":facing_data,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
+
+
+def adaptive_geometry(op):
+    """Cut depth from the evaluated heights and Fusion's peak engagement (cm -> mm)."""
+    def number(name):
+        p=op.parameters.itemByName(name)
+        value=getattr(p.value,"value",None) if p else None
+        return float(value) if isinstance(value,(int,float)) and not isinstance(value,bool) else None
+    top,bottom,load=number("topHeight_value"),number("bottomHeight_value"),number("maximumLoad")
+    even=op.parameters.itemByName("useEvenStepdowns")
+    data={}
+    if top is not None and bottom is not None and top>bottom:data["cut_depth_mm"]=(top-bottom)*10
+    if load is not None and load>0:data["maximum_load_mm"]=load*10
+    if even is not None:data["even_stepdowns"]=bool(even.value.value)
+    return data
 
 
 machining_times={}
