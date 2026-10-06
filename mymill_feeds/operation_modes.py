@@ -5,6 +5,7 @@ MODES = ("default", "roughing", "finishing", "hsm")
 ENDMILLS = frozenset({"flat_endmill", "single_flute_endmill", "bullnose_endmill"})
 INTENTS = {
     "adaptive2d": {"roughing": "standard", "hsm": "adaptive_roughing"},
+    "adaptive": {"roughing": "standard", "hsm": "adaptive_roughing"},
     "contour2d": {"roughing": "standard", "finishing": "profile_finishing"},
 }
 

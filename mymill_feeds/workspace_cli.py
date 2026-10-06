@@ -25,7 +25,8 @@ MACHINE_FIELDS=("min_rpm","max_rpm","peak_torque_rpm","max_feed_mm_min","spindle
 def save_machine(record_id, values, expected):
     if record_id not in list_builtin_profiles("machines"):raise ValueError("Unknown machine configuration")
     current=load_machine_profile(record_id)
-    if asdict(current)!=expected:raise ValueError("Machine configuration changed; reopen it before saving")
+    # Compare in JSON form: the palette round-trips tuples (speed ranges) as lists.
+    if json.loads(json.dumps(asdict(current)))!=json.loads(json.dumps(expected)):raise ValueError("Machine configuration changed; reopen it before saving")
     if set(values)!=set(MACHINE_FIELDS):raise ValueError("Supply all machine configuration fields")
     normalized={key:float(values[key]) for key in MACHINE_FIELDS}
     if any(not math.isfinite(value) or value<=0 for value in normalized.values()):raise ValueError("Machine values must be finite and positive")

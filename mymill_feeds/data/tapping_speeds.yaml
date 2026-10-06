@@ -1,0 +1,19 @@
+# Standard (cutting) tap speeds in m/min, converted from SFM (x 0.3048) in the
+# Tap Productivity / NAA standard tapping speed table.
+reference: https://ecomm.productivity.com/customer/docs/skudocs/NAA3%20-%20TP%202021%20Catalog%20Standard%20Tapping%20Speeds%20-%20P232.pdf
+materials:
+  aluminum: [27.43, 30.48]                 # aluminum alloys 90-100 SFM
+  aluminum_cast_high_silicon: [27.43, 30.48]
+  brass: [18.29, 30.48]                    # brass 60-100 SFM
+  cast_iron: [10.67, 18.29]                # gray iron as cast 35-60 SFM
+  a36_hot_rolled: [12.19, 24.38]           # plain carbon steel, annealed 40-80 SFM
+  steel_1018: [12.19, 24.38]               # plain carbon steel, annealed 40-80 SFM
+  steel_4140: [9.14, 13.72]                # low alloy steel, annealed 30-45 SFM
+  stainless_steel: [4.57, 13.72]           # stainless, annealed 15-45 SFM
+  titanium: [12.19, 18.29]                 # commercially pure titanium 40-60 SFM
+  acetal: [15.24, 15.24]                   # thermoplastics 50 SFM
+  machinable_wax: [15.24, 15.24]
+proxies:
+  aluminum_cast_high_silicon: "Cast high-silicon aluminum uses the aluminum-alloy tap speed."
+  machinable_wax: "Machinable wax uses the thermoplastics tap speed as a proxy."
+  titanium: "Tap speed is for commercially pure titanium; alpha/alpha-beta alloys such as 6Al-4V list 10-25 SFM."

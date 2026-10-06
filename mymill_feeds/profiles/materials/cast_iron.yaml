@@ -1,6 +1,8 @@
 name: cast_iron
 description: Generic starting values for gray cast iron and similar grades.
 unit_power_kw_per_cm3_min: 0.038000
+# Grey cast iron Kienzle exponent (kc1 = 1100 N/mm2, mc = 0.28).
+chip_thickness_exponent: 0.28
 tooling:
   hss:
     surface_speed_m_min:

@@ -1,6 +1,9 @@
 name: stainless_steel
-description: Generic starting values for austenitic stainless steels.
-unit_power_kw_per_cm3_min: 0.055000
+description: >-
+  Generic starting values for austenitic stainless steels. Unit power from
+  kc1 = 2800 N/mm2, mc = 0.21 at 0.1 mm mean chip.
+unit_power_kw_per_cm3_min: 0.0757
+chip_thickness_exponent: 0.21
 tooling:
   hss:
     surface_speed_m_min:

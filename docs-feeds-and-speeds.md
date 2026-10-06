@@ -1,4 +1,4 @@
-> Run these commands from fusion-cam-tools. Set `FUSION_CAM_CONFIG_ROOT` to the mill configuration checkout; machine/catalog paths below are relative to that checkout, not this utility repository. See README.md.
+> Run these commands from this Chipwise checkout. Set `FUSION_CAM_CONFIG_ROOT` to the mill configuration checkout; machine/catalog paths below are relative to that checkout, not this utility repository. See README.md.
 
 # Feeds And Speeds
 
@@ -7,7 +7,7 @@ This repo now includes a local calculator at `mymill_feeds`.
 The configuration model is YAML-first:
 
 - `mymill_feeds/data/tools.yaml` is the primary tool database you will edit.
-- `mymill_feeds/profiles/machines/mymill.yaml` defines your machine.
+- `mymill_feeds/profiles/machines/*.yaml` define machines (`pm728vt` and `tormach_770` are bundled; your own live in the configuration root).
 - `mymill_feeds/profiles/materials/*.yaml` hold stock/material defaults.
 - `mymill_feeds/profiles/strategies/*.yaml` define operation-style defaults like adaptive roughing or slotting.
 - `mymill_feeds/profiles/tool_families/*.yaml` define broad cutter-family defaults like flat, ball, bullnose, and single-flute end mills.
@@ -15,23 +15,23 @@ The configuration model is YAML-first:
 Use the bundled flake app:
 
 ```sh
-nix run .#mymill-feeds -- list-profiles
+nix run .#chipwise -- list-profiles
 ```
 
 For automation or LLM-driven workflows, there is also a machine-oriented CLI that always returns JSON:
 
 ```sh
-nix run .#mymill-feeds-agent -- list-tools
+nix run .#chipwise-agent -- list-tools
 ```
 
 Primary workflow: list the YAML tool catalog, inspect one tool definition, then recommend a cut by tool ID.
 
 ```sh
-nix run .#mymill-feeds -- list-tools
+nix run .#chipwise -- list-tools
 
-nix run .#mymill-feeds -- show-tool --tool-id speed_tiger_1_4_3fl
+nix run .#chipwise -- show-tool --tool-id speed_tiger_1_4_3fl
 
-nix run .#mymill-feeds -- recommend \
+nix run .#chipwise -- recommend \
   --tool-id speed_tiger_1_4_3fl \
   --strategy adaptive_roughing \
   --material aluminum \
@@ -39,12 +39,12 @@ nix run .#mymill-feeds -- recommend \
   --woc-mm 1.0
 ```
 
-The default `mymill` machine comes from `mymill_feeds/profiles/machines/mymill.yaml`.
+The default `mymill` machine comes from the configuration root's `mymill_feeds/profiles/machines/mymill.yaml`; without a configuration root, select `--machine pm728vt` or another bundled profile.
 
 If you want to import limits from LinuxCNC for comparison or one-off runs, you can still use:
 
 ```sh
-nix run .#mymill-feeds -- recommend \
+nix run .#chipwise -- recommend \
   --machine-ini "$FUSION_CAM_CONFIG_ROOT/mymill.ini" \
   --machine-calibration "$FUSION_CAM_CONFIG_ROOT/mymill_feeds/data/mymill_calibration.yaml" \
   --tool-id speed_tiger_1_4_3fl \
@@ -64,7 +64,7 @@ Tool definitions come from:
 Use `list-profiles strategies` to see the bundled strategy options:
 
 ```sh
-nix run .#mymill-feeds -- list-profiles strategies
+nix run .#chipwise -- list-profiles strategies
 ```
 
 Current built-in strategies:
@@ -74,11 +74,14 @@ Current built-in strategies:
 - `slotting`
 - `profile_finishing`
 - `pocket_finishing`
+- `facing`
+
+Roughing strategies (`standard`, `adaptive_roughing`, `slotting`, `facing`) allow twice the tool's `max_deflection_mm`; finishing strategies use the tool limit. See [load model](docs/feeds/load-model.md).
 
 Use `list-profiles tool_families` to see the bundled cutter families:
 
 ```sh
-nix run .#mymill-feeds -- list-profiles tool_families
+nix run .#chipwise -- list-profiles tool_families
 ```
 
 Constraint precedence now works like this:
@@ -98,16 +101,16 @@ The named `--tool` profile path still exists as a fallback, but the intended v2 
 
 ## Agent CLI
 
-`mymill-feeds-agent` keeps the same core operations as the human CLI, but always emits stable JSON with a top-level `ok` flag and exits non-zero on errors.
+`chipwise-agent` (alias `mymill-feeds-agent`) keeps the same core operations as the human CLI, but always emits stable JSON with a top-level `ok` flag and exits non-zero on errors.
 
 Examples:
 
 ```sh
-nix run .#mymill-feeds-agent -- list-profiles
+nix run .#chipwise-agent -- list-profiles
 
-nix run .#mymill-feeds-agent -- show-tool --tool-id speed_tiger_1_4_3fl
+nix run .#chipwise-agent -- show-tool --tool-id speed_tiger_1_4_3fl
 
-nix run .#mymill-feeds-agent -- recommend \
+nix run .#chipwise-agent -- recommend \
   --tool-id speed_tiger_1_4_3fl \
   --material aluminum \
   --strategy adaptive_roughing \
@@ -118,7 +121,7 @@ nix run .#mymill-feeds-agent -- recommend \
 `recommend` also accepts a single JSON request object from a file or stdin, which is usually easier for agents to construct:
 
 ```sh
-cat <<'JSON' | nix run .#mymill-feeds-agent -- recommend --input -
+cat <<'JSON' | nix run .#chipwise-agent -- recommend --input -
 {
   "tool_id": "speed_tiger_1_4_3fl",
   "material": "aluminum",
@@ -133,12 +136,25 @@ CLI flags override the JSON payload when both are present.
 
 There is also a repo-local Codex/OpenAI skill at `.codex/skills/mymill-feeds-agent`. Invoke it explicitly as `$mymill-feeds-agent` when you want an agent to use this calculator through the machine-readable CLI rather than the TUI.
 
-## Fusion Tool Library Recipes
-
-`mymill-fusion-recipes` reads exported CAM tool-library JSON, extracts tool geometry, runs the same `mymill_feeds` calculator for selected materials and strategies, and writes auditable recipe JSON. It does not mutate Fusion libraries directly.
+## Hole making and new constraints
 
 ```sh
-nix run .#mymill-fusion-recipes -- \
+nix run .#chipwise-agent -- tap --machine pm728vt --material aluminum --diameter-mm 6 --pitch-mm 1
+nix run .#chipwise-agent -- ream --machine pm728vt --material aluminum --diameter-mm 6 --pilot-diameter-mm 5.7
+nix run .#chipwise-agent -- thread-mill --machine pm728vt --material aluminum \
+  --tool-diameter-mm 4.5 --tool-flutes 3 --tool-stickout-mm 15 --major-diameter-mm 8 --pitch-mm 1.25
+```
+
+`recommend` also accepts `--max-cusp-height-mm` and `--min-relative-tool-life`. Drill recommendations use feed per revolution, the drilling speed table and deep-hole derating; results report thrust. See [hole making](docs/feeds/holemaking.md) and [load model](docs/feeds/load-model.md).
+
+Bundled materials now include `steel_1018`, `steel_4140`, `titanium` and `aluminum_cast_high_silicon` (carbide only), sourced from the RedLine end mill charts.
+
+## Fusion Tool Library Recipes
+
+`chipwise-recipes` (alias `mymill-fusion-recipes`) reads exported CAM tool-library JSON, extracts tool geometry, runs the same `mymill_feeds` calculator for selected materials and strategies, and writes auditable recipe JSON. It does not mutate Fusion libraries directly.
+
+```sh
+nix run .#chipwise-recipes -- \
   --input fusion-tools.json \
   --output fusion-recipes.json \
   --material aluminum \
@@ -149,7 +165,7 @@ nix run .#mymill-fusion-recipes -- \
 It is also pipe-friendly:
 
 ```sh
-cat fusion-tools.json | nix run .#mymill-fusion-recipes -- --input - --output -
+cat fusion-tools.json | nix run .#chipwise-recipes -- --input - --output -
 ```
 
 The output includes one `fusion_preset` object per valid tool/material/strategy combination with spindle speed, cutting feed, plunge feed, DOC, WOC, chipload, MRR, power, and limiting constraints. Incomplete tools are listed under `skipped_tools` with a reason so a bad library entry does not fail the whole batch.

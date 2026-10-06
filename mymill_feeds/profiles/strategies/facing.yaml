@@ -4,3 +4,5 @@ adaptive: false
 surface_speed_scale: 0.95
 chipload_scale: 0.9
 plunge_rate_scale: 0.5
+# Roughing: deflection is reported; tool breakage (bending stress) is the limit.
+deflection_policy: report

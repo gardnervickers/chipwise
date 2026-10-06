@@ -4,3 +4,5 @@ adaptive: false
 surface_speed_scale: 1.0
 chipload_scale: 0.5
 plunge_rate_scale: 0.4
+# Finishing: the tool's max_deflection_mm is a hard limit (wall accuracy).
+deflection_policy: limit

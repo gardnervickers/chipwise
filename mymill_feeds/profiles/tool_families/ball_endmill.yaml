@@ -6,6 +6,3 @@ material_adjustments:
   aluminum:
     surface_speed_scale: 0.85
     chipload_scale: 0.75
-  steel:
-    surface_speed_scale: 1.0
-    chipload_scale: 1.0

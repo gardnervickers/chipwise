@@ -8,7 +8,6 @@ from dataclasses import asdict, replace
 from .engine import NoValidCutError, recommend_cut
 from .models import CutConstraints, RecommendationRequest, Range, ToolProfile
 from .profiles import (
-    default_constraints,
     default_machine_calibration_path,
     default_tool_database_path,
     default_tool_metadata_path,
@@ -164,24 +163,22 @@ def _run_recommend(args: argparse.Namespace) -> int:
     if args.max_rpm is not None:
         machine = replace(machine, max_rpm=args.max_rpm)
 
-    if tool.family == "face_mill":
-        from .calculator import resolve_defaults
-        explicit_surface = (
-            Range(args.surface_speed_min_m_min, args.surface_speed_max_m_min)
-            if args.surface_speed_min_m_min is not None and args.surface_speed_max_m_min is not None else None
-        )
-        explicit_chip = (
-            Range(args.chipload_min_mm, args.chipload_max_mm)
-            if args.chipload_min_mm is not None and args.chipload_max_mm is not None else None
-        )
-        defaults = resolve_defaults(machine, tool, material, strategy,
-                                    surface_speed=explicit_surface, chipload=explicit_chip)
-        default_surface_speed = defaults["surface_speed"].final_range
-        default_chipload = defaults["chipload"].final_range
-    else:
-        default_surface_speed, default_chipload = default_constraints(machine, tool, material)
-        default_surface_speed = _scale_range(default_surface_speed, strategy.surface_speed_scale)
-        default_chipload = _scale_range(default_chipload, strategy.chipload_scale)
+    from .calculator import resolve_defaults, resolve_surface_speed
+    explicit_surface = (
+        Range(args.surface_speed_min_m_min, args.surface_speed_max_m_min)
+        if args.surface_speed_min_m_min is not None and args.surface_speed_max_m_min is not None else None
+    )
+    explicit_chip = (
+        Range(args.chipload_min_mm, args.chipload_max_mm)
+        if args.chipload_min_mm is not None and args.chipload_max_mm is not None else None
+    )
+    defaults = resolve_defaults(machine, tool, material, strategy,
+                                surface_speed=explicit_surface, chipload=explicit_chip)
+    default_surface_speed, speed_warnings = resolve_surface_speed(
+        machine, tool, material, strategy, defaults, surface_speed=explicit_surface)
+    for warning in speed_warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    default_chipload = defaults["chipload"].final_range
     constraints = CutConstraints(
         doc_mm=_range_from_args(args.doc_mm, args.doc_min_mm, args.doc_max_mm, "DOC"),
         woc_mm=_range_from_args(args.woc_mm, args.woc_min_mm, args.woc_max_mm, "WOC"),
@@ -201,7 +198,8 @@ def _run_recommend(args: argparse.Namespace) -> int:
         ),
         adaptive=args.adaptive or strategy.adaptive,
         plunge_rate_scale=strategy.plunge_rate_scale,
-        max_deflection_mm=args.max_deflection_mm or tool.max_deflection_mm,
+        max_deflection_mm=args.max_deflection_mm or tool.max_deflection_mm * strategy.deflection_scale,
+        deflection_policy=strategy.resolved_deflection_policy,
     )
 
     request = RecommendationRequest(
@@ -284,13 +282,6 @@ def _range_from_args(
     if fallback is not None and minimum is None and maximum is None:
         return fallback
     raise SystemExit(f"{label} requires either a fixed value or both min and max values.")
-
-
-def _scale_range(value_range: Range, scale: float) -> Range:
-    return Range(
-        minimum=value_range.minimum * scale,
-        maximum=value_range.maximum * scale,
-    )
 
 
 def _render_tool_text(tool: ToolProfile) -> str:

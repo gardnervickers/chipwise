@@ -166,7 +166,7 @@ def test_catalog_result_is_retained_when_initial_html_delivery_is_missed(bridge)
     ("contour2d","bull nose end mill",3,.5,["default","roughing","finishing"]),
     ("face","face mill",4,0,["default"]),
     ("bore","flat end mill",3,0,["default"]),
-    ("adaptive","flat end mill",3,0,["default"]),
+    ("adaptive","flat end mill",3,0,["default","roughing","hsm"]),
 ])
 def test_panel_mode_capabilities_match_engine_tool_family(strategy,kind,flutes,corner,expected):
     from fusion_addins.MymillCuttingData.capabilities import tool_mode_family

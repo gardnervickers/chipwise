@@ -121,19 +121,14 @@ class YamlRepository:
     def duplicate_machine(self, source_id: str, new_id: str) -> MachineProfile:
         self._validate_id(new_id)
         machine = self.get_machine(source_id)
-        duplicated = MachineProfile(**{**asdict(machine), "name": new_id})
+        duplicated = replace(machine, name=new_id)
         self.save_machine(new_id, duplicated)
         return duplicated
 
     def duplicate_material(self, source_id: str, new_id: str) -> MaterialProfile:
         self._validate_id(new_id)
         material = self.get_material(source_id)
-        duplicated = MaterialProfile(
-            name=new_id,
-            unit_power_kw_per_cm3_min=material.unit_power_kw_per_cm3_min,
-            tooling=material.tooling,
-            description=material.description,
-        )
+        duplicated = replace(material, name=new_id)
         self.save_material(new_id, duplicated)
         return duplicated
 
@@ -307,7 +302,7 @@ class YamlRepository:
 
 
 def _machine_to_dict(machine: MachineProfile) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "name": machine.name,
         "description": machine.description,
         "min_rpm": machine.min_rpm,
@@ -320,6 +315,16 @@ def _machine_to_dict(machine: MachineProfile) -> dict[str, Any]:
         "surface_speed_scale": machine.surface_speed_scale,
         "chipload_scale": machine.chipload_scale,
     }
+    if machine.max_thrust_n is not None:
+        payload["max_thrust_n"] = machine.max_thrust_n
+    if machine.max_accel_mm_s2 is not None:
+        payload["max_accel_mm_s2"] = machine.max_accel_mm_s2
+    if machine.speed_ranges:
+        payload["speed_ranges"] = [
+            {key: value for key, value in asdict(item).items() if value is not None}
+            for item in machine.speed_ranges
+        ]
+    return payload
 
 
 def _material_to_dict(material: MaterialProfile) -> dict[str, Any]:
@@ -339,6 +344,7 @@ def _material_to_dict(material: MaterialProfile) -> dict[str, Any]:
         "name": material.name,
         "description": material.description,
         "unit_power_kw_per_cm3_min": material.unit_power_kw_per_cm3_min,
+        "chip_thickness_exponent": material.chip_thickness_exponent,
         "tooling": tooling,
     }
 
@@ -372,6 +378,8 @@ def _tool_to_dict(tool: ToolProfile, record_id: str) -> dict[str, Any]:
         "corner_radius_mm": tool.corner_radius_mm,
         "tip_diameter_mm": tool.tip_diameter_mm,
         "included_angle_deg": tool.included_angle_deg,
+        "shank_diameter_mm": tool.shank_diameter_mm,
+        "shoulder_length_mm": tool.shoulder_length_mm,
         "geometry_sources": {name: asdict(source) for name, source in tool.geometry_sources.items()},
         "flute_length_mm": tool.flute_length_mm,
         "helix_angle_deg": tool.helix_angle_deg,

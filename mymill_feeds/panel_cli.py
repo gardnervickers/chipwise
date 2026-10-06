@@ -106,6 +106,18 @@ def calculate_operation(data):
         doc=Range(min(.05,doc_cap),doc_cap)
         warnings.append("Bore uses a full-width load estimate and the smallest selected cylinder minus radial stock for conservative circular-feed conversion; selected pitch is the Z advance per revolution. Circular feed uses XY center-path conversion; helix engagement and bore stock are not measured.")
     woc=Range(min(woc.minimum,woc_cap),min(woc.maximum,woc_cap) if drilling else woc_cap)
+    engagement=data.get("operation_engagement")
+    if data["strategy"] in {"adaptive","adaptive2d"} and engagement and strategy.resolved_deflection_policy=="report":
+        # Roughing keeps the operation's own stepdown and optimal load (capped by
+        # Max stepdown/engagement); only speed and feed are calculated.
+        doc=Range.fixed(min(positive(engagement["doc_mm"],"Operation stepdown"),doc_cap))
+        woc=Range.fixed(min(positive(engagement["woc_mm"],"Operation optimal load"),woc_cap))
+        warnings.append("Stepdown and optimal load are the operation's own values; deflection is reported and tool breakage is the limit for roughing.")
+    elif data["strategy"] in {"adaptive","adaptive2d"}:
+        # Without operation values, keep the search inside 5-25% of diameter so
+        # a binding limit cannot turn adaptive clearing into a slot or a skim.
+        band_low,band_high=.05*tool.diameter_mm,.25*tool.diameter_mm
+        woc=Range(min(band_low,woc_cap),min(band_high,woc_cap))
     if data["strategy"]=="contour2d":
         woc=Range.fixed(woc_cap)
         if not op_context.get("roughing_passes"):
@@ -130,6 +142,15 @@ def calculate_operation(data):
             chip=Range(face_chip*.5,face_chip*budget)
         else:
             chip=Range(drill_feed*.5,drill_feed*budget)
+        if drilling and data.get("hole_depth_mm") is not None:
+            from .holemaking import deep_hole_derating
+            derating=deep_hole_derating(positive(data["hole_depth_mm"],"Hole depth"),tool.diameter_mm)
+            if derating.feed_scale<1 or derating.surface_speed_scale<1:
+                if explicit is None:
+                    surface=Range(surface.minimum*derating.surface_speed_scale,surface.maximum*derating.surface_speed_scale)
+                chip=Range(chip.minimum*derating.feed_scale,chip.maximum*derating.feed_scale)
+                warnings.append(f"Hole depth {derating.depth_to_diameter:.1f}xD: speed x{derating.surface_speed_scale:.2f} (automatic speed only), feed/rev x{derating.feed_scale:.2f}; use a peck cycle."
+                                +(" Depth exceeds the 6xD table." if derating.beyond_table else ""))
         warnings.append("RPM is calculated from applicable cutting-speed bounds and machine limits; the operation's previous RPM is not a calculation input.")
     else:
         defaults=resolve_defaults(machine,tool,material,strategy)
@@ -140,8 +161,36 @@ def calculate_operation(data):
     outcome=calculate(machine,tool,material,strategy,doc_mm=doc,woc_mm=woc,
                       surface_speed=surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
                       radial_chip_thinning=mode.radial_chip_thinning)
-    if outcome.result is None:raise ValueError(outcome.error or "No valid cut within these limits")
+    if outcome.result is None and not drilling and not facing:
+        # Only when the normal envelope has no valid cut, relax floors in stages:
+        # stepdown first (keeping engagement), then engagement. The search
+        # maximizes removal rate, so relaxed floors must never apply to cuts the
+        # normal envelope can handle, or engagement collapses to the floor.
+        light_doc=doc if doc.is_fixed else Range(min(doc.minimum,max(.1,.05*tool.diameter_mm)),doc.maximum)
+        light_woc=woc if woc.is_fixed else Range(min(woc.minimum,max(.02,.02*tool.diameter_mm)),woc.maximum)
+        for stage_doc,stage_woc,what in ((light_doc,woc,"stepdown"),(light_doc,light_woc,"stepdown and engagement")):
+            if (stage_doc,stage_woc)==(doc,woc):continue
+            light=calculate(machine,tool,material,strategy,doc_mm=stage_doc,woc_mm=stage_woc,
+                            surface_speed=surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
+                            radial_chip_thinning=mode.radial_chip_thinning)
+            if light.result is not None:
+                warnings.append(f"No cut fits the normal envelope (stepdown >= {doc.minimum:.2f} mm, engagement >= {woc.minimum:.2f} mm) "
+                                f"within the {outcome.request.constraints.max_deflection_mm:.3f} mm deflection limit; lighter {what} fallback. "
+                                "Consider a shorter or stiffer tool, or a larger roughing deflection allowance.")
+                outcome=light
+                break
+    if outcome.result is None:
+        message=outcome.error or "No valid cut within these limits"
+        best=outcome.best_attempt
+        if best is not None and doc.is_fixed and woc.is_fixed and engagement:
+            message+=". The operation's stepdown and optimal load are kept as set; reduce them in the operation if this persists."
+        if best is not None and "deflection_max" in best.violations:
+            message+=(f". Even the lightest cut deflects the tool about {best.deflection_mm:.3f} mm against its "
+                      f"{outcome.request.constraints.max_deflection_mm:.3f} mm limit: reduce stickout, lower Max stepdown, "
+                      "or raise the tool's max_deflection_mm (or the strategy's deflection_scale) in your configuration.")
+        raise ValueError(message)
     result=outcome.result
+    warnings.extend(w for w in outcome.warnings if w not in warnings)
     mode_diagnostics=mode.as_dict()
     mode_diagnostics["radial_chip_thinning_enabled"]=result.feed_diagnostics.radial_chip_thinning_enabled
     if mode.requested=="finishing":

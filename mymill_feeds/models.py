@@ -35,6 +35,16 @@ class Range:
 
 
 @dataclass(frozen=True)
+class SpindleRange:
+    """One belt/gear range. Power defaults to the machine's spindle power."""
+    name: str
+    min_rpm: float
+    max_rpm: float
+    peak_torque_rpm: float
+    spindle_power_kw: float | None = None
+
+
+@dataclass(frozen=True)
 class MachineProfile:
     name: str
     min_rpm: float
@@ -47,6 +57,14 @@ class MachineProfile:
     torque_scale: float = 1.0
     surface_speed_scale: float = 1.0
     chipload_scale: float = 1.0
+    # Optional spindle thrust limit for drilling (bearing/quill rating), in N.
+    max_thrust_n: float | None = None
+    # Optional belt/gear ranges. When present, torque at an RPM comes from the
+    # best range covering it; min_rpm/max_rpm must span the ranges.
+    speed_ranges: tuple[SpindleRange, ...] = ()
+    # Optional axis acceleration, used to report the smallest arc radius at
+    # which the programmed feed can actually be held.
+    max_accel_mm_s2: float | None = None
 
 
 @dataclass(frozen=True)
@@ -107,9 +125,14 @@ class ToolProfile:
     tip_diameter_mm: float | None = None
     included_angle_deg: float | None = None
     geometry_sources: dict[str, GeometrySource] = field(default_factory=dict)
+    # Shank (Fusion SFDM) and shoulder length (cutting diameter extends this far
+    # from the tip before the shank begins). Used for stepped-stiffness deflection.
+    shank_diameter_mm: float | None = None
+    shoulder_length_mm: float | None = None
 
     def __post_init__(self) -> None:
-        for name in ("corner_radius_mm", "tip_diameter_mm", "included_angle_deg"):
+        for name in ("corner_radius_mm", "tip_diameter_mm", "included_angle_deg",
+                     "shank_diameter_mm", "shoulder_length_mm"):
             value = getattr(self, name)
             if value is None:
                 continue
@@ -136,6 +159,9 @@ class MaterialProfile:
     unit_power_kw_per_cm3_min: float
     tooling: dict[str, ToolingRecommendation]
     description: str = ""
+    # Kienzle exponent mc: specific cutting energy scales with (h_ref / h_mean)^mc.
+    # unit_power_kw_per_cm3_min is treated as the value at REFERENCE_CHIP_THICKNESS_MM.
+    chip_thickness_exponent: float = 0.25
 
 
 @dataclass(frozen=True)
@@ -146,6 +172,18 @@ class StrategyProfile:
     chipload_scale: float = 1.0
     plunge_rate_scale: float = 1.0
     description: str = ""
+    # Multiplier on the tool's max_deflection_mm. Roughing tolerates more
+    # deflection than finishing; an explicit request limit is never scaled.
+    deflection_scale: float = 1.0
+    # "limit" or "report"; None infers "limit" for finishing strategies and
+    # "report" otherwise, so external profiles without the field behave sensibly.
+    deflection_policy: str | None = None
+
+    @property
+    def resolved_deflection_policy(self) -> str:
+        if self.deflection_policy is not None:
+            return self.deflection_policy
+        return "limit" if "finishing" in self.name else "report"
 
 
 @dataclass(frozen=True)
@@ -160,6 +198,19 @@ class CutConstraints:
     # None preserves legacy strategy behavior. False lets CAM own radial correction.
     radial_chip_thinning: bool | None = None
     max_cutting_force_n: float | None = None
+    # Optional limit on theoretical cusp height (feed marks, and ball/corner
+    # stepover scallops), for finishing.
+    max_cusp_height_mm: float | None = None
+    # Optional Taylor tool-life floor relative to running at the minimum of
+    # the surface-speed range: 0.5 accepts at most halving tool life.
+    min_relative_tool_life: float | None = None
+    # "limit": deflection is a hard constraint (finishing, wall accuracy).
+    # "report": deflection is reported only; tool breakage (bending stress) is
+    # the hard limit (roughing).
+    deflection_policy: str = "limit"
+    # Allowable bending stress at the tool's weakest section; None uses the
+    # tool-material default when the policy is "report".
+    max_bending_stress_mpa: float | None = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +261,9 @@ class FeedDiagnostics:
     radial_chip_thinning_enabled: bool
     radial_feed_multiplier: float
     axial_feed_multiplier: float
+    # Actual maximum and mean undeformed chip thickness after any thinning.
+    max_chip_thickness_mm: float | None = None
+    mean_chip_thickness_mm: float | None = None
 
 
 @dataclass(frozen=True)
@@ -239,6 +293,15 @@ class CutResult:
     limiting_constraints: list[str] = field(default_factory=list)
     score: float = 0.0
     feed_diagnostics: FeedDiagnostics | None = None
+    # cutting_force_n is the rotation-averaged tangential force (from power).
+    # peak_cutting_force_n is the peak resultant (tangential + radial) used for deflection.
+    peak_cutting_force_n: float = 0.0
+    bending_stress_mpa: float = 0.0
+    specific_cutting_energy_kw_per_cm3_min: float = 0.0
+    thrust_force_n: float | None = None
+    warnings: list[str] = field(default_factory=list)
+    spindle_range: str | None = None
+    surface_diagnostics: dict[str, Any] | None = None
     recommendation_diagnostics: dict[str, Any] | None = None
     workholding_diagnostics: dict[str, Any] | None = None
 

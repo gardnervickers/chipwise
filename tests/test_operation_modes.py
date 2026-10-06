@@ -132,3 +132,8 @@ def test_precalculation_capabilities_use_only_native_strategy_names():
             "supported_modes": ["default"], "radial_chip_thinning_supported": False,
             "radial_chip_thinning_choices": [None],
         }
+
+
+@pytest.mark.parametrize("family", ["flat_endmill", "bullnose_endmill"])
+def test_3d_adaptive_has_the_same_modes_as_2d(family):
+    assert supported_modes("adaptive", family) == supported_modes("adaptive2d", family)

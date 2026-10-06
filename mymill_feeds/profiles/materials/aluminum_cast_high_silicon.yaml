@@ -1,0 +1,18 @@
+name: aluminum_cast_high_silicon
+description: >-
+  High-silicon cast aluminum (A380, A390 and similar). Silicon is abrasive, so
+  the RedLine carbide chart caps speed at 450 SFM uncoated / 560 SFM TiCN
+  (p216) where wrought aluminum is listed above 500 SFM; HSS is not
+  recommended (listed N/A on p220), so no HSS data is provided. Unit power is
+  not differentiated from wrought aluminum.
+# https://redlinetools.com/customer/docs/SKUDocs/General-Purpose-Carbide-Endmills-Speeds-Feeds-p216.pdf
+unit_power_kw_per_cm3_min: 0.015017
+chip_thickness_exponent: 0.25
+tooling:
+  carbide:
+    surface_speed_m_min:
+      min: 137.0
+      max: 171.0
+    chipload_ratio:
+      min: 0.0060
+      max: 0.0080

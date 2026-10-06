@@ -99,6 +99,42 @@ def build_parser() -> argparse.ArgumentParser:
     recommend_parser.add_argument("--workholding-mode", choices=["normal", "gentle", "very_gentle"], default=None)
     recommend_parser.add_argument("--seed", type=int, default=None)
     recommend_parser.add_argument("--restarts", type=int, default=None)
+    recommend_parser.add_argument("--max-cusp-height-mm", type=float, default=None)
+    recommend_parser.add_argument("--min-relative-tool-life", type=float, default=None,
+                                  help="Taylor tool-life floor relative to the speed-range minimum, e.g. 0.5.")
+
+    tap_parser = subparsers.add_parser("tap", help="Cutting-tap speed and pitch-synchronized feed.")
+    tap_parser.add_argument("--machine", default="mymill")
+    tap_parser.add_argument("--material", required=True)
+    tap_parser.add_argument("--diameter-mm", type=float, required=True)
+    tap_parser.add_argument("--pitch-mm", type=float, required=True)
+    tap_parser.add_argument("--tap-drill-mm", type=float, default=None)
+    tap_parser.add_argument("--flutes", type=int, default=3)
+    tap_parser.add_argument("--chamfer-threads", type=float, default=3.0)
+    tap_parser.add_argument("--rpm-cap", type=float, default=None)
+
+    ream_parser = subparsers.add_parser("ream", help="Reaming speed and feed from drilling data.")
+    ream_parser.add_argument("--machine", default="mymill")
+    ream_parser.add_argument("--material", required=True)
+    ream_parser.add_argument("--diameter-mm", type=float, required=True)
+    ream_parser.add_argument("--pilot-diameter-mm", type=float, required=True)
+    ream_parser.add_argument("--tool-material", default="hss")
+    ream_parser.add_argument("--depth-mm", type=float, default=None)
+
+    thread_parser = subparsers.add_parser("thread-mill", help="Helical thread milling feed, speed and radial passes.")
+    thread_parser.add_argument("--machine", default="mymill")
+    thread_parser.add_argument("--material", required=True)
+    thread_parser.add_argument("--strategy", default="standard")
+    thread_parser.add_argument("--tool-id", default=None)
+    thread_parser.add_argument("--tool-database", default=None)
+    thread_parser.add_argument("--tool-diameter-mm", type=float, default=None)
+    thread_parser.add_argument("--tool-flutes", type=int, default=None)
+    thread_parser.add_argument("--tool-stickout-mm", type=float, default=None)
+    thread_parser.add_argument("--tool-material", default="carbide")
+    thread_parser.add_argument("--major-diameter-mm", type=float, required=True)
+    thread_parser.add_argument("--pitch-mm", type=float, required=True)
+    thread_parser.add_argument("--external", action="store_true")
+    thread_parser.add_argument("--engaged-length-mm", type=float, default=None)
 
     return parser
 
@@ -126,6 +162,8 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         return _run_show_tool(args), 0
     if args.command == "recommend":
         return _run_recommend(args)
+    if args.command in {"tap", "ream", "thread-mill"}:
+        return _run_holemaking(args)
     raise AgentCliUsageError(f"unsupported command: {args.command}")
 
 
@@ -197,6 +235,8 @@ def _run_recommend(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         seed=int(_merged_value(args, request_payload, "seed", 0)),
         restarts=int(_merged_value(args, request_payload, "restarts", 48)),
         workholding_mode=_merged_value(args, request_payload, "workholding_mode", "normal"),
+        max_cusp_height_mm=_optional_float(_merged_value(args, request_payload, "max_cusp_height_mm")),
+        min_relative_tool_life=_optional_float(_merged_value(args, request_payload, "min_relative_tool_life")),
     )
 
     constraints = asdict(outcome.request.constraints)
@@ -211,6 +251,7 @@ def _run_recommend(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         "constraints": constraints,
         "defaults": {name: asdict(resolution) for name, resolution in outcome.defaults.items()},
         "result": outcome.result.as_dict() if outcome.result is not None else None,
+        "warnings": list(outcome.warnings),
     }
 
     if outcome.result is None:
@@ -222,6 +263,48 @@ def _run_recommend(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         return payload, 1
 
     return payload, 0
+
+
+def _run_holemaking(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    from .holemaking import calculate_reaming, calculate_tapping, calculate_thread_milling
+
+    machine = load_machine_profile(args.machine)
+    material = load_material_profile(args.material)
+    if args.command == "tap":
+        result = calculate_tapping(
+            machine, material, nominal_diameter_mm=args.diameter_mm, pitch_mm=args.pitch_mm,
+            tap_drill_mm=args.tap_drill_mm, tap_flutes=args.flutes, chamfer_threads=args.chamfer_threads,
+            rpm_cap=args.rpm_cap,
+        )
+    elif args.command == "ream":
+        result = calculate_reaming(
+            machine, material, reamer_diameter_mm=args.diameter_mm, pilot_diameter_mm=args.pilot_diameter_mm,
+            tool_material=args.tool_material, depth_mm=args.depth_mm,
+        )
+    else:
+        if args.tool_id:
+            tool = resolve_tool_by_id(args.tool_id, args.tool_database or str(default_tool_database_path()))
+        elif args.tool_diameter_mm and args.tool_flutes and args.tool_stickout_mm:
+            tool = ToolProfile(name="thread mill", tool_material=args.tool_material.lower(),
+                               diameter_mm=args.tool_diameter_mm, flutes=args.tool_flutes,
+                               stickout_mm=args.tool_stickout_mm)
+        else:
+            raise ValueError("thread-mill needs --tool-id or --tool-diameter-mm, --tool-flutes and --tool-stickout-mm")
+        result = calculate_thread_milling(
+            machine, tool, material, load_strategy_profile(args.strategy),
+            major_diameter_mm=args.major_diameter_mm, pitch_mm=args.pitch_mm, internal=not args.external,
+            engaged_length_mm=args.engaged_length_mm,
+        )
+    payload = {
+        "ok": result.valid,
+        "schema_version": SCHEMA_VERSION,
+        "command": args.command,
+        "machine": machine.name,
+        "material": material.name,
+        "result": result.as_dict(),
+        "warnings": list(result.warnings),
+    }
+    return payload, 0 if result.valid else 1
 
 
 def _read_request_payload(input_path: str | None) -> dict[str, Any]:

@@ -38,7 +38,7 @@ def test_doc_default_uses_flute_fraction_and_is_not_limited_by_old_strategy_enve
  assert bounds[-1]==5
 
 
-def test_woc_default_searches_full_diameter_and_explicit_cap_still_wins(monkeypatch):
+def test_adaptive_woc_default_searches_up_to_quarter_diameter_and_explicit_cap_still_wins(monkeypatch):
  import mymill_feeds.panel_cli as panel
  original=panel.calculate;bounds=[]
  def capture(*args,**kwargs):
@@ -47,7 +47,8 @@ def test_woc_default_searches_full_diameter_and_explicit_cap_still_wins(monkeypa
  monkeypatch.setattr(panel,'calculate',capture)
  r=request();r.pop('max_woc_mm')
  panel.calculate_operation(r)
- assert bounds[-1]==pytest.approx(6.35)
+ # Adaptive clearing searches 5-25% of diameter so a binding limit cannot slot or skim.
+ assert bounds[-1]==pytest.approx(.25*6.35)
  r['max_woc_mm']=1.0
  panel.calculate_operation(r)
  assert bounds[-1]==1.0

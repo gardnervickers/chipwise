@@ -28,13 +28,14 @@ def test_t14_torque_failure_is_explained_without_relaxing_engagement():
                       woc_mm=Range(17.5, 25), chipload=chip, restarts=0)
     assert fixed.result is None
     assert "torque_max" in fixed.error
-    assert "2.151 N m required, 1.374 N m available" in fixed.error
-    assert fixed.best_attempt.violations.keys() == {"torque_max"}
+    # 2.151 N m sharp-tool load x 1.25 tool-wear factor.
+    assert "2.689 N m required, 1.374 N m available" in fixed.error
+    assert fixed.best_attempt.violations.keys() == {"power_max", "torque_max"}
     assert fixed.request.constraints.doc_mm == Range.fixed(1)
 
     # A separately requested shallower cut is feasible in the same model.
-    shallow = calculate(machine, tool, material, strategy, doc_mm=Range.fixed(.5),
+    shallow = calculate(machine, tool, material, strategy, doc_mm=Range.fixed(.4),
                         woc_mm=Range(17.5, 25), chipload=chip, restarts=0)
     assert shallow.result is not None
     assert shallow.result.valid
-    assert shallow.result.doc_mm == .5
+    assert shallow.result.doc_mm == .4

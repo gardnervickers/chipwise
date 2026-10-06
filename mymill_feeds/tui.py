@@ -28,6 +28,14 @@ from .repository import ReferentialIntegrityError, YamlRepository
 from .session import SessionState, default_session_path, load_session, save_session
 
 
+def _preserved(getter, record_id: str, names: tuple[str, ...]) -> dict:
+    try:
+        existing = getter(record_id)
+    except (FileNotFoundError, KeyError, ValueError):
+        return {}
+    return {name: getattr(existing, name) for name in names}
+
+
 def _float(text: str, label: str) -> float:
     try:
         return float(text)
@@ -918,6 +926,8 @@ class MachineEditor(BaseEditor):
             torque_scale=_float(self.query_one("#machines-torque-scale", Input).value, "Torque scale"),
             surface_speed_scale=_float(self.query_one("#machines-surface-scale", Input).value, "Surface speed scale"),
             chipload_scale=_float(self.query_one("#machines-chipload-scale", Input).value, "Chipload scale"),
+            # Fields without form controls are carried over from the saved record.
+            **_preserved(self.repo.get_machine, record_id, ("max_thrust_n", "speed_ranges", "max_accel_mm_s2")),
         )
 
     async def _build_form(self) -> None:
@@ -1074,6 +1084,10 @@ class MaterialEditor(BaseEditor):
         record_id = self.query_one("#materials-record-id", Input).value.strip()
         tooling: dict[str, ToolingRecommendation] = {}
         for key in self.tool_material_keys:
+            values = [self.query_one(f"#materials-{key}-{name}", Input).value.strip()
+                      for name in ("surface-min", "surface-max", "chip-min", "chip-max")]
+            if all(value in ("", "0", "0.0") for value in values):
+                continue  # no data for this tool material (e.g. HSS not recommended)
             tooling[key] = ToolingRecommendation(
                 surface_speed_m_min=Range(
                     _float(self.query_one(f"#materials-{key}-surface-min", Input).value, f"{key} surface minimum"),
@@ -1089,6 +1103,7 @@ class MaterialEditor(BaseEditor):
             description=self.query_one("#materials-description", Input).value,
             unit_power_kw_per_cm3_min=_float(self.query_one("#materials-unit-power", Input).value, "Unit power"),
             tooling=tooling,
+            **_preserved(self.repo.get_material, record_id, ("chip_thickness_exponent",)),
         )
 
     async def _rebuild_form_rows(self) -> None:

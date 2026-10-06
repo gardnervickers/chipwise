@@ -279,11 +279,19 @@ def test_a36_hot_rolled_avoids_crawl_feed_for_small_hss_on_pm728vt() -> None:
         restarts=64,
     )
 
-    assert outcome.error is None
-    assert outcome.result is not None
-    assert outcome.result.valid
+    # The profile's chipload/speed envelope must reach a non-crawl feed.
+    constraints = outcome.request.constraints
+    top = evaluate_cut(
+        outcome.request,
+        surface_speed_m_min=constraints.surface_speed_m_min.maximum,
+        chipload_mm=constraints.chipload_mm.maximum,
+        woc_mm=0.4,
+        doc_mm=1.5,
+    )
+    assert top.feed_mm_min >= 90.0
+    # Adaptive roughing limits tool breakage, not deflection, so the cut is valid.
+    assert outcome.result is not None and outcome.result.valid
     assert outcome.result.feed_mm_min >= 90.0
-
 
 def test_cli_list_tools_includes_live_tool(capsys) -> None:
     exit_code = main(["list-tools"])

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 
+from .cutting_speed import resolve_automatic_surface_speed
 from .engine import NoValidCutError, recommend_cut
 from .models import (
     CutConstraints,
@@ -14,7 +16,7 @@ from .models import (
     ToolMaterialAdjustment,
     ToolProfile,
 )
-from .profiles import default_constraints, load_tool_family_profile
+from .profiles import load_tool_family_profile
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ class CalculationOutcome:
     defaults: dict[str, DefaultResolution]
     request: RecommendationRequest
     best_attempt: CutResult | None = None
+    warnings: tuple[str, ...] = ()
 
 
 def resolve_defaults(
@@ -92,18 +95,26 @@ def resolve_defaults(
     family = load_tool_family_profile(tool.family)
     family_adjustment = family.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
     tool_adjustment = tool.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
-    tooling = material.tooling[tool.tool_material.lower()]
+    try:
+        tooling = material.tooling[tool.tool_material.lower()]
+    except KeyError as exc:
+        raise ValueError(
+            f"no {tool.tool_material} cutting data for {material.name}; supply explicit surface speed and chipload"
+        ) from exc
     surface_override = tool.material_overrides.get(material.name.lower())
 
     surface_base = Range(
         minimum=tooling.surface_speed_m_min.minimum,
         maximum=max(tooling.surface_speed_m_min.minimum, tooling.surface_speed_m_min.maximum * machine.surface_speed_scale),
     )
+    # Material chipload ratios are per cutting edge. Drills use feed per
+    # revolution, so multiply by the number of lips (flutes).
+    edges = max(tool.flutes, 1) if family.geometry == "drill" else 1
     chipload_base = Range(
-        minimum=tooling.chipload_ratio.minimum * tool.diameter_mm,
+        minimum=tooling.chipload_ratio.minimum * tool.diameter_mm * edges,
         maximum=max(
-            tooling.chipload_ratio.minimum * tool.diameter_mm,
-            tooling.chipload_ratio.maximum * tool.diameter_mm * machine.chipload_scale,
+            tooling.chipload_ratio.minimum * tool.diameter_mm * edges,
+            tooling.chipload_ratio.maximum * tool.diameter_mm * machine.chipload_scale * edges,
         ),
     )
 
@@ -131,7 +142,7 @@ def resolve_defaults(
             exact_override=surface_exact,
         ),
         "chipload": DefaultResolution(
-            label="Chipload",
+            label="Feed per Revolution" if family.geometry == "drill" else "Chipload",
             base_range=chipload_base,
             final_range=_scale_range(chipload_pre_strategy, strategy.chipload_scale),
             material_name=material.name,
@@ -160,12 +171,34 @@ def calculate(
     restarts: int = 48,
     radial_chip_thinning: bool | None = None,
     workholding_mode: str = "normal",
+    max_cusp_height_mm: float | None = None,
+    min_relative_tool_life: float | None = None,
+    deflection_policy: str | None = None,
+    max_bending_stress_mpa: float | None = None,
 ) -> CalculationOutcome:
     if rpm_cap is not None:
         machine = replace(machine, max_rpm=min(machine.max_rpm, rpm_cap))
     defaults = resolve_defaults(machine, tool, material, strategy, surface_speed=surface_speed, chipload=chipload)
-    resolved_surface = surface_speed or defaults["surface_speed"].final_range
+    resolved_surface, speed_warnings = resolve_surface_speed(
+        machine, tool, material, strategy, defaults, surface_speed=surface_speed,
+    )
     resolved_chipload = chipload or defaults["chipload"].final_range
+    if tool.family in {"drill", "spot_drill"}:
+        from .holemaking import deep_hole_derating
+        derating = deep_hole_derating(doc_mm.maximum, tool.diameter_mm)
+        if derating.surface_speed_scale < 1.0 or derating.feed_scale < 1.0:
+            # Explicit inputs are the caller's own data and are not derated.
+            if surface_speed is None:
+                resolved_surface = _scale_range(resolved_surface, derating.surface_speed_scale)
+            if chipload is None:
+                resolved_chipload = _scale_range(resolved_chipload, derating.feed_scale)
+            speed_warnings.append(
+                f"Hole depth {derating.depth_to_diameter:.1f}xD: speed x{derating.surface_speed_scale:.2f}, "
+                f"feed x{derating.feed_scale:.2f} (deep-hole table; explicit inputs are not derated). "
+                "Use a peck cycle and clear chips."
+                + (" Depth exceeds the 6xD table; consider a parabolic or long-series drill."
+                   if derating.beyond_table else "")
+            )
     constraints = CutConstraints(
         doc_mm=doc_mm,
         woc_mm=woc_mm,
@@ -173,8 +206,13 @@ def calculate(
         chipload_mm=resolved_chipload,
         adaptive=strategy.adaptive,
         plunge_rate_scale=strategy.plunge_rate_scale,
-        max_deflection_mm=tool.max_deflection_mm if max_deflection_mm is None else max_deflection_mm,
+        max_deflection_mm=(tool.max_deflection_mm * strategy.deflection_scale
+                           if max_deflection_mm is None else max_deflection_mm),
         radial_chip_thinning=radial_chip_thinning,
+        max_cusp_height_mm=max_cusp_height_mm,
+        min_relative_tool_life=min_relative_tool_life,
+        deflection_policy=deflection_policy or strategy.resolved_deflection_policy,
+        max_bending_stress_mpa=max_bending_stress_mpa,
     )
     request = RecommendationRequest(
         machine=machine,
@@ -188,7 +226,8 @@ def calculate(
     )
     try:
         result = recommend_cut(request)
-        return CalculationOutcome(result=result, error=None, defaults=defaults, request=request)
+        return CalculationOutcome(result=result, error=None, defaults=defaults, request=request,
+                                  warnings=tuple(speed_warnings) + tuple(result.warnings))
     except NoValidCutError as exc:
         return CalculationOutcome(
             result=None,
@@ -196,7 +235,56 @@ def calculate(
             defaults=defaults,
             request=request,
             best_attempt=exc.best_attempt,
+            warnings=tuple(speed_warnings),
         )
+
+
+def resolve_surface_speed(
+    machine: MachineProfile,
+    tool: ToolProfile,
+    material: MaterialProfile,
+    strategy: StrategyProfile,
+    defaults: dict[str, DefaultResolution],
+    *,
+    surface_speed: Range | None = None,
+) -> tuple[Range, list[str]]:
+    """Choose the cutting-speed bounds the optimizer may use.
+
+    Explicit bounds are used unchanged. Drills use the drilling speed table
+    (not milling speeds). Profile milling ranges that a slow spindle cannot
+    reach are lowered to the reachable maximum: running a cutter below its
+    catalog speed at full chipload is normal practice on low-RPM machines,
+    whereas refusing to calculate is not useful.
+    """
+    if surface_speed is not None:
+        return surface_speed, []
+    warnings: list[str] = []
+    if tool.family in {"drill", "spot_drill"}:
+        try:
+            resolution = resolve_automatic_surface_speed(machine, tool, material, strategy)
+            return resolution.surface_speed_m_min, list(resolution.warnings)
+        except ValueError as exc:
+            warnings.append(f"Drilling speed table unavailable ({exc}); using the milling profile range.")
+    profile_range = defaults["surface_speed"].final_range
+    limited = machine_limited_surface_speed(profile_range, tool, machine)
+    if limited is None:
+        return profile_range, warnings
+    return limited, warnings + [
+        f"Spindle maximum {machine.max_rpm:.0f} rpm limits cutting speed to {limited.maximum:.1f} m/min, "
+        f"below the profile range {profile_range.minimum:.1f}-{profile_range.maximum:.1f} m/min; "
+        "chipload is kept within its profile range."
+    ]
+
+
+def machine_limited_surface_speed(profile_range: Range, tool: ToolProfile, machine: MachineProfile) -> Range | None:
+    """Return a range capped at the spindle's reachable speed, or None if the profile range fits."""
+    max_reachable = math.pi * tool.diameter_mm * machine.max_rpm / 1000.0
+    if max_reachable >= profile_range.maximum:
+        return None
+    return Range(
+        minimum=min(profile_range.minimum, max_reachable),
+        maximum=max(0.001, max_reachable),
+    )
 
 
 def _scale_range(value_range: Range, scale: float) -> Range:

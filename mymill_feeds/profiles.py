@@ -14,6 +14,7 @@ from .models import (
     MachineProfile,
     MaterialProfile,
     Range,
+    SpindleRange,
     StrategyProfile,
     ToolCatalogEntry,
     ToolFamilyProfile,
@@ -141,45 +142,10 @@ def load_machine_calibration(
 
 
 def default_constraints(machine: MachineProfile, tool: ToolProfile, material: MaterialProfile) -> tuple[Range, Range]:
-    if tool.family == "face_mill":
-        from .calculator import resolve_defaults
-        defaults = resolve_defaults(machine, tool, material, load_strategy_profile("standard"))
-        return defaults["surface_speed"].final_range, defaults["chipload"].final_range
-    family = load_tool_family_profile(tool.family)
-    family_adjustment = family.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
-    tool_adjustment = tool.material_adjustments.get(material.name.lower(), ToolMaterialAdjustment())
-    override = tool.material_overrides.get(material.name.lower())
-    tooling = material.tooling[tool.tool_material.lower()]
-
-    if override and override.surface_speed_m_min is not None:
-        surface_speed = override.surface_speed_m_min
-    else:
-        surface_speed = _scale_range(
-            Range(
-                minimum=tooling.surface_speed_m_min.minimum,
-                maximum=max(
-                    tooling.surface_speed_m_min.minimum,
-                    tooling.surface_speed_m_min.maximum * machine.surface_speed_scale,
-                ),
-            ),
-            family_adjustment.surface_speed_scale * tool_adjustment.surface_speed_scale,
-        )
-
-    if override and override.chipload_mm is not None:
-        chipload = override.chipload_mm
-    else:
-        chipload = _scale_range(
-            Range(
-                minimum=tooling.chipload_ratio.minimum * tool.diameter_mm,
-                maximum=max(
-                    tooling.chipload_ratio.minimum * tool.diameter_mm,
-                    tooling.chipload_ratio.maximum * tool.diameter_mm * machine.chipload_scale,
-                ),
-            ),
-            family_adjustment.chipload_scale * tool_adjustment.chipload_scale,
-        )
-
-    return surface_speed, chipload
+    """Profile surface-speed and chipload ranges before any strategy scaling."""
+    from .calculator import resolve_defaults
+    defaults = resolve_defaults(machine, tool, material, StrategyProfile(name="neutral"))
+    return defaults["surface_speed"].final_range, defaults["chipload"].final_range
 
 
 def parse_tool_table(path: str | Path) -> list[ToolTableEntry]:
@@ -360,18 +326,40 @@ def _load_yaml(path: Any) -> dict[str, Any]:
 
 
 def _build_machine_profile(data: dict[str, Any]) -> MachineProfile:
+    ranges = tuple(
+        SpindleRange(
+            name=str(item["name"]),
+            min_rpm=float(item["min_rpm"]),
+            max_rpm=float(item["max_rpm"]),
+            peak_torque_rpm=float(item["peak_torque_rpm"]),
+            spindle_power_kw=(None if item.get("spindle_power_kw") is None else float(item["spindle_power_kw"])),
+        )
+        for item in data.get("speed_ranges", []) or []
+    )
+    for spindle_range in ranges:
+        if not 0 < spindle_range.min_rpm <= spindle_range.max_rpm or spindle_range.peak_torque_rpm <= 0:
+            raise ValueError(f"invalid spindle range {spindle_range.name!r}")
+    def derived(name, pick):
+        if name in data:
+            return float(data[name])
+        if not ranges:
+            raise KeyError(name)
+        return float(pick(ranges))
     return MachineProfile(
         name=data["name"],
         description=data.get("description", ""),
-        min_rpm=float(data["min_rpm"]),
-        max_rpm=float(data["max_rpm"]),
-        peak_torque_rpm=float(data["peak_torque_rpm"]),
+        min_rpm=derived("min_rpm", lambda rs: min(r.min_rpm for r in rs)),
+        max_rpm=derived("max_rpm", lambda rs: max(r.max_rpm for r in rs)),
+        peak_torque_rpm=derived("peak_torque_rpm", lambda rs: min(r.peak_torque_rpm for r in rs)),
         max_feed_mm_min=float(data["max_feed_mm_min"]),
         spindle_power_kw=float(data["spindle_power_kw"]),
         power_scale=float(data.get("power_scale", 1.0)),
         torque_scale=float(data.get("torque_scale", 1.0)),
         surface_speed_scale=float(data.get("surface_speed_scale", 1.0)),
         chipload_scale=float(data.get("chipload_scale", 1.0)),
+        max_thrust_n=(None if data.get("max_thrust_n") is None else float(data["max_thrust_n"])),
+        speed_ranges=ranges,
+        max_accel_mm_s2=(None if data.get("max_accel_mm_s2") is None else float(data["max_accel_mm_s2"])),
     )
 
 
@@ -431,6 +419,7 @@ def _build_material_profile(data: dict[str, Any]) -> MaterialProfile:
         description=data.get("description", ""),
         unit_power_kw_per_cm3_min=float(data["unit_power_kw_per_cm3_min"]),
         tooling=tooling,
+        chip_thickness_exponent=float(data.get("chip_thickness_exponent", 0.25)),
     )
 
 
@@ -442,6 +431,8 @@ def _build_strategy_profile(data: dict[str, Any]) -> StrategyProfile:
         chipload_scale=float(data.get("chipload_scale", 1.0)),
         plunge_rate_scale=float(data.get("plunge_rate_scale", 1.0)),
         description=data.get("description", ""),
+        deflection_scale=float(data.get("deflection_scale", 1.0)),
+        deflection_policy=data.get("deflection_policy"),
     )
 
 
@@ -483,6 +474,8 @@ def _build_tool_from_table_entry(entry: ToolTableEntry, raw: dict[str, Any]) -> 
             "material_overrides": raw.get("material_overrides", {}),
             "corner_radius_mm": raw.get("corner_radius_mm"),
             "tip_diameter_mm": raw.get("tip_diameter_mm"),
+            "shank_diameter_mm": raw.get("shank_diameter_mm"),
+            "shoulder_length_mm": raw.get("shoulder_length_mm"),
             "included_angle_deg": raw.get("included_angle_deg"),
             "geometry_sources": {
                 **raw.get("geometry_sources", {}),
@@ -554,7 +547,7 @@ def _scale_range(value_range: Range, scale: float) -> Range:
 def _tool_geometry_fields(data: dict[str, Any]) -> dict[str, Any]:
     fields = {}
     sources = {name: GeometrySource(**value) for name, value in data.get("geometry_sources", {}).items()}
-    for name in ("corner_radius_mm", "tip_diameter_mm", "included_angle_deg"):
+    for name in ("corner_radius_mm", "tip_diameter_mm", "included_angle_deg", "shank_diameter_mm", "shoulder_length_mm"):
         raw = data.get(name)
         if isinstance(raw, bool):
             raise ValueError(f"{name} must be numeric")

@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .calculator import calculate, resolve_defaults
+from .calculator import calculate, machine_limited_surface_speed, resolve_defaults
 from .models import GeometrySource, Range, ToolProfile
 from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
 
@@ -298,6 +298,8 @@ def _tool_from_record(
     tip_diameter_mm = geometry("tip_diameter_mm", ("tip_diameter_mm", "tip_diameter", "tip-diameter"))
     # Do not infer included angle from ambiguous TA/SIG fields or tool names.
     included_angle_deg = geometry("included_angle_deg", ("included_angle_deg",), angle=True)
+    shank_diameter_mm = geometry("shank_diameter_mm", ("shank_diameter_mm", "shank_diameter", "SFDM"))
+    shoulder_length_mm = geometry("shoulder_length_mm", ("shoulder_length_mm", "shoulder_length", "shoulder-length"))
     family = _family_from_type(tool_type, flutes=flutes, corner_radius_mm=corner_radius_mm)
     ballnose = family == "ball_endmill"
     # Fusion SIG is the drill-point angle, not the flute helix angle.
@@ -339,6 +341,8 @@ def _tool_from_record(
             corner_radius_mm=corner_radius_mm,
             tip_diameter_mm=tip_diameter_mm,
             included_angle_deg=included_angle_deg,
+            shank_diameter_mm=shank_diameter_mm,
+            shoulder_length_mm=shoulder_length_mm,
             geometry_sources=sources,
         ),
         warnings,
@@ -378,7 +382,6 @@ def _recipe_payload(
                 strategy,
                 doc_mm=doc_range,
                 woc_mm=woc_range,
-                surface_speed=_machine_limited_surface_speed(tool, machine, material, strategy),
                 seed=seed,
                 restarts=restarts,
             )
@@ -392,6 +395,7 @@ def _recipe_payload(
                 "ok": outcome.result is not None,
                 "result": outcome.result.as_dict() if outcome.result is not None else None,
                 "fusion_preset": None,
+                "warnings": list(outcome.warnings),
             }
             if outcome.result is None:
                 recipe["error"] = {
@@ -436,14 +440,7 @@ def _default_envelope(tool: ToolProfile, strategy_name: str) -> tuple[Range, Ran
 
 def _machine_limited_surface_speed(tool: ToolProfile, machine, material, strategy) -> Range | None:
     defaults = resolve_defaults(machine, tool, material, strategy)
-    surface_speed = defaults["surface_speed"].final_range
-    max_reachable = 3.141592653589793 * tool.diameter_mm * machine.max_rpm / 1000.0
-    if max_reachable >= surface_speed.maximum:
-        return None
-    return Range(
-        minimum=min(surface_speed.minimum, max_reachable),
-        maximum=max(0.001, max_reachable),
-    )
+    return machine_limited_surface_speed(defaults["surface_speed"].final_range, tool, machine)
 
 
 def _doc_range(minimum: float, maximum: float, axial_limit: float) -> Range:

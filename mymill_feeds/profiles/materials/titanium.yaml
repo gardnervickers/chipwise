@@ -1,0 +1,26 @@
+name: titanium
+description: >-
+  Titanium (commercially pure and 6Al-4V share the RedLine chart rows). Carbide
+  uses the uncoated SFM range only (p216), HSS the uncoated range (p220). Unit
+  power is from kc1 = 1300 N/mm2, mc = 0.23 for commercially pure titanium;
+  6Al-4V needs more power and lower speed, so treat these as an upper bound
+  for alloys. Use flood coolant and avoid rubbing.
+# https://redlinetools.com/customer/docs/SKUDocs/General-Purpose-Carbide-Endmills-Speeds-Feeds-p216.pdf
+# https://ecomm.productivity.com/customer/docs/skudocs/Endmill-Speed-Steel-Cobalt-Speeds-Feeds-p220.pdf
+unit_power_kw_per_cm3_min: 0.0368
+chip_thickness_exponent: 0.23
+tooling:
+  hss:
+    surface_speed_m_min:
+      min: 21.0
+      max: 30.0
+    chipload_ratio:
+      min: 0.0030
+      max: 0.0060
+  carbide:
+    surface_speed_m_min:
+      min: 61.0
+      max: 91.0
+    chipload_ratio:
+      min: 0.0040
+      max: 0.0060

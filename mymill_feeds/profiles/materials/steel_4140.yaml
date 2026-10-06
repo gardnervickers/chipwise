@@ -1,0 +1,26 @@
+name: steel_4140
+description: >-
+  Medium-carbon and low-alloy steels below 32 HRC (4140 annealed or prehard,
+  1045, 4340, 8620). Speeds and per-diameter feeds from the RedLine
+  general-purpose carbide (p216) and HSS (p220) end mill charts; unit power
+  from kc1 = 1700 N/mm2, mc = 0.25 at 0.1 mm mean chip. Above 32 HRC, use
+  explicit cutting data.
+# https://redlinetools.com/customer/docs/SKUDocs/General-Purpose-Carbide-Endmills-Speeds-Feeds-p216.pdf
+# https://ecomm.productivity.com/customer/docs/skudocs/Endmill-Speed-Steel-Cobalt-Speeds-Feeds-p220.pdf
+unit_power_kw_per_cm3_min: 0.0504
+chip_thickness_exponent: 0.25
+tooling:
+  hss:
+    surface_speed_m_min:
+      min: 23.0
+      max: 30.0
+    chipload_ratio:
+      min: 0.0030
+      max: 0.0060
+  carbide:
+    surface_speed_m_min:
+      min: 61.0
+      max: 107.0
+    chipload_ratio:
+      min: 0.0040
+      max: 0.0060

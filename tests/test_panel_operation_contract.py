@@ -122,3 +122,32 @@ def test_milling_honors_explicit_cutting_speed_bounds(strategy):
 def test_explicit_milling_speed_outside_machine_limits_fails():
     r=request("adaptive2d");r["surface_speed_m_min"]={"minimum":200,"maximum":300}
     with pytest.raises(ValueError):calculate_operation(r)
+
+
+def test_drill_hole_depth_derates_automatic_speed_and_feed():
+    r=request("drill");r.pop("surface_speed_m_min")
+    r["tool"].update(type="drill",BMC="hss");r["tool"]["geometry"]["NOF"]=2
+    r["drill_feed_per_rev_mm"]=.08
+    shallow=calculate_operation(r)
+    deep=calculate_operation({**r,"hole_depth_mm":6.35*5})
+    assert deep["result"]["rpm"]==pytest.approx(shallow["result"]["rpm"]*.7,rel=1e-6)
+    assert deep["preset"]["feed_per_revolution_mm"]<=shallow["preset"]["feed_per_revolution_mm"]*.8+1e-12
+    assert any("5.0xD" in w for w in deep["warnings"])
+    assert not any("xD" in w for w in shallow["warnings"])
+
+
+def test_tapping_baseline_reports_tap_table_reference_without_new_writes():
+    from fusion_addins.MymillCuttingData.capabilities import discover
+    import json
+    from pathlib import Path
+    rows=json.loads((Path(__file__).parent/"fixtures/fusion_capability_survey.json").read_text())
+    row=json.loads(json.dumps(next(x for x in rows if x["name"]=="drill")))
+    for p in row["parameters"]:
+        if p["name"]=="cycleType":p["value"]="tapping"
+        if p["name"]=="pitch":p["enabled"]=True
+    tool={"type":"tap right hand","unit":"millimeters","geometry":{"DC":6,"NOF":3}}
+    caps=discover("drill",row["category"],row["parameters"],tool)
+    assert caps["synchronized"]
+    result=calculate_operation({"strategy":"drill","capabilities":caps,"aggressiveness":50,"machine_profile":"mymill",
+                                "machine_limits":{},"pass_values":{},"material":"aluminum","tool":tool})
+    assert any(w.startswith("Tap speed table reference") for w in result["warnings"])
