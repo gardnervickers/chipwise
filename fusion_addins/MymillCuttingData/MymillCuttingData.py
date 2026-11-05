@@ -185,7 +185,8 @@ def document_key():
     doc=document or app.activeDocument
     if not doc:return None
     file=doc.dataFile
-    return file.id if file else "session:"+str(id(document))
+    # An unsaved document has no data file; its creation ID is stable and unique to it.
+    return file.id if file else "session:"+doc.creationId
 
 
 def active_cam():
