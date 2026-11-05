@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(require.resolve('../fusion_addins/MymillCuttingData/dashboard.js'),'utf8');
 function render(enabled, ramp=280){
- const sandbox={units:'mm',dim:x=>String(x),feed:x=>String(x),esc:x=>String(x),modeLabels:{},W:{warningSummary:()=>({details:[]})}};
+ const sandbox={units:'mm',dim:x=>String(x),feed:x=>String(x),esc:x=>String(x),modeLabels:{},W:{warningSummary:()=>({details:[]}),constraintUsage:()=>[]}};
  vm.createContext(sandbox);
  vm.runInContext(source.slice(source.indexOf('function diagnostics('),source.indexOf('function setHtml(')),sandbox);
  sandbox.c={operation:{strategy:'adaptive'},operation_context:{ramp:{enabled}},result_revision:'new',result:{ok:true,result:{chipload_mm:.04},preset:{ramp_feedrate_mm_min:ramp,plunge_feedrate_mm_min:175}}};

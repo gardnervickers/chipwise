@@ -130,3 +130,10 @@ node were removed, and all original operation expressions and the document
 tool library were verified unchanged. The handler trial was SDK-triggered; it
 was not a panel-button click. Generic tool assumptions and physical entry loads
 remain unverified.
+
+The card's RPM and feed show the percent change from the value in Fusion; changes
+of 25% or more are tinted. Short warnings appear on the card, and longer engine
+notes are counted there and listed under Adjust. The Adjust panel shows the share
+of every measured limit used, and the intensity note says what the slider scales
+for that operation. Units switch with the mm/in toggle, the header names the active
+machine profile, and "Regenerate toolpaths after Apply" sits beside the Apply button.

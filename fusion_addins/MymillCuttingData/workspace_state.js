@@ -141,7 +141,9 @@
    else if(/face.*generic|facing.*generic|insert.*not modeled/i.test(text))short.push('Generic face-mill estimate.');
    else if(!/generic cutting.speed starting|RPM is calculated|previous RPM/i.test(text))short.push(text);
   }
-  return {summary:[...new Set(short)].join(' '),details};
+  // Cards show only short notes; long engine explanations stay in Details and are counted.
+  const unique=[...new Set(short)],brief=unique.filter(text=>text.length<=60);
+  return {summary:unique.join(' '),details,brief,more:unique.length-brief.length};
  }
  function setupMaterial(workspace,configs,id,fallback){
   let material=fallback||'';
@@ -159,7 +161,9 @@
    for(const f of cap.feeds||[])check('baseline:'+f.name,state.baseline[f.name],f!==primary(cap));
    for(const p of cap.passes||[])check('pass_values:'+p.name,state.pass_values[p.name]);
   }else{
-   if(!['drill','thread'].includes(strategy))check('max_doc_mm',state.max_doc_mm);
+   // An indexable face mill inherits its stepdown from the axial limit; flag only the missing limit.
+   const inheritsMissingAxial=isIndexableFace(ctx)&&!state.overrides?.max_doc_mm&&!(state.face_max_axial_doc_mm>0);
+   if(!['drill','thread'].includes(strategy)&&!inheritsMissingAxial)check('max_doc_mm',state.max_doc_mm);
    if(!['bore','drill','thread'].includes(strategy))check('max_woc_mm',state.max_woc_mm);
    if(['face','drill','thread'].includes(strategy)){
     if(state.surface_speed_min_m_min!=null||state.surface_speed_max_m_min!=null){
@@ -208,6 +212,24 @@
   const d=ctx.result?.ok&&ctx.result.result?.recommendation_diagnostics;
   return !!d&&['doc_mm','woc_mm'].every(n=>(d.fixed_variables||[]).includes(n))&&['adaptive','adaptive2d'].includes(ctx.operation?.strategy);
  }
+ function relativeChange(current,next){return Number.isFinite(+current)&&Number.isFinite(+next)&&+current>0?(next-current)/current:null}
+ function constraintUsage(ctx){
+  // Every measured limit, highest share first, for the Adjust panel.
+  const r=ctx.result?.ok&&ctx.result.result;if(!r)return [];
+  return Object.entries(r.constraint_utilization||{}).filter(([,v])=>Number.isFinite(v)).sort((a,b)=>b[1]-a[1]).map(([name,value])=>({name,label:limitLabels[name]||name.replaceAll('_',' '),percent:Math.round(value*100)}));
+ }
+ function intensityHint(ctx){
+  const strategy=ctx.operation?.strategy;
+  if(ctx.capabilities?.mode==='baseline')return 'Light runs 50% of the current feeds; Heavy keeps 100%.';
+  if(isIndexableFace(ctx))return 'Moves chipload from your minimum to maximum and the power budget from 50% to 100%.';
+  if(strategy==='face')return 'Moves feed per tooth from 50% to 100% of your maximum, with the power budget.';
+  if(strategy==='drill')return 'Moves feed per rev from 50% to 100% of your maximum, with the power budget.';
+  return 'Moves chipload from the tool minimum to maximum and the power budget from 50% to 100%.';
+ }
+ function strategyLabel(strategy){
+  const text=String(strategy||'').replace(/^(.*?)2d$/i,'2D $1').replaceAll('_',' ').trim();
+  return text?text[0].toUpperCase()+text.slice(1):'';
+ }
  function changed(current,next){return Number.isFinite(+current)&&Number.isFinite(+next)&&+current>0&&Math.abs(next-current)>Math.max(1e-9,Math.abs(current)*.01)}
  function cycleEstimate(ctx){
   // Fusion machining time now, and an estimate after Apply: feed time scales
@@ -234,6 +256,6 @@
   }
   const p=result.preset;return [p.spindle_speed_rpm,p.cutting_feedrate_mm_min,ctx.operation.strategy==='drill'?null:p.doc_mm,['bore','drill'].includes(ctx.operation.strategy)?null:p.woc_mm];
  }
- const api={isTapping,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ const api={relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
  if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
 })(typeof window!=='undefined'?window:globalThis);

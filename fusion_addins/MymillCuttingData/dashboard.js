@@ -13,7 +13,9 @@ function loadDocument(d){drafts.clear();layoutSignature='';attempts={};queue.cle
 function theme(){const value=workspace.theme;document.documentElement.classList.toggle('light',value==='light'||value==='classic'||(!value&&!matchMedia('(prefers-color-scheme: dark)').matches));document.documentElement.classList.toggle('dark-gray',value==='dark-gray')}
 function fillSelect(element,rows,value,inherit){element.innerHTML=(inherit?'<option value="">Use shared setting</option>':'')+rows.map(r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>').join('');if(!rows.some(r=>r.id===value)&&value)element.insertAdjacentHTML('beforeend','<option value="'+esc(value)+'">'+esc(value)+'</option>');element.value=value||'';}
 function globals(){
- $('auto-generate').checked=!!preferences.regenerate;$('units').textContent=units;
+ $('auto-generate').checked=!!preferences.regenerate;
+ document.querySelectorAll('[data-unit]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.unit===units));
+ const machine=catalog.machines.find(m=>m.id===preferences.profile);$('configure-machine').textContent=machine?(machine.name||machine.id)+' · '+Math.round(machine.max_rpm)+' RPM':'Machine';
  document.querySelectorAll('.feed-unit').forEach(e=>e.textContent=units+'/min');
 }
 function materialFor(id){return W.setupMaterial(workspace,setups,id,preferences.material)}
@@ -32,6 +34,13 @@ function snapshot(d){
  footer();if(d.toolpath_generation&&!d.toolpath_generation.complete)status(`Generating toolpaths: ${d.toolpath_generation.completed}/${d.toolpath_generation.total}.`);if(!busy&&queue.size)schedule();
 }
 const sourceMetric=W.sourceMetric;
+function delta(current,next){
+ // Percent change from the value in Fusion; large changes are tinted so they stand out before Apply.
+ if(!W.changed(current,next))return '';const r=W.relativeChange(current,next);
+ return '<span class="delta'+(Math.abs(r)>=.25?' big':'')+'">'+(r>0?'+':'−')+Math.abs(Math.round(r*100))+'%</span>';
+}
+// Inputs show values at a readable precision; untouched fields keep the exact stored value.
+function fieldText(raw,kind){const shown=raw==null?NaN:kind==='length'?raw/scale():+raw;if(!Number.isFinite(shown))return '';if(kind==='rpm')return String(Math.round(shown));const size=Math.abs(shown),places=(size>=100?1:size>=10?2:size>=1?3:4)+(kind==='length'&&units==='in'?1:0);return String(+shown.toFixed(places))}
 function metrics(c,s){
  const calculated=c.result?.ok&&c.result_revision===s.revision;
  const v=calculated?W.metric(c):s.applied===s.revision?sourceMetric(c):[null,null,null,null];
@@ -42,18 +51,20 @@ function metrics(c,s){
  const feedUnit=base&&f?.unit==='mm/rev'?units+'/rev':units+'/min';
  const show=(x,i)=>x==null?'—':i===0?Math.round(x):i===1?feed(x):dim(x);
  const big=[[c.capabilities?.css?'RPM cap':'RPM',0],[c.operation.strategy==='drill'?'Plunge · '+feedUnit:'Feed · '+feedUnit,1]].map(([label,i])=>
-  '<div class="output"><div class="value">'+(W.changed(was[i],v[i])?'<span class="from" title="Current value in Fusion">'+esc(show(was[i],i))+'</span><span class="arrow" aria-label="changes to">→</span>':'')+'<span class="number">'+show(v[i],i)+'</span></div><div class="caption">'+esc(label)+'</div></div>').join('');
+  '<div class="output"><div class="value">'+(W.changed(was[i],v[i])?'<span class="from" title="Current value in Fusion">'+esc(show(was[i],i))+'</span><span class="arrow" aria-label="changes to">→</span>':'')+'<span class="number">'+show(v[i],i)+'</span>'+delta(was[i],v[i])+'</div><div class="caption">'+esc(label)+'</div></div>').join('');
  const chips=[];
+ const notes=calculated?W.warningSummary(c.result.warnings):null,more=notes?.more?notes.more+' more note'+(notes.more===1?'':'s')+' under Adjust':'';
+ const noteLine=notes&&(notes.brief.length||more)?'<div class="card-note">'+esc([...notes.brief,more].filter(Boolean).join(' · '))+'</div>':'';
  const passLabel=i=>base?(p[i-2]?.label||''):i===2?(['bore','thread'].includes(c.operation.strategy)?'Pitch':'Stepdown'):(c.operation.strategy==='thread'?'Radial/pass':'WOC');
  for(const i of [2,3])if(v[i]!=null)chips.push('<span class="chip">'+esc(passLabel(i))+' <b>'+show(v[i],i)+'</b>'+(base?'':' '+units)+'</span>');
  const limit=calculated&&!base?W.limitSummary(c):null;
  if(limit)chips.push('<span class="chip limit'+(limit.percent>=99?' at':'')+'" title="The constraint closest to its limit">Limited by <b>'+esc(limit.label)+'</b> '+limit.percent+'%</span>');
  const cycle=W.cycleEstimate(c),pending=calculated&&s.applied!==s.revision;
  if(cycle)chips.push('<span class="chip" title="Fusion machining time'+(cycle.stale?'; toolpath needs regenerating':'')+'">Cycle <b>'+W.duration(cycle.before)+'</b>'+(pending&&cycle.after!=null?' → ≈'+W.duration(cycle.after):'')+(cycle.stale?' ⟳':'')+'</span>');
- return '<div class="metrics"><div class="outputs">'+big+'</div>'+(chips.length?'<div class="chips">'+chips.join('')+'</div>':'')+'</div>';
+ return '<div class="metrics"><div class="outputs">'+big+'</div>'+(chips.length?'<div class="chips">'+chips.join('')+'</div>':'')+noteLine+'</div>';
 }
 function numeric(id,label,value,key,kind='length',extra=''){
- const s=states[id],shown=v=>v==null||!Number.isFinite(+v)?'':String(+(kind==='rpm'||kind==='scalar'?+v:+v/scale()).toFixed(kind==='rpm'?0:6));
+ const s=states[id],shown=v=>fieldText(v,kind);
  const placeholder=(extra.match(/placeholder="([^"]*)"/)||[])[1]||shown(s.defaults?.[key])||(W.invalidFields(get(id),s)[key]?'Required':'Auto');
  extra=extra.replace(/placeholder="[^"]*"/,'');
  return '<label class="field"><span class="field-label">'+esc(label)+'</span><input aria-label="'+esc(label)+'" type="number" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-kind="'+kind+'" placeholder="'+esc(placeholder)+'" title="Leave empty to use the default" aria-invalid="'+!!W.invalidFields(get(id),s)[key]+'" value="'+esc(s.overrides?.[key]?shown(value):'')+'" min="0.000001" step="any" '+extra+'></label>'
@@ -68,7 +79,7 @@ function bound(id,label,key){
  return '<div class="field"><span class="field-label">'+esc(label)+'</span><div class="unit-input"><input aria-label="'+esc(label)+'" type="text" inputmode="decimal" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-bound="true" title="'+esc(boundTitle(c,s,key))+'" aria-invalid="'+!!W.invalidFields(c,s)[key]+'" value="'+esc(W.boundInputText(c,s,key,scale()))+'" placeholder="'+esc(boundHint(c,s,key))+'" autocomplete="off" spellcheck="false"><button class="unit-toggle" type="button" data-action="bound-unit" data-id="'+esc(id)+'" data-key="'+esc(key)+'" title="Switch between '+units+' and % of '+(key==='max_woc_mm'?'diameter':'flute length')+'">'+(percent?'%':units)+'</button></div></div>';
 }
 const operationLabels={adaptive2d:'2D adaptive',adaptive:'3D adaptive',face:'Facing',contour2d:'2D contour',bore:'Bore',drill:'Drilling',thread:'Thread milling'};
-function operationLabel(c){if(W.isTapping(c))return 'Tapping';return operationLabels[c.operation.strategy]||c.operation.name.replace(/\d+/g,'').trim()||c.operation.strategy}
+function operationLabel(c){if(W.isTapping(c))return 'Tapping';return operationLabels[c.operation.strategy]||W.strategyLabel(c.operation.strategy)||'Operation'}
 function hasDraft(id){return [...drafts.values()].some(d=>d.id===String(id))}
 function writeInput(s,input){
  if(input.kind==='choice')return W.setInput(s,input.field,input.field==='radial_chip_thinning'?(input.text==='auto'?null:input.text==='engine'):input.text,input.field==='calculation_mode'?input.text==='default':input.text==='auto');
@@ -94,7 +105,7 @@ function phase(c,s){
  if(calculating.has(id))return {kind:'pending',text:'Calculating',spinner:true};
  if(queue.has(id))return {kind:'pending',text:dragging?'Adjusting':'Queued',spinner:true};
  if(!c.supported)return {kind:'error',text:'Unavailable'};
- if(bad)return {kind:'error',text:W.isIndexableFace(c)?'Tool data needed':'Check inputs'};
+ if(bad)return {kind:'error',text:W.isIndexableFace(c)&&!W.validFacingLimits(draftState(c,s))?'Tool data needed':'Check inputs'};
  if(s.error||c.error)return {kind:'error',text:'Calculation failed'};
  if(s.applied===s.revision)return {kind:'applied',text:workspace.editing?'In open editor':'Applied'};
  if(c.result?.ok&&c.result_revision===s.revision)return {kind:'ready',text:'Ready'};
@@ -114,7 +125,7 @@ function detailControls(c,s){
  const section=(title,body,note='')=>body||note?'<section class="group"><h3>'+esc(title)+'</h3>'+body+(note?'<p class="hint">'+note+'</p>':'')+'</section>':'';
  const level=setupLevel(group(id)?.id);
  html+=section('Intensity','<div class="slider"><span class="end">Light</span><input id="level-'+id+'" aria-label="Intensity for '+esc(c.operation.name)+'" type="range" data-id="'+id+'" data-field="aggressiveness" min="0" max="100" value="'+s.aggressiveness+'" '+(!c.supported?'disabled':'')+'><span class="end">Heavy</span><output data-level="'+id+'">'+s.aggressiveness+'%</output></div>',
-  'Follows the setup ('+level+'%) unless you move it here.');
+  esc(W.intensityHint(c))+' Follows the setup ('+level+'%) unless you move it here.');
  if(cap.mode==='baseline'){
   let body='';
   if(cap.speed)body+=numeric(id,cap.css?'RPM cap':'Starting RPM',s.baseline[cap.speed.name],'baseline:'+cap.speed.name,'rpm');
@@ -155,7 +166,7 @@ function card(c){
  return '<article class="card" data-card="'+id+'"><div class="card-head"><input aria-label="Include '+esc(c.operation.name)+'" type="checkbox" '+(workspace.editing?'hidden':'')+' data-action="select" data-id="'+id+'" '+(s.selected?'checked':'')+' '+(!c.supported?'disabled':'')+'>'+
  '<div class="title"><div class="opname" title="'+esc(c.operation.name)+'">'+esc(c.operation.name)+'</div><div class="opmeta">'+esc(tool)+'</div></div><div data-phase="'+id+'" role="status"></div></div>'+
  metrics(c,s)+'<div class="notice error" data-error="'+id+'" role="alert" hidden></div>'+
- '<div class="card-actions"><button class="details-button" data-action="details" data-id="'+id+'" aria-expanded="'+!!s.open+'" aria-label="Adjust '+esc(c.operation.name)+'">Adjust</button><span data-cycle="'+id+'"></span><button class="primary apply-one" data-action="apply" data-id="'+id+'" disabled>Apply</button></div>'+
+ '<div class="card-actions"><button class="details-button" data-action="details" data-id="'+id+'" aria-expanded="'+!!s.open+'" aria-label="Adjust '+esc(c.operation.name)+'">Adjust</button><span data-cycle="'+id+'"></span><button class="apply-one" data-action="apply" data-id="'+id+'" disabled>Apply</button></div>'+
  '<div class="op-details" data-detail="'+id+'" '+(!s.open?'hidden':'')+'>'+detailControls(c,s)+'</div></article>';
 }
 function diagnostics(c,s){
@@ -174,6 +185,8 @@ function diagnostics(c,s){
     [Number.isFinite(cut.peak_cutting_force_n)?Math.round(cut.peak_cutting_force_n):'—','Peak force · N'],
     [Number.isFinite(cut.deflection_mm)?dim(cut.deflection_mm):'—','Deflection · '+units]])
   ].map(([value,label])=>'<div><strong>'+value+'</strong><span>'+label+'</span></div>').join('')+'</div>';
+  const usage=W.constraintUsage(c);
+  if(usage.length)html+='<div class="usage" aria-label="Share of each limit used">'+usage.map(u=>'<div class="usage-row'+(u.percent>=99?' at':'')+'"><span>'+esc(u.label)+'</span><span class="usage-bar"><span style="width:'+Math.min(100,u.percent)+'%"></span></span><span>'+u.percent+'%</span></div>').join('')+'</div>';
  }
  const notes=W.warningSummary(r.warnings),provenance=r.facing_limits?.source,mode=r.calculation_mode;
  if(notes.details.length||provenance||mode||r.mode==='baseline')html+='<details class="assumptions"><summary>Calculation details</summary><ul>'+(provenance?'<li>Tool limits: '+esc(provenance)+'</li>':'')+(r.speed_resolution?'<li>Cutting-speed data: '+esc(r.speed_resolution.source.replaceAll('_',' '))+'</li>':'')+(mode?'<li>Cutting mode: '+esc(modeLabels[mode.requested]||mode.requested)+'. Radial chip thinning: '+(mode.radial_chip_thinning_enabled?'enabled':'disabled')+'. Uses declared engagement; finish quality and transient engagement are not predicted.</li>':'')+(r.mode==='baseline'?'<li>Existing-data tuning: no material-specific load prediction.</li>':'')+notes.details.map(note=>'<li>'+esc(note)+'</li>').join('')+'</ul></details>';
@@ -188,7 +201,8 @@ function updateCards(){
   setHtml(article.querySelector('[data-phase]'),phaseHtml(c,s));
 
   const values=document.createElement('div');values.innerHTML=metrics(c,s);const metric=article.querySelector('.metrics');if(metric.innerHTML!==values.firstElementChild.innerHTML)metric.innerHTML=values.firstElementChild.innerHTML;
-  const error=article.querySelector('[data-error]');error.textContent=s.error||c.error||(!c.supported?c.capabilities?.reason:'')||'';error.hidden=!error.textContent;
+  // While fields are invalid the status pill already says so; a stale validation error would repeat it.
+  const error=article.querySelector('[data-error]');error.textContent=(Object.keys(invalid).length&&!c.error?'':s.error)||c.error||(!c.supported?c.capabilities?.reason:'')||'';error.hidden=!error.textContent;
   const retry=article.querySelector('[data-action="calculate"]');retry.hidden=p.text!=='Calculation failed'||!c.supported;retry.disabled=busy;
   const detail=article.querySelector('[data-detail]');detail.hidden=!s.open;const toggle=article.querySelector('[data-action="details"]');toggle.textContent=s.open?'Done':'Adjust';toggle.classList.toggle('open',!!s.open);toggle.setAttribute('aria-expanded',!!s.open);
   const selected=article.querySelector('[data-action="select"]');selected.checked=!!s.selected;
@@ -199,7 +213,7 @@ function updateCards(){
    let value;if(input.dataset.kind==='choice')value=key==='radial_chip_thinning'?(s[key]==null?'auto':s[key]?'engine':'off'):s[key];
    else if(input.type==='range')value=String(s[key]);
    else if(input.dataset.bound){value=W.boundInputText(c,s,key,scale());const placeholder=boundHint(c,s,key);if(input.placeholder!==placeholder)input.placeholder=placeholder;const unit=input.parentElement?.querySelector('.unit-toggle');if(unit){const label=W.boundMode(s,key)==='percent'?'%':units;if(unit.textContent!==label)unit.textContent=label}}
-   else {const parts=key.split(':'),raw=parts.length===2?s[parts[0]][parts[1]]:s[key],shown=input.dataset.kind==='length'?raw/scale():raw;value=!s.overrides?.[key]||raw==null||!Number.isFinite(+shown)?'':String(+Number(shown).toFixed(6));}
+   else {const parts=key.split(':'),raw=parts.length===2?s[parts[0]][parts[1]]:s[key],value=!s.overrides?.[key]?'':fieldText(raw,input.dataset.kind);}
    if(input.value!==value)input.value=value;
    if(input.dataset.bound)input.title=boundTitle(c,s,key);
   });
@@ -333,7 +347,9 @@ $('operations').addEventListener('click',e=>{
 });
 
 const machineFields={min_rpm:'Minimum RPM',max_rpm:'Maximum RPM',peak_torque_rpm:'Peak torque RPM',max_feed_mm_min:'Maximum feed · mm/min',spindle_power_kw:'Spindle power · kW',power_scale:'Power calibration scale',torque_scale:'Torque calibration scale',surface_speed_scale:'Surface speed scale',chipload_scale:'Chipload scale'};
-function openMachine(){const m=catalog.machines.find(m=>m.id===preferences.profile);if(!m){status('Machine configuration '+preferences.profile+' is unavailable.');return}machineDraft=m;$('machine-description').textContent=m.name;$('machine-error').textContent='';$('machine-fields').innerHTML=Object.entries(machineFields).map(([key,label])=>'<div class="row machine-field"><label for="machine-'+key+'">'+label+'</label><input id="machine-'+key+'" type="number" min="0.000001" step="any" required value="'+esc(m[key])+'"></div>').join('');status('Machine configuration loaded.');$('machine-config').showModal()}
+const machineGroups=[['Machine limits',['min_rpm','max_rpm','peak_torque_rpm','max_feed_mm_min','spindle_power_kw']],['Calibration',['power_scale','torque_scale','surface_speed_scale','chipload_scale']]];
+const machineHelp={power_scale:'Share of rated spindle power the calculator may use. Lower is more conservative.',torque_scale:'Share of rated spindle torque the calculator may use. Lower is more conservative.',surface_speed_scale:'Multiplies the top of every tool/material cutting-speed range.',chipload_scale:'Multiplies the top of every tool/material chipload range.'};
+function openMachine(){const m=catalog.machines.find(m=>m.id===preferences.profile);if(!m){status('Machine configuration '+preferences.profile+' is unavailable.');return}machineDraft=m;$('machine-description').textContent=m.name;$('machine-error').textContent='';$('machine-fields').innerHTML=machineGroups.map(([title,keys])=>'<h3 class="machine-group">'+title+'</h3>'+keys.map(key=>'<div class="row machine-field"><label for="machine-'+key+'">'+machineFields[key]+'</label><input id="machine-'+key+'" type="number" min="0.000001" step="any" required value="'+esc(m[key])+'"></div>'+(machineHelp[key]?'<p class="field-help">'+machineHelp[key]+'</p>':'')).join('')).join('');status('Machine configuration loaded.');$('machine-config').showModal()}
 $('configure-machine').onclick=async()=>{if(catalog.machines.some(m=>m.id===preferences.profile)){openMachine();return}machinePending=true;$('configure-machine').disabled=true;status('Loading machine configuration…');try{await bridge('catalog')}catch(e){machinePending=false;$('configure-machine').disabled=false;status(e.message)}};
 $('machine-cancel').onclick=()=>$('machine-config').close();
 $('machine-fields').oninput=e=>{const v=e.target.value;e.target.setAttribute('aria-invalid',v===''||!Number.isFinite(Number(v))||Number(v)<=0)};
@@ -343,7 +359,7 @@ $('reset-selected').onclick=()=>{if(busy)return;const chosen=new Set(W.selected(
 $('calculate-selected').onclick=()=>calculate(W.selected(workspace,states).map(c=>String(c.operation.id)));
 $('apply-selected').onclick=()=>apply(W.selected(workspace,states).map(c=>String(c.operation.id)));
 $('select-all').onclick=()=>{const list=ops().filter(c=>c.supported),value=!list.every(c=>states[c.operation.id].selected);list.forEach(c=>{states[c.operation.id].selected=value;if(!value)queue.delete(String(c.operation.id))});persist();queueAutomatic();render();schedule()};
-$('units').onclick=()=>{if(drafts.size){status('Finish editing the input before changing units.');return}units=units==='mm'?'in':'mm';localStorage.setItem('cutting-data-units',units);globals();render()};
+document.querySelectorAll('[data-unit]').forEach(b=>b.onclick=()=>{if(b.dataset.unit===units)return;if(drafts.size){status('Finish editing the input before changing units.');return}units=b.dataset.unit;localStorage.setItem('cutting-data-units',units);globals();render()});
 let demoWorkspace;
 async function demoBridge(action,data){if(action==='save_facing_limits'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)(c.facing_metadata||={})[data.material]=data.limits;return {limits:data.limits,workspace:demoWorkspace}}if(action==='save_insert'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)c.insert_metadata=data.metadata;return {metadata:data.metadata,workspace:demoWorkspace}}if(action==='workspace')return demoWorkspace;if(action==='catalog'){receive('catalog',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='save_machine'){const m=demoWorkspace.catalog.machines.find(m=>m.id===data.id);Object.assign(m,data.values);receive('save_machine',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='calculate_batch'){demoWorkspace.busy=true;setTimeout(()=>{const results=[];for(const job of data.operations){const ctx=get(job.id),r=JSON.parse(JSON.stringify(ctx.sample_result)),f=.5+.5*job.settings.aggressiveness/100;if(r.mode==='baseline'){r.display.feeds.forEach(p=>p.value*=f);r.display.passes.forEach(p=>p.value=job.settings.pass_values[p.name]||p.value)}else{r.preset.cutting_feedrate_mm_min*=f;r.preset.doc_mm=Math.min(r.preset.doc_mm,job.settings.max_doc_mm);r.preset.woc_mm=Math.min(r.preset.woc_mm,job.settings.max_woc_mm)}ctx.result=r;ctx.result_revision=job.revision;ctx.can_apply=true;results.push({id:job.id,revision:job.revision,payload:r})}demoWorkspace.busy=false;receive('batch_result',{ok:true,results});snapshot(demoWorkspace)},250);return {started:true}}if(action==='apply_batch'){const results=[];for(const row of data.operations){const ctx=get(row.id);const r=ctx.result;if(r.mode==='baseline'){ctx.capabilities.feeds.forEach(p=>{const f=r.display.feeds.find(f=>f.name===p.name);if(f){p.display_value=f.value;p.value=p.unit_type===1?f.value/10:f.value}});ctx.capabilities.passes.forEach(p=>{const v=r.display.passes.find(v=>v.name===p.name);if(v){p.display_value=v.value;p.value=v.value/10}});if(ctx.capabilities.speed)ctx.capabilities.speed.value=r.display.rpm}else{ctx.parameters.tool_spindleSpeed.value=r.preset.spindle_speed_rpm;ctx.parameters.tool_feedCutting.value=r.preset.cutting_feedrate_mm_min;const name=ctx.operation.strategy==='bore'?'threadPitch':'maximumStepdown';ctx.parameters[name].mm=r.preset.doc_mm;const width=ctx.operation.strategy==='face'?'stepover':'optimalLoad';ctx.parameters[width].mm=r.preset.woc_mm}ctx.fingerprint+='-applied';ctx.can_apply=false;ctx.result=null;results.push({id:row.id,applied:true})}return {results,workspace:demoWorkspace}}return {}}
 async function init(){theme();if(demo){$('demo-banner').hidden=false;demoWorkspace=await(await fetch('demo-workspace.json')).json()}await read();await bridge('catalog').catch(e=>status(e.message));status(demo?'Interaction preview · no Fusion changes.':'Calculations update automatically. Apply writes the ready values to Fusion.');setInterval(()=>{if(!demo&&!busy)read()},2500)}init();

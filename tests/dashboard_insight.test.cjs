@@ -1,0 +1,47 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const W=require('../fusion_addins/MymillCuttingData/workspace_state.js');
+const source=fs.readFileSync(require.resolve('../fusion_addins/MymillCuttingData/dashboard.js'),'utf8');
+const usage={rpm:1,deflection:.165,feed:.163,power:.093,torque:.093};
+test('constraint usage lists every limit, highest share first',()=>{
+ const rows=W.constraintUsage({result:{ok:true,result:{constraint_utilization:usage}}});
+ assert.deepEqual(rows.map(r=>r.name),['rpm','deflection','feed','power','torque']);assert.equal(rows[0].percent,100);
+ assert.deepEqual(W.constraintUsage({result:{ok:true,mode:'baseline'}}),[]);
+});
+test('relative change ignores missing or zero current values',()=>{
+ assert.equal(W.relativeChange(800,1000),.25);assert.equal(W.relativeChange(0,10),null);assert.equal(W.relativeChange(null,10),null);
+});
+test('strategy labels are readable and never repeat the operation name',()=>{
+ assert.equal(W.strategyLabel('parallel'),'Parallel');assert.equal(W.strategyLabel('pocket2d'),'2D pocket');assert.equal(W.strategyLabel('steep_and_shallow'),'Steep and shallow');
+});
+test('warning summary keeps short notes for the card and counts long ones',()=>{
+ const long='Bore uses a full-width load estimate and the smallest selected cylinder minus radial stock for conversion.';
+ const notes=W.warningSummary(['missing helix angle; using 30 degrees',long]);
+ assert.deepEqual(notes.brief,['Helix angle assumed.']);assert.equal(notes.more,1);assert.equal(notes.details.length,2);
+});
+test('intensity hint names what the slider scales for each operation type',()=>{
+ assert.match(W.intensityHint({operation:{strategy:'parallel'},capabilities:{mode:'baseline'}}),/current feeds/);
+ assert.match(W.intensityHint({operation:{strategy:'drill'},capabilities:{mode:'model'}}),/feed per rev/);
+ assert.match(W.intensityHint({operation:{strategy:'adaptive2d'},capabilities:{mode:'model'}}),/chipload/);
+});
+test('an indexable face mill missing its axial limit flags the limit, not the inherited stepdown',()=>{
+ const c={operation:{id:'1',strategy:'face'},tool:{type:'face mill',geometry:{DC:50,LCF:12,LB:48}},capabilities:{mode:'model'},parameters:{}},s=W.initial(c,null);
+ const bad=W.invalidFields(c,s);assert.equal(bad.face_max_axial_doc_mm,true);assert.equal(bad.max_doc_mm,undefined);
+ s.overrides.max_doc_mm=true;s.max_doc_mm=NaN;assert.equal(W.invalidFields(c,s).max_doc_mm,true);
+});
+function sandbox(){
+ const s={W,units:'mm',esc:x=>String(x),scale:()=>1,feed:x=>(+x).toFixed(1),dim:x=>String(+(+x).toFixed(3))};vm.createContext(s);
+ vm.runInContext(source.slice(source.indexOf('const sourceMetric='),source.indexOf('function boundTitle(')),s);
+ return s;
+}
+const ctx=()=>({operation:{id:'1',strategy:'adaptive2d'},capabilities:{mode:'model'},parameters:{tool_spindleSpeed:{value:4250},tool_feedCutting:{value:800},maximumStepdown:{mm:3},optimalLoad:{mm:1.27}},result_revision:'r',result:{ok:true,warnings:['missing helix angle; using 30 degrees'],preset:{spindle_speed_rpm:4250,cutting_feedrate_mm_min:1200,doc_mm:3,woc_mm:1.27},result:{constraint_utilization:usage}}});
+test('pending recipes show the percent change and tint large ones',()=>{
+ const s=sandbox();s.c=ctx();s.st={revision:'r'};
+ const html=vm.runInContext('metrics(c,st)',s);
+ assert.match(html,/<span class="delta big">\+50%<\/span>/);assert.match(html,/Helix angle assumed\./);
+ s.st.applied='r';const applied=vm.runInContext('metrics(c,st)',s);assert.doesNotMatch(applied,/class="delta/);
+});
+test('field text rounds to a readable precision',()=>{
+ const s=sandbox();
+ assert.equal(vm.runInContext("fieldText(333.3333333,'length')",s),'333.3');assert.equal(vm.runInContext("fieldText(0.04567,'length')",s),'0.0457');
+ assert.equal(vm.runInContext("fieldText(4249.6,'rpm')",s),'4250');assert.equal(vm.runInContext("fieldText(null,'length')",s),'');
+});
