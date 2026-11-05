@@ -111,7 +111,17 @@ function phase(c,s){
  if(c.result?.ok&&c.result_revision===s.revision)return {kind:'ready',text:'Ready'};
  return {kind:'idle',text:'Waiting'};
 }
-function phaseHtml(c,s){const p=phase(c,s);return '<span class="phase '+p.kind+'">'+(p.spinner?'<span class="spinner" aria-hidden="true"></span>':'<span class="dot" aria-hidden="true"></span>')+esc(p.text)+'</span>'}
+function phaseHtml(c,s){const p=phase(c,s);return '<span class="phase '+p.kind+'" title="'+esc(p.text)+'">'+(p.spinner?'<span class="spinner" aria-hidden="true"></span>':'<span class="dot" aria-hidden="true"></span>')+esc(p.text)+'</span>'}
+// A card needs attention when it is blocked, carries a non-routine warning, or would change RPM or feed by 25% or more.
+function needsAttention(c,s){
+ if(!c.supported)return false;
+ if(phase(c,s).kind==='error')return true;
+ const calculated=c.result?.ok&&c.result_revision===s.revision;if(!calculated||s.applied===s.revision)return false;
+ // Routine assumptions (a defaulted helix angle) appear on every card, so they do not count here.
+ const notes=W.warningSummary(c.result.warnings);if(notes.more||(notes.brief||[]).some(text=>text!=='Helix angle assumed.'))return true;
+ const next=W.metric(c),now=sourceMetric(c);
+ return [0,1].some(i=>{const r=W.relativeChange(now[i],next[i]);return r!=null&&Math.abs(r)>=.25});
+}
 const modeLabels={default:'From toolpath',roughing:'Roughing',finishing:'Finishing',hsm:'HSM'};
 function choice(id,label,key,value,rows){
  return '<div class="row mode-control"><label for="'+key+'-'+id+'">'+esc(label)+'</label><select id="'+key+'-'+id+'" aria-label="'+esc(label)+' for '+esc(get(id).operation.name)+'" data-id="'+id+'" data-field="'+key+'" data-kind="choice">'+rows.map(([v,text])=>'<option value="'+v+'" '+(v===value?'selected':'')+'>'+esc(text)+'</option>').join('')+'</select></div>';
@@ -197,7 +207,8 @@ function updateCards(){
  for(const c of ops()){
   const id=String(c.operation.id),s=states[id],article=document.querySelector('[data-card="'+id+'"]');if(!article)continue;
   const invalid=invalidFields(c,s),p=phase(c,s);
-  article.classList.toggle('calculating',p.kind==='pending');article.classList.toggle('error',p.kind==='error');article.classList.toggle('editing',!!c.editing);article.classList.toggle('excluded',!workspace.editing&&!s.selected);
+  article.classList.toggle('calculating',p.kind==='pending');article.classList.toggle('error',p.kind==='error');article.classList.toggle('editing',!!c.editing);article.classList.toggle('excluded',!workspace.editing&&!s.selected);article.classList.toggle('open',!!s.open);
+  article.hidden=!!preferences.attention_only&&!workspace.editing&&!s.open&&!needsAttention(c,s);
   setHtml(article.querySelector('[data-phase]'),phaseHtml(c,s));
 
   const values=document.createElement('div');values.innerHTML=metrics(c,s);const metric=article.querySelector('.metrics');if(metric.innerHTML!==values.firstElementChild.innerHTML)metric.innerHTML=values.firstElementChild.innerHTML;
@@ -224,6 +235,11 @@ function updateCards(){
   setHtml(article.querySelector('[data-tool-description]'),esc(c.tool?.description||'')+'<span>Flutes '+dim(g.LCF*factor)+' '+units+' · Reach '+dim(g.LB*factor)+' '+units+'</span>');
   const d=article.querySelector('[data-diagnostics]'),key=JSON.stringify([c.result_revision,s.revision,!!c.result]);if(d.dataset.key!==key){d.dataset.key=key;setHtml(d,diagnostics(c,s))}
  }
+ for(const setup of view().setups){
+  const section=document.querySelector('[data-setup-section="'+setup.id+'"]');
+  if(section){const collapsed=!!setups[setup.id]?.collapsed&&!workspace.editing;section.classList.toggle('collapsed',collapsed);const b=section.querySelector('[data-action="collapse-setup"]');b.setAttribute('aria-expanded',!collapsed);b.setAttribute('aria-label',(collapsed?'Expand ':'Collapse ')+setup.name);
+   section.hidden=!!preferences.attention_only&&!workspace.editing&&[...section.querySelectorAll('.card')].every(card=>card.hidden)}
+ }
  for(const setup of view().setups){const total=setup.operations.map(W.cycleEstimate).filter(Boolean);setHtml(document.querySelector('[data-setup-cycle="'+setup.id+'"]'),total.length?' · cycle '+W.duration(total.reduce((a,t)=>a+t.before,0)):'');
   const slider=document.querySelector('[data-setup-field="intensity"][data-setup="'+setup.id+'"]');if(slider&&document.activeElement!==slider&&!dragging){const level=setupLevel(setup.id);if(+slider.value!==level){slider.value=level;setHtml(document.querySelector('[data-setup-level="'+setup.id+'"]'),level+'%')}}
  }
@@ -236,7 +252,7 @@ function render(){
   for(const setup of visible.setups){
    const index=workspace.setups.findIndex(g=>g.id===setup.id),chosen=setups[setup.id]?.material||(index===0?preferences.material:'');
    const level=setupLevel(setup.id),opsLabel=setup.operations.length+' operation'+(setup.operations.length===1?'':'s');
-   html+='<section class="setup"><div class="setup-head"><h2 class="setup-title">'+esc(setup.name)+'</h2><span class="sub">'+opsLabel+'<span data-setup-cycle="'+esc(setup.id)+'"></span></span></div>'+
+   html+='<section class="setup" data-setup-section="'+esc(setup.id)+'"><div class="setup-head"><button class="collapse" type="button" data-action="collapse-setup" data-setup="'+esc(setup.id)+'" aria-label="Collapse '+esc(setup.name)+'" aria-expanded="true"></button><h2 class="setup-title">'+esc(setup.name)+'</h2><span class="sub">'+opsLabel+'<span data-setup-cycle="'+esc(setup.id)+'"></span></span></div>'+
     '<div class="setup-controls"><label class="field"><span class="field-label">Material</span><select id="material-'+esc(setup.id)+'" aria-label="Material for '+esc(setup.name)+'" data-setup="'+esc(setup.id)+'" data-setup-field="material">'+(index>0?'<option value="">Same as previous setup</option>':'<option value="">Choose material</option>')+options(catalog.materials.length?catalog.materials:[{id:'aluminum',name:'Aluminum'}],chosen,false)+'</select></label>'+
     '<div class="field"><span class="field-label">Intensity <output data-setup-level="'+esc(setup.id)+'">'+level+'%</output></span><div class="slider"><span class="end">Light</span><input id="intensity-'+esc(setup.id)+'" type="range" min="0" max="100" value="'+level+'" aria-label="Intensity for every operation in '+esc(setup.name)+'" data-setup="'+esc(setup.id)+'" data-setup-field="intensity"><span class="end">Heavy</span></div></div></div>'+
     setup.operations.map(card).join('')+'</section>';
@@ -260,6 +276,9 @@ function footer(){
  $('apply-selected').textContent=workspace.editing?'Apply to open toolpath':'Apply feeds & speeds'+(ready.length?' ('+ready.length+')':'');
  $('reset-selected').disabled=busy||!selected.length;const selectable=ops().filter(c=>c.supported).length;$('select-all').hidden=!!workspace.editing;$('select-all').disabled=!selectable;$('select-all').textContent=selectable&&selected.length===selectable?'Deselect all':'Select all';
  $('calculate-selected').disabled=busy||!selected.length;
+ const attention=ops().filter(c=>needsAttention(c,states[c.operation.id])).length;
+ $('attention-filter').textContent='Needs attention'+(attention?' ('+attention+')':'');$('attention-filter').setAttribute('aria-pressed',!!preferences.attention_only);$('compact-toggle').setAttribute('aria-pressed',!!preferences.compact);
+ $('operations').classList.toggle('compact',!!preferences.compact&&!workspace.editing);$('view-bar').hidden=!!workspace.editing;
  for(const b of document.querySelectorAll('[data-action="apply"]'))b.disabled=busy||!canApply(get(b.dataset.id),states[b.dataset.id]);
 }
 function change(ids){
@@ -337,7 +356,11 @@ $('operations').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.data
 $('operations').addEventListener('focusout',e=>{if(e.target.dataset.field&&drafts.has(e.target.dataset.id+':'+e.target.dataset.field))commitInput(e.target)});
 $('operations').addEventListener('toggle',e=>{const d=e.target;if(d.dataset.advanced){states[d.dataset.advanced].advanced_open=d.open;persist()}},true);
 $('operations').addEventListener('click',e=>{
- const b=e.target.closest('button[data-action]');if(!b)return;const id=b.dataset.id,s=states[id];
+ // In compact view the row itself opens the full card.
+ if(preferences.compact&&!e.target.closest('button,input,select,label,.op-details')){const row=e.target.closest('.card:not(.open)');if(row){const s=states[row.dataset.card];if(s){s.open=true;persist();render()}return}}
+ const b=e.target.closest('button[data-action]');if(!b)return;
+ if(b.dataset.action==='collapse-setup'){const st=setups[b.dataset.setup]||(setups[b.dataset.setup]={});st.collapsed=!st.collapsed;persist();updateCards();return}
+ const id=b.dataset.id,s=states[id];
  if(b.dataset.action==='details'){s.open=!s.open;persist();render()}
  if(b.dataset.action==='apply')apply([id]);
  if(b.dataset.action==='calculate')calculate([id],true);
@@ -356,6 +379,8 @@ $('machine-fields').oninput=e=>{const v=e.target.value;e.target.setAttribute('ar
 $('auto-generate').onchange=()=>{preferences.regenerate=$('auto-generate').checked;persist()};
 $('machine-form').onsubmit=async e=>{e.preventDefault();const values=Object.fromEntries(Object.keys(machineFields).map(k=>[k,Number($('machine-'+k).value)]));if(Object.values(values).some(v=>!Number.isFinite(v)||v<=0)){ $('machine-error').textContent='Enter positive values for all fields.';return}const expected={...machineDraft};delete expected.id;$('machine-save').disabled=true;try{await bridge('save_machine',{id:machineDraft.id,values,expected})}catch(e){$('machine-error').textContent=e.message;$('machine-save').disabled=false}};
 $('reset-selected').onclick=()=>{if(busy)return;const chosen=new Set(W.selected(workspace,states).map(c=>String(c.operation.id)));for(const [key,d] of drafts)if(chosen.has(d.id))drafts.delete(key);const ids=W.resetSelected(workspace,states,preferences.defaultLevel);for(const id of ids){const level=setupLevel(group(id)?.id);states[id].defaults.aggressiveness=level;W.setInput(states[id],'aggressiveness',level,true)}change(ids);render();status('Defaults restored. Review calculations before Apply.')};
+$('compact-toggle').onclick=()=>{preferences.compact=!preferences.compact;persist();footer()};
+$('attention-filter').onclick=()=>{preferences.attention_only=!preferences.attention_only;persist();updateCards();footer()};
 $('calculate-selected').onclick=()=>calculate(W.selected(workspace,states).map(c=>String(c.operation.id)));
 $('apply-selected').onclick=()=>apply(W.selected(workspace,states).map(c=>String(c.operation.id)));
 $('select-all').onclick=()=>{const list=ops().filter(c=>c.supported),value=!list.every(c=>states[c.operation.id].selected);list.forEach(c=>{states[c.operation.id].selected=value;if(!value)queue.delete(String(c.operation.id))});persist();queueAutomatic();render();schedule()};

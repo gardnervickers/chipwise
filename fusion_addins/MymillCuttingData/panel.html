@@ -23,6 +23,18 @@ h1 { font-size:15px; margin:0; font-weight:650; } #document-name { max-width:230
 main { padding:4px 12px 16px; }
 .selection-bar { display:flex; align-items:center; gap:6px; margin:10px 2px 4px; } #selection-count { flex:1; color:var(--dim); font-size:11px; }
 .selection-bar button { background:transparent; border-color:transparent; color:var(--accent); font-size:11px; padding:3px 4px; } .selection-bar button:hover:not(:disabled) { text-decoration:underline; border-color:transparent; }
+.view-bar { display:flex; gap:6px; margin:0 2px 2px; } .view-bar button { font-size:11px; padding:3px 9px; border-radius:999px; background:transparent; color:var(--dim); } .view-bar button[aria-pressed=true] { color:var(--accent); border-color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,transparent); }
+.setup-head .collapse { background:transparent; border:0; padding:0 2px; color:var(--dim); font-size:11px; align-self:center; } .setup-head .collapse::before { content:'▾'; } .setup-head .collapse[aria-expanded=false]::before { content:'▸'; } .setup-head .setup-title { flex:1; }
+.setup.collapsed .setup-controls,.setup.collapsed .card { display:none; }
+/* Compact list: one row per closed card */
+#operations.compact .card:not(.open) { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; margin:4px 0; border-radius:8px; cursor:pointer; }
+#operations.compact .card:not(.open) > :not(.card-head):not(.metrics) { grid-column:1/-1; }
+#operations.compact .card:not(.open) .card-head { padding:7px 0 7px 10px; align-items:center; }
+#operations.compact .card:not(.open) .phase { font-size:0; gap:0; padding:4px; } #operations.compact .card:not(.open) .phase .spinner { width:8px; height:8px; }
+#operations.compact .card:not(.open) .metrics { padding:7px 10px 7px 8px; }
+#operations.compact .card:not(.open) .outputs { grid-template-columns:auto auto; gap:14px; }
+#operations.compact .card:not(.open) .output .number { font-size:14px; } #operations.compact .card:not(.open) .output .delta { font-size:10px; }
+#operations.compact .card:not(.open) :is(.output .caption,.output .from,.output .arrow,.chips,.card-note,.card-actions) { display:none; }
 .editor-note { color:var(--accent); font-size:11px; padding:8px 2px 0; }
 /* Setup */
 .setup { margin-top:14px; }
@@ -95,6 +107,7 @@ dialog { background:var(--panel); color:var(--fg); border:1px solid var(--edge);
 <main>
 <div id="editor-warning" class="editor-note" hidden>Showing the toolpath you’re editing.</div>
 <div class="selection-bar"><span id="selection-count">0 operations</span><button id="select-all">Select all</button><button id="reset-selected">Reset</button></div>
+<div class="view-bar" id="view-bar"><button type="button" id="compact-toggle" aria-pressed="false" title="One line per operation; click a row to open it">Compact</button><button type="button" id="attention-filter" aria-pressed="false" title="Show only blocked operations, warnings and changes of 25% or more">Needs attention</button></div>
 <div id="operations"><div class="empty"><h2>Select a toolpath</h2><p class="sub">Open a Manufacture document to see its operations.</p></div></div>
 </main>
 <footer class="statusbar"><div class="actions"><button id="calculate-selected" hidden>Recalculate selected</button><button class="primary" id="apply-selected" disabled>Apply feeds &amp; speeds</button></div><label class="regen" title="Starts after Apply, once the toolpath editor is closed"><input id="auto-generate" type="checkbox"> Regenerate toolpaths after Apply</label><div class="status" id="status" role="status">Reading Fusion…</div></footer>

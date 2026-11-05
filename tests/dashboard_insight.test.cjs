@@ -45,3 +45,15 @@ test('field text rounds to a readable precision',()=>{
  assert.equal(vm.runInContext("fieldText(333.3333333,'length')",s),'333.3');assert.equal(vm.runInContext("fieldText(0.04567,'length')",s),'0.0457');
  assert.equal(vm.runInContext("fieldText(4249.6,'rpm')",s),'4250');assert.equal(vm.runInContext("fieldText(null,'length')",s),'');
 });
+function attention(ctx,state){
+ const s={W,drafts:new Map(),calculating:new Set(),queue:new Set(),dragging:false,workspace:{editing:false},get:()=>ctx,scale:()=>1,sourceMetric:W.sourceMetric,esc:x=>String(x)};vm.createContext(s);
+ vm.runInContext(source.slice(source.indexOf('function hasDraft('),source.indexOf('const modeLabels=')),s);
+ s.c=ctx;s.st=state;return vm.runInContext('needsAttention(c,st)',s);
+}
+test('needs attention flags large changes and real warnings, not routine assumptions',()=>{
+ const c=ctx();c.supported=true;c.tool={geometry:{DC:6.35,LCF:18,LB:25}};const st=W.initial(c,null);c.result_revision=st.revision;
+ assert.equal(attention(c,st),true);  // feed 800 -> 1200 is +50%
+ c.result.preset.cutting_feedrate_mm_min=840;assert.equal(attention(c,st),false);  // +5% with only a helix assumption
+ c.result.warnings.push('stickout is a proxy for the holder');assert.equal(attention(c,st),true);
+ st.applied=st.revision;assert.equal(attention(c,st),false);
+});

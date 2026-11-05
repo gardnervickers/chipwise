@@ -137,3 +137,10 @@ notes are counted there and listed under Adjust. The Adjust panel shows the shar
 of every measured limit used, and the intensity note says what the slider scales
 for that operation. Units switch with the mm/in toggle, the header names the active
 machine profile, and "Regenerate toolpaths after Apply" sits beside the Apply button.
+
+**Compact** shows one row per operation (status dot, RPM and feed with percent
+change); click a row to open its full card. **Needs attention** hides operations
+that are fine: it keeps blocked or failed cards, cards with a warning other than
+an assumed helix angle, and cards whose RPM or feed would change by 25% or more.
+Each setup collapses from its heading. These view choices are saved with the
+document's other panel settings.
