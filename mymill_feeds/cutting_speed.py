@@ -9,6 +9,14 @@ import yaml
 from .models import MachineProfile, MaterialProfile, Range, StrategyProfile, ToolProfile
 
 
+class MissingDrillingSpeed(ValueError):
+    """The drilling speed table has no row for this material and drill material."""
+
+
+class DrillBelowSpindleMinimum(ValueError):
+    """The drill should turn slower than the spindle's minimum RPM allows."""
+
+
 @dataclass(frozen=True)
 class AutomaticSpeedResolution:
     surface_speed_m_min: Range
@@ -69,13 +77,20 @@ def resolve_automatic_surface_speed(
     if generic:
         if tool.family in {"drill", "spot_drill"}:
             data = _generic_drilling_data()
+            material_name, tool_material = material.name.lower(), tool.tool_material.lower()
             try:
-                pair = data["materials"][material.name.lower()][tool.tool_material.lower()]
+                pair = data["materials"][material_name][tool_material]
             except KeyError as exc:
-                raise ValueError("no generic drilling speed data for this material/tool material") from exc
+                raise MissingDrillingSpeed(
+                    f"no generic drilling speed data for {material_name} with {tool_material} drills"
+                ) from exc
             selected = Range(*pair)
             source, basis = "generic_drilling", "generic_drill_technical_table"
-            references = (data["references"][tool.tool_material.lower()],)
+            row_reference = data.get("row_references", {}).get(material_name, {}).get(tool_material)
+            references = (row_reference or data["references"][tool_material],)
+            note = data.get("row_notes", {}).get(material_name)
+            if note:
+                warnings.append(note)
             if tool.family == "spot_drill":
                 warnings.append("Spot drilling uses a generic drill-speed baseline; engaged tip diameter is not modeled.")
             if material.name.lower() in {"acetal", "machinable_wax"}:
@@ -113,6 +128,20 @@ def resolve_automatic_surface_speed(
     if below_source_minimum:
         low = high
         warnings.append("Spindle/RPM cap limits speed below the generic starting range; using the reachable maximum.")
+    floor_speed = machine.min_rpm * factor
+    if low > high and generic and tool.family in {"drill", "spot_drill"} and floor_speed > source_range.maximum:
+        # Too large a drill for the spindle's slowest speed. The generic speed
+        # is never raised to meet the minimum; say by how much it would be.
+        top_rpm = source_range.maximum / factor
+        steps = ["use a carbide drill"] if tool.tool_material.lower() == "hss" else []
+        steps += ["mill the hole with an end mill",
+                  "or enter a cutting speed to run it at the spindle's minimum anyway"]
+        raise DrillBelowSpindleMinimum(
+            f"A {tool.diameter_mm:g} mm {tool.tool_material.upper()} drill in {material.name} should turn at most "
+            f"{top_rpm:.0f} rpm ({source_range.maximum:.1f} m/min), but the spindle's minimum is "
+            f"{machine.min_rpm:.0f} rpm, {floor_speed / source_range.maximum * 100 - 100:.0f}% faster. "
+            "Cutting-speed range does not overlap the machine's RPM limits: " + ", ".join(steps) + "."
+        )
     if low > high:
         raise ValueError("cutting-speed range does not overlap machine RPM limits and optional RPM cap")
     return AutomaticSpeedResolution(

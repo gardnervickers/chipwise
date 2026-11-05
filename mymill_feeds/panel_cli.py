@@ -2,10 +2,10 @@
 from __future__ import annotations
 import json, math, sys
 from dataclasses import asdict, replace
-from .calculator import calculate, resolve_defaults, slowed_speed_warning
+from .calculator import calculate, machine_limited_surface_speed, resolve_defaults, slowed_speed_warning
 from .models import Range
 from .operation_modes import resolve_operation_mode
-from .cutting_speed import resolve_automatic_surface_speed
+from .cutting_speed import MissingDrillingSpeed, resolve_automatic_surface_speed
 from .ramp_feed import adaptive_ramp_feed
 from .profiles import builtin_override_notes, load_machine_profile, load_material_profile, load_strategy_profile
 from .recipe_cli import _tool_from_record, _default_envelope, _machine_limited_surface_speed, _slowed_surface_speed, _fusion_preset
@@ -65,6 +65,36 @@ def resolve_machine(data):
 
 TAPPING_CYCLES={"tapping","left-tapping","right-tapping","tapping-with-chip-breaking",
                 "left-tapping-with-chip-breaking","right-tapping-with-chip-breaking"}
+# The thinnest drill chip per lip the feed range may reach. Below about this the
+# lips rub instead of cutting (the engine's Kienzle floor is the same 0.02 mm).
+MIN_DRILL_CHIP_PER_LIP_MM=0.02
+
+
+def drill_feed_floor(tool):
+    """Feed per revolution that gives MIN_DRILL_CHIP_PER_LIP_MM on each lip."""
+    from .engine import DEFAULT_DRILL_POINT_ANGLE_DEG
+    half_point=math.radians((tool.included_angle_deg or DEFAULT_DRILL_POINT_ANGLE_DEG)/2)
+    return MIN_DRILL_CHIP_PER_LIP_MM*max(tool.flutes,1)/math.sin(half_point)
+
+
+def drill_surface_speed(machine,tool,material,strategy,explicit,rpm_cap):
+    """Drilling speed from the drill table, or else the material's milling range, as calculate() does."""
+    try:
+        return resolve_automatic_surface_speed(machine,tool,material,strategy,surface_speed=explicit,rpm_cap=rpm_cap)
+    except MissingDrillingSpeed as missing:
+        tool_material=tool.tool_material.lower()
+        if tool_material not in material.tooling:
+            others=" or ".join(sorted(material.tooling))
+            raise ValueError(f"There is no {tool_material.upper()} cutting data for {material.name}, so there is no drilling speed "
+                             f"for this drill. Use a {others or 'different'} drill, or enter a cutting speed.") from missing
+        speed_machine=replace(machine,max_rpm=min(machine.max_rpm,rpm_cap)) if rpm_cap is not None else machine
+        milling=resolve_defaults(speed_machine,tool,material,strategy)["surface_speed"].final_range
+        milling=machine_limited_surface_speed(milling,tool,speed_machine) or milling
+        resolution=resolve_automatic_surface_speed(machine,tool,material,strategy,surface_speed=milling,rpm_cap=rpm_cap)
+        return replace(resolution,source="milling_profile_fallback",basis="material_milling_speed_profile",
+                       warnings=resolution.warnings+(f"The drilling speed table has no row for {material.name} with {tool_material.upper()} drills, "
+                                                     "so the material's milling speed range is used. Drills usually run slower than that: "
+                                                     "check the first hole, or enter a cutting speed.",))
 
 
 def _aggression(data):
@@ -145,6 +175,19 @@ def calculate_thread_operation(data):
     if op_context.get("major_diameter_estimated"):warnings.append("No modeled thread on the selected face; major diameter is estimated from the hole as minor + 1.0825 x pitch.")
     return {"ok":True,"preset":preset,"result":result,"feed_reference":"tool_center_xy","machine":asdict(machine),"sources":sources,
             "calculation_mode":None,"ramp_feed":None,"speed_resolution":None,"facing_limits":None,"tool_values":tool_values,"warnings":warnings}
+
+
+def _drill_torque_message(tool,best,chip,budget,aggression):
+    """Why a drill fails on torque, by how much, and what would fit."""
+    need,have=best.torque_nm,best.available_torque_nm
+    full=have/budget
+    steps=[]
+    if need<=full*(1+1e-9) and aggression<100:
+        steps.append(f"raise the intensity to at least {min(100,math.ceil((need/full-.5)*200)):.0f}")
+    steps+=["drill a smaller hole first and open it up with this drill","or use a smaller drill"]
+    return (f"This {tool.diameter_mm:g} mm drill needs about {need:.2f} N m even at {chip.minimum:.3f} mm/rev, and the spindle has "
+            f"{have:.2f} N m at {best.rpm:.0f} rpm at intensity {aggression:.0f} ({full:.2f} N m at 100). "
+            "To drill it: "+", ".join(steps)+".")
 
 
 def calculate_operation(data):
@@ -253,7 +296,10 @@ def calculate_operation(data):
     if raw is not None:
         explicit=Range(positive(raw.get("minimum"),"Minimum cutting speed"),positive(raw.get("maximum"),"Maximum cutting speed"))
     if facing or drilling:
-        speed_resolution=resolve_automatic_surface_speed(machine,tool,material,strategy,surface_speed=explicit,rpm_cap=rpm_cap)
+        if drilling:
+            speed_resolution=drill_surface_speed(machine,tool,material,strategy,explicit,rpm_cap)
+        else:
+            speed_resolution=resolve_automatic_surface_speed(machine,tool,material,strategy,surface_speed=explicit,rpm_cap=rpm_cap)
         surface=speed_resolution.surface_speed_m_min
         warnings.extend(speed_resolution.warnings)
         if indexable_facing:
@@ -262,7 +308,10 @@ def calculate_operation(data):
             face_chip=positive(data.get("face_feed_per_tooth_mm",0),"Maximum face feed per tooth")
             chip=Range(face_chip*.5,face_chip*budget)
         else:
-            chip=Range(drill_feed*.5,drill_feed*budget)
+            # The feed may drop below half the operation's feed per rev, down to a
+            # chip of MIN_DRILL_CHIP_PER_LIP_MM per lip, so a drill that is heavy
+            # for the spindle slows its feed before it fails on torque.
+            chip=Range(min(drill_feed*.5,drill_feed_floor(tool)),drill_feed*budget)
         if drilling and data.get("hole_depth_mm") is not None:
             from .holemaking import deep_hole_derating
             derating=deep_hole_derating(positive(data["hole_depth_mm"],"Hole depth"),tool.diameter_mm)
@@ -313,6 +362,8 @@ def calculate_operation(data):
     if outcome.result is None:
         message=outcome.error or "No valid cut within these limits"
         best=outcome.best_attempt
+        if drilling and best is not None and "torque_max" in best.violations:
+            raise ValueError(_drill_torque_message(tool,best,chip,budget,aggression))
         if best is not None and doc.is_fixed and woc.is_fixed and engagement:
             message+=". The operation's stepdown and optimal load are kept as set; reduce them in the operation if this persists."
         if best is not None and "deflection_max" in best.violations:
@@ -340,6 +391,10 @@ def calculate_operation(data):
         preset["plunge_feedrate_mm_min"]=result.feed_mm_min
         preset["feed_per_revolution_mm"]=result.feed_mm_min/result.rpm
         warnings.append("Drill feed/rev is bounded by your explicit maximum; RPM comes from cutting-speed data. Cycle, peck depth and hole depth stay unchanged.")
+        if preset["feed_per_revolution_mm"]<drill_feed*.5-1e-9:
+            warnings.append(f"Drill feed {preset['feed_per_revolution_mm']:.3f} mm/rev is below half the operation's {drill_feed:.3f} mm/rev, "
+                            f"to keep within the spindle's torque ({result.torque_nm:.2f} of {result.available_torque_nm:.2f} N m). "
+                            "Each lip still takes at least a 0.02 mm chip.")
     if data["strategy"]=="bore":
         factor=(hole-tool.diameter_mm)/hole
         preset["circular_feed_factor"]=factor

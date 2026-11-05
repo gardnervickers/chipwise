@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
-from .cutting_speed import resolve_automatic_surface_speed
+from .cutting_speed import DrillBelowSpindleMinimum, resolve_automatic_surface_speed
 from .engine import NoValidCutError, recommend_cut
 from .models import (
     CutConstraints,
@@ -179,9 +179,16 @@ def calculate(
     if rpm_cap is not None:
         machine = replace(machine, max_rpm=min(machine.max_rpm, rpm_cap))
     defaults = resolve_defaults(machine, tool, material, strategy, surface_speed=surface_speed, chipload=chipload)
-    resolved_surface, speed_warnings = resolve_surface_speed(
-        machine, tool, material, strategy, defaults, surface_speed=surface_speed,
-    )
+    speed_error = None
+    try:
+        resolved_surface, speed_warnings = resolve_surface_speed(
+            machine, tool, material, strategy, defaults, surface_speed=surface_speed,
+        )
+    except DrillBelowSpindleMinimum as exc:
+        # Reported as a failed outcome; the range only fills in the request.
+        speed_error = str(exc)
+        resolved_surface = Range.fixed(math.pi * tool.diameter_mm * machine.min_rpm / 1000.0)
+        speed_warnings = []
     speed_warnings.extend(builtin_override_notes(material=material, strategy=strategy, tool_family=tool.family))
     resolved_chipload = chipload or defaults["chipload"].final_range
     if tool.family in {"drill", "spot_drill"}:
@@ -225,6 +232,9 @@ def calculate(
         restarts=restarts,
         workholding_mode=workholding_mode,
     )
+    if speed_error is not None:
+        return CalculationOutcome(result=None, error=speed_error, defaults=defaults, request=request,
+                                  warnings=tuple(speed_warnings))
     try:
         result = recommend_cut(request)
         return CalculationOutcome(result=result, error=None, defaults=defaults, request=request,
@@ -277,6 +287,8 @@ def resolve_surface_speed(
         try:
             resolution = resolve_automatic_surface_speed(machine, tool, material, strategy)
             return resolution.surface_speed_m_min, list(resolution.warnings)
+        except DrillBelowSpindleMinimum:
+            raise
         except ValueError as exc:
             warnings.append(f"Drilling speed table unavailable ({exc}); using the milling profile range.")
     profile_range = defaults["surface_speed"].final_range

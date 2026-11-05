@@ -175,8 +175,12 @@ def _run_recommend(args: argparse.Namespace) -> int:
     )
     defaults = resolve_defaults(machine, tool, material, strategy,
                                 surface_speed=explicit_surface, chipload=explicit_chip)
-    default_surface_speed, speed_warnings = resolve_surface_speed(
-        machine, tool, material, strategy, defaults, surface_speed=explicit_surface)
+    try:
+        default_surface_speed, speed_warnings = resolve_surface_speed(
+            machine, tool, material, strategy, defaults, surface_speed=explicit_surface)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     speed_warnings.extend(builtin_override_notes(material=material, strategy=strategy, tool_family=tool.family))
     for warning in speed_warnings:
         print(f"warning: {warning}", file=sys.stderr)

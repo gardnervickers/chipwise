@@ -2,9 +2,26 @@
 # Single-point HSS guidance is expanded downward to 50%-100% as an engine policy.
 # HSS acetal uses the broad plastics group; wax uses that group as an explicit proxy.
 # Carbide cast_iron uses the malleable-cast group as a conservative generic proxy.
+# HSS rows come from the HSS chart (p340) and carbide rows from the general-purpose
+# carbide drill table (printed page 263 of the drills technical information),
+# except where row_references names another table.
 references:
   hss: https://www.redlinetools.com/customer/docs/skudocs/Drill-Cobalt-HSS-Speeds-Feeds-p340.pdf
-  carbide: https://www.redlinetools.com/customer/docs/drills.pdf
+  carbide: https://www.redlinetools.com/customer/docs/RedLineToolsDrillsTechInfo.pdf
+row_references:
+  steel_4140:
+    hss: https://www.redlinetools.com/customer/docs/RedLineToolsDrillsTechInfo.pdf
+  titanium:
+    hss: https://www.redlinetools.com/customer/docs/RedLineToolsDrillsTechInfo.pdf
+# Shown with results that use the row.
+row_notes:
+  steel_4140: 4140 drilling speeds assume annealed or prehardened stock below 35 HRC.
+  titanium: >-
+    Titanium drilling speeds span commercially pure grades to 6Al-4V; start
+    alloys at the low end of the range.
+  aluminum_cast_high_silicon: >-
+    High-silicon aluminum drills at two thirds of the wrought-aluminum speed,
+    the ratio RedLine prints for its high-silicon rows.
 materials:
   aluminum:
     hss: [45.72, 91.44]
@@ -12,6 +29,26 @@ materials:
   a36_hot_rolled:
     hss: [14.478, 28.956]
     carbide: [25.908, 45.72]
+  steel_1018:
+    # p340 Low Carbon (A36, 1018, 1020): 95 SFM. p263 Low Carbon Steels: 85-150 SFM.
+    hss: [14.478, 28.956]
+    carbide: [25.908, 45.72]
+  steel_4140:
+    # HSS from the technical information's HSS table (Medium Alloy Steels, 45-80
+    # SFM); p340 prints medium carbon steel (115 SFM) faster than low carbon (95),
+    # which handbook practice does not support. p263 Medium Alloy Steels: 65-120 SFM.
+    hss: [13.716, 24.384]
+    carbide: [19.812, 36.576]
+  titanium:
+    # HSS from the technical information's HSS table (Titanium, 15-45 SFM; p340's
+    # 20-75 SFM covers commercially pure grades too). p263 Titanium: 45-200 SFM.
+    hss: [4.572, 13.716]
+    carbide: [13.716, 60.96]
+  aluminum_cast_high_silicon:
+    # Carbide only: the material profile rules out HSS. RedLine's high-performance
+    # tables run high-silicon aluminum at two thirds of the low-silicon speed (500
+    # against 750 SFM); applied to p263's aluminum row (150-400 SFM): 100-267 SFM.
+    carbide: [30.48, 81.28]
   brass:
     hss: [27.432, 35.052]
     carbide: [30.48, 91.44]

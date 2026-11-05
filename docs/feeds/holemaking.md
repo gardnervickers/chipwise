@@ -12,6 +12,8 @@ In the Fusion palette, Drill operations with a tapping cycle and a tap tool, and
 
 Material chipload ratios are per cutting edge. Drill families now use feed per revolution = ratio x D x lips (flutes), labelled "Feed per Revolution" in defaults. Drilling speed comes from the generic drilling table (RedLine drill data) rather than milling speeds, falling back to the milling range with a warning for materials missing from that table.
 
+In the palette the drill's feed per revolution comes from the operation, and the search may lower it to fit the spindle: down to half the operation's value, or further to a chip of 0.02 mm per lip (about 0.047 mm/rev for a two-lip 118° drill, the engine's Kienzle floor), with a warning when it goes below half. A drill that still needs more torque than the spindle has fails with the torque it needs and has, the intensity that would fit if one would, and the suggestion to drill a smaller hole first and open it up. On mymill at intensity 50 that lets a 10 mm HSS drill in 6061 with a 0.18 mm/rev preset run at about 0.07 mm/rev, while an 8 mm HSS drill in A36 still needs about 1.8 N m against 1.37. The engine's drill torque runs 1.5 to 1.7 times Sandvik's handbook formula (drills get no helix credit, and the 1.25 wear factor applies), which the calibration session's drill torque test will check.
+
 ## Deep holes
 
 Holes three or more diameters deep get step reductions from the Irwin/Unibit metal drilling reference guide (<https://images.toolsid.com/unibit/items/pdf/reference-guide.pdf>):
