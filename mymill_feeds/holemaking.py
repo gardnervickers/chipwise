@@ -142,7 +142,10 @@ def calculate_tapping(
         violations["feed_max"] = (feed - machine.max_feed_mm_min) / machine.max_feed_mm_min
 
     groove_area = 0.5 * math.pi / 4.0 * (nominal_diameter_mm**2 - drill**2)
-    chip = pitch_mm / (chamfer_threads * tap_flutes) * 0.5  # radial chip per chamfer tooth, sin(30deg)
+    # The chamfer's teeth share the thread depth the tap cuts, (D - d) / 2: with
+    # a standard tap drill (d = D - P) that is P / 2, and a larger tap drill
+    # leaves a shallower thread and so a thinner chip on each tooth.
+    chip = (nominal_diameter_mm - drill) / 2.0 / (chamfer_threads * tap_flutes)
     chip_factor = max(1.0, (REFERENCE_CHIP_THICKNESS_MM / max(chip, MIN_KIENZLE_CHIP_THICKNESS_MM)) ** material.chip_thickness_exponent)
     specific_energy = material.unit_power_kw_per_cm3_min * 60000.0 * chip_factor * TOOL_WEAR_POWER_FACTOR
     torque_nm = specific_energy * groove_area * pitch_mm / (2.0 * math.pi) / 1000.0

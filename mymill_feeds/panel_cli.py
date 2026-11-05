@@ -119,10 +119,14 @@ def calculate_tapping_operation(data):
     rpm_cap=data.get("rpm_cap")
     if rpm_cap is not None:rpm_cap=positive(rpm_cap,"Maximum RPM")
     material=load_material_profile(data["material"])
-    tap=calculate_tapping(machine,material,nominal_diameter_mm=diameter,pitch_mm=pitch,
+    tap_drill=(data.get("operation_context") or {}).get("tap_drill_mm")
+    tap_drill=positive(tap_drill,"Tap drill diameter") if tap_drill is not None else None
+    tap=calculate_tapping(machine,material,nominal_diameter_mm=diameter,pitch_mm=pitch,tap_drill_mm=tap_drill,
                           tap_flutes=int(geometry.get("NOF") or 3),rpm_cap=rpm_cap,surface_speed=_explicit_speed(data),
                           speed_fraction=_aggression(data)/100)
-    if not tap.valid:raise ValueError("Tapping is outside machine limits: "+", ".join(sorted(tap.violations)))
+    if not tap.valid:
+        if "torque_max" in tap.violations:raise ValueError(_tap_torque_message(machine,tap,diameter,pitch))
+        raise ValueError("Tapping is outside machine limits: "+", ".join(sorted(tap.violations)))
     power=tap.torque_nm*tap.rpm/9549.296585513721
     result={"rpm":tap.rpm,"feed_mm_min":tap.feed_mm_min,"surface_speed_m_min":tap.surface_speed_m_min,"chipload_mm":pitch,
             "power_kw":power,"torque_nm":tap.torque_nm,"valid":True,"spindle_range":tap.spindle_range,
@@ -134,6 +138,24 @@ def calculate_tapping_operation(data):
     warnings+=builtin_override_notes(material=material)
     return {"ok":True,"preset":preset,"result":result,"feed_reference":"pitch_synchronized","machine":asdict(machine),"sources":sources,
             "calculation_mode":None,"ramp_feed":None,"speed_resolution":None,"facing_limits":None,"warnings":warnings}
+
+
+def _tap_torque_message(machine,tap,diameter,pitch):
+    """How far a tap is beyond the spindle's torque, and what would cut the thread instead."""
+    from .engine import TORQUE_CONSTANT
+    steps=["thread-mill it, which takes a small fraction of a tap's torque because the cutter takes one thin chip at a time"]
+    for spindle_range in machine.speed_ranges:
+        # Tapping slower is safe, so a range that tops out below the tap's RPM still works.
+        if spindle_range.min_rpm>tap.rpm:continue
+        rpm=min(tap.rpm,spindle_range.max_rpm)
+        power=spindle_range.spindle_power_kw or machine.spindle_power_kw
+        torque=min(1.0,spindle_range.peak_torque_rpm/rpm)*power*TORQUE_CONSTANT/spindle_range.peak_torque_rpm*machine.torque_scale
+        if torque>=tap.torque_nm:
+            steps.append(f"or tap at {rpm:.0f} rpm in the {spindle_range.name} belt range ({torque:.2f} N m)")
+            break
+    return (f"This {diameter:g} x {pitch:g} mm tap needs about {tap.torque_nm:.2f} N m and the spindle has "
+            f"{tap.available_torque_nm:.2f} N m at {tap.rpm:.0f} rpm, {tap.torque_nm/max(tap.available_torque_nm,1e-9)*100-100:.0f}% short. "
+            "To cut this thread: "+", ".join(steps)+".")
 
 
 def calculate_thread_operation(data):
