@@ -13,10 +13,6 @@ from .models import (
 from .profiles import load_tool_family_profile
 
 TORQUE_CONSTANT = 9549.296585513721
-# A search evaluates thousands of cuts with one tool. While it runs, the tool
-# family's geometry is looked up once instead of finding and checking the
-# profile file on every evaluation, which took most of a palette run.
-_SEARCH_GEOMETRY: ContextVar[dict[str, str] | None] = ContextVar("_SEARCH_GEOMETRY", default=None)
 DEFAULT_MODULUS_GPA = {
     "hss": 186.0,
     "carbide": 517.0,
@@ -35,11 +31,33 @@ TOOL_WEAR_POWER_FACTOR = 1.25
 FLUTED_CORE_DIAMETER_RATIO = 0.8
 # Radial force is typically 30-50% of tangential force in end milling.
 RADIAL_TO_TANGENTIAL_FORCE_RATIO = 0.4
+# Resultant of the tangential and radial forces, per unit of tangential force.
+RESULTANT_FORCE_FACTOR = math.hypot(1.0, RADIAL_TO_TANGENTIAL_FORCE_RATIO)
 DEFAULT_DRILL_POINT_ANGLE_DEG = 118.0
 # Roughing breakage limit: 25% of a typical transverse rupture strength
 # (micrograin carbide ~3500 MPa, HSS ~3000 MPa), leaving margin for fatigue,
 # stress concentration at the flute root and interrupted-cut impact.
 ALLOWABLE_BENDING_STRESS_MPA = {"carbide": 875.0, "hss": 750.0}
+
+
+class _SearchCache:
+    """What stays the same while recommend_cut searches one request.
+
+    A search evaluates thousands of cuts. While it runs, the tool family's
+    geometry is looked up once instead of finding and checking the profile
+    file on every evaluation, and each request's fixed values (_Fixed) are
+    worked out once instead of on every evaluation.
+    """
+
+    __slots__ = ("geometry", "fixed")
+
+    def __init__(self) -> None:
+        self.geometry: dict[str, str] = {}
+        # id(request) -> (request, its fixed values); holding the request keeps its id from being reused.
+        self.fixed: dict[int, tuple[RecommendationRequest, _Fixed]] = {}
+
+
+_SEARCH: ContextVar[_SearchCache | None] = ContextVar("_SEARCH", default=None)
 
 
 class NoValidCutError(RuntimeError):
@@ -64,44 +82,119 @@ def evaluate_cut(
     woc_mm: float,
     doc_mm: float,
 ) -> CutResult:
-    tool = _normalized_tool(request.tool)
+    return _evaluate(request, _fixed_values(request), surface_speed_m_min, chipload_mm, woc_mm, doc_mm, True)
+
+
+class _Fixed:
+    """What evaluate_cut works out from the request alone, the same for every cut.
+
+    A search builds this once per request (see _fixed_values); an evaluation
+    outside a search builds it each time. When the request is refused
+    (invalid or input_error), the remaining values are not set or used.
+    """
+
+    __slots__ = (
+        "tool", "geometry", "drill_like", "invalid", "input_error", "radius_mm", "radial_enabled",
+        "drill_ring_mm2", "lips", "sin_half_point", "lip_length_mm", "tan_helix", "modulus_n_mm2", "beam",
+        "chip_exponent", "helix_unit_power", "energy_factor", "stress_limit",
+    )
+
+    def __init__(self, request: RecommendationRequest) -> None:
+        tool = self.tool = _normalized_tool(request.tool)
+        self.geometry = _family_geometry(tool.family)
+        drill_like = self.drill_like = self.geometry == "drill"
+        self.input_error = None
+        # Reject malformed angles instead of allowing a nonphysical load estimate
+        # to pass the upper-bound power/torque constraints. Zero is a valid helix.
+        if not math.isfinite(tool.helix_angle_deg) or not 0.0 <= tool.helix_angle_deg < 90.0:
+            self.invalid = "helix_angle"
+            return
+        unit_power = request.material.unit_power_kw_per_cm3_min
+        if not math.isfinite(unit_power) or unit_power <= 0:
+            self.invalid = "unit_power"
+            return
+        self.invalid = None
+        self.input_error = _input_error(request)
+        if self.input_error:
+            return
+        constraints, material = request.constraints, request.material
+        radius_mm = self.radius_mm = tool.diameter_mm / 2.0
+        self.radial_enabled = not drill_like and (
+            constraints.adaptive
+            if constraints.radial_chip_thinning is None
+            else constraints.radial_chip_thinning
+        )
+        if drill_like:
+            pilot_radius_mm = (constraints.pilot_diameter_mm or 0.0) / 2.0
+            self.drill_ring_mm2 = radius_mm**2 - pilot_radius_mm**2
+            self.lips = max(tool.flutes, 1)
+            self.sin_half_point = math.sin(math.radians((tool.included_angle_deg or DEFAULT_DRILL_POINT_ANGLE_DEG) / 2.0))
+            self.lip_length_mm = radius_mm - pilot_radius_mm
+        else:
+            self.tan_helix = math.tan(math.radians(tool.helix_angle_deg))
+            self.modulus_n_mm2 = tool.modulus_gpa * 1000.0
+            self.beam = _Cantilever(tool)
+        self.chip_exponent = material.chip_thickness_exponent
+        helix_adjustment = 1.0 if drill_like else 1.0 - (0.01 * (tool.helix_angle_deg - 14.0))
+        # The first factor of the unit power product, so the product keeps its order.
+        self.helix_unit_power = material.unit_power_kw_per_cm3_min * helix_adjustment
+        self.energy_factor = request.machine.energy_factor(material.name)
+        self.stress_limit = _stress_limit(request, tool)
+
+
+def _fixed_values(request: RecommendationRequest) -> _Fixed:
+    search = _SEARCH.get()
+    if search is None:
+        return _Fixed(request)
+    entry = search.fixed.get(id(request))
+    if entry is None or entry[0] is not request:
+        entry = search.fixed[id(request)] = (request, _Fixed(request))
+    return entry[1]
+
+
+def _evaluate(
+    request: RecommendationRequest,
+    fixed: _Fixed,
+    surface_speed_m_min: float,
+    chipload_mm: float,
+    woc_mm: float,
+    doc_mm: float,
+    full: bool,
+) -> CutResult | tuple[bool, float]:
+    """evaluate_cut's calculation.
+
+    With full False it stops once the violations are known and returns only
+    (valid, score), which is all the search compares across its thousands of
+    evaluations; recommend_cut then evaluates the cuts it keeps in full. Both
+    run the same arithmetic in the same order, so they agree exactly.
+    """
+    if fixed.invalid is not None:
+        return _invalid(full, surface_speed_m_min, chipload_mm, woc_mm, doc_mm, fixed.invalid)
+    error = fixed.input_error
+    if not math.isfinite(surface_speed_m_min) or surface_speed_m_min <= 0:
+        error = "surface_speed_m_min"
+    elif not math.isfinite(chipload_mm) or chipload_mm <= 0:
+        error = "chipload_mm"
+    elif not math.isfinite(woc_mm) or woc_mm <= 0:
+        error = "woc_mm"
+    elif not math.isfinite(doc_mm) or doc_mm <= 0:
+        error = "doc_mm"
+    if error:
+        return _invalid(full, surface_speed_m_min, chipload_mm, woc_mm, doc_mm, error)
+
+    tool = fixed.tool
     machine = request.machine
     constraints = request.constraints
-    geometry = _family_geometry(tool.family)
-    drill_like = geometry == "drill"
-
-    # Reject malformed angles instead of allowing a nonphysical load estimate
-    # to pass the upper-bound power/torque constraints. Zero is a valid helix.
-    if not math.isfinite(tool.helix_angle_deg) or not 0.0 <= tool.helix_angle_deg < 90.0:
-        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "helix_angle", 1.0)
-    unit_power = request.material.unit_power_kw_per_cm3_min
-    if not math.isfinite(unit_power) or unit_power <= 0:
-        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "unit_power", 1.0)
-
-    error = _input_error(request)
-    for name, value in {
-        "surface_speed_m_min": surface_speed_m_min, "chipload_mm": chipload_mm,
-        "woc_mm": woc_mm, "doc_mm": doc_mm,
-    }.items():
-        if not math.isfinite(value) or value <= 0:
-            error = name
-            break
-    if error:
-        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, error, 1.0)
-
-    radius_mm = tool.diameter_mm / 2.0
+    drill_like = fixed.drill_like
+    radius_mm = fixed.radius_mm
     if radius_mm <= 0 or surface_speed_m_min <= 0:
-        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "geometry", 1.0)
+        return _invalid(full, surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "geometry")
 
-    effective_diameter_mm, axial_factor = _engaged_geometry(tool, geometry, doc_mm)
+    effective_diameter_mm, axial_factor = _engaged_geometry(tool, fixed.geometry, doc_mm)
     if effective_diameter_mm <= 0 or axial_factor <= 0:
-        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "effective_diameter", 1.0)
+        return _invalid(full, surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "effective_diameter")
 
-    radial_enabled = not drill_like and (
-        constraints.adaptive
-        if constraints.radial_chip_thinning is None
-        else constraints.radial_chip_thinning
-    )
+    radial_enabled = fixed.radial_enabled
     # Geometric radial thinning sin(phi_e) below half-diameter engagement,
     # applied to the feed only when compensation is enabled.
     radial_geometry = (
@@ -112,7 +205,7 @@ def evaluate_cut(
     radial_factor = radial_geometry if radial_enabled else 1.0
     feed_factor = axial_factor * radial_factor
     if feed_factor <= 0:
-        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "feed_factor", 1.0)
+        return _invalid(full, surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "feed_factor")
 
     tool_engagement_angle = (
         180.0
@@ -127,7 +220,6 @@ def evaluate_cut(
             rpm = limit_rpm
 
     adjusted_chipload_mm = chipload_mm / feed_factor
-    pilot_radius_mm = (constraints.pilot_diameter_mm or 0.0) / 2.0 if drill_like else 0.0
     if drill_like:
         feed_mm_min = adjusted_chipload_mm * rpm
         plunge_mm_min = feed_mm_min * constraints.plunge_rate_scale
@@ -135,9 +227,8 @@ def evaluate_cut(
         # depth, or the ring outside a pilot hole. Without point geometry this
         # is a full-engagement load estimate (an upper bound on removal rate
         # during entry and spot drilling).
-        mrr_cm3_min = (feed_mm_min * math.pi * (radius_mm**2 - pilot_radius_mm**2)) / 1000.0
-        half_point = math.radians((tool.included_angle_deg or DEFAULT_DRILL_POINT_ANGLE_DEG) / 2.0)
-        max_chip_mm = adjusted_chipload_mm / max(tool.flutes, 1) * math.sin(half_point)
+        mrr_cm3_min = (feed_mm_min * math.pi * fixed.drill_ring_mm2) / 1000.0
+        max_chip_mm = adjusted_chipload_mm / fixed.lips * fixed.sin_half_point
         mean_chip_mm = max_chip_mm
     else:
         feed_mm_min = adjusted_chipload_mm * tool.flutes * rpm
@@ -150,19 +241,17 @@ def evaluate_cut(
 
     # Kienzle-style chip-thickness correction: thin chips cost more energy per
     # unit volume. Never reduce below the tabulated value for thick chips.
-    exponent = request.material.chip_thickness_exponent
-    chip_factor = max(1.0, (REFERENCE_CHIP_THICKNESS_MM / max(mean_chip_mm, MIN_KIENZLE_CHIP_THICKNESS_MM)) ** exponent)
-    helix_adjustment = 1.0 if drill_like else 1.0 - (0.01 * (tool.helix_angle_deg - 14.0))
-    unit_power_kw_per_cm3 = (
-        request.material.unit_power_kw_per_cm3_min * helix_adjustment * chip_factor * TOOL_WEAR_POWER_FACTOR
-        * machine.energy_factor(request.material.name)
+    chip_factor = max(
+        1.0, (REFERENCE_CHIP_THICKNESS_MM / max(mean_chip_mm, MIN_KIENZLE_CHIP_THICKNESS_MM)) ** fixed.chip_exponent
     )
+    unit_power_kw_per_cm3 = fixed.helix_unit_power * chip_factor * TOOL_WEAR_POWER_FACTOR * fixed.energy_factor
     power_kw = mrr_cm3_min * unit_power_kw_per_cm3
 
     torque_nm = (power_kw * TORQUE_CONSTANT) / rpm
     available_torque_nm, spindle_power_kw, spindle_range, range_gap = _spindle_capability(machine, rpm)
     cutting_force_n = (60000.0 * power_kw) / surface_speed_m_min
 
+    stress_limit = fixed.stress_limit
     thrust_force_n = None
     if drill_like:
         deflection_mm = 0.0
@@ -171,15 +260,19 @@ def evaluate_cut(
         # Sandvik feed-force estimate: Ff ~= 0.5 * kc * (D/2) * fn * sin(kappa),
         # with the lips cutting only outside a pilot hole.
         specific_force_n_mm2 = unit_power_kw_per_cm3 * 60000.0
-        thrust_force_n = (0.5 * specific_force_n_mm2 * (radius_mm - pilot_radius_mm) * adjusted_chipload_mm
-                          * math.sin(half_point))
+        thrust_force_n = (0.5 * specific_force_n_mm2 * fixed.lip_length_mm * adjusted_chipload_mm
+                          * fixed.sin_half_point)
     else:
-        lag_rad = 2.0 * doc_mm * math.tan(math.radians(tool.helix_angle_deg)) / effective_diameter_mm
+        lag_rad = 2.0 * doc_mm * fixed.tan_helix / effective_diameter_mm
         peak_ratio = _peak_to_mean_force_ratio(tool.flutes, tool_engagement_angle, math.degrees(lag_rad))
-        peak_force_n = cutting_force_n * peak_ratio * math.hypot(1.0, RADIAL_TO_TANGENTIAL_FORCE_RATIO)
-        deflection_mm = (_tip_deflection_mm(tool, peak_force_n, load_from_tip_mm=doc_mm / 2.0)
+        peak_force_n = cutting_force_n * peak_ratio * RESULTANT_FORCE_FACTOR
+        load_from_tip_mm = doc_mm / 2.0
+        # The tool's bending, as _tip_deflection_mm works it out, and the holder's.
+        deflection_mm = (peak_force_n / fixed.modulus_n_mm2 * fixed.beam.compliance(load_from_tip_mm)
                          + peak_force_n * machine.holder_compliance_um_per_n / 1000.0)
-        bending_stress_mpa = _max_bending_stress_mpa(tool, peak_force_n, load_from_tip_mm=doc_mm / 2.0)
+        # Bending stress only limits the cut with a stress limit; the full result always reports it.
+        bending_stress_mpa = (fixed.beam.bending_stress_mpa(peak_force_n, load_from_tip_mm)
+                              if full or stress_limit is not None else 0.0)
     effective_power_limit_kw = spindle_power_kw * machine.power_scale
 
     violations = _collect_violations(
@@ -199,6 +292,33 @@ def evaluate_cut(
     )
     if constraints.max_cutting_force_n is not None and cutting_force_n > constraints.max_cutting_force_n:
         violations["cutting_force_max"] = (cutting_force_n - constraints.max_cutting_force_n) / constraints.max_cutting_force_n
+    if stress_limit is not None and not drill_like and bending_stress_mpa > stress_limit:
+        violations["bending_stress_max"] = (bending_stress_mpa - stress_limit) / stress_limit
+    if thrust_force_n is not None and machine.max_thrust_n is not None and thrust_force_n > machine.max_thrust_n:
+        violations["thrust_max"] = (thrust_force_n - machine.max_thrust_n) / machine.max_thrust_n
+    if range_gap:
+        violations["rpm_range_gap"] = range_gap
+
+    if full or constraints.max_cusp_height_mm is not None or constraints.min_relative_tool_life is not None:
+        surface = _surface_diagnostics(
+            tool=tool, drill_like=drill_like, effective_diameter_mm=effective_diameter_mm,
+            feed_per_tooth_mm=None if drill_like else adjusted_chipload_mm * axial_factor,
+            woc_mm=woc_mm, surface_speed_m_min=surface_speed_m_min,
+            speed_floor_m_min=constraints.surface_speed_m_min.minimum,
+            feed_mm_min=feed_mm_min, machine=machine,
+        )
+        cusp = surface.get("max_cusp_height_mm")
+        if constraints.max_cusp_height_mm is not None and cusp is not None and cusp > constraints.max_cusp_height_mm:
+            violations["cusp_max"] = (cusp - constraints.max_cusp_height_mm) / constraints.max_cusp_height_mm
+        life = surface["relative_tool_life"]
+        if constraints.min_relative_tool_life is not None and life < constraints.min_relative_tool_life:
+            violations["tool_life_min"] = (constraints.min_relative_tool_life - life) / constraints.min_relative_tool_life
+
+    valid = not violations
+    score = -mrr_cm3_min if valid else 1.0 + sum(violations.values())
+    if not full:
+        return valid, score
+
     constraint_utilization = _constraint_utilization(
         request=request,
         rpm=rpm,
@@ -212,35 +332,14 @@ def evaluate_cut(
     )
     if constraints.max_cutting_force_n is not None:
         constraint_utilization["cutting_force"] = cutting_force_n / constraints.max_cutting_force_n
-    stress_limit = _stress_limit(request, tool)
     if stress_limit is not None and not drill_like:
         constraint_utilization["bending_stress"] = bending_stress_mpa / stress_limit
-        if bending_stress_mpa > stress_limit:
-            violations["bending_stress_max"] = (bending_stress_mpa - stress_limit) / stress_limit
     if thrust_force_n is not None and machine.max_thrust_n is not None:
         constraint_utilization["thrust"] = thrust_force_n / machine.max_thrust_n
-        if thrust_force_n > machine.max_thrust_n:
-            violations["thrust_max"] = (thrust_force_n - machine.max_thrust_n) / machine.max_thrust_n
-    if range_gap:
-        violations["rpm_range_gap"] = range_gap
-
-    surface = _surface_diagnostics(
-        tool=tool, drill_like=drill_like, effective_diameter_mm=effective_diameter_mm,
-        feed_per_tooth_mm=None if drill_like else adjusted_chipload_mm * axial_factor,
-        woc_mm=woc_mm, surface_speed_m_min=surface_speed_m_min,
-        speed_floor_m_min=constraints.surface_speed_m_min.minimum,
-        feed_mm_min=feed_mm_min, machine=machine,
-    )
-    cusp = surface.get("max_cusp_height_mm")
     if constraints.max_cusp_height_mm is not None and cusp is not None:
         constraint_utilization["cusp"] = cusp / constraints.max_cusp_height_mm
-        if cusp > constraints.max_cusp_height_mm:
-            violations["cusp_max"] = (cusp - constraints.max_cusp_height_mm) / constraints.max_cusp_height_mm
-    life = surface["relative_tool_life"]
     if constraints.min_relative_tool_life is not None:
         constraint_utilization["tool_life"] = constraints.min_relative_tool_life / max(life, 1e-12)
-        if life < constraints.min_relative_tool_life:
-            violations["tool_life_min"] = (constraints.min_relative_tool_life - life) / constraints.min_relative_tool_life
 
     warnings: list[str] = []
     radius_needed = surface.get("min_full_feed_arc_radius_mm")
@@ -265,11 +364,9 @@ def evaluate_cut(
             f"{constraints.chipload_mm.minimum:.4f} mm at this stepover; the cutter may rub. "
             "Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
         )
-    valid = not violations
     limiting_constraints = [
         name for name, _ratio in sorted(constraint_utilization.items(), key=lambda item: item[1], reverse=True)[:3]
     ]
-    score = -mrr_cm3_min if valid else 1.0 + sum(violations.values())
 
     return CutResult(
         rpm=rpm,
@@ -315,21 +412,36 @@ def evaluate_cut(
     )
 
 
+def _invalid(full: bool, surface_speed_m_min: float, chipload_mm: float, woc_mm: float, doc_mm: float,
+             key: str) -> CutResult | tuple[bool, float]:
+    """A cut refused before the load model: the full result, or (valid, score) as the full result scores it."""
+    if full:
+        return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, key, 1.0)
+    return False, 1.0 + 1.0
+
+
+def _score(request: RecommendationRequest, fixed: _Fixed, point: dict[str, float]) -> tuple[bool, float]:
+    """(valid, score) of evaluate_cut(request, **point), without building the result."""
+    return _evaluate(request, fixed, point["surface_speed_m_min"], point["chipload_mm"], point["woc_mm"],
+                     point["doc_mm"], False)
+
+
 def _family_geometry(family_name: str) -> str:
-    memo = _SEARCH_GEOMETRY.get()
-    if memo is None:
+    search = _SEARCH.get()
+    if search is None:
         return load_tool_family_profile(family_name).geometry
+    memo = search.geometry
     if family_name not in memo:
         memo[family_name] = load_tool_family_profile(family_name).geometry
     return memo[family_name]
 
 
 def recommend_cut(request: RecommendationRequest) -> CutResult:
-    token = _SEARCH_GEOMETRY.set({})
+    token = _SEARCH.set(_SearchCache())
     try:
         return _search(request)
     finally:
-        _SEARCH_GEOMETRY.reset(token)
+        _SEARCH.reset(token)
 
 
 def _search(request: RecommendationRequest) -> CutResult:
@@ -351,8 +463,13 @@ def _search(request: RecommendationRequest) -> CutResult:
             raise NoValidCutError("fixed inputs do not satisfy machine constraints", result)
         return _explain_recommendation(request, result)
 
-    best_result: CutResult | None = None
-    best_invalid: CutResult | None = None
+    # Cuts are compared by score; only the two kept, the valid one removing the
+    # most and the invalid one closest to valid, are evaluated in full.
+    fixed = _fixed_values(request)
+    best_point: dict[str, float] | None = None
+    best_mrr = 0.0
+    invalid_point: dict[str, float] | None = None
+    invalid_score = 0.0
 
     def starts():
         yield from _boundary_starts(request)
@@ -362,36 +479,36 @@ def _search(request: RecommendationRequest) -> CutResult:
     for start in starts():
         if start is None:
             continue
-        initial = evaluate_cut(request, **start)
-        if not initial.valid:
-            if best_invalid is None or initial.score < best_invalid.score:
-                best_invalid = initial
+        valid, score = _score(request, fixed, start)
+        if not valid:
+            if invalid_point is None or score < invalid_score:
+                invalid_point, invalid_score = start, score
             continue
         # Keep the feasible seed even if numerical optimization fails to improve it.
-        if best_result is None or initial.mrr_cm3_min > best_result.mrr_cm3_min:
-            best_result = initial
+        # A valid cut's score is minus its removal rate.
+        if best_point is None or -score > best_mrr:
+            best_point, best_mrr = start, -score
         vector = [start[name] for name in active_variables]
-        best_score = _amoeba(active_variables, vector, request, fixed_point)
-        candidate = _vector_to_result(active_variables, vector, request, fixed_point)
-        if candidate.valid and (best_result is None or candidate.mrr_cm3_min > best_result.mrr_cm3_min):
-            best_result = candidate
-        if not candidate.valid and (best_invalid is None or candidate.score < best_invalid.score):
-            best_invalid = candidate
-        if best_score < 0 and best_result is not None:
-            continue
+        _amoeba(active_variables, vector, request, fixed_point)
+        candidate = _vector_point(active_variables, vector, fixed_point)
+        valid, score = _score(request, fixed, candidate)
+        if valid and (best_point is None or -score > best_mrr):
+            best_point, best_mrr = candidate, -score
+        if not valid and (invalid_point is None or score < invalid_score):
+            invalid_point, invalid_score = candidate, score
 
-    if best_result is None:
-        midpoint = _vector_to_result(
+    if best_point is None:
+        midpoint = _vector_point(
             active_variables,
             [_range_for_name(request.constraints, name).midpoint for name in active_variables],
-            request,
             fixed_point,
         )
-        if best_invalid is None or midpoint.score < best_invalid.score:
-            best_invalid = midpoint
-        raise NoValidCutError("no valid cut found for the requested machine/tool/material envelope", best_invalid)
+        if invalid_point is None or _score(request, fixed, midpoint)[1] < invalid_score:
+            invalid_point = midpoint
+        raise NoValidCutError("no valid cut found for the requested machine/tool/material envelope",
+                              evaluate_cut(request, **invalid_point))
 
-    return _explain_recommendation(request, best_result)
+    return _explain_recommendation(request, evaluate_cut(request, **best_point))
 
 
 def _input_error(request: RecommendationRequest) -> str | None:
@@ -587,7 +704,9 @@ def _peak_to_mean_force_ratio(flutes: int, engagement_deg: float, lag_deg: float
     return _peak_ratio_cached(max(int(flutes), 1), round(engagement_deg), round(lag_deg / 2.0) * 2)
 
 
-@lru_cache(maxsize=4096)
+# The ratio's inputs are rounded to whole degrees, so a search or a recipe run
+# meets a few thousand of them; each costs a fraction of a millisecond.
+@lru_cache(maxsize=1 << 16)
 def _peak_ratio_cached(flutes: int, engagement_deg: int, lag_deg: int) -> float:
     """Peak / rotation-mean tangential force for straight-edge chip load sin(phi).
 
@@ -596,31 +715,50 @@ def _peak_ratio_cached(flutes: int, engagement_deg: int, lag_deg: int) -> float:
     engaged window [pi - phi_e, pi], divided by the lag (exact, no slicing).
     Long helical engagement smooths the force; light radial engagement with
     few flutes and little lag produces large intermittent peaks.
+
+    The cutter turns through one tooth pitch in 180 steps, summing every
+    tooth's force at each step. The loops are written out for speed.
     """
     engagement = math.radians(max(1, min(180, engagement_deg)))
     lag = math.radians(max(0, lag_deg))
     pitch = 2.0 * math.pi / flutes
     start, end = math.pi - engagement, math.pi
     mean = flutes * (1.0 - math.cos(engagement)) / (2.0 * math.pi)
-
-    def tooth(angle: float) -> float:
-        # Leading edge at `angle`; the tooth trails back by `lag`.
-        if lag < 1e-9:
-            wrapped = angle % (2.0 * math.pi)
-            return math.sin(wrapped) if start <= wrapped <= end else 0.0
-        total = 0.0
-        low, high = angle - lag, angle
-        turn = math.floor((low - start) / (2.0 * math.pi))
-        while start + turn * 2.0 * math.pi <= high:
-            a = max(low, start + turn * 2.0 * math.pi)
-            b = min(high, end + turn * 2.0 * math.pi)
-            if b > a:
-                total += math.cos(a - turn * 2.0 * math.pi) - math.cos(b - turn * 2.0 * math.pi)
-            turn += 1
-        return total / lag
-
+    turn_angle = 2.0 * math.pi
+    cos, floor = math.cos, math.floor
     samples = 180
-    peak = max(sum(tooth(pitch * step / samples + k * pitch) for k in range(flutes)) for step in range(samples))
+    teeth = [k * pitch for k in range(flutes)]
+    totals = []
+    for step in range(samples):
+        rotation = pitch * step / samples
+        forces = []
+        if lag < 1e-9:
+            for tooth in teeth:
+                wrapped = (rotation + tooth) % turn_angle
+                forces.append(math.sin(wrapped) if start <= wrapped <= end else 0.0)
+        else:
+            for tooth in teeth:
+                # Leading edge at `angle`; the tooth trails back to `low`.
+                angle = rotation + tooth
+                low = angle - lag
+                total = 0.0
+                turn = floor((low - start) / turn_angle)
+                offset = turn * turn_angle
+                while start + offset <= angle:
+                    # The engaged window, one turn on, clipped to the tooth.
+                    a = start + offset
+                    if not a > low:
+                        a = low
+                    b = end + offset
+                    if not b < angle:
+                        b = angle
+                    if b > a:
+                        total += cos(a - offset) - cos(b - offset)
+                    turn += 1
+                    offset = turn * turn_angle
+                forces.append(total / lag)
+        totals.append(sum(forces))
+    peak = max(totals)
     return max(1.0, peak / mean) if mean > 0 else 1.0
 
 def _stress_limit(request: RecommendationRequest, tool: ToolProfile) -> float | None:
@@ -632,6 +770,65 @@ def _stress_limit(request: RecommendationRequest, tool: ToolProfile) -> float | 
     return None
 
 
+class _Cantilever:
+    """A tool as a stepped cantilever from the holder face to the tip.
+
+    Segments measured from the tip: the fluted length at 80% of the cutting
+    diameter, the cutting diameter up to the shoulder length, then the shank
+    (SFDM) to the stickout. Built once per tool, as the section sizes do not
+    change from cut to cut.
+    """
+
+    __slots__ = ("length", "segments", "sections")
+
+    def __init__(self, tool: ToolProfile) -> None:
+        length = self.length = tool.stickout_mm
+        fluted = min(length, tool.flute_length_mm or length)
+        shoulder = min(length, max(fluted, tool.shoulder_length_mm or fluted))
+        shank = tool.shank_diameter_mm or tool.diameter_mm
+        # Deflection segments in holder coordinates (x = 0 at the holder face),
+        # each with its second moment of area.
+        self.segments = tuple(
+            (start, end, math.pi * diameter**4 / 64.0)
+            for start, end, diameter in (
+                (0.0, length - shoulder, shank),
+                (length - shoulder, length - fluted, tool.diameter_mm),
+                (length - fluted, length, FLUTED_CORE_DIAMETER_RATIO * tool.diameter_mm),
+            )
+        )
+        # Stress sections by distance from the tip: the fluted root (80% core),
+        # the shoulder and the holder face, each with pi d^3.
+        self.sections = tuple(
+            (distance, math.pi * diameter**3)
+            for distance, diameter in ((fluted, FLUTED_CORE_DIAMETER_RATIO * tool.diameter_mm),
+                                       (shoulder, tool.diameter_mm), (length, shank))
+        )
+
+    def compliance(self, load_from_tip_mm: float) -> float:
+        """integral_0^a (a - x)(L - x) / I(x) dx, the load at a = L - load_from_tip_mm."""
+        length = self.length
+        load = length - min(max(load_from_tip_mm, 0.0), length)
+        compliance = 0.0
+        for start, end, inertia in self.segments:
+            end = min(end, load)
+            if end > start:
+                compliance += (_moment_integral(load, length, end) - _moment_integral(load, length, start)) / inertia
+        return compliance
+
+    def bending_stress_mpa(self, force_n: float, load_from_tip_mm: float) -> float:
+        load = min(max(load_from_tip_mm, 0.0), self.length)
+        worst = 0.0
+        for distance, section in self.sections:
+            arm = distance - load
+            if arm > 0:
+                worst = max(worst, force_n * arm * 32.0 / section)
+        return worst
+
+
+def _moment_integral(load: float, length: float, x: float) -> float:
+    return load * length * x - (load + length) * x**2 / 2.0 + x**3 / 3.0
+
+
 def _max_bending_stress_mpa(tool: ToolProfile, force_n: float, load_from_tip_mm: float = 0.0) -> float:
     """Peak bending stress M c / I at the weakest section of a stepped tool.
 
@@ -639,18 +836,7 @@ def _max_bending_stress_mpa(tool: ToolProfile, force_n: float, load_from_tip_mm:
     with the load at load_from_tip_mm. Sections between the load and the tip
     carry no moment.
     """
-    length = tool.stickout_mm
-    fluted = min(length, tool.flute_length_mm or length)
-    shoulder = min(length, max(fluted, tool.shoulder_length_mm or fluted))
-    load = min(max(load_from_tip_mm, 0.0), length)
-    shank = tool.shank_diameter_mm or tool.diameter_mm
-    worst = 0.0
-    for distance, diameter in ((fluted, FLUTED_CORE_DIAMETER_RATIO * tool.diameter_mm),
-                               (shoulder, tool.diameter_mm), (length, shank)):
-        arm = distance - load
-        if arm > 0:
-            worst = max(worst, force_n * arm * 32.0 / (math.pi * diameter**3))
-    return worst
+    return _Cantilever(tool).bending_stress_mpa(force_n, load_from_tip_mm)
 
 
 def _tip_deflection_mm(tool: ToolProfile, force_n: float, load_from_tip_mm: float = 0.0) -> float:
@@ -665,27 +851,7 @@ def _tip_deflection_mm(tool: ToolProfile, force_n: float, load_from_tip_mm: floa
     machine's measured holder_compliance_um_per_n.
     """
     modulus_n_mm2 = tool.modulus_gpa * 1000.0
-    length = tool.stickout_mm
-    fluted = min(length, tool.flute_length_mm or length)
-    shoulder = min(length, max(fluted, tool.shoulder_length_mm or fluted))
-    shank = tool.shank_diameter_mm or tool.diameter_mm
-    load = length - min(max(load_from_tip_mm, 0.0), length)
-    # Segments in holder coordinates (x = 0 at the holder face).
-    segments = (
-        (0.0, length - shoulder, shank),
-        (length - shoulder, length - fluted, tool.diameter_mm),
-        (length - fluted, length, FLUTED_CORE_DIAMETER_RATIO * tool.diameter_mm),
-    )
-
-    def primitive(x: float) -> float:
-        return load * length * x - (load + length) * x**2 / 2.0 + x**3 / 3.0
-
-    compliance = 0.0
-    for start, end, diameter in segments:
-        end = min(end, load)
-        if end > start:
-            compliance += (primitive(end) - primitive(start)) / (math.pi * diameter**4 / 64.0)
-    return force_n / modulus_n_mm2 * compliance
+    return force_n / modulus_n_mm2 * _Cantilever(tool).compliance(load_from_tip_mm)
 
 def _normalized_tool(tool: ToolProfile) -> ToolProfile:
     if tool.modulus_gpa is not None:
@@ -836,6 +1002,7 @@ def _fixed_point(constraints: CutConstraints) -> dict[str, float]:
 
 
 def _sample_valid_start(request: RecommendationRequest, rng: random.Random) -> dict[str, float] | None:
+    fixed = _fixed_values(request)
     for _ in range(request.initialization_tries):
         point = {
             "surface_speed_m_min": _sample_from_range(request.constraints.surface_speed_m_min, rng),
@@ -843,8 +1010,8 @@ def _sample_valid_start(request: RecommendationRequest, rng: random.Random) -> d
             "woc_mm": _sample_from_range(request.constraints.woc_mm, rng),
             "doc_mm": _sample_from_range(request.constraints.doc_mm, rng),
         }
-        result = evaluate_cut(request, **point)
-        if result.valid:
+        valid, _score_value = _score(request, fixed, point)
+        if valid:
             return point
     return None
 
@@ -857,8 +1024,9 @@ def _sample_from_range(value_range, rng: random.Random) -> float:
 
 def _amoeba(active_variables: list[str], point: list[float], request: RecommendationRequest, fixed_point: dict[str, float]) -> float:
     dimension = len(active_variables)
+    objective = _objective(active_variables, request, fixed_point)
     simplex = _make_simplex(active_variables, point, request)
-    fx = [_objective(active_variables, vertex, request, fixed_point) for vertex in simplex]
+    fx = [objective(vertex) for vertex in simplex]
     count = 100
     extremes = {"hi": 0, "lo": 0, "nhi": 0}
     while count > 0:
@@ -867,24 +1035,13 @@ def _amoeba(active_variables: list[str], point: list[float], request: Recommenda
         midpoint, line = _simplex_bearings(dimension, simplex, extremes["hi"])
         if _check_tolerance(fx[extremes["hi"]], fx[extremes["lo"]], 1e-5):
             break
-        _update_simplex(dimension, simplex, fx, extremes["hi"], midpoint, line, -1.0, active_variables, request, fixed_point)
+        _update_simplex(dimension, simplex, fx, extremes["hi"], midpoint, line, -1.0, objective)
         if fx[extremes["hi"]] < fx[extremes["lo"]]:
-            _update_simplex(dimension, simplex, fx, extremes["hi"], midpoint, line, -2.0, active_variables, request, fixed_point)
+            _update_simplex(dimension, simplex, fx, extremes["hi"], midpoint, line, -2.0, objective)
         elif fx[extremes["hi"]] >= fx[extremes["nhi"]]:
-            updated = _update_simplex(
-                dimension,
-                simplex,
-                fx,
-                extremes["hi"],
-                midpoint,
-                line,
-                0.5,
-                active_variables,
-                request,
-                fixed_point,
-            )
+            updated = _update_simplex(dimension, simplex, fx, extremes["hi"], midpoint, line, 0.5, objective)
             if updated == 0:
-                _contract_simplex(dimension, simplex, fx, extremes["lo"], active_variables, request, fixed_point)
+                _contract_simplex(dimension, simplex, fx, extremes["lo"], objective)
 
     best_index = min(range(len(fx)), key=fx.__getitem__)
     for index, value in enumerate(simplex[best_index]):
@@ -943,12 +1100,10 @@ def _update_simplex(
     midpoint: list[float],
     line: list[float],
     scale: float,
-    active_variables: list[str],
-    request: RecommendationRequest,
-    fixed_point: dict[str, float],
+    objective,
 ) -> int:
     next_point = [midpoint[index] + (scale * line[index]) for index in range(dimension)]
-    new_fx = _objective(active_variables, next_point, request, fixed_point)
+    new_fx = objective(next_point)
     if new_fx < fx[idx]:
         simplex[idx] = next_point
         fx[idx] = new_fx
@@ -956,22 +1111,14 @@ def _update_simplex(
     return 0
 
 
-def _contract_simplex(
-    dimension: int,
-    simplex: list[list[float]],
-    fx: list[float],
-    lo: int,
-    active_variables: list[str],
-    request: RecommendationRequest,
-    fixed_point: dict[str, float],
-) -> None:
+def _contract_simplex(dimension: int, simplex: list[list[float]], fx: list[float], lo: int, objective) -> None:
     for row_index in range(dimension + 1):
         if row_index == lo:
             continue
         simplex[row_index] = [
             (simplex[lo][col_index] + simplex[row_index][col_index]) / 2.0 for col_index in range(dimension)
         ]
-        fx[row_index] = _objective(active_variables, simplex[row_index], request, fixed_point)
+        fx[row_index] = objective(simplex[row_index])
 
 
 def _check_tolerance(fmax: float, fmin: float, tolerance: float) -> bool:
@@ -980,21 +1127,29 @@ def _check_tolerance(fmax: float, fmin: float, tolerance: float) -> bool:
     return delta < (accuracy + 1e-6)
 
 
-def _objective(active_variables: list[str], vector: list[float], request: RecommendationRequest, fixed_point: dict[str, float]) -> float:
-    result = _vector_to_result(active_variables, vector, request, fixed_point)
-    return result.score
+_POINT_NAMES = ("surface_speed_m_min", "chipload_mm", "woc_mm", "doc_mm")
 
 
-def _vector_to_result(
-    active_variables: list[str],
-    vector: list[float],
-    request: RecommendationRequest,
-    fixed_point: dict[str, float],
-) -> CutResult:
+def _objective(active_variables: list[str], request: RecommendationRequest, fixed_point: dict[str, float]):
+    """The simplex's objective: the score of the cut at a vector of the active variables, the rest fixed."""
+    fixed = _fixed_values(request)
+    base = [fixed_point[name] for name in _POINT_NAMES]
+    slots = [_POINT_NAMES.index(name) for name in active_variables]
+
+    def objective(vector: list[float]) -> float:
+        values = base.copy()
+        for slot, value in zip(slots, vector):
+            values[slot] = value
+        return _evaluate(request, fixed, values[0], values[1], values[2], values[3], False)[1]
+
+    return objective
+
+
+def _vector_point(active_variables: list[str], vector: list[float], fixed_point: dict[str, float]) -> dict[str, float]:
     point = dict(fixed_point)
     for index, name in enumerate(active_variables):
         point[name] = vector[index]
-    return evaluate_cut(request, **point)
+    return point
 
 
 def _range_for_name(constraints: CutConstraints, name: str):
