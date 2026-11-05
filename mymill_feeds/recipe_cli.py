@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .calculator import calculate, machine_limited_surface_speed, resolve_defaults
+from .calculator import calculate, machine_limited_surface_speed, resolve_defaults, slowed_surface_speed
 from .models import GeometrySource, Range, ToolProfile
 from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
 
@@ -441,6 +441,11 @@ def _default_envelope(tool: ToolProfile, strategy_name: str) -> tuple[Range, Ran
 def _machine_limited_surface_speed(tool: ToolProfile, machine, material, strategy) -> Range | None:
     defaults = resolve_defaults(machine, tool, material, strategy)
     return machine_limited_surface_speed(defaults["surface_speed"].final_range, tool, machine)
+
+
+def _slowed_surface_speed(tool: ToolProfile, machine, material, strategy) -> Range | None:
+    defaults = resolve_defaults(machine, tool, material, strategy)
+    return slowed_surface_speed(defaults["surface_speed"].final_range, tool, machine)
 
 
 def _doc_range(minimum: float, maximum: float, axial_limit: float) -> Range:

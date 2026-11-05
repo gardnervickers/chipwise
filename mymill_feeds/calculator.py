@@ -230,7 +230,7 @@ def calculate(
         return CalculationOutcome(result=result, error=None, defaults=defaults, request=request,
                                   warnings=tuple(speed_warnings) + tuple(result.warnings))
     except NoValidCutError as exc:
-        return CalculationOutcome(
+        failure = CalculationOutcome(
             result=None,
             error=str(exc),
             defaults=defaults,
@@ -238,6 +238,18 @@ def calculate(
             best_attempt=exc.best_attempt,
             warnings=tuple(speed_warnings),
         )
+    slowed = (None if surface_speed is not None or tool.family in {"drill", "spot_drill"}
+              else slowed_surface_speed(defaults["surface_speed"].final_range, tool, machine))
+    if slowed is None:
+        return failure
+    slow_request = replace(request, constraints=replace(constraints, surface_speed_m_min=slowed))
+    try:
+        result = recommend_cut(slow_request)
+    except NoValidCutError:
+        return failure
+    return CalculationOutcome(result=result, error=None, defaults=defaults, request=slow_request,
+                              warnings=tuple(speed_warnings) + (slowed_speed_warning(slowed, tool, machine),)
+                              + tuple(result.warnings))
 
 
 def resolve_surface_speed(
@@ -255,7 +267,8 @@ def resolve_surface_speed(
     (not milling speeds). Profile milling ranges that a slow spindle cannot
     reach are lowered to the reachable maximum: running a cutter below its
     catalog speed at full chipload is normal practice on low-RPM machines,
-    whereas refusing to calculate is not useful.
+    whereas refusing to calculate is not useful. If no cut fits there,
+    calculate() retries with slowed_surface_speed().
     """
     if surface_speed is not None:
         return surface_speed, []
@@ -286,6 +299,46 @@ def machine_limited_surface_speed(profile_range: Range, tool: ToolProfile, machi
         minimum=min(profile_range.minimum, max_reachable),
         maximum=max(0.001, max_reachable),
     )
+
+
+def slowed_surface_speed(profile_range: Range, tool: ToolProfile, machine: MachineProfile) -> Range | None:
+    """A wider speed range to retry with when no cut fits the machine-limited one.
+
+    When the catalog range is above the spindle's reach, the machine-limited
+    range is pinned at (or just under) the top RPM. In a constant-power band
+    the spindle has more torque as it slows, down to its peak-torque RPM, so a
+    torque- or power-bound cut that fails at the top RPM can still fit a
+    little slower. Slowing below the peak-torque RPM gains no torque, and a
+    spindle without a constant-power band gains nothing, so those get None.
+    Callers use this only after the limited range has failed, which keeps
+    every cut that already solves unchanged.
+    """
+    limited = machine_limited_surface_speed(profile_range, tool, machine)
+    if limited is None:
+        return None
+    floor_rpm = max(machine.min_rpm, _peak_torque_rpm(machine))
+    if floor_rpm >= machine.max_rpm:
+        return None
+    floor = math.pi * tool.diameter_mm * floor_rpm / 1000.0
+    if floor >= limited.minimum:
+        return None
+    return Range(minimum=floor, maximum=limited.maximum)
+
+
+def slowed_speed_warning(slowed: Range, tool: ToolProfile, machine: MachineProfile) -> str:
+    floor_rpm = slowed.minimum * 1000.0 / (math.pi * tool.diameter_mm)
+    return (
+        f"No cut fits at the spindle's top speed of {machine.max_rpm:.0f} rpm, so the speed may drop to "
+        f"{floor_rpm:.0f} rpm ({slowed.minimum:.0f} m/min), where the spindle has more torque. "
+        "The catalog speed is above this spindle's reach either way."
+    )
+
+
+def _peak_torque_rpm(machine: MachineProfile) -> float:
+    """The RPM below which slowing down adds no torque (the lowest range's, with belt ranges)."""
+    if machine.speed_ranges:
+        return min(spindle_range.peak_torque_rpm for spindle_range in machine.speed_ranges)
+    return machine.peak_torque_rpm
 
 
 def _scale_range(value_range: Range, scale: float) -> Range:

@@ -2,13 +2,13 @@
 from __future__ import annotations
 import json, math, sys
 from dataclasses import asdict, replace
-from .calculator import calculate, resolve_defaults
+from .calculator import calculate, resolve_defaults, slowed_speed_warning
 from .models import Range
 from .operation_modes import resolve_operation_mode
 from .cutting_speed import resolve_automatic_surface_speed
 from .ramp_feed import adaptive_ramp_feed
 from .profiles import builtin_override_notes, load_machine_profile, load_material_profile, load_strategy_profile
-from .recipe_cli import _tool_from_record, _default_envelope, _machine_limited_surface_speed, _fusion_preset
+from .recipe_cli import _tool_from_record, _default_envelope, _machine_limited_surface_speed, _slowed_surface_speed, _fusion_preset
 from .tool_values import MissingToolValues, apply_values, report as tool_value_report
 
 from fusion_addins.MymillCuttingData.operation_contract import STRATEGIES as OPERATION_STRATEGIES, DRILL_CYCLES
@@ -249,6 +249,7 @@ def calculate_operation(data):
     if rpm_cap is not None:rpm_cap=positive(rpm_cap,"Maximum RPM")
     raw=data.get("surface_speed_m_min")
     explicit=None
+    slowed=None
     if raw is not None:
         explicit=Range(positive(raw.get("minimum"),"Minimum cutting speed"),positive(raw.get("maximum"),"Maximum cutting speed"))
     if facing or drilling:
@@ -278,6 +279,8 @@ def calculate_operation(data):
         chip=Range(chip.minimum,chip.minimum+(chip.maximum-chip.minimum)*aggression/100)
         speed_machine=replace(machine,max_rpm=min(machine.max_rpm,rpm_cap)) if rpm_cap is not None else machine
         surface=explicit if explicit is not None else _machine_limited_surface_speed(tool,speed_machine,material,strategy)
+        if explicit is None:
+            slowed=_slowed_surface_speed(tool,speed_machine,material,strategy)
     outcome=calculate(machine,tool,material,strategy,doc_mm=doc,woc_mm=woc,
                       surface_speed=surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
                       radial_chip_thinning=mode.radial_chip_thinning)
@@ -286,17 +289,25 @@ def calculate_operation(data):
         # stepdown first (keeping engagement), then engagement. The search
         # maximizes removal rate, so relaxed floors must never apply to cuts the
         # normal envelope can handle, or engagement collapses to the floor.
+        # A spindle that cannot reach catalog speed is pinned at its top RPM;
+        # only when every stage fails there may it slow to its peak-torque RPM.
         light_doc=doc if doc.is_fixed else Range(min(doc.minimum,max(.1,.05*tool.diameter_mm)),doc.maximum)
         light_woc=woc if woc.is_fixed else Range(min(woc.minimum,max(.02,.02*tool.diameter_mm)),woc.maximum)
-        for stage_doc,stage_woc,what in ((light_doc,woc,"stepdown"),(light_doc,light_woc,"stepdown and engagement")):
-            if (stage_doc,stage_woc)==(doc,woc):continue
+        stages=[(light_doc,woc,"stepdown"),(light_doc,light_woc,"stepdown and engagement")]
+        attempts=[(stage_doc,stage_woc,what,surface) for stage_doc,stage_woc,what in stages if (stage_doc,stage_woc)!=(doc,woc)]
+        if slowed is not None:
+            attempts+=[(doc,woc,None,slowed)]+[(stage_doc,stage_woc,what,slowed) for stage_doc,stage_woc,what,_ in attempts]
+        for stage_doc,stage_woc,what,stage_surface in attempts:
             light=calculate(machine,tool,material,strategy,doc_mm=stage_doc,woc_mm=stage_woc,
-                            surface_speed=surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
+                            surface_speed=stage_surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
                             radial_chip_thinning=mode.radial_chip_thinning)
             if light.result is not None:
-                warnings.append(f"No cut fits the normal envelope (stepdown >= {doc.minimum:.2f} mm, engagement >= {woc.minimum:.2f} mm) "
-                                f"within the {outcome.request.constraints.max_deflection_mm:.3f} mm deflection limit; lighter {what} fallback. "
-                                "Consider a shorter or stiffer tool, or a larger roughing deflection allowance.")
+                if what is not None:
+                    warnings.append(f"No cut fits the normal envelope (stepdown >= {doc.minimum:.2f} mm, engagement >= {woc.minimum:.2f} mm) "
+                                    f"within the {outcome.request.constraints.max_deflection_mm:.3f} mm deflection limit; lighter {what} fallback. "
+                                    "Consider a shorter or stiffer tool, or a larger roughing deflection allowance.")
+                if slowed is not None and stage_surface is slowed:
+                    warnings.append(slowed_speed_warning(slowed,tool,speed_machine))
                 outcome=light
                 break
     if outcome.result is None:
