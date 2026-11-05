@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import configparser
+import math
 import os
 import re
 from dataclasses import fields, replace
@@ -104,7 +105,10 @@ def load_machine_profile_from_ini(path: str | Path, calibration_path: str | Path
     max_rpm = parser.getfloat("SPINDLE_0", "output_max_limit", fallback=default_rpm)
     display_feed = parser.getfloat("DISPLAY", "max_linear_velocity", fallback=100.0) * 60.0
     traj_feed = parser.getfloat("TRAJ", "max_linear_velocity", fallback=display_feed / 60.0) * 60.0
-    calibration = load_machine_calibration(calibration_path or default_machine_calibration_path(), max_rpm, default_rpm)
+    calibration_file = Path(calibration_path or default_machine_calibration_path())
+    calibration = load_machine_calibration(calibration_file, max_rpm, default_rpm)
+    measured = _measured_calibration(_load_yaml(calibration_file) if calibration_file.exists() else {},
+                                     f"calibration file {str(calibration_file)!r}")
 
     return MachineProfile(
         name=machine_name,
@@ -122,6 +126,7 @@ def load_machine_profile_from_ini(path: str | Path, calibration_path: str | Path
         torque_scale=float(calibration["torque_scale"]),
         surface_speed_scale=float(calibration["surface_speed_scale"]),
         chipload_scale=float(calibration["chipload_scale"]),
+        **measured,
     )
 
 
@@ -139,7 +144,8 @@ def load_machine_calibration(
         **DEFAULT_MACHINE_SCALES,
         **data,
     }
-    return {key: float(value) for key, value in merged.items()}
+    # energy_factors is a table, read by _measured_calibration.
+    return {key: float(value) for key, value in merged.items() if key != "energy_factors"}
 
 
 def default_constraints(machine: MachineProfile, tool: ToolProfile, material: MaterialProfile) -> tuple[Range, Range]:
@@ -483,7 +489,31 @@ def _build_machine_profile(data: dict[str, Any]) -> MachineProfile:
         max_thrust_n=(None if data.get("max_thrust_n") is None else float(data["max_thrust_n"])),
         speed_ranges=ranges,
         max_accel_mm_s2=(None if data.get("max_accel_mm_s2") is None else float(data["max_accel_mm_s2"])),
+        **_measured_calibration(data, f"machine profile {data['name']!r}"),
     )
+
+
+def _measured_calibration(data: dict[str, Any], where: str) -> dict[str, Any]:
+    """energy_factors and holder_compliance_um_per_n, checked, for MachineProfile."""
+    factors = data.get("energy_factors") or {}
+    if not isinstance(factors, dict):
+        raise ValueError(f"{where}: energy_factors must map material profile names to factors")
+    parsed = []
+    for material, value in factors.items():
+        factor = float(value)
+        if not math.isfinite(factor) or factor <= 0:
+            raise ValueError(f"{where}: energy factor for {material} must be a positive number")
+        parsed.append((str(material), factor))
+    unknown = sorted({name for name, _ in parsed} - set(list_builtin_profiles("materials")))
+    if unknown:
+        raise ValueError(
+            f"{where}: energy_factors names {', '.join(unknown)}, which is not a material profile, so it would "
+            f"never apply. Use one of: {', '.join(list_builtin_profiles('materials'))}."
+        )
+    compliance = float(data.get("holder_compliance_um_per_n", 0.0) or 0.0)
+    if not math.isfinite(compliance) or compliance < 0:
+        raise ValueError(f"{where}: holder_compliance_um_per_n must be zero or more")
+    return {"energy_factors": tuple(sorted(parsed)), "holder_compliance_um_per_n": compliance}
 
 
 def _build_tool_profile(

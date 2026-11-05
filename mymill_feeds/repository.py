@@ -365,6 +365,10 @@ def _machine_to_dict(machine: MachineProfile) -> dict[str, Any]:
         payload["max_thrust_n"] = machine.max_thrust_n
     if machine.max_accel_mm_s2 is not None:
         payload["max_accel_mm_s2"] = machine.max_accel_mm_s2
+    if machine.energy_factors:
+        payload["energy_factors"] = dict(machine.energy_factors)
+    if machine.holder_compliance_um_per_n:
+        payload["holder_compliance_um_per_n"] = machine.holder_compliance_um_per_n
     if machine.speed_ranges:
         payload["speed_ranges"] = [
             {key: value for key, value in asdict(item).items() if value is not None}

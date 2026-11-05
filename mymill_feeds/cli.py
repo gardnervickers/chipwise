@@ -5,10 +5,12 @@ import json
 import sys
 from dataclasses import asdict, replace
 
+from .calibration import DEFAULT_DRIVE_EFFICIENCY, calibrate_deflection, calibrate_power, deflection_report, power_report
 from .engine import NoValidCutError, recommend_cut
 from .models import CutConstraints, RecommendationRequest, Range, ToolProfile
 from .profiles import (
     builtin_override_notes,
+    config_root,
     default_machine_calibration_path,
     default_tool_database_path,
     default_tool_metadata_path,
@@ -88,6 +90,50 @@ def build_parser() -> argparse.ArgumentParser:
     recommend_parser.add_argument("--restarts", type=int, default=48, help="Optimizer restarts.")
     recommend_parser.add_argument("--json", action="store_true", help="Emit JSON instead of human-readable output.")
 
+    power_parser = subparsers.add_parser(
+        "calibrate-power",
+        help="Measured cutting energy for a material, from spindle power read at idle and while cutting.",
+    )
+    power_parser.add_argument("--machine", default="mymill", help="Machine profile the factor is for.")
+    power_parser.add_argument("--material", required=True, help="Material profile name.")
+    power_parser.add_argument("--diameter-mm", type=float, required=True, help="End mill diameter.")
+    power_parser.add_argument("--flutes", type=int, required=True)
+    power_parser.add_argument("--helix-deg", type=float, default=30.0, help="Helix angle (default 30).")
+    power_parser.add_argument("--rpm", type=float, required=True, help="Spindle speed for idle and cutting readings.")
+    power_parser.add_argument("--doc-mm", type=float, required=True, help="Stepdown of the straight cuts.")
+    power_parser.add_argument("--woc-mm", type=float, required=True, help="Width of the straight cuts.")
+    power_parser.add_argument("--idle-w", type=float, required=True, help="Power at the same RPM out of the cut, in W.")
+    power_parser.add_argument(
+        "--cut", action="append", required=True, metavar="FEED:WATTS",
+        help="Feed in mm/min and the power read while cutting, in W. Repeat for each cut.",
+    )
+    power_parser.add_argument(
+        "--efficiency", type=float, default=DEFAULT_DRIVE_EFFICIENCY,
+        help=f"Share of the extra power that reaches the cut (default {DEFAULT_DRIVE_EFFICIENCY}, for a meter on the "
+             "drive's supply; about 0.9 for a drive that reads out its output power).",
+    )
+
+    deflection_parser = subparsers.add_parser(
+        "calibrate-deflection",
+        help="Holder and spindle compliance, from a known side force and the deflection it gives.",
+    )
+    deflection_parser.add_argument("--machine", default="mymill", help="Machine profile the value is for.")
+    deflection_parser.add_argument("--diameter-mm", type=float, required=True)
+    deflection_parser.add_argument("--tool-material", choices=["carbide", "hss"], default="carbide")
+    deflection_parser.add_argument("--stickout-mm", type=float, required=True, help="Tool length out of the holder.")
+    deflection_parser.add_argument("--flute-length-mm", type=float, required=True)
+    deflection_parser.add_argument("--shank-diameter-mm", type=float, help="Defaults to the cutting diameter.")
+    deflection_parser.add_argument("--shoulder-length-mm", type=float)
+    deflection_parser.add_argument(
+        "--load-from-tip-mm", type=float, default=0.0,
+        help="Where the force pulls, measured up from the tip; put the indicator at the tip.",
+    )
+    deflection_parser.add_argument(
+        "--reading", action="append", required=True, metavar="FORCE_N:TIP_MM[:NUT_MM]",
+        help="Side force in N (kg x 9.81), indicator reading at the tip in mm, and optionally at the collet nut. "
+             "Repeat for each force.",
+    )
+
     return parser
 
 
@@ -103,6 +149,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_show_tool(args)
     if args.command == "recommend":
         return _run_recommend(args)
+    if args.command == "calibrate-power":
+        return _run_calibrate_power(args)
+    if args.command == "calibrate-deflection":
+        return _run_calibrate_deflection(args)
     parser.error(f"unsupported command: {args.command}")
     return 2
 
@@ -380,6 +430,62 @@ def _render_text(machine_name: str, tool_name: str, material_name: str, strategy
         lines.extend(["", "Violations"])
         lines.extend(f"  {name}: {value:.4f}" for name, value in sorted(result.violations.items()))
     return "\n".join(lines)
+
+
+def _numbers(text: str, label: str, count: tuple[int, ...]) -> list[float]:
+    try:
+        values = [float(part) for part in text.split(":")]
+    except ValueError:
+        values = []
+    if len(values) not in count:
+        raise ValueError(f"{label} {text!r}: expected {' or '.join(str(n) for n in count)} numbers separated by ':'")
+    return values
+
+
+def _machine_file(name: str) -> str:
+    path = config_root() / "mymill_feeds" / "profiles" / "machines" / f"{name}.yaml"
+    where = str(path) if path.is_file() else f"the '{name}' machine profile"
+    if default_machine_calibration_path().is_file():
+        where += f" (and {default_machine_calibration_path()} if you use --machine-ini)"
+    return where
+
+
+def _run_calibrate_power(args: argparse.Namespace) -> int:
+    try:
+        tool = ToolProfile(
+            name="calibration end mill", tool_material="carbide", diameter_mm=args.diameter_mm, flutes=args.flutes,
+            stickout_mm=args.doc_mm + 3.0 * args.diameter_mm, flute_length_mm=max(args.doc_mm, 2.0 * args.diameter_mm),
+            helix_angle_deg=args.helix_deg,
+        )
+        result = calibrate_power(
+            load_machine_profile(args.machine), load_material_profile(args.material), tool,
+            rpm=args.rpm, doc_mm=args.doc_mm, woc_mm=args.woc_mm, idle_w=args.idle_w,
+            cuts=[tuple(_numbers(cut, "Cut", (2,))) for cut in args.cut], efficiency=args.efficiency,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(power_report(result, machine_file=_machine_file(args.machine)))
+    return 0
+
+
+def _run_calibrate_deflection(args: argparse.Namespace) -> int:
+    try:
+        tool = ToolProfile(
+            name="calibration tool", tool_material=args.tool_material, diameter_mm=args.diameter_mm, flutes=2,
+            stickout_mm=args.stickout_mm, flute_length_mm=args.flute_length_mm,
+            shank_diameter_mm=args.shank_diameter_mm, shoulder_length_mm=args.shoulder_length_mm,
+        )
+        readings = []
+        for text in args.reading:
+            values = _numbers(text, "Reading", (2, 3))
+            readings.append((values[0], values[1], values[2] if len(values) == 3 else None))
+        result = calibrate_deflection(tool, readings, load_from_tip_mm=args.load_from_tip_mm)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(deflection_report(result, machine_file=_machine_file(args.machine)))
+    return 0
 
 
 if __name__ == "__main__":

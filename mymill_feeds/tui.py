@@ -927,7 +927,8 @@ class MachineEditor(BaseEditor):
             surface_speed_scale=_float(self.query_one("#machines-surface-scale", Input).value, "Surface speed scale"),
             chipload_scale=_float(self.query_one("#machines-chipload-scale", Input).value, "Chipload scale"),
             # Fields without form controls are carried over from the saved record.
-            **_preserved(self.repo.get_machine, record_id, ("max_thrust_n", "speed_ranges", "max_accel_mm_s2")),
+            **_preserved(self.repo.get_machine, record_id, ("max_thrust_n", "speed_ranges", "max_accel_mm_s2",
+                                                            "energy_factors", "holder_compliance_um_per_n")),
         )
 
     async def _build_form(self) -> None:

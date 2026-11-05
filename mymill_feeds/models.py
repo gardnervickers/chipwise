@@ -71,6 +71,17 @@ class MachineProfile:
     # Optional axis acceleration, used to report the smallest arc radius at
     # which the programmed feed can actually be held.
     max_accel_mm_s2: float | None = None
+    # Measured on this machine with chipwise calibrate-power and
+    # calibrate-deflection. energy_factors multiply a material's modeled
+    # cutting energy, as (material profile, factor) pairs; materials without
+    # one use 1. holder_compliance_um_per_n is the holder and spindle's give at
+    # the tool, added to the tool's own bending, which the model otherwise
+    # treats as clamped rigidly.
+    energy_factors: tuple[tuple[str, float], ...] = ()
+    holder_compliance_um_per_n: float = 0.0
+
+    def energy_factor(self, material: str) -> float:
+        return dict(self.energy_factors).get(material, 1.0)
 
 
 @dataclass(frozen=True)

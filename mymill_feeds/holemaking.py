@@ -147,7 +147,8 @@ def calculate_tapping(
     # leaves a shallower thread and so a thinner chip on each tooth.
     chip = (nominal_diameter_mm - drill) / 2.0 / (chamfer_threads * tap_flutes)
     chip_factor = max(1.0, (REFERENCE_CHIP_THICKNESS_MM / max(chip, MIN_KIENZLE_CHIP_THICKNESS_MM)) ** material.chip_thickness_exponent)
-    specific_energy = material.unit_power_kw_per_cm3_min * 60000.0 * chip_factor * TOOL_WEAR_POWER_FACTOR
+    specific_energy = (material.unit_power_kw_per_cm3_min * 60000.0 * chip_factor * TOOL_WEAR_POWER_FACTOR
+                       * machine.energy_factor(material.name))
     torque_nm = specific_energy * groove_area * pitch_mm / (2.0 * math.pi) / 1000.0
     available, _power, spindle_range, gap = _spindle_capability(machine, rpm)
     if torque_nm > available:
@@ -252,7 +253,7 @@ def calculate_reaming(
     if feed > machine.max_feed_mm_min:
         violations["feed_max"] = (feed - machine.max_feed_mm_min) / machine.max_feed_mm_min
     mrr = feed * math.pi / 4.0 * (reamer_diameter_mm**2 - pilot_diameter_mm**2) / 1000.0
-    power = mrr * material.unit_power_kw_per_cm3_min * TOOL_WEAR_POWER_FACTOR * (
+    power = mrr * material.unit_power_kw_per_cm3_min * TOOL_WEAR_POWER_FACTOR * machine.energy_factor(material.name) * (
         (REFERENCE_CHIP_THICKNESS_MM / MIN_KIENZLE_CHIP_THICKNESS_MM) ** material.chip_thickness_exponent)
     torque = power * 9549.296585513721 / rpm
     available, spindle_power, spindle_range, gap = _spindle_capability(machine, rpm)

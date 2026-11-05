@@ -143,6 +143,7 @@ def evaluate_cut(
     helix_adjustment = 1.0 if drill_like else 1.0 - (0.01 * (tool.helix_angle_deg - 14.0))
     unit_power_kw_per_cm3 = (
         request.material.unit_power_kw_per_cm3_min * helix_adjustment * chip_factor * TOOL_WEAR_POWER_FACTOR
+        * machine.energy_factor(request.material.name)
     )
     power_kw = mrr_cm3_min * unit_power_kw_per_cm3
 
@@ -162,7 +163,8 @@ def evaluate_cut(
         lag_rad = 2.0 * doc_mm * math.tan(math.radians(tool.helix_angle_deg)) / effective_diameter_mm
         peak_ratio = _peak_to_mean_force_ratio(tool.flutes, tool_engagement_angle, math.degrees(lag_rad))
         peak_force_n = cutting_force_n * peak_ratio * math.hypot(1.0, RADIAL_TO_TANGENTIAL_FORCE_RATIO)
-        deflection_mm = _tip_deflection_mm(tool, peak_force_n, load_from_tip_mm=doc_mm / 2.0)
+        deflection_mm = (_tip_deflection_mm(tool, peak_force_n, load_from_tip_mm=doc_mm / 2.0)
+                         + peak_force_n * machine.holder_compliance_um_per_n / 1000.0)
         bending_stress_mpa = _max_bending_stress_mpa(tool, peak_force_n, load_from_tip_mm=doc_mm / 2.0)
     effective_power_limit_kw = spindle_power_kw * machine.power_scale
 
@@ -620,7 +622,8 @@ def _tip_deflection_mm(tool: ToolProfile, force_n: float, load_from_tip_mm: floa
     (SFDM) to the stickout. The load sits load_from_tip_mm from the tip (the
     centroid of the engaged flute length). With x measured from the holder and
     the load at a = L - c: delta = (F/E) * integral_0^a (a - x)(L - x) / I(x) dx.
-    Holder and collet compliance is not included.
+    Holder and collet compliance is not included here; evaluate_cut adds the
+    machine's measured holder_compliance_um_per_n.
     """
     modulus_n_mm2 = tool.modulus_gpa * 1000.0
     length = tool.stickout_mm

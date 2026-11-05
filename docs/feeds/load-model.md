@@ -12,7 +12,7 @@ This describes how `evaluate_cut` estimates power, torque, cutting force and too
 
 Mean chip thickness for peripheral milling is `fz_actual * (1 - cos phi) / phi` for engagement angle `phi`; for drilling it is `feed_per_rev / lips * sin(point_angle / 2)`.
 
-A tool-wear factor of 1.25 (`TOOL_WEAR_POWER_FACTOR`; Machinery's Handbook W is about 1.1-1.3) is applied to power, so machine limits are checked for a tool part-way through its life. The existing helix heuristic still applies to milling, but no longer to drills.
+A tool-wear factor of 1.25 (`TOOL_WEAR_POWER_FACTOR`; Machinery's Handbook W is about 1.1-1.3) is applied to power, so machine limits are checked for a tool part-way through its life. A machine's measured `energy_factors` multiply each material's energy on top of this (see [calibration](calibration.md)). The existing helix heuristic still applies to milling, but no longer to drills.
 
 Material values from kc1/mc tables (Abellán-Nebot et al. 2025, compiling Sandvik data, via Wikipedia's "Cutting force (machining)") convert as `k(0.1) = kc1 * 0.1^-mc`, `unit power = k(0.1) / 60000`. The bundled stainless profile was corrected from 0.055 to 0.0757 on this basis.
 
@@ -28,7 +28,7 @@ The tool is a stepped cantilever: from the tip, the flute length at 80% of the c
 
     delta = (F / E) * integral_0^a (a - x)(L - x) / I(x) dx,  a = L - DOC/2
 
-with x measured from the holder. Holder and collet compliance is not included and adds to this.
+with x measured from the holder. The holder and spindle are rigid in this model unless the machine sets a measured `holder_compliance_um_per_n`, which adds `F x compliance` (see [calibration](calibration.md)).
 
 ## Roughing and finishing limits
 
