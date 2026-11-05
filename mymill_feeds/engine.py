@@ -115,6 +115,11 @@ def evaluate_cut(
         else math.degrees(math.acos(max(-1.0, min(1.0, 1.0 - (min(woc_mm, tool.diameter_mm) / radius_mm)))))
     )
     rpm = (surface_speed_m_min * 1000.0) / (math.pi * effective_diameter_mm)
+    # A speed held at the spindle's limit converts back to an RPM a rounding
+    # error past it, which the limit check would refuse.
+    for limit_rpm in (machine.min_rpm, machine.max_rpm):
+        if math.isclose(rpm, limit_rpm, rel_tol=1e-9):
+            rpm = limit_rpm
 
     adjusted_chipload_mm = chipload_mm / feed_factor
     if drill_like:

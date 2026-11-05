@@ -65,6 +65,20 @@ def test_rows_name_the_table_they_come_from():
     assert carbide.reference_urls == ("https://www.redlinetools.com/customer/docs/RedLineToolsDrillsTechInfo.pdf",)
 
 
+@pytest.mark.parametrize("diameter,tool_material", [(1.0, "hss"), (2.0, "hss"), (2.0, "carbide")])
+def test_small_drill_runs_at_the_spindles_top_speed(diameter, tool_material):
+    # Its drilling speed is past the spindle's reach, so it is held at the top
+    # RPM, which converts back to an RPM a rounding error past 4250.
+    result = calculate_operation(request("aluminum", diameter=diameter, feed_per_rev=0.03, tool_material=tool_material))
+    assert result["result"]["valid"] and result["preset"]["spindle_speed_rpm"] == 4250
+    machine, strategy = load_machine_profile("mymill"), load_strategy_profile("standard")
+    tool = ToolProfile(name="small", family="drill", tool_material=tool_material, diameter_mm=diameter, flutes=2,
+                       stickout_mm=30.0)
+    outcome = calculate(machine, tool, load_material_profile("aluminum"), strategy, doc_mm=Range.fixed(2 * diameter),
+                        woc_mm=Range.fixed(diameter), restarts=4)
+    assert outcome.error is None and outcome.result.rpm == 4250
+
+
 def test_feed_floor_is_a_two_hundredths_chip_per_lip():
     tool = ToolProfile(name="10 mm", family="drill", tool_material="hss", diameter_mm=10.0, flutes=2, stickout_mm=90.0)
     assert drill_feed_floor(tool) == pytest.approx(0.0467, abs=1e-4)
