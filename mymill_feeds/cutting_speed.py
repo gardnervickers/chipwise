@@ -2,11 +2,11 @@
 from dataclasses import asdict, dataclass
 import math
 from functools import lru_cache
-from importlib import resources
 
 import yaml
 
 from .models import MachineProfile, MaterialProfile, Range, StrategyProfile, ToolProfile
+from .package_files import package_folder
 
 
 class MissingDrillingSpeed(ValueError):
@@ -156,5 +156,5 @@ def resolve_automatic_surface_speed(
 
 @lru_cache(maxsize=1)
 def _generic_drilling_data() -> dict:
-    path = resources.files("mymill_feeds") / "data" / "generic_drilling_speeds.yaml"
+    path = package_folder() / "data" / "generic_drilling_speeds.yaml"
     return yaml.safe_load(path.read_text(encoding="utf-8"))

@@ -4,12 +4,12 @@ import os
 import re
 import tempfile
 from dataclasses import asdict, replace
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from .package_files import package_folder
 from .models import (
     MachineProfile,
     MaterialProfile,
@@ -37,7 +37,7 @@ _KIND_LABELS = {"machines": "machine", "materials": "material", "tool_families":
 
 
 def _builtin_path(kind: str, record_id: str) -> Any:
-    return resources.files("mymill_feeds") / "profiles" / kind / f"{record_id}.yaml"
+    return package_folder() / "profiles" / kind / f"{record_id}.yaml"
 
 
 class RepositoryError(RuntimeError):
@@ -259,7 +259,7 @@ class YamlRepository:
 
     def _list_profiles(self, kind: str) -> list[str]:
         names = {path.stem for path in self._profile_dir(kind).glob("*.yaml")}
-        builtin_dir = resources.files("mymill_feeds") / "profiles" / kind
+        builtin_dir = package_folder() / "profiles" / kind
         if builtin_dir.is_dir():
             names.update(item.name[: -len(".yaml")] for item in builtin_dir.iterdir() if item.name.endswith(".yaml"))
         return sorted(names)

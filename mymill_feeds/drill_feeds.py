@@ -12,11 +12,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from functools import lru_cache
-from importlib import resources
 
 import yaml
 
 from .models import Range, ToolProfile
+from .package_files import package_folder
 
 INCH_MM = 25.4
 # The thinnest drill chip per lip a feed range may reach. Below about this the
@@ -110,5 +110,5 @@ def _interpolated(x: float, xs: list[float], ys: list[float]) -> float:
 
 @lru_cache(maxsize=1)
 def _drill_feed_data() -> dict:
-    path = resources.files("mymill_feeds") / "data" / "generic_drilling_feeds.yaml"
+    path = package_folder() / "data" / "generic_drilling_feeds.yaml"
     return yaml.safe_load(path.read_text(encoding="utf-8"))

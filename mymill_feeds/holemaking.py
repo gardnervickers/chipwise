@@ -8,7 +8,6 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
-from importlib import resources
 
 import yaml
 
@@ -18,6 +17,7 @@ from .engine import (
 from .models import (
     CutConstraints, MachineProfile, MaterialProfile, Range, RecommendationRequest, StrategyProfile, ToolProfile,
 )
+from .package_files import package_folder
 from .path_feed import planar_circular_feed
 
 DEEP_HOLE_REFERENCE = "https://images.toolsid.com/unibit/items/pdf/reference-guide.pdf"
@@ -125,7 +125,7 @@ def pilot_plan(machine: MachineProfile, *, diameter_mm: float, torque_nm: float,
 
 @lru_cache(maxsize=1)
 def _tapping_data() -> dict:
-    path = resources.files("mymill_feeds") / "data" / "tapping_speeds.yaml"
+    path = package_folder() / "data" / "tapping_speeds.yaml"
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 

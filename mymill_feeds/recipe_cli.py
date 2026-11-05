@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .calculator import calculate, machine_limited_surface_speed, resolve_defaults, slowed_surface_speed
 from .fusion_tool_types import DEFAULT_HELIX_ANGLE_DEG, tool_family
 from .models import GeometrySource, Range, ToolProfile
 from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
+
+if TYPE_CHECKING:
+    import argparse
 
 SCHEMA_VERSION = 1
 
@@ -19,6 +21,8 @@ DEFAULT_STRATEGIES = ["adaptive_roughing", "profile_finishing"]
 
 
 def build_parser() -> argparse.ArgumentParser:
+    import argparse  # only the command line needs it; palette runs import this module for its helpers
+
     parser = argparse.ArgumentParser(
         description="Generate mymill feeds/speeds recipes from exported CAM tool-library data."
     )

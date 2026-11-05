@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import configparser
 import math
 import os
 import re
 from dataclasses import fields, replace
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from .package_files import package_folder
 from .models import (
     GeometrySource,
     MachineProfile,
@@ -69,7 +68,7 @@ def default_tool_metadata_path() -> Path:
 
 
 def list_builtin_profiles(kind: str) -> list[str]:
-    base = resources.files("mymill_feeds") / "profiles" / kind
+    base = package_folder() / "profiles" / kind
     names = {path.stem for path in base.iterdir() if path.suffix == ".yaml"}
     external = config_root() / "mymill_feeds" / "profiles" / kind
     names.update(path.stem for path in external.glob("*.yaml"))
@@ -97,6 +96,8 @@ def load_tool_family_profile(name_or_path: str) -> ToolFamilyProfile:
 
 
 def load_machine_profile_from_ini(path: str | Path, calibration_path: str | Path | None = None) -> MachineProfile:
+    import configparser  # only the CLI's --machine-ini path needs it, so palette runs skip the import
+
     parser = configparser.ConfigParser(strict=False)
     parser.read(path)
 
@@ -324,7 +325,7 @@ def _profile_source(kind: str, name_or_path: str) -> Any:
         path = external
     if path.exists():
         return path
-    base = resources.files("mymill_feeds") / "profiles" / kind / f"{name_or_path}.yaml"
+    base = package_folder() / "profiles" / kind / f"{name_or_path}.yaml"
     if not base.is_file():
         available = ", ".join(list_builtin_profiles(kind))
         raise FileNotFoundError(f"unknown {kind[:-1]} profile '{name_or_path}'. Available: {available}")
@@ -389,7 +390,7 @@ def builtin_override_notes(
 
 
 def _override_note(kind: str, profile: Any) -> list[str]:
-    builtin_source = resources.files("mymill_feeds") / "profiles" / kind / f"{profile.name}.yaml"
+    builtin_source = package_folder() / "profiles" / kind / f"{profile.name}.yaml"
     if not builtin_source.is_file():
         return []
     differences = _profile_differences(kind, profile, _load_cached(kind, builtin_source))
