@@ -211,7 +211,12 @@ def _drill_torque_message(machine,tool,best,chip,budget,aggression,pilot=None):
             "To drill it: "+", ".join(steps)+".")
 
 
-def _deflection_message(tool,best,constraints,fixed_engagement):
+def deflection_intensity_scale(aggression):
+    """The intensity's share of the deflection allowance: 0.75x at 0, 1x at 50, 1.25x at 100."""
+    return .75+.5*aggression/100
+
+
+def _deflection_message(tool,best,constraints,fixed_engagement,aggression=100.0):
     """Why no cut fits the deflection limit, by how much, and what would."""
     own=tool.max_deflection_mm
     limit=constraints.max_deflection_mm or own
@@ -220,6 +225,8 @@ def _deflection_message(tool,best,constraints,fixed_engagement):
              else f"the {limit:.3f} mm limit")
     steps=["reduce the operation's stepdown or optimal load" if fixed_engagement else "lower Max stepdown or Max engagement",
            "use a shorter or larger tool",
+           *([f"raise the intensity (it allows {deflection_intensity_scale(100)/deflection_intensity_scale(aggression):.2f}x this deflection at 100)"]
+             if aggression<100 else []),
            "or raise the strategy's deflection_scale" if roughing
            else "or raise the tool's max_deflection_mm (or the strategy's deflection_scale)"]
     return (f"No cut fits: the closest deflects the {tool.diameter_mm:g} mm tool about {best.deflection_mm:.3f} mm, past {allowed}"
@@ -335,7 +342,7 @@ def calculate_operation(data):
         doc=Range.fixed(min(doc_value,doc_cap))
         woc=Range.fixed(min(woc_value,woc_cap))
         warnings.append("Stepdown and WOC come from the operation"+detail+"; roughing keeps the tool below breakage and its deflection "
-                        f"within {strategy.resolved_deflection_scale:g}x the tool's limit.")
+                        f"within {strategy.resolved_deflection_scale*deflection_intensity_scale(aggression):.3g}x the tool's limit.")
     elif data["strategy"] in {"adaptive","adaptive2d"}:
         # Without operation values, keep the search inside 5-25% of diameter so
         # a binding limit cannot turn adaptive clearing into a slot or a skim.
@@ -348,6 +355,8 @@ def calculate_operation(data):
     # The slider expands the chipload and available-load budget within profile limits.
     budget=0.5+0.5*aggression/100
     machine=replace(machine,power_scale=machine.power_scale*budget,torque_scale=machine.torque_scale*budget)
+    # It also moves the deflection allowance: 0.75x at Light, unchanged at 50, 1.25x at Heavy.
+    max_deflection=tool.max_deflection_mm*strategy.resolved_deflection_scale*deflection_intensity_scale(aggression)
     rpm_cap=data.get("rpm_cap")
     if rpm_cap is not None:rpm_cap=positive(rpm_cap,"Maximum RPM")
     raw=data.get("surface_speed_m_min")
@@ -392,7 +401,8 @@ def calculate_operation(data):
             slowed=_slowed_surface_speed(tool,speed_machine,material,strategy)
     outcome=calculate(machine,tool,material,strategy,doc_mm=doc,woc_mm=woc,
                       surface_speed=surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
-                      radial_chip_thinning=mode.radial_chip_thinning,pilot_diameter_mm=pilot)
+                      radial_chip_thinning=mode.radial_chip_thinning,pilot_diameter_mm=pilot,
+                      max_deflection_mm=max_deflection)
     if outcome.result is None and not drilling and not facing:
         # Only when the normal envelope has no valid cut, relax floors in stages:
         # stepdown first (keeping engagement), then engagement. The search
@@ -409,7 +419,7 @@ def calculate_operation(data):
         for stage_doc,stage_woc,what,stage_surface in attempts:
             light=calculate(machine,tool,material,strategy,doc_mm=stage_doc,woc_mm=stage_woc,
                             surface_speed=stage_surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
-                            radial_chip_thinning=mode.radial_chip_thinning)
+                            radial_chip_thinning=mode.radial_chip_thinning,max_deflection_mm=max_deflection)
             if light.result is not None:
                 if what is not None:
                     warnings.append(f"No cut fits the normal envelope (stepdown >= {doc.minimum:.2f} mm, engagement >= {woc.minimum:.2f} mm) "
@@ -426,7 +436,7 @@ def calculate_operation(data):
             raise ValueError(_drill_torque_message(outcome.request.machine,tool,best,chip,budget,aggression,pilot))
         fixed_engagement=bool(doc.is_fixed and woc.is_fixed and engagement)
         if best is not None and "deflection_max" in best.violations:
-            raise ValueError(_deflection_message(tool,best,outcome.request.constraints,fixed_engagement))
+            raise ValueError(_deflection_message(tool,best,outcome.request.constraints,fixed_engagement,aggression))
         if best is not None and fixed_engagement:
             message+=". The operation's stepdown and optimal load are kept as set; reduce them in the operation if this persists."
         raise ValueError(message)
