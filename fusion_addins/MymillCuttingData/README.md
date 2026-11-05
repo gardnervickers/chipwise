@@ -65,6 +65,17 @@ recorded as `user_assumption`; persistence does not validate insert loading.
 Unlinked document copies are not matched to hub tools by name or tool number.
 
 
+Each setup has an **Intensity** slider, and each operation card has its own, on
+the card face. An operation follows its setup until its slider is moved; **Use
+setup** puts it back, and moving the setup's slider leaves operations with their
+own intensity alone. Intensity moves chipload, the power and torque budget (50% to
+100%) and, for milling, the deflection allowance (75% of the tool's at Light, 100%
+at 50%, 125% at Heavy, so results at 50% are as before). Both levels are saved in
+the Fusion document as a `MymillCuttingData/intensity-v1` attribute on the setup
+or operation, so they travel with the file; no attribute means "follow". A value
+changed in the document since the palette last saw it (another computer, undo)
+wins over the palette's copy. Saving waits while the native toolpath editor is open.
+
 The panel calculates valid included operations automatically. Numeric inputs stay
 as drafts while typing and commit on blur or Enter; intensity changes wait for
 idle or slider release. Cards and editable inputs keep their DOM nodes as results

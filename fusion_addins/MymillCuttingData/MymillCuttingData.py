@@ -24,6 +24,7 @@ entry_contract=load_contract("_mymill_entry_context","entry_context.py")
 operation_modes=load_contract("_mymill_operation_modes",root.resolve().parents[1]/"mymill_feeds/operation_modes.py")
 tool_values_contract=load_contract("_mymill_tool_values",root.resolve().parents[1]/"mymill_feeds/tool_values.py")
 tool_store=load_contract("_mymill_tool_store","tool_store.py")
+intensity_store=load_contract("_mymill_intensity_store","intensity_store.py")
 STRATEGIES=operation_contract.STRATEGIES;operation_updates=operation_contract.operation_updates
 apply_parameters=operation_contract.apply_parameters
 apply_cutting_result=operation_contract.apply_cutting_result
@@ -121,7 +122,7 @@ def context(op=None):
     fingerprint=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
     timing=machining_time(cam,op,expressions)
     return {"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"tool":tool,"preset_id":preset.id if preset else None,
-            "insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
+            "insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"intensity":intensity_store.read(op),"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
 
 
 def thread_geometry(op):
@@ -211,7 +212,7 @@ def workspace_snapshot():
     groups={}
     cam=active_cam()
     for setup in cam.setups if cam else []:
-        group={"id":str(setup.operationId),"name":setup.name,"operations":[]}
+        group={"id":str(setup.operationId),"name":setup.name,"intensity":intensity_store.read(setup),"operations":[]}
         groups[str(setup.operationId)]=group
         for op in setup.allOperations:
             if not isinstance(op,adsk.cam.Operation):continue
@@ -342,6 +343,18 @@ class Read(adsk.core.HTMLEventHandler):
                 with insert_metadata.preserve_cutting_parameters([op for _,op in cam_operations()]):
                     saved=insert_metadata.save(op.tool,cam.documentToolLibrary,data["metadata"],data.get("expected"))
                 args.returnData=json.dumps({"metadata":saved,"workspace":workspace_snapshot()});return
+            if args.action=="save_intensity":
+                current_operation()
+                if editor_open:raise ValueError("Intensity saves to the document after the toolpath editor closes")
+                if data.get("document_id")!=document_key():raise ValueError("Document changed; reopen the palette")
+                cam=active_cam()
+                live={str(op.operationId):op for _,op in cam_operations()}
+                live_setups={str(s.operationId):s for s in cam.setups} if cam else {}
+                for rows,entities in ((data.get("setups",[]),live_setups),(data.get("operations",[]),live)):
+                    for row in rows:
+                        entity=entities.get(str(row.get("id")))
+                        if entity is not None:intensity_store.write(entity,row.get("value"))
+                args.returnData=json.dumps({"workspace":workspace_snapshot()});return
             if args.action=="tool_libraries":
                 op=next((op for _,op in cam_operations() if str(op.operationId)==str(data.get("id"))),None)
                 if op is None or not op.tool:raise ValueError("Operation or tool no longer exists")

@@ -133,7 +133,8 @@
   next.defaults={...state.defaults,aggressiveness:defaultLevel};
   for(const key of Object.keys(next.defaults))setInput(next,key,null,true);
   if(isIndexableFace(ctx)){for(const key of ['face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm']){next[key]=state[key];next.overrides[key]=state.overrides?.[key]||false}next.face_limits_material=state.face_limits_material;next.facing_saved_signature=state.facing_saved_signature;next.facing_dirty=state.facing_dirty;next.defaults.max_doc_mm=next.face_max_axial_doc_mm;next.max_doc_mm=next.face_max_axial_doc_mm}
-  next.open=state.open;next.selected=state.selected;return next;
+  // The document's saved intensity is kept, so Apply-free resets still clear it there.
+  next.open=state.open;next.selected=state.selected;if(Object.hasOwn(state,'doc_intensity'))next.doc_intensity=state.doc_intensity;return next;
  }
  function resetSelected(workspace,states,defaultLevel=50){
   const ids=[];for(const ctx of selected(workspace,states)){const id=String(ctx.operation.id);states[id]=reset(ctx,states[id],defaultLevel);ids.push(id)}return ids;
@@ -233,10 +234,26 @@
  function intensityHint(ctx){
   const strategy=ctx.operation?.strategy;
   if(ctx.capabilities?.mode==='baseline')return 'Light runs 50% of the current feeds; Heavy keeps 100%.';
-  if(isIndexableFace(ctx))return 'Moves chipload from your minimum to maximum and the power budget from 50% to 100%.';
-  if(strategy==='face')return 'Moves feed per tooth from 50% to 100% of your maximum, with the power budget.';
+  const bend=' The deflection allowance follows it too: 75% of the tool’s at Light, 100% at 50%, 125% at Heavy.';
+  if(isIndexableFace(ctx))return 'Moves chipload from your minimum to maximum and the power budget from 50% to 100%.'+bend;
+  if(strategy==='face')return 'Moves feed per tooth from 50% to 100% of your maximum, with the power budget.'+bend;
   if(strategy==='drill')return 'Moves feed per rev from 50% to 100% of your maximum, with the power budget.';
-  return 'Moves chipload from the tool minimum to maximum and the power budget from 50% to 100%.';
+  if(strategy==='thread')return 'Moves chipload from the tool minimum to maximum and the power budget from 50% to 100%.';
+  return 'Moves chipload from the tool minimum to maximum and the power budget from 50% to 100%.'+bend;
+ }
+ // Intensity saved in the Fusion document. Each entry has the palette's level and
+ // override flag, the document's value now (a number or null) and the value last
+ // seen there. A document value that changed since last seen (another computer,
+ // undo) wins; otherwise the palette's choice is written to the document.
+ function intensitySync(entry){
+  const doc=Number.isFinite(entry.doc)?entry.doc:null,target=entry.override?entry.level:null;
+  if(entry.seen===undefined){
+   // First sight: a saved value wins; with none, a choice kept only in this palette is saved.
+   if(doc!=null)return {adopt:doc,seen:doc,write:false};
+   return {adopt:undefined,seen:null,write:target!=null};
+  }
+  if(doc!==entry.seen)return {adopt:doc,seen:doc,write:false};
+  return {adopt:undefined,seen:doc,write:target!==doc};
  }
  function strategyLabel(strategy){
   const text=String(strategy||'').replace(/^(.*?)2d$/i,'2D $1').replaceAll('_',' ').trim();
@@ -290,6 +307,6 @@
   if(kind==='angle')return value<90?{value}:{error:true};
   return {value:value*unitScale};
  }
- const api={toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ const api={intensitySync,toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
  if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
 })(typeof window!=='undefined'?window:globalThis);
