@@ -6,7 +6,9 @@ from functools import lru_cache
 from itertools import product
 from dataclasses import replace
 
-from .models import CutConstraints, CutResult, FeedDiagnostics, RecommendationRequest, ToolProfile
+from .models import (
+    ROUGHING_DEFLECTION_WARNING_SCALE, CutConstraints, CutResult, FeedDiagnostics, RecommendationRequest, ToolProfile,
+)
 from .profiles import load_tool_family_profile
 
 TORQUE_CONSTANT = 9549.296585513721
@@ -230,6 +232,16 @@ def evaluate_cut(
         warnings.append(
             f"At {machine.max_accel_mm_s2:.0f} mm/s^2 the machine holds {feed_mm_min:.0f} mm/min only on arcs of "
             f"radius >= {radius_needed:.1f} mm; tighter corners and adaptive arcs will run slower than programmed."
+        )
+    if (constraints.deflection_policy == "report" and not drill_like
+            and deflection_mm > ROUGHING_DEFLECTION_WARNING_SCALE * tool.max_deflection_mm):
+        cap = constraints.max_deflection_mm
+        warnings.append(
+            f"The tool deflects about {deflection_mm:.3f} mm, {deflection_mm / tool.max_deflection_mm:.1f}x its "
+            f"{tool.max_deflection_mm:.3f} mm limit"
+            + (f" (roughing allows up to {cap:.3f} mm)" if cap is not None else "")
+            + ". Leave at least that much stock for finishing, and reduce stepdown or engagement "
+            "if the tool chatters."
         )
     if not drill_like and max_chip_mm < constraints.chipload_mm.minimum * (1.0 - 1e-9):
         warnings.append(
@@ -675,8 +687,8 @@ def _collect_violations(
     if torque_nm > available_torque_nm:
         violations["torque_max"] = (torque_nm - available_torque_nm) / max(available_torque_nm, 1.0)
 
-    max_deflection = constraints.max_deflection_mm or tool.max_deflection_mm
-    if constraints.deflection_policy == "limit" and deflection_mm > max_deflection:
+    max_deflection = _deflection_limit(constraints, tool)
+    if max_deflection is not None and deflection_mm > max_deflection:
         violations["deflection_max"] = (deflection_mm - max_deflection) / max(max_deflection, 1e-6)
 
     if woc_mm > tool.diameter_mm:
@@ -702,7 +714,7 @@ def _constraint_utilization(
     tool: ToolProfile,
 ) -> dict[str, float]:
     machine = request.machine
-    max_deflection = request.constraints.max_deflection_mm or tool.max_deflection_mm
+    max_deflection = _deflection_limit(request.constraints, tool)
 
     utilization = {
         "rpm": max(rpm / max(machine.max_rpm, 1.0), machine.min_rpm / max(rpm, 1.0)),
@@ -710,9 +722,22 @@ def _constraint_utilization(
         "power": power_kw / max(effective_power_limit_kw, 1e-6),
         "torque": torque_nm / max(available_torque_nm, 1e-6),
     }
-    if request.constraints.deflection_policy == "limit":
+    if max_deflection is not None:
         utilization["deflection"] = deflection_mm / max(max_deflection, 1e-6)
     return {name: max(0.0, ratio) for name, ratio in utilization.items()}
+
+
+def _deflection_limit(constraints: CutConstraints, tool: ToolProfile) -> float | None:
+    """The deflection a cut may not exceed, or None.
+
+    "limit" uses the request's max_deflection_mm or the tool's own limit.
+    "report" (roughing) uses only a request value: calculate() passes the
+    tool's limit times the strategy's deflection_scale, 4 for roughing, while
+    a request built without one keeps bending stress as its only load limit.
+    """
+    if constraints.deflection_policy == "limit":
+        return constraints.max_deflection_mm or tool.max_deflection_mm
+    return constraints.max_deflection_mm
 
 
 def _range_violation(name: str, value: float, value_range, violations: dict[str, float]) -> None:
@@ -958,9 +983,9 @@ def _explain_recommendation(request: RecommendationRequest, result: CutResult) -
     add("feed", result.feed_mm_min, None, machine.max_feed_mm_min, "mm/min", "machine")
     add("power", result.power_kw, None, machine.spindle_power_kw * machine.power_scale, "kW", "machine")
     add("torque", result.torque_nm, None, result.available_torque_nm, "N m", "machine_at_recommended_rpm")
-    if constraints.deflection_policy == "limit":
-        add("deflection", result.deflection_mm, None,
-            constraints.max_deflection_mm or tool.max_deflection_mm, "mm",
+    max_deflection = _deflection_limit(constraints, tool)
+    if max_deflection is not None:
+        add("deflection", result.deflection_mm, None, max_deflection, "mm",
             "request" if constraints.max_deflection_mm is not None else "tool")
     stress_limit = _stress_limit(request, tool)
     if stress_limit is not None and result.feed_diagnostics.feed_per_tooth_mm is not None:
@@ -1002,8 +1027,9 @@ def _recommend_workholding(request: RecommendationRequest) -> CutResult:
     force_cap = baseline.cutting_force_n * fraction
     if request.constraints.max_cutting_force_n is not None:
         force_cap = min(force_cap, request.constraints.max_cutting_force_n)
-    original_deflection = request.constraints.max_deflection_mm or request.tool.max_deflection_mm
-    deflection_cap = min(original_deflection, baseline.deflection_mm * fraction)
+    original_deflection = _deflection_limit(request.constraints, request.tool)
+    # Without a deflection limit (roughing built without one), force is the budget.
+    deflection_cap = None if original_deflection is None else min(original_deflection, baseline.deflection_mm * fraction)
     gentle_request = replace(
         normal_request,
         machine=replace(request.machine, max_rpm=min(request.machine.max_rpm, baseline.rpm),

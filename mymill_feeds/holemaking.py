@@ -373,7 +373,7 @@ def calculate_thread_milling(
             constraints=CutConstraints(
                 doc_mm=Range.fixed(length), woc_mm=Range.fixed(woc), surface_speed_m_min=speed,
                 chipload_mm=chip, adaptive=True, radial_chip_thinning=True,
-                max_deflection_mm=tool.max_deflection_mm * strategy.deflection_scale,
+                max_deflection_mm=tool.max_deflection_mm * strategy.resolved_deflection_scale,
             ),
         )
         best = None

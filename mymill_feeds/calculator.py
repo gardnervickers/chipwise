@@ -214,7 +214,7 @@ def calculate(
         chipload_mm=resolved_chipload,
         adaptive=strategy.adaptive,
         plunge_rate_scale=strategy.plunge_rate_scale,
-        max_deflection_mm=(tool.max_deflection_mm * strategy.deflection_scale
+        max_deflection_mm=(tool.max_deflection_mm * strategy.resolved_deflection_scale
                            if max_deflection_mm is None else max_deflection_mm),
         # None takes the strategy's default: on for adaptive and finishing.
         radial_chip_thinning=(strategy.resolved_radial_chip_thinning

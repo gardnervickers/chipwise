@@ -330,7 +330,9 @@ def test_palette_keeps_operation_engagement_for_roughing():
                         "geometry": {"DC": 6.35, "NOF": 3, "LCF": 26, "LB": 28, "SFDM": 6.35, "shoulder-length": 26}}}
     out = calculate_operation(request)
     assert (out["result"]["doc_mm"], out["result"]["woc_mm"]) == (11.44, 1.29)
-    assert "deflection" not in out["result"]["recommendation_diagnostics"]["limits"]
+    # Roughing holds deflection only to 4x the tool's limit.
+    deflection = out["result"]["recommendation_diagnostics"]["limits"]["deflection"]
+    assert deflection["upper"] == pytest.approx(4 * 0.0254) and deflection["value"] <= deflection["upper"]
     capped = calculate_operation({**request, "max_woc_mm": 1.0})
     assert capped["result"]["woc_mm"] == 1.0
 

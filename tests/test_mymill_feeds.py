@@ -289,9 +289,15 @@ def test_a36_hot_rolled_avoids_crawl_feed_for_small_hss_on_pm728vt() -> None:
         doc_mm=1.5,
     )
     assert top.feed_mm_min >= 90.0
-    # Adaptive roughing limits tool breakage, not deflection, so the cut is valid.
-    assert outcome.result is not None and outcome.result.valid
-    assert outcome.result.feed_mm_min >= 90.0
+    # Roughing holds deflection to 4x the tool's 0.015 mm limit, which this
+    # engagement exceeds even at the lowest chipload.
+    assert constraints.max_deflection_mm == pytest.approx(4 * 0.015)
+    assert outcome.result is None and "deflection_max" in outcome.best_attempt.violations
+    # Allowed to deflect, the cut is held only by tool breakage and reaches a non-crawl feed.
+    loose = calculate(machine, tool, material, strategy, doc_mm=Range.fixed(1.5), woc_mm=Range.fixed(0.4),
+                      max_deflection_mm=1.0, seed=7, restarts=64)
+    assert loose.result is not None and loose.result.valid
+    assert loose.result.feed_mm_min >= 90.0
 
 def test_cli_list_tools_includes_live_tool(capsys) -> None:
     exit_code = main(["list-tools"])

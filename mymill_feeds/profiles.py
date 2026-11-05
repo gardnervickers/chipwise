@@ -405,6 +405,7 @@ def _profile_differences(kind: str, ours: Any, builtin: Any) -> list[str]:
     if kind == "strategies":
         # Missing policies are inferred, so compare what applies.
         ours, builtin = (replace(profile, deflection_policy=profile.resolved_deflection_policy,
+                                 deflection_scale=profile.resolved_deflection_scale,
                                  radial_chip_thinning=profile.resolved_radial_chip_thinning)
                          for profile in (ours, builtin))
     differences = []
@@ -556,7 +557,7 @@ def _build_strategy_profile(data: dict[str, Any]) -> StrategyProfile:
         chipload_scale=float(data.get("chipload_scale", 1.0)),
         plunge_rate_scale=float(data.get("plunge_rate_scale", 1.0)),
         description=data.get("description", ""),
-        deflection_scale=float(data.get("deflection_scale", 1.0)),
+        deflection_scale=None if data.get("deflection_scale") is None else float(data["deflection_scale"]),
         deflection_policy=data.get("deflection_policy"),
         radial_chip_thinning=thinning,
     )

@@ -4,6 +4,12 @@ import math
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+# Roughing (the "report" deflection policy) holds tool deflection to this
+# multiple of the tool's max_deflection_mm unless the strategy sets its own
+# deflection_scale, and warns above ROUGHING_DEFLECTION_WARNING_SCALE times it.
+ROUGHING_DEFLECTION_SCALE = 4.0
+ROUGHING_DEFLECTION_WARNING_SCALE = 2.0
+
 
 @dataclass(frozen=True)
 class Range:
@@ -174,7 +180,9 @@ class StrategyProfile:
     description: str = ""
     # Multiplier on the tool's max_deflection_mm. Roughing tolerates more
     # deflection than finishing; an explicit request limit is never scaled.
-    deflection_scale: float = 1.0
+    # None infers ROUGHING_DEFLECTION_SCALE under the "report" policy and 1
+    # under "limit".
+    deflection_scale: float | None = None
     # "limit" or "report"; None infers "limit" for finishing strategies and
     # "report" otherwise, so external profiles without the field behave sensibly.
     deflection_policy: str | None = None
@@ -189,6 +197,12 @@ class StrategyProfile:
         if self.deflection_policy is not None:
             return self.deflection_policy
         return "limit" if "finishing" in self.name else "report"
+
+    @property
+    def resolved_deflection_scale(self) -> float:
+        if self.deflection_scale is not None:
+            return self.deflection_scale
+        return ROUGHING_DEFLECTION_SCALE if self.resolved_deflection_policy == "report" else 1.0
 
     @property
     def resolved_radial_chip_thinning(self) -> bool:
@@ -215,9 +229,12 @@ class CutConstraints:
     # Optional Taylor tool-life floor relative to running at the minimum of
     # the surface-speed range: 0.5 accepts at most halving tool life.
     min_relative_tool_life: float | None = None
-    # "limit": deflection is a hard constraint (finishing, wall accuracy).
-    # "report": deflection is reported only; tool breakage (bending stress) is
-    # the hard limit (roughing).
+    # "limit": max_deflection_mm, or the tool's own limit, is a hard
+    # constraint (finishing, wall accuracy).
+    # "report": tool breakage (bending stress) is the hard limit (roughing),
+    # and deflection is held only to an explicit max_deflection_mm, which
+    # calculate() sets to the tool's limit times the strategy's
+    # deflection_scale.
     deflection_policy: str = "limit"
     # Allowable bending stress at the tool's weakest section; None uses the
     # tool-material default when the policy is "report".

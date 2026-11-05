@@ -6,6 +6,7 @@ chipload_scale: 0.5
 plunge_rate_scale: 0.4
 # Finishing: the tool's max_deflection_mm is a hard limit (wall accuracy).
 deflection_policy: limit
+deflection_scale: 1.0
 # Light finishing walls thin the chip; raise the feed to keep the chipload.
 # Each operation can still turn this off when CAM corrects the feed.
 radial_chip_thinning: true

@@ -212,6 +212,22 @@ def _drill_torque_message(tool,best,chip,budget,aggression):
             "To drill it: "+", ".join(steps)+".")
 
 
+def _deflection_message(tool,best,constraints,fixed_engagement):
+    """Why no cut fits the deflection limit, by how much, and what would."""
+    own=tool.max_deflection_mm
+    limit=constraints.max_deflection_mm or own
+    roughing=constraints.deflection_policy=="report"
+    allowed=(f"roughing's {limit:.3f} mm ({limit/own:g}x the tool's {own:.3f} mm limit)" if roughing and abs(limit-own)>1e-12
+             else f"the {limit:.3f} mm limit")
+    steps=["reduce the operation's stepdown or optimal load" if fixed_engagement else "lower Max stepdown or Max engagement",
+           "use a shorter or larger tool",
+           "or raise the strategy's deflection_scale" if roughing
+           else "or raise the tool's max_deflection_mm (or the strategy's deflection_scale)"]
+    return (f"No cut fits: the closest deflects the {tool.diameter_mm:g} mm tool about {best.deflection_mm:.3f} mm, past {allowed}"
+            +(", and would overload it" if "bending_stress_max" in best.violations else "")
+            +". To cut it: "+", ".join(steps)+".")
+
+
 def calculate_operation(data):
     if data.get("capabilities",{}).get("mode")=="baseline":
         resolve_operation_mode(data.get("strategy", "baseline"), "baseline", "baseline",
@@ -297,7 +313,8 @@ def calculate_operation(data):
         doc_value,woc_value,detail=operation_stepdown_and_woc(engagement,op_context)
         doc=Range.fixed(min(doc_value,doc_cap))
         woc=Range.fixed(min(woc_value,woc_cap))
-        warnings.append("Stepdown and WOC come from the operation"+detail+"; deflection is reported and tool breakage is the limit for roughing.")
+        warnings.append("Stepdown and WOC come from the operation"+detail+"; roughing keeps the tool below breakage and its deflection "
+                        f"within {strategy.resolved_deflection_scale:g}x the tool's limit.")
     elif data["strategy"] in {"adaptive","adaptive2d"}:
         # Without operation values, keep the search inside 5-25% of diameter so
         # a binding limit cannot turn adaptive clearing into a slot or a skim.
@@ -386,12 +403,11 @@ def calculate_operation(data):
         best=outcome.best_attempt
         if drilling and best is not None and "torque_max" in best.violations:
             raise ValueError(_drill_torque_message(tool,best,chip,budget,aggression))
-        if best is not None and doc.is_fixed and woc.is_fixed and engagement:
-            message+=". The operation's stepdown and optimal load are kept as set; reduce them in the operation if this persists."
+        fixed_engagement=bool(doc.is_fixed and woc.is_fixed and engagement)
         if best is not None and "deflection_max" in best.violations:
-            message+=(f". Even the lightest cut deflects the tool about {best.deflection_mm:.3f} mm against its "
-                      f"{outcome.request.constraints.max_deflection_mm:.3f} mm limit: reduce stickout, lower Max stepdown, "
-                      "or raise the tool's max_deflection_mm (or the strategy's deflection_scale) in your configuration.")
+            raise ValueError(_deflection_message(tool,best,outcome.request.constraints,fixed_engagement))
+        if best is not None and fixed_engagement:
+            message+=". The operation's stepdown and optimal load are kept as set; reduce them in the operation if this persists."
         raise ValueError(message)
     result=outcome.result
     warnings.extend(w for w in outcome.warnings if w not in warnings)
