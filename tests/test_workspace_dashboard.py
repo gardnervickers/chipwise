@@ -180,3 +180,13 @@ def test_panel_mode_capabilities_match_engine_tool_family(strategy,kind,flutes,c
 
 def test_live_addin_loads_mode_catalog_without_installed_runtime_config(bridge):
     assert bridge.operation_modes.operation_mode_capabilities("contour2d","flat_endmill")["supported_modes"]==["default","roughing","finishing"]
+
+
+def test_batch_request_merges_saved_and_entered_tool_values(bridge):
+    jobs=[];bridge.start_dashboard_worker=lambda data,action:jobs.append(data)
+    for op in bridge.test_ops:op.strategy="adaptive2d"
+    bridge.context=lambda op:{"fingerprint":"fp","supported":True,"tool":{"guid":"g"},"machine":{"limits":{}},"operation_context":{},"capabilities":{},"tool_values":{"stickout_mm":20,"flutes":3}}
+    args=SimpleNamespace(action="calculate_batch",data=json.dumps({"document_id":"doc","operations":[{"id":"one","revision":"r","settings":{"tool_values":{"stickout_mm":18}}}]}))
+    bridge.Read().notify(args)
+    assert json.loads(args.returnData)=={"started":True}
+    assert jobs[0]["jobs"][0]["request"]["tool_values"]=={"stickout_mm":18,"flutes":3}

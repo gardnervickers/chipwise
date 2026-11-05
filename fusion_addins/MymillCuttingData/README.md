@@ -151,3 +151,27 @@ limits saved for another material, and shows the insert's cutting-edge length wh
 insert information is saved. Copied values are saved for the current material only
 after they pass validation, so check them before Apply. The card's load chip reads
 "Limited by" only at 95% or more of a limit, and "Highest load" below that.
+
+**Missing and assumed tool values.** When a load-model calculation needs a tool
+value the Fusion tool lacks (stickout, flute length, flute count or tool
+material), the card says so ("T22 needs tool data") with an input for each
+value, instead of failing with a generic error. Values the engine only assumed
+(body length used as stickout, the 30 degree helix default) are listed as
+"assumed", with Keep to accept them or an input to replace them. Entered values
+are used at once for every operation with that tool and are remembered in the
+palette until saved.
+
+**Save to tool** writes the entered values to the document tool as the
+`MymillCuttingData/tool-values-v1` attribute (with readback and rollback, and
+operation cutting values preserved), then upserts them into a Fusion tool
+library chosen in the dialog. The list holds every library under the hub,
+cloud, local and network locations; Fusion's sample libraries are left out. It
+preselects the library that holds this tool's Fusion id, otherwise the last
+library saved to. The library tool is matched by Fusion id, then vendor and
+product id, then tool number with the same type, diameter, flutes and flute
+length; when none matches, the document tool is added to the library. The
+library is re-read to confirm the values stuck. If the library write fails the
+document save stands and the failure is reported. Saved values take precedence
+over the tool's own fields in calculations. Not yet verified live in Fusion:
+library listing, the library write and readback, and whether added tools keep
+their attributes.

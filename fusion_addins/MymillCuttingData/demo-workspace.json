@@ -287,7 +287,8 @@
               "Facing uses your explicit starting RPM and feed/tooth, initially the open operation, as upper bounds; insert-specific cutting data is not inferred.",
               "Face-mill load estimate uses the existing generic cutter model; insert geometry is not modeled."
             ]
-          }
+          },
+          "tool_values": {}
         },
         {
           "operation": {
@@ -570,7 +571,50 @@
             "warnings": [
               "missing helix angle; using 30 degrees"
             ]
-          }
+          },
+          "sample_tool_values": [
+            {
+              "key": "stickout_mm",
+              "label": "Stickout",
+              "kind": "length",
+              "status": "missing",
+              "value": 27,
+              "note": "Estimate: the larger of 3 x diameter and 1.5 x flute length"
+            },
+            {
+              "key": "flute_length_mm",
+              "label": "Flute length",
+              "kind": "length",
+              "status": "tool",
+              "value": 18,
+              "note": ""
+            },
+            {
+              "key": "flutes",
+              "label": "Flute count",
+              "kind": "count",
+              "status": "tool",
+              "value": 3,
+              "note": ""
+            },
+            {
+              "key": "tool_material",
+              "label": "Tool material",
+              "kind": "choice",
+              "status": "tool",
+              "value": "carbide",
+              "note": ""
+            },
+            {
+              "key": "helix_angle_deg",
+              "label": "Helix angle",
+              "kind": "angle",
+              "status": "assumed",
+              "value": 30,
+              "note": "Fusion tools have no helix field"
+            }
+          ],
+          "tool_values": {}
         },
         {
           "operation": {
@@ -836,7 +880,50 @@
               "missing helix angle; using 30 degrees",
               "Bore uses a full-width load estimate and the smallest selected cylinder minus radial stock for conservative circular-feed conversion; selected pitch is the Z advance per revolution. Circular feed uses XY center-path conversion; helix engagement and bore stock are not measured."
             ]
-          }
+          },
+          "sample_tool_values": [
+            {
+              "key": "stickout_mm",
+              "label": "Stickout",
+              "kind": "length",
+              "status": "missing",
+              "value": 27,
+              "note": "Estimate: the larger of 3 x diameter and 1.5 x flute length"
+            },
+            {
+              "key": "flute_length_mm",
+              "label": "Flute length",
+              "kind": "length",
+              "status": "tool",
+              "value": 18,
+              "note": ""
+            },
+            {
+              "key": "flutes",
+              "label": "Flute count",
+              "kind": "count",
+              "status": "tool",
+              "value": 3,
+              "note": ""
+            },
+            {
+              "key": "tool_material",
+              "label": "Tool material",
+              "kind": "choice",
+              "status": "tool",
+              "value": "carbide",
+              "note": ""
+            },
+            {
+              "key": "helix_angle_deg",
+              "label": "Helix angle",
+              "kind": "angle",
+              "status": "assumed",
+              "value": 30,
+              "note": "Fusion tools have no helix field"
+            }
+          ],
+          "tool_values": {}
         }
       ]
     },
@@ -1127,7 +1214,8 @@
             "warnings": [
               "Tuning from explicit operation data; cutting force, engagement, power and deflection are not predicted for this geometry. Material does not change these source bounds."
             ]
-          }
+          },
+          "tool_values": {}
         }
       ]
     }

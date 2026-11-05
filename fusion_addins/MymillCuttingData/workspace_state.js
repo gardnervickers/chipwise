@@ -260,6 +260,28 @@
   }
   const p=result.preset;return [p.spindle_speed_rpm,p.cutting_feedrate_mm_min,ctx.operation.strategy==='drill'?null:p.doc_mm,['bore','drill'].includes(ctx.operation.strategy)?null:p.woc_mm];
  }
- const api={facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ function toolReport(ctx,state){
+  // Missing/assumed tool values from the current result, or from the failed attempt that named them.
+  const calculated=ctx.result?.ok&&ctx.result_revision===state.revision;
+  return (calculated?ctx.result.tool_values:state.tool_report)||null;
+ }
+ function unsavedToolValues(ctx,pending={}){const saved=ctx.tool_values||{};return Object.fromEntries(Object.entries(pending||{}).filter(([key,value])=>!Object.is(saved[key],value)))}
+ function toolValueRows(ctx,state,pending={}){
+  // Rows the card asks about: missing, assumed, or entered here but not yet saved to the tool.
+  const unsaved=unsavedToolValues(ctx,pending);
+  return (toolReport(ctx,state)||[]).filter(row=>row.status==='missing'||row.status==='assumed'||Object.hasOwn(unsaved,row.key));
+ }
+ function toolValues(ctx,pending={}){return {...(ctx.tool_values||{}),...(pending||{})}}
+ function missingToolValues(ctx,state){return (toolReport(ctx,state)||[]).some(row=>row.status==='missing')}
+ function parseToolValue(kind,text,unitScale=1){
+  // Lengths arrive in display units and are stored in millimeters; empty clears the entry.
+  const raw=String(text??'').trim();if(!raw)return {clear:true};
+  if(kind==='choice')return ['carbide','hss'].includes(raw)?{value:raw}:{error:true};
+  const value=Number(raw);if(!Number.isFinite(value)||value<=0)return {error:true};
+  if(kind==='count')return Number.isInteger(value)&&value<=64?{value}:{error:true};
+  if(kind==='angle')return value<90?{value}:{error:true};
+  return {value:value*unitScale};
+ }
+ const api={toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
  if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
 })(typeof window!=='undefined'?window:globalThis);

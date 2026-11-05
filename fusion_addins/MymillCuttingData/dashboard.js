@@ -1,15 +1,15 @@
 /* Original setup dashboard; calculations and writes are owned by the local bridge. */
 const W=WorkspaceState,$=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let workspace={setups:[]},states={},setups={},preferences={material:'aluminum',profile:'mymill',machine_overrides:{},defaultLevel:50,regenerate:false},catalog={materials:[],machines:[]},calculating=new Set(),attempts={},lastInputAt=0,dragging=false,renderPending=false,machineDraft=null,machinePending=false,busy=false,queue=new Set(),timer,signature='',demo=!window.adsk&&new URLSearchParams(location.search).has('demo');
-let insertDraft=null,facingSaveBusy=false,layoutSignature='';
+let insertDraft=null,facingSaveBusy=false,layoutSignature='',toolPending={},toolSaveDraft=null;
 const drafts=new Map();
 let units=localStorage.getItem('cutting-data-units')||'mm';
 const scale=()=>units==='mm'?1:25.4,dim=x=>Number.isFinite(+x)?(+x/scale()).toFixed(units==='mm'?3:4).replace(/\.?0+$/,''):'—',feed=x=>Number.isFinite(+x)?(+x/scale()).toFixed(units==='mm'?1:2):'—';
 const allOps=()=>workspace.setups.flatMap(s=>s.operations),view=()=>W.visible(workspace),ops=()=>view().setups.flatMap(s=>s.operations),get=id=>ops().find(c=>String(c.operation.id)===String(id)),group=id=>workspace.setups.find(s=>s.operations.some(c=>String(c.operation.id)===String(id)));
 const storageKey=()=> 'cutting-data-dashboard-v1:'+workspace.document_id;
-function persist(){if(workspace.document_id)localStorage.setItem(storageKey(),JSON.stringify({preferences,states,setups}));}
+function persist(){if(workspace.document_id)localStorage.setItem(storageKey(),JSON.stringify({preferences,states,setups,tool_pending:toolPending}));}
 function status(text){$('status').textContent=text;}
-function loadDocument(d){drafts.clear();layoutSignature='';attempts={};queue.clear();clearTimeout(timer);states={};setups={};try{const saved=JSON.parse(localStorage.getItem('cutting-data-dashboard-v1:'+d.document_id)||'null');if(saved){states=saved.states||{};setups=saved.setups||{};preferences={...preferences,...saved.preferences}}}catch(_){}signature='';}
+function loadDocument(d){drafts.clear();layoutSignature='';attempts={};queue.clear();clearTimeout(timer);states={};setups={};toolPending={};try{const saved=JSON.parse(localStorage.getItem('cutting-data-dashboard-v1:'+d.document_id)||'null');if(saved){states=saved.states||{};setups=saved.setups||{};toolPending=saved.tool_pending||{};preferences={...preferences,...saved.preferences}}}catch(_){}signature='';}
 function theme(){const value=workspace.theme;document.documentElement.classList.toggle('light',value==='light'||value==='classic'||(!value&&!matchMedia('(prefers-color-scheme: dark)').matches));document.documentElement.classList.toggle('dark-gray',value==='dark-gray')}
 function fillSelect(element,rows,value,inherit){element.innerHTML=(inherit?'<option value="">Use shared setting</option>':'')+rows.map(r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>').join('');if(!rows.some(r=>r.id===value)&&value)element.insertAdjacentHTML('beforeend','<option value="'+esc(value)+'">'+esc(value)+'</option>');element.value=value||'';}
 function globals(){
@@ -28,7 +28,7 @@ function snapshot(d){
  for(const c of allOps()){const id=String(c.operation.id);states[id]=W.initial(c,states[id],setupLevel(group(id)?.id));if(W.ensureFacingMaterial(c,states[id],materialFor(group(id)?.id))&&states[id].selected)queue.add(id);if(W.isIndexableFace(c)&&!W.validFacingLimits(states[id]))states[id].open=true;if(states[id].applied&&states[id].applied_fingerprint!==c.fingerprint)states[id].applied=null}
  queueAutomatic();
  $('document-name').textContent=d.document_name||'No CAM document';$('editor-warning').hidden=!d.editing;$('select-all').hidden=!!d.editing;
- const next=JSON.stringify([d.document_id,d.theme,d.editing,d.busy,ops().map(c=>[c.operation.id,c.editing,c.fingerprint,c.can_apply,c.result_revision,c.error,c.insert_metadata,c.facing_metadata])]);
+ const next=JSON.stringify([d.document_id,d.theme,d.editing,d.busy,ops().map(c=>[c.operation.id,c.editing,c.fingerprint,c.can_apply,c.result_revision,c.error,c.insert_metadata,c.facing_metadata,c.tool_values])]);
  if(next!==signature){signature=next;render()}
  if(!busy&&!d.editing&&allOps().some(c=>states[c.operation.id]?.facing_dirty))setTimeout(()=>flushFacingLimits(),800);
  footer();if(d.toolpath_generation&&!d.toolpath_generation.complete)status(`Generating toolpaths: ${d.toolpath_generation.completed}/${d.toolpath_generation.total}.`);if(!busy&&queue.size)schedule();
@@ -53,7 +53,10 @@ function metrics(c,s){
  const big=[[c.capabilities?.css?'RPM cap':'RPM',0],[c.operation.strategy==='drill'?'Plunge · '+feedUnit:'Feed · '+feedUnit,1]].map(([label,i])=>
   '<div class="output"><div class="value">'+(W.changed(was[i],v[i])?'<span class="from" title="Current value in Fusion">'+esc(show(was[i],i))+'</span><span class="arrow" aria-label="changes to">→</span>':'')+'<span class="number">'+show(v[i],i)+'</span>'+delta(was[i],v[i])+'</div><div class="caption">'+esc(label)+'</div></div>').join('');
  const chips=[];
- const notes=calculated?W.warningSummary(c.result.warnings):null,more=notes?.more?notes.more+' more note'+(notes.more===1?'':'s')+' under Adjust':'';
+ const notes=calculated?W.warningSummary(c.result.warnings):null;
+ // Assumed helix and stickout have their own rows with an input; do not repeat them as notes.
+ if(notes&&c.result.tool_values)notes.brief=notes.brief.filter(text=>!['Helix angle assumed.','Verify tool stickout.'].includes(text));
+ const more=notes?.more?notes.more+' more note'+(notes.more===1?'':'s')+' under Adjust':'';
  const noteLine=notes&&(notes.brief.length||more)?'<div class="card-note">'+esc([...notes.brief,more].filter(Boolean).join(' · '))+'</div>':'';
  const passLabel=i=>base?(p[i-2]?.label||''):i===2?(['bore','thread'].includes(c.operation.strategy)?'Pitch':'Stepdown'):(c.operation.strategy==='thread'?'Radial/pass':'WOC');
  for(const i of [2,3])if(v[i]!=null)chips.push('<span class="chip">'+esc(passLabel(i))+' <b>'+show(v[i],i)+'</b>'+(base?'':' '+units)+'</span>');
@@ -109,6 +112,7 @@ function phase(c,s){
  if(queue.has(id))return {kind:'pending',text:dragging?'Adjusting':'Queued',spinner:true};
  if(!c.supported)return {kind:'error',text:'Unavailable'};
  if(bad)return {kind:'error',text:W.isIndexableFace(c)&&!W.validFacingLimits(draftState(c,s))?'Tool data needed':'Check inputs'};
+ if(!c.error&&W.missingToolValues(c,s))return {kind:'error',text:'Tool data needed'};
  if(s.error||c.error)return {kind:'error',text:'Calculation failed'};
  if(s.applied===s.revision)return {kind:'applied',text:workspace.editing?'In open editor':'Applied'};
  if(c.result?.ok&&c.result_revision===s.revision)return {kind:'ready',text:'Ready'};
@@ -178,7 +182,7 @@ function card(c){
  const tool=[c.tool?.['post-process']?.number?'T'+c.tool['post-process'].number:null,Number.isFinite(g.DC*factor)?dim(g.DC*factor)+' '+units:null,g.NOF?g.NOF+'-flute':null,operationLabel(c)].filter(Boolean).join(' · ');
  return '<article class="card" data-card="'+id+'"><div class="card-head"><input aria-label="Include '+esc(c.operation.name)+'" type="checkbox" '+(workspace.editing?'hidden':'')+' data-action="select" data-id="'+id+'" '+(s.selected?'checked':'')+' '+(!c.supported?'disabled':'')+'>'+
  '<div class="title"><div class="opname" title="'+esc(c.operation.name)+'">'+esc(c.operation.name)+'</div><div class="opmeta">'+esc(tool)+'</div></div><div data-phase="'+id+'" role="status"></div></div>'+
- metrics(c,s)+'<div class="notice error" data-error="'+id+'" role="alert" hidden></div>'+
+ metrics(c,s)+'<div class="tool-values" data-tool-values="'+id+'"></div><div class="notice error" data-error="'+id+'" role="alert" hidden></div>'+
  '<div class="card-actions"><button class="details-button" data-action="details" data-id="'+id+'" aria-expanded="'+!!s.open+'" aria-label="Adjust '+esc(c.operation.name)+'">Adjust</button><span data-cycle="'+id+'"></span><button class="apply-one" data-action="apply" data-id="'+id+'" disabled>Apply</button></div>'+
  '<div class="op-details" data-detail="'+id+'" '+(!s.open?'hidden':'')+'>'+detailControls(c,s)+'</div></article>';
 }
@@ -214,9 +218,11 @@ function updateCards(){
   article.hidden=!!preferences.attention_only&&!workspace.editing&&!s.open&&!needsAttention(c,s);
   setHtml(article.querySelector('[data-phase]'),phaseHtml(c,s));
 
-  const values=document.createElement('div');values.innerHTML=metrics(c,s);const metric=article.querySelector('.metrics');if(metric.innerHTML!==values.firstElementChild.innerHTML)metric.innerHTML=values.firstElementChild.innerHTML;
+  const fresh=document.createElement('div');fresh.innerHTML=metrics(c,s);const metric=article.querySelector('.metrics');if(metric.innerHTML!==fresh.firstElementChild.innerHTML)metric.innerHTML=fresh.firstElementChild.innerHTML;
   // While fields are invalid the status pill already says so; a stale validation error would repeat it.
-  const error=article.querySelector('[data-error]');error.textContent=(Object.keys(invalid).length&&!c.error?'':s.error)||c.error||(!c.supported?c.capabilities?.reason:'')||'';error.hidden=!error.textContent;
+  const values=article.querySelector('[data-tool-values]');if(!(values.contains(document.activeElement)&&document.activeElement.matches('input,select')))setHtml(values,toolValuesHtml(c,s));
+  // The tool-data rows already name what is missing; a repeated error line would only restate them.
+  const error=article.querySelector('[data-error]');error.textContent=((Object.keys(invalid).length||W.missingToolValues(c,s))&&!c.error?'':s.error)||c.error||(!c.supported?c.capabilities?.reason:'')||'';error.hidden=!error.textContent;
   const retry=article.querySelector('[data-action="calculate"]');retry.hidden=p.text!=='Calculation failed'||!c.supported;retry.disabled=busy;
   const detail=article.querySelector('[data-detail]');detail.hidden=!s.open;const toggle=article.querySelector('[data-action="details"]');toggle.textContent=s.open?'Done':'Adjust';toggle.classList.toggle('open',!!s.open);toggle.setAttribute('aria-expanded',!!s.open);
   const selected=article.querySelector('[data-action="select"]');selected.checked=!!s.selected;
@@ -306,7 +312,7 @@ function commitInput(el){
  if(changed)change([id]);else {render();schedule()}
 }
 
-function validate(c,s){const request=W.settings(c,s,preferences,{material:materialFor(group(c.operation.id)?.id)});if(!request.material)throw Error('Choose a setup material.');if(hasDraft(c.operation.id))throw Error('Finish editing the input.');if(Object.keys(W.invalidFields(c,s)).length)throw Error('Fill in the required fields highlighted in red.');return request}
+function validate(c,s){const request=W.settings(c,s,preferences,{material:materialFor(group(c.operation.id)?.id)});if(!request.material)throw Error('Choose a setup material.');if(hasDraft(c.operation.id))throw Error('Finish editing the input.');if(Object.keys(W.invalidFields(c,s)).length)throw Error('Fill in the required fields highlighted in red.');request.tool_values=W.toolValues(c,toolPending[c.tool?.guid]);return request}
 async function bridge(action,data={}){if(demo)return demoBridge(action,data);if(!window.adsk)throw Error('Fusion bridge unavailable.');const r=JSON.parse(await adsk.fusionSendData(action,JSON.stringify(data)));if(r.error)throw Error(r.error);return r}
 async function read(){try{snapshot(await bridge('workspace'));globals()}catch(e){status(e.message)}}
 async function calculate(ids,force=false){if(facingSaveBusy){ids.forEach(id=>queue.add(String(id)));clearTimeout(timer);timer=setTimeout(()=>schedule(),200);return}await flushFacingLimits();if(busy){ids.forEach(id=>queue.add(String(id)));return}const selected=[];for(const id of ids){const c=get(id),s=states[id];if(!c?.supported||!s||(!force&&!W.needsCalculation(c,s)))continue;try{selected.push({id:String(id),revision:s.revision,settings:validate(c,s)})}catch(e){s.error=e.message;s.open=true}}if(!selected.length){render();return}for(const row of selected)attempts[row.id]=W.attemptKey(get(row.id),states[row.id]);busy=true;calculating=new Set(selected.map(r=>r.id));render();status('Calculating '+selected.length+' operation'+(selected.length===1?'':'s')+'…');try{await bridge('calculate_batch',{document_id:workspace.document_id,operations:selected})}catch(e){busy=false;calculating.clear();status(e.message);render()}}
@@ -332,7 +338,7 @@ async function apply(ids){
  }
 }
 
-function receive(action,data){if(action==='workspace')snapshot(data);if(action==='catalog'){$('configure-machine').disabled=false;if(data.ok){catalog=data.catalog;globals();render();if(machinePending){machinePending=false;openMachine()}}else {machinePending=false;status(data.error)}}if(action==='batch_result'){busy=false;calculating.clear();if(data.error)status(data.error);else {for(const r of data.results||[]){const s=states[r.id];if(s&&s.revision===r.revision&&!r.payload.ok)s.error=r.payload.error}status('Calculation complete. Review each recipe before Apply.')}render();if(queue.size)schedule()}if(action==='save_machine'){if(data.ok){catalog=data.catalog;preferences.machine_overrides={};$('machine-config').close();change(allOps().map(c=>String(c.operation.id)));status('Machine configuration saved.')}else $('machine-error').textContent=data.error;$('machine-save').disabled=false}if(action==='error')status(data.error)}
+function receive(action,data){if(action==='workspace')snapshot(data);if(action==='catalog'){$('configure-machine').disabled=false;if(data.ok){catalog=data.catalog;globals();render();if(machinePending){machinePending=false;openMachine()}}else {machinePending=false;status(data.error)}}if(action==='batch_result'){busy=false;calculating.clear();if(data.error)status(data.error);else {for(const r of data.results||[]){const s=states[r.id];if(s&&s.revision===r.revision){s.tool_report=r.payload.ok?null:r.payload.tool_values||null;if(!r.payload.ok)s.error=r.payload.error}}persist();status('Calculation complete. Review each recipe before Apply.')}render();if(queue.size)schedule()}if(action==='save_machine'){if(data.ok){catalog=data.catalog;preferences.machine_overrides={};$('machine-config').close();change(allOps().map(c=>String(c.operation.id)));status('Machine configuration saved.')}else $('machine-error').textContent=data.error;$('machine-save').disabled=false}if(action==='error')status(data.error)}
 window.fusionJavaScriptHandler={handle(action,data){try{receive(action,JSON.parse(data))}catch(e){status(e.message)}return 'OK'}};
 $('operations').addEventListener('input',e=>{
  if(e.target.dataset.setupField==='intensity'){setHtml(document.querySelector('[data-setup-level="'+e.target.dataset.setup+'"]'),e.target.value+'%');return}
@@ -402,7 +408,7 @@ $('apply-selected').onclick=()=>apply(W.selected(workspace,states).map(c=>String
 $('select-all').onclick=()=>{const list=ops().filter(c=>c.supported),value=!list.every(c=>states[c.operation.id].selected);list.forEach(c=>{states[c.operation.id].selected=value;if(!value)queue.delete(String(c.operation.id))});persist();queueAutomatic();render();schedule()};
 document.querySelectorAll('[data-unit]').forEach(b=>b.onclick=()=>{if(b.dataset.unit===units)return;if(drafts.size){status('Finish editing the input before changing units.');return}units=b.dataset.unit;localStorage.setItem('cutting-data-units',units);globals();render()});
 let demoWorkspace;
-async function demoBridge(action,data){if(action==='save_facing_limits'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)(c.facing_metadata||={})[data.material]=data.limits;return {limits:data.limits,workspace:demoWorkspace}}if(action==='save_insert'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)c.insert_metadata=data.metadata;return {metadata:data.metadata,workspace:demoWorkspace}}if(action==='workspace')return demoWorkspace;if(action==='catalog'){receive('catalog',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='save_machine'){const m=demoWorkspace.catalog.machines.find(m=>m.id===data.id);Object.assign(m,data.values);receive('save_machine',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='calculate_batch'){demoWorkspace.busy=true;setTimeout(()=>{const results=[];for(const job of data.operations){const ctx=get(job.id),r=JSON.parse(JSON.stringify(ctx.sample_result)),f=.5+.5*job.settings.aggressiveness/100;if(r.mode==='baseline'){r.display.feeds.forEach(p=>p.value*=f);r.display.passes.forEach(p=>p.value=job.settings.pass_values[p.name]||p.value)}else{r.preset.cutting_feedrate_mm_min*=f;r.preset.doc_mm=Math.min(r.preset.doc_mm,job.settings.max_doc_mm);r.preset.woc_mm=Math.min(r.preset.woc_mm,job.settings.max_woc_mm)}ctx.result=r;ctx.result_revision=job.revision;ctx.can_apply=true;results.push({id:job.id,revision:job.revision,payload:r})}demoWorkspace.busy=false;receive('batch_result',{ok:true,results});snapshot(demoWorkspace)},250);return {started:true}}if(action==='apply_batch'){const results=[];for(const row of data.operations){const ctx=get(row.id);const r=ctx.result;if(r.mode==='baseline'){ctx.capabilities.feeds.forEach(p=>{const f=r.display.feeds.find(f=>f.name===p.name);if(f){p.display_value=f.value;p.value=p.unit_type===1?f.value/10:f.value}});ctx.capabilities.passes.forEach(p=>{const v=r.display.passes.find(v=>v.name===p.name);if(v){p.display_value=v.value;p.value=v.value/10}});if(ctx.capabilities.speed)ctx.capabilities.speed.value=r.display.rpm}else{ctx.parameters.tool_spindleSpeed.value=r.preset.spindle_speed_rpm;ctx.parameters.tool_feedCutting.value=r.preset.cutting_feedrate_mm_min;const name=ctx.operation.strategy==='bore'?'threadPitch':'maximumStepdown';ctx.parameters[name].mm=r.preset.doc_mm;const width=ctx.operation.strategy==='face'?'stepover':'optimalLoad';ctx.parameters[width].mm=r.preset.woc_mm}ctx.fingerprint+='-applied';ctx.can_apply=false;ctx.result=null;results.push({id:row.id,applied:true})}return {results,workspace:demoWorkspace}}return {}}
+async function demoBridge(action,data){if(action==='tool_libraries')return {libraries:[{url:'hub:/Shop/mymill rack',name:'mymill rack',location:'Hub',folder:'Shop'},{url:'hub:/Shop/Borrowed',name:'Borrowed',location:'Hub',folder:'Shop'},{url:'local:/Local tools',name:'Local tools',location:'Local',folder:''}],source_url:get(data.id)?.tool?.guid==='demo-t22'?'hub:/Shop/mymill rack':null};if(action==='save_tool_values'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid){c.tool_values={...(c.tool_values||{}),...data.values};c.fingerprint+='-tool';c.result=null}return {values:data.values,library:data.library_url?{ok:true,url:data.library_url,name:data.library_url.split('/').pop(),action:'updated'}:null,workspace:demoWorkspace}}if(action==='save_facing_limits'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)(c.facing_metadata||={})[data.material]=data.limits;return {limits:data.limits,workspace:demoWorkspace}}if(action==='save_insert'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)c.insert_metadata=data.metadata;return {metadata:data.metadata,workspace:demoWorkspace}}if(action==='workspace')return demoWorkspace;if(action==='catalog'){receive('catalog',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='save_machine'){const m=demoWorkspace.catalog.machines.find(m=>m.id===data.id);Object.assign(m,data.values);receive('save_machine',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='calculate_batch'){demoWorkspace.busy=true;setTimeout(()=>{const results=[];for(const job of data.operations){const ctx=get(job.id),r=JSON.parse(JSON.stringify(ctx.sample_result)),f=.5+.5*job.settings.aggressiveness/100;if(ctx.sample_tool_values){const entered=job.settings.tool_values||{},report=ctx.sample_tool_values.map(row=>Object.hasOwn(entered,row.key)?{...row,status:'entered',value:entered[row.key]}:row),missing=report.filter(row=>row.status==='missing');if(missing.length){results.push({id:job.id,revision:job.revision,payload:{ok:false,error:toolName(ctx)+' has no '+missing.map(row=>row.label.toLowerCase()).join(' and ')+'. Enter it on the card to calculate.',tool_values:report}});continue}r.tool_values=report}if(r.mode==='baseline'){r.display.feeds.forEach(p=>p.value*=f);r.display.passes.forEach(p=>p.value=job.settings.pass_values[p.name]||p.value)}else{r.preset.cutting_feedrate_mm_min*=f;r.preset.doc_mm=Math.min(r.preset.doc_mm,job.settings.max_doc_mm);r.preset.woc_mm=Math.min(r.preset.woc_mm,job.settings.max_woc_mm)}ctx.result=r;ctx.result_revision=job.revision;ctx.can_apply=true;results.push({id:job.id,revision:job.revision,payload:r})}demoWorkspace.busy=false;receive('batch_result',{ok:true,results});snapshot(demoWorkspace)},250);return {started:true}}if(action==='apply_batch'){const results=[];for(const row of data.operations){const ctx=get(row.id);const r=ctx.result;if(r.mode==='baseline'){ctx.capabilities.feeds.forEach(p=>{const f=r.display.feeds.find(f=>f.name===p.name);if(f){p.display_value=f.value;p.value=p.unit_type===1?f.value/10:f.value}});ctx.capabilities.passes.forEach(p=>{const v=r.display.passes.find(v=>v.name===p.name);if(v){p.display_value=v.value;p.value=v.value/10}});if(ctx.capabilities.speed)ctx.capabilities.speed.value=r.display.rpm}else{ctx.parameters.tool_spindleSpeed.value=r.preset.spindle_speed_rpm;ctx.parameters.tool_feedCutting.value=r.preset.cutting_feedrate_mm_min;const name=ctx.operation.strategy==='bore'?'threadPitch':'maximumStepdown';ctx.parameters[name].mm=r.preset.doc_mm;const width=ctx.operation.strategy==='face'?'stepover':'optimalLoad';ctx.parameters[width].mm=r.preset.woc_mm}ctx.fingerprint+='-applied';ctx.can_apply=false;ctx.result=null;results.push({id:row.id,applied:true})}return {results,workspace:demoWorkspace}}return {}}
 async function init(){theme();if(demo){$('demo-banner').hidden=false;demoWorkspace=await(await fetch('demo-workspace.json')).json()}await read();await bridge('catalog').catch(e=>status(e.message));status(demo?'Interaction preview · no Fusion changes.':'Calculations update automatically. Apply writes the ready values to Fusion.');setInterval(()=>{if(!demo&&!busy)read()},2500)}init();
 
 const insertFields={manufacturer:['Manufacturer','text'],part_number:['Part number','text'],grade:['Grade','text'],entering_angle_deg:['Entering angle · degrees','number'],nose_radius_mm:['Nose radius · mm','number'],cutting_edge_length_mm:['Cutting edge length · mm','number']};
@@ -429,3 +435,81 @@ async function flushFacingLimits(){
   }
  }finally{facingSaveBusy=false}
 }
+
+// Missing and assumed tool values: named on the card with an input, used right away
+// for every operation with that tool, and kept by "Save to tool".
+function toolName(c){const n=c.tool?.['post-process']?.number;return n?'T'+n:(c.tool?.description||'This tool')}
+function toolValueText(row,value){if(value==null||value==='')return '';if(row.kind==='length')return fieldText(value,'length');if(row.kind==='choice')return value==='hss'?'HSS':value==='carbide'?'Carbide':String(value);return String(+(+value).toFixed(2))}
+function toolValueWithUnit(row,value){const text=toolValueText(row,value);return !text?'':row.kind==='length'?text+' '+units:row.kind==='angle'?text+'°':row.kind==='count'?text+' flutes':text}
+function toolValueInput(c,row,own,value){
+ const id=String(c.operation.id),bad=row.status==='missing'&&!own,attrs=' data-tool-value="'+esc(row.key)+'" data-kind="'+esc(row.kind)+'" data-id="'+esc(id)+'" aria-label="'+esc(row.label+' for '+toolName(c))+'" aria-invalid="'+bad+'"';
+ if(row.kind==='choice')return '<select'+attrs+'><option value="">'+(row.status==='missing'?'Choose…':'Assumed: '+esc(toolValueText(row,row.value)))+'</option>'+['carbide','hss'].map(m=>'<option value="'+m+'" '+(value===m?'selected':'')+'>'+(m==='hss'?'HSS':'Carbide')+'</option>').join('')+'</select>';
+ const hint=row.value==null?'Required':(row.status==='missing'?'e.g. ':'')+toolValueText(row,row.value);
+ return '<input type="text" inputmode="decimal" autocomplete="off" spellcheck="false"'+attrs+' placeholder="'+esc(hint)+'" value="'+esc(own?toolValueText(row,value):'')+'">';
+}
+function toolValuesHtml(c,s){
+ const pending=toolPending[c.tool?.guid]||{},rows=c.supported?W.toolValueRows(c,s,pending):[];if(!rows.length)return '';
+ const id=String(c.operation.id),missing=rows.some(r=>r.status==='missing'),unsaved=Object.keys(W.unsavedToolValues(c,pending)).length;
+ if(!missing&&!unsaved&&!s.tool_values_open)return '<button type="button" class="tv-summary" data-action="toggle-tool-values" data-id="'+esc(id)+'" title="Values the calculator assumed for '+esc(toolName(c))+'; review to keep or replace them">Assumed: '+esc(rows.map(r=>r.label+' '+toolValueWithUnit(r,r.value)).join(' · '))+'</button>';
+ const body=rows.map(r=>{
+  const own=Object.hasOwn(pending,r.key),[text,tone]=own?['not saved','warn']:r.status==='missing'?['needed','bad']:['assumed','dim'];
+  const keep=r.status==='assumed'&&!own&&r.value!=null?'<button type="button" class="quiet tv-keep" data-action="keep-tool-value" data-id="'+esc(id)+'" data-key="'+esc(r.key)+'" title="Use the assumed value as this tool\'s value">Keep</button>':'';
+  return '<div class="tv-row"'+(r.note?' title="'+esc(r.note)+'"':'')+'><span class="tv-label">'+esc(r.label+(r.kind==='length'?' · '+units:r.kind==='angle'?' · °':''))+'</span>'+toolValueInput(c,r,own,pending[r.key])+'<span class="tv-badge '+tone+'">'+text+'</span>'+keep+'</div>';
+ }).join('');
+ const head=missing?toolName(c)+' needs tool data':toolName(c)+' tool data';
+ const action=unsaved?'<button type="button" class="apply-one" data-action="save-tool" data-id="'+esc(id)+'"'+(workspace.editing?' disabled title="Close the toolpath editor first"':'')+'>Save to tool…</button><span class="hint">Used now for every operation with '+esc(toolName(c))+'.</span>'
+  :'<span class="hint">'+(missing?'Entered values are used right away for every operation with this tool.':'Keep or replace each assumed value, then save it to the tool.')+'</span>'+(!missing?'<button type="button" class="quiet" data-action="toggle-tool-values" data-id="'+esc(id)+'">Hide</button>':'');
+ return '<div class="tv-head">'+esc(head)+'</div>'+body+'<div class="tv-actions">'+action+'</div>';
+}
+function setToolValue(c,key,result){
+ const guid=c.tool?.guid;if(!guid)return;const pending=toolPending[guid]||(toolPending[guid]={});
+ if(result.clear){if(!Object.hasOwn(pending,key))return;delete pending[key]}else{if(Object.is(pending[key],result.value))return;pending[key]=result.value}
+ if(!Object.keys(pending).length)delete toolPending[guid];
+ const id=String(c.operation.id);if(states[id])states[id].tool_values_open=true;
+ change(allOps().filter(o=>o.tool?.guid===guid&&o.supported).map(o=>String(o.operation.id)));
+}
+$('operations').addEventListener('change',e=>{
+ const el=e.target;if(!el.dataset.toolValue)return;const c=get(el.dataset.id);if(!c)return;
+ const result=W.parseToolValue(el.dataset.kind,el.value,scale());
+ if(result.error){el.setAttribute('aria-invalid','true');status(el.dataset.kind==='count'?'Enter a whole number of flutes.':el.dataset.kind==='angle'?'Enter a helix angle below 90°.':'Enter a positive length.');return}
+ setToolValue(c,el.dataset.toolValue,result);
+});
+$('operations').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.dataset.toolValue){e.preventDefault();e.target.blur()}});
+$('operations').addEventListener('click',e=>{
+ const b=e.target.closest('button[data-action]');if(!b)return;const id=b.dataset.id,c=get(id),s=states[id];if(!c||!s)return;
+ if(b.dataset.action==='toggle-tool-values'){s.tool_values_open=!s.tool_values_open;persist();updateCards()}
+ if(b.dataset.action==='keep-tool-value'){const row=(W.toolReport(c,s)||[]).find(r=>r.key===b.dataset.key);if(row&&row.value!=null)setToolValue(c,row.key,{value:row.value})}
+ if(b.dataset.action==='save-tool')openToolSave(id);
+});
+function libraryLabel(l){return (l.folder?l.folder+' / ':'')+l.name}
+async function openToolSave(id){
+ const c=get(id),guid=c?.tool?.guid,values=W.unsavedToolValues(c||{},toolPending[guid]);if(!c||!Object.keys(values).length)return;
+ const rows=Object.entries(values).map(([key,value])=>{const row=(W.toolReport(c,states[id])||[]).find(r=>r.key===key)||{key,label:key,kind:key.endsWith('_mm')?'length':key==='flutes'?'count':key==='tool_material'?'choice':'angle'};return '<li><span>'+esc(row.label)+'</span><b>'+esc(toolValueWithUnit(row,value))+'</b></li>'}).join('');
+ toolSaveDraft={id:String(id),tool_guid:guid,values,expected:c.tool_values||{}};
+ $('tool-save-description').textContent=toolName(c)+(c.tool?.description?' · '+c.tool.description:'');$('tool-save-values').innerHTML=rows;
+ const select=$('tool-save-library');select.innerHTML='<option value="">Loading libraries…</option>';select.disabled=true;$('tool-save-hint').textContent='';
+ $('tool-save-error').textContent=workspace.editing?'Finish the toolpath editor before saving to the tool.':'';$('tool-save-submit').disabled=true;$('tool-save').showModal();
+ try{
+  const r=await bridge('tool_libraries',{id:String(id)});if(toolSaveDraft?.id!==String(id))return;
+  const libraries=r.libraries||[],has=url=>libraries.some(l=>l.url===url);
+  const groups=[...new Set(libraries.map(l=>l.location))].map(location=>'<optgroup label="'+esc(location)+'">'+libraries.filter(l=>l.location===location).map(l=>'<option value="'+esc(l.url)+'">'+esc(libraryLabel(l))+(l.url===r.source_url?' (this tool’s library)':'')+'</option>').join('')+'</optgroup>').join('');
+  select.innerHTML=groups+'<option value="">Only this document</option>';
+  const chosen=has(r.source_url)?r.source_url:has(preferences.last_library_url)?preferences.last_library_url:libraries[0]?.url||'';select.value=chosen;
+  $('tool-save-hint').textContent=(chosen&&chosen===r.source_url?'Preselected: the library this tool came from. ':chosen&&chosen===preferences.last_library_url?'Preselected: the library you saved to last. ':'')+'Saved on this document’s tool too. If the library doesn’t have this tool, it is added.';
+  if(!libraries.length)$('tool-save-hint').textContent='No writable tool libraries found; the values will be saved on this document’s tool only.';
+ }catch(error){select.innerHTML='<option value="">Only this document</option>';$('tool-save-hint').textContent='Tool libraries could not be listed: '+error.message}
+ select.disabled=false;$('tool-save-submit').disabled=!!workspace.editing;
+}
+$('tool-save-cancel').onclick=()=>{toolSaveDraft=null;$('tool-save').close()};
+$('tool-save-library').onchange=()=>{$('tool-save-hint').textContent=$('tool-save-library').value?'Saved on this document’s tool too. If the library doesn’t have this tool, it is added.':'Saved on this document’s tool only; other jobs will not see it.'};
+$('tool-save-form').onsubmit=async e=>{
+ e.preventDefault();const draft=toolSaveDraft;if(!draft)return;const url=$('tool-save-library').value,name=$('tool-save-library').selectedOptions[0]?.textContent||'';
+ $('tool-save-submit').disabled=true;$('tool-save-error').textContent='';
+ try{
+  const r=await bridge('save_tool_values',{document_id:workspace.document_id,id:draft.id,tool_guid:draft.tool_guid,values:draft.values,expected:draft.expected,library_url:url||null});
+  const pending=toolPending[draft.tool_guid]||{};for(const [key,value] of Object.entries(draft.values))if(Object.is(pending[key],value))delete pending[key];if(!Object.keys(pending).length)delete toolPending[draft.tool_guid];
+  if(url&&r.library?.ok)preferences.last_library_url=url;
+  toolSaveDraft=null;$('tool-save').close();persist();snapshot(r.workspace);
+  const lib=r.library;status(!lib?'Saved on this document’s tool only. Recalculating.':lib.ok?'Saved on this document’s tool and '+(lib.action==='added'?'added to ':'in ')+(lib.name||name)+'. Recalculating.':'Saved on this document’s tool, but '+(lib.name||name)+' was not updated: '+lib.error);
+ }catch(error){$('tool-save-error').textContent=error.message;$('tool-save-submit').disabled=false}
+};

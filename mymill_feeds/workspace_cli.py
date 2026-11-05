@@ -52,7 +52,7 @@ def calculate_batch(jobs):
             request["machine_limits"]=limits
             payload=calculate_operation(request)
         except Exception as error:
-            payload={"ok":False,"error":str(error)}
+            payload={"ok":False,"error":str(error),**getattr(error,"payload",{})}
         results.append({"id":job["id"],"fingerprint":job["fingerprint"],"revision":job.get("revision"),"payload":payload})
     return results
 

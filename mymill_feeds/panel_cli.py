@@ -9,6 +9,7 @@ from .cutting_speed import resolve_automatic_surface_speed
 from .ramp_feed import adaptive_ramp_feed
 from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
 from .recipe_cli import _tool_from_record, _default_envelope, _machine_limited_surface_speed, _fusion_preset
+from .tool_values import MissingToolValues, apply_values, report as tool_value_report
 
 from fusion_addins.MymillCuttingData.operation_contract import STRATEGIES as OPERATION_STRATEGIES, DRILL_CYCLES
 STRATEGIES = {key: value[0] for key,value in OPERATION_STRATEGIES.items()}
@@ -109,7 +110,9 @@ def calculate_thread_operation(data):
     op_context=data.get("operation_context",{})
     if "thread mill" not in data["tool"].get("type","").lower():raise ValueError("Thread operation requires a thread mill")
     if op_context.get("compensation_type","computer")!="computer":raise ValueError("Thread feed conversion requires computer compensation")
-    tool,warnings=_tool_from_record(data["tool"],index=0,default_tool_material="carbide")
+    record=apply_values(data["tool"],data.get("tool_values"))
+    tool,warnings=_tool_from_record(record,index=0,default_tool_material="carbide")
+    tool_values=tool_value_report(tool,warnings,data.get("tool_values"),required=False)
     major=positive(op_context.get("major_diameter_mm",0),"Thread major diameter")
     pitch=positive(op_context.get("pitch_mm",0),"Thread pitch")
     aggression=_aggression(data)
@@ -138,7 +141,7 @@ def calculate_thread_operation(data):
                     +(f" Needs {thread.radial_passes} radial passes; Apply turns on multiple passes." if thread.radial_passes>1 else ""))
     if op_context.get("major_diameter_estimated"):warnings.append("No modeled thread on the selected face; major diameter is estimated from the hole as minor + 1.0825 x pitch.")
     return {"ok":True,"preset":preset,"result":result,"feed_reference":"tool_center_xy","machine":asdict(machine),"sources":sources,
-            "calculation_mode":None,"ramp_feed":None,"speed_resolution":None,"facing_limits":None,"warnings":warnings}
+            "calculation_mode":None,"ramp_feed":None,"speed_resolution":None,"facing_limits":None,"tool_values":tool_values,"warnings":warnings}
 
 
 def calculate_operation(data):
@@ -158,7 +161,8 @@ def calculate_operation(data):
     aggression = float(data["aggressiveness"])
     if not math.isfinite(aggression) or not 0 <= aggression <= 100:
         raise ValueError("Aggressiveness must be between 0 and 100")
-    tool, warnings = _tool_from_record(data["tool"], index=0, default_tool_material="carbide")
+    record = apply_values(data["tool"], data.get("tool_values"))
+    tool, warnings = _tool_from_record(record, index=0, default_tool_material="carbide")
     if tool.family in {"chamfer_mill", "ball_endmill"}:
         raise ValueError("This tool geometry is not supported by this panel yet")
     mode=resolve_operation_mode(data["strategy"], tool.family, strategy_name,
@@ -179,11 +183,11 @@ def calculate_operation(data):
     elif tool.family in {"drill","spot_drill"}:raise ValueError("Milling operation requires a milling cutter")
     for v, label in [(tool.diameter_mm,"Diameter"),(tool.flutes,"Flutes"),(tool.stickout_mm,"Stickout")]:
         positive(v, label)
-    if not tool.flute_length_mm:
-        raise ValueError("Set the tool's flute length before calculating")
+    # Missing tool values are named on the card with an input, not a bare error.
+    tool_values=tool_value_report(tool,warnings,data.get("tool_values"))
+    if any(row["status"]=="missing" for row in tool_values):
+        raise MissingToolValues(record,tool_values)
     positive(tool.flute_length_mm,"Flute length")
-    if any("estimated stickout" in w or "missing flute count" in w or "tool material not specified" in w for w in warnings):
-        raise ValueError("Set flute count, cutter material, and stickout in the tool before calculating")
     machine,sources=resolve_machine(data)
     material=load_material_profile(data["material"])
     strategy=load_strategy_profile(strategy_name)
@@ -379,11 +383,11 @@ def calculate_operation(data):
         else:
             warnings.append("Ramp feed preserved or omitted: "+ramp_diagnostics["reason"]+".")
     if "face" in data["tool"].get("type","").lower():warnings.append("Face-mill load estimate uses the existing generic cutter model; insert geometry is not modeled.")
-    return {"ok":True,"preset":preset,"result":result.as_dict(),"feed_reference":("tool_center_xy" if data["strategy"]=="bore" else "linear"),"machine":asdict(machine),"sources":sources,"calculation_mode":mode_diagnostics,"ramp_feed":ramp_diagnostics,"speed_resolution":speed_resolution.as_dict() if speed_resolution else None,"facing_limits":facing_limits.as_dict() if facing_limits else None,"warnings":warnings}
+    return {"ok":True,"preset":preset,"result":result.as_dict(),"feed_reference":("tool_center_xy" if data["strategy"]=="bore" else "linear"),"machine":asdict(machine),"sources":sources,"calculation_mode":mode_diagnostics,"ramp_feed":ramp_diagnostics,"speed_resolution":speed_resolution.as_dict() if speed_resolution else None,"facing_limits":facing_limits.as_dict() if facing_limits else None,"tool_values":tool_values,"warnings":warnings}
 
 def main():
     try: result=calculate_operation(json.load(sys.stdin))
-    except Exception as e:result={"ok":False,"error":str(e)}
+    except Exception as e:result={"ok":False,"error":str(e),**getattr(e,"payload",{})}
     print(json.dumps(result,allow_nan=False))
     return 0 if result["ok"] else 1
 

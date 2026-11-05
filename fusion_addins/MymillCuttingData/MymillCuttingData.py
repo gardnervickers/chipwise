@@ -22,6 +22,8 @@ capability_contract=load_contract("_mymill_capability_contract","capabilities.py
 insert_metadata=load_contract("_mymill_insert_metadata","insert_metadata.py")
 entry_contract=load_contract("_mymill_entry_context","entry_context.py")
 operation_modes=load_contract("_mymill_operation_modes",root.resolve().parents[1]/"mymill_feeds/operation_modes.py")
+tool_values_contract=load_contract("_mymill_tool_values",root.resolve().parents[1]/"mymill_feeds/tool_values.py")
+tool_store=load_contract("_mymill_tool_store","tool_store.py")
 STRATEGIES=operation_contract.STRATEGIES;operation_updates=operation_contract.operation_updates
 apply_parameters=operation_contract.apply_parameters
 apply_cutting_result=operation_contract.apply_cutting_result
@@ -68,6 +70,7 @@ def context(op=None):
     tool=json.loads(op.tool.toJson());preset=op.toolPreset
     insert_data=insert_metadata.read(op.tool)
     facing_data=insert_metadata.read_facing(op.tool)
+    tool_values=tool_store.read(op.tool,tool_values_contract)
     expressions={p.name:p.expression for p in op.parameters}
     parameters={}
     for n in ["maximumStepdown","optimalLoad","stepover","maximumStepover","threadPitch","tool_spindleSpeed","tool_feedCutting","tool_feedRamp","tool_feedPlunge","tool_feedPerRevolution"]:
@@ -113,11 +116,11 @@ def context(op=None):
     if op.strategy=="bore" and (operation_context.get("multiple_passes") or operation_context.get("finishing_passes") or operation_context.get("compensation_type")!="computer"):capabilities["mode"]="baseline"
     capabilities["calculation_modes"]=operation_modes.operation_mode_capabilities(op.strategy,capability_contract.tool_mode_family(tool) if capabilities["mode"]=="model" else "baseline")
     machine=machine_limits(setup)
-    identity={"operation_id":op.operationId,"strategy":op.strategy,"tool":tool,"preset_id":preset.id if preset else None,"parameters":expressions,"machine":machine,"operation_context":operation_context,"capabilities":capabilities,"insert_metadata":insert_data,"facing_metadata":facing_data}
+    identity={"operation_id":op.operationId,"strategy":op.strategy,"tool":tool,"preset_id":preset.id if preset else None,"parameters":expressions,"machine":machine,"operation_context":operation_context,"capabilities":capabilities,"insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values}
     fingerprint=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
     timing=machining_time(cam,op,expressions)
     return {"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"tool":tool,"preset_id":preset.id if preset else None,
-            "insert_metadata":insert_data,"facing_metadata":facing_data,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
+            "insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
 
 
 def thread_geometry(op):
@@ -338,6 +341,19 @@ class Read(adsk.core.HTMLEventHandler):
                 with insert_metadata.preserve_cutting_parameters([op for _,op in cam_operations()]):
                     saved=insert_metadata.save(op.tool,cam.documentToolLibrary,data["metadata"],data.get("expected"))
                 args.returnData=json.dumps({"metadata":saved,"workspace":workspace_snapshot()});return
+            if args.action=="tool_libraries":
+                op=next((op for _,op in cam_operations() if str(op.operationId)==str(data.get("id"))),None)
+                if op is None or not op.tool:raise ValueError("Operation or tool no longer exists")
+                args.returnData=json.dumps(tool_libraries_for(json.loads(op.tool.toJson())));return
+            if args.action=="save_tool_values":
+                if busy:raise ValueError("Wait for calculation to finish")
+                current_operation()
+                if editor_open:raise ValueError("Finish the toolpath editor before saving to the tool")
+                if data.get("document_id")!=document_key():raise ValueError("Document changed; reopen the operation")
+                op=next((op for _,op in cam_operations() if str(op.operationId)==str(data["id"])),None)
+                if op is None:raise ValueError("Operation no longer exists")
+                if json.loads(op.tool.toJson()).get("guid")!=data.get("tool_guid"):raise ValueError("Tool changed; reopen the operation")
+                args.returnData=json.dumps(save_tool_values(op,data));return
             if args.action=="catalog":start_dashboard_worker({"action":"catalog"},"catalog");args.returnData=json.dumps({"started":True});return
             if args.action=="save_machine":
                 if busy:raise ValueError("Wait for calculation to finish")
@@ -354,7 +370,8 @@ class Read(adsk.core.HTMLEventHandler):
                     if op is None:raise ValueError("Operation no longer exists")
                     ctx=context(op)
                     if not ctx["supported"]:raise ValueError("Operation has no editable cutting data")
-                    request={**row["settings"],"strategy":op.strategy,"tool":ctx["tool"],"machine_limits":ctx["machine"]["limits"],"operation_context":ctx["operation_context"],"capabilities":ctx["capabilities"]}
+                    request={**row["settings"],"strategy":op.strategy,"tool":ctx["tool"],"machine_limits":ctx["machine"]["limits"],"operation_context":ctx["operation_context"],"capabilities":ctx["capabilities"],
+                             "tool_values":{**ctx["tool_values"],**(row["settings"].get("tool_values") or {})}}
                     jobs.append({"id":key,"fingerprint":ctx["fingerprint"],"revision":row["revision"],"request":request})
                 if not jobs:raise ValueError("Select at least one supported operation")
                 start_dashboard_worker({"jobs":jobs},"calculate_batch");busy=True;args.returnData=json.dumps({"started":True});return
@@ -392,7 +409,8 @@ class Read(adsk.core.HTMLEventHandler):
                 if not ctx.get("supported"):raise ValueError("This operation strategy is not supported yet")
                 config=json.loads((root/"runtime.json").read_text())
                 generation+=1;gen=generation;preview=None
-                request={**data,"strategy":ctx["operation"]["strategy"],"tool":ctx["tool"],"machine_limits":ctx["machine"]["limits"],"operation_context":ctx["operation_context"],"capabilities":ctx["capabilities"]}
+                request={**data,"strategy":ctx["operation"]["strategy"],"tool":ctx["tool"],"machine_limits":ctx["machine"]["limits"],"operation_context":ctx["operation_context"],"capabilities":ctx["capabilities"],
+                         "tool_values":{**ctx["tool_values"],**(data.get("tool_values") or {})}}
                 busy=True
                 def work():
                     try:
@@ -411,6 +429,38 @@ class Read(adsk.core.HTMLEventHandler):
 
         except Exception as e:
             print(traceback.format_exc());args.returnData=json.dumps({"error":str(e) or type(e).__name__,"context_error":args.action=="read"})
+
+library_cache={"entries":None,"sources":{}}
+def tool_libraries():return adsk.cam.CAMManager.get().libraryManager.toolLibraries
+
+def tool_libraries_for(record):
+    """Writable libraries for the picker, and the library this tool came from when it can be found."""
+    libraries=tool_libraries()
+    if library_cache["entries"] is None:library_cache["entries"]=tool_store.list_libraries(libraries,adsk.cam.LibraryLocations)
+    guid=record.get("guid")
+    if guid not in library_cache["sources"]:
+        library_cache["sources"][guid]=tool_store.source_library(libraries,library_cache["entries"],record,adsk.core.URL.create)
+    return {"libraries":library_cache["entries"],"source_url":library_cache["sources"][guid]}
+
+def save_tool_values(op,data):
+    """Save to the document tool first (shared by every operation using it), then upsert into the chosen library."""
+    cam=adsk.cam.CAM.cast(app.activeDocument.products.itemByProductType("CAMProductType"))
+    tool=op.tool;guid=data["tool_guid"]
+    with insert_metadata.preserve_cutting_parameters([o for _,o in cam_operations()]):
+        saved=tool_store.save_document(tool,cam.documentToolLibrary,tool_values_contract,data["values"],data.get("expected"))
+    fresh=next((t for t in collection(cam.documentToolLibrary) if json.loads(t.toJson()).get("guid")==guid),None)
+    if fresh is None or tool_store.read(fresh,tool_values_contract)!=saved:raise ValueError("Saved tool values could not be read back")
+    library=None;url=data.get("library_url")
+    if url:
+        name=next((e["name"] for e in library_cache["entries"] or [] if e["url"]==url),url)
+        try:
+            with insert_metadata.preserve_cutting_parameters([o for _,o in cam_operations()]):
+                outcome=tool_store.upsert(tool_libraries(),url,fresh,tool_values_contract,saved,adsk.cam.Tool.createFromJson,adsk.core.URL.create)
+            library={"ok":True,"url":url,"name":name,**outcome}
+            library_cache["sources"][guid]=url
+        except Exception as error:
+            print(traceback.format_exc());library={"ok":False,"url":url,"name":name,"error":str(error) or type(error).__name__}
+    return {"values":saved,"library":library,"workspace":workspace_snapshot()}
 
 class OpenPanel(adsk.core.CommandCreatedEventHandler):
     def notify(self,args):show_panel()
