@@ -45,7 +45,7 @@ Deeper holes use the 6xD row and a warning. `calculate` uses the maximum DOC as 
 
 ## Reaming
 
-`calculate_reaming` applies the common rule of thumb: speed 1/2 to 2/3 of the drilling speed and feed 2-3x the drill-equivalent feed per revolution. It takes the top of the speed range the spindle can reach and the middle of the feed range, checks torque and power on the annulus between pilot and reamer, and warns when stock per side is outside roughly 0.05-0.3 mm.
+`calculate_reaming` applies the common rule of thumb: speed 1/2 to 2/3 of the drilling speed and feed 2-3x the drill-equivalent feed per revolution. That drill feed is the material's chipload ratio x D x 2 lips, as for spot drills, not the RedLine drill feed table twist drills now use, which mostly runs higher (about twice as high for HSS). It takes the top of the speed range the spindle can reach and the middle of the feed range, checks torque and power on the annulus between pilot and reamer, and warns when stock per side is outside roughly 0.05-0.3 mm.
 
 ## Thread milling
 

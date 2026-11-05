@@ -280,10 +280,11 @@ def calculate_reaming(
     """Reaming from the drilling speed table and drill-equivalent feed per revolution.
 
     Drill-equivalent feed per revolution is the material's per-edge chipload
-    ratio x D x 2 lips, the same basis drilling uses. Speed is taken at the top
-    of the reaming range that the spindle reaches and feed at the middle of its
-    range (too little feed burnishes). Load is the annulus between pilot and
-    reamer.
+    ratio x D x 2 lips, the basis spot drills use. Twist drills take their feed
+    from RedLine's drill feed tables instead, which mostly run higher (about
+    twice as high for HSS). Speed is taken at the top of the reaming range that
+    the spindle reaches and feed at the middle of its range (too little feed
+    burnishes). Load is the annulus between pilot and reamer.
     """
     from .cutting_speed import resolve_automatic_surface_speed
 
