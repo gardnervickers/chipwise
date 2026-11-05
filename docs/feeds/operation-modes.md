@@ -7,6 +7,21 @@ by callers. `panel_cli.calculate_operation` accepts two independent request fiel
 - `radial_chip_thinning`: `null`/omitted inherits the selected strategy profile;
   `true` explicitly uses engine correction; `false` disables engine correction.
 
+A strategy profile sets its default with `radial_chip_thinning: true|false`.
+A profile that leaves it out is on when it is adaptive or its name contains
+`finishing`, and off otherwise, the same inference as `deflection_policy`. The
+built-in `adaptive_roughing`, `profile_finishing` and `pocket_finishing` are
+on; `standard`, `slotting` and `facing` are off. So a 2D Contour in its default
+or Finishing mode raises the feed below half-diameter engagement and keeps the
+chipload as the chip each tooth takes: a 1/4 in three-flute carbide end mill
+finishing a 0.25 mm wall in 6061 feeds about 1,005 mm/min instead of 391,
+where the chip would be 0.012 mm against a 0.031 mm chipload and the cutter
+would rub. The palette then says by how much the feed was raised
+and asks for the operation's feed optimization on inner corners, because a
+corner engages more of the cutter than the straight wall. Roughing mode stays
+off. The default needs no explicit `max_woc_mm`: the palette's full-width
+default engagement has a multiplier of one.
+
 ## Supported choices
 
 | Operation | Cutter | Modes beyond default |
@@ -44,7 +59,7 @@ is the fixed engagement assumption, for adaptive it is an upper search bound.
 Correction uses the selected WOC and existing cutter geometry. It is not a stock
 measurement. For bullnose cutters, the existing axial geometry model still applies.
 Disable engine correction when CAM/toolmaker feed data already owns that correction.
-HSM can be selected with radial correction disabled; finishing can enable correction.
+HSM can be selected with radial correction disabled; finishing has correction on unless it is disabled.
 
 The result includes a `calculation_mode` diagnostics object with `requested`,
 `profile`, `supported_modes`, `radial_chip_thinning`, `radial_policy`, the effective

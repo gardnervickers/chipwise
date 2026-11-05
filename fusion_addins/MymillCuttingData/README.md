@@ -87,7 +87,10 @@ policy: inherit the cutting mode, use engine correction, or turn correction off
 when CAM/user settings own it. Engine correction uses declared WOC; the panel does
 not measure stock engagement or alter Fusion’s feed optimization. Calculation
 details show the effective policy. Finishing uses the existing finishing chipload
-profile; surface finish and transient engagement are not predicted.
+profile; surface finish and transient engagement are not predicted. A 2D Contour
+inherits correction from its finishing profile, so a light finishing wall gets a
+raised feed and a note to turn on feed optimization for inner corners; choose
+**Handled in CAM** when Fusion or the toolmaker data already corrects it.
 
 
 Live acceptance on 2026-10-04 used a disposable copy with Face, Contour and Bore

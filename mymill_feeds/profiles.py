@@ -403,9 +403,10 @@ def _override_note(kind: str, profile: Any) -> list[str]:
 
 def _profile_differences(kind: str, ours: Any, builtin: Any) -> list[str]:
     if kind == "strategies":
-        # A missing policy is inferred from the name, so compare what applies.
-        ours = replace(ours, deflection_policy=ours.resolved_deflection_policy)
-        builtin = replace(builtin, deflection_policy=builtin.resolved_deflection_policy)
+        # Missing policies are inferred, so compare what applies.
+        ours, builtin = (replace(profile, deflection_policy=profile.resolved_deflection_policy,
+                                 radial_chip_thinning=profile.resolved_radial_chip_thinning)
+                         for profile in (ours, builtin))
     differences = []
     for item in fields(ours):
         if item.name in {"name", "description"}:
@@ -545,6 +546,9 @@ def _build_material_profile(data: dict[str, Any]) -> MaterialProfile:
 
 
 def _build_strategy_profile(data: dict[str, Any]) -> StrategyProfile:
+    thinning = data.get("radial_chip_thinning")
+    if thinning is not None and not isinstance(thinning, bool):
+        raise ValueError(f"strategy {data.get('name')!r}: radial_chip_thinning must be true, false or left out")
     return StrategyProfile(
         name=data["name"],
         adaptive=bool(data.get("adaptive", False)),
@@ -554,6 +558,7 @@ def _build_strategy_profile(data: dict[str, Any]) -> StrategyProfile:
         description=data.get("description", ""),
         deflection_scale=float(data.get("deflection_scale", 1.0)),
         deflection_policy=data.get("deflection_policy"),
+        radial_chip_thinning=thinning,
     )
 
 

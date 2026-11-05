@@ -216,7 +216,9 @@ def calculate(
         plunge_rate_scale=strategy.plunge_rate_scale,
         max_deflection_mm=(tool.max_deflection_mm * strategy.deflection_scale
                            if max_deflection_mm is None else max_deflection_mm),
-        radial_chip_thinning=radial_chip_thinning,
+        # None takes the strategy's default: on for adaptive and finishing.
+        radial_chip_thinning=(strategy.resolved_radial_chip_thinning
+                              if radial_chip_thinning is None else radial_chip_thinning),
         max_cusp_height_mm=max_cusp_height_mm,
         min_relative_tool_life=min_relative_tool_life,
         deflection_policy=deflection_policy or strategy.resolved_deflection_policy,

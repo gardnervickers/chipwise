@@ -4,7 +4,7 @@ The engine can now control radial chip thinning independently of the operation s
 
 Pass `radial_chip_thinning` to `calculate(...)` or `CutConstraints`:
 
-- `None` (default): retain the existing `adaptive` strategy behavior.
+- `None` (default): `calculate(...)` uses the strategy's `resolved_radial_chip_thinning`, which is the profile's `radial_chip_thinning` when set and otherwise on for adaptive and finishing strategies, off for the rest. `CutConstraints` built directly for the engine fall back to their `adaptive` flag.
 - `True`: enable radial correction for milling, including non-adaptive strategies.
 - `False`: disable radial correction, for example when CAM owns that adjustment.
 

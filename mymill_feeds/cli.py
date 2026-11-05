@@ -203,6 +203,7 @@ def _run_recommend(args: argparse.Namespace) -> int:
             fallback=default_chipload,
         ),
         adaptive=args.adaptive or strategy.adaptive,
+        radial_chip_thinning=True if args.adaptive else strategy.resolved_radial_chip_thinning,
         plunge_rate_scale=strategy.plunge_rate_scale,
         max_deflection_mm=args.max_deflection_mm or tool.max_deflection_mm * strategy.deflection_scale,
         deflection_policy=strategy.resolved_deflection_policy,

@@ -178,12 +178,23 @@ class StrategyProfile:
     # "limit" or "report"; None infers "limit" for finishing strategies and
     # "report" otherwise, so external profiles without the field behave sensibly.
     deflection_policy: str | None = None
+    # Whether the feed is raised for radial chip thinning below half-diameter
+    # engagement. None infers it: on for adaptive and finishing strategies,
+    # whose light radial cuts thin the chip, off otherwise. A caller's
+    # explicit choice always wins.
+    radial_chip_thinning: bool | None = None
 
     @property
     def resolved_deflection_policy(self) -> str:
         if self.deflection_policy is not None:
             return self.deflection_policy
         return "limit" if "finishing" in self.name else "report"
+
+    @property
+    def resolved_radial_chip_thinning(self) -> bool:
+        if self.radial_chip_thinning is not None:
+            return self.radial_chip_thinning
+        return self.adaptive or "finishing" in self.name
 
 
 @dataclass(frozen=True)

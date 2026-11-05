@@ -403,6 +403,14 @@ def calculate_operation(data):
         warnings.append("HSM uses the adaptive cutting-data profile; constant engagement and transient loads are not verified.")
     if mode.radial_chip_thinning is True:
         warnings.append("Engine radial chip thinning uses declared engagement; disable it if CAM already corrects feed.")
+    feed_diagnostics=result.feed_diagnostics
+    if (mode.radial_chip_thinning is None and not strategy.adaptive and feed_diagnostics.radial_chip_thinning_enabled
+            and feed_diagnostics.radial_feed_multiplier>1+1e-9):
+        # Finishing thins the chip by default; adaptive toolpaths always have.
+        warnings.append(f"Feed is raised {feed_diagnostics.radial_feed_multiplier:.2f}x for radial chip thinning, so each tooth "
+                        f"still takes a {result.chipload_mm:.3f} mm chip at {result.woc_mm:.2f} mm engagement. "
+                        "Inside corners engage more of the cutter: turn on the operation's feed optimization for inner corners, "
+                        "and watch the first pass. Set Chip thinning to Handled in CAM if CAM already corrects the feed.")
     preset=_fusion_preset(tool,material.name,strategy_name,result)
     # Keep full precision for Apply; display rounding belongs to the palette.
     preset.update(spindle_speed_rpm=result.rpm,cutting_feedrate_mm_min=result.feed_mm_min,
