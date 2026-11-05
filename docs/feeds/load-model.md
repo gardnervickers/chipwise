@@ -43,7 +43,7 @@ In the Fusion palette, adaptive operations in roughing modes keep the operation'
 
 ## Engaged geometry
 
-Ball and corner-radius cutters engage a smaller diameter below their radius `r`: `D - 2r + 2 sqrt(r^2 - (r - ap)^2)`, with chip thickness reduced by the local lead angle. Chamfer mills with `included_angle_deg` (and optional `tip_diameter_mm`) cut on a cone: diameter `tip + 2 ap tan(angle / 2)` and chip thickness reduced by `sin(angle / 2)`. A chamfer tool without the angle falls back to the full diameter.
+Ball and corner-radius cutters engage a smaller diameter below their radius `r`: `D - 2r + 2 sqrt(r^2 - (r - ap)^2)`, with chip thickness reduced by the local lead angle. Chamfer mills with `included_angle_deg` (and optional `tip_diameter_mm`) cut on a cone: diameter `tip + 2 ap tan(angle / 2)` and chip thickness reduced by `cos(angle / 2)`, since the edge sits at half the included angle from the axis and the feed is sideways (0.87 for a 60° tool, 0.71 for 90°, 0.5 for 120°). A chamfer tool without the angle falls back to the full diameter.
 
 ## Additional constraints and diagnostics
 

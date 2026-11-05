@@ -511,15 +511,18 @@ def _engaged_geometry(tool: ToolProfile, geometry: str, doc_mm: float) -> tuple[
 
     Ball and corner-radius cutters engage a smaller diameter at depths below the
     radius, with chip thickness reduced by sin of the local lead angle. Chamfer
-    mills cut on a cone: diameter grows with depth from the tip and chip thickness
-    is reduced by sin(half included angle). Missing chamfer geometry falls back
-    to the full diameter.
+    mills cut on a cone: diameter grows with depth from the tip, and the edge,
+    at half the included angle from the axis, meets the sideways feed at 90
+    degrees minus that, so chip thickness is fz x cos(half included angle):
+    a steep 60 degree tool cuts nearly like an end mill (0.87), a flat 120
+    degree tool more like a face mill (0.5). Missing chamfer geometry falls
+    back to the full diameter.
     """
     diameter = tool.diameter_mm
     if geometry == "chamfer" and tool.included_angle_deg:
         half = math.radians(tool.included_angle_deg / 2.0)
         tip = tool.tip_diameter_mm or 0.0
-        return min(diameter, tip + 2.0 * doc_mm * math.tan(half)), math.sin(half)
+        return min(diameter, tip + 2.0 * doc_mm * math.tan(half)), math.cos(half)
     corner = diameter / 2.0 if tool.ballnose else (tool.corner_radius_mm or 0.0)
     if corner <= 0 or doc_mm >= corner:
         return diameter, 1.0

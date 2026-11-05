@@ -47,7 +47,14 @@ def test_corner_radius_and_chamfer_engaged_geometry():
     chamfer = replace(ENDMILL, family="chamfer_mill", included_angle_deg=90, tip_diameter_mm=0.5)
     diameter, axial = _engaged_geometry(chamfer, "chamfer", 1.0)
     assert diameter == pytest.approx(2.5)
-    assert axial == pytest.approx(math.sin(math.radians(45)))
+    assert axial == pytest.approx(math.cos(math.radians(45)))
+    # The edge sits at half the included angle from the axis and the feed is
+    # sideways, so a steep tool thins the chip less than a flat one.
+    steep = replace(chamfer, included_angle_deg=60)
+    assert _engaged_geometry(steep, "chamfer", 1.0)[1] == pytest.approx(math.sqrt(3) / 2)
+    assert _engaged_geometry(steep, "chamfer", 1.0)[0] == pytest.approx(0.5 + 2 * math.tan(math.radians(30)))
+    flat = replace(chamfer, included_angle_deg=120)
+    assert _engaged_geometry(flat, "chamfer", 1.0)[1] == pytest.approx(0.5)
     # Ball nose keeps the legacy hemisphere formula.
     ball = replace(ENDMILL, ballnose=True)
     diameter, _ = _engaged_geometry(ball, "ball", 1.0)
