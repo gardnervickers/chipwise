@@ -57,7 +57,10 @@ WRITABLE_LOCATIONS = (("HubLibraryLocation", "Hub"), ("CloudLibraryLocation", "C
 
 def _name(url):
     leaf = getattr(url, "leafName", "") or url.toString().rstrip("/").rsplit("/", 1)[-1]
-    return leaf[:-5] if leaf.lower().endswith(".json") else leaf
+    for extension in (".json", ".hub"):
+        if leaf.lower().endswith(extension):
+            return leaf[:-len(extension)]
+    return leaf
 
 
 def list_libraries(libraries, locations, max_depth=4):
@@ -82,7 +85,8 @@ def list_libraries(libraries, locations, max_depth=4):
                 assets = []
             for url in assets:
                 key = url.toString()
-                if key in seen:
+                # An open document's own tool library is not a library to save into.
+                if key in seen or key.startswith("document:"):
                     continue
                 seen.add(key)
                 found.append({"url": key, "name": _name(url), "location": label, "folder": "/".join(path)})
@@ -178,6 +182,9 @@ def upsert(libraries, url, document_tool, contract, values, tool_factory, url_fa
         tool = library.item(index)
         merged = {**read(tool, contract), **contract.validate_values(values)}
         _write_attribute(tool, contract, merged)
+        # Fusion drops attribute edits on a library tool unless the library is told it changed.
+        if not library.updateTool(tool):
+            raise ValueError("Fusion did not update the library tool")
         action = "updated"
     if not libraries.updateToolLibrary(url, library):
         raise ValueError("Fusion did not save the tool library")

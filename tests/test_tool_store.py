@@ -40,9 +40,15 @@ class Tool:
         return json.dumps(self.record)
 
 
+def _values(tool):
+    return {key: attribute.value for key, attribute in tool.attributes.items.items()}
+
+
 class Library:
     def __init__(self, tools=()):
         self.tools = list(tools)
+        # Like Fusion, a library keeps a tool's attribute edits only after updateTool (or add).
+        self.committed = {id(tool): _values(tool) for tool in self.tools}
         self.updates = 0
         self.accept = True
 
@@ -55,9 +61,11 @@ class Library:
 
     def add(self, tool):
         self.tools.append(tool)
+        self.committed[id(tool)] = _values(tool)
 
     def updateTool(self, tool):
         self.updates += 1
+        self.committed[id(tool)] = _values(tool)
         return self.accept
 
 
@@ -97,6 +105,9 @@ class Libraries:
         return copy
 
     def updateToolLibrary(self, url, library):
+        for tool in library.tools:
+            committed = library.committed.get(id(tool), {})
+            tool.attributes.items = {k: Attribute(tool.attributes.items, k, v) for k, v in committed.items()}
         if not self.keep_attributes:
             for tool in library.tools:
                 tool.attributes.items.clear()
@@ -109,12 +120,13 @@ def record(guid="g1", number=22, **extra):
             "geometry": {"DC": 6.35, "NOF": 3, "LCF": 18}, **extra}
 
 
-Locations = type("Locations", (), {"HubLibraryLocation": "hub:/", "LocalLibraryLocation": "local:/", "Fusion360LibraryLocation": "samples:/"})
+Locations = type("Locations", (), {"HubLibraryLocation": "hub:/", "LocalLibraryLocation": "local:/", "NetworkLibraryLocation": "network:/", "Fusion360LibraryLocation": "samples:/"})
 
 
 def make_libraries(saved):
     tree = {"hub:/": {"folders": ["hub:/Shop"], "assets": []},
-            "hub:/Shop": {"assets": ["hub:/Shop/mymill rack.json"]},
+            "hub:/Shop": {"assets": ["hub:/Shop/mymill rack.json", "hub:/Shop/Borrowed.hub"]},
+            "network:/": {"assets": ["document://09b7b5ab-c448"]},
             "local:/": {"assets": ["local:/Local tools.json"]},
             "samples:/": {"assets": ["samples:/Harvey.json"]}}
     return Libraries(tree, saved)
@@ -141,6 +153,7 @@ def test_save_document_rejects_stale_expected_and_rolls_back_rejected_writes():
 def test_lists_writable_libraries_only_with_folders():
     rows = store.list_libraries(make_libraries({}), Locations)
     assert rows == [{"url": "hub:/Shop/mymill rack.json", "name": "mymill rack", "location": "Hub", "folder": "Shop"},
+                    {"url": "hub:/Shop/Borrowed.hub", "name": "Borrowed", "location": "Hub", "folder": "Shop"},
                     {"url": "local:/Local tools.json", "name": "Local tools", "location": "Local", "folder": ""}]
 
 
