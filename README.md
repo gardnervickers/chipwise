@@ -30,7 +30,7 @@ export FUSION_CAM_CONFIG_ROOT=/Users/gardnervickers/src/github.com/gardnervicker
 nix run .#chipwise-agent -- list-tools
 ```
 
-That root owns `mymill_feeds/data/`, `mymill_feeds/profiles/`, `mymill.ini`, and `tool.tbl`. External profiles override built-ins by name. Without it, portable profiles remain available and the bundled catalog is empty; select `--machine pm728vt` or another profile explicitly. No sibling checkout is guessed. The catalog editor writes to the selected configuration root. Test fixtures preserve a frozen migration baseline and never read live controller files.
+That root owns `mymill_feeds/data/`, `mymill_feeds/profiles/`, `mymill.ini`, and `tool.tbl`. External profiles override built-ins by name, so keep only profiles you mean to change there: the machine profile, and any material, strategy or tool family you have tuned. A copy of a built-in profile hides later corrections to it, so calculations warn when an external material, strategy or tool family differs from the built-in of the same name, and name the file. Without the root, portable profiles remain available and the bundled catalog is empty; select `--machine pm728vt` or another profile explicitly. No sibling checkout is guessed. The catalog editor lists built-in and external profiles together and writes to the selected configuration root: saving a built-in creates an override there, and deleting the override goes back to the built-in. Test fixtures preserve a frozen migration baseline and never read live controller files.
 
 ## Fusion installation
 

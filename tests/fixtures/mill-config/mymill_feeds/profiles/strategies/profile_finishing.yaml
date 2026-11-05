@@ -1,6 +1,0 @@
-name: profile_finishing
-description: Light profile finishing with reduced chipload and a softer plunge recommendation.
-adaptive: false
-surface_speed_scale: 1.05
-chipload_scale: 0.55
-plunge_rate_scale: 0.4

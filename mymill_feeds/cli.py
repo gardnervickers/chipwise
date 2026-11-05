@@ -8,6 +8,7 @@ from dataclasses import asdict, replace
 from .engine import NoValidCutError, recommend_cut
 from .models import CutConstraints, RecommendationRequest, Range, ToolProfile
 from .profiles import (
+    builtin_override_notes,
     default_machine_calibration_path,
     default_tool_database_path,
     default_tool_metadata_path,
@@ -176,6 +177,7 @@ def _run_recommend(args: argparse.Namespace) -> int:
                                 surface_speed=explicit_surface, chipload=explicit_chip)
     default_surface_speed, speed_warnings = resolve_surface_speed(
         machine, tool, material, strategy, defaults, surface_speed=explicit_surface)
+    speed_warnings.extend(builtin_override_notes(material=material, strategy=strategy, tool_family=tool.family))
     for warning in speed_warnings:
         print(f"warning: {warning}", file=sys.stderr)
     default_chipload = defaults["chipload"].final_range

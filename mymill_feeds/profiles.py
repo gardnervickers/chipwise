@@ -3,6 +3,7 @@ from __future__ import annotations
 import configparser
 import os
 import re
+from dataclasses import fields, replace
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -325,7 +326,10 @@ def _profile_source(kind: str, name_or_path: str) -> Any:
 
 
 def _load_profile(kind: str, name_or_path: str) -> Any:
-    source = _profile_source(kind, name_or_path)
+    return _load_cached(kind, _profile_source(kind, name_or_path))
+
+
+def _load_cached(kind: str, source: Any) -> Any:
     key = (kind, str(source))
     signature = _file_signature(source)
     cached = _PROFILE_CACHE.get(key)
@@ -335,6 +339,88 @@ def _load_profile(kind: str, name_or_path: str) -> Any:
     if signature is not None:
         _PROFILE_CACHE[key] = (signature, profile)
     return profile
+
+
+_OVERRIDE_LABELS = {"materials": "material", "strategies": "strategy", "tool_families": "tool family"}
+_FIELD_LABELS = {
+    "unit_power_kw_per_cm3_min": "unit power",
+    "chip_thickness_exponent": "chip-thickness exponent",
+    "tooling": "cutting speeds and chiploads",
+    "material_adjustments": "material adjustments",
+}
+
+
+def builtin_override_notes(
+    *,
+    material: MaterialProfile | None = None,
+    strategy: StrategyProfile | None = None,
+    tool_family: str | None = None,
+) -> list[str]:
+    """Warnings for profiles in use that differ from chipwise's built-in of the same name.
+
+    A profile in the config checkout replaces the built-in one with its name
+    (that is where the profile editors save), so a stale copy there silently
+    hides corrected package values. Each note names what differs and the file
+    to delete. Tool families are also checked for material adjustments that
+    name no known material, which the calculator would never apply.
+    """
+    notes: list[str] = []
+    if material is not None:
+        notes.extend(_override_note("materials", material))
+    if strategy is not None:
+        notes.extend(_override_note("strategies", strategy))
+    if tool_family is not None:
+        family = load_tool_family_profile(tool_family)
+        notes.extend(_override_note("tool_families", family))
+        unknown = sorted(set(family.material_adjustments) - set(list_builtin_profiles("materials")))
+        if unknown:
+            notes.append(
+                f"Tool family '{family.name}' has material adjustments for {', '.join(unknown)}, "
+                "which name no material profile, so they are never applied. "
+                "Rename them to a material profile name, such as a36_hot_rolled."
+            )
+    return notes
+
+
+def _override_note(kind: str, profile: Any) -> list[str]:
+    builtin_source = resources.files("mymill_feeds") / "profiles" / kind / f"{profile.name}.yaml"
+    if not builtin_source.is_file():
+        return []
+    differences = _profile_differences(kind, profile, _load_cached(kind, builtin_source))
+    if not differences:
+        return []
+    label = _OVERRIDE_LABELS[kind]
+    external = config_root() / "mymill_feeds" / "profiles" / kind / f"{profile.name}.yaml"
+    if external.is_file() and _load_cached(kind, external) == profile:
+        where, remedy = str(external), "Delete that file to use the built-in values"
+    else:
+        where, remedy = "a profile file outside chipwise", "Use the built-in profile"
+    return [
+        f"Using {label} '{profile.name}' from {where} instead of chipwise's built-in; "
+        f"they differ in {'; '.join(differences)}. {remedy}, or keep the copy if the change is intended."
+    ]
+
+
+def _profile_differences(kind: str, ours: Any, builtin: Any) -> list[str]:
+    if kind == "strategies":
+        # A missing policy is inferred from the name, so compare what applies.
+        ours = replace(ours, deflection_policy=ours.resolved_deflection_policy)
+        builtin = replace(builtin, deflection_policy=builtin.resolved_deflection_policy)
+    differences = []
+    for item in fields(ours):
+        if item.name in {"name", "description"}:
+            continue
+        value, reference = getattr(ours, item.name), getattr(builtin, item.name)
+        if value == reference:
+            continue
+        label = _FIELD_LABELS.get(item.name, item.name.replace("_", " "))
+        if isinstance(value, float) and isinstance(reference, float):
+            differences.append(f"{label} {value:g} (built-in {reference:g})")
+        elif isinstance(value, (str, bool)) and isinstance(reference, (str, bool)):
+            differences.append(f"{label} {value} (built-in {reference})")
+        else:
+            differences.append(label)
+    return differences
 
 
 def _build_profile(kind: str, data: dict[str, Any]) -> Any:

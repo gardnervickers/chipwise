@@ -1,7 +1,0 @@
-name: bullnose_endmill
-geometry: bullnose
-description: Corner-radius end mills with slightly reduced default chipload.
-material_adjustments:
-  aluminum:
-    surface_speed_scale: 0.95
-    chipload_scale: 0.9

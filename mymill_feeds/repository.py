@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 from dataclasses import asdict, replace
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,11 @@ from .profiles import (
 
 
 SLUG_PATTERN = re.compile(r"[^a-z0-9]+")
+_KIND_LABELS = {"machines": "machine", "materials": "material", "tool_families": "tool family", "strategies": "strategy"}
+
+
+def _builtin_path(kind: str, record_id: str) -> Any:
+    return resources.files("mymill_feeds") / "profiles" / kind / f"{record_id}.yaml"
 
 
 class RepositoryError(RuntimeError):
@@ -47,43 +53,59 @@ class ReferentialIntegrityError(RepositoryError):
 
 
 class YamlRepository:
+    """Profiles in the config checkout, over chipwise's built-in profiles.
+
+    Reads use the config checkout's file when there is one and the built-in
+    profile otherwise, as the calculator does. Saves always go to the config
+    checkout, so editing a built-in creates an override there, and deleting
+    an override goes back to the built-in. Built-in profiles cannot be deleted.
+    """
+
     def __init__(self, root: Path | None = None) -> None:
         self.root = root or config_root()
         self.profile_root = self.root / "mymill_feeds" / "profiles"
         self.tool_database_path = self.root / "mymill_feeds" / "data" / "tools.yaml"
 
     def list_machines(self) -> list[str]:
-        return sorted(path.stem for path in self._profile_dir("machines").glob("*.yaml"))
+        return self._list_profiles("machines")
 
     def list_materials(self) -> list[str]:
-        return sorted(path.stem for path in self._profile_dir("materials").glob("*.yaml"))
+        return self._list_profiles("materials")
 
     def list_tool_families(self) -> list[str]:
-        return sorted(path.stem for path in self._profile_dir("tool_families").glob("*.yaml"))
+        return self._list_profiles("tool_families")
 
     def list_strategies(self) -> list[str]:
-        return sorted(path.stem for path in self._profile_dir("strategies").glob("*.yaml"))
+        return self._list_profiles("strategies")
 
     def list_tools(self) -> list[str]:
         return sorted(self._load_tool_database())
 
     def get_machine(self, record_id: str) -> MachineProfile:
-        path = self._profile_path("machines", record_id)
-        if not path.exists():
+        path = self._read_path("machines", record_id)
+        if path is None:
             raise FileNotFoundError(f"unknown machine '{record_id}'")
         return _build_machine_profile(self._load_yaml(path))
 
     def get_material(self, record_id: str) -> MaterialProfile:
-        path = self._profile_path("materials", record_id)
-        if not path.exists():
+        path = self._read_path("materials", record_id)
+        if path is None:
             raise FileNotFoundError(f"unknown material '{record_id}'")
         return _build_material_profile(self._load_yaml(path))
 
     def get_tool_family(self, record_id: str) -> ToolFamilyProfile:
-        path = self._profile_path("tool_families", record_id)
-        if not path.exists():
+        path = self._read_path("tool_families", record_id)
+        if path is None:
             raise FileNotFoundError(f"unknown tool family '{record_id}'")
         return _build_tool_family_profile(self._load_yaml(path))
+
+    def is_builtin(self, kind: str, record_id: str) -> bool:
+        """True when chipwise ships a profile with this name."""
+        return _builtin_path(kind, record_id).is_file()
+
+    def is_override(self, kind: str, record_id: str) -> bool:
+        """True when the config checkout replaces a built-in profile of this name."""
+        return self.is_builtin(kind, record_id) and self._profile_path(kind, record_id).exists()
 
     def get_tool(self, record_id: str) -> ToolProfile:
         database = self._load_tool_database()
@@ -222,19 +244,40 @@ class YamlRepository:
         return slug or "record"
 
     def _profile_path(self, kind: str, record_id: str) -> Path:
+        """Where this record is saved: always the config checkout."""
         return self.profile_root / kind / f"{record_id}.yaml"
 
     def _profile_dir(self, kind: str) -> Path:
         return self.profile_root / kind
 
+    def _read_path(self, kind: str, record_id: str) -> Any:
+        local = self._profile_path(kind, record_id)
+        if local.exists():
+            return local
+        builtin = _builtin_path(kind, record_id)
+        return builtin if builtin.is_file() else None
+
+    def _list_profiles(self, kind: str) -> list[str]:
+        names = {path.stem for path in self._profile_dir(kind).glob("*.yaml")}
+        builtin_dir = resources.files("mymill_feeds") / "profiles" / kind
+        if builtin_dir.is_dir():
+            names.update(item.name[: -len(".yaml")] for item in builtin_dir.iterdir() if item.name.endswith(".yaml"))
+        return sorted(names)
+
     def _delete_profile(self, kind: str, record_id: str) -> None:
         path = self._profile_path(kind, record_id)
         if not path.exists():
+            if self.is_builtin(kind, record_id):
+                raise RepositoryError(
+                    f"'{record_id}' is a built-in chipwise {_KIND_LABELS[kind]} profile and cannot be deleted"
+                )
             raise FileNotFoundError(f"unknown {kind[:-1]} '{record_id}'")
         path.unlink()
         clear_profile_cache()
 
     def _load_tool_database_raw(self) -> dict[str, Any]:
+        if not self.tool_database_path.exists():
+            return {"tools": {}}
         with self.tool_database_path.open("r", encoding="utf-8") as handle:
             return yaml.safe_load(handle) or {"tools": {}}
 
@@ -251,8 +294,8 @@ class YamlRepository:
 
     def _build_tool_profile_local(self, tool_id: str, data: dict[str, Any]) -> ToolProfile:
         family_name = str(data.get("family", "flat_endmill"))
-        family_path = self._profile_path("tool_families", family_name)
-        if not family_path.exists():
+        family_path = self._read_path("tool_families", family_name)
+        if family_path is None:
             raise FileNotFoundError(f"unknown tool family '{family_name}'")
         family = _build_tool_family_profile(self._load_yaml(family_path))
         return ToolProfile(

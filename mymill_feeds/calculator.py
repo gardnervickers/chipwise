@@ -16,7 +16,7 @@ from .models import (
     ToolMaterialAdjustment,
     ToolProfile,
 )
-from .profiles import load_tool_family_profile
+from .profiles import builtin_override_notes, load_tool_family_profile
 
 
 @dataclass(frozen=True)
@@ -182,6 +182,7 @@ def calculate(
     resolved_surface, speed_warnings = resolve_surface_speed(
         machine, tool, material, strategy, defaults, surface_speed=surface_speed,
     )
+    speed_warnings.extend(builtin_override_notes(material=material, strategy=strategy, tool_family=tool.family))
     resolved_chipload = chipload or defaults["chipload"].final_range
     if tool.family in {"drill", "spot_drill"}:
         from .holemaking import deep_hole_derating

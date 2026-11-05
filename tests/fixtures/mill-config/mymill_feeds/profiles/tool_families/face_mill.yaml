@@ -1,4 +1,0 @@
-name: face_mill
-geometry: face
-description: Indexable face mills require explicit cutting data or tool-specific material overrides. Load estimates remain generic.
-material_adjustments: {}

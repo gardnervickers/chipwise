@@ -7,7 +7,7 @@ from .models import Range
 from .operation_modes import resolve_operation_mode
 from .cutting_speed import resolve_automatic_surface_speed
 from .ramp_feed import adaptive_ramp_feed
-from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
+from .profiles import builtin_override_notes, load_machine_profile, load_material_profile, load_strategy_profile
 from .recipe_cli import _tool_from_record, _default_envelope, _machine_limited_surface_speed, _fusion_preset
 from .tool_values import MissingToolValues, apply_values, report as tool_value_report
 
@@ -88,7 +88,8 @@ def calculate_tapping_operation(data):
     machine,sources=resolve_machine(data)
     rpm_cap=data.get("rpm_cap")
     if rpm_cap is not None:rpm_cap=positive(rpm_cap,"Maximum RPM")
-    tap=calculate_tapping(machine,load_material_profile(data["material"]),nominal_diameter_mm=diameter,pitch_mm=pitch,
+    material=load_material_profile(data["material"])
+    tap=calculate_tapping(machine,material,nominal_diameter_mm=diameter,pitch_mm=pitch,
                           tap_flutes=int(geometry.get("NOF") or 3),rpm_cap=rpm_cap,surface_speed=_explicit_speed(data),
                           speed_fraction=_aggression(data)/100)
     if not tap.valid:raise ValueError("Tapping is outside machine limits: "+", ".join(sorted(tap.violations)))
@@ -100,6 +101,7 @@ def calculate_tapping_operation(data):
     preset={"spindle_speed_rpm":tap.rpm,"cutting_feedrate_mm_min":tap.feed_mm_min,"plunge_feedrate_mm_min":tap.feed_mm_min,
             "feed_per_revolution_mm":pitch,"tapping":True,"doc_mm":None,"woc_mm":None}
     warnings=list(tap.warnings)+[f"Tap speed {tap.surface_speed_range_m_min.minimum:.0f}-{tap.surface_speed_range_m_min.maximum:.0f} m/min from the tap speed table; intensity moves within it. Only spindle speed is written: Fusion keeps feed at pitch ({pitch:.3f} mm) x RPM."]
+    warnings+=builtin_override_notes(material=material)
     return {"ok":True,"preset":preset,"result":result,"feed_reference":"pitch_synchronized","machine":asdict(machine),"sources":sources,
             "calculation_mode":None,"ramp_feed":None,"speed_resolution":None,"facing_limits":None,"warnings":warnings}
 
@@ -137,6 +139,7 @@ def calculate_thread_operation(data):
             "plunge_feedrate_mm_min":thread.tool_center_feed_mm_min/3,"doc_mm":pitch,"woc_mm":thread.radial_depth_per_pass_mm,
             "radial_passes":thread.radial_passes,"radial_stepover_mm":thread.radial_depth_per_pass_mm}
     warnings+=list(thread.warnings)
+    warnings+=builtin_override_notes(material=material,strategy=strategy,tool_family=tool.family)
     warnings.append(f"Thread {major:.3f} mm x {pitch:.3f} mm {'internal' if op_context.get('internal',True) else 'external'}; contour feed {thread.contour_feed_mm_min:.0f} mm/min is written as tool-centre feed {thread.tool_center_feed_mm_min:.0f} mm/min."
                     +(f" Needs {thread.radial_passes} radial passes; Apply turns on multiple passes." if thread.radial_passes>1 else ""))
     if op_context.get("major_diameter_estimated"):warnings.append("No modeled thread on the selected face; major diameter is estimated from the hole as minor + 1.0825 x pitch.")
