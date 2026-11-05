@@ -250,6 +250,9 @@ class CutConstraints:
     # Allowable bending stress at the tool's weakest section; None uses the
     # tool-material default when the policy is "report".
     max_bending_stress_mpa: float | None = None
+    # A twist drill opening a hole of this diameter cuts only the ring outside
+    # it, so at the same feed per revolution it needs less torque and thrust.
+    pilot_diameter_mm: float | None = None
 
 
 @dataclass(frozen=True)

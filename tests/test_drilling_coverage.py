@@ -98,7 +98,7 @@ def test_eight_mm_hss_drill_in_a36_names_the_torque_shortfall():
     message = str(error.value)
     assert "This 8 mm drill needs about 1.8" in message
     assert "1.37 N m" in message
-    assert "drill a smaller hole first" in message
+    assert "drill a 3.9-6.8 mm pilot hole first and open it up with this drill" in message
     assert "raise the intensity to at least 9" in message
 
 

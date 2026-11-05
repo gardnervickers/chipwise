@@ -190,15 +190,23 @@ def calculate_thread_operation(data):
             "calculation_mode":None,"ramp_feed":None,"speed_resolution":None,"facing_limits":None,"tool_values":tool_values,"warnings":warnings}
 
 
-def _drill_torque_message(tool,best,chip,budget,aggression):
-    """Why a drill fails on torque, by how much, and what would fit."""
+def _drill_torque_message(machine,tool,best,chip,budget,aggression,pilot=None):
+    """Why a drill fails on torque, by how much, and what would fit: more intensity, a pilot hole or steps."""
+    from .holemaking import pilot_plan
     need,have=best.torque_nm,best.available_torque_nm
     full=have/budget
     steps=[]
     if need<=full*(1+1e-9) and aggression<100:
         steps.append(f"raise the intensity to at least {min(100,math.ceil((need/full-.5)*200)):.0f}")
-    steps+=["drill a smaller hole first and open it up with this drill","or use a smaller drill"]
-    return (f"This {tool.diameter_mm:g} mm drill needs about {need:.2f} N m even at {chip.minimum:.3f} mm/rev, and the spindle has "
+    if tool.family=="drill":
+        plan=pilot_plan(machine,diameter_mm=tool.diameter_mm,torque_nm=need,rpm=best.rpm,pilot_diameter_mm=pilot)
+        if plan is None:steps+=["mill the hole","or use a smaller drill"]
+        elif plan.pilot_range_mm is not None:steps+=[plan.text()+" (enter the pilot's size as this drill's Pilot hole)","or use a smaller drill"]
+        else:steps+=[plan.text(),"or use a smaller drill"]
+    else:
+        steps+=["drill a smaller hole first and open it up with this drill","or use a smaller drill"]
+    opening=f" to open the {pilot:g} mm pilot hole" if pilot else ""
+    return (f"This {tool.diameter_mm:g} mm drill needs about {need:.2f} N m{opening} even at {chip.minimum:.3f} mm/rev, and the spindle has "
             f"{have:.2f} N m at {best.rpm:.0f} rpm at intensity {aggression:.0f} ({full:.2f} N m at 100). "
             "To drill it: "+", ".join(steps)+".")
 
@@ -282,8 +290,13 @@ def calculate_operation(data):
     if doc_cap>min(tool.flute_length_mm,tool.stickout_mm):raise ValueError("Stepdown exceeds flute length or stickout")
     drill_feed=None
     drill_feed_source="the operation's"
+    pilot=None
     speed_resolution=None
     if drilling:
+        if data.get("pilot_diameter_mm") not in (None,0):
+            pilot=positive(data["pilot_diameter_mm"],"Pilot hole")
+            if tool.family!="drill":raise ValueError("A pilot hole is for twist drills")
+            if pilot>=tool.diameter_mm:raise ValueError(f"The pilot hole must be smaller than this {tool.diameter_mm:g} mm drill")
         # No feed per revolution on the operation: the drill feed table supplies one.
         raw_feed=data.get("drill_feed_per_rev_mm")
         drill_feed=None if raw_feed in (None,0) else positive(raw_feed,"Maximum drill feed per revolution")
@@ -379,7 +392,7 @@ def calculate_operation(data):
             slowed=_slowed_surface_speed(tool,speed_machine,material,strategy)
     outcome=calculate(machine,tool,material,strategy,doc_mm=doc,woc_mm=woc,
                       surface_speed=surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
-                      radial_chip_thinning=mode.radial_chip_thinning)
+                      radial_chip_thinning=mode.radial_chip_thinning,pilot_diameter_mm=pilot)
     if outcome.result is None and not drilling and not facing:
         # Only when the normal envelope has no valid cut, relax floors in stages:
         # stepdown first (keeping engagement), then engagement. The search
@@ -410,7 +423,7 @@ def calculate_operation(data):
         message=outcome.error or "No valid cut within these limits"
         best=outcome.best_attempt
         if drilling and best is not None and "torque_max" in best.violations:
-            raise ValueError(_drill_torque_message(tool,best,chip,budget,aggression))
+            raise ValueError(_drill_torque_message(outcome.request.machine,tool,best,chip,budget,aggression,pilot))
         fixed_engagement=bool(doc.is_fixed and woc.is_fixed and engagement)
         if best is not None and "deflection_max" in best.violations:
             raise ValueError(_deflection_message(tool,best,outcome.request.constraints,fixed_engagement))

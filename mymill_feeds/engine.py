@@ -122,13 +122,15 @@ def evaluate_cut(
             rpm = limit_rpm
 
     adjusted_chipload_mm = chipload_mm / feed_factor
+    pilot_radius_mm = (constraints.pilot_diameter_mm or 0.0) / 2.0 if drill_like else 0.0
     if drill_like:
         feed_mm_min = adjusted_chipload_mm * rpm
         plunge_mm_min = feed_mm_min * constraints.plunge_rate_scale
         # Axial drilling removes a circular cross section, independent of hole
-        # depth. Without point geometry this is a full-engagement load estimate
-        # (an upper bound on removal rate during entry and spot drilling).
-        mrr_cm3_min = (feed_mm_min * math.pi * radius_mm**2) / 1000.0
+        # depth, or the ring outside a pilot hole. Without point geometry this
+        # is a full-engagement load estimate (an upper bound on removal rate
+        # during entry and spot drilling).
+        mrr_cm3_min = (feed_mm_min * math.pi * (radius_mm**2 - pilot_radius_mm**2)) / 1000.0
         half_point = math.radians((tool.included_angle_deg or DEFAULT_DRILL_POINT_ANGLE_DEG) / 2.0)
         max_chip_mm = adjusted_chipload_mm / max(tool.flutes, 1) * math.sin(half_point)
         mean_chip_mm = max_chip_mm
@@ -161,9 +163,11 @@ def evaluate_cut(
         deflection_mm = 0.0
         bending_stress_mpa = 0.0
         peak_force_n = cutting_force_n
-        # Sandvik feed-force estimate: Ff ~= 0.5 * kc * (D/2) * fn * sin(kappa).
+        # Sandvik feed-force estimate: Ff ~= 0.5 * kc * (D/2) * fn * sin(kappa),
+        # with the lips cutting only outside a pilot hole.
         specific_force_n_mm2 = unit_power_kw_per_cm3 * 60000.0
-        thrust_force_n = 0.5 * specific_force_n_mm2 * radius_mm * adjusted_chipload_mm * math.sin(half_point)
+        thrust_force_n = (0.5 * specific_force_n_mm2 * (radius_mm - pilot_radius_mm) * adjusted_chipload_mm
+                          * math.sin(half_point))
     else:
         lag_rad = 2.0 * doc_mm * math.tan(math.radians(tool.helix_angle_deg)) / effective_diameter_mm
         peak_ratio = _peak_to_mean_force_ratio(tool.flutes, tool_engagement_angle, math.degrees(lag_rad))
@@ -387,6 +391,14 @@ def _input_error(request: RecommendationRequest) -> str | None:
         return "min_relative_tool_life must not exceed 1"
     if request.constraints.radial_chip_thinning is not None and type(request.constraints.radial_chip_thinning) is not bool:
         return "radial_chip_thinning must be a boolean or None"
+    pilot = request.constraints.pilot_diameter_mm
+    if pilot is not None:
+        if isinstance(pilot, bool) or not math.isfinite(pilot) or pilot <= 0:
+            return "pilot_diameter_mm must be finite and positive"
+        if request.tool.family != "drill":
+            return "pilot_diameter_mm is for twist drills"
+        if pilot >= request.tool.diameter_mm:
+            return "pilot_diameter_mm must be smaller than the drill"
     for name in ("surface_speed_m_min", "chipload_mm", "woc_mm", "doc_mm"):
         bounds = getattr(request.constraints, name)
         if any(not math.isfinite(v) or v <= 0 for v in (bounds.minimum, bounds.maximum)):

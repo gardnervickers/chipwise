@@ -164,6 +164,23 @@ test('a drill without a feed per revolution leaves it to the engine drill feed t
  assert.equal(W.initial({...c,parameters:{tool_feedPerRevolution:{mm:.12}}},null).drill_feed_per_rev_mm,.12);
 });
 
+test('a twist drill takes an optional pilot hole smaller than itself, sent only for drilling',()=>{
+ const c={...ctx,tool:{...ctx.tool,type:'drill',geometry:{DC:8,NOF:2,LCF:40,LB:60}},operation:{id:'drill',strategy:'drill'},capabilities:{mode:'model'},parameters:{tool_spindleSpeed:{value:1000},tool_feedPlunge:{value:100}}};
+ const s=W.initial(c,null);assert.equal(s.pilot_diameter_mm,null);assert.deepEqual(W.invalidFields(c,s),{});
+ assert.equal(W.settings(c,s,{material:'a36_hot_rolled'},null).pilot_diameter_mm,undefined);
+ W.setInput(s,'pilot_diameter_mm',8);assert.equal(W.invalidFields(c,s).pilot_diameter_mm,true);
+ W.setInput(s,'pilot_diameter_mm',4);assert.deepEqual(W.invalidFields(c,s),{});
+ assert.equal(W.settings(c,s,{material:'a36_hot_rolled'},null).pilot_diameter_mm,4);
+ W.setInput(s,'pilot_diameter_mm',8);
+ const inches={...c,tool:{...c.tool,unit:'inches',geometry:{DC:.5,NOF:2,LCF:2,LB:3}}};
+ assert.deepEqual(W.invalidFields(inches,s),{});
+ const spot={...c,tool:{...c.tool,type:'spot drill'}};
+ assert.equal(W.isTwistDrill(spot),false);assert.deepEqual(W.invalidFields(spot,s),{});
+ assert.equal(W.settings(spot,s,{material:'a36_hot_rolled'},null).pilot_diameter_mm,undefined);
+ assert.equal(W.isTwistDrill({tool:{type:' Drill '}}),true);
+ W.setInput(s,'pilot_diameter_mm',null,true);assert.equal(s.pilot_diameter_mm,null);
+});
+
 test('adaptive settings carry the operation stepdown and optimal load',()=>{
  const c={...ctx,operation:{id:'a',strategy:'adaptive2d'},capabilities:{mode:'model'},parameters:{maximumStepdown:{mm:11.44},optimalLoad:{mm:1.29},tool_spindleSpeed:{value:4000}}};
  const s=W.initial(c,null);

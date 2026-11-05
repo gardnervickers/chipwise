@@ -84,6 +84,10 @@ def build_parser() -> argparse.ArgumentParser:
     recommend_parser.add_argument("--min-rpm", type=float, help="Override machine minimum RPM.")
     recommend_parser.add_argument("--max-rpm", type=float, help="Override machine maximum RPM.")
     recommend_parser.add_argument("--max-deflection-mm", type=float, help="Override maximum allowable tool deflection.")
+    recommend_parser.add_argument(
+        "--pilot-diameter-mm", type=float,
+        help="Pilot hole a twist drill opens; its torque and thrust are for the ring outside it.",
+    )
     recommend_parser.add_argument("--adaptive", action="store_true", help="Enable adaptive / constant engagement math.")
     recommend_parser.add_argument("--workholding-mode", choices=["normal", "gentle", "very_gentle"], default="normal")
     recommend_parser.add_argument("--seed", type=int, default=0, help="Deterministic optimizer seed.")
@@ -214,7 +218,7 @@ def _run_recommend(args: argparse.Namespace) -> int:
     if args.max_rpm is not None:
         machine = replace(machine, max_rpm=args.max_rpm)
 
-    from .calculator import resolve_defaults, resolve_surface_speed
+    from .calculator import drill_pilot_advice, resolve_defaults, resolve_surface_speed
     explicit_surface = (
         Range(args.surface_speed_min_m_min, args.surface_speed_max_m_min)
         if args.surface_speed_min_m_min is not None and args.surface_speed_max_m_min is not None else None
@@ -232,6 +236,8 @@ def _run_recommend(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
     speed_warnings.extend(builtin_override_notes(material=material, strategy=strategy, tool_family=tool.family))
+    if explicit_chip is None and defaults["chipload"].note:
+        speed_warnings.append(defaults["chipload"].note)
     for warning in speed_warnings:
         print(f"warning: {warning}", file=sys.stderr)
     default_chipload = defaults["chipload"].final_range
@@ -257,6 +263,7 @@ def _run_recommend(args: argparse.Namespace) -> int:
         plunge_rate_scale=strategy.plunge_rate_scale,
         max_deflection_mm=args.max_deflection_mm or tool.max_deflection_mm * strategy.resolved_deflection_scale,
         deflection_policy=strategy.resolved_deflection_policy,
+        pilot_diameter_mm=args.pilot_diameter_mm,
     )
 
     request = RecommendationRequest(
@@ -274,10 +281,11 @@ def _run_recommend(args: argparse.Namespace) -> int:
         result = recommend_cut(request)
     except NoValidCutError as exc:
         if isinstance(exc, NoValidCutError) and exc.best_attempt is not None:
+            error = str(exc) + drill_pilot_advice(request, exc.best_attempt)
             if args.json:
-                print(json.dumps({"error": str(exc), "best_attempt": exc.best_attempt.as_dict()}, indent=2, sort_keys=True))
+                print(json.dumps({"error": error, "best_attempt": exc.best_attempt.as_dict()}, indent=2, sort_keys=True))
             else:
-                print(str(exc), file=sys.stderr)
+                print(error, file=sys.stderr)
                 print(_render_text(machine.name, tool.name, material.name, strategy.name, exc.best_attempt), file=sys.stderr)
         else:
             print(str(exc), file=sys.stderr)

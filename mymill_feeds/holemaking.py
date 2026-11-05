@@ -56,6 +56,73 @@ def deep_hole_derating(depth_mm: float, diameter_mm: float) -> DeepHoleDerating:
 
 # ---------------------------------------------------------------- tapping
 
+# A single pilot is kept to sizes machinists use: at least about a twist
+# drill's web, 10-15% of its diameter, since a smaller pilot leaves the chisel
+# edge cutting, and short of the drill's own size, since a pilot much closer
+# to it leaves only the corners of the lips cutting, which wear and grab.
+PILOT_MIN_FRACTION = 0.15
+PILOT_MAX_FRACTION = 0.85
+
+
+@dataclass(frozen=True)
+class PilotPlan:
+    """Smaller drills that let a drill too heavy for the spindle cut its hole in steps."""
+
+    diameter_mm: float
+    # One pilot: any size in this range fits the spindle, drilling it and opening it.
+    pilot_range_mm: Range | None = None
+    # Otherwise the drills to step up through before this one, smallest first.
+    steps_mm: tuple[float, ...] = ()
+
+    def text(self) -> str:
+        if self.pilot_range_mm is not None:
+            return (f"drill a {self.pilot_range_mm.minimum:.1f}-{self.pilot_range_mm.maximum:.1f} mm pilot hole "
+                    "first and open it up with this drill")
+        sizes = ", ".join(f"{size:.1f}" for size in self.steps_mm[:-1]) + f" and {self.steps_mm[-1]:.1f}"
+        return f"step the hole up through {sizes} mm drills to this {self.diameter_mm:g} mm drill"
+
+
+def pilot_plan(machine: MachineProfile, *, diameter_mm: float, torque_nm: float, rpm: float,
+               pilot_diameter_mm: float | None = None, max_drills: int = 4) -> PilotPlan | None:
+    """Pilot sizes for a drill that needs more torque than the spindle has.
+
+    torque_nm is what the drill needs at rpm, opening pilot_diameter_mm if one
+    is given. At the same feed per revolution, a drill of diameter D opening a
+    hole of diameter d needs (D^2 - d^2) / D^2 of its solid-hole torque, and a
+    drill of diameter d drilling solid needs d^2 / D^2 of it. Each smaller drill
+    runs at the same cutting speed, so at a higher RPM, where the spindle can
+    have less torque. One pilot when one fits, else two or three smaller drills
+    that step the hole up in equal areas; None when no plan of up to
+    max_drills drills fits.
+    """
+    solid_need = torque_nm * diameter_mm**2 / (diameter_mm**2 - (pilot_diameter_mm or 0.0)**2)
+    speed = rpm * math.pi * diameter_mm
+
+    def fits(outer: float, inner: float) -> bool:
+        outer_rpm = min(max(speed / (math.pi * outer), machine.min_rpm), machine.max_rpm)
+        return solid_need * (outer**2 - inner**2) / diameter_mm**2 <= _spindle_capability(machine, outer_rpm)[0]
+
+    have = _spindle_capability(machine, rpm)[0]
+    if have >= solid_need:
+        return None
+    low = max(diameter_mm * math.sqrt(1.0 - have / solid_need), PILOT_MIN_FRACTION * diameter_mm)
+    low = math.ceil(low * 10.0 - 1e-9) / 10.0
+    # The pilot drill's own need grows faster with its size than its torque.
+    small, large = 0.0, diameter_mm
+    for _ in range(40):
+        middle = (small + large) / 2.0
+        small, large = (middle, large) if fits(middle, 0.0) else (small, middle)
+    high = math.floor(min(small, PILOT_MAX_FRACTION * diameter_mm) * 10.0 + 1e-9) / 10.0
+    if low <= high:
+        return PilotPlan(diameter_mm=diameter_mm, pilot_range_mm=Range(low, high))
+    for drills in range(3, max_drills + 1):
+        steps = tuple(round(diameter_mm * math.sqrt(k / drills), 1) for k in range(1, drills))
+        sizes = (0.0, *steps, diameter_mm)
+        if all(fits(outer, inner) for inner, outer in zip(sizes, sizes[1:])):
+            return PilotPlan(diameter_mm=diameter_mm, steps_mm=steps)
+    return None
+
+
 @lru_cache(maxsize=1)
 def _tapping_data() -> dict:
     path = resources.files("mymill_feeds") / "data" / "tapping_speeds.yaml"

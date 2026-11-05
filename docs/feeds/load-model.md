@@ -51,7 +51,7 @@ Ball and corner-radius cutters engage a smaller diameter below their radius `r`:
 - **Acceleration.** With `max_accel_mm_s2`, `surface_diagnostics.min_full_feed_arc_radius_mm = v^2 / a` reports the smallest arc the machine can hold the feed on, with a warning when it exceeds the cutter diameter.
 - **Cusp height.** `surface_diagnostics` reports the feed-mark height `fz^2 / (4 D)` and, for ball and corner-radius cutters, the stepover scallop `r - sqrt(r^2 - (ae/2)^2)`. `max_cusp_height_mm` turns the larger into a constraint. Runout and vibration usually dominate real finish.
 - **Tool life.** `relative_tool_life` uses Taylor's `V T^n = C` with n = 0.125 (HSS) or 0.25 (carbide) relative to the bottom of the speed range. `min_relative_tool_life` (for example 0.5) caps speed so tool life is at least that fraction; otherwise the optimizer maximizes removal rate and usually runs at the top of the speed range.
-- **Drill thrust.** `thrust_force_n` uses Sandvik's estimate `0.5 kc (D/2) fn sin(kappa)`. A machine `max_thrust_n` makes it a constraint.
+- **Drill thrust.** `thrust_force_n` uses Sandvik's estimate `0.5 kc (D/2) fn sin(kappa)`. A machine `max_thrust_n` makes it a constraint. A drill opening a pilot hole of diameter d (`pilot_diameter_mm`) removes the ring `pi (D^2 - d^2) / 4` per unit feed and its lips cut from d/2 out, so torque and power scale with `1 - (d/D)^2` and thrust with `(D - d) / D` (see [hole making](holemaking.md)).
 
 ## Speed bounds on slow spindles
 

@@ -195,6 +195,7 @@ def calculate(
     min_relative_tool_life: float | None = None,
     deflection_policy: str | None = None,
     max_bending_stress_mpa: float | None = None,
+    pilot_diameter_mm: float | None = None,
 ) -> CalculationOutcome:
     if rpm_cap is not None:
         machine = replace(machine, max_rpm=min(machine.max_rpm, rpm_cap))
@@ -228,6 +229,12 @@ def calculate(
                 + (" Depth exceeds the 6xD table; consider a parabolic or long-series drill."
                    if derating.beyond_table else "")
             )
+        if pilot_diameter_mm is not None and tool.family == "drill" and 0 < pilot_diameter_mm < tool.diameter_mm:
+            ring = 1.0 - (pilot_diameter_mm / tool.diameter_mm) ** 2
+            speed_warnings.append(
+                f"Drill opens a {pilot_diameter_mm:g} mm pilot hole: torque and thrust are for the ring outside it, "
+                f"{ring:.0%} of the solid hole's torque at the same feed."
+            )
         if chipload is None:
             if defaults["chipload"].note:
                 speed_warnings.append(defaults["chipload"].note)
@@ -251,6 +258,7 @@ def calculate(
         min_relative_tool_life=min_relative_tool_life,
         deflection_policy=deflection_policy or strategy.resolved_deflection_policy,
         max_bending_stress_mpa=max_bending_stress_mpa,
+        pilot_diameter_mm=pilot_diameter_mm,
     )
     request = RecommendationRequest(
         machine=machine,
@@ -277,7 +285,7 @@ def calculate(
     except NoValidCutError as exc:
         failure = CalculationOutcome(
             result=None,
-            error=str(exc),
+            error=str(exc) + drill_pilot_advice(request, exc.best_attempt),
             defaults=defaults,
             request=request,
             best_attempt=exc.best_attempt,
@@ -295,6 +303,18 @@ def calculate(
     return CalculationOutcome(result=result, error=None, defaults=defaults, request=slow_request,
                               warnings=tuple(speed_warnings) + (slowed_speed_warning(slowed, tool, machine),)
                               + tuple(result.warnings))
+
+
+def drill_pilot_advice(request: RecommendationRequest, best: CutResult | None) -> str:
+    """For a twist drill short of spindle torque, the pilot or steps that would fit."""
+    if request.tool.family != "drill" or best is None or "torque_max" not in best.violations:
+        return ""
+    from .holemaking import pilot_plan
+    plan = pilot_plan(request.machine, diameter_mm=request.tool.diameter_mm, torque_nm=best.torque_nm, rpm=best.rpm,
+                      pilot_diameter_mm=request.constraints.pilot_diameter_mm)
+    if plan is None:
+        return ". Stepping the hole up would take more than four drills: mill it or use a smaller drill."
+    return f". To drill it: {plan.text()}, or use a smaller drill."
 
 
 def resolve_surface_speed(

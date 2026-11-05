@@ -145,7 +145,7 @@ nix run .#chipwise-agent -- thread-mill --machine pm728vt --material aluminum \
   --tool-diameter-mm 4.5 --tool-flutes 3 --tool-stickout-mm 15 --major-diameter-mm 8 --pitch-mm 1.25
 ```
 
-`recommend` also accepts `--max-cusp-height-mm` and `--min-relative-tool-life`. Drill recommendations use feed per revolution from the drill feed table, the drilling speed table and deep-hole derating; results report thrust. See [hole making](docs/feeds/holemaking.md) and [load model](docs/feeds/load-model.md).
+`recommend` also accepts `--max-cusp-height-mm`, `--min-relative-tool-life` and, for a twist drill opening a pilot hole, `--pilot-diameter-mm`. Drill recommendations use feed per revolution from the drill feed table, the drilling speed table and deep-hole derating; results report thrust, and a drill short of spindle torque is told which pilot or steps would fit. See [hole making](docs/feeds/holemaking.md) and [load model](docs/feeds/load-model.md).
 
 Bundled materials now include `steel_1018`, `steel_4140`, `titanium` and `aluminum_cast_high_silicon` (carbide only), sourced from the RedLine end mill charts.
 

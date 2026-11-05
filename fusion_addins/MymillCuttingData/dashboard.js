@@ -156,10 +156,10 @@ function detailControls(c,s){
   if(!['drill','thread'].includes(strategy))caps+=bound(id,strategy==='bore'?'Max helix pitch':'Max stepdown','max_doc_mm');
   if(!['bore','drill','thread'].includes(strategy))caps+=bound(id,strategy==='contour2d'&&!c.operation_context?.roughing_passes?'WOC':'Max WOC','max_woc_mm');
   if(strategy==='face'&&!W.isIndexableFace(c))caps+=numeric(id,'Max feed/tooth · '+units,s.face_feed_per_tooth_mm,'face_feed_per_tooth_mm');
-  if(strategy==='drill'&&!tapping){caps+=numeric(id,'Max feed/rev · '+units,s.drill_feed_per_rev_mm,'drill_feed_per_rev_mm');caps+=numeric(id,'Hole depth · '+units,s.hole_depth_mm,'hole_depth_mm','length','placeholder="Not set"')}
+  if(strategy==='drill'&&!tapping){caps+=numeric(id,'Max feed/rev · '+units,s.drill_feed_per_rev_mm,'drill_feed_per_rev_mm');caps+=numeric(id,'Hole depth · '+units,s.hole_depth_mm,'hole_depth_mm','length','placeholder="Not set"');if(W.isTwistDrill(c))caps+=numeric(id,'Pilot hole · '+units,s.pilot_diameter_mm,'pilot_diameter_mm','length','placeholder="None"')}
   html+=section('Limits',caps?'<div class="fields">'+caps+'</div>':'',
    fromOperation?'Stepdown '+dim(opDoc)+' '+units+' and WOC '+dim(opWoc)+' '+units+' (Fusion’s optimal load) come from the operation; these only cap them.'
-   :tapping?'Feed follows the tap pitch; only spindle speed is calculated and written.':strategy==='thread'?'Pitch and thread diameter come from the operation; radial passes are added when one pass is too heavy.':strategy==='drill'?'Holes 3×D and deeper reduce speed and feed.':'Leave a field empty to use its default.');
+   :tapping?'Feed follows the tap pitch; only spindle speed is calculated and written.':strategy==='thread'?'Pitch and thread diameter come from the operation; radial passes are added when one pass is too heavy.':strategy==='drill'?'Holes 3×D and deeper reduce speed and feed.'+(W.isTwistDrill(c)?' A pilot hole lowers the torque this drill needs.':''):'Leave a field empty to use its default.');
   if(W.isIndexableFace(c)){
    html+='<section class="group tool-limits"><h3>Tool cutting limits <span class="tool-save" data-tool-save="'+id+'"></span></h3><div class="fields">'+
     numeric(id,'Axial depth · '+units,s.face_max_axial_doc_mm,'face_max_axial_doc_mm')+

@@ -102,6 +102,8 @@ def build_parser() -> argparse.ArgumentParser:
     recommend_parser.add_argument("--max-cusp-height-mm", type=float, default=None)
     recommend_parser.add_argument("--min-relative-tool-life", type=float, default=None,
                                   help="Taylor tool-life floor relative to the speed-range minimum, e.g. 0.5.")
+    recommend_parser.add_argument("--pilot-diameter-mm", type=float, default=None,
+                                  help="Pilot hole a twist drill opens; its torque and thrust are for the ring outside it.")
 
     tap_parser = subparsers.add_parser("tap", help="Cutting-tap speed and pitch-synchronized feed.")
     tap_parser.add_argument("--machine", default="mymill")
@@ -237,6 +239,7 @@ def _run_recommend(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         workholding_mode=_merged_value(args, request_payload, "workholding_mode", "normal"),
         max_cusp_height_mm=_optional_float(_merged_value(args, request_payload, "max_cusp_height_mm")),
         min_relative_tool_life=_optional_float(_merged_value(args, request_payload, "min_relative_tool_life")),
+        pilot_diameter_mm=_optional_float(_merged_value(args, request_payload, "pilot_diameter_mm")),
     )
 
     constraints = asdict(outcome.request.constraints)
