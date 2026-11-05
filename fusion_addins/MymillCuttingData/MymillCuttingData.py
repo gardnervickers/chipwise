@@ -84,8 +84,9 @@ def context(op=None):
     st=next((s for s in setup.operations.compatibleStrategies if s.name==op.strategy),None)
     category={n:bool(getattr(st,n,False)) for n in ["isMillingStrategy","isTurningStrategy","isDrillingStrategy","isCuttingStrategy","isAdditiveStrategy","isFinishingStrategy","isRotaryStrategy"]}
     capabilities=discover(op.strategy,category,schema,tool)
-    simple_tool=tool.get("type","").lower() in {"flat end mill","bull nose end mill","face mill","drill","spot drill"}
-    capabilities["mode"]="model" if op.strategy in STRATEGIES and simple_tool or capabilities.get("model_profile") else "baseline"
+    # A tool type with no load model in the palette tunes the operation's own feeds.
+    modeled_tool=capability_contract.palette_family(tool) is not None
+    capabilities["mode"]="model" if op.strategy in STRATEGIES and modeled_tool or capabilities.get("model_profile") else "baseline"
     operation_context={"ramp":entry_contract.ramp_context(op.strategy,schema)}
     if op.strategy=="contour2d":
         operation_context["roughing_passes"]=bool(op.parameters.itemByName("doRoughingPasses").value.value)
@@ -107,12 +108,12 @@ def context(op=None):
         operation_context["compensation_type"]=op.parameters.itemByName("compensationType").value.value
         operation_context["finishing_passes"]=bool(op.parameters.itemByName("doFinishingPasses").value.value)
         operation_context["multiple_passes"]=bool(op.parameters.itemByName("doMultiplePasses").value.value)
-    tool_type=tool.get("type","").lower()
-    tapping=op.strategy=="drill" and "tapping" in str(operation_context.get("cycle_type","")) and "tap" in tool_type
+    tool_type=capability_contract.tool_types.normalized_type(tool.get("type"))
+    tapping=op.strategy=="drill" and "tapping" in str(operation_context.get("cycle_type","")) and tool_type in capability_contract.tool_types.TAP_TYPES
     if op.strategy=="drill" and operation_context.get("cycle_type") not in {"drilling","chip-breaking","deep-drilling"}:capabilities["mode"]="model" if tapping else "baseline"
     if op.strategy=="thread":
         operation_context.update(thread_geometry(op))
-        capabilities["mode"]="model" if "thread mill" in tool_type and operation_context.get("major_diameter_mm") and operation_context.get("compensation_type")=="computer" else "baseline"
+        capabilities["mode"]="model" if tool_type==capability_contract.tool_types.THREAD_MILL and operation_context.get("major_diameter_mm") and operation_context.get("compensation_type")=="computer" else "baseline"
     if op.strategy=="bore" and (operation_context.get("multiple_passes") or operation_context.get("finishing_passes") or operation_context.get("compensation_type")!="computer"):capabilities["mode"]="baseline"
     capabilities["calculation_modes"]=operation_modes.operation_mode_capabilities(op.strategy,capability_contract.tool_mode_family(tool) if capabilities["mode"]=="model" else "baseline")
     machine=machine_limits(setup)

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .calculator import calculate, machine_limited_surface_speed, resolve_defaults, slowed_surface_speed
+from .fusion_tool_types import DEFAULT_HELIX_ANGLE_DEG, tool_family
 from .models import GeometrySource, Range, ToolProfile
 from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
 
@@ -15,16 +16,6 @@ SCHEMA_VERSION = 1
 
 DEFAULT_MATERIALS = ["aluminum"]
 DEFAULT_STRATEGIES = ["adaptive_roughing", "profile_finishing"]
-SUPPORTED_TOOL_FAMILIES = {
-    "face_mill",
-    "ball_endmill",
-    "bullnose_endmill",
-    "chamfer_mill",
-    "drill",
-    "flat_endmill",
-    "single_flute_endmill",
-    "spot_drill",
-}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -245,8 +236,19 @@ def _tool_from_record(
     *,
     index: int,
     default_tool_material: str,
+    calculate_as: str | None = None,
 ) -> tuple[ToolProfile, list[str]]:
+    """A ToolProfile from a Fusion (or catalog) tool record, and the assumptions made.
+
+    The family comes from the record's type through FUSION_TOOL_TYPES, so a
+    type with no load model raises UnmodeledToolType. calculate_as names the
+    type to calculate the tool as instead, for a caller with its own model of
+    the tool's engagement.
+    """
     warnings: list[str] = []
+    # The type decides the load model: refuse one without a model before reading its geometry.
+    tool_type = calculate_as or _first_string(record, ("type", "tool_type", "family"))
+    tool_family(tool_type)
     unit_scale = _unit_scale(record)
     sources: dict[str, GeometrySource] = {}
 
@@ -287,34 +289,25 @@ def _tool_from_record(
     if material_was_defaulted:
         warnings.append(f"tool material not specified clearly; using {default_tool_material}")
 
-    tool_type = " ".join(
-        item.lower()
-        for item in (
-            _first_string(record, ("type", "tool_type", "family")) or "",
-            _record_label(record),
-        )
-    )
     corner_radius_mm = geometry("corner_radius_mm", ("corner_radius_mm", "corner_radius", "RE"))
     tip_diameter_mm = geometry("tip_diameter_mm", ("tip_diameter_mm", "tip_diameter", "tip-diameter"))
     # Do not infer included angle from ambiguous TA/SIG fields or tool names.
     included_angle_deg = geometry("included_angle_deg", ("included_angle_deg",), angle=True)
     shank_diameter_mm = geometry("shank_diameter_mm", ("shank_diameter_mm", "shank_diameter", "SFDM"))
     shoulder_length_mm = geometry("shoulder_length_mm", ("shoulder_length_mm", "shoulder_length", "shoulder-length"))
-    family = _family_from_type(tool_type, flutes=flutes, corner_radius_mm=corner_radius_mm)
+    family = tool_family(tool_type, flutes=flutes, corner_radius_mm=corner_radius_mm)
     ballnose = family == "ball_endmill"
     # Fusion SIG is the drill-point angle, not the flute helix angle.
     helix_angle = geometry("helix_angle_deg", ("helix_angle_deg", "helix_angle"), angle=True)
     if helix_angle is None:
-        helix_angle = 30.0
-        warnings.append("missing helix angle; using 30 degrees")
-        sources["helix_angle_deg"] = GeometrySource("legacy helix default", "default", "degrees")
+        helix_angle = DEFAULT_HELIX_ANGLE_DEG[family]
+        warnings.append(f"missing helix angle; using {helix_angle:g} degrees")
+        sources["helix_angle_deg"] = GeometrySource(f"{family} helix default", "default", "degrees")
 
     tool_number = _optional_int(_first_number(record, ("tool_number", "number", "toolNumber")))
     name = _record_label(record) or f"Imported tool {index + 1}"
     source_id = _first_string(record, ("guid", "id", "product-id", "product_id"))
     tool_id = _slugify(source_id or name or f"imported_tool_{index + 1}")
-    if family not in SUPPORTED_TOOL_FAMILIES:
-        raise ValueError(f"unsupported tool family inferred from record: {family}")
 
     return (
         ToolProfile(
@@ -496,24 +489,6 @@ def _tool_material(record: dict[str, Any], default_tool_material: str) -> tuple[
     if raw in {"", "mill generic"}:
         return default_tool_material, True
     return default_tool_material, True
-
-
-def _family_from_type(tool_type: str, *, flutes: int, corner_radius_mm: float | None) -> str:
-    if "face mill" in tool_type or "face_mill" in tool_type or "facemill" in tool_type:
-        return "face_mill"
-    if "spot" in tool_type or "center drill" in tool_type:
-        return "spot_drill"
-    if "drill" in tool_type:
-        return "drill"
-    if "chamfer" in tool_type or "engraver" in tool_type or "v-bit" in tool_type:
-        return "chamfer_mill"
-    if "ball" in tool_type:
-        return "ball_endmill"
-    if "bull" in tool_type or (corner_radius_mm is not None and corner_radius_mm > 0):
-        return "bullnose_endmill"
-    if flutes == 1:
-        return "single_flute_endmill"
-    return "flat_endmill"
 
 
 def _unit_scale(record: dict[str, Any]) -> float:

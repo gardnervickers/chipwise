@@ -173,6 +173,9 @@ def write_preview(payload: dict[str, Any], output_path: str | Path) -> Path:
     return path
 
 
+MAX_SKIPPED_LINES = 5
+
+
 def summarize_payload(payload: dict[str, Any], *, max_lines: int = 12) -> str:
     if not payload.get("ok"):
         error = payload.get("error", {})
@@ -186,6 +189,12 @@ def summarize_payload(payload: dict[str, Any], *, max_lines: int = 12) -> str:
         f"Generated {len(valid_recipes)} valid recipes for {len(tools)} tools.",
         f"Skipped tools: {len(skipped)}",
     ]
+    # Each skipped tool says why, such as a tool type with no load model.
+    for item in skipped[:MAX_SKIPPED_LINES]:
+        label = item.get("label") or f"Tool {item.get('source_index', '?')}"
+        lines.append(f"  {label}: {item.get('reason', 'no reason given')}")
+    if len(skipped) > MAX_SKIPPED_LINES:
+        lines.append(f"  and {len(skipped) - MAX_SKIPPED_LINES} more")
     for tool in tools:
         label = tool.get("source_label") or tool.get("tool", {}).get("name") or "Unnamed tool"
         for recipe in tool.get("recipes", []):

@@ -50,7 +50,7 @@ def test_normalized_mm_fields_override_raw_inch_fields_without_rescaling():
 
 
 def test_unavailable_geometry_stays_unknown_and_ambiguous_angles_are_not_guessed():
-    tool,_=imported(type='90 degree chamfer mill',geometry={'DC':6,'NOF':2,'TA':45,'SIG':118})
+    tool,_=imported(type='chamfer mill',description='90 degree chamfer mill',geometry={'DC':6,'NOF':2,'TA':45,'SIG':118})
     assert tool.corner_radius_mm is None
     assert tool.tip_diameter_mm is None
     assert tool.included_angle_deg is None

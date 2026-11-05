@@ -14,9 +14,10 @@ def test_t14_torque_failure_is_explained_without_relaxing_engagement():
         "type": "face mill", "BMC": "carbide", "unit": "millimeters",
         "geometry": {"DC": 50, "NOF": 4, "LB": 48, "LCF": 12, "RE": .7874},
     }, index=0, default_tool_material="carbide")
-    # Preserve the old imported classification solely to reproduce its failure.
-    # Current face imports require explicit data; see test_face_defaults.py.
-    tool = replace(tool, family="bullnose_endmill")
+    # Preserve the old imported classification (a bull nose with the old 30
+    # degree helix default) solely to reproduce its failure. Current face
+    # imports require explicit data; see test_face_defaults.py.
+    tool = replace(tool, family="bullnose_endmill", helix_angle_deg=30.0)
     machine = load_machine_profile("mymill")
     machine = replace(machine, power_scale=machine.power_scale*.75,
                       torque_scale=machine.torque_scale*.75)

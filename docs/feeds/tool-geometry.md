@@ -12,7 +12,7 @@ The importer retains RE/corner radius and tip-diameter with declared record unit
 - `profile`: value from the machine tool catalog or profile.
 - `legacy_proxy`: LB/body length used as the existing stickout approximation.
 - `estimated`: fallback stickout derived from cutter diameter and flute length.
-- `default`: an assumed value, such as the existing 30 degree helix default.
+- `default`: an assumed value, such as the tool family's default helix angle (see [tool types](tool-types.md)).
 
 The numerical stickout fallback remains compatible, but it is now visible as an assumption. An adapter with verified below-holder reach should provide `stickout_mm` explicitly. Body length, flute length, overall length and assembly gauge length must not silently become a claim of measured stickout. Missing source metadata on directly constructed ToolProfiles is unknown, not measured.
 

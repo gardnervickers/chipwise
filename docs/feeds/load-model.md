@@ -12,7 +12,7 @@ This describes how `evaluate_cut` estimates power, torque, cutting force and too
 
 Mean chip thickness for peripheral milling is `fz_actual * (1 - cos phi) / phi` for engagement angle `phi`; for drilling it is `feed_per_rev / lips * sin(point_angle / 2)`.
 
-A tool-wear factor of 1.25 (`TOOL_WEAR_POWER_FACTOR`; Machinery's Handbook W is about 1.1-1.3) is applied to power, so machine limits are checked for a tool part-way through its life. A machine's measured `energy_factors` multiply each material's energy on top of this (see [calibration](calibration.md)). The existing helix heuristic still applies to milling, but no longer to drills.
+A tool-wear factor of 1.25 (`TOOL_WEAR_POWER_FACTOR`; Machinery's Handbook W is about 1.1-1.3) is applied to power, so machine limits are checked for a tool part-way through its life. A machine's measured `energy_factors` multiply each material's energy on top of this (see [calibration](calibration.md)). The existing helix heuristic still applies to milling, but no longer to drills. A tool with no helix angle takes its family's default (see [tool types](tool-types.md)).
 
 Material values from kc1/mc tables (Abellán-Nebot et al. 2025, compiling Sandvik data, via Wikipedia's "Cutting force (machining)") convert as `k(0.1) = kc1 * 0.1^-mc`, `unit power = k(0.1) / 60000`. The bundled stainless profile was corrected from 0.055 to 0.0757 on this basis.
 

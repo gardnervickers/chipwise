@@ -6,6 +6,7 @@ from .calculator import calculate, machine_limited_surface_speed, resolve_defaul
 from .models import Range
 from .operation_modes import resolve_operation_mode
 from .cutting_speed import MissingDrillingSpeed, resolve_automatic_surface_speed
+from .fusion_tool_types import PALETTE_FAMILIES, TAP_TYPES, THREAD_MILL, normalized_type
 from .ramp_feed import adaptive_ramp_feed
 from .profiles import builtin_override_notes, load_machine_profile, load_material_profile, load_strategy_profile
 from .recipe_cli import _tool_from_record, _default_envelope, _machine_limited_surface_speed, _slowed_surface_speed, _fusion_preset
@@ -112,7 +113,7 @@ def calculate_tapping_operation(data):
     """Tap RPM from the tap speed table; Fusion keeps feed = pitch x RPM, so only RPM is written."""
     from .holemaking import calculate_tapping
     tool=data["tool"];geometry=tool.get("geometry") or {};factor=25.4 if tool.get("unit")=="inches" else 1.0
-    if "tap" not in tool.get("type","").lower():raise ValueError("Tapping cycle requires a tap tool")
+    if normalized_type(tool.get("type")) not in TAP_TYPES:raise ValueError("Tapping cycle requires a tap tool")
     diameter=positive((geometry.get("DC") or 0)*factor,"Tap diameter")
     pitch=positive((geometry.get("TP") or 0)*factor,"Tap thread pitch")
     machine,sources=resolve_machine(data)
@@ -162,10 +163,11 @@ def calculate_thread_operation(data):
     """Helical thread milling: RPM, tool-centre feed and radial passes for the selected thread."""
     from .holemaking import calculate_thread_milling
     op_context=data.get("operation_context",{})
-    if "thread mill" not in data["tool"].get("type","").lower():raise ValueError("Thread operation requires a thread mill")
+    if normalized_type(data["tool"].get("type"))!=THREAD_MILL:raise ValueError("Thread operation requires a thread mill")
     if op_context.get("compensation_type","computer")!="computer":raise ValueError("Thread feed conversion requires computer compensation")
     record=apply_values(data["tool"],data.get("tool_values"))
-    tool,warnings=_tool_from_record(record,index=0,default_tool_material="carbide")
+    # Until thread mills have their own model, one is an end mill cutting along its engaged flute.
+    tool,warnings=_tool_from_record(record,index=0,default_tool_material="carbide",calculate_as="flat end mill")
     tool_values=tool_value_report(tool,warnings,data.get("tool_values"),required=False)
     major=positive(op_context.get("major_diameter_mm",0),"Thread major diameter")
     pitch=positive(op_context.get("pitch_mm",0),"Thread pitch")
@@ -247,7 +249,7 @@ def calculate_operation(data):
         raise ValueError("Aggressiveness must be between 0 and 100")
     record = apply_values(data["tool"], data.get("tool_values"))
     tool, warnings = _tool_from_record(record, index=0, default_tool_material="carbide")
-    if tool.family in {"chamfer_mill", "ball_endmill"}:
+    if tool.family not in PALETTE_FAMILIES:
         raise ValueError("This tool geometry is not supported by this panel yet")
     mode=resolve_operation_mode(data["strategy"], tool.family, strategy_name,
                                 calculation_mode=data.get("calculation_mode", "default"),
@@ -497,7 +499,7 @@ def calculate_operation(data):
             warnings.append("Ramp is a generic shallow-entry estimate from the reduced full-width slotting profile at cutting RPM, corrected for configured minimum helix diameter. Reference load is checked at configured pitch per orbit; center-cutting capability, generated geometry and bottom-edge loads are unverified; axial ceiling uses the plunge heuristic.")
         else:
             warnings.append("Ramp feed preserved or omitted: "+ramp_diagnostics["reason"]+".")
-    if "face" in data["tool"].get("type","").lower():warnings.append("Face-mill load estimate uses the existing generic cutter model; insert geometry is not modeled.")
+    if tool.family=="face_mill":warnings.append("Face-mill load estimate uses the existing generic cutter model; insert geometry is not modeled.")
     return {"ok":True,"preset":preset,"result":result.as_dict(),"feed_reference":("tool_center_xy" if data["strategy"]=="bore" else "linear"),"machine":asdict(machine),"sources":sources,"calculation_mode":mode_diagnostics,"ramp_feed":ramp_diagnostics,"speed_resolution":speed_resolution.as_dict() if speed_resolution else None,"facing_limits":facing_limits.as_dict() if facing_limits else None,"tool_values":tool_values,"warnings":warnings}
 
 def main():

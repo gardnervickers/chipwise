@@ -1,6 +1,7 @@
 """Machine-bounded tuning of explicit operation data, without an invented load model."""
 import math
 from dataclasses import asdict,replace
+from .fusion_tool_types import TAP_TYPES, normalized_type
 from .profiles import load_machine_profile
 
 def positive(value,label):
@@ -61,7 +62,7 @@ def _tap_reference(data,machine,rpm):
     """Compare a tapping cycle's tuned RPM with the tap speed table (information only)."""
     tool=data.get("tool") or {};geometry=tool.get("geometry") or {}
     diameter=geometry.get("DC");pitch=data["capabilities"].get("pitch_mm");material=data.get("material")
-    if not (diameter and pitch and material) or "tap" not in tool.get("type","").lower():return []
+    if not (diameter and pitch and material) or normalized_type(tool.get("type")) not in TAP_TYPES:return []
     try:
         from .holemaking import calculate_tapping
         from .profiles import load_material_profile
