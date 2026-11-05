@@ -76,7 +76,7 @@ Current built-in strategies:
 - `pocket_finishing`
 - `facing`
 
-Roughing strategies (`standard`, `adaptive_roughing`, `slotting`, `facing`) allow twice the tool's `max_deflection_mm`; finishing strategies use the tool limit. See [load model](docs/feeds/load-model.md).
+Roughing strategies (`standard`, `adaptive_roughing`, `slotting`, `facing`) are limited by bending stress and hold deflection to four times the tool's `max_deflection_mm` (their `deflection_scale`), warning above twice it; finishing strategies use the tool limit. See [load model](docs/feeds/load-model.md).
 
 Use `list-profiles tool_families` to see the bundled cutter families:
 
