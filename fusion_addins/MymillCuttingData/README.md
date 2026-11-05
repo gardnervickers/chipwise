@@ -65,14 +65,14 @@ recorded as `user_assumption`; persistence does not validate insert loading.
 Unlinked document copies are not matched to hub tools by name or tool number.
 
 
-Each setup has an **Intensity** slider, and each operation card has its own, on
-the card face. An operation follows its setup until its slider is moved; **Use
-setup** puts it back, and moving the setup's slider leaves operations with their
-own intensity alone. Intensity moves chipload, the power and torque budget (50% to
+Each operation card has its own **Intensity** slider on the card face; there is
+no setup-wide slider. New operations start at 50%, and **Reset this operation**
+puts it back there. Intensity moves chipload, the power and torque budget (50% to
 100%) and, for milling, the deflection allowance (75% of the tool's at Light, 100%
-at 50%, 125% at Heavy, so results at 50% are as before). Both levels are saved in
-the Fusion document as a `MymillCuttingData/intensity-v1` attribute on the setup
-or operation, so they travel with the file; no attribute means "follow". A value
+at 50%, 125% at Heavy, so results at 50% are as before). Each level is saved in
+the Fusion document as a `MymillCuttingData/intensity-v1` attribute on the
+operation, so it travels with the file; no attribute means 50%. A level an
+operation had from the old setup slider becomes its own. A value
 changed in the document since the palette last saw it (another computer, undo)
 wins over the palette's copy. Saving waits while the native toolpath editor is open.
 

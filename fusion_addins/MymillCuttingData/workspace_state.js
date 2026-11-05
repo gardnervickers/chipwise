@@ -255,6 +255,13 @@
   if(doc!==entry.seen)return {adopt:doc,seen:doc,write:false};
   return {adopt:undefined,seen:doc,write:target!==doc};
  }
+ // The setup slider is gone: a level an operation had from its setup becomes its own,
+ // and resetting goes back to the middle.
+ function ownIntensity(state,level=50){
+  if(!state.defaults)return;
+  if(!state.overrides?.aggressiveness&&state.aggressiveness!==level&&Number.isFinite(state.aggressiveness))(state.overrides||={}).aggressiveness=true;
+  state.defaults.aggressiveness=level;
+ }
  function strategyLabel(strategy){
   const text=String(strategy||'').replace(/^(.*?)2d$/i,'2D $1').replaceAll('_',' ').trim();
   return text?text[0].toUpperCase()+text.slice(1):'';
@@ -307,6 +314,6 @@
   if(kind==='angle')return value<90?{value}:{error:true};
   return {value:value*unitScale};
  }
- const api={intensitySync,toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ const api={intensitySync,ownIntensity,toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
  if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
 })(typeof window!=='undefined'?window:globalThis);

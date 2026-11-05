@@ -1,7 +1,7 @@
-"""Intensity saved on a CAM operation or setup as a Chipwise attribute.
+"""Intensity saved on a CAM operation as a Chipwise attribute.
 
-The value travels with the Fusion document. An operation without one follows
-its setup; a setup without one follows the palette's default.
+The value travels with the Fusion document. An operation without one is at
+the palette's default, the middle of the slider.
 """
 import math
 
@@ -10,7 +10,7 @@ KEY = "intensity-v1"
 
 
 def clean(value):
-    """A whole number from 0 to 100, or None to follow the setup."""
+    """A whole number from 0 to 100, or None for the default."""
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 100:

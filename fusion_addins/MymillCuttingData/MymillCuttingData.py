@@ -212,7 +212,7 @@ def workspace_snapshot():
     groups={}
     cam=active_cam()
     for setup in cam.setups if cam else []:
-        group={"id":str(setup.operationId),"name":setup.name,"intensity":intensity_store.read(setup),"operations":[]}
+        group={"id":str(setup.operationId),"name":setup.name,"operations":[]}
         groups[str(setup.operationId)]=group
         for op in setup.allOperations:
             if not isinstance(op,adsk.cam.Operation):continue
@@ -347,13 +347,10 @@ class Read(adsk.core.HTMLEventHandler):
                 current_operation()
                 if editor_open:raise ValueError("Intensity saves to the document after the toolpath editor closes")
                 if data.get("document_id")!=document_key():raise ValueError("Document changed; reopen the palette")
-                cam=active_cam()
                 live={str(op.operationId):op for _,op in cam_operations()}
-                live_setups={str(s.operationId):s for s in cam.setups} if cam else {}
-                for rows,entities in ((data.get("setups",[]),live_setups),(data.get("operations",[]),live)):
-                    for row in rows:
-                        entity=entities.get(str(row.get("id")))
-                        if entity is not None:intensity_store.write(entity,row.get("value"))
+                for row in data.get("operations",[]):
+                    op=live.get(str(row.get("id")))
+                    if op is not None:intensity_store.write(op,row.get("value"))
                 args.returnData=json.dumps({"workspace":workspace_snapshot()});return
             if args.action=="tool_libraries":
                 op=next((op for _,op in cam_operations() if str(op.operationId)==str(data.get("id"))),None)

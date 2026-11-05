@@ -19,44 +19,33 @@ function globals(){
  document.querySelectorAll('.feed-unit').forEach(e=>e.textContent=units+'/min');
 }
 function materialFor(id){return W.setupMaterial(workspace,setups,id,preferences.material)}
-function setupLevel(id){const v=setups[id]?.intensity;return Number.isFinite(v)?v:preferences.defaultLevel}
-function followSetup(setupId,level){
- // Operations without their own intensity move with the setup; returns those that changed.
- const ids=[];for(const c of workspace.setups.find(g=>g.id===setupId)?.operations||[]){const id=String(c.operation.id),s=states[id];if(!c.supported||!s)continue;s.defaults.aggressiveness=level;if(!s.overrides?.aggressiveness&&W.setInput(s,'aggressiveness',level,true))ids.push(id)}
- return ids;
-}
-// Intensity lives in the Fusion document: each setup and operation carries its own as an attribute.
+// Every operation has its own intensity; a new one starts in the middle.
+function setupLevel(){return preferences.defaultLevel}
+// Intensity lives in the Fusion document: each operation carries its own as an attribute.
 let intensityBusy=false,intensityTimer;
 function syncIntensity(){
  // Take values changed in the document since last seen; returns operations whose level changed.
  if(intensityBusy)return [];
  const ids=new Set();
- for(const g of workspace.setups){
-  const st=setups[g.id]||(setups[g.id]={}),plan=W.intensitySync({level:st.intensity,override:Number.isFinite(st.intensity),doc:g.intensity,seen:st.doc_intensity});
-  st.doc_intensity=plan.seen;
-  if(plan.adopt!==undefined){if(plan.adopt==null)delete st.intensity;else st.intensity=plan.adopt;followSetup(g.id,setupLevel(g.id)).forEach(id=>ids.add(id))}
- }
  for(const c of allOps()){
   const id=String(c.operation.id),s=states[id];if(!s||!c.supported)continue;
   const plan=W.intensitySync({level:s.aggressiveness,override:!!s.overrides?.aggressiveness,doc:c.intensity,seen:s.doc_intensity});
   s.doc_intensity=plan.seen;
-  if(plan.adopt!==undefined&&(plan.adopt==null?W.setInput(s,'aggressiveness',setupLevel(group(id)?.id),true):W.setInput(s,'aggressiveness',plan.adopt)))ids.add(id);
+  if(plan.adopt!==undefined&&(plan.adopt==null?W.setInput(s,'aggressiveness',setupLevel(),true):W.setInput(s,'aggressiveness',plan.adopt)))ids.add(id);
  }
  return [...ids];
 }
 function saveIntensity(delay=400){clearTimeout(intensityTimer);intensityTimer=setTimeout(writeIntensity,delay)}
 async function writeIntensity(){
  if(intensityBusy||workspace.editing||!workspace.document_id)return;
- const rows={setups:[],operations:[]};
- for(const g of workspace.setups){const st=setups[g.id];if(!st)continue;const target=Number.isFinite(st.intensity)?st.intensity:null;if(W.intensitySync({level:target,override:target!=null,doc:g.intensity,seen:st.doc_intensity}).write)rows.setups.push({id:g.id,value:target})}
+ const rows={operations:[]};
  for(const c of allOps()){const id=String(c.operation.id),s=states[id];if(!s||!c.supported)continue;if(W.intensitySync({level:s.aggressiveness,override:!!s.overrides?.aggressiveness,doc:c.intensity,seen:s.doc_intensity}).write)rows.operations.push({id,value:s.overrides?.aggressiveness?s.aggressiveness:null})}
- if(!rows.setups.length&&!rows.operations.length)return;
+ if(!rows.operations.length)return;
  intensityBusy=true;let result=null;
  try{result=await bridge('save_intensity',{document_id:workspace.document_id,...rows})}catch(e){status('Intensity is kept in this palette but was not saved in the document: '+e.message)}
  intensityBusy=false;
  if(result?.workspace){
   // What was written is now what the document holds, so it is not read back as someone else's change.
-  for(const row of rows.setups)if(setups[row.id])setups[row.id].doc_intensity=row.value;
   for(const row of rows.operations)if(states[row.id])states[row.id].doc_intensity=row.value;
   snapshot(result.workspace);
  }
@@ -66,7 +55,7 @@ function snapshot(d){
  if(d.error){status(d.error);return}
  if(d.document_id!==workspace.document_id)loadDocument(d);
  workspace=d;busy=!!d.busy;if(d.catalog)catalog=d.catalog;theme();if(machinePending&&catalog.machines.some(m=>m.id===preferences.profile)){machinePending=false;$('configure-machine').disabled=false;openMachine()}
- for(const c of allOps()){const id=String(c.operation.id);states[id]=W.initial(c,states[id],setupLevel(group(id)?.id));if(W.ensureFacingMaterial(c,states[id],materialFor(group(id)?.id))&&states[id].selected)queue.add(id);if(W.isIndexableFace(c)&&!W.validFacingLimits(states[id]))states[id].open=true;if(states[id].applied&&states[id].applied_fingerprint!==c.fingerprint)states[id].applied=null}
+ for(const c of allOps()){const id=String(c.operation.id);states[id]=W.initial(c,states[id],setupLevel());W.ownIntensity(states[id],setupLevel());if(W.ensureFacingMaterial(c,states[id],materialFor(group(id)?.id))&&states[id].selected)queue.add(id);if(W.isIndexableFace(c)&&!W.validFacingLimits(states[id]))states[id].open=true;if(states[id].applied&&states[id].applied_fingerprint!==c.fingerprint)states[id].applied=null}
  const adopted=syncIntensity();if(adopted.length)change(adopted);saveIntensity();
  queueAutomatic();
  $('document-name').textContent=d.document_name||'No CAM document';$('editor-warning').hidden=!d.editing;$('select-all').hidden=!!d.editing;
@@ -182,8 +171,7 @@ function modeControl(c,s){
 function detailControls(c,s){
  const id=String(c.operation.id),cap=c.capabilities||{},strategy=c.operation.strategy;let html='';
  const section=(title,body,note='')=>body||note?'<section class="group"><h3>'+esc(title)+'</h3>'+body+(note?'<p class="hint">'+note+'</p>':'')+'</section>':'';
- const level=setupLevel(group(id)?.id);
- html+=section('Intensity','',esc(W.intensityHint(c))+' The card’s slider follows the setup ('+level+'%) until you move it. Both are saved in the Fusion document.');
+ html+=section('Intensity','',esc(W.intensityHint(c))+' New operations start at 50%. Each operation’s intensity is saved in the Fusion document.');
  if(cap.mode==='baseline'){
   let body='';
   if(cap.speed)body+=numeric(id,cap.css?'RPM cap':'Starting RPM',s.baseline[cap.speed.name],'baseline:'+cap.speed.name,'rpm');
@@ -219,9 +207,9 @@ function detailControls(c,s){
  return html;
 }
 function intensityRow(c,s){
- // Per-operation intensity, on the card itself; "Use setup" puts it back on the setup's slider.
+ // Per-operation intensity, on the card itself.
  const id=String(c.operation.id);
- return '<div class="card-intensity"><label for="level-'+id+'">Intensity</label><div class="slider"><span class="end">Light</span><input id="level-'+id+'" aria-label="Intensity for '+esc(c.operation.name)+'" type="range" data-id="'+id+'" data-field="aggressiveness" min="0" max="100" value="'+s.aggressiveness+'" '+(!c.supported?'disabled':'')+'><span class="end">Heavy</span><output data-level="'+id+'">'+s.aggressiveness+'%</output></div><button class="follow-setup" data-action="follow-setup" data-id="'+id+'" title="Follow the setup’s intensity again" '+(s.overrides?.aggressiveness?'':'hidden')+'>Use setup</button></div>';
+ return '<div class="card-intensity"><label for="level-'+id+'">Intensity</label><div class="slider"><span class="end">Light</span><input id="level-'+id+'" aria-label="Intensity for '+esc(c.operation.name)+'" type="range" data-id="'+id+'" data-field="aggressiveness" min="0" max="100" value="'+s.aggressiveness+'" '+(!c.supported?'disabled':'')+'><span class="end">Heavy</span><output data-level="'+id+'">'+s.aggressiveness+'%</output></div></div>';
 }
 function card(c){
  const id=String(c.operation.id),s=states[id],g=c.tool?.geometry||{},factor=c.tool?.unit==='inches'?25.4:1;
@@ -273,7 +261,6 @@ function updateCards(){
   const detail=article.querySelector('[data-detail]');detail.hidden=!s.open;const toggle=article.querySelector('[data-action="details"]');toggle.textContent=s.open?'Done':'Adjust';toggle.classList.toggle('open',!!s.open);toggle.setAttribute('aria-expanded',!!s.open);
   const selected=article.querySelector('[data-action="select"]');selected.checked=!!s.selected;
   const level=article.querySelector('[data-level]');if(level){level.textContent=s.aggressiveness+'%';level.classList.toggle('is-default',!s.overrides?.aggressiveness)}
-  const follow=article.querySelector('[data-action="follow-setup"]');if(follow)follow.hidden=!s.overrides?.aggressiveness;
   article.querySelectorAll('[data-field]').forEach(input=>{
    const key=input.dataset.field;input.setAttribute('aria-invalid',!!invalid[key]);input.classList.toggle('is-default',!s.overrides?.[key]);
    if(document.activeElement===input||drafts.has(id+':'+key))return;
@@ -304,7 +291,6 @@ function updateCards(){
    section.hidden=!!preferences.attention_only&&!workspace.editing&&[...section.querySelectorAll('.card')].every(card=>card.hidden)}
  }
  for(const setup of view().setups){const total=setup.operations.map(W.cycleEstimate).filter(Boolean);setHtml(document.querySelector('[data-setup-cycle="'+setup.id+'"]'),total.length?' · cycle '+W.duration(total.reduce((a,t)=>a+t.before,0)):'');
-  const slider=document.querySelector('[data-setup-field="intensity"][data-setup="'+setup.id+'"]');if(slider&&document.activeElement!==slider&&!dragging){const level=setupLevel(setup.id);if(+slider.value!==level){slider.value=level;setHtml(document.querySelector('[data-setup-level="'+setup.id+'"]'),level+'%')}}
  }
  for(const setup of view().setups){const el=document.querySelector('select[data-setup="'+setup.id+'"]');if(el){const index=workspace.setups.findIndex(g=>g.id===setup.id),value=setups[setup.id]?.material||(index===0?preferences.material:'');if(el.value!==value)el.value=value;el.setAttribute('aria-invalid',!materialFor(setup.id));el.classList.toggle('is-default',!value)}}
 }
@@ -314,10 +300,10 @@ function render(){
   layoutSignature=next;let html='';
   for(const setup of visible.setups){
    const index=workspace.setups.findIndex(g=>g.id===setup.id),chosen=setups[setup.id]?.material||(index===0?preferences.material:'');
-   const level=setupLevel(setup.id),opsLabel=setup.operations.length+' operation'+(setup.operations.length===1?'':'s');
+   const opsLabel=setup.operations.length+' operation'+(setup.operations.length===1?'':'s');
    html+='<section class="setup" data-setup-section="'+esc(setup.id)+'"><div class="setup-head"><button class="collapse" type="button" data-action="collapse-setup" data-setup="'+esc(setup.id)+'" aria-label="Collapse '+esc(setup.name)+'" aria-expanded="true"></button><h2 class="setup-title">'+esc(setup.name)+'</h2><span class="sub">'+opsLabel+'<span data-setup-cycle="'+esc(setup.id)+'"></span></span></div>'+
     '<div class="setup-controls"><label class="field"><span class="field-label">Material</span><select id="material-'+esc(setup.id)+'" aria-label="Material for '+esc(setup.name)+'" data-setup="'+esc(setup.id)+'" data-setup-field="material">'+(index>0?'<option value="">Same as previous setup</option>':'<option value="">Choose material</option>')+options(catalog.materials.length?catalog.materials:[{id:'aluminum',name:'Aluminum'}],chosen,false)+'</select></label>'+
-    '<div class="field"><span class="field-label">Intensity <output data-setup-level="'+esc(setup.id)+'">'+level+'%</output></span><div class="slider"><span class="end">Light</span><input id="intensity-'+esc(setup.id)+'" type="range" min="0" max="100" value="'+level+'" aria-label="Intensity for every operation in '+esc(setup.name)+'" data-setup="'+esc(setup.id)+'" data-setup-field="intensity"><span class="end">Heavy</span></div></div></div>'+
+    '</div>'+
     setup.operations.map(card).join('')+'</section>';
   }
   $('operations').innerHTML=html||'<div class="empty"><h2>Select a toolpath</h2><p class="sub">Open a Manufacture document to see its operations.</p></div>';
@@ -388,7 +374,6 @@ async function apply(ids){
 function receive(action,data){if(action==='workspace')snapshot(data);if(action==='catalog'){$('configure-machine').disabled=false;if(data.ok){catalog=data.catalog;globals();render();if(machinePending){machinePending=false;openMachine()}}else {machinePending=false;status(data.error)}}if(action==='batch_result'){busy=false;calculating.clear();if(data.error)status(data.error);else {for(const r of data.results||[]){const s=states[r.id];if(s&&s.revision===r.revision){s.tool_report=r.payload.ok?null:r.payload.tool_values||null;s.error=r.payload.ok?'':r.payload.error}}persist();status('Calculation complete. Review each recipe before Apply.')}render();if(queue.size)schedule()}if(action==='save_machine'){if(data.ok){catalog=data.catalog;preferences.machine_overrides={};$('machine-config').close();change(allOps().map(c=>String(c.operation.id)));status('Machine configuration saved.')}else $('machine-error').textContent=data.error;$('machine-save').disabled=false}if(action==='error')status(data.error)}
 window.fusionJavaScriptHandler={handle(action,data){try{receive(action,JSON.parse(data))}catch(e){status(e.message)}return 'OK'}};
 $('operations').addEventListener('input',e=>{
- if(e.target.dataset.setupField==='intensity'){setHtml(document.querySelector('[data-setup-level="'+e.target.dataset.setup+'"]'),e.target.value+'%');return}
  const el=e.target,id=el.dataset.id,s=states[id];if(!s||!el.dataset.field)return;
  if(el.dataset.kind==='choice')return;
  if(el.type==='range'){if(W.setInput(s,el.dataset.field,Number(el.value))){change([id]);saveIntensity(800)}return}
@@ -397,12 +382,6 @@ $('operations').addEventListener('input',e=>{
 });
 $('operations').addEventListener('change',e=>{
  const el=e.target;
- if(el.dataset.setupField==='intensity'){
-  // The setup's intensity is every operation's default; operations with their own keep it.
-  const level=+el.value,st=setups[el.dataset.setup]||(setups[el.dataset.setup]={});st.intensity=level;
-  const ids=followSetup(el.dataset.setup,level);
-  if(ids.length)change(ids);else persist();saveIntensity();return;
- }
  if(el.dataset.setupField){
   const before=new Map(allOps().map(c=>[String(c.operation.id),materialFor(group(c.operation.id)?.id)]));
   const st=setups[el.dataset.setup]||(setups[el.dataset.setup]={});if(st.material===el.value)return;st.material=el.value;
@@ -434,8 +413,7 @@ $('operations').addEventListener('click',e=>{
   s.facing_dirty=true;change([id]);status('Copied facing limits from '+(catalog.materials.find(x=>x.id===source.material)?.name||source.material)+'. Check them for this material before Apply.');return}
  if(b.dataset.action==='bound-unit'){const key=b.dataset.key;(s.bound_modes||={})[key]=W.boundMode(s,key)==='percent'?'length':'percent';persist();render();return}
  if(b.dataset.action==='reset-field'){drafts.delete(id+':'+b.dataset.key);W.setInput(s,b.dataset.key,null,true);delete s.bound_invalid_text?.[b.dataset.key];if(s.bound_modes)s.bound_modes[b.dataset.key]='percent';change([id])}
- if(b.dataset.action==='reset'){for(const [key,d] of drafts)if(d.id===id)drafts.delete(key);states[id]=W.reset(get(id),s,setupLevel(group(id)?.id));change([id]);saveIntensity()}
- if(b.dataset.action==='follow-setup'){s.defaults.aggressiveness=setupLevel(group(id)?.id);if(W.setInput(s,'aggressiveness',null,true))change([id]);else {persist();render()}saveIntensity(0)}
+ if(b.dataset.action==='reset'){for(const [key,d] of drafts)if(d.id===id)drafts.delete(key);states[id]=W.reset(get(id),s,setupLevel());change([id]);saveIntensity()}
 });
 
 const machineFields={min_rpm:'Minimum RPM',max_rpm:'Maximum RPM',peak_torque_rpm:'Peak torque RPM',max_feed_mm_min:'Maximum feed · mm/min',spindle_power_kw:'Spindle power · kW',power_scale:'Power calibration scale',torque_scale:'Torque calibration scale',surface_speed_scale:'Surface speed scale',chipload_scale:'Chipload scale'};
@@ -455,7 +433,7 @@ $('apply-selected').onclick=()=>apply(W.selected(workspace,states).map(c=>String
 $('select-all').onclick=()=>{const list=ops().filter(c=>c.supported),value=!list.every(c=>states[c.operation.id].selected);list.forEach(c=>{states[c.operation.id].selected=value;if(!value)queue.delete(String(c.operation.id))});persist();queueAutomatic();render();schedule()};
 document.querySelectorAll('[data-unit]').forEach(b=>b.onclick=()=>{if(b.dataset.unit===units)return;if(drafts.size){status('Finish editing the input before changing units.');return}units=b.dataset.unit;localStorage.setItem('cutting-data-units',units);globals();render()});
 let demoWorkspace;
-async function demoBridge(action,data){if(action==='tool_libraries')return {libraries:[{url:'hub:/Shop/mymill rack',name:'mymill rack',location:'Hub',folder:'Shop'},{url:'hub:/Shop/Borrowed',name:'Borrowed',location:'Hub',folder:'Shop'},{url:'local:/Local tools',name:'Local tools',location:'Local',folder:''}],source_url:get(data.id)?.tool?.guid==='demo-t22'?'hub:/Shop/mymill rack':null};if(action==='save_tool_values'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid){c.tool_values={...(c.tool_values||{}),...data.values};c.fingerprint+='-tool';c.result=null}return {values:data.values,library:data.library_url?{ok:true,url:data.library_url,name:data.library_url.split('/').pop(),action:'updated'}:null,workspace:demoWorkspace}}if(action==='save_facing_limits'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)(c.facing_metadata||={})[data.material]=data.limits;return {limits:data.limits,workspace:demoWorkspace}}if(action==='save_insert'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)c.insert_metadata=data.metadata;return {metadata:data.metadata,workspace:demoWorkspace}}if(action==='save_intensity'){for(const row of data.setups||[]){const g=demoWorkspace.setups.find(g=>g.id===row.id);if(g)g.intensity=row.value}for(const row of data.operations||[]){const c=demoWorkspace.setups.flatMap(g=>g.operations).find(c=>String(c.operation.id)===row.id);if(c)c.intensity=row.value}return {workspace:demoWorkspace}}if(action==='workspace')return demoWorkspace;if(action==='catalog'){receive('catalog',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='save_machine'){const m=demoWorkspace.catalog.machines.find(m=>m.id===data.id);Object.assign(m,data.values);receive('save_machine',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='calculate_batch'){demoWorkspace.busy=true;setTimeout(()=>{const results=[];for(const job of data.operations){const ctx=get(job.id),r=JSON.parse(JSON.stringify(ctx.sample_result)),f=.5+.5*job.settings.aggressiveness/100;if(ctx.sample_tool_values){const entered=job.settings.tool_values||{},report=ctx.sample_tool_values.map(row=>Object.hasOwn(entered,row.key)?{...row,status:'entered',value:entered[row.key]}:row),missing=report.filter(row=>row.status==='missing');if(missing.length){results.push({id:job.id,revision:job.revision,payload:{ok:false,error:toolName(ctx)+' has no '+missing.map(row=>row.label.toLowerCase()).join(' and ')+'. Enter it on the card to calculate.',tool_values:report}});continue}r.tool_values=report}if(r.mode==='baseline'){r.display.feeds.forEach(p=>p.value*=f);r.display.passes.forEach(p=>p.value=job.settings.pass_values[p.name]||p.value)}else{r.preset.cutting_feedrate_mm_min*=f;r.preset.doc_mm=Math.min(r.preset.doc_mm,job.settings.max_doc_mm);r.preset.woc_mm=Math.min(r.preset.woc_mm,job.settings.max_woc_mm)}ctx.result=r;ctx.result_revision=job.revision;ctx.can_apply=true;results.push({id:job.id,revision:job.revision,payload:r})}demoWorkspace.busy=false;receive('batch_result',{ok:true,results});snapshot(demoWorkspace)},250);return {started:true}}if(action==='apply_batch'){const results=[];for(const row of data.operations){const ctx=get(row.id);const r=ctx.result;if(r.mode==='baseline'){ctx.capabilities.feeds.forEach(p=>{const f=r.display.feeds.find(f=>f.name===p.name);if(f){p.display_value=f.value;p.value=p.unit_type===1?f.value/10:f.value}});ctx.capabilities.passes.forEach(p=>{const v=r.display.passes.find(v=>v.name===p.name);if(v){p.display_value=v.value;p.value=v.value/10}});if(ctx.capabilities.speed)ctx.capabilities.speed.value=r.display.rpm}else{ctx.parameters.tool_spindleSpeed.value=r.preset.spindle_speed_rpm;ctx.parameters.tool_feedCutting.value=r.preset.cutting_feedrate_mm_min;const name=ctx.operation.strategy==='bore'?'threadPitch':'maximumStepdown';ctx.parameters[name].mm=r.preset.doc_mm;const width=ctx.operation.strategy==='face'?'stepover':'optimalLoad';ctx.parameters[width].mm=r.preset.woc_mm}ctx.fingerprint+='-applied';ctx.can_apply=false;ctx.result=null;results.push({id:row.id,applied:true})}return {results,workspace:demoWorkspace}}return {}}
+async function demoBridge(action,data){if(action==='tool_libraries')return {libraries:[{url:'hub:/Shop/mymill rack',name:'mymill rack',location:'Hub',folder:'Shop'},{url:'hub:/Shop/Borrowed',name:'Borrowed',location:'Hub',folder:'Shop'},{url:'local:/Local tools',name:'Local tools',location:'Local',folder:''}],source_url:get(data.id)?.tool?.guid==='demo-t22'?'hub:/Shop/mymill rack':null};if(action==='save_tool_values'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid){c.tool_values={...(c.tool_values||{}),...data.values};c.fingerprint+='-tool';c.result=null}return {values:data.values,library:data.library_url?{ok:true,url:data.library_url,name:data.library_url.split('/').pop(),action:'updated'}:null,workspace:demoWorkspace}}if(action==='save_facing_limits'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)(c.facing_metadata||={})[data.material]=data.limits;return {limits:data.limits,workspace:demoWorkspace}}if(action==='save_insert'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)c.insert_metadata=data.metadata;return {metadata:data.metadata,workspace:demoWorkspace}}if(action==='save_intensity'){for(const row of data.operations||[]){const c=demoWorkspace.setups.flatMap(g=>g.operations).find(c=>String(c.operation.id)===row.id);if(c)c.intensity=row.value}return {workspace:demoWorkspace}}if(action==='workspace')return demoWorkspace;if(action==='catalog'){receive('catalog',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='save_machine'){const m=demoWorkspace.catalog.machines.find(m=>m.id===data.id);Object.assign(m,data.values);receive('save_machine',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='calculate_batch'){demoWorkspace.busy=true;setTimeout(()=>{const results=[];for(const job of data.operations){const ctx=get(job.id),r=JSON.parse(JSON.stringify(ctx.sample_result)),f=.5+.5*job.settings.aggressiveness/100;if(ctx.sample_tool_values){const entered=job.settings.tool_values||{},report=ctx.sample_tool_values.map(row=>Object.hasOwn(entered,row.key)?{...row,status:'entered',value:entered[row.key]}:row),missing=report.filter(row=>row.status==='missing');if(missing.length){results.push({id:job.id,revision:job.revision,payload:{ok:false,error:toolName(ctx)+' has no '+missing.map(row=>row.label.toLowerCase()).join(' and ')+'. Enter it on the card to calculate.',tool_values:report}});continue}r.tool_values=report}if(r.mode==='baseline'){r.display.feeds.forEach(p=>p.value*=f);r.display.passes.forEach(p=>p.value=job.settings.pass_values[p.name]||p.value)}else{r.preset.cutting_feedrate_mm_min*=f;r.preset.doc_mm=Math.min(r.preset.doc_mm,job.settings.max_doc_mm);r.preset.woc_mm=Math.min(r.preset.woc_mm,job.settings.max_woc_mm)}ctx.result=r;ctx.result_revision=job.revision;ctx.can_apply=true;results.push({id:job.id,revision:job.revision,payload:r})}demoWorkspace.busy=false;receive('batch_result',{ok:true,results});snapshot(demoWorkspace)},250);return {started:true}}if(action==='apply_batch'){const results=[];for(const row of data.operations){const ctx=get(row.id);const r=ctx.result;if(r.mode==='baseline'){ctx.capabilities.feeds.forEach(p=>{const f=r.display.feeds.find(f=>f.name===p.name);if(f){p.display_value=f.value;p.value=p.unit_type===1?f.value/10:f.value}});ctx.capabilities.passes.forEach(p=>{const v=r.display.passes.find(v=>v.name===p.name);if(v){p.display_value=v.value;p.value=v.value/10}});if(ctx.capabilities.speed)ctx.capabilities.speed.value=r.display.rpm}else{ctx.parameters.tool_spindleSpeed.value=r.preset.spindle_speed_rpm;ctx.parameters.tool_feedCutting.value=r.preset.cutting_feedrate_mm_min;const name=ctx.operation.strategy==='bore'?'threadPitch':'maximumStepdown';ctx.parameters[name].mm=r.preset.doc_mm;const width=ctx.operation.strategy==='face'?'stepover':'optimalLoad';ctx.parameters[width].mm=r.preset.woc_mm}ctx.fingerprint+='-applied';ctx.can_apply=false;ctx.result=null;results.push({id:row.id,applied:true})}return {results,workspace:demoWorkspace}}return {}}
 async function init(){theme();if(demo){$('demo-banner').hidden=false;demoWorkspace=await(await fetch('demo-workspace.json')).json()}await read();await bridge('catalog').catch(e=>status(e.message));status(demo?'Interaction preview · no Fusion changes.':'Calculations update automatically. Apply writes the ready values to Fusion.');setInterval(()=>{if(!demo&&!busy)read()},2500)}init();
 
 const insertFields={manufacturer:['Manufacturer','text'],part_number:['Part number','text'],grade:['Grade','text'],entering_angle_deg:['Entering angle · degrees','number'],nose_radius_mm:['Nose radius · mm','number'],cutting_edge_length_mm:['Cutting edge length · mm','number']};
