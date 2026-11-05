@@ -153,6 +153,17 @@ test('drill hole depth is optional, validated when set, and sent only for drilli
  assert.equal(W.settings(mill,{...W.initial(mill,null),hole_depth_mm:30},{material:'aluminum'},null).hole_depth_mm,undefined);
 });
 
+test('a drill without a feed per revolution leaves it to the engine drill feed table',()=>{
+ const c={...ctx,operation:{id:'drill',strategy:'drill'},capabilities:{mode:'model'},parameters:{tool_spindleSpeed:{value:1000},tool_feedPlunge:{value:0}}};
+ const s=W.initial(c,null);assert.equal(s.drill_feed_per_rev_mm,null);assert.equal(s.defaults.drill_feed_per_rev_mm,null);
+ assert.deepEqual(W.invalidFields(c,s),{});
+ assert.equal(W.settings(c,s,{material:'aluminum'},null).drill_feed_per_rev_mm,null);
+ W.setInput(s,'drill_feed_per_rev_mm',0);assert.equal(W.invalidFields(c,s).drill_feed_per_rev_mm,true);
+ W.setInput(s,'drill_feed_per_rev_mm',null,true);assert.deepEqual(W.invalidFields(c,s),{});
+ assert.equal(W.initial({...c,parameters:{tool_spindleSpeed:{value:1000},tool_feedPlunge:{value:100}}},null).drill_feed_per_rev_mm,.1);
+ assert.equal(W.initial({...c,parameters:{tool_feedPerRevolution:{mm:.12}}},null).drill_feed_per_rev_mm,.12);
+});
+
 test('adaptive settings carry the operation stepdown and optimal load',()=>{
  const c={...ctx,operation:{id:'a',strategy:'adaptive2d'},capabilities:{mode:'model'},parameters:{maximumStepdown:{mm:11.44},optimalLoad:{mm:1.29},tool_spindleSpeed:{value:4000}}};
  const s=W.initial(c,null);

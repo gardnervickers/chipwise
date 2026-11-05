@@ -6,6 +6,7 @@ from .calculator import calculate, machine_limited_surface_speed, resolve_defaul
 from .models import Range
 from .operation_modes import resolve_operation_mode
 from .cutting_speed import MissingDrillingSpeed, resolve_automatic_surface_speed
+from .drill_feeds import MIN_DRILL_CHIP_PER_LIP_MM, MissingDrillFeed, drill_feed_floor, generic_drill_feed, slowed_feed_reason
 from .fusion_tool_types import PALETTE_FAMILIES, TAP_TYPES, THREAD_MILL, normalized_type
 from .ramp_feed import adaptive_ramp_feed
 from .profiles import builtin_override_notes, load_machine_profile, load_material_profile, load_strategy_profile
@@ -66,18 +67,6 @@ def resolve_machine(data):
 
 TAPPING_CYCLES={"tapping","left-tapping","right-tapping","tapping-with-chip-breaking",
                 "left-tapping-with-chip-breaking","right-tapping-with-chip-breaking"}
-# The thinnest drill chip per lip the feed range may reach. Below about this the
-# lips rub instead of cutting (the engine's Kienzle floor is the same 0.02 mm).
-MIN_DRILL_CHIP_PER_LIP_MM=0.02
-
-
-def drill_feed_floor(tool):
-    """Feed per revolution that gives MIN_DRILL_CHIP_PER_LIP_MM on each lip."""
-    from .engine import DEFAULT_DRILL_POINT_ANGLE_DEG
-    half_point=math.radians((tool.included_angle_deg or DEFAULT_DRILL_POINT_ANGLE_DEG)/2)
-    return MIN_DRILL_CHIP_PER_LIP_MM*max(tool.flutes,1)/math.sin(half_point)
-
-
 def drill_surface_speed(machine,tool,material,strategy,explicit,rpm_cap):
     """Drilling speed from the drill table, or else the material's milling range, as calculate() does."""
     try:
@@ -292,9 +281,26 @@ def calculate_operation(data):
     if woc_cap>tool.diameter_mm:raise ValueError("Engagement cannot exceed cutter diameter")
     if doc_cap>min(tool.flute_length_mm,tool.stickout_mm):raise ValueError("Stepdown exceeds flute length or stickout")
     drill_feed=None
+    drill_feed_source="the operation's"
     speed_resolution=None
     if drilling:
-        drill_feed=positive(data.get("drill_feed_per_rev_mm",0),"Maximum drill feed per revolution")
+        # No feed per revolution on the operation: the drill feed table supplies one.
+        raw_feed=data.get("drill_feed_per_rev_mm")
+        drill_feed=None if raw_feed in (None,0) else positive(raw_feed,"Maximum drill feed per revolution")
+        try:
+            table_feed=generic_drill_feed(tool,material.name)
+        except MissingDrillFeed:
+            table_feed=None
+        if drill_feed is None:
+            if table_feed is None:
+                raise ValueError("Enter a maximum feed per revolution: "+("the drill feed table covers twist drills, not spot drills."
+                                 if tool.family=="spot_drill" else f"the drill feed table has no {tool.tool_material.upper()} drill feed for {material.name}."))
+            drill_feed=table_feed.feed_per_rev_mm.maximum
+            drill_feed_source="the drill table's"
+            warnings.append(f"The operation has no feed per revolution, so the feed comes from {table_feed.text()}.")
+        elif table_feed is not None and drill_feed>table_feed.feed_per_rev_mm.maximum*1.1:
+            warnings.append(f"The operation's {drill_feed:.3f} mm/rev is above {table_feed.text()}; "
+                            "check it against the drill maker's feed.")
     doc, woc=_default_envelope(tool,envelope_profile)
     doc=Range(min(doc.minimum,doc_cap),min(doc.maximum,doc_cap) if drilling else doc_cap)
     if facing:doc=Range(min(.1,doc_cap),doc_cap if indexable_facing else min(doc.maximum,doc_cap))
@@ -438,11 +444,11 @@ def calculate_operation(data):
     if drilling:
         preset["plunge_feedrate_mm_min"]=result.feed_mm_min
         preset["feed_per_revolution_mm"]=result.feed_mm_min/result.rpm
-        warnings.append("Drill feed/rev is bounded by your explicit maximum; RPM comes from cutting-speed data. Cycle, peck depth and hole depth stay unchanged.")
+        warnings.append(f"Drill feed/rev is bounded by {drill_feed_source} {drill_feed:.3f} mm/rev; RPM comes from cutting-speed data. "
+                        "Cycle, peck depth and hole depth stay unchanged.")
         if preset["feed_per_revolution_mm"]<drill_feed*.5-1e-9:
-            warnings.append(f"Drill feed {preset['feed_per_revolution_mm']:.3f} mm/rev is below half the operation's {drill_feed:.3f} mm/rev, "
-                            f"to keep within the spindle's torque ({result.torque_nm:.2f} of {result.available_torque_nm:.2f} N m). "
-                            "Each lip still takes at least a 0.02 mm chip.")
+            warnings.append(f"Drill feed {preset['feed_per_revolution_mm']:.3f} mm/rev is below half {drill_feed_source} {drill_feed:.3f} mm/rev, "
+                            f"{slowed_feed_reason(result)}. Each lip still takes at least a {MIN_DRILL_CHIP_PER_LIP_MM:g} mm chip.")
     if data["strategy"]=="bore":
         factor=(hole-tool.diameter_mm)/hole
         preset["circular_feed_factor"]=factor

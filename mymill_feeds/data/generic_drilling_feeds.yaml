@@ -1,0 +1,54 @@
+# Generic drill feeds by diameter, from the RedLine drills technical information
+# that the drilling speed table cites. Values are inches as printed; the code
+# converts them. Feeds are for two-lip twist drills and scale with the lip count.
+references:
+  hss: https://www.redlinetools.com/customer/docs/RedLineToolsDrillsTechInfo.pdf
+  carbide: https://www.redlinetools.com/customer/docs/RedLineToolsDrillsTechInfo.pdf
+hss:
+  # "High Speed Steel Drills Feed Rate Per Revolution Based on Cut" (also on
+  # p340, the page the HSS drilling speeds come from), inches per revolution.
+  # Each band runs up to and including its upper diameter in inches; the last
+  # band (over 1 in) has none. The first band starts at 1/16 in: a smaller drill
+  # takes its feeds in proportion to its diameter.
+  smallest_in: 0.0625
+  band_upper_in: [0.125, 0.25, 0.5, 0.75, 1.0, null]
+  band_labels: ["1/16-1/8 in", "1/8-1/4 in", "1/4-1/2 in", "1/2-3/4 in", "3/4-1 in", "over 1 in"]
+  rates:
+    light: [[0.0005, 0.0010], [0.0010, 0.0030], [0.0030, 0.0050], [0.0050, 0.0080], [0.0080, 0.0110], [0.0120, 0.0150]]
+    medium: [[0.0010, 0.0020], [0.0030, 0.0050], [0.0050, 0.0070], [0.0080, 0.0110], [0.0110, 0.0140], [0.0150, 0.0200]]
+    heavy: [[0.0020, 0.0030], [0.0050, 0.0070], [0.0070, 0.0090], [0.0110, 0.0140], [0.0140, 0.0170], [0.0200, 0.0250]]
+  # The feed rate each material gets in the "High Speed Steel Drills Speeds &
+  # Feeds" table: L light, M medium, H heavy; M-H spans medium to heavy.
+  materials:
+    aluminum: M-H
+    a36_hot_rolled: M-H  # Low Carbon Steels
+    steel_1018: M-H  # Low Carbon Steels
+    steel_4140: M  # Medium Alloy Steels
+    titanium: M
+    brass: M-H  # Brass/Bronze
+    cast_iron: M  # Malleable, as the carbide row
+    stainless_steel: M  # Austenitic
+    acetal: M-H  # Plastics
+    machinable_wax: M-H  # Plastics, as a proxy
+carbide:
+  # "General Purpose Carbide Drills Speeds & Feeds" (printed page 263): feed per
+  # tooth, that is per lip, in inches at these drill diameters in inches. Below
+  # the first diameter the feed falls in proportion to the diameter; between two
+  # it is interpolated; past the last value printed for a material it holds.
+  diameters_in: [0.125, 0.25, 0.5, 0.75, 1.0]
+  materials:
+    # Non-ferrous rows are printed only to 1/2 in.
+    aluminum: [0.0015, 0.003, 0.005]
+    # Not in the table. RedLine's table for its high-performance aluminum drills
+    # (printed page 262) feeds high-silicon (over 14% Si) aluminum at about half
+    # the low-silicon feed.
+    aluminum_cast_high_silicon: [0.00075, 0.0015, 0.0025]
+    a36_hot_rolled: [0.001, 0.002, 0.004, 0.008, 0.010]  # Low Carbon Steels
+    steel_1018: [0.001, 0.002, 0.004, 0.008, 0.010]  # Low Carbon Steels
+    steel_4140: [0.001, 0.0015, 0.003, 0.007, 0.009]  # Medium Alloy Steels
+    titanium: [0.001, 0.003, 0.005, 0.010, 0.011]
+    brass: [0.001, 0.002, 0.003]  # Brass/Bronze
+    cast_iron: [0.002, 0.003, 0.006, 0.010, 0.012]  # Malleable, as the speed row
+    stainless_steel: [0.0005, 0.0005, 0.002, 0.005, 0.006]  # Austenitic
+    acetal: [0.003, 0.005, 0.012]  # Plastics
+    machinable_wax: [0.003, 0.005, 0.012]  # Plastics, as a proxy

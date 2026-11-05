@@ -4,6 +4,9 @@ import math
 from dataclasses import dataclass, replace
 
 from .cutting_speed import DrillBelowSpindleMinimum, resolve_automatic_surface_speed
+from .drill_feeds import (
+    MIN_DRILL_CHIP_PER_LIP_MM, MissingDrillFeed, drill_feed_floor, generic_drill_feed, slowed_feed_reason,
+)
 from .engine import NoValidCutError, recommend_cut
 from .models import (
     CutConstraints,
@@ -31,12 +34,16 @@ class DefaultResolution:
     strategy_scale: float
     exact_override: Range | None
     input_source: str = "profile"
+    # Where a tabulated default comes from, shown with results that use it.
+    note: str | None = None
 
     @property
     def summary(self) -> str:
         if self.input_source == "explicit":
             return "explicit cutting data"
         parts = [f"material {self.material_name}/{self.tool_material}"]
+        if self.input_source == "drill_feed_table":
+            parts = [f"drill feed table {self.material_name}/{self.tool_material}"]
         if self.exact_override is not None:
             parts.append("exact tool override")
         else:
@@ -108,7 +115,8 @@ def resolve_defaults(
         maximum=max(tooling.surface_speed_m_min.minimum, tooling.surface_speed_m_min.maximum * machine.surface_speed_scale),
     )
     # Material chipload ratios are per cutting edge. Drills use feed per
-    # revolution, so multiply by the number of lips (flutes).
+    # revolution, so multiply by the number of lips (flutes). Twist drills take
+    # their feed from the drill feed table when it has the material.
     edges = max(tool.flutes, 1) if family.geometry == "drill" else 1
     chipload_base = Range(
         minimum=tooling.chipload_ratio.minimum * tool.diameter_mm * edges,
@@ -117,6 +125,16 @@ def resolve_defaults(
             tooling.chipload_ratio.maximum * tool.diameter_mm * machine.chipload_scale * edges,
         ),
     )
+    chipload_source, chipload_note = "profile", None
+    if tool.family == "drill":
+        try:
+            drill_feed = generic_drill_feed(tool, material.name)
+        except MissingDrillFeed:
+            drill_feed = None
+        if drill_feed is not None:
+            feed = drill_feed.feed_per_rev_mm
+            chipload_base = Range(feed.minimum, max(feed.minimum, feed.maximum * machine.chipload_scale))
+            chipload_source, chipload_note = "drill_feed_table", f"Drill feed from {drill_feed.text()}."
 
     surface_exact = surface_override.surface_speed_m_min if surface_override else None
     chipload_exact = surface_override.chipload_mm if surface_override else None
@@ -151,6 +169,8 @@ def resolve_defaults(
             tool_scale=tool_adjustment.chipload_scale,
             strategy_scale=strategy.chipload_scale,
             exact_override=chipload_exact,
+            input_source=chipload_source if chipload_exact is None else "profile",
+            note=chipload_note if chipload_exact is None else None,
         ),
     }
 
@@ -191,6 +211,7 @@ def calculate(
         speed_warnings = []
     speed_warnings.extend(builtin_override_notes(material=material, strategy=strategy, tool_family=tool.family))
     resolved_chipload = chipload or defaults["chipload"].final_range
+    drill_feed_low = None
     if tool.family in {"drill", "spot_drill"}:
         from .holemaking import deep_hole_derating
         derating = deep_hole_derating(doc_mm.maximum, tool.diameter_mm)
@@ -207,6 +228,13 @@ def calculate(
                 + (" Depth exceeds the 6xD table; consider a parabolic or long-series drill."
                    if derating.beyond_table else "")
             )
+        if chipload is None:
+            if defaults["chipload"].note:
+                speed_warnings.append(defaults["chipload"].note)
+            # A drill that is heavy for the spindle slows its feed, down to a
+            # chip of MIN_DRILL_CHIP_PER_LIP_MM per lip, before it fails.
+            drill_feed_low = resolved_chipload.minimum
+            resolved_chipload = Range(min(drill_feed_low, drill_feed_floor(tool)), resolved_chipload.maximum)
     constraints = CutConstraints(
         doc_mm=doc_mm,
         woc_mm=woc_mm,
@@ -239,6 +267,11 @@ def calculate(
                                   warnings=tuple(speed_warnings))
     try:
         result = recommend_cut(request)
+        if drill_feed_low is not None and result.chipload_mm < drill_feed_low * (1 - 1e-9):
+            speed_warnings.append(
+                f"Drill feed {result.chipload_mm:.3f} mm/rev is below the {drill_feed_low:.3f} mm/rev its feed data starts at, "
+                f"{slowed_feed_reason(result)}. Each lip still takes at least a {MIN_DRILL_CHIP_PER_LIP_MM:g} mm chip."
+            )
         return CalculationOutcome(result=result, error=None, defaults=defaults, request=request,
                                   warnings=tuple(speed_warnings) + tuple(result.warnings))
     except NoValidCutError as exc:

@@ -9,9 +9,10 @@ available.
 Supported families: drill, spot_drill and face_mill; the facing strategy also
 accepts flat_endmill, single_flute_endmill and bullnose_endmill. Priority is
 explicit surface-speed range, tool/material override, then generic family data.
-Feed data is independent: adapters still supply drill feed/revolution or face
-feed/tooth. This speed resolver never applies diameter-scaled milling chipload
-to an insert face mill or drill.
+Feed data is independent of this resolver: drill feed per revolution comes from
+the operation or the drill feed table (see [hole making](holemaking.md)), and
+face feed per tooth from the operation. This speed resolver never applies
+diameter-scaled milling chipload to an insert face mill or drill.
 
 ## Generic data and assumptions
 

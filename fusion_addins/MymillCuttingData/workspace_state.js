@@ -32,7 +32,8 @@
   state.calculation_mode="default";state.radial_chip_thinning=null;
   state.surface_speed_min_m_min=null;state.surface_speed_max_m_min=null;state.rpm_cap=null;
   state.face_feed_per_tooth_mm=g.NOF&&rpm?p.tool_feedCutting?.value/(rpm*g.NOF):0;
-  state.drill_feed_per_rev_mm=p.tool_feedPerRevolution?.mm|| (rpm?p.tool_feedPlunge?.value/rpm:0);
+  // No feed per revolution on the operation: the engine takes one from its drill feed table.
+  state.drill_feed_per_rev_mm=p.tool_feedPerRevolution?.mm|| (rpm?p.tool_feedPlunge?.value/rpm:0)||null;
   state.hole_depth_mm=null;
   for(const f of c.feeds||[])state.baseline[f.name]=f.display_value;
   if(c.speed)state.baseline[c.speed.name]=c.speed.value;
@@ -177,7 +178,7 @@
     if(state.rpm_cap!=null)check('rpm_cap',state.rpm_cap);
    }
    if(strategy==='face'){if(isIndexableFace(ctx)){for(const key of ['face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm'])check(key,state[key]);if(+state.face_chipload_min_mm>+state.face_chipload_max_mm)bad.face_chipload_min_mm=bad.face_chipload_max_mm=true}else check('face_feed_per_tooth_mm',state.face_feed_per_tooth_mm);}
-   if(strategy==='drill'&&!isTapping(ctx)){check('drill_feed_per_rev_mm',state.drill_feed_per_rev_mm);if(state.hole_depth_mm!=null)check('hole_depth_mm',state.hole_depth_mm)}
+   if(strategy==='drill'&&!isTapping(ctx)){if(state.drill_feed_per_rev_mm!=null)check('drill_feed_per_rev_mm',state.drill_feed_per_rev_mm);if(state.hole_depth_mm!=null)check('hole_depth_mm',state.hole_depth_mm)}
   }
   for(const key of ['max_doc_mm','max_woc_mm',...Object.keys(state.pass_values||{}).map(k=>'pass_values:'+k)]){
    const relevant=key.startsWith('pass_values:')?cap.mode==='baseline':cap.mode!=='baseline'&&strategy!=='drill'&&(key!=='max_woc_mm'||strategy!=='bore');

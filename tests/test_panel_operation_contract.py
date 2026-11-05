@@ -53,10 +53,9 @@ def test_bore_feed_conversion_accounts_for_radial_stock_and_has_explicit_referen
     with pytest.raises(ValueError,match="computer compensation"):calculate_operation(r)
 
 
-@pytest.mark.parametrize("strategy",["face","drill"])
-def test_insert_and_drill_baselines_are_required(strategy):
-    r=request(strategy);r.pop("surface_speed_m_min",None);r.pop("face_feed_per_tooth_mm",None)
-    if strategy=="drill":r["tool"]["type"]="drill"
+def test_face_feed_baseline_is_required():
+    # A drill without a feed per revolution takes the drill feed table's (test_drill_feeds.py).
+    r=request("face");r.pop("surface_speed_m_min",None);r.pop("face_feed_per_tooth_mm",None)
     with pytest.raises(ValueError,match="Maximum|automatic RPM needs"):calculate_operation(r)
 
 

@@ -106,9 +106,10 @@ def test_slow_spindle_carbide_aluminum_is_speed_limited_not_rejected():
 def test_drill_defaults_use_feed_per_rev_and_drilling_speed_table():
     machine, material = load_machine_profile("pm728vt"), load_material_profile("aluminum")
     defaults = resolve_defaults(machine, DRILL, material, load_strategy_profile("standard"))
-    ratio = material.tooling["carbide"].chipload_ratio
     assert defaults["chipload"].label == "Feed per Revolution"
-    assert defaults["chipload"].base_range.minimum == pytest.approx(ratio.minimum * 6.35 * 2)
+    # RedLine's general-purpose carbide drill feed at 1/4 in: 0.003 in per lip, two lips.
+    assert defaults["chipload"].base_range.minimum == pytest.approx(0.003 * 25.4 * 2)
+    assert defaults["chipload"].input_source == "drill_feed_table"
     outcome = calculate(machine, DRILL, material, load_strategy_profile("standard"),
                         doc_mm=Range.fixed(10), woc_mm=Range.fixed(6.35))
     assert outcome.request.constraints.surface_speed_m_min.maximum <= 121.92
