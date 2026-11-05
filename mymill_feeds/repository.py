@@ -26,6 +26,7 @@ from .profiles import (
     _build_tool_family_profile,
     _parse_material_adjustments,
     _parse_material_overrides,
+    clear_profile_cache,
     config_root,
 )
 
@@ -231,6 +232,7 @@ class YamlRepository:
         if not path.exists():
             raise FileNotFoundError(f"unknown {kind[:-1]} '{record_id}'")
         path.unlink()
+        clear_profile_cache()
 
     def _load_tool_database_raw(self) -> dict[str, Any]:
         with self.tool_database_path.open("r", encoding="utf-8") as handle:
@@ -299,6 +301,7 @@ class YamlRepository:
         finally:
             if os.path.exists(temp_path):
                 os.unlink(temp_path)
+        clear_profile_cache()
 
 
 def _machine_to_dict(machine: MachineProfile) -> dict[str, Any]:

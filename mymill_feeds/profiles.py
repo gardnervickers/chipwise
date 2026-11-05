@@ -289,20 +289,55 @@ def load_tool_metadata(path: str | Path) -> dict[int, dict[str, Any]]:
     return {int(tool_number): values for tool_number, values in tools.items()}
 
 
-def _load_profile(kind: str, name_or_path: str) -> Any:
+# Parsed profiles keyed by (kind, resolved file). Profiles are frozen
+# dataclasses, so one parsed object can be shared. Each entry remembers the
+# file's modification time, size and inode, so an edited or replaced file is
+# parsed again on its next load; lookup still resolves the file on every call,
+# so a new external profile shadows a built-in one at once.
+_PROFILE_CACHE: dict[tuple[str, str], tuple[tuple[int, int, int], Any]] = {}
+
+
+def clear_profile_cache() -> None:
+    """Forget parsed profiles, so the next load of each one re-reads its file."""
+    _PROFILE_CACHE.clear()
+
+
+def _file_signature(path: Any) -> tuple[int, int, int] | None:
+    try:
+        stat = os.stat(path)
+    except (OSError, TypeError, ValueError):
+        return None
+    return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+
+
+def _profile_source(kind: str, name_or_path: str) -> Any:
     path = Path(name_or_path)
     external = config_root() / "mymill_feeds" / "profiles" / kind / f"{name_or_path}.yaml"
     if not path.exists() and external.is_file():
         path = external
     if path.exists():
-        data = _load_yaml(path)
-    else:
-        base = resources.files("mymill_feeds") / "profiles" / kind / f"{name_or_path}.yaml"
-        if not base.is_file():
-            available = ", ".join(list_builtin_profiles(kind))
-            raise FileNotFoundError(f"unknown {kind[:-1]} profile '{name_or_path}'. Available: {available}")
-        data = _load_yaml(base)
+        return path
+    base = resources.files("mymill_feeds") / "profiles" / kind / f"{name_or_path}.yaml"
+    if not base.is_file():
+        available = ", ".join(list_builtin_profiles(kind))
+        raise FileNotFoundError(f"unknown {kind[:-1]} profile '{name_or_path}'. Available: {available}")
+    return base
 
+
+def _load_profile(kind: str, name_or_path: str) -> Any:
+    source = _profile_source(kind, name_or_path)
+    key = (kind, str(source))
+    signature = _file_signature(source)
+    cached = _PROFILE_CACHE.get(key)
+    if cached is not None and signature is not None and cached[0] == signature:
+        return cached[1]
+    profile = _build_profile(kind, _load_yaml(source))
+    if signature is not None:
+        _PROFILE_CACHE[key] = (signature, profile)
+    return profile
+
+
+def _build_profile(kind: str, data: dict[str, Any]) -> Any:
     if kind == "machines":
         return _build_machine_profile(data)
     if kind == "tools":
