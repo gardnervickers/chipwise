@@ -40,7 +40,7 @@ From this checkout:
 python3 scripts/install_fusion_addins.py --config-root /Users/gardnervickers/src/github.com/gardnervickers/mymill
 ```
 
-The installer pins a Nix Python runtime, records the external configuration path in ignored `runtime.json` files, preserves previous installations as dated backups, and links both add-ins to this checkout. Reload/restart the add-ins in Fusion to replace previously loaded code. The older `fusion_addins/MymillCuttingData/install.py` command forwards to this installer and accepts the same arguments.
+The installer pins a Nix Python runtime, records the external configuration path in ignored `runtime.json` files, and removes symlinks that older versions placed in Fusion's AddIns folder. Fusion lists a symlinked add-in twice, so add each `fusion_addins/<name>` folder once with the + button in Utilities > Add-Ins instead. Reload/restart the add-ins in Fusion to replace previously loaded code. The older `fusion_addins/MymillCuttingData/install.py` command forwards to this installer and accepts the same arguments.
 
 See [calculator documentation](docs-feeds-and-speeds.md), [cutting-data panel](fusion_addins/MymillCuttingData/README.md), and [migration provenance](docs/migration.md). The shared roadmap remains at Page `page_587b8813b5088191a87e5ec9745df90e`.
 
