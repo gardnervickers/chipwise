@@ -144,3 +144,10 @@ that are fine: it keeps blocked or failed cards, cards with a warning other than
 an assumed helix angle, and cards whose RPM or feed would change by 25% or more.
 Each setup collapses from its heading. These view choices are saved with the
 document's other panel settings.
+
+Indexable face mills still have no built-in cutting data. Under Tool cutting limits
+the palette offers "Copy from <material>" when the same tool already has complete
+limits saved for another material, and shows the insert's cutting-edge length when
+insert information is saved. Copied values are saved for the current material only
+after they pass validation, so check them before Apply. The card's load chip reads
+"Limited by" only at 95% or more of a limit, and "Highest load" below that.

@@ -74,6 +74,10 @@
   if(changed){state.revision=revision();state.applied=null;state.error=''}
   return changed;
  }
+ function facingSources(ctx,state){
+  // Limits already saved on this tool for other materials; the face mill has no built-in defaults.
+  return Object.entries(ctx.facing_metadata||{}).filter(([material,saved])=>material!==state.face_limits_material&&saved&&[saved.chipload_mm?.minimum,saved.chipload_mm?.maximum,saved.max_axial_doc_mm].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>0)&&saved.chipload_mm.minimum<=saved.chipload_mm.maximum).map(([material,saved])=>({material,saved}));
+ }
  function facingLimits(state){return {chipload_mm:{minimum:state.face_chipload_min_mm,maximum:state.face_chipload_max_mm},max_axial_doc_mm:state.face_max_axial_doc_mm,source:'User-entered tool facing limits',basis:'user_assumption'}}
  function validFacingLimits(state){const v=[state.face_chipload_min_mm,state.face_chipload_max_mm,state.face_max_axial_doc_mm];return v.every(x=>typeof x==='number'&&Number.isFinite(x)&&x>0)&&v[0]<=v[1]}
  function readField(state,key){const parts=key.split(':');return parts.length===2?state[parts[0]][parts[1]]:state[key]}
@@ -256,6 +260,6 @@
   }
   const p=result.preset;return [p.spindle_speed_rpm,p.cutting_feedrate_mm_min,ctx.operation.strategy==='drill'?null:p.doc_mm,['bore','drill'].includes(ctx.operation.strategy)?null:p.woc_mm];
  }
- const api={relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ const api={facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
  if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
 })(typeof window!=='undefined'?window:globalThis);

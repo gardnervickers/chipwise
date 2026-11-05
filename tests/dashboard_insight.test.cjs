@@ -57,3 +57,14 @@ test('needs attention flags large changes and real warnings, not routine assumpt
  c.result.warnings.push('stickout is a proxy for the holder');assert.equal(attention(c,st),true);
  st.applied=st.revision;assert.equal(attention(c,st),false);
 });
+test('facing sources offer only complete limits saved for other materials',()=>{
+ const ok={chipload_mm:{minimum:.08,maximum:.15},max_axial_doc_mm:2};
+ const c={facing_metadata:{a36_hot_rolled:ok,aluminum:ok,brass:{chipload_mm:{minimum:.2,maximum:.1},max_axial_doc_mm:2},steel_1018:{chipload_mm:{minimum:.1},max_axial_doc_mm:2}}};
+ assert.deepEqual(W.facingSources(c,{face_limits_material:'aluminum'}).map(x=>x.material),['a36_hot_rolled']);
+ assert.deepEqual(W.facingSources({},{face_limits_material:'aluminum'}),[]);
+});
+test('the limit chip says "Limited by" only near saturation',()=>{
+ const s=sandbox(),c=ctx();s.c=c;s.st={revision:'r'};
+ assert.match(vm.runInContext('metrics(c,st)',s),/Limited by <b>/);
+ c.result.result.constraint_utilization={rpm:.47,power:.2};assert.match(vm.runInContext('metrics(c,st)',s),/Highest load: <b>/);
+});

@@ -58,16 +58,19 @@ function metrics(c,s){
  const passLabel=i=>base?(p[i-2]?.label||''):i===2?(['bore','thread'].includes(c.operation.strategy)?'Pitch':'Stepdown'):(c.operation.strategy==='thread'?'Radial/pass':'WOC');
  for(const i of [2,3])if(v[i]!=null)chips.push('<span class="chip">'+esc(passLabel(i))+' <b>'+show(v[i],i)+'</b>'+(base?'':' '+units)+'</span>');
  const limit=calculated&&!base?W.limitSummary(c):null;
- if(limit)chips.push('<span class="chip limit'+(limit.percent>=99?' at':'')+'" title="The constraint closest to its limit">Limited by <b>'+esc(limit.label)+'</b> '+limit.percent+'%</span>');
+ // "Limited by" only when the constraint is (nearly) saturated; otherwise the cut is set by tool data and caps.
+ if(limit)chips.push('<span class="chip limit'+(limit.percent>=99?' at':'')+'" title="The constraint closest to its limit">'+(limit.percent>=95?'Limited by':'Highest load:')+' <b>'+esc(limit.label)+'</b> '+limit.percent+'%</span>');
  const cycle=W.cycleEstimate(c),pending=calculated&&s.applied!==s.revision;
  if(cycle)chips.push('<span class="chip" title="Fusion machining time'+(cycle.stale?'; toolpath needs regenerating':'')+'">Cycle <b>'+W.duration(cycle.before)+'</b>'+(pending&&cycle.after!=null?' → ≈'+W.duration(cycle.after):'')+(cycle.stale?' ⟳':'')+'</span>');
  return '<div class="metrics"><div class="outputs">'+big+'</div>'+(chips.length?'<div class="chips">'+chips.join('')+'</div>':'')+noteLine+'</div>';
 }
+// The default shows as the placeholder, so it must follow saved tool data as well as the first render.
+function numericPlaceholder(s,key,kind,invalid){return fieldText(s.defaults?.[key],kind)||(invalid?'Required':'Auto')}
 function numeric(id,label,value,key,kind='length',extra=''){
  const s=states[id],shown=v=>fieldText(v,kind);
- const placeholder=(extra.match(/placeholder="([^"]*)"/)||[])[1]||shown(s.defaults?.[key])||(W.invalidFields(get(id),s)[key]?'Required':'Auto');
+ const fixed=(extra.match(/placeholder="([^"]*)"/)||[])[1],placeholder=fixed||numericPlaceholder(s,key,kind,W.invalidFields(get(id),s)[key]);
  extra=extra.replace(/placeholder="[^"]*"/,'');
- return '<label class="field"><span class="field-label">'+esc(label)+'</span><input aria-label="'+esc(label)+'" type="number" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-kind="'+kind+'" placeholder="'+esc(placeholder)+'" title="Leave empty to use the default" aria-invalid="'+!!W.invalidFields(get(id),s)[key]+'" value="'+esc(s.overrides?.[key]?shown(value):'')+'" min="0.000001" step="any" '+extra+'></label>'
+ return '<label class="field"><span class="field-label">'+esc(label)+'</span><input aria-label="'+esc(label)+'" type="number" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-kind="'+kind+'" placeholder="'+esc(placeholder)+'"'+(fixed?' data-fixed-placeholder="true"':'')+' title="Leave empty to use the default" aria-invalid="'+!!W.invalidFields(get(id),s)[key]+'" value="'+esc(s.overrides?.[key]?shown(value):'')+'" min="0.000001" step="any" '+extra+'></label>'
 }
 function boundTitle(c,s,key){
  const basis=W.boundBasis(c,s,key),basisLabel=key==='max_woc_mm'?'diameter':key==='max_doc_mm'&&W.isIndexableFace(c)?'tool axial limit':key==='max_doc_mm'&&c.operation.strategy!=='bore'?'flute length':'source maximum';
@@ -157,7 +160,7 @@ function detailControls(c,s){
    html+='<section class="group tool-limits"><h3>Tool cutting limits <span class="tool-save" data-tool-save="'+id+'"></span></h3><div class="fields">'+
     numeric(id,'Axial depth · '+units,s.face_max_axial_doc_mm,'face_max_axial_doc_mm')+
     numeric(id,'Chipload min · '+units+'/tooth',s.face_chipload_min_mm,'face_chipload_min_mm')+
-    numeric(id,'Chipload max · '+units+'/tooth',s.face_chipload_max_mm,'face_chipload_max_mm')+'</div><p class="hint">Saved on this tool for the setup material.</p></section>';
+    numeric(id,'Chipload max · '+units+'/tooth',s.face_chipload_max_mm,'face_chipload_max_mm')+'</div><div class="facing-help" data-facing-help="'+id+'"></div><p class="hint">Saved on this tool for the setup material. Indexable face mills have no built-in defaults; use the insert maker’s data.</p></section>';
   }
   if(['face','drill','thread'].includes(strategy)){
    html+=section('Speed','<div class="fields">'+numeric(id,'Maximum RPM',s.rpm_cap,'rpm_cap','rpm','placeholder="Machine limit"')+'</div>'+
@@ -224,10 +227,17 @@ function updateCards(){
    let value;if(input.dataset.kind==='choice')value=key==='radial_chip_thinning'?(s[key]==null?'auto':s[key]?'engine':'off'):s[key];
    else if(input.type==='range')value=String(s[key]);
    else if(input.dataset.bound){value=W.boundInputText(c,s,key,scale());const placeholder=boundHint(c,s,key);if(input.placeholder!==placeholder)input.placeholder=placeholder;const unit=input.parentElement?.querySelector('.unit-toggle');if(unit){const label=W.boundMode(s,key)==='percent'?'%':units;if(unit.textContent!==label)unit.textContent=label}}
-   else {const parts=key.split(':'),raw=parts.length===2?s[parts[0]][parts[1]]:s[key],value=!s.overrides?.[key]?'':fieldText(raw,input.dataset.kind);}
+   else {const parts=key.split(':'),raw=parts.length===2?s[parts[0]][parts[1]]:s[key],value=!s.overrides?.[key]?'':fieldText(raw,input.dataset.kind);if(!input.dataset.fixedPlaceholder){const placeholder=numericPlaceholder(s,key,input.dataset.kind,invalid[key]);if(input.placeholder!==placeholder)input.placeholder=placeholder}}
    if(input.value!==value)input.value=value;
    if(input.dataset.bound)input.title=boundTitle(c,s,key);
   });
+  const help=article.querySelector('[data-facing-help]');
+  if(help){
+   const insert=c.insert_metadata?.insert||{},name=m=>catalog.materials.find(x=>x.id===m)?.name||m;
+   const copies=W.facingSources(c,s).map(({material,saved})=>'<button class="quiet copy-facing" type="button" data-action="copy-facing" data-id="'+id+'" data-material="'+esc(material)+'" title="Chipload '+esc(dim(saved.chipload_mm.minimum))+'–'+esc(dim(saved.chipload_mm.maximum))+' '+units+', axial '+esc(dim(saved.max_axial_doc_mm))+' '+units+'">Copy from '+esc(name(material))+'</button>').join('');
+   const edge=Number.isFinite(insert.cutting_edge_length_mm)?'<span class="hint">Insert cutting edge: '+esc(dim(insert.cutting_edge_length_mm))+' '+units+(insert.manufacturer||insert.part_number?' ('+esc([insert.manufacturer,insert.part_number].filter(Boolean).join(' '))+')':'')+'</span>':'';
+   setHtml(help,copies+edge);
+  }
   const save=article.querySelector('[data-tool-save]');if(save)save.textContent=s.facing_dirty?(workspace.editing?'Saves after editor closes':'Saving…'):W.validFacingLimits(s)?'Saved':'';
   const active=article.querySelector('[data-speed-active]');if(active)active.textContent=s.surface_speed_min_m_min!=null||s.surface_speed_max_m_min!=null?'Override active':'';
   const advanced=article.querySelector('[data-advanced]');if(advanced&&(invalid.surface_speed_min_m_min||invalid.surface_speed_max_m_min))advanced.open=true;
@@ -364,6 +374,12 @@ $('operations').addEventListener('click',e=>{
  if(b.dataset.action==='details'){s.open=!s.open;persist();render()}
  if(b.dataset.action==='apply')apply([id]);
  if(b.dataset.action==='calculate')calculate([id],true);
+ if(b.dataset.action==='copy-facing'){
+  // Copy another material's saved limits as a starting point; they save for this material once accepted.
+  const source=W.facingSources(get(id),s).find(x=>x.material===b.dataset.material);if(!source)return;
+  for(const key of ['face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm'])drafts.delete(id+':'+key);
+  W.setInput(s,'face_chipload_min_mm',source.saved.chipload_mm.minimum);W.setInput(s,'face_chipload_max_mm',source.saved.chipload_mm.maximum);W.setInput(s,'face_max_axial_doc_mm',source.saved.max_axial_doc_mm);
+  s.facing_dirty=true;change([id]);status('Copied facing limits from '+(catalog.materials.find(x=>x.id===source.material)?.name||source.material)+'. Check them for this material before Apply.');return}
  if(b.dataset.action==='bound-unit'){const key=b.dataset.key;(s.bound_modes||={})[key]=W.boundMode(s,key)==='percent'?'length':'percent';persist();render();return}
  if(b.dataset.action==='reset-field'){drafts.delete(id+':'+b.dataset.key);W.setInput(s,b.dataset.key,null,true);delete s.bound_invalid_text?.[b.dataset.key];if(s.bound_modes)s.bound_modes[b.dataset.key]='percent';change([id])}
  if(b.dataset.action==='reset'){for(const [key,d] of drafts)if(d.id===id)drafts.delete(key);states[id]=W.reset(get(id),s,setupLevel(group(id)?.id));change([id])}
