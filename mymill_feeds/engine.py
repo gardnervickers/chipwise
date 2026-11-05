@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import random
+from contextvars import ContextVar
 from functools import lru_cache
 from itertools import product
 from dataclasses import replace
@@ -12,6 +13,10 @@ from .models import (
 from .profiles import load_tool_family_profile
 
 TORQUE_CONSTANT = 9549.296585513721
+# A search evaluates thousands of cuts with one tool. While it runs, the tool
+# family's geometry is looked up once instead of finding and checking the
+# profile file on every evaluation, which took most of a palette run.
+_SEARCH_GEOMETRY: ContextVar[dict[str, str] | None] = ContextVar("_SEARCH_GEOMETRY", default=None)
 DEFAULT_MODULUS_GPA = {
     "hss": 186.0,
     "carbide": 517.0,
@@ -62,8 +67,8 @@ def evaluate_cut(
     tool = _normalized_tool(request.tool)
     machine = request.machine
     constraints = request.constraints
-    family = load_tool_family_profile(tool.family)
-    drill_like = family.geometry == "drill"
+    geometry = _family_geometry(tool.family)
+    drill_like = geometry == "drill"
 
     # Reject malformed angles instead of allowing a nonphysical load estimate
     # to pass the upper-bound power/torque constraints. Zero is a valid helix.
@@ -88,7 +93,7 @@ def evaluate_cut(
     if radius_mm <= 0 or surface_speed_m_min <= 0:
         return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "geometry", 1.0)
 
-    effective_diameter_mm, axial_factor = _engaged_geometry(tool, family.geometry, doc_mm)
+    effective_diameter_mm, axial_factor = _engaged_geometry(tool, geometry, doc_mm)
     if effective_diameter_mm <= 0 or axial_factor <= 0:
         return _invalid_result(surface_speed_m_min, chipload_mm, woc_mm, doc_mm, "effective_diameter", 1.0)
 
@@ -310,7 +315,24 @@ def evaluate_cut(
     )
 
 
+def _family_geometry(family_name: str) -> str:
+    memo = _SEARCH_GEOMETRY.get()
+    if memo is None:
+        return load_tool_family_profile(family_name).geometry
+    if family_name not in memo:
+        memo[family_name] = load_tool_family_profile(family_name).geometry
+    return memo[family_name]
+
+
 def recommend_cut(request: RecommendationRequest) -> CutResult:
+    token = _SEARCH_GEOMETRY.set({})
+    try:
+        return _search(request)
+    finally:
+        _SEARCH_GEOMETRY.reset(token)
+
+
+def _search(request: RecommendationRequest) -> CutResult:
     error = _input_error(request)
     if error:
         raise NoValidCutError(
@@ -456,7 +478,7 @@ def _boundary_starts(request: RecommendationRequest):
             docs.add(radius)
         knots = sorted(docs)
         docs.update((a + b) / 2 for a, b in zip(knots, knots[1:]))
-    geometry = load_tool_family_profile(tool.family).geometry
+    geometry = _family_geometry(tool.family)
     for doc, woc, chip in product(sorted(docs), sorted(widths), samples(c.chipload_mm)):
         diameter, _axial = _engaged_geometry(tool, geometry, doc)
         if diameter <= 0:

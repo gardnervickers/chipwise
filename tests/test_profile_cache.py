@@ -88,3 +88,30 @@ def test_repository_save_is_seen_by_the_next_load(monkeypatch, tmp_path, counted
     from dataclasses import replace
     repository.save_material("test_alloy", replace(material, unit_power_kw_per_cm3_min=0.025))
     assert load_material_profile("test_alloy").unit_power_kw_per_cm3_min == pytest.approx(0.025)
+
+
+def test_a_search_finds_the_tool_family_profile_once(monkeypatch):
+    from mymill_feeds import engine
+    from mymill_feeds.models import CutConstraints, Range, RecommendationRequest, ToolProfile
+    from mymill_feeds.profiles import load_machine_profile
+
+    lookups = []
+
+    def counting(name):
+        lookups.append(name)
+        return load_tool_family_profile(name)
+
+    monkeypatch.setattr(engine, "load_tool_family_profile", counting)
+    tool = ToolProfile(name="6 mm", family="flat_endmill", tool_material="carbide", diameter_mm=6.0, flutes=3,
+                       stickout_mm=20.0)
+    request = RecommendationRequest(
+        machine=load_machine_profile("mymill"), tool=tool, material=load_material_profile("aluminum"),
+        constraints=CutConstraints(doc_mm=Range.fixed(6.0), woc_mm=Range.fixed(0.6),
+                                   surface_speed_m_min=Range(60.0, 80.0), chipload_mm=Range(0.02, 0.05)),
+        restarts=2)
+    engine.recommend_cut(request)
+    assert lookups == ["flat_endmill"]
+    # Outside a search each evaluation looks the profile up, so an edit shows at once.
+    engine.evaluate_cut(request, surface_speed_m_min=70.0, chipload_mm=0.03, woc_mm=0.6, doc_mm=6.0)
+    engine.evaluate_cut(request, surface_speed_m_min=70.0, chipload_mm=0.03, woc_mm=0.6, doc_mm=6.0)
+    assert lookups == ["flat_endmill"] * 3
