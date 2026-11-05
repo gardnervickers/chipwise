@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from .calculator import calculate, machine_limited_surface_speed, resolve_defaults, slowed_surface_speed
 from .fusion_tool_types import DEFAULT_HELIX_ANGLE_DEG, tool_family
 from .models import GeometrySource, Range, ToolProfile
+from .parallel import default_workers, run_in_order
 from .profiles import load_machine_profile, load_material_profile, load_strategy_profile
 
 if TYPE_CHECKING:
@@ -77,6 +78,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional limit for quick test runs.",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Processes that calculate recipes side by side. Defaults to one per CPU core; 1 calculates them here.",
+    )
     return parser
 
 
@@ -93,6 +100,15 @@ def main(argv: list[str] | None = None) -> int:
         materials = [_load_material(name) for name in _split_csv_args(args.material, DEFAULT_MATERIALS)]
         strategies = [_load_strategy(name) for name in _split_csv_args(args.strategy, DEFAULT_STRATEGIES)]
         machine = load_machine_profile(args.machine)
+        recipes = _recipes(
+            tools,
+            machine=machine,
+            materials=materials,
+            strategies=strategies,
+            seed=args.seed,
+            restarts=args.restarts,
+            workers=default_workers() if args.workers is None else args.workers,
+        )
 
         payload = {
             "ok": True,
@@ -103,15 +119,7 @@ def main(argv: list[str] | None = None) -> int:
             "strategies": [strategy.name for strategy in strategies],
             "envelope_policy": "diameter-scaled defaults from mymill_feeds.recipe_cli",
             "tools": [
-                _recipe_payload(
-                    indexed_tool,
-                    machine=machine,
-                    materials=materials,
-                    strategies=strategies,
-                    seed=args.seed,
-                    restarts=args.restarts,
-                )
-                for indexed_tool in tools
+                _recipe_payload(indexed_tool, tool_recipes) for indexed_tool, tool_recipes in zip(tools, recipes)
             ],
             "skipped_tools": skipped,
         }
@@ -346,69 +354,73 @@ def _tool_from_record(
     )
 
 
-def _recipe_payload(
-    indexed_tool: dict[str, Any],
-    *,
-    machine,
-    materials,
-    strategies,
-    seed: int,
-    restarts: int,
-) -> dict[str, Any]:
-    tool = indexed_tool["tool"]
-    recipes = []
-    for material in materials:
-        for strategy in strategies:
-            doc_range, woc_range = _default_envelope(tool, strategy.name)
-            if tool.family == "face_mill":
-                try:
-                    resolve_defaults(machine, tool, material, strategy)
-                except ValueError as exc:
-                    recipes.append({
-                        "material": material.name, "strategy": strategy.name,
-                        "doc_mm": asdict(doc_range), "woc_mm": asdict(woc_range),
-                        "constraints": None, "defaults": {}, "ok": False,
-                        "result": None, "fusion_preset": None,
-                        "error": {"type": "MissingCuttingData", "message": str(exc), "best_attempt": None},
-                    })
-                    continue
-            outcome = calculate(
-                machine,
-                tool,
-                material,
-                strategy,
-                doc_mm=doc_range,
-                woc_mm=woc_range,
-                seed=seed,
-                restarts=restarts,
-            )
-            recipe = {
-                "material": material.name,
-                "strategy": strategy.name,
-                "doc_mm": asdict(doc_range),
-                "woc_mm": asdict(woc_range),
-                "constraints": asdict(outcome.request.constraints),
-                "defaults": {name: asdict(resolution) for name, resolution in outcome.defaults.items()},
-                "ok": outcome.result is not None,
-                "result": outcome.result.as_dict() if outcome.result is not None else None,
-                "fusion_preset": None,
-                "warnings": list(outcome.warnings),
-            }
-            if outcome.result is None:
-                recipe["error"] = {
-                    "type": "NoValidCutError",
-                    "message": outcome.error or "no valid cut found",
-                    "best_attempt": outcome.best_attempt.as_dict() if outcome.best_attempt is not None else None,
-                }
-            else:
-                recipe["fusion_preset"] = _fusion_preset(tool, material.name, strategy.name, outcome.result)
-            recipes.append(recipe)
+def _recipes(tools, *, machine, materials, strategies, seed: int, restarts: int, workers: int) -> list[list[dict[str, Any]]]:
+    """Each tool's recipes, one per material and strategy in that order.
 
+    Every recipe is its own calculation, so they can run in worker processes side by side.
+    """
+    tasks = [
+        (indexed_tool["tool"], machine, material, strategy, seed, restarts)
+        for indexed_tool in tools
+        for material in materials
+        for strategy in strategies
+    ]
+    results = iter(run_in_order(_recipe, tasks, workers))
+    return [[next(results) for _ in range(len(materials) * len(strategies))] for _ in tools]
+
+
+def _recipe(tool: ToolProfile, machine, material, strategy, seed: int, restarts: int) -> dict[str, Any]:
+    doc_range, woc_range = _default_envelope(tool, strategy.name)
+    if tool.family == "face_mill":
+        try:
+            resolve_defaults(machine, tool, material, strategy)
+        except ValueError as exc:
+            return {
+                "material": material.name, "strategy": strategy.name,
+                "doc_mm": asdict(doc_range), "woc_mm": asdict(woc_range),
+                "constraints": None, "defaults": {}, "ok": False,
+                "result": None, "fusion_preset": None,
+                "error": {"type": "MissingCuttingData", "message": str(exc), "best_attempt": None},
+            }
+    outcome = calculate(
+        machine,
+        tool,
+        material,
+        strategy,
+        doc_mm=doc_range,
+        woc_mm=woc_range,
+        seed=seed,
+        restarts=restarts,
+    )
+    recipe = {
+        "material": material.name,
+        "strategy": strategy.name,
+        "doc_mm": asdict(doc_range),
+        "woc_mm": asdict(woc_range),
+        "constraints": asdict(outcome.request.constraints),
+        "defaults": {name: asdict(resolution) for name, resolution in outcome.defaults.items()},
+        "ok": outcome.result is not None,
+        "result": outcome.result.as_dict() if outcome.result is not None else None,
+        "fusion_preset": None,
+        "warnings": list(outcome.warnings),
+    }
+    if outcome.result is None:
+        recipe["error"] = {
+            "type": "NoValidCutError",
+            "message": outcome.error or "no valid cut found",
+            "best_attempt": outcome.best_attempt.as_dict() if outcome.best_attempt is not None else None,
+        }
+    else:
+        recipe["fusion_preset"] = _fusion_preset(tool, material.name, strategy.name, outcome.result)
+    return recipe
+
+
+def _recipe_payload(indexed_tool: dict[str, Any], recipes: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "source_index": indexed_tool["source_index"],
         "source_label": indexed_tool["source_label"],
         "warnings": indexed_tool["warnings"],
-        "tool": asdict(tool),
+        "tool": asdict(indexed_tool["tool"]),
         "recipes": recipes,
     }
 
