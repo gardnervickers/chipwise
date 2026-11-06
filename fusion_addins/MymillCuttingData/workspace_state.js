@@ -139,20 +139,30 @@
  function resetSelected(workspace,states,defaultLevel=50){
   const ids=[];for(const ctx of selected(workspace,states)){const id=String(ctx.operation.id);states[id]=reset(ctx,states[id],defaultLevel);ids.push(id)}return ids;
  }
+ // Engine notes that report a real problem with the cut, by type; each gets a short card line and flags
+ // Needs attention, however long the engine's own text is. Everything else is an assumption or explanation.
+ const problemNotes=[
+  [/deflects about [\d.]+ mm, ([\d.]+)x its/i,m=>'Deflection '+m[1]+'× the tool’s limit.'],
+  [/No cut fits the normal envelope/i,()=>'Lighter fallback cut: tool too flexible.'],
+  [/below the chipload range minimum/i,()=>'Chip below minimum: cutter may rub.'],
+  [/outside the usual reaming allowance/i,()=>'Reaming stock outside 0.1–0.2 mm.'],
+  [/Spindle minimum exceeds the tap speed range/i,()=>'Spindle too fast for this tap.'],
+  [/major diameter is estimated/i,()=>'Thread diameter estimated.'],
+ ];
  function warningSummary(warnings){
   // Older engines reported a ramp that does not exist with a raw reason code; drop those.
-  const details=[...new Set((warnings||[]).filter(text=>text&&!/^Ramp feed preserved or omitted: (unsupported_operation_entry|entry_disabled_or_unknown)\.?$/.test(text)))],short=[];
+  const details=[...new Set((warnings||[]).filter(text=>text&&!/^Ramp feed preserved or omitted: (unsupported_operation_entry|entry_disabled_or_unknown)\.?$/.test(text)))],short=[],issues=[];
   for(const text of details){
-   if(/stickout.*proxy/i.test(text))short.push('Verify tool stickout.');
+   const problem=problemNotes.map(([pattern,label])=>{const m=text.match(pattern);return m&&label(m)}).find(Boolean);
+   if(problem){short.push(problem);issues.push(problem)}
+   else if(/stickout.*proxy/i.test(text))short.push('Verify tool stickout.');
    else if(/missing helix angle/i.test(text))short.push('Helix angle assumed.');
    else if(/face.*generic|facing.*generic|insert.*not modeled/i.test(text))short.push('Generic face-mill estimate.');
    else if(!/generic cutting.speed starting|RPM is calculated|previous RPM/i.test(text))short.push(text);
   }
   // Cards show only short notes; long engine explanations stay in Details and are counted.
   const unique=[...new Set(short)],brief=unique.filter(text=>text.length<=60);
-  // Notes worth a look: short ones that are not routine assumptions (the card lists assumed helix and stickout). Long engine explanations are informational.
-  const routine=['Helix angle assumed.','Verify tool stickout.','Generic face-mill estimate.'],issues=brief.filter(text=>!routine.includes(text)&&!/^Ramp feed /.test(text));
-  return {summary:unique.join(' '),details,brief,more:unique.length-brief.length,issues};
+  return {summary:unique.join(' '),details,brief,more:unique.length-brief.length,issues:[...new Set(issues)]};
  }
  function setupMaterial(workspace,configs,id,fallback){
   let material=fallback||'';

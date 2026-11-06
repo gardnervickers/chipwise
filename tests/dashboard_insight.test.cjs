@@ -55,7 +55,9 @@ test('needs attention flags large changes and real warnings, not routine assumpt
  assert.equal(attention(c,st),true);  // feed 800 -> 1200 is +50%
  c.result.preset.cutting_feedrate_mm_min=840;assert.equal(attention(c,st),false);  // +5% with only a helix assumption
  c.result.warnings.push('stickout is a proxy for the holder');assert.equal(attention(c,st),false);  // routine, shown as an assumed value
- c.result.warnings.push('Torque limit reached');assert.equal(attention(c,st),true);
+ c.result.warnings.push('Torque limit reached');assert.equal(attention(c,st),false);  // unclassified notes are informational
+ c.result.warnings.push('The tool deflects about 0.095 mm, 3.8x its 0.025 mm limit (roughing allows up to 0.031 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.');assert.equal(attention(c,st),true);
+ assert.ok(W.warningSummary(c.result.warnings).brief.includes('Deflection 3.8× the tool’s limit.'));
  st.applied=st.revision;assert.equal(attention(c,st),false);
 });
 test('facing sources offer only complete limits saved for other materials',()=>{

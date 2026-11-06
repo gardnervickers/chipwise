@@ -159,8 +159,12 @@ a single row under its heading.
 
 **Compact** shows one row per operation (status dot, RPM and feed with percent
 change); click a row to open its full card. **Needs attention** hides operations
-that are fine: it keeps blocked or failed cards, cards with a warning other than
-an assumed helix angle, and cards whose RPM or feed would change by 25% or more.
+that are fine: it keeps blocked or failed cards, cards whose RPM or feed would
+change by 25% or more, and cards with a problem note: deflection over the tool's
+limit, a lighter fallback cut, a chip below the minimum (rubbing), reaming stock
+outside 0.1-0.2 mm, a spindle too fast for the tap, or an estimated thread
+diameter. These show as a short line on the card. Assumptions (helix, stickout,
+generic face-mill model) and engine explanations do not count.
 Each setup collapses from its heading. These view choices are saved with the
 document's other panel settings.
 
