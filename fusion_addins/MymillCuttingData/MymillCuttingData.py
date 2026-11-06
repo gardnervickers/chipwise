@@ -1,5 +1,5 @@
 """Docked operation cutting-data calculator; all Fusion calls stay on the UI thread."""
-import hashlib, json, os, subprocess, threading, traceback, sys, importlib.util
+import hashlib, json, threading, traceback, sys, importlib.util
 from pathlib import Path
 import adsk.core, adsk.cam, adsk.fusion
 
@@ -25,6 +25,9 @@ operation_modes=load_contract("_mymill_operation_modes",root.resolve().parents[1
 tool_values_contract=load_contract("_mymill_tool_values",root.resolve().parents[1]/"mymill_feeds/tool_values.py")
 tool_store=load_contract("_mymill_tool_store","tool_store.py")
 intensity_store=load_contract("_mymill_intensity_store","intensity_store.py")
+calculator_client=load_contract("_mymill_calculator_client","calculator_client.py")
+# Calculations run in one calculator process that stays running; see calculator_client.py.
+calculator=calculator_client.Calculator()
 STRATEGIES=operation_contract.STRATEGIES;operation_updates=operation_contract.operation_updates
 apply_parameters=operation_contract.apply_parameters
 apply_cutting_result=operation_contract.apply_cutting_result
@@ -185,7 +188,8 @@ def document_key():
     doc=document or app.activeDocument
     if not doc:return None
     file=doc.dataFile
-    return file.id if file else "session:"+str(id(document))
+    # An unsaved document has no data file; its creation ID is stable and unique to it.
+    return file.id if file else "session:"+doc.creationId
 
 
 def active_cam():
@@ -246,8 +250,7 @@ def start_dashboard_worker(data, action):
     config=json.loads((root/"runtime.json").read_text());epoch=generation;doc_key=document_key()
     def work():
         try:
-            env=os.environ.copy();env.pop("PYTHONHOME",None);env["PYTHONPATH"]=config["repo"];env["FUSION_CAM_CONFIG_ROOT"]=config.get("config_root",config["repo"])
-            run=subprocess.run([config["python"],"-m","mymill_feeds.workspace_cli"],input=json.dumps(data),capture_output=True,text=True,timeout=max(30,35*len(data.get("jobs",[]))),cwd=config["repo"],env=env)
+            run=calculator.run(config,"mymill_feeds.workspace_cli",json.dumps(data),timeout=max(30,35*len(data.get("jobs",[]))))
             payload=json.loads(run.stdout) if run.stdout else {"ok":False,"error":run.stderr[-1000:] or "Calculator failed"}
         except Exception as error:payload={"ok":False,"error":str(error)}
         app.fireCustomEvent(EVENT_ID,json.dumps({"dashboard":True,"action":action,"generation":epoch,"document_id":doc_key,"payload":payload}))
@@ -425,8 +428,7 @@ class Read(adsk.core.HTMLEventHandler):
                 busy=True
                 def work():
                     try:
-                        env=os.environ.copy();env.pop("PYTHONHOME",None);env["PYTHONPATH"]=config["repo"];env["FUSION_CAM_CONFIG_ROOT"]=config.get("config_root",config["repo"])
-                        run=subprocess.run([config["python"],"-m","mymill_feeds.panel_cli"],input=json.dumps(request),capture_output=True,text=True,timeout=30,cwd=config["repo"],env=env)
+                        run=calculator.run(config,"mymill_feeds.panel_cli",json.dumps(request),timeout=30)
                         payload=json.loads(run.stdout) if run.stdout else {"ok":False,"error":run.stderr[-1000:] or "Calculator failed"}
                     except Exception as e:payload={"ok":False,"error":str(e)}
                     app.fireCustomEvent(EVENT_ID,json.dumps({"payload":payload,"generation":gen,"fingerprint":ctx["fingerprint"]}))
@@ -497,10 +499,17 @@ def run(context_arg):
     toolbar=ui.allToolbarPanels.itemById("CAMManagePanel")
     if toolbar and not toolbar.controls.itemById(COMMAND_ID):toolbar.controls.addCommand(definition)
     show_panel()
+    threading.Thread(target=warm_calculator,daemon=True).start()
+
+def warm_calculator():
+    # Start the calculator process now, so the first calculation does not wait for Python to start.
+    try:calculator.warm(json.loads((root/"runtime.json").read_text()))
+    except Exception:pass
 
 def stop(context_arg=None):
     global generation,busy,preview,target,editor_open
     generation+=1;busy=False;preview=None;target=None;editor_open=False;dashboard_results.clear()
+    calculator.stop()
     for event,h in bindings:
         try:event.remove(h)
         except:pass

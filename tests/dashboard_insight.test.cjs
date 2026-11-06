@@ -54,7 +54,10 @@ test('needs attention flags large changes and real warnings, not routine assumpt
  const c=ctx();c.supported=true;c.tool={geometry:{DC:6.35,LCF:18,LB:25}};const st=W.initial(c,null);c.result_revision=st.revision;
  assert.equal(attention(c,st),true);  // feed 800 -> 1200 is +50%
  c.result.preset.cutting_feedrate_mm_min=840;assert.equal(attention(c,st),false);  // +5% with only a helix assumption
- c.result.warnings.push('stickout is a proxy for the holder');assert.equal(attention(c,st),true);
+ c.result.warnings.push('stickout is a proxy for the holder');assert.equal(attention(c,st),false);  // routine, shown as an assumed value
+ c.result.warnings.push('Torque limit reached');assert.equal(attention(c,st),false);  // unclassified notes are informational
+ c.result.warnings.push('The tool deflects about 0.095 mm, 3.8x its 0.025 mm limit (roughing allows up to 0.031 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.');assert.equal(attention(c,st),true);
+ assert.ok(W.warningSummary(c.result.warnings).brief.includes('Deflection 3.8× the tool’s limit.'));
  st.applied=st.revision;assert.equal(attention(c,st),false);
 });
 test('facing sources offer only complete limits saved for other materials',()=>{
@@ -67,4 +70,21 @@ test('the limit chip says "Limited by" only near saturation',()=>{
  const s=sandbox(),c=ctx();s.c=c;s.st={revision:'r'};
  assert.match(vm.runInContext('metrics(c,st)',s),/Limited by <b>/);
  c.result.result.constraint_utilization={rpm:.47,power:.2};assert.match(vm.runInContext('metrics(c,st)',s),/Highest load: <b>/);
+});
+test('small changes show old and new values without a percent; empty metrics are hidden',()=>{
+ const s=sandbox();s.c=ctx();s.c.result.preset.cutting_feedrate_mm_min=840;s.c.result.preset.spindle_speed_rpm=4300;s.st={revision:'r'};
+ const html=vm.runInContext('metrics(c,st)',s);assert.doesNotMatch(html,/class="delta/);assert.match(html,/class="from"/);assert.doesNotMatch(html,/more note/);
+ s.c2={operation:{id:'2',strategy:'adaptive2d'},capabilities:{mode:'model'},parameters:{}};s.st2={revision:'x'};
+ assert.match(vm.runInContext('metrics(c2,st2)',s),/^<div class="metrics" hidden>/);
+});
+test('informational and legacy ramp notes do not flag an operation',()=>{
+ const c=ctx();c.supported=true;c.tool={geometry:{DC:6.35,LCF:18,LB:25}};c.result.preset.cutting_feedrate_mm_min=840;const st=W.initial(c,null);c.result_revision=st.revision;
+ c.result.warnings.push('Ramp feed preserved or omitted: unsupported_operation_entry.','Face-mill load estimate uses the existing generic cutter model; insert geometry is not modeled.','Ramp is a generic shallow-entry estimate from the reduced full-width slotting profile at cutting RPM, corrected for configured minimum helix diameter.');
+ assert.equal(attention(c,st),false);
+ assert.ok(!W.warningSummary(c.result.warnings).details.some(t=>/unsupported_operation_entry/.test(t)));
+});
+test('a recalculating card keeps showing its last result',()=>{
+ const s=sandbox();s.c=ctx();s.st={revision:'newer'};
+ assert.match(vm.runInContext('metrics(c,st)',s),/^<div class="metrics" hidden>/);
+ const html=vm.runInContext('metrics(c,st,true)',s);assert.doesNotMatch(html,/hidden/);assert.match(html,/1200\.0/);
 });
