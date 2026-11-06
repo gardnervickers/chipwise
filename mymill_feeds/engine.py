@@ -429,6 +429,19 @@ def _family_geometry(family_name: str) -> str:
     return memo[family_name]
 
 
+# A search scores every start, boundary and random, then the simplex refines only this many valid ones,
+# those removing the most material, and finally polishes the best cut so far. Simplex runs are nearly all
+# of a search's work, and most of them end at the same answer. Over 693 palette, recipe, CLI and sweep
+# searches, refining 12 starts and polishing ran about 4.5x faster than refining all of them (20 to 70):
+# 476 results were unchanged, 173 removed more material (up to 5%) and 44 less (median 0.001%, worst 1%).
+# Every start is still scored, so a search finds a valid cut whenever one did.
+REFINED_STARTS = 12
+# Polishing restarts the simplex from the best cut while that improves it, at most this many times: a run
+# that hits its iteration limit, or stalls against a limit such as deflection, can stop short of the best
+# cut nearby. Searches above used at most 14.
+POLISH_ROUNDS = 20
+
+
 def recommend_cut(request: RecommendationRequest) -> CutResult:
     token = _SEARCH.set(_SearchCache())
     try:
@@ -469,6 +482,7 @@ def _search(request: RecommendationRequest) -> CutResult:
         for _ in range(request.restarts):
             yield _sample_valid_start(request, rng)
 
+    valid_starts = []
     for start in starts():
         if start is None:
             continue
@@ -481,6 +495,11 @@ def _search(request: RecommendationRequest) -> CutResult:
         # A valid cut's score is minus its removal rate.
         if best_point is None or -score > best_mrr:
             best_point, best_mrr = start, -score
+        valid_starts.append((score, len(valid_starts), start))
+
+    # Refine the most promising starts, in the order they came, then polish: see REFINED_STARTS.
+    refined = sorted(sorted(valid_starts)[:REFINED_STARTS], key=lambda entry: entry[1])
+    for _score_value, _order, start in refined:
         vector = [start[name] for name in active_variables]
         _amoeba(active_variables, vector, request, fixed_point)
         candidate = _vector_point(active_variables, vector, fixed_point)
@@ -489,6 +508,16 @@ def _search(request: RecommendationRequest) -> CutResult:
             best_point, best_mrr = candidate, -score
         if not valid and (invalid_point is None or score < invalid_score):
             invalid_point, invalid_score = candidate, score
+
+    if best_point is not None:
+        for _ in range(POLISH_ROUNDS):
+            vector = [best_point[name] for name in active_variables]
+            _amoeba(active_variables, vector, request, fixed_point)
+            candidate = _vector_point(active_variables, vector, fixed_point)
+            valid, score = _score(request, fixed, candidate)
+            if not (valid and -score > best_mrr):
+                break
+            best_point, best_mrr = candidate, -score
 
     if best_point is None:
         midpoint = _vector_point(
