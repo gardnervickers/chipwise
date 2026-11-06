@@ -150,8 +150,8 @@
   }
   // Cards show only short notes; long engine explanations stay in Details and are counted.
   const unique=[...new Set(short)],brief=unique.filter(text=>text.length<=60);
-  // Notes worth a look: short ones that are not routine assumptions. Long engine explanations are informational.
-  const routine=['Helix angle assumed.','Generic face-mill estimate.'],issues=brief.filter(text=>!routine.includes(text)&&!/^Ramp feed /.test(text));
+  // Notes worth a look: short ones that are not routine assumptions (the card lists assumed helix and stickout). Long engine explanations are informational.
+  const routine=['Helix angle assumed.','Verify tool stickout.','Generic face-mill estimate.'],issues=brief.filter(text=>!routine.includes(text)&&!/^Ramp feed /.test(text));
   return {summary:unique.join(' '),details,brief,more:unique.length-brief.length,issues};
  }
  function setupMaterial(workspace,configs,id,fallback){
