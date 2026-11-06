@@ -526,10 +526,27 @@ def calculate_operation(data):
             preset["ramp_feedrate_mm_min"]=ramp_value
         if ramp_diagnostics["status"]=="estimated":
             warnings.append("Ramp is a generic shallow-entry estimate from the reduced full-width slotting profile at cutting RPM, corrected for configured minimum helix diameter. Reference load is checked at configured pitch per orbit; center-cutting capability, generated geometry and bottom-edge loads are unverified; axial ceiling uses the plunge heuristic.")
-        else:
-            warnings.append("Ramp feed preserved or omitted: "+ramp_diagnostics["reason"]+".")
+        elif ramp_diagnostics["reason"] not in RAMP_SILENT_REASONS:
+            # Only a ramp the operation actually has gets a note, in words rather than the internal code.
+            kept="kept at its current value" if ramp_diagnostics["path_feed_mm_min"] is not None else "left unset"
+            warnings.append("Ramp feed "+kept+": "+RAMP_REASON_TEXT.get(ramp_diagnostics["reason"],"ramp entry is not modeled")+".")
     if tool.family=="face_mill":warnings.append("Face-mill load estimate uses the existing generic cutter model; insert geometry is not modeled.")
     return {"ok":True,"preset":preset,"result":result.as_dict(),"feed_reference":("tool_center_xy" if data["strategy"]=="bore" else "linear"),"machine":asdict(machine),"sources":sources,"calculation_mode":mode_diagnostics,"ramp_feed":ramp_diagnostics,"speed_resolution":speed_resolution.as_dict() if speed_resolution else None,"facing_limits":facing_limits.as_dict() if facing_limits else None,"tool_values":tool_values,"warnings":warnings}
+
+# No ramp on this operation, or none Chipwise models: nothing to tell the user.
+RAMP_SILENT_REASONS={"unsupported_operation_entry","entry_disabled_or_unknown"}
+RAMP_REASON_TEXT={
+    "unsupported_entry_geometry_or_feed_reference":"only helical entry is modeled",
+    "unsupported_generic_entry_tool":"only flat end mills are modeled for ramping",
+    "requires_shallow_nominal_angle_in_0_to_3_degrees":"ramp angle is above 3 degrees",
+    "requires_positive_ordered_center_diameter_bounds":"helix diameters are not set",
+    "requires_known_nonnegative_taper_angle":"taper angle is not known",
+    "invalid_maximum_ramp_stepdown":"ramp stepdown is invalid",
+    "no_valid_full_width_slotting_reference_at_entry_pitch":"no safe slotting reference at the ramp pitch",
+    "incompatible_nominal_and_taper_angles":"ramp and taper angles do not fit together",
+    "invalid_configured_pitch_envelope":"configured ramp pitch limits are invalid",
+    "invalid_configured_axial_angle_envelope":"configured ramp angle limits are invalid",
+}
 
 def main():
     try: result=calculate_operation(json.load(sys.stdin))

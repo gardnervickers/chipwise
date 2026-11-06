@@ -74,3 +74,9 @@ test('small changes show old and new values without a percent; empty metrics are
  s.c2={operation:{id:'2',strategy:'adaptive2d'},capabilities:{mode:'model'},parameters:{}};s.st2={revision:'x'};
  assert.match(vm.runInContext('metrics(c2,st2)',s),/^<div class="metrics" hidden>/);
 });
+test('informational and legacy ramp notes do not flag an operation',()=>{
+ const c=ctx();c.supported=true;c.tool={geometry:{DC:6.35,LCF:18,LB:25}};c.result.preset.cutting_feedrate_mm_min=840;const st=W.initial(c,null);c.result_revision=st.revision;
+ c.result.warnings.push('Ramp feed preserved or omitted: unsupported_operation_entry.','Face-mill load estimate uses the existing generic cutter model; insert geometry is not modeled.','Ramp is a generic shallow-entry estimate from the reduced full-width slotting profile at cutting RPM, corrected for configured minimum helix diameter.');
+ assert.equal(attention(c,st),false);
+ assert.ok(!W.warningSummary(c.result.warnings).details.some(t=>/unsupported_operation_entry/.test(t)));
+});

@@ -157,8 +157,8 @@ function needsAttention(c,s){
  if(!c.supported)return false;
  if(phase(c,s).kind==='error')return true;
  const calculated=c.result?.ok&&c.result_revision===s.revision;if(!calculated||s.applied===s.revision)return false;
- // Routine assumptions (a defaulted helix angle) appear on every card, so they do not count here.
- const notes=W.warningSummary(c.result.warnings);if(notes.more||(notes.brief||[]).some(text=>text!=='Helix angle assumed.'))return true;
+ // Routine assumptions and informational engine notes appear on many cards, so they do not count here.
+ if(W.warningSummary(c.result.warnings).issues.length)return true;
  const next=W.metric(c),now=sourceMetric(c);
  return [0,1].some(i=>{const r=W.relativeChange(now[i],next[i]);return r!=null&&Math.abs(r)>=.25});
 }

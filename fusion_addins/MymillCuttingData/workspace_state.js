@@ -140,7 +140,8 @@
   const ids=[];for(const ctx of selected(workspace,states)){const id=String(ctx.operation.id);states[id]=reset(ctx,states[id],defaultLevel);ids.push(id)}return ids;
  }
  function warningSummary(warnings){
-  const details=[...new Set((warnings||[]).filter(Boolean))],short=[];
+  // Older engines reported a ramp that does not exist with a raw reason code; drop those.
+  const details=[...new Set((warnings||[]).filter(text=>text&&!/^Ramp feed preserved or omitted: (unsupported_operation_entry|entry_disabled_or_unknown)\.?$/.test(text)))],short=[];
   for(const text of details){
    if(/stickout.*proxy/i.test(text))short.push('Verify tool stickout.');
    else if(/missing helix angle/i.test(text))short.push('Helix angle assumed.');
@@ -149,7 +150,9 @@
   }
   // Cards show only short notes; long engine explanations stay in Details and are counted.
   const unique=[...new Set(short)],brief=unique.filter(text=>text.length<=60);
-  return {summary:unique.join(' '),details,brief,more:unique.length-brief.length};
+  // Notes worth a look: short ones that are not routine assumptions. Long engine explanations are informational.
+  const routine=['Helix angle assumed.','Generic face-mill estimate.'],issues=brief.filter(text=>!routine.includes(text)&&!/^Ramp feed /.test(text));
+  return {summary:unique.join(' '),details,brief,more:unique.length-brief.length,issues};
  }
  function setupMaterial(workspace,configs,id,fallback){
   let material=fallback||'';

@@ -124,3 +124,13 @@ def test_taper_radial_motion_increases_pitch_bound():
     assert r["pitch_ceiling_mm_per_orbit"]==pytest.approx(math.pi*6.0325*q/math.sqrt(1-q*q))
     c["taper_angle_deg"]=89
     assert select(c)["status"]=="preserved"
+
+
+def test_ramp_notes_are_in_words_and_only_for_a_real_ramp():
+    data=request()
+    data["operation_context"]={}
+    assert not any("Ramp" in w for w in calculate_operation(data)["warnings"])
+    data["operation_context"]={"ramp":{"enabled":True,"type":"profile","source_feed_mm_min":222}}
+    notes=[w for w in calculate_operation(data)["warnings"] if w.startswith("Ramp")]
+    assert notes==["Ramp feed kept at its current value: only helical entry is modeled."]
+    assert not any("_" in w for w in notes)
