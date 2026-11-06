@@ -11,7 +11,12 @@ include intersections of requested surface speed and machine RPM limits, plus
 interior samples between those intersections. This fixes a reproduced narrow
 feasible DOC interval missed by the previous minimum/midpoint/maximum seeds.
 Random starts and local simplex refinement remain in place. Feasible seeds are
-retained even if local refinement does not improve them.
+retained even if local refinement does not improve them. Every start is scored,
+but the simplex refines only the 12 feasible starts that remove the most
+material (`REFINED_STARTS` in `engine.py`), then restarts from the best cut so
+far while that improves it, up to 20 times (`POLISH_ROUNDS`). Refining every
+start cost about 4.4x the time, and polishing recovers cuts that a run stopped
+short of at its iteration limit or against a limit such as deflection.
 
 Tests compare recommendations with dense feasible grids for adaptive, slotting,
 facing, feed-limited, power-limited and deflection-limited examples. These compare
