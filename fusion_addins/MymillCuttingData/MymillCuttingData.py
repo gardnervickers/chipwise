@@ -25,6 +25,7 @@ operation_modes=load_contract("_mymill_operation_modes",root.resolve().parents[1
 tool_values_contract=load_contract("_mymill_tool_values",root.resolve().parents[1]/"mymill_feeds/tool_values.py")
 tool_store=load_contract("_mymill_tool_store","tool_store.py")
 intensity_store=load_contract("_mymill_intensity_store","intensity_store.py")
+job_store=load_contract("_mymill_job_store","job_store.py")
 calculator_client=load_contract("_mymill_calculator_client","calculator_client.py")
 # Calculations run in one calculator process that stays running; see calculator_client.py.
 calculator=calculator_client.Calculator()
@@ -125,7 +126,7 @@ def context(op=None):
     fingerprint=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
     timing=machining_time(cam,op,expressions)
     return {"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"tool":tool,"preset_id":preset.id if preset else None,
-            "insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"intensity":intensity_store.read(op),"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
+            "insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"intensity":intensity_store.read(op),"saved_settings":job_store.read(op,"operation"),"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
 
 
 def thread_geometry(op):
@@ -216,7 +217,7 @@ def workspace_snapshot():
     groups={}
     cam=active_cam()
     for setup in cam.setups if cam else []:
-        group={"id":str(setup.operationId),"name":setup.name,"operations":[]}
+        group={"id":str(setup.operationId),"name":setup.name,"saved_settings":job_store.read(setup,"setup"),"operations":[]}
         groups[str(setup.operationId)]=group
         for op in setup.allOperations:
             if not isinstance(op,adsk.cam.Operation):continue
@@ -354,6 +355,18 @@ class Read(adsk.core.HTMLEventHandler):
                 for row in data.get("operations",[]):
                     op=live.get(str(row.get("id")))
                     if op is not None:intensity_store.write(op,row.get("value"))
+                args.returnData=json.dumps({"workspace":workspace_snapshot()});return
+            if args.action=="save_job_settings":
+                current_operation()
+                if editor_open:raise ValueError("Settings save to the document after the toolpath editor closes")
+                if data.get("document_id")!=document_key():raise ValueError("Document changed; reopen the palette")
+                cam=active_cam()
+                live={str(op.operationId):op for _,op in cam_operations()}
+                live_setups={str(setup.operationId):setup for setup in cam.setups} if cam else {}
+                for kind,rows,entities in (("setup",data.get("setups",[]),live_setups),("operation",data.get("operations",[]),live)):
+                    for row in rows:
+                        entity=entities.get(str(row.get("id")))
+                        if entity is not None:job_store.write(entity,kind,row.get("value"))
                 args.returnData=json.dumps({"workspace":workspace_snapshot()});return
             if args.action=="tool_libraries":
                 op=next((op for _,op in cam_operations() if str(op.operationId)==str(data.get("id"))),None)

@@ -134,7 +134,7 @@
   for(const key of Object.keys(next.defaults))setInput(next,key,null,true);
   if(isIndexableFace(ctx)){for(const key of ['face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm']){next[key]=state[key];next.overrides[key]=state.overrides?.[key]||false}next.face_limits_material=state.face_limits_material;next.facing_saved_signature=state.facing_saved_signature;next.facing_dirty=state.facing_dirty;next.defaults.max_doc_mm=next.face_max_axial_doc_mm;next.max_doc_mm=next.face_max_axial_doc_mm}
   // The document's saved intensity is kept, so Apply-free resets still clear it there.
-  next.open=state.open;next.selected=state.selected;if(Object.hasOwn(state,'doc_intensity'))next.doc_intensity=state.doc_intensity;return next;
+  next.open=state.open;next.selected=state.selected;for(const key of ['doc_intensity','doc_settings'])if(Object.hasOwn(state,key))next[key]=state[key];return next;
  }
  function resetSelected(workspace,states,defaultLevel=50){
   const ids=[];for(const ctx of selected(workspace,states)){const id=String(ctx.operation.id);states[id]=reset(ctx,states[id],defaultLevel);ids.push(id)}return ids;
@@ -327,6 +327,45 @@
   if(kind==='angle')return value<90?{value}:{error:true};
   return {value:value*unitScale};
  }
- const api={intensitySync,ownIntensity,toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ // Palette choices saved in the Fusion document (operation bounds and modes, setup material).
+ // Same rule as intensity: a document value changed since last seen wins; otherwise the palette's is written.
+ const same=(a,b)=>JSON.stringify(canonical(a??null))===JSON.stringify(canonical(b??null));
+ function docSync(entry){
+  const doc=entry.doc??null,local=entry.local??null;
+  if(entry.seen===undefined){
+   if(doc!=null)return {adopt:doc,seen:doc,write:false};
+   return {adopt:undefined,seen:null,write:local!=null};
+  }
+  if(!same(doc,entry.seen))return {adopt:doc,seen:doc,write:false};
+  return {adopt:undefined,seen:doc,write:!same(local,doc)};
+ }
+ // Intensity and tool facing limits are saved elsewhere; engagement comes from the operation itself.
+ const unsaved=new Set(['aggressiveness','face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm','operation_engagement']);
+ function savedSettings(state){
+  const out={},modes={};
+  for(const key of Object.keys(state.defaults||{})){
+   if(unsaved.has(key)||!state.overrides?.[key])continue;
+   const value=readField(state,key);
+   if(value===undefined||(typeof value==='number'&&!Number.isFinite(value)))continue;
+   out[key]=value;if(state.bound_modes?.[key]==='length')modes[key]='length';
+  }
+  if(Object.keys(modes).length)out.bound_modes=modes;
+  return Object.keys(out).length?out:null;
+ }
+ function adoptSettings(state,saved){
+  // Take saved bounds and modes; anything not saved goes back to its default. Returns whether anything changed.
+  saved=saved||{};let changed=false;
+  for(const key of Object.keys(state.defaults||{})){
+   if(unsaved.has(key))continue;
+   if(Object.hasOwn(saved,key))changed=setInput(state,key,saved[key])||changed;
+   else if(state.overrides?.[key])changed=setInput(state,key,null,true)||changed;
+   if(state.bound_invalid_text)delete state.bound_invalid_text[key];
+  }
+  const modes={};for(const key of Object.keys(state.bound_modes||{}))modes[key]=saved.bound_modes?.[key]==='length'?'length':'percent';
+  for(const [key,mode] of Object.entries(saved.bound_modes||{}))modes[key]=mode==='length'?'length':'percent';
+  state.bound_modes=modes;
+  return changed;
+ }
+ const api={docSync,savedSettings,adoptSettings,intensitySync,ownIntensity,toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
  if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
 })(typeof window!=='undefined'?window:globalThis);

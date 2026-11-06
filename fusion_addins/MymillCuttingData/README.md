@@ -200,3 +200,13 @@ document save stands and the failure is reported. Saved values take precedence
 over the tool's own fields in calculations. Not yet verified live in Fusion:
 library listing, the library write and readback, and whether added tools keep
 their attributes.
+
+Bounds, modes and setup materials chosen in the palette are also saved in the
+Fusion document: each setup carries `MymillCuttingData/setup-v1` (its material)
+and each operation `MymillCuttingData/operation-v1` (the overridden bounds,
+cutting mode, chip thinning, speed caps and their mm/% display), next to the
+intensity attribute. A reopened or shared .f3d, or a cleared palette cache,
+picks them up. As with intensity, a value changed in the document since the
+palette last saw it wins, and saving waits while the toolpath editor is open.
+Whether setup and operation attributes survive save and reopen is still to be
+checked live.
