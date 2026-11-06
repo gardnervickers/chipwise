@@ -96,7 +96,7 @@ class _Fixed:
     __slots__ = (
         "tool", "geometry", "drill_like", "invalid", "input_error", "radius_mm", "radial_enabled",
         "drill_ring_mm2", "lips", "sin_half_point", "lip_length_mm", "tan_helix", "modulus_n_mm2", "beam",
-        "chip_exponent", "helix_unit_power", "energy_factor", "stress_limit",
+        "chip_exponent", "helix_unit_power", "energy_factor", "stress_limit", "peak_flutes", "deflection_limit",
     )
 
     def __init__(self, request: RecommendationRequest) -> None:
@@ -134,12 +134,14 @@ class _Fixed:
             self.tan_helix = math.tan(math.radians(tool.helix_angle_deg))
             self.modulus_n_mm2 = tool.modulus_gpa * 1000.0
             self.beam = _Cantilever(tool)
+            self.peak_flutes = max(int(tool.flutes), 1)
         self.chip_exponent = material.chip_thickness_exponent
         helix_adjustment = 1.0 if drill_like else 1.0 - (0.01 * (tool.helix_angle_deg - 14.0))
         # The first factor of the unit power product, so the product keeps its order.
         self.helix_unit_power = material.unit_power_kw_per_cm3_min * helix_adjustment
         self.energy_factor = request.machine.energy_factor(material.name)
         self.stress_limit = _stress_limit(request, tool)
+        self.deflection_limit = _deflection_limit(constraints, tool)
 
 
 def _fixed_values(request: RecommendationRequest) -> _Fixed:
@@ -264,7 +266,9 @@ def _evaluate(
                           * fixed.sin_half_point)
     else:
         lag_rad = 2.0 * doc_mm * fixed.tan_helix / effective_diameter_mm
-        peak_ratio = _peak_to_mean_force_ratio(tool.flutes, tool_engagement_angle, math.degrees(lag_rad))
+        # Engagement rounded to whole degrees and lag to even ones, so few distinct ratios are computed.
+        peak_ratio = _peak_ratio_cached(fixed.peak_flutes, round(tool_engagement_angle),
+                                        round(math.degrees(lag_rad) / 2.0) * 2)
         peak_force_n = cutting_force_n * peak_ratio * RESULTANT_FORCE_FACTOR
         load_from_tip_mm = doc_mm / 2.0
         # The tool's bending, as _tip_deflection_mm works it out, and the holder's.
@@ -276,19 +280,8 @@ def _evaluate(
     effective_power_limit_kw = spindle_power_kw * machine.power_scale
 
     violations = _collect_violations(
-        request=request,
-        rpm=rpm,
-        feed_mm_min=feed_mm_min,
-        power_kw=power_kw,
-        effective_power_limit_kw=effective_power_limit_kw,
-        torque_nm=torque_nm,
-        available_torque_nm=available_torque_nm,
-        deflection_mm=deflection_mm,
-        surface_speed_m_min=surface_speed_m_min,
-        chipload_mm=chipload_mm,
-        woc_mm=woc_mm,
-        doc_mm=doc_mm,
-        tool=tool,
+        machine, constraints, tool, fixed.deflection_limit, rpm, feed_mm_min, power_kw, effective_power_limit_kw,
+        torque_nm, available_torque_nm, deflection_mm, surface_speed_m_min, chipload_mm, woc_mm, doc_mm,
     )
     if constraints.max_cutting_force_n is not None and cutting_force_n > constraints.max_cutting_force_n:
         violations["cutting_force_max"] = (cutting_force_n - constraints.max_cutting_force_n) / constraints.max_cutting_force_n
@@ -626,16 +619,14 @@ def _spindle_capability(machine, rpm: float) -> tuple[float, float, str | None, 
     With belt/gear ranges, the range giving the most torque at this RPM wins;
     an RPM inside the machine limits but outside every range is a gap.
     """
-    def torque(power_kw: float, peak_rpm: float) -> float:
-        return min(1.0, peak_rpm / rpm) * (power_kw * TORQUE_CONSTANT / peak_rpm) * machine.torque_scale
-
     if not machine.speed_ranges:
-        return torque(machine.spindle_power_kw, machine.peak_torque_rpm), machine.spindle_power_kw, None, 0.0
+        return (_torque(machine, rpm, machine.spindle_power_kw, machine.peak_torque_rpm), machine.spindle_power_kw,
+                None, 0.0)
     best = None
     for spindle_range in machine.speed_ranges:
         if spindle_range.min_rpm <= rpm <= spindle_range.max_rpm:
             power = spindle_range.spindle_power_kw or machine.spindle_power_kw
-            candidate = (torque(power, spindle_range.peak_torque_rpm), power, spindle_range.name)
+            candidate = (_torque(machine, rpm, power, spindle_range.peak_torque_rpm), power, spindle_range.name)
             if best is None or candidate[0] > best[0]:
                 best = candidate
     if best is not None:
@@ -644,7 +635,12 @@ def _spindle_capability(machine, rpm: float) -> tuple[float, float, str | None, 
     gap = min(abs(rpm - nearest.min_rpm), abs(rpm - nearest.max_rpm)) / max(nearest.max_rpm, 1.0)
     power = nearest.spindle_power_kw or machine.spindle_power_kw
     inside_machine = machine.min_rpm <= rpm <= machine.max_rpm
-    return torque(power, nearest.peak_torque_rpm), power, nearest.name, (gap if inside_machine else 0.0)
+    return _torque(machine, rpm, power, nearest.peak_torque_rpm), power, nearest.name, (gap if inside_machine else 0.0)
+
+
+def _torque(machine, rpm: float, power_kw: float, peak_rpm: float) -> float:
+    """Constant torque below peak_rpm, constant power above."""
+    return min(1.0, peak_rpm / rpm) * (power_kw * TORQUE_CONSTANT / peak_rpm) * machine.torque_scale
 
 
 def _surface_diagnostics(*, tool: ToolProfile, drill_like: bool, effective_diameter_mm: float,
@@ -698,10 +694,6 @@ def _engaged_geometry(tool: ToolProfile, geometry: str, doc_mm: float) -> tuple[
         return diameter, 1.0
     local = math.sqrt(max(0.0, corner**2 - (corner - doc_mm) ** 2))
     return diameter - 2.0 * corner + 2.0 * local, min(1.0, local / corner)
-
-
-def _peak_to_mean_force_ratio(flutes: int, engagement_deg: float, lag_deg: float) -> float:
-    return _peak_ratio_cached(max(int(flutes), 1), round(engagement_deg), round(lag_deg / 2.0) * 2)
 
 
 # The ratio's inputs are rounded to whole degrees, so a search or a recipe run
@@ -808,11 +800,14 @@ class _Cantilever:
         """integral_0^a (a - x)(L - x) / I(x) dx, the load at a = L - load_from_tip_mm."""
         length = self.length
         load = length - min(max(load_from_tip_mm, 0.0), length)
+        # The integral's antiderivative at x is load * length * x - (load + length) * x**2 / 2 + x**3 / 3.
+        times, plus = load * length, load + length
         compliance = 0.0
         for start, end, inertia in self.segments:
             end = min(end, load)
             if end > start:
-                compliance += (_moment_integral(load, length, end) - _moment_integral(load, length, start)) / inertia
+                compliance += ((times * end - plus * end**2 / 2.0 + end**3 / 3.0)
+                               - (times * start - plus * start**2 / 2.0 + start**3 / 3.0)) / inertia
         return compliance
 
     def bending_stress_mpa(self, force_n: float, load_from_tip_mm: float) -> float:
@@ -823,10 +818,6 @@ class _Cantilever:
             if arm > 0:
                 worst = max(worst, force_n * arm * 32.0 / section)
         return worst
-
-
-def _moment_integral(load: float, length: float, x: float) -> float:
-    return load * length * x - (load + length) * x**2 / 2.0 + x**3 / 3.0
 
 
 def _max_bending_stress_mpa(tool: ToolProfile, force_n: float, load_from_tip_mm: float = 0.0) -> float:
@@ -860,8 +851,10 @@ def _normalized_tool(tool: ToolProfile) -> ToolProfile:
 
 
 def _collect_violations(
-    *,
-    request: RecommendationRequest,
+    machine,
+    constraints: CutConstraints,
+    tool: ToolProfile,
+    max_deflection: float | None,
     rpm: float,
     feed_mm_min: float,
     power_kw: float,
@@ -873,16 +866,33 @@ def _collect_violations(
     chipload_mm: float,
     woc_mm: float,
     doc_mm: float,
-    tool: ToolProfile,
 ) -> dict[str, float]:
-    violations: dict[str, float] = {}
-    machine = request.machine
-    constraints = request.constraints
+    """Each broken limit and how far past it the cut is, in a fixed order (the score sums them).
 
-    _range_violation("surface_speed_m_min", surface_speed_m_min, constraints.surface_speed_m_min, violations)
-    _range_violation("chipload_mm", chipload_mm, constraints.chipload_mm, violations)
-    _range_violation("doc_mm", doc_mm, constraints.doc_mm, violations)
-    _range_violation("woc_mm", woc_mm, constraints.woc_mm, violations)
+    Positional and written out, as every cut a search tries comes through here.
+    """
+    violations: dict[str, float] = {}
+
+    speeds = constraints.surface_speed_m_min
+    if surface_speed_m_min < speeds.minimum:
+        violations["surface_speed_m_min_min"] = (speeds.minimum - surface_speed_m_min) / max(speeds.minimum, 1.0)
+    if surface_speed_m_min > speeds.maximum:
+        violations["surface_speed_m_min_max"] = (surface_speed_m_min - speeds.maximum) / max(speeds.maximum, 1.0)
+    chiploads = constraints.chipload_mm
+    if chipload_mm < chiploads.minimum:
+        violations["chipload_mm_min"] = (chiploads.minimum - chipload_mm) / max(chiploads.minimum, 1.0)
+    if chipload_mm > chiploads.maximum:
+        violations["chipload_mm_max"] = (chipload_mm - chiploads.maximum) / max(chiploads.maximum, 1.0)
+    depths = constraints.doc_mm
+    if doc_mm < depths.minimum:
+        violations["doc_mm_min"] = (depths.minimum - doc_mm) / max(depths.minimum, 1.0)
+    if doc_mm > depths.maximum:
+        violations["doc_mm_max"] = (doc_mm - depths.maximum) / max(depths.maximum, 1.0)
+    widths = constraints.woc_mm
+    if woc_mm < widths.minimum:
+        violations["woc_mm_min"] = (widths.minimum - woc_mm) / max(widths.minimum, 1.0)
+    if woc_mm > widths.maximum:
+        violations["woc_mm_max"] = (woc_mm - widths.maximum) / max(widths.maximum, 1.0)
 
     if rpm < machine.min_rpm:
         violations["rpm_min"] = (machine.min_rpm - rpm) / max(machine.min_rpm, 1.0)
@@ -895,7 +905,6 @@ def _collect_violations(
     if torque_nm > available_torque_nm:
         violations["torque_max"] = (torque_nm - available_torque_nm) / max(available_torque_nm, 1.0)
 
-    max_deflection = _deflection_limit(constraints, tool)
     if max_deflection is not None and deflection_mm > max_deflection:
         violations["deflection_max"] = (deflection_mm - max_deflection) / max(max_deflection, 1e-6)
 
@@ -946,13 +955,6 @@ def _deflection_limit(constraints: CutConstraints, tool: ToolProfile) -> float |
     if constraints.deflection_policy == "limit":
         return constraints.max_deflection_mm or tool.max_deflection_mm
     return constraints.max_deflection_mm
-
-
-def _range_violation(name: str, value: float, value_range, violations: dict[str, float]) -> None:
-    if value < value_range.minimum:
-        violations[f"{name}_min"] = (value_range.minimum - value) / max(value_range.minimum, 1.0)
-    if value > value_range.maximum:
-        violations[f"{name}_max"] = (value - value_range.maximum) / max(value_range.maximum, 1.0)
 
 
 def _invalid_result(surface_speed_m_min: float, chipload_mm: float, woc_mm: float, doc_mm: float, key: str, penalty: float) -> CutResult:
