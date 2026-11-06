@@ -210,3 +210,11 @@ picks them up. As with intensity, a value changed in the document since the
 palette last saw it wins, and saving waits while the toolpath editor is open.
 Whether setup and operation attributes survive save and reopen is still to be
 checked live.
+
+"Regenerate toolpaths after Apply" is now on by default (an earlier saved
+choice is reset once). After Apply the card's cycle chip shows Fusion's
+machining time for the regenerated toolpath next to the time before Apply, or
+"regenerate" while the toolpath is out of date. If RPM or feed is changed in
+Fusion after Apply (anything other than back to the values before Apply, as
+Cancel or undo does), the card says what changed, counts under Needs
+attention, and is left out of the next Apply-all until ticked again.

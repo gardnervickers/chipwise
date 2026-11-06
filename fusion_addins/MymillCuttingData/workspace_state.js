@@ -366,6 +366,24 @@
   state.bound_modes=modes;
   return changed;
  }
- const api={docSync,savedSettings,adoptSettings,intensitySync,ownIntensity,toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ // After Apply: the cycle time before it, and Fusion's time now once the toolpath is regenerated.
+ function appliedCycle(ctx,state){
+  if(state.applied!==state.revision||!Number.isFinite(state.cycle_before))return null;
+  const t=ctx.machining_time,fresh=!!t&&t.valid&&Number.isFinite(t.total_s);
+  return {before:state.cycle_before,now:fresh?t.total_s:null,stale:!fresh};
+ }
+ // RPM or feed changed in Fusion after Apply, other than back to the values before it (Cancel, undo).
+ function fusionEdit(ctx,state){
+  const now=sourceMetric(ctx),applied=state.applied_values,before=state.before_values;
+  if(!applied)return null;
+  const edit={};
+  for(const [i,key] of [[0,'rpm'],[1,'feed']]){
+   if(!Number.isFinite(+now[i])||!Number.isFinite(+applied[i])||!changed(applied[i],now[i]))continue;
+   if(before&&Number.isFinite(+before[i])&&!changed(before[i],now[i]))continue;
+   edit[key]=[+applied[i],+now[i]];
+  }
+  return Object.keys(edit).length?edit:null;
+ }
+ const api={appliedCycle,fusionEdit,docSync,savedSettings,adoptSettings,intensitySync,ownIntensity,toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
  if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
 })(typeof window!=='undefined'?window:globalThis);

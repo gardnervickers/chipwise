@@ -3,7 +3,7 @@ const source=fs.readFileSync(require.resolve('../fusion_addins/MymillCuttingData
 function runtime(){
  let resolve,reject;const pending=new Promise((a,b)=>{resolve=a;reject=b});
  const state={revision:'old',error:''},messages=[],snapshots=[];
- const sandbox={workspace:{document_id:'a',editing:false},states:{'1':state},preferences:{regenerate:false},busy:false,canApply:()=>true,get:()=>({}),hasDraft:()=>false,footer:()=>{},bridge:async()=>pending,read:async()=>{sandbox.reads=(sandbox.reads||0)+1},snapshot:d=>{snapshots.push(d);sandbox.workspace=d},render:()=>{},persist:()=>{},status:t=>messages.push(t)};
+ const sandbox={sourceMetric:()=>[null,null],W:require('../fusion_addins/MymillCuttingData/workspace_state.js'),workspace:{document_id:'a',editing:false},states:{'1':state},preferences:{regenerate:false},busy:false,canApply:()=>true,get:()=>({}),hasDraft:()=>false,footer:()=>{},bridge:async()=>pending,read:async()=>{sandbox.reads=(sandbox.reads||0)+1},snapshot:d=>{snapshots.push(d);sandbox.workspace=d},render:()=>{},persist:()=>{},status:t=>messages.push(t)};
  vm.createContext(sandbox);vm.runInContext(source.slice(source.indexOf('async function apply('),source.indexOf('\nfunction receive(')),sandbox);
  const response={results:[{id:'1',applied:true}],workspace:{document_id:'a',setups:[{operations:[{operation:{id:'1'},fingerprint:'after'}]}]}};
  return {s:sandbox,state,messages,snapshots,response,resolve,reject,apply:()=>vm.runInContext('apply(["1"])',sandbox)};

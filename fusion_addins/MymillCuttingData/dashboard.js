@@ -1,6 +1,6 @@
 /* Original setup dashboard; calculations and writes are owned by the local bridge. */
 const W=WorkspaceState,$=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let workspace={setups:[]},states={},setups={},preferences={material:'aluminum',profile:'mymill',machine_overrides:{},defaultLevel:50,regenerate:false},catalog={materials:[],machines:[]},calculating=new Set(),attempts={},lastInputAt=0,dragging=false,renderPending=false,machineDraft=null,machinePending=false,busy=false,queue=new Set(),timer,signature='',demo=!window.adsk&&new URLSearchParams(location.search).has('demo');
+let workspace={setups:[]},states={},setups={},preferences={material:'aluminum',profile:'mymill',machine_overrides:{},defaultLevel:50,regenerate:true,regenerate_v:2},catalog={materials:[],machines:[]},calculating=new Set(),attempts={},lastInputAt=0,dragging=false,renderPending=false,machineDraft=null,machinePending=false,busy=false,queue=new Set(),timer,signature='',demo=!window.adsk&&new URLSearchParams(location.search).has('demo');
 let insertDraft=null,facingSaveBusy=false,layoutSignature='',toolPending={},toolSaveDraft=null;
 const drafts=new Map();
 let units=localStorage.getItem('cutting-data-units')||'mm';
@@ -9,7 +9,7 @@ const allOps=()=>workspace.setups.flatMap(s=>s.operations),view=()=>W.visible(wo
 const storageKey=()=> 'cutting-data-dashboard-v1:'+workspace.document_id;
 function persist(){if(workspace.document_id){localStorage.setItem(storageKey(),JSON.stringify({preferences,states,setups,tool_pending:toolPending}));saveJob()}}
 function status(text){$('status').textContent=text;}
-function loadDocument(d){drafts.clear();layoutSignature='';attempts={};queue.clear();clearTimeout(timer);states={};setups={};toolPending={};try{const saved=JSON.parse(localStorage.getItem('cutting-data-dashboard-v1:'+d.document_id)||'null');if(saved){states=saved.states||{};setups=saved.setups||{};toolPending=saved.tool_pending||{};preferences={...preferences,...saved.preferences}}}catch(_){}signature='';}
+function loadDocument(d){drafts.clear();layoutSignature='';attempts={};queue.clear();clearTimeout(timer);states={};setups={};toolPending={};try{const saved=JSON.parse(localStorage.getItem('cutting-data-dashboard-v1:'+d.document_id)||'null');if(saved){states=saved.states||{};setups=saved.setups||{};toolPending=saved.tool_pending||{};preferences={...preferences,...saved.preferences};if(preferences.regenerate_v!==2){preferences.regenerate=true;preferences.regenerate_v=2}}}catch(_){}signature='';}
 function theme(){const value=workspace.theme;document.documentElement.classList.toggle('light',value==='light'||value==='classic'||(!value&&!matchMedia('(prefers-color-scheme: dark)').matches));document.documentElement.classList.toggle('dark-gray',value==='dark-gray')}
 function fillSelect(element,rows,value,inherit){element.innerHTML=(inherit?'<option value="">Use shared setting</option>':'')+rows.map(r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>').join('');if(!rows.some(r=>r.id===value)&&value)element.insertAdjacentHTML('beforeend','<option value="'+esc(value)+'">'+esc(value)+'</option>');element.value=value||'';}
 function globals(){
@@ -92,7 +92,9 @@ function snapshot(d){
  if(d.error){status(d.error);return}
  if(d.document_id!==workspace.document_id)loadDocument(d);
  workspace=d;busy=!!d.busy;if(d.catalog)catalog=d.catalog;theme();if(machinePending&&catalog.machines.some(m=>m.id===preferences.profile)){machinePending=false;$('configure-machine').disabled=false;openMachine()}
- for(const c of allOps()){const id=String(c.operation.id);states[id]=W.initial(c,states[id],setupLevel());W.ownIntensity(states[id],setupLevel());if(W.ensureFacingMaterial(c,states[id],materialFor(group(id)?.id))&&states[id].selected)queue.add(id);if(W.isIndexableFace(c)&&!W.validFacingLimits(states[id]))states[id].open=true;if(states[id].applied&&states[id].applied_fingerprint!==c.fingerprint)states[id].applied=null}
+ for(const c of allOps()){const id=String(c.operation.id);states[id]=W.initial(c,states[id],setupLevel());W.ownIntensity(states[id],setupLevel());if(W.ensureFacingMaterial(c,states[id],materialFor(group(id)?.id))&&states[id].selected)queue.add(id);if(W.isIndexableFace(c)&&!W.validFacingLimits(states[id]))states[id].open=true;const s=states[id];if(s.applied&&s.applied_fingerprint!==c.fingerprint){
+  // Feeds edited by hand after Apply: keep them out of the next Apply-all unless chosen again.
+  const edit=W.fusionEdit(c,s);if(edit){s.fusion_edit=edit;if(!d.editing&&s.selected){s.selected=false;queue.delete(id)}}s.applied=null}}
  const adopted=[...new Set([...syncIntensity(),...syncJob()])];if(adopted.length)change(adopted);saveIntensity();saveJob();
  queueAutomatic();
  $('document-name').textContent=d.document_name||'No CAM document';$('editor-warning').hidden=!d.editing;$('select-all').hidden=!!d.editing;
@@ -127,14 +129,16 @@ function metrics(c,s,recalculating=false){
  // Assumed helix and stickout have their own rows with an input; do not repeat them as notes.
  if(notes&&c.result.tool_values)notes.brief=notes.brief.filter(text=>!['Helix angle assumed.','Verify tool stickout.'].includes(text));
  // Further notes stay under Adjust › Calculation details; the card shows only the brief ones.
- const noteLine=notes?.brief.length?'<div class="card-note">'+esc(notes.brief.join(' · '))+'</div>':'';
+ const edit=s.fusion_edit,editText=edit?'Changed in Fusion after Apply: '+[edit.rpm?'RPM '+Math.round(edit.rpm[0])+' → '+Math.round(edit.rpm[1]):'',edit.feed?'feed '+feed(edit.feed[0])+' → '+feed(edit.feed[1]):''].filter(Boolean).join(', ')+'.'+(s.selected?' Apply will replace it.':' Left out of Apply; tick it to replace.'):'';
+ const noteLine=(editText?'<div class="card-note fusion-edit">'+esc(editText)+'</div>':'')+(notes?.brief.length?'<div class="card-note">'+esc(notes.brief.join(' · '))+'</div>':'');
  const passLabel=i=>base?(p[i-2]?.label||''):i===2?(['bore','thread'].includes(c.operation.strategy)?'Pitch':'Stepdown'):(c.operation.strategy==='thread'?'Radial/pass':'WOC');
  for(const i of [2,3])if(v[i]!=null)chips.push('<span class="chip">'+esc(passLabel(i))+' <b>'+show(v[i],i)+'</b>'+(base?'':' '+units)+'</span>');
  const limit=calculated&&!base?W.limitSummary(c):null;
  // "Limited by" only when the constraint is (nearly) saturated; otherwise the cut is set by tool data and caps.
  if(limit)chips.push('<span class="chip limit'+(limit.percent>=99?' at':'')+'" title="The constraint closest to its limit">'+(limit.percent>=95?'Limited by':'Highest load:')+' <b>'+esc(limit.label)+'</b> '+limit.percent+'%</span>');
- const cycle=W.cycleEstimate(c),pending=calculated&&s.applied!==s.revision;
- if(cycle)chips.push('<span class="chip" title="Fusion machining time'+(cycle.stale?'; toolpath needs regenerating':'')+'">Cycle <b>'+W.duration(cycle.before)+'</b>'+(pending&&cycle.after!=null?' → ≈'+W.duration(cycle.after):'')+(cycle.stale?' ⟳':'')+'</span>');
+ const cycle=W.cycleEstimate(c),pending=calculated&&s.applied!==s.revision,done=W.appliedCycle(c,s);
+ if(done)chips.push('<span class="chip" title="'+(done.stale?'Regenerate the toolpath to see its new machining time':'Fusion machining time after Apply')+'">'+(done.stale?'Cycle was <b>'+W.duration(done.before)+'</b> · regenerate ⟳':'Cycle <b>'+W.duration(done.now)+'</b> (was '+W.duration(done.before)+')')+'</span>');
+ else if(cycle)chips.push('<span class="chip" title="Fusion machining time'+(cycle.stale?'; toolpath needs regenerating':'')+'">Cycle <b>'+W.duration(cycle.before)+'</b>'+(pending&&cycle.after!=null?' → ≈'+W.duration(cycle.after):'')+(cycle.stale?' ⟳':'')+'</span>');
  // Nothing calculated yet (tool data needed, waiting): no row of dashes; the status pill says why.
  const empty=v[0]==null&&v[1]==null;
  return '<div class="metrics"'+(empty&&!chips.length&&!noteLine?' hidden':'')+'>'+(empty?'':'<div class="outputs">'+big+'</div>')+(chips.length?'<div class="chips">'+chips.join('')+'</div>':'')+noteLine+'</div>';
@@ -194,7 +198,7 @@ function phaseHtml(c,s){const p=phase(c,s);return '<span class="phase '+p.kind+'
 // A card needs attention when it is blocked, carries a non-routine warning, or would change RPM or feed by 25% or more.
 function needsAttention(c,s){
  if(!c.supported)return false;
- if(phase(c,s).kind==='error')return true;
+ if(phase(c,s).kind==='error'||s.fusion_edit)return true;
  const calculated=c.result?.ok&&c.result_revision===s.revision;if(!calculated||s.applied===s.revision)return false;
  // Routine assumptions and informational engine notes appear on many cards, so they do not count here.
  if(W.warningSummary(c.result.warnings).issues.length)return true;
@@ -393,7 +397,7 @@ async function read(){try{snapshot(await bridge('workspace'));globals()}catch(e)
 async function calculate(ids,force=false){if(facingSaveBusy){ids.forEach(id=>queue.add(String(id)));clearTimeout(timer);timer=setTimeout(()=>schedule(),200);return}await flushFacingLimits();if(busy){ids.forEach(id=>queue.add(String(id)));return}const selected=[];for(const id of ids){const c=get(id),s=states[id];if(!c?.supported||!s||(!force&&!W.needsCalculation(c,s)))continue;try{selected.push({id:String(id),revision:s.revision,settings:validate(c,s)})}catch(e){s.error=e.message;s.open=true}}if(!selected.length){render();return}for(const row of selected)attempts[row.id]=W.attemptKey(get(row.id),states[row.id]);busy=true;calculating=new Set(selected.map(r=>r.id));render();status('Calculating '+selected.length+' operation'+(selected.length===1?'':'s')+'…');try{await bridge('calculate_batch',{document_id:workspace.document_id,operations:selected})}catch(e){busy=false;calculating.clear();status(e.message);render()}}
 async function apply(ids){
  const eligible=ids.filter(id=>canApply(get(id),states[id]));if(!eligible.length)return;
- const documentId=workspace.document_id,submitted=new Map(eligible.map(id=>[String(id),{state:states[id],revision:states[id].revision}]));
+ const documentId=workspace.document_id,submitted=new Map(eligible.map(id=>{const c=get(id);return [String(id),{state:states[id],revision:states[id].revision,applied_values:c?.operation?W.metric(c).slice(0,2):null,before_values:c?.operation?sourceMetric(c).slice(0,2):null,cycle_before:c?.machining_time?.total_s??null}]}));
  busy=true;footer();
  try{
   const result=await bridge('apply_batch',{document_id:documentId,regenerate:preferences.regenerate,operations:eligible.map(id=>({id:String(id),revision:submitted.get(String(id)).revision}))});
@@ -402,7 +406,7 @@ async function apply(ids){
   for(const r of result.results){
    const old=submitted.get(String(r.id)),s=states[r.id],current=old&&s===old.state&&s.revision===old.revision&&!hasDraft(r.id);
    if(r.applied){
-    count++;if(current){s.applied=old.revision;s.applied_fingerprint=result.workspace.setups.flatMap(g=>g.operations).find(c=>String(c.operation.id)===String(r.id))?.fingerprint;s.error=''}else newer++;
+    count++;if(current){s.applied_values=old.applied_values;s.before_values=old.before_values;s.cycle_before=old.cycle_before;s.fusion_edit=null;s.applied=old.revision;s.applied_fingerprint=result.workspace.setups.flatMap(g=>g.operations).find(c=>String(c.operation.id)===String(r.id))?.fingerprint;s.error=''}else newer++;
    }else if(current)s.error=r.error;
   }
   busy=false;snapshot(result.workspace);render();
