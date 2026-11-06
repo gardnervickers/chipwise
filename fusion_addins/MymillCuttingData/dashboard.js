@@ -339,7 +339,7 @@ function change(ids){
  lastInputAt=Date.now();for(const id of ids){const s=states[id];s.revision=W.revision();s.error='';s.applied=null;queue.add(String(id))}
  persist();render();schedule();
 }
-function schedule(){clearTimeout(timer);if(!busy&&!dragging&&queue.size)timer=setTimeout(()=>{if(dragging)return;const ids=[...queue].filter(id=>!hasDraft(id));ids.forEach(id=>queue.delete(id));if(ids.length)calculate(ids)},Math.max(0,750-(Date.now()-lastInputAt)))}
+function schedule(){clearTimeout(timer);if(!busy&&!dragging&&queue.size)timer=setTimeout(()=>{if(dragging)return;const ids=[...queue].filter(id=>!hasDraft(id));ids.forEach(id=>queue.delete(id));if(ids.length)calculate(ids)},Math.max(0,300-(Date.now()-lastInputAt)))}
 $('operations').addEventListener('pointerdown',e=>{if(e.target.matches('input[type="range"]')){dragging=true;e.target.setPointerCapture(e.pointerId);clearTimeout(timer)}});
 for(const event of ['pointerup','pointercancel'])document.addEventListener(event,()=>{if(dragging){dragging=false;lastInputAt=Date.now();schedule()}});
 function commitInput(el){
@@ -448,7 +448,7 @@ $('insert-cancel').onclick=()=>$('insert-config').close();
 $('insert-form').onsubmit=async e=>{e.preventDefault();const insert=Object.fromEntries(Object.entries(insertFields).map(([key,[,type]])=>{const value=$('insert-'+key).value;return [key,type==='number'?(value===''?null:Number(value)):value]}));$('insert-save').disabled=true;try{const result=await bridge('save_insert',{document_id:workspace.document_id,...insertDraft,metadata:{version:1,insert}});$('insert-config').close();snapshot(result.workspace);status('Insert information saved to tool. Calculations are unchanged.')}catch(error){$('insert-error').textContent=error.message}finally{$('insert-save').disabled=false}};
 
 async function flushFacingLimits(){
- if(facingSaveBusy||busy||workspace.editing||drafts.size||Date.now()-lastInputAt<700)return;
+ if(facingSaveBusy||busy||workspace.editing||drafts.size||Date.now()-lastInputAt<250)return;
  facingSaveBusy=true;
  try{
   for(const c of allOps()){
