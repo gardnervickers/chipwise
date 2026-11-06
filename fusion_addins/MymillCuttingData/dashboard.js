@@ -72,8 +72,10 @@ function delta(current,next){
 }
 // Inputs show values at a readable precision; untouched fields keep the exact stored value.
 function fieldText(raw,kind){const shown=raw==null?NaN:kind==='length'?raw/scale():+raw;if(!Number.isFinite(shown))return '';if(kind==='rpm')return String(Math.round(shown));const size=Math.abs(shown),places=(size>=100?1:size>=10?2:size>=1?3:4)+(kind==='length'&&units==='in'?1:0);return String(+shown.toFixed(places))}
-function metrics(c,s){
- const calculated=c.result?.ok&&c.result_revision===s.revision;
+function metrics(c,s,recalculating=false){
+ // While a new calculation is pending (a slider drag, a queued run), keep showing the last result,
+ // dimmed by the card, so values, chips and notes do not vanish and the list does not jump.
+ const calculated=c.result?.ok&&(c.result_revision===s.revision||(recalculating&&s.applied!==s.revision));
  const v=calculated?W.metric(c):s.applied===s.revision?sourceMetric(c):[null,null,null,null];
  const was=calculated&&s.applied!==s.revision?sourceMetric(c):[null,null,null,null];
  const base=c.capabilities?.mode==='baseline';
@@ -217,7 +219,7 @@ function card(c){
  const tool=[c.tool?.['post-process']?.number?'T'+c.tool['post-process'].number:null,Number.isFinite(g.DC*factor)?dim(g.DC*factor)+' '+units:null,g.NOF?g.NOF+'-flute':null,operationLabel(c)].filter(Boolean).join(' · ');
  return '<article class="card" data-card="'+id+'"><div class="card-head"><input aria-label="Include '+esc(c.operation.name)+'" type="checkbox" '+(workspace.editing?'hidden':'')+' data-action="select" data-id="'+id+'" '+(s.selected?'checked':'')+' '+(!c.supported?'disabled':'')+'>'+
  '<div class="title"><div class="opname" title="'+esc(c.operation.name)+'">'+esc(c.operation.name)+'</div><div class="opmeta">'+esc(tool)+'</div></div><div data-phase="'+id+'" role="status"></div></div>'+
- metrics(c,s)+intensityRow(c,s)+'<div class="tool-values" data-tool-values="'+id+'"></div><div class="notice error" data-error="'+id+'" role="alert" hidden></div>'+
+ metrics(c,s,phase(c,s).kind==='pending')+intensityRow(c,s)+'<div class="tool-values" data-tool-values="'+id+'"></div><div class="notice error" data-error="'+id+'" role="alert" hidden></div>'+
  '<div class="card-actions"><button class="details-button" data-action="details" data-id="'+id+'" aria-expanded="'+!!s.open+'" aria-label="Adjust '+esc(c.operation.name)+'">Adjust</button><span data-cycle="'+id+'"></span><button class="apply-one" data-action="apply" data-id="'+id+'" disabled>Apply</button></div>'+
  '<div class="op-details" data-detail="'+id+'" '+(!s.open?'hidden':'')+'>'+detailControls(c,s)+'</div></article>';
 }
@@ -250,10 +252,12 @@ function updateCards(){
   const id=String(c.operation.id),s=states[id],article=document.querySelector('[data-card="'+id+'"]');if(!article)continue;
   const invalid=invalidFields(c,s),p=phase(c,s);
   article.classList.toggle('calculating',p.kind==='pending');article.classList.toggle('error',p.kind==='error');article.classList.toggle('editing',!!c.editing);article.classList.toggle('excluded',!workspace.editing&&!s.selected);article.classList.toggle('open',!!s.open);
-  article.hidden=!!preferences.attention_only&&!workspace.editing&&!s.open&&!needsAttention(c,s);
+  // The filter is not re-applied while a card recalculates; it settles once the new result arrives.
+  const filtering=!!preferences.attention_only&&!workspace.editing&&!s.open;
+  if(!filtering)article.hidden=false;else if(p.kind!=='pending')article.hidden=!needsAttention(c,s);
   setHtml(article.querySelector('[data-phase]'),phaseHtml(c,s));
 
-  const fresh=document.createElement('div');fresh.innerHTML=metrics(c,s);const metric=article.querySelector('.metrics');if(metric.innerHTML!==fresh.firstElementChild.innerHTML)metric.innerHTML=fresh.firstElementChild.innerHTML;metric.hidden=fresh.firstElementChild.hidden;
+  const fresh=document.createElement('div');fresh.innerHTML=metrics(c,s,p.kind==='pending');const metric=article.querySelector('.metrics');if(metric.innerHTML!==fresh.firstElementChild.innerHTML)metric.innerHTML=fresh.firstElementChild.innerHTML;metric.hidden=fresh.firstElementChild.hidden;
   // While fields are invalid the status pill already says so; a stale validation error would repeat it.
   const values=article.querySelector('[data-tool-values]');if(!(values.contains(document.activeElement)&&document.activeElement.matches('input,select')))setHtml(values,toolValuesHtml(c,s));
   // The tool-data rows already name what is missing; a repeated error line would only restate them.

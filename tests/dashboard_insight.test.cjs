@@ -83,3 +83,8 @@ test('informational and legacy ramp notes do not flag an operation',()=>{
  assert.equal(attention(c,st),false);
  assert.ok(!W.warningSummary(c.result.warnings).details.some(t=>/unsupported_operation_entry/.test(t)));
 });
+test('a recalculating card keeps showing its last result',()=>{
+ const s=sandbox();s.c=ctx();s.st={revision:'newer'};
+ assert.match(vm.runInContext('metrics(c,st)',s),/^<div class="metrics" hidden>/);
+ const html=vm.runInContext('metrics(c,st,true)',s);assert.doesNotMatch(html,/hidden/);assert.match(html,/1200\.0/);
+});
