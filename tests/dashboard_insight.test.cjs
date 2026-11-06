@@ -68,3 +68,9 @@ test('the limit chip says "Limited by" only near saturation',()=>{
  assert.match(vm.runInContext('metrics(c,st)',s),/Limited by <b>/);
  c.result.result.constraint_utilization={rpm:.47,power:.2};assert.match(vm.runInContext('metrics(c,st)',s),/Highest load: <b>/);
 });
+test('small changes show old and new values without a percent; empty metrics are hidden',()=>{
+ const s=sandbox();s.c=ctx();s.c.result.preset.cutting_feedrate_mm_min=840;s.c.result.preset.spindle_speed_rpm=4300;s.st={revision:'r'};
+ const html=vm.runInContext('metrics(c,st)',s);assert.doesNotMatch(html,/class="delta/);assert.match(html,/class="from"/);assert.doesNotMatch(html,/more note/);
+ s.c2={operation:{id:'2',strategy:'adaptive2d'},capabilities:{mode:'model'},parameters:{}};s.st2={revision:'x'};
+ assert.match(vm.runInContext('metrics(c2,st2)',s),/^<div class="metrics" hidden>/);
+});

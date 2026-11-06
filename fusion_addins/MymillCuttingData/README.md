@@ -147,12 +147,15 @@ tool library were verified unchanged. The handler trial was SDK-triggered; it
 was not a panel-button click. Generic tool assumptions and physical entry loads
 remain unverified.
 
-The card's RPM and feed show the percent change from the value in Fusion; changes
-of 25% or more are tinted. Short warnings appear on the card, and longer engine
-notes are counted there and listed under Adjust. The Adjust panel shows the share
-of every measured limit used, and the intensity note says what the slider scales
-for that operation. Units switch with the mm/in toggle, the header names the active
-machine profile, and "Regenerate toolpaths after Apply" sits beside the Apply button.
+The card's RPM and feed show the current Fusion value and the new one; a change of
+25% or more also shows its tinted percent. Until a calculation has values, the card
+shows no metric row and the status pill says why. Short warnings appear on the card;
+longer engine notes are listed under Adjust › Calculation details. The Adjust panel
+shows the share of every measured limit used, and hovering the card's Intensity
+label says what the slider scales for that operation. Units switch with the mm/in
+toggle, the header names the active machine profile, and "Regenerate toolpaths after
+Apply" and the selection count sit beside the Apply button. Each setup's material is
+a single row under its heading.
 
 **Compact** shows one row per operation (status dot, RPM and feed with percent
 change); click a row to open its full card. **Needs attention** hides operations
@@ -170,12 +173,14 @@ after they pass validation, so check them before Apply. The card's load chip rea
 
 **Missing and assumed tool values.** When a load-model calculation needs a tool
 value the Fusion tool lacks (stickout, flute length, flute count or tool
-material), the card says so ("T22 needs tool data") with an input for each
+material), the card says so ("Tool data needed") with an input for each
 value, instead of failing with a generic error. Values the engine only assumed
 (body length used as stickout, the 30 degree helix default) are listed as
 "assumed", with Keep to accept them or an input to replace them. Entered values
 are used at once for every operation with that tool and are remembered in the
-palette until saved.
+palette until saved. Only the first visible card using the tool asks for its
+values; other cards with that tool point to it. While a value is missing, only the
+missing ones are listed; assumed values come back for review once it calculates.
 
 **Save to tool** writes the entered values to the document tool as the
 `MymillCuttingData/tool-values-v1` attribute (with readback and rollback, and

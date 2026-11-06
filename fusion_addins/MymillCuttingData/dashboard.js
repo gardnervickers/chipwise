@@ -66,9 +66,9 @@ function snapshot(d){
 }
 const sourceMetric=W.sourceMetric;
 function delta(current,next){
- // Percent change from the value in Fusion; large changes are tinted so they stand out before Apply.
- if(!W.changed(current,next))return '';const r=W.relativeChange(current,next);
- return '<span class="delta'+(Math.abs(r)>=.25?' big':'')+'">'+(r>0?'+':'−')+Math.abs(Math.round(r*100))+'%</span>';
+ // Percent change from the value in Fusion, only for changes of 25% or more; old -> new already shows smaller moves.
+ if(!W.changed(current,next))return '';const r=W.relativeChange(current,next);if(r==null||Math.abs(r)<.25)return '';
+ return '<span class="delta big">'+(r>0?'+':'−')+Math.abs(Math.round(r*100))+'%</span>';
 }
 // Inputs show values at a readable precision; untouched fields keep the exact stored value.
 function fieldText(raw,kind){const shown=raw==null?NaN:kind==='length'?raw/scale():+raw;if(!Number.isFinite(shown))return '';if(kind==='rpm')return String(Math.round(shown));const size=Math.abs(shown),places=(size>=100?1:size>=10?2:size>=1?3:4)+(kind==='length'&&units==='in'?1:0);return String(+shown.toFixed(places))}
@@ -87,8 +87,8 @@ function metrics(c,s){
  const notes=calculated?W.warningSummary(c.result.warnings):null;
  // Assumed helix and stickout have their own rows with an input; do not repeat them as notes.
  if(notes&&c.result.tool_values)notes.brief=notes.brief.filter(text=>!['Helix angle assumed.','Verify tool stickout.'].includes(text));
- const more=notes?.more?notes.more+' more note'+(notes.more===1?'':'s')+' under Adjust':'';
- const noteLine=notes&&(notes.brief.length||more)?'<div class="card-note">'+esc([...notes.brief,more].filter(Boolean).join(' · '))+'</div>':'';
+ // Further notes stay under Adjust › Calculation details; the card shows only the brief ones.
+ const noteLine=notes?.brief.length?'<div class="card-note">'+esc(notes.brief.join(' · '))+'</div>':'';
  const passLabel=i=>base?(p[i-2]?.label||''):i===2?(['bore','thread'].includes(c.operation.strategy)?'Pitch':'Stepdown'):(c.operation.strategy==='thread'?'Radial/pass':'WOC');
  for(const i of [2,3])if(v[i]!=null)chips.push('<span class="chip">'+esc(passLabel(i))+' <b>'+show(v[i],i)+'</b>'+(base?'':' '+units)+'</span>');
  const limit=calculated&&!base?W.limitSummary(c):null;
@@ -96,7 +96,9 @@ function metrics(c,s){
  if(limit)chips.push('<span class="chip limit'+(limit.percent>=99?' at':'')+'" title="The constraint closest to its limit">'+(limit.percent>=95?'Limited by':'Highest load:')+' <b>'+esc(limit.label)+'</b> '+limit.percent+'%</span>');
  const cycle=W.cycleEstimate(c),pending=calculated&&s.applied!==s.revision;
  if(cycle)chips.push('<span class="chip" title="Fusion machining time'+(cycle.stale?'; toolpath needs regenerating':'')+'">Cycle <b>'+W.duration(cycle.before)+'</b>'+(pending&&cycle.after!=null?' → ≈'+W.duration(cycle.after):'')+(cycle.stale?' ⟳':'')+'</span>');
- return '<div class="metrics"><div class="outputs">'+big+'</div>'+(chips.length?'<div class="chips">'+chips.join('')+'</div>':'')+noteLine+'</div>';
+ // Nothing calculated yet (tool data needed, waiting): no row of dashes; the status pill says why.
+ const empty=v[0]==null&&v[1]==null;
+ return '<div class="metrics"'+(empty&&!chips.length&&!noteLine?' hidden':'')+'>'+(empty?'':'<div class="outputs">'+big+'</div>')+(chips.length?'<div class="chips">'+chips.join('')+'</div>':'')+noteLine+'</div>';
 }
 // The default shows as the placeholder, so it must follow saved tool data as well as the first render.
 function numericPlaceholder(s,key,kind,invalid){return fieldText(s.defaults?.[key],kind)||(invalid?'Required':'Auto')}
@@ -171,7 +173,6 @@ function modeControl(c,s){
 function detailControls(c,s){
  const id=String(c.operation.id),cap=c.capabilities||{},strategy=c.operation.strategy;let html='';
  const section=(title,body,note='')=>body||note?'<section class="group"><h3>'+esc(title)+'</h3>'+body+(note?'<p class="hint">'+note+'</p>':'')+'</section>':'';
- html+=section('Intensity','',esc(W.intensityHint(c))+' New operations start at 50%. Each operation’s intensity is saved in the Fusion document.');
  if(cap.mode==='baseline'){
   let body='';
   if(cap.speed)body+=numeric(id,cap.css?'RPM cap':'Starting RPM',s.baseline[cap.speed.name],'baseline:'+cap.speed.name,'rpm');
@@ -188,7 +189,7 @@ function detailControls(c,s){
   if(strategy==='drill'&&!tapping){caps+=numeric(id,'Max feed/rev · '+units,s.drill_feed_per_rev_mm,'drill_feed_per_rev_mm');caps+=numeric(id,'Hole depth · '+units,s.hole_depth_mm,'hole_depth_mm','length','placeholder="Not set"');if(W.isTwistDrill(c))caps+=numeric(id,'Pilot hole · '+units,s.pilot_diameter_mm,'pilot_diameter_mm','length','placeholder="None"')}
   html+=section('Limits',caps?'<div class="fields">'+caps+'</div>':'',
    fromOperation?'Stepdown '+dim(opDoc)+' '+units+' and WOC '+dim(opWoc)+' '+units+' (Fusion’s optimal load) come from the operation; these only cap them.'
-   :tapping?'Feed follows the tap pitch; only spindle speed is calculated and written.':strategy==='thread'?'Pitch and thread diameter come from the operation; radial passes are added when one pass is too heavy.':strategy==='drill'?'Holes 3×D and deeper reduce speed and feed.'+(W.isTwistDrill(c)?' A pilot hole lowers the torque this drill needs.':''):'Leave a field empty to use its default.');
+   :tapping?'Feed follows the tap pitch; only spindle speed is calculated and written.':strategy==='thread'?'Pitch and thread diameter come from the operation; radial passes are added when one pass is too heavy.':strategy==='drill'?'Holes 3×D and deeper reduce speed and feed.'+(W.isTwistDrill(c)?' A pilot hole lowers the torque this drill needs.':''):'');
   if(W.isIndexableFace(c)){
    html+='<section class="group tool-limits"><h3>Tool cutting limits <span class="tool-save" data-tool-save="'+id+'"></span></h3><div class="fields">'+
     numeric(id,'Axial depth · '+units,s.face_max_axial_doc_mm,'face_max_axial_doc_mm')+
@@ -207,9 +208,9 @@ function detailControls(c,s){
  return html;
 }
 function intensityRow(c,s){
- // Per-operation intensity, on the card itself.
- const id=String(c.operation.id);
- return '<div class="card-intensity"><label for="level-'+id+'">Intensity</label><div class="slider"><span class="end">Light</span><input id="level-'+id+'" aria-label="Intensity for '+esc(c.operation.name)+'" type="range" data-id="'+id+'" data-field="aggressiveness" min="0" max="100" value="'+s.aggressiveness+'" '+(!c.supported?'disabled':'')+'><span class="end">Heavy</span><output data-level="'+id+'">'+s.aggressiveness+'%</output></div></div>';
+ // Per-operation intensity, on the card itself; what it moves is in the label's tooltip.
+ const id=String(c.operation.id),hint=W.intensityHint(c)+' New operations start at 50%. Saved in the Fusion document.';
+ return '<div class="card-intensity" title="'+esc(hint)+'"><label for="level-'+id+'">Intensity</label><div class="slider"><input id="level-'+id+'" aria-label="Intensity for '+esc(c.operation.name)+'" type="range" data-id="'+id+'" data-field="aggressiveness" min="0" max="100" value="'+s.aggressiveness+'" '+(!c.supported?'disabled':'')+'><output data-level="'+id+'">'+s.aggressiveness+'%</output></div></div>';
 }
 function card(c){
  const id=String(c.operation.id),s=states[id],g=c.tool?.geometry||{},factor=c.tool?.unit==='inches'?25.4:1;
@@ -252,7 +253,7 @@ function updateCards(){
   article.hidden=!!preferences.attention_only&&!workspace.editing&&!s.open&&!needsAttention(c,s);
   setHtml(article.querySelector('[data-phase]'),phaseHtml(c,s));
 
-  const fresh=document.createElement('div');fresh.innerHTML=metrics(c,s);const metric=article.querySelector('.metrics');if(metric.innerHTML!==fresh.firstElementChild.innerHTML)metric.innerHTML=fresh.firstElementChild.innerHTML;
+  const fresh=document.createElement('div');fresh.innerHTML=metrics(c,s);const metric=article.querySelector('.metrics');if(metric.innerHTML!==fresh.firstElementChild.innerHTML)metric.innerHTML=fresh.firstElementChild.innerHTML;metric.hidden=fresh.firstElementChild.hidden;
   // While fields are invalid the status pill already says so; a stale validation error would repeat it.
   const values=article.querySelector('[data-tool-values]');if(!(values.contains(document.activeElement)&&document.activeElement.matches('input,select')))setHtml(values,toolValuesHtml(c,s));
   // The tool-data rows already name what is missing; a repeated error line would only restate them.
@@ -426,7 +427,7 @@ $('machine-fields').oninput=e=>{const v=e.target.value;e.target.setAttribute('ar
 $('auto-generate').onchange=()=>{preferences.regenerate=$('auto-generate').checked;persist()};
 $('machine-form').onsubmit=async e=>{e.preventDefault();const values=Object.fromEntries(Object.keys(machineFields).map(k=>[k,Number($('machine-'+k).value)]));if(Object.values(values).some(v=>!Number.isFinite(v)||v<=0)){ $('machine-error').textContent='Enter positive values for all fields.';return}const expected={...machineDraft};delete expected.id;$('machine-save').disabled=true;try{await bridge('save_machine',{id:machineDraft.id,values,expected})}catch(e){$('machine-error').textContent=e.message;$('machine-save').disabled=false}};
 $('reset-selected').onclick=()=>{if(busy)return;const chosen=new Set(W.selected(workspace,states).map(c=>String(c.operation.id)));for(const [key,d] of drafts)if(chosen.has(d.id))drafts.delete(key);const ids=W.resetSelected(workspace,states,preferences.defaultLevel);for(const id of ids){const level=setupLevel(group(id)?.id);states[id].defaults.aggressiveness=level;W.setInput(states[id],'aggressiveness',level,true)}change(ids);render();saveIntensity();status('Defaults restored. Review calculations before Apply.')};
-$('compact-toggle').onclick=()=>{preferences.compact=!preferences.compact;persist();footer()};
+$('compact-toggle').onclick=()=>{preferences.compact=!preferences.compact;persist();updateCards();footer()};
 $('attention-filter').onclick=()=>{preferences.attention_only=!preferences.attention_only;persist();updateCards();footer()};
 $('calculate-selected').onclick=()=>calculate(W.selected(workspace,states).map(c=>String(c.operation.id)));
 $('apply-selected').onclick=()=>apply(W.selected(workspace,states).map(c=>String(c.operation.id)));
@@ -472,19 +473,34 @@ function toolValueInput(c,row,own,value){
  const hint=row.value==null?'Required':(row.status==='missing'?'e.g. ':'')+toolValueText(row,row.value);
  return '<input type="text" inputmode="decimal" autocomplete="off" spellcheck="false"'+attrs+' placeholder="'+esc(hint)+'" value="'+esc(own?toolValueText(row,value):'')+'">';
 }
+function shownCard(o){
+ // Whether a card's tool-value rows can be seen: not folded into a compact row, filtered out, or in a collapsed setup.
+ const st=states[o.operation.id];if(!st||workspace.editing)return !!st;
+ if(preferences.compact&&!st.open)return false;if(preferences.attention_only&&!st.open&&!needsAttention(o,st))return false;
+ return !setups[group(o.operation.id)?.id]?.collapsed;
+}
+function toolValuesOwner(c){
+ // Values are per tool, so only the first visible card using it asks for them.
+ const guid=c.tool?.guid;if(!guid)return c;
+ const peers=ops().filter(o=>o.supported&&o.tool?.guid===guid&&W.toolValueRows(o,states[o.operation.id],toolPending[guid]||{}).length);
+ return peers.find(shownCard)||c;
+}
 function toolValuesHtml(c,s){
  const pending=toolPending[c.tool?.guid]||{},rows=c.supported?W.toolValueRows(c,s,pending):[];if(!rows.length)return '';
  const id=String(c.operation.id),missing=rows.some(r=>r.status==='missing'),unsaved=Object.keys(W.unsavedToolValues(c,pending)).length;
+ const owner=toolValuesOwner(c);
+ if(owner!==c&&(missing||unsaved))return '<div class="tv-elsewhere">'+esc(toolName(c))+(missing?' tool data is entered':' values are saved')+' on '+esc(owner.operation.name)+'.</div>';
  if(!missing&&!unsaved&&!s.tool_values_open)return '<button type="button" class="tv-summary" data-action="toggle-tool-values" data-id="'+esc(id)+'" title="Values the calculator assumed for '+esc(toolName(c))+'; review to keep or replace them">Assumed: '+esc(rows.map(r=>r.label+' '+toolValueWithUnit(r,r.value)).join(' · '))+'</button>';
- const body=rows.map(r=>{
+ // While a value is missing, ask only for that; assumed values can be reviewed once it calculates.
+ const body=rows.filter(r=>!missing||r.status==='missing'||Object.hasOwn(pending,r.key)).map(r=>{
   const own=Object.hasOwn(pending,r.key),[text,tone]=own?['not saved','warn']:r.status==='missing'?['needed','bad']:['assumed','dim'];
   const keep=r.status==='assumed'&&!own&&r.value!=null?'<button type="button" class="quiet tv-keep" data-action="keep-tool-value" data-id="'+esc(id)+'" data-key="'+esc(r.key)+'" title="Use the assumed value as this tool\'s value">Keep</button>':'';
   return '<div class="tv-row"'+(r.note?' title="'+esc(r.note)+'"':'')+'><span class="tv-label">'+esc(r.label+(r.kind==='length'?' · '+units:r.kind==='angle'?' · °':''))+'</span>'+toolValueInput(c,r,own,pending[r.key])+'<span class="tv-badge '+tone+'">'+text+'</span>'+keep+'</div>';
  }).join('');
- const head=missing?toolName(c)+' needs tool data':toolName(c)+' tool data';
+ const head=toolName(c)+' tool data';
  const action=unsaved?'<button type="button" class="apply-one" data-action="save-tool" data-id="'+esc(id)+'"'+(workspace.editing?' disabled title="Close the toolpath editor first"':'')+'>Save to tool…</button><span class="hint">Used now for every operation with '+esc(toolName(c))+'.</span>'
-  :'<span class="hint">'+(missing?'Entered values are used right away for every operation with this tool.':'Keep or replace each assumed value, then save it to the tool.')+'</span>'+(!missing?'<button type="button" class="quiet" data-action="toggle-tool-values" data-id="'+esc(id)+'">Hide</button>':'');
- return '<div class="tv-head">'+esc(head)+'</div>'+body+'<div class="tv-actions">'+action+'</div>';
+  :missing?'':'<span class="hint"></span><button type="button" class="quiet" data-action="toggle-tool-values" data-id="'+esc(id)+'">Hide</button>';
+ return '<div class="tv-head" title="Used right away for every operation with '+esc(toolName(c))+'">'+esc(head)+'</div>'+body+'<div class="tv-actions">'+action+'</div>';
 }
 function setToolValue(c,key,result){
  const guid=c.tool?.guid;if(!guid)return;const pending=toolPending[guid]||(toolPending[guid]={});
