@@ -190,3 +190,24 @@ def test_batch_request_merges_saved_and_entered_tool_values(bridge):
     bridge.Read().notify(args)
     assert json.loads(args.returnData)=={"started":True}
     assert jobs[0]["jobs"][0]["request"]["tool_values"]=={"stickout_mm":18,"flutes":3}
+
+
+def test_job_check_reads_operations_tools_and_post_settings(bridge,tmp_path):
+    class Params:
+        def __init__(self,values):self.values=values
+        def itemByName(self,name):return SimpleNamespace(value=SimpleNamespace(value=self.values[name])) if name in self.values else None
+    class Attrs:
+        def itemByName(self,group,name):return None
+    tool=SimpleNamespace(attributes=Attrs(),toJson=lambda:json.dumps({"guid":"g","type":"flat end mill","unit":"inches","geometry":{"DC":0.25,"LB":1},"post-process":{"number":22,"manual-tool-change":True}}))
+    op=SimpleNamespace(operationId=7,name="Rough",strategy="drill",isSuppressed=False,hasToolpath=True,isToolpathValid=False,parameters=Params({"cycleType":"tapping"}),tool=tool)
+    bridge.adsk.cam.Operation=SimpleNamespace
+    program=SimpleNamespace(name="NC1",postParameters=Params({"useRigidTapping":True}))
+    cam=SimpleNamespace(setups=[SimpleNamespace(name="S1",allOperations=[op])],ncPrograms=SimpleNamespace(count=1,item=lambda i:program))
+    [row]=bridge.job_operations(cam)
+    assert row["tool_number"]==22 and abs(row["tool_diameter_mm"]-6.35)<1e-9 and row["manual_tool_change"] and row["stickout_mm"]==25.4 and row["cycle_type"]=="tapping"
+    assert bridge.rigid_tapping_programs(cam)==["NC1"]
+    (tmp_path/"tool.tbl").write_text("T22 P22 Z+66 D+6.35 ; end mill\n")
+    bridge.active_cam=lambda:cam
+    bridge.root=tmp_path;(tmp_path/"runtime.json").write_text(json.dumps({"repo":str(tmp_path),"config_root":str(tmp_path)}))
+    result=bridge.check_job()
+    assert {i["code"] for i in result["issues"]}>={"manual_tool_change","rigid_tapping","stale_toolpath"}

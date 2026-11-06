@@ -26,6 +26,7 @@ tool_values_contract=load_contract("_mymill_tool_values",root.resolve().parents[
 tool_store=load_contract("_mymill_tool_store","tool_store.py")
 intensity_store=load_contract("_mymill_intensity_store","intensity_store.py")
 job_store=load_contract("_mymill_job_store","job_store.py")
+job_check=load_contract("_mymill_job_check",root.resolve().parents[1]/"mymill_feeds/job_check.py")
 calculator_client=load_contract("_mymill_calculator_client","calculator_client.py")
 # Calculations run in one calculator process that stays running; see calculator_client.py.
 calculator=calculator_client.Calculator()
@@ -368,6 +369,7 @@ class Read(adsk.core.HTMLEventHandler):
                         entity=entities.get(str(row.get("id")))
                         if entity is not None:job_store.write(entity,kind,row.get("value"))
                 args.returnData=json.dumps({"workspace":workspace_snapshot()});return
+            if args.action=="check_job":args.returnData=json.dumps(check_job());return
             if args.action=="tool_libraries":
                 op=next((op for _,op in cam_operations() if str(op.operationId)==str(data.get("id"))),None)
                 if op is None or not op.tool:raise ValueError("Operation or tool no longer exists")
@@ -455,6 +457,52 @@ class Read(adsk.core.HTMLEventHandler):
 
         except Exception as e:
             print(traceback.format_exc());args.returnData=json.dumps({"error":str(e) or type(e).__name__,"context_error":args.action=="read"})
+
+def job_operations(cam):
+    """What the pre-post check needs from every operation, tool numbers and diameters in mm."""
+    rows=[]
+    for setup in cam.setups:
+        for op in setup.allOperations:
+            if not isinstance(op,adsk.cam.Operation):continue
+            row={"id":str(op.operationId),"name":op.name,"setup":setup.name,"strategy":op.strategy,
+                 "suppressed":bool(getattr(op,"isSuppressed",False)),"has_toolpath":bool(op.hasToolpath),"toolpath_valid":bool(op.isToolpathValid)}
+            cycle=op.parameters.itemByName("cycleType")
+            row["cycle_type"]=getattr(cycle.value,"value",None) if cycle else None
+            tool=op.tool
+            if tool:
+                record=json.loads(tool.toJson());post=record.get("post-process") or {};geometry=record.get("geometry") or {}
+                factor=25.4 if record.get("unit")=="inches" else 1.0
+                number=post.get("number");diameter=geometry.get("DC");body=geometry.get("LB")
+                saved=tool_store.read(tool,tool_values_contract)
+                row.update(tool_guid=record.get("guid"),tool_type=record.get("type"),tool_number=int(number) if isinstance(number,(int,float)) else None,
+                           tool_diameter_mm=diameter*factor if isinstance(diameter,(int,float)) else None,tool_description=record.get("description") or "",
+                           vendor=record.get("vendor") or "",product_id=record.get("product-id") or "",manual_tool_change=bool(post.get("manual-tool-change")),
+                           stickout_mm=saved.get("stickout_mm") or (body*factor if isinstance(body,(int,float)) else None))
+            rows.append(row)
+    return rows
+
+def rigid_tapping_programs(cam):
+    """NC programs that post tapping as rigid tapping, [] if none, None if no program says."""
+    try:programs=[cam.ncPrograms.item(i) for i in range(cam.ncPrograms.count)]
+    except Exception:return None
+    names=[];known=False
+    for program in programs:
+        try:parameter=program.postParameters.itemByName("useRigidTapping")
+        except Exception:parameter=None
+        if parameter is None:continue
+        known=True
+        if bool(getattr(parameter.value,"value",False)):names.append(program.name)
+    return names if known else None
+
+def check_job():
+    cam=active_cam()
+    if not cam:raise ValueError("Open a Manufacture document first")
+    table=None
+    try:
+        config=json.loads((root/"runtime.json").read_text())
+        table=job_check.parse_tool_table((Path(config.get("config_root",config["repo"]))/"tool.tbl").read_text(encoding="utf-8"))
+    except Exception:print(traceback.format_exc())
+    return {"document_id":document_key(),**job_check.check_job(job_operations(cam),table,rigid_tapping_programs(cam))}
 
 library_cache={"entries":None,"sources":{}}
 def tool_libraries():return adsk.cam.CAMManager.get().libraryManager.toolLibraries

@@ -218,3 +218,18 @@ machining time for the regenerated toolpath next to the time before Apply, or
 Fusion after Apply (anything other than back to the values before Apply, as
 Cancel or undo does), the card says what changed, counts under Needs
 attention, and is left out of the next Apply-all until ticked again.
+
+**Check job** (header) runs before posting and lists what to fix and what to
+check, then the tools to load (number, description, diameter, stickout, Z
+offset from `tool.tbl`, and how many operations use each). It blocks on a tool
+number missing from `tool.tbl`, a diameter more than 0.01 mm off, a zero Z
+offset, one number used for two tools, probing on anything but T99, Fusion's
+manual-tool-change flag (the LinuxCNC post then skips M6), an NC program whose
+post property Use rigid tapping is on while the job taps, and missing or
+out-of-date toolpaths. It warns when `tool.tbl` cannot be read, a vendor
+product appears under two numbers, tapping is present but no NC program states
+its rigid-tapping setting, or calculated feeds are not yet applied. `tool.tbl`
+is read from the configuration root and never written; its values are taken as
+millimeters. The check itself lives in `mymill_feeds/job_check.py`. Reading NC
+program post properties and the manual-tool-change field name are still to be
+confirmed live.
