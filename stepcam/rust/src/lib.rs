@@ -75,6 +75,7 @@ pub fn process(analysis: &Value, mesh: &Value, library: &Value) -> Result<Value,
     if let Some(v) = f("bottom_stock") { options.bottom_stock = v; }
     if let Some(v) = f("skin") { options.skin = v; }
     if let Some(v) = o.get("second_side").and_then(Value::as_bool) { options.second_side = v; }
+    if let Some(v) = o.get("rough_from").and_then(Value::as_str) { options.rough_from = v.to_string(); }
     let mut plan = plan::plan(analysis, Some(mesh), &options)?;
     let machine: post::Machine = serde_json::from_value(library.get("machine").cloned().unwrap_or(Value::Null)).map_err(|e| format!("tool library machine: {e}"))?;
     let (mut programs, mut log, mut post_error) = (vec![], vec![], None);

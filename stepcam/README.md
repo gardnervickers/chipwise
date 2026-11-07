@@ -11,7 +11,8 @@ This is our copy of [pzfreo/step2cam](https://github.com/pzfreo/step2cam) (Apach
   library): pockets that open away from the first setup are roughed from the opposite setup,
   which also faces off the bottom stock and the web left by the first side.
 - **Planning options in the tool library** (`"plan"`: `margin`, `top_stock`, `bottom_stock`,
-  `skin`, `second_side`), read by `rust/src/lib.rs`.
+  `skin`, `rough_from`, `second_side`), read by `rust/src/lib.rs`. The page's Setups stage
+  changes them per job.
 - **Cutting simulation** (`demo/sim.js`): stock as top and bottom height fields, cut by every
   feed move, shown in the Simulate stage. Exact for top and bottom setups; side setups are not
   simulated.

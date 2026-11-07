@@ -82,3 +82,15 @@ fn a_setting_the_operation_does_not_have_is_left_out_with_a_note() {
     assert!(log.contains("top-4-holes: colour is not a setting step2cam knows"), "{log}");
     assert!(log.contains("top-1-facing: your feed_mm_min -5 is not a number of 0 or more"), "{log}");
 }
+
+#[test]
+fn the_roughing_side_rides_in_the_librarys_plan_options() {
+    let mut library = fixture("demo/tools.json");
+    library["plan"] = json!({"rough_from": "front", "margin": 5});
+    let out = step2cam::process(&fixture("tests/fixtures/plate.analysis.json"), &fixture("tests/fixtures/plate.mesh.json"), &library).unwrap();
+    let setups: Vec<&str> = out["plan"]["setups"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(setups[0], "front", "{setups:?}");
+    let front = &out["plan"]["setups"][0];
+    assert_eq!(front["zero"], "stock");
+    assert!(front["operations"].as_array().unwrap().iter().any(|o| o["kind"] == "roughing"));
+}

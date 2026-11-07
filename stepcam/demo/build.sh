@@ -17,6 +17,8 @@ wasm-pack build rust --release --target web --no-typescript --no-pack --out-dir 
 cp demo/index.html demo/app.js demo/sim.js demo/worker.js demo/style.css site/
 cp samples/two-sided-block.step samples/plate.step site/
 cp demo/tools.json site/tools.json
+# chipwise's materials, by name, for the Setups stage.
+(cd ../mymill_feeds/profiles/materials && printf '[%s]\n' "$(ls *.yaml | sed 's/\.yaml$//; s/.*/"&"/' | paste -sd, -)") > site/materials.json
 
 archive="specify-core-wasm-$SPECIFY_VERSION.tgz"
 work=$(mktemp -d)

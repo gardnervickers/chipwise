@@ -2,14 +2,15 @@
 // step2cam plans them and camlib makes and checks the toolpaths. Nothing is uploaded.
 //
 // A message with `bytes` opens a STEP file; one without re-plans the open file with new
-// `overrides` (the changes made on the page, by operation id), skipping feature recognition.
+// `overrides` (the changes made on the page, by operation id) and `plan` (stock and setup
+// choices over the library's), skipping feature recognition.
 import initSpecify, { IntentEngine } from "./specify/specify_core_wasm.js";
 import initCam, { process } from "./step2cam/step2cam.js";
 
 const ready = Promise.all([initSpecify(), initCam(), fetch("tools.json").then((r) => r.text())]);
 let part = null;  // the open file: its name, notice, analysis and mesh, and their JSON
 
-self.onmessage = async ({ data: { id, name, bytes, overrides } }) => {
+self.onmessage = async ({ data: { id, name, bytes, overrides, plan } }) => {
   try {
     const [, , toolsText] = await ready;
     const tools = JSON.parse(toolsText);
@@ -31,7 +32,7 @@ self.onmessage = async ({ data: { id, name, bytes, overrides } }) => {
     }
     if (!part) throw new Error("no part is open");
     const started = performance.now();
-    const library = JSON.stringify({ ...tools, overrides: overrides || {} });
+    const library = JSON.stringify({ ...tools, plan: { ...(tools.plan || {}), ...(plan || {}) }, overrides: overrides || {} });
     const out = JSON.parse(process(part.analysisText, part.meshText, library));
     const { name: partName, notice, analysis, mesh } = part;
     self.postMessage({

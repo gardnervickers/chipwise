@@ -45,7 +45,7 @@ h2, h3 { margin: 0; }
 .field.edit .value { display: inline-flex; align-items: baseline; gap: 4px; justify-content: flex-end; }
 .field.edit input, .field.edit select { font: 12.5px var(--mono); color: var(--text); background: var(--ground); border: 1px solid var(--line-strong); border-radius: 4px; padding: 2px 6px; }
 .field.edit input { width: 78px; text-align: right; }
-.field.edit select { max-width: 190px; }
+.field.edit select { max-width: 170px; }
 .field.edit input:hover, .field.edit select:hover { border-color: var(--muted); }
 .field.edit input:focus, .field.edit select:focus { outline: none; border-color: var(--accent); }
 .field.edit input.invalid { border-color: var(--bad); color: #ffc4c4; }

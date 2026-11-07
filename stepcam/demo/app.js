@@ -46,7 +46,9 @@ let time = 0;            // playhead, in compressed machining seconds
 let playing = false;
 let codeOpen = { part: false, setups: false, operations: false, simulate: true, post: true };
 // The job: what was changed on the page, by operation id. Everything else follows step2cam.
-let job = { sha: null, changes: {}, undo: [], redo: [] };
+// `setup` holds the stock and setup choices that differ from the library's, and the material.
+let job = { sha: null, changes: {}, setup: {}, undo: [], redo: [] };
+let materials = [];  // chipwise's material names, from materials.json
 const engineValues = new Map();  // operation id -> {setting: value} as step2cam chose them
 let regenerating = false;
 
@@ -842,6 +844,30 @@ function buildInspector() {
   host.innerHTML = html;
   for (const el of host.querySelectorAll("[data-select]")) el.addEventListener("click", () => select(el.dataset.select));
   for (const el of host.querySelectorAll("[data-save]")) el.addEventListener("click", () => saveProgram(el.dataset.save));
+  for (const input of host.querySelectorAll("[data-plan]")) {
+    const fallback = PLAN_EDITS.find((e) => e.key === input.dataset.plan).fallback;
+    const check = () => {
+      const v = Number(input.value.trim().replace(",", "."));
+      const why = !Number.isFinite(v) ? "Type a number" : v < 0 ? "0 or more" : v > 500 ? "500 mm at most" : null;
+      input.classList.toggle("invalid", Boolean(why) && input.value.trim() !== "");
+      input.title = why || "";
+      return why;
+    };
+    input.addEventListener("input", check);
+    const commitPlan = () => {
+      const text = input.value.trim();
+      if (text === "") { changeSetup(input.dataset.plan, null); return; }
+      if (check()) return;
+      const v = Number(text.replace(",", "."));
+      if (v !== planValue(input.dataset.plan, fallback)) changeSetup(input.dataset.plan, v);
+    };
+    input.addEventListener("change", commitPlan);
+    input.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); commitPlan(); } });
+  }
+  for (const el of host.querySelectorAll("[data-plan-choice]")) el.addEventListener("change", () => changeSetup(el.dataset.planChoice, el.value));
+  for (const el of host.querySelectorAll("[data-plan-flag]")) el.addEventListener("change", () => changeSetup(el.dataset.planFlag, el.checked));
+  host.querySelector("[data-material]")?.addEventListener("change", (event) => changeSetup("material", event.target.value || null));
+  for (const el of host.querySelectorAll("[data-reset-setup]")) el.addEventListener("click", (event) => { event.preventDefault(); changeSetup(el.dataset.resetSetup, null); });
   const op = model.operations.get(key);
   if (!op) return;
   for (const input of host.querySelectorAll("[data-edit]")) {
@@ -1035,21 +1061,41 @@ function summaryPart() {
     + `<p class="about">Runs in your browser: your file is not uploaded. <a href="https://github.com/pzfreo/step2cam">step2cam</a> uses <a href="https://github.com/pzfreo/specify-core">specify-core</a>, <a href="https://github.com/stevecad/camlib">camlib</a> (<a href="licenses/camlib-LICENSE.txt">MIT</a>) and <a href="https://threejs.org">three.js</a>.</p>`;
 }
 
+// Stock and setup choices step2cam plans with, as the library gives them unless changed here.
+const PLAN_EDITS = [
+  { key: "margin", label: "Margin around the part", unit: "mm", fallback: 2 },
+  { key: "top_stock", label: "Stock above the part", unit: "mm", fallback: 1 },
+  { key: "bottom_stock", label: "Stock below the part", unit: "mm", fallback: 0 },
+  { key: "skin", label: "Web left under the part", unit: "mm", fallback: 0.5 },
+];
+const SIDES = ["top", "bottom", "front", "back", "left", "right"];
+
+function planValue(key, fallback) {
+  const lib = model.data.toolLibrary?.plan || {};
+  return job.setup[key] ?? lib[key] ?? fallback;
+}
+
+function setupSource(key) {
+  return job.setup[key] != null
+    ? `<button type="button" class="src mine" data-reset-setup="${key}" title="Yours. Click to go back to the library's.">you ×</button>`
+    : `<span class="src">library</span>`;
+}
+
 function summarySetups() {
   const s = model.bounds.stock?.getSize(new THREE.Vector3());
-  const lib = model.data.toolLibrary?.plan || {};
-  const body = [
-    s && field("Stock", `${num(s.x)} × ${num(s.y)} × ${num(s.z)} mm`),
-    field("Part", partSize(), "STEP"),
-    lib.margin != null && field("Margin", `${num(lib.margin)} mm`, "library"),
-    lib.top_stock != null && field("Top stock", `${num(lib.top_stock)} mm`, "library"),
-    lib.bottom_stock != null && field("Bottom stock", `${num(lib.bottom_stock)} mm`, "library"),
-    field("Material", "not set yet", "–"),
-    field("Machine", model.data.machine?.name || "–", "library"),
-  ].filter(Boolean).join("");
+  const rows = PLAN_EDITS.map((e) => `<label class="field edit${job.setup[e.key] != null ? " is-mine" : ""}"><span class="label">${escapeHtml(e.label)}</span>
+    <span class="value"><input data-plan="${e.key}" inputmode="decimal" value="${escapeHtml(num(planValue(e.key, e.fallback), 3))}" aria-label="${escapeHtml(e.label)}"><span class="unit">mm</span></span>${setupSource(e.key)}</label>`).join("");
+  const from = planValue("rough_from", "top");
+  const sideRows = `<label class="field edit${job.setup.rough_from != null ? " is-mine" : ""}"><span class="label">Rough from</span><span class="value"><select data-plan-choice="rough_from" aria-label="Rough from">${SIDES.map((n) => `<option value="${n}" ${n === from ? "selected" : ""}>the ${n}</option>`).join("")}</select></span>${setupSource("rough_from")}</label>
+    <label class="field edit${job.setup.second_side != null ? " is-mine" : ""}"><span class="label">Rough again from the opposite side</span><span class="value"><input type="checkbox" data-plan-flag="second_side" ${planValue("second_side", false) ? "checked" : ""}></span>${setupSource("second_side")}</label>`;
+  const material = job.setup.material || "";
+  const materialRow = `<label class="field edit${material ? " is-mine" : ""}"><span class="label">Material</span><span class="value"><select data-material aria-label="Material"><option value="">Not set</option>${materials.map((m) => `<option value="${escapeHtml(m)}" ${m === material ? "selected" : ""}>${escapeHtml(m.replace(/_/g, " "))}</option>`).join("")}</select></span>${material ? `<button type="button" class="src mine" data-reset-setup="material" title="Clear the material">you ×</button>` : `<span class="src"></span>`}</label>`;
+  const setups = [...model.setups.values()].map((setup) => `<div class="field"><span class="label">${keyLink(setup.key)}</span><span class="value">${plural(setup.operations.length, "op")}</span><span class="src">step2cam</span></div>`).join("");
   return head("Stock and setups", `${plural(model.setups.size, "setup")}, chosen by step2cam from the sides the features open to`)
-    + section("Stock", body)
-    + `<p class="later">Select a setup to see its zero and its operations. Typing the stock, picking the material and changing setups come with editing.</p>`;
+    + section("Stock", [s && field("Stock box", `${num(s.x)} × ${num(s.y)} × ${num(s.z)} mm`, "result"), field("Part", partSize(), "STEP")].filter(Boolean).join("") + rows)
+    + section("Setups", sideRows + setups)
+    + section("Material and machine", materialRow + field("Machine", model.data.machine?.name || "–", "library"))
+    + `<p class="later">Changing the stock or the roughing side re-plans the whole part. Your changes to operations follow them by what they cut; a change whose operation is gone is left out with a notice, and Undo brings it back. The material is kept with the job; it changes the cutting data once chipwise supplies it.</p>`;
 }
 
 function summaryJob() {
@@ -1366,8 +1412,7 @@ function show(data, keep = false) {
     pinKey = before.pin && (model.operations.has(before.pin) || model.features.has(before.pin) || model.setups.has(before.pin)) ? before.pin : null;
     time = before.fraction * model.total;
   }
-  const holes = [...model.features.values()].filter((f) => f.family === "holes").length;
-  $("meta").textContent = `${data.name} · ${partSize()} · ${plural(holes, "hole")} · ${plural(data.plan.setups.length, "setup")} · ${describeTime(model.machining)} est.`;
+  updateMeta();
   const errors = checksOf(model).filter((c) => c.level === "bad").length;
   $("to-post").textContent = errors ? `Save G-code · ${plural(errors, "error")}` : "Save G-code";
   showModel(model);
@@ -1386,6 +1431,13 @@ function show(data, keep = false) {
   }
   drawPlayhead();
   updateJobButtons();
+}
+
+function updateMeta() {
+  if (!model) return;
+  const holes = [...model.features.values()].filter((f) => f.family === "holes").length;
+  const material = job.setup.material ? `${job.setup.material.replace(/_/g, " ")} · ` : "";
+  $("meta").textContent = `${model.data.name} · ${material}${partSize()} · ${plural(holes, "hole")} · ${plural(model.setups.size, "setup")} · ${describeTime(model.machining)} est.`;
 }
 
 // step2cam's choice for each setting, from any result where the setting was not changed, so the
@@ -1422,30 +1474,60 @@ function resetOperation(opId) {
   commit(next);
 }
 
-function commit(next) {
-  if (JSON.stringify(next) === JSON.stringify(job.changes)) { buildInspector(); return; }
-  job.undo.push(job.changes);
+function changeSetup(key, value) {
+  const next = { ...job.setup };
+  if (value == null) delete next[key]; else next[key] = value;
+  commit(job.changes, next);
+}
+
+const snapshot = () => ({ changes: job.changes, setup: job.setup });
+
+function commit(next, setup = job.setup) {
+  if (JSON.stringify({ changes: next, setup }) === JSON.stringify(snapshot())) { buildInspector(); return; }
+  // The material changes no toolpath yet: no re-plan for it alone.
+  const quiet = JSON.stringify(next) === JSON.stringify(job.changes) && JSON.stringify(planOf(setup)) === JSON.stringify(planOf(job.setup));
+  job.undo.push(snapshot());
   job.redo = [];
   job.changes = next;
-  replan();
+  job.setup = setup;
+  if (quiet) { keepJob(); updateJobButtons(); updateMeta(); buildTree(); buildInspector(); } else replan();
 }
 
 function undo() {
   if (!job.undo.length) return;
-  job.redo.push(job.changes);
-  job.changes = job.undo.pop();
+  job.redo.push(snapshot());
+  ({ changes: job.changes, setup: job.setup } = job.undo.pop());
+  updateMeta();
   replan();
 }
 
 function redo() {
   if (!job.redo.length) return;
-  job.undo.push(job.changes);
-  job.changes = job.redo.pop();
+  job.undo.push(snapshot());
+  ({ changes: job.changes, setup: job.setup } = job.redo.pop());
+  updateMeta();
   replan();
 }
 
+// The planning options step2cam reads from the library's "plan", over the library's own.
+function planOf(setup) {
+  const { material, ...plan } = setup;
+  return plan;
+}
+
 // The worker keeps the recognised part, so a re-plan is step2cam and camlib only.
-function replan() {
+// Changes are re-checked against what each operation cuts after every re-plan, as a new stock or
+// roughing side can renumber the operations.
+function replan(remember = true) {
+  if (remember && model) {
+    // A job file's own record of what its operations cut wins over today's plan.
+    const loaded = job.fingerprints || {};
+    job.fingerprints = {};
+    for (const id of Object.keys(job.changes)) {
+      const op = model.operations.get(id);
+      job.fingerprints[id] = loaded[id] ?? (op ? fingerprint(op) : null);
+    }
+  }
   keepJob();
   updateJobButtons();
   buildTree();
@@ -1453,13 +1535,13 @@ function replan() {
   regenerating = true;
   document.querySelector(".app").classList.add("replanning");
   const id = ++request;
-  worker.postMessage({ id, overrides: job.changes });
+  worker.postMessage({ id, overrides: job.changes, plan: planOf(job.setup) });
 }
 
 function updateJobButtons() {
   $("undo").disabled = !job.undo.length;
   $("redo").disabled = !job.redo.length;
-  const count = Object.values(job.changes).reduce((n, c) => n + Object.keys(c).length, 0);
+  const count = Object.values(job.changes).reduce((n, c) => n + Object.keys(c).length, 0) + Object.keys(job.setup).length;
   $("save-job").textContent = count ? `Save job · ${plural(count, "change")}` : "Save job";
   $("save-job").disabled = !model;
 }
@@ -1476,13 +1558,13 @@ function jobFile() {
     const op = model?.operations.get(id);
     operations[id] = { fingerprint: op ? fingerprint(op) : job.fingerprints?.[id] || null, changes };
   }
-  return { format: "chipwise-job", version: 1, step: { name: model?.data.name, sha256: job.sha }, operations };
+  return { format: "chipwise-job", version: 1, step: { name: model?.data.name, sha256: job.sha }, setup: job.setup, operations };
 }
 
 function keepJob() {
   if (!job.sha) return;
   try {
-    if (Object.keys(job.changes).length) localStorage.setItem(`chipwise-job:${job.sha}`, JSON.stringify(jobFile()));
+    if (Object.keys(job.changes).length || Object.keys(job.setup).length) localStorage.setItem(`chipwise-job:${job.sha}`, JSON.stringify(jobFile()));
     else localStorage.removeItem(`chipwise-job:${job.sha}`);
   } catch { /* private window or storage off: the job file still works */ }
 }
@@ -1492,24 +1574,31 @@ function changesFrom(file) {
   for (const [id, entry] of Object.entries(file?.operations || {})) {
     if (entry?.changes && Object.keys(entry.changes).length) { changes[id] = entry.changes; fingerprints[id] = entry.fingerprint; }
   }
-  return { changes, fingerprints };
+  const setup = file?.setup && typeof file.setup === "object" ? { ...file.setup } : {};
+  return { changes, fingerprints, setup };
 }
 
 // After a file opens with changes from before: any whose operation is not the same any more are
 // dropped, and said so.
 function checkFingerprints() {
   if (!job.fingerprints) return;
-  const dropped = [];
+  const moved = {}, dropped = [];
+  const taken = new Set(Object.keys(job.changes));
   for (const [id, print] of Object.entries(job.fingerprints)) {
     const op = model.operations.get(id);
-    if (job.changes[id] && (!op || (print && fingerprint(op) !== print))) { dropped.push(id); delete job.changes[id]; }
+    if (!job.changes[id] || !print || (op && fingerprint(op) === print)) continue;
+    // The operation may only have been renumbered: follow it by what it cuts.
+    const same = [...model.operations.values()].find((o) => fingerprint(o) === print && !taken.has(o.id));
+    if (same) { moved[same.id] = job.changes[id]; taken.add(same.id); } else dropped.push(id);
+    delete job.changes[id];
   }
   job.fingerprints = null;
+  if (!Object.keys(moved).length && !dropped.length) return;
+  Object.assign(job.changes, moved);
   if (dropped.length) {
-    showBanner(`${plural(dropped.length, "saved change")} no longer match${dropped.length === 1 ? "es" : ""} an operation of this part and ${dropped.length === 1 ? "was" : "were"} left out: ${dropped.join(", ")}.`, "warn");
-    job.undo = []; job.redo = [];
-    replan();
+    showBanner(`${plural(dropped.length, "change")} to ${dropped.length === 1 ? "an operation" : "operations"} no longer matching this plan ${dropped.length === 1 ? "was" : "were"} left out: ${dropped.join(", ")}. Undo brings ${dropped.length === 1 ? "it" : "them"} back with the plan ${dropped.length === 1 ? "it was" : "they were"} made for.`, "warn");
   }
+  replan(false);
 }
 
 function saveJob() {
@@ -1527,10 +1616,10 @@ async function openJob(file) {
   try { data = JSON.parse(await file.text()); } catch { showBanner(`${file.name} is not a job file.`); return; }
   if (data?.format !== "chipwise-job") { showBanner(`${file.name} is not a job file.`); return; }
   if (!model) { showBanner("Open the STEP file first, then its job."); return; }
-  const { changes, fingerprints } = changesFrom(data);
+  const { changes, fingerprints, setup } = changesFrom(data);
   if (data.step?.sha256 && data.step.sha256 !== job.sha) showBanner(`${file.name} was saved for a different version of ${data.step.name || "the part"}: changes that no longer match an operation are left out.`, "warn");
   job.fingerprints = fingerprints;
-  commit(changes);
+  commit(changes, setup);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1550,10 +1639,10 @@ async function run(name, bytes) {
   // crypto.subtle is only there on https or localhost; elsewhere changes are not kept.
   const sha = crypto.subtle ? [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("") : null;
   const kept = changesFrom(sha && storedJob(sha));
-  job = { sha, changes: kept.changes, fingerprints: kept.fingerprints, undo: [], redo: [] };
+  job = { sha, changes: kept.changes, setup: kept.setup, fingerprints: kept.fingerprints, undo: [], redo: [] };
   engineValues.clear();
   opening = true;
-  worker.postMessage({ id, name, bytes, overrides: job.changes }, [bytes]);
+  worker.postMessage({ id, name, bytes, overrides: job.changes, plan: planOf(job.setup) }, [bytes]);
 }
 
 worker.onmessage = ({ data: { id, data, error } }) => {
@@ -1563,13 +1652,15 @@ worker.onmessage = ({ data: { id, data, error } }) => {
   document.querySelector(".app").classList.remove("replanning");
   if (error) {
     console.error(error);
-    showBanner(`Could not process that file: ${error}`);
+    showBanner(opening ? `Could not process that file: ${error}` : `step2cam could not plan with that change: ${error}. Undo to go back.`);
+    opening = false;
     return;
   }
   const fresh = opening;
   opening = false;
   show(data, !fresh);
-  if (fresh && Object.keys(job.changes).length) showBanner(`Your changes to ${plural(Object.keys(job.changes).length, "operation")} from last time are back. Reset them from the operation's inspector.`, "info");
+  const back = [Object.keys(job.changes).length && plural(Object.keys(job.changes).length, "operation"), Object.keys(job.setup).length && "the stock and setups"].filter(Boolean);
+  if (fresh && back.length) showBanner(`Your changes to ${back.join(" and ")} from last time are back. Undo them, or reset them in the inspector.`, "info");
   checkFingerprints();
 };
 worker.onerror = (event) => {
@@ -1635,5 +1726,6 @@ function setFocusQuiet(key) {
 
 initView();
 updateJobButtons();
+fetch("materials.json").then((r) => (r.ok ? r.json() : [])).then((list) => { materials = list; if (model && stage === "setups") buildInspector(); }).catch(() => {});
 setStage(stage);
 fetch("plate.step").then((r) => r.arrayBuffer()).then((bytes) => run("plate.step", bytes));
