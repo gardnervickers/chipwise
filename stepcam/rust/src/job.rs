@@ -377,6 +377,9 @@ pub fn jobs(plan: &Value, library_data: &Value) -> Result<(Vec<Job>, Vec<String>
     }
     let clearance_above = library_data.get("clearance_mm").and_then(Value::as_f64).unwrap_or(10.);
     let retract_above = library_data.get("retract_mm").and_then(Value::as_f64).unwrap_or(2.);
+    // What someone changed, by operation id: {"top-2-roughing": {"stepdown_mm": 3, "tool": "em8"}}.
+    let empty = json!({});
+    let overrides = library_data.get("overrides").unwrap_or(&empty);
     let (mut jobs, mut log) = (vec![], vec![]);
     for setup in plan["setups"].as_array().ok_or("plan has no setups")? {
         let setup_id = setup["id"].as_str().unwrap_or("");
@@ -396,10 +399,13 @@ pub fn jobs(plan: &Value, library_data: &Value) -> Result<(Vec<Job>, Vec<String>
         for (n, op) in setup["operations"].as_array().ok_or("setup has no operations")?.iter().enumerate() {
             let kind = op["kind"].as_str().unwrap_or("");
             let op_id = format!("{setup_id}-{}-{kind}", n + 1);
+            let wanted = overrides.get(&op_id).unwrap_or(&empty);
+            let any = |_: &Value| Ok(());
+            let narrower = |d: f64| move |t: &Value| if num(t, "diameter")? < d - 0.05 { Ok(()) } else { Err(format!("⌀{} is too wide for ⌀{}", show(num(t, "diameter")?), show(d))) };
             let spec: &Value;
-            let built = match kind {
+            let mut built = match kind {
                 "facing" | "roughing" => {
-                    let Some(s) = library.clearing(kind)? else {
+                    let Some(s) = chosen(&library, wanted, &op_id, &["end_mill"], any, &mut notes).or(library.clearing(kind)?) else {
                         notes.push(format!("{op_id}: no end mill to {} with", if kind == "facing" { "face" } else { "rough" }));
                         continue;
                     };
@@ -432,7 +438,16 @@ pub fn jobs(plan: &Value, library_data: &Value) -> Result<(Vec<Job>, Vec<String>
                 }
                 "holes" => {
                     let d = num(op, "diameter")?;
-                    if let Some(drill) = library.drill(d) {
+                    let mine = chosen(&library, wanted, &op_id, &["drill", "end_mill"], |t| if t["type"] == "drill" { Ok(()) } else { narrower(d)(t) }, &mut notes);
+                    let (drill_pick, mill_pick) = match mine {
+                        Some(t) if t["type"] == "drill" => (Some(t), None),
+                        Some(t) => (None, Some(t)),
+                        None => (library.drill(d), library.bore_mill(d)),
+                    };
+                    if let Some(drill) = drill_pick {
+                        if (num(drill, "diameter")? - d).abs() > library.drill_tolerance {
+                            notes.push(format!("{op_id}: your ⌀{} drill makes ⌀{} holes, not ⌀{}", show(num(drill, "diameter")?), show(num(drill, "diameter")?), show(d)));
+                        }
                         spec = drill;
                         let (depth, reference, allow) = drill_depth(op, drill, &library, stock_bottom, &op_id, &mut notes)?;
                         let open_z = if reference == "full_diameter" { depth } else { depth + drill_tip_length(drill)? };
@@ -446,7 +461,7 @@ pub fn jobs(plan: &Value, library_data: &Value) -> Result<(Vec<Job>, Vec<String>
                         });
                         cutting(&mut out, drill, false)?;
                         out
-                    } else if let Some(mill) = library.bore_mill(d) {
+                    } else if let Some(mill) = mill_pick {
                         spec = mill;
                         let floor = bore_floor(op, &library, stock_bottom, &op_id, &mut notes)?;
                         full_diameter_z.extend(features_of(op).into_iter().map(|f| (f, floor)));
@@ -459,7 +474,7 @@ pub fn jobs(plan: &Value, library_data: &Value) -> Result<(Vec<Job>, Vec<String>
                 }
                 "counterbore" => {
                     let d = num(op, "diameter")?;
-                    let Some(mill) = library.bore_mill(d) else {
+                    let Some(mill) = chosen(&library, wanted, &op_id, &["end_mill"], narrower(d), &mut notes).or(library.bore_mill(d)) else {
                         notes.push(format!("{op_id}: no end mill small enough for the ⌀{} counterbore", show(d)));
                         continue;
                     };
@@ -510,7 +525,7 @@ pub fn jobs(plan: &Value, library_data: &Value) -> Result<(Vec<Job>, Vec<String>
                 }
                 "slot" => {
                     let width = num(op, "width")?;
-                    let Some(mill) = library.bore_mill(width) else {
+                    let Some(mill) = chosen(&library, wanted, &op_id, &["end_mill"], narrower(width), &mut notes).or(library.bore_mill(width)) else {
                         notes.push(format!("{op_id}: no end mill small enough for the {} mm slot ({})", show(width), features_of(op).join(", ")));
                         continue;
                     };
@@ -546,7 +561,7 @@ pub fn jobs(plan: &Value, library_data: &Value) -> Result<(Vec<Job>, Vec<String>
                         notes.push(format!("{op_id}: no chamfer mill for the edges, so the wall keeps its roughing allowance"));
                         continue;
                     }
-                    let Some(mill) = library.clearing("roughing")? else {
+                    let Some(mill) = chosen(&library, wanted, &op_id, &["end_mill"], any, &mut notes).or(library.clearing("roughing")?) else {
                         notes.push(format!("{op_id}: no end mill to finish the wall with"));
                         continue;
                     };
@@ -584,6 +599,10 @@ pub fn jobs(plan: &Value, library_data: &Value) -> Result<(Vec<Job>, Vec<String>
                     continue;
                 }
             };
+            if matches!(kind, "thread" | "edge_chamfer") && wanted.get("tool").is_some() {
+                notes.push(format!("{op_id}: choosing the tool for a {} is not supported yet; the library's pick stands", kind.replace('_', " ")));
+            }
+            apply_changes(&mut built, wanted, &op_id, &mut notes);
             operations.push(built);
             if !used.iter().any(|u| id(u) == id(spec)) {
                 used.push(spec);
@@ -646,4 +665,58 @@ pub fn jobs(plan: &Value, library_data: &Value) -> Result<(Vec<Job>, Vec<String>
 
 fn truthy_number(v: &Value) -> bool {
     v.as_f64().is_some_and(|x| x != 0.)
+}
+
+/// The tool someone chose for an operation in place of the library's pick, if it is in the
+/// library, of a type that cuts the operation and fits it. Otherwise a note says why it was not
+/// used and the library's pick stands.
+fn chosen<'a>(library: &Library<'a>, wanted: &Value, op_id: &str, types: &[&str], fits: impl Fn(&Value) -> Result<(), String>, notes: &mut Vec<String>) -> Option<&'a Value> {
+    let name = wanted.get("tool").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let refuse = |why: String, notes: &mut Vec<String>| {
+        notes.push(format!("{op_id}: your tool {name} is not used: {why}; the library's pick stands"));
+        None
+    };
+    let Some(tool) = library.tools.iter().copied().find(|t| id(t) == name) else {
+        return refuse("it is not in the tool library".into(), notes);
+    };
+    let kind = tool["type"].as_str().unwrap_or("");
+    if !types.contains(&kind) {
+        return refuse(format!("a {} cannot cut this operation", kind.replace('_', " ")), notes);
+    }
+    match fits(tool) {
+        Ok(()) => Some(tool),
+        Err(why) => refuse(why, notes),
+    }
+}
+
+/// The numbers someone set for an operation, written over what the library gave it. A number
+/// the operation has no use for, or one that is not positive, is noted and left out.
+fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str, notes: &mut Vec<String>) {
+    let Some(changes) = wanted.as_object() else { return };
+    for (key, value) in changes {
+        if key == "tool" {
+            continue;
+        }
+        let Some(v) = value.as_f64().filter(|v| v.is_finite() && *v >= 0.) else {
+            notes.push(format!("{op_id}: your {key} {value} is not a number of 0 or more; left out"));
+            continue;
+        };
+        // Some operations name the same setting differently.
+        let target = match key.as_str() {
+            "stepover_mm" if out.get("radial_stepover_mm").is_some() => "/radial_stepover_mm".to_string(),
+            "stepover_mm" if out["clearing"].get("stepover_mm").is_some() => "/clearing/stepover_mm".to_string(),
+            "plunge_mm_min" if out.get("plunge_mm_min").is_none() && out.get("entry_feed_mm_min").is_some() => "/entry_feed_mm_min".to_string(),
+            "radial_passes" | "spring_passes" | "spindle_rpm" | "stepdown_mm" | "stepover_mm" | "feed_mm_min" | "plunge_mm_min"
+            | "peck_mm" | "radial_allowance_mm" | "bottom_allowance_mm" => format!("/{key}"),
+            _ => {
+                notes.push(format!("{op_id}: {key} is not a setting step2cam knows; left out"));
+                continue;
+            }
+        };
+        let Some(slot) = out.pointer_mut(&target) else {
+            notes.push(format!("{op_id}: this operation has no {key}; your value is left out"));
+            continue;
+        };
+        *slot = if key.ends_with("_passes") || key == "spindle_rpm" { json!(v.round() as u64) } else { json!(v) };
+    }
 }

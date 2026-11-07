@@ -21,9 +21,36 @@ fn post_all(plan: &Value, library: &Value, machine: &post::Machine, programs: &m
         if program.uncertain > 0 {
             log.push(format!("note: setup {}: camlib's stock-contact check could not clear {} motions", job.setup, program.uncertain));
         }
-        programs.push(json!({"setup": job.setup, "nc": program.nc, "operations": program.operations, "motions": program.motions}));
+        let settings: Vec<Value> = job.manifest["operations"].as_array().into_iter().flatten().map(settings).collect();
+        programs.push(json!({"setup": job.setup, "nc": program.nc, "operations": program.operations, "motions": program.motions, "settings": settings}));
     }
     Ok(())
+}
+
+/// What an operation was cut with, as the page shows and edits it: the tool and the numbers
+/// that can be changed, under the names `overrides` takes, whatever camlib calls them.
+fn settings(op: &Value) -> Value {
+    let mut out = json!({"id": op["id"], "kind": op["kind"], "tool": op["tool"]});
+    let pick = |names: &[&str]| names.iter().find_map(|n| op.pointer(n).filter(|v| v.is_number()).cloned());
+    for (key, names) in [
+        ("stepdown_mm", &["/stepdown_mm"][..]),
+        ("stepover_mm", &["/stepover_mm", "/radial_stepover_mm", "/clearing/stepover_mm"]),
+        ("radial_allowance_mm", &["/radial_allowance_mm"]),
+        ("bottom_allowance_mm", &["/bottom_allowance_mm"]),
+        ("peck_mm", &["/peck_mm"]),
+        ("radial_passes", &["/radial_passes"]),
+        ("spring_passes", &["/spring_passes"]),
+        ("spindle_rpm", &["/spindle_rpm"]),
+        ("feed_mm_min", &["/feed_mm_min"]),
+        ("plunge_mm_min", &["/plunge_mm_min", "/entry_feed_mm_min"]),
+    ] {
+        if let Some(v) = pick(names) {
+            out[key] = v;
+        } else if key == "peck_mm" && op.get("peck_mm").is_some() {
+            out[key] = json!(0);
+        }
+    }
+    out
 }
 
 /// Takes an operation named as job::jobs names them (`top-2-roughing`) out of the plan.

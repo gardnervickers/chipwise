@@ -8,8 +8,9 @@
 //   timeline     bottom: playback across the operations, with the G-code drawer beside it
 //
 // Features, operations, setups, toolpath segments and G-code lines are all linked: hovering one
-// lights the others, clicking one selects it everywhere. Nothing is editable yet; every value
-// is the engine's, and the inspector says so.
+// lights the others, clicking one selects it everywhere. An operation's tool, toolpath settings
+// and cutting data can be changed in the inspector: the changes ride to step2cam as overrides by
+// operation id, are kept per STEP file, and can be undone, reset, saved and loaded as a job.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -44,6 +45,10 @@ let pinKey = null;       // what is selected
 let time = 0;            // playhead, in compressed machining seconds
 let playing = false;
 let codeOpen = { part: false, setups: false, operations: false, simulate: true, post: true };
+// The job: what was changed on the page, by operation id. Everything else follows step2cam.
+let job = { sha: null, changes: {}, undo: [], redo: [] };
+const engineValues = new Map();  // operation id -> {setting: value} as step2cam chose them
+let regenerating = false;
 
 // ------------------------------------------------------------------------------------------
 // The data: operations, features and the parsed G-code
@@ -88,6 +93,9 @@ function buildModel(data) {
     else if (line.startsWith("note: ")) general.push(sentence(line.slice(6)));
   }
 
+  for (const program of data.programs) {
+    for (const s of program.settings || []) if (operations.has(s.id)) operations.get(s.id).settings = s;
+  }
   const path = parseProgram(data, operations);
   const m = { data, operations, features, setups, general, ...path };
   for (const line of m.lines) {
@@ -755,8 +763,10 @@ function buildJobTree(host) {
     for (const id of setup.operations) {
       const op = model.operations.get(id);
       const count = op.features?.length || 0;
-      const what = [op.tool ? `T${op.tool.number} ${toolType(op.tool)} ⌀${num(op.tool.diameter)}` : "no tool", count > 1 ? plural(count, "feature") : null].filter(Boolean).join(" · ");
-      host.append(button("row indent", `<span class="dot ${opStatus(op)}"></span>${swatch(op.color)}<span class="grow"><span class="name">${escapeHtml(op.name.replace(/ \([^)]*\)$/, ""))}</span><span class="detail">${escapeHtml(what)}</span></span><span class="time">${op.time ? describeTime(op.time) : "–"}</span>`, op.id));
+      const t = op.settings ? toolById(op.settings.tool) : op.tool;
+      const what = [t ? `T${t.number} ${toolType(t)} ⌀${num(t.diameter)}` : "no tool", count > 1 ? plural(count, "feature") : null].filter(Boolean).join(" · ");
+      const mine = job.changes[op.id] ? `<span class="mine-tag" title="${plural(Object.keys(job.changes[op.id]).length, "change")} of yours">edited</span>` : "";
+      host.append(button("row indent", `<span class="dot ${opStatus(op)}"></span>${swatch(op.color)}<span class="grow"><span class="name">${escapeHtml(op.name.replace(/ \([^)]*\)$/, ""))}${mine}</span><span class="detail">${escapeHtml(what)}</span></span><span class="time">${op.time ? describeTime(op.time) : "–"}</span>`, op.id));
       if (count > 1) {
         const chips = document.createElement("div");
         chips.className = "chips";
@@ -832,59 +842,138 @@ function buildInspector() {
   host.innerHTML = html;
   for (const el of host.querySelectorAll("[data-select]")) el.addEventListener("click", () => select(el.dataset.select));
   for (const el of host.querySelectorAll("[data-save]")) el.addEventListener("click", () => saveProgram(el.dataset.save));
+  const op = model.operations.get(key);
+  if (!op) return;
+  for (const input of host.querySelectorAll("[data-edit]")) {
+    const edit = EDITS.find((e) => e.key === input.dataset.edit);
+    const check = () => {
+      const why = invalid(op, edit, Number(input.value.trim().replace(",", ".")));
+      input.classList.toggle("invalid", Boolean(why) && input.value.trim() !== "");
+      input.title = why || "";
+      return why;
+    };
+    input.addEventListener("input", check);
+    const commit = () => {
+      const text = input.value.trim();
+      if (text === "") { change(op.id, edit.key, null); return; }
+      if (check()) return;
+      const value = Number(text.replace(",", "."));
+      if (value === op.settings?.[edit.key]) return;
+      change(op.id, edit.key, value);
+    };
+    input.addEventListener("change", commit);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); commit(); }
+      if (event.key === "Escape") { input.value = num(op.settings?.[edit.key], 3); check(); input.blur(); event.stopPropagation(); }
+    });
+  }
+  host.querySelector("[data-tool]")?.addEventListener("change", (event) => change(op.id, "tool", event.target.value));
+  for (const el of host.querySelectorAll("[data-reset]")) el.addEventListener("click", (event) => { event.preventDefault(); change(op.id, el.dataset.reset, null); });
+  host.querySelector("[data-reset-op]")?.addEventListener("click", () => resetOperation(op.id));
+}
+
+// The settings the page can change, in the order the inspector shows them. Each shows only for
+// operations step2cam reports it for.
+const EDITS = [
+  { key: "stepdown_mm", label: "Stepdown", unit: "mm", group: "path" },
+  { key: "stepover_mm", label: "Stepover", unit: "mm", group: "path" },
+  { key: "radial_allowance_mm", label: "Wall allowance", unit: "mm", group: "path", zero: true },
+  { key: "bottom_allowance_mm", label: "Floor allowance", unit: "mm", group: "path", zero: true },
+  { key: "peck_mm", label: "Peck (0 for none)", unit: "mm", group: "path", zero: true },
+  { key: "radial_passes", label: "Radial passes", unit: "", group: "path", int: true },
+  { key: "spring_passes", label: "Spring passes", unit: "", group: "path", int: true, zero: true },
+  { key: "spindle_rpm", label: "Spindle", unit: "rpm", group: "cut", int: true },
+  { key: "feed_mm_min", label: "Feed", unit: "mm/min", group: "cut" },
+  { key: "plunge_mm_min", label: "Plunge", unit: "mm/min", group: "cut" },
+];
+
+// Why a value cannot be used, or null.
+function invalid(op, edit, value) {
+  if (!Number.isFinite(value)) return "Type a number";
+  if (value < 0 || (!edit.zero && value === 0)) return edit.zero ? "0 or more" : "More than 0";
+  if (edit.int && !Number.isInteger(value)) return "A whole number";
+  const machine = model.data.machine || {};
+  if (edit.key === "spindle_rpm" && machine.max_spindle_rpm && value > machine.max_spindle_rpm) return `The spindle tops out at ${machine.max_spindle_rpm} rpm`;
+  if (/feed|plunge/.test(edit.key) && machine.max_feed_mm_min && value > machine.max_feed_mm_min) return `The machine feeds at most ${machine.max_feed_mm_min} mm/min`;
+  const tool = toolById(op.settings?.tool);
+  if (edit.key === "stepover_mm" && tool && value > tool.diameter) return `More than the ⌀${num(tool.diameter)} tool`;
+  return null;
+}
+
+const toolById = (id) => model.data.tools.find((t) => t.id === id) || null;
+
+// The tools that could cut an operation, as step2cam will accept them.
+function toolChoices(op) {
+  const tools = model.data.tools;
+  const narrower = (d) => (t) => t.diameter < d - 0.05;
+  const mills = tools.filter((t) => t.type === "end_mill");
+  switch (op.kind) {
+    case "facing": case "roughing": case "wall_finish": return mills;
+    case "counterbore": return mills.filter(narrower(op.diameter));
+    case "slot": return mills.filter(narrower(op.width));
+    case "holes": return [...tools.filter((t) => t.type === "drill").sort((a, b) => Math.abs(a.diameter - op.diameter) - Math.abs(b.diameter - op.diameter)).slice(0, 6), ...mills.filter(narrower(op.diameter))];
+    default: return null;
+  }
+}
+
+function editRow(op, edit) {
+  const value = op.settings?.[edit.key];
+  const mine = job.changes[op.id]?.[edit.key] != null;
+  const was = engineValues.get(op.id)?.[edit.key];
+  const source = mine
+    ? `<button type="button" class="src mine" data-reset="${edit.key}" title="Yours${was != null ? `; step2cam chose ${num(was, 3)}` : ""}. Click to go back to step2cam's.">you ×</button>`
+    : `<span class="src">engine</span>`;
+  return `<label class="field edit${mine ? " is-mine" : ""}"><span class="label">${escapeHtml(edit.label)}</span>
+    <span class="value"><input data-edit="${edit.key}" inputmode="decimal" value="${escapeHtml(num(value, 3))}" aria-label="${escapeHtml(edit.label)}">${edit.unit ? `<span class="unit">${escapeHtml(edit.unit)}</span>` : ""}</span>${source}</label>`;
 }
 
 function inspectOperation(op) {
-  const tool = op.tool, lib = tool || {};
-  const { feed, plunge } = feedsOf(op);
+  const tool = op.settings ? toolById(op.settings.tool) : op.tool;
   const count = op.features?.length || 0;
-  const sub = `${keyLink(setupKey(op.setup.id))} · ${escapeHtml(op.kind.replace(/_/g, " "))}${count ? ` · ${plural(count, "feature")}` : " · whole part"}`;
+  const sub = `${keyLink(setupKey(op.setup.id))} · ${escapeHtml((op.settings?.kind || op.kind).replace(/_/g, " "))}${count ? ` · ${plural(count, "feature")}` : " · whole part"}`;
+  const changes = job.changes[op.id] || {};
+  const choices = toolChoices(op);
+  const toolMine = changes.tool != null;
+  const toolPick = choices && op.settings
+    ? `<label class="field edit${toolMine ? " is-mine" : ""}"><span class="label">Tool</span><span class="value"><select data-tool aria-label="Tool">${choices.map((t) => `<option value="${escapeHtml(t.id)}" ${t.id === op.settings.tool ? "selected" : ""}>T${t.number} ${escapeHtml(t.id)} · ${escapeHtml(toolType(t))} ⌀${num(t.diameter)}</option>`).join("")}</select></span>${toolMine ? `<button type="button" class="src mine" data-reset="tool" title="Yours. Click to go back to step2cam's pick.">you ×</button>` : `<span class="src">engine</span>`}</label>`
+    : field("Tool", tool ? `T${tool.number} ${tool.id}` : "–");
   const toolBody = tool ? [
-    field("Tool", `T${tool.number} ${tool.id}`),
-    field("Type", toolType(tool)),
-    field("Diameter", `${num(tool.diameter)} mm`),
-    tool.flute_length != null && field("Flute length", `${num(tool.flute_length)} mm`),
+    toolPick,
+    field("Type", toolType(tool), "library"),
+    field("Diameter", `${num(tool.diameter)} mm`, "library"),
+    tool.flute_length != null && field("Flute length", `${num(tool.flute_length)} mm`, "library"),
     tool.stickout != null && field("Stickout", `${num(tool.stickout)} mm`, "library"),
     tool.holder_diameter != null && field("Holder", `⌀${num(tool.holder_diameter)} × ${num(tool.holder_length)} mm`, "library"),
   ].filter(Boolean).join("") : `<div class="note bad">No tool in the library fits this operation.</div>`;
 
-  const lib2 = model.data.toolLibrary || {};
-  const path = [
-    op.floor_z != null && field("Floor", `Z ${num(op.floor_z)} mm`),
-    op.top_z != null && field("Top", `Z ${num(op.top_z)} mm`),
-    op.bottom_z != null && field("Bottom", `Z ${num(op.bottom_z)} mm`),
-    op.bottom && field("Hole bottom", op.bottom.replace(/_/g, " ")),
-    op.diameter != null && op.kind !== "roughing" && field("Diameter", `${num(op.diameter)} mm`),
-    op.pitch != null && field("Pitch", `${num(op.pitch)} mm`),
-    lib.peck_mm != null && op.kind === "holes" && field("Peck", `${num(lib.peck_mm)} mm`, "library"),
-    lib.radial_passes != null && op.kind === "thread" && field("Radial passes", String(lib.radial_passes), "library"),
-    lib.spring_passes != null && op.kind === "thread" && field("Spring passes", String(lib.spring_passes), "library"),
-    op.web_mm != null && field("Web left", `${num(op.web_mm)} mm`),
-    op.surface_error_mm != null && field("Surface error", `${num(op.surface_error_mm, 3)} mm`),
-    lib.stepdown_mm != null && ["facing", "roughing", "slot", "counterbore", "wall_finish"].includes(op.kind) && field("Stepdown", `${num(lib.stepdown_mm)} mm`, "library"),
-    lib.stepover_mm != null && ["facing", "roughing", "counterbore"].includes(op.kind) && field("Stepover", `${num(lib.stepover_mm)} mm`, "library"),
-    op.kind === "roughing" && lib2.radial_allowance_mm != null && field("Wall allowance", `${num(lib2.radial_allowance_mm)} mm`, "library"),
-    op.kind === "roughing" && lib2.bottom_allowance_mm != null && field("Floor allowance", `${num(lib2.bottom_allowance_mm)} mm`, "library"),
-    lib2.clearance_mm != null && field("Clearance", `${num(lib2.clearance_mm)} mm`, "library"),
-    lib2.retract_mm != null && field("Retract", `${num(lib2.retract_mm)} mm`, "library"),
+  const lib = model.data.toolLibrary || {};
+  const geometry = [
+    op.floor_z != null && field("Floor", `Z ${num(op.floor_z)} mm`, "plan"),
+    op.top_z != null && field("Top", `Z ${num(op.top_z)} mm`, "plan"),
+    op.bottom_z != null && field("Bottom", `Z ${num(op.bottom_z)} mm`, "plan"),
+    op.bottom && field("Hole bottom", op.bottom.replace(/_/g, " "), "plan"),
+    op.diameter != null && op.kind !== "roughing" && field("Diameter", `${num(op.diameter)} mm`, "plan"),
+    op.pitch != null && field("Pitch", `${num(op.pitch)} mm`, "plan"),
+    op.web_mm != null && field("Web left", `${num(op.web_mm)} mm`, "plan"),
+    lib.clearance_mm != null && field("Clearance", `${num(lib.clearance_mm)} mm`, "library"),
   ].filter(Boolean).join("");
-
-  const cutting = [
-    field("Spindle", op.rpm ? `${num(op.rpm, 0)} rpm` : "–", "program"),
-    field("Feed", feed ? `${num(feed, 0)} mm/min` : "–", "program"),
-    plunge && field("Plunge", `${num(plunge, 0)} mm/min`, "program"),
-    tool?.diameter && op.rpm && field("Surface speed", `${num(Math.PI * tool.diameter * op.rpm / 1000, 0)} m/min`, "derived"),
-    tool?.flutes && feed && op.rpm && field("Chip load", `${num(feed / op.rpm / tool.flutes, 4)} mm`, "derived"),
+  const edits = (group) => (op.settings ? EDITS.filter((e) => e.group === group && op.settings[e.key] != null).map((e) => editRow(op, e)).join("") : "");
+  const rpm = op.settings?.spindle_rpm, feed = op.settings?.feed_mm_min;
+  const derived = [
+    tool?.diameter && rpm && field("Surface speed", `${num(Math.PI * tool.diameter * rpm / 1000, 0)} m/min`, "derived"),
+    tool?.flutes && feed && rpm && field("Chip load", `${num(feed / rpm / tool.flutes, 4)} mm`, "derived"),
     field("Time", op.time ? describeTime(op.time) : "not posted", "estimate"),
   ].filter(Boolean).join("");
+  const edited = Object.keys(changes).length;
 
   return head(op.name, sub, op.color)
+    + (edited ? `<div class="mine-bar"><span>${plural(edited, "change")} of yours</span><button type="button" class="link" data-reset-op>Back to step2cam's</button></div>` : "")
     + notes(op.notes)
-    + section("Tool", toolBody, "step2cam's pick")
-    + section("Toolpath", path || `<div class="empty">No settings for this kind.</div>`)
-    + section("Cutting data", cutting, "placeholder library")
+    + section("Tool", toolBody, toolMine ? "your pick" : "step2cam's pick")
+    + section("Toolpath", (edits("path") + geometry) || `<div class="empty">No settings for this kind.</div>`)
+    + section("Cutting data", edits("cut") + derived, "placeholder library")
     + (count ? section("Features", `<div class="chips" style="padding:4px 0">${op.features.map((fid) => `<button type="button" class="chip" data-select="${escapeHtml(fid)}">#${escapeHtml(fid.split(":").pop())}</button>`).join("")}</div>`) : "")
-    + `<p class="later">Editing these values, and chipwise cutting data in place of the placeholders, come next.</p>`;
+    + `<p class="later">Type a value and press Enter. Only what you change is kept; everything else follows step2cam. Chipwise cutting data replaces the placeholder library later.</p>`;
 }
 
 function inspectFeature(f) {
@@ -1256,17 +1345,27 @@ function setStage(name) {
 // Loading a part
 // ------------------------------------------------------------------------------------------
 
-function showBanner(text) {
+function showBanner(text, level = "bad") {
   $("banner").hidden = !text;
-  $("banner").textContent = text || "";
+  $("banner").className = `banner ${level}`;
+  $("banner").innerHTML = text ? `<span>${escapeHtml(text)}</span><button type="button" class="link" aria-label="Dismiss">Dismiss</button>` : "";
+  $("banner").querySelector("button")?.addEventListener("click", () => showBanner(""));
 }
 
-function show(data) {
+// A fresh file starts from its summary; a re-plan after a change keeps the stage, the
+// selection, the camera and the playhead where they were.
+function show(data, keep = false) {
+  const before = keep && model ? { pin: pinKey, fraction: model.total ? time / model.total : 0 } : null;
   setPlaying(false);
-  focusKey = null; pinKey = null; time = 0;
-  layers = structuredClone(STAGE_LAYERS);
+  focusKey = null;
+  if (!before) { pinKey = null; time = 0; layers = structuredClone(STAGE_LAYERS); }
   model = buildModel(data);
   window.__model = model;
+  rememberEngineValues(model);
+  if (before) {
+    pinKey = before.pin && (model.operations.has(before.pin) || model.features.has(before.pin) || model.setups.has(before.pin)) ? before.pin : null;
+    time = before.fraction * model.total;
+  }
   const holes = [...model.features.values()].filter((f) => f.family === "holes").length;
   $("meta").textContent = `${data.name} · ${partSize()} · ${plural(holes, "hole")} · ${plural(data.plan.setups.length, "setup")} · ${describeTime(model.machining)} est.`;
   const errors = checksOf(model).filter((c) => c.level === "bad").length;
@@ -1274,32 +1373,204 @@ function show(data) {
   showModel(model);
   buildTimeline(model);
   $("code-spacer").style.height = `${model.lines.length * ROW_HEIGHT}px`;
-  $("code").scrollTop = 0;
+  if (!before) $("code").scrollTop = 0;
+  const camera = before && { position: view.camera.position.clone(), up: view.camera.up.clone(), zoom: view.camera.zoom, top: view.camera.top, bottom: view.camera.bottom, target: view.controls.target.clone() };
   setStage(stage);
-  presetCamera("iso");
+  if (camera) {
+    Object.assign(view.camera, { zoom: camera.zoom, top: camera.top, bottom: camera.bottom });
+    view.camera.position.copy(camera.position); view.camera.up.copy(camera.up);
+    view.controls.target.copy(camera.target);
+    frameCamera(); view.controls.update();
+  } else {
+    presetCamera("iso");
+  }
   drawPlayhead();
+  updateJobButtons();
 }
+
+// step2cam's choice for each setting, from any result where the setting was not changed, so the
+// inspector can say what a change replaced.
+function rememberEngineValues(m) {
+  for (const op of m.operations.values()) {
+    if (!op.settings) continue;
+    const mine = job.changes[op.id] || {};
+    const known = engineValues.get(op.id) || {};
+    for (const [k, v] of Object.entries(op.settings)) if (mine[k] == null && typeof v !== "object") known[k] = v;
+    engineValues.set(op.id, known);
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+// The job: changes, undo, re-planning, keeping and loading
+// ------------------------------------------------------------------------------------------
+
+// What an operation is, so a change saved for `top-3-holes` is not applied to a different
+// operation that took that name after the plan moved.
+const fingerprint = (op) => `${op.kind}|${(op.features || []).join(",")}`;
+
+function change(opId, key, value) {
+  const next = structuredClone(job.changes);
+  const mine = { ...(next[opId] || {}) };
+  if (value == null) delete mine[key]; else mine[key] = value;
+  if (Object.keys(mine).length) next[opId] = mine; else delete next[opId];
+  commit(next);
+}
+
+function resetOperation(opId) {
+  const next = structuredClone(job.changes);
+  delete next[opId];
+  commit(next);
+}
+
+function commit(next) {
+  if (JSON.stringify(next) === JSON.stringify(job.changes)) { buildInspector(); return; }
+  job.undo.push(job.changes);
+  job.redo = [];
+  job.changes = next;
+  replan();
+}
+
+function undo() {
+  if (!job.undo.length) return;
+  job.redo.push(job.changes);
+  job.changes = job.undo.pop();
+  replan();
+}
+
+function redo() {
+  if (!job.redo.length) return;
+  job.undo.push(job.changes);
+  job.changes = job.redo.pop();
+  replan();
+}
+
+// The worker keeps the recognised part, so a re-plan is step2cam and camlib only.
+function replan() {
+  keepJob();
+  updateJobButtons();
+  buildTree();
+  buildInspector();
+  regenerating = true;
+  document.querySelector(".app").classList.add("replanning");
+  const id = ++request;
+  worker.postMessage({ id, overrides: job.changes });
+}
+
+function updateJobButtons() {
+  $("undo").disabled = !job.undo.length;
+  $("redo").disabled = !job.redo.length;
+  const count = Object.values(job.changes).reduce((n, c) => n + Object.keys(c).length, 0);
+  $("save-job").textContent = count ? `Save job · ${plural(count, "change")}` : "Save job";
+  $("save-job").disabled = !model;
+}
+
+// Changes are kept in this browser by the STEP file's hash, so reopening the file brings them
+// back. A saved job file carries them anywhere.
+function storedJob(sha) {
+  try { return JSON.parse(localStorage.getItem(`chipwise-job:${sha}`) || "null"); } catch { return null; }
+}
+
+function jobFile() {
+  const operations = {};
+  for (const [id, changes] of Object.entries(job.changes)) {
+    const op = model?.operations.get(id);
+    operations[id] = { fingerprint: op ? fingerprint(op) : job.fingerprints?.[id] || null, changes };
+  }
+  return { format: "chipwise-job", version: 1, step: { name: model?.data.name, sha256: job.sha }, operations };
+}
+
+function keepJob() {
+  if (!job.sha) return;
+  try {
+    if (Object.keys(job.changes).length) localStorage.setItem(`chipwise-job:${job.sha}`, JSON.stringify(jobFile()));
+    else localStorage.removeItem(`chipwise-job:${job.sha}`);
+  } catch { /* private window or storage off: the job file still works */ }
+}
+
+function changesFrom(file) {
+  const changes = {}, fingerprints = {};
+  for (const [id, entry] of Object.entries(file?.operations || {})) {
+    if (entry?.changes && Object.keys(entry.changes).length) { changes[id] = entry.changes; fingerprints[id] = entry.fingerprint; }
+  }
+  return { changes, fingerprints };
+}
+
+// After a file opens with changes from before: any whose operation is not the same any more are
+// dropped, and said so.
+function checkFingerprints() {
+  if (!job.fingerprints) return;
+  const dropped = [];
+  for (const [id, print] of Object.entries(job.fingerprints)) {
+    const op = model.operations.get(id);
+    if (job.changes[id] && (!op || (print && fingerprint(op) !== print))) { dropped.push(id); delete job.changes[id]; }
+  }
+  job.fingerprints = null;
+  if (dropped.length) {
+    showBanner(`${plural(dropped.length, "saved change")} no longer match${dropped.length === 1 ? "es" : ""} an operation of this part and ${dropped.length === 1 ? "was" : "were"} left out: ${dropped.join(", ")}.`, "warn");
+    job.undo = []; job.redo = [];
+    replan();
+  }
+}
+
+function saveJob() {
+  if (!model) return;
+  const stem = model.data.name.replace(/\.[^.]*$/, "");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(jobFile(), null, 2)], { type: "application/json" }));
+  link.download = `${stem}.job.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+async function openJob(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { showBanner(`${file.name} is not a job file.`); return; }
+  if (data?.format !== "chipwise-job") { showBanner(`${file.name} is not a job file.`); return; }
+  if (!model) { showBanner("Open the STEP file first, then its job."); return; }
+  const { changes, fingerprints } = changesFrom(data);
+  if (data.step?.sha256 && data.step.sha256 !== job.sha) showBanner(`${file.name} was saved for a different version of ${data.step.name || "the part"}: changes that no longer match an operation are left out.`, "warn");
+  job.fingerprints = fingerprints;
+  commit(changes);
+}
+
+// ------------------------------------------------------------------------------------------
+// Loading a part
+// ------------------------------------------------------------------------------------------
 
 // specify-core, step2cam and camlib all run in this worker, in the visitor's browser.
 const worker = new Worker("worker.js", { type: "module" });
-let job = 0;
+let request = 0;
+let opening = false;
 
-function run(name, bytes) {
-  const id = ++job;
+async function run(name, bytes) {
+  const id = ++request;
   $("busy").hidden = false;
   showBanner("");
-  worker.postMessage({ id, name, bytes }, [bytes]);
+  // The changes kept for this file, if any, go with its first plan.
+  // crypto.subtle is only there on https or localhost; elsewhere changes are not kept.
+  const sha = crypto.subtle ? [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("") : null;
+  const kept = changesFrom(sha && storedJob(sha));
+  job = { sha, changes: kept.changes, fingerprints: kept.fingerprints, undo: [], redo: [] };
+  engineValues.clear();
+  opening = true;
+  worker.postMessage({ id, name, bytes, overrides: job.changes }, [bytes]);
 }
 
 worker.onmessage = ({ data: { id, data, error } }) => {
-  if (id !== job) return;  // a newer file was opened meanwhile
+  if (id !== request) return;  // a newer file or change was sent meanwhile
   $("busy").hidden = true;
+  regenerating = false;
+  document.querySelector(".app").classList.remove("replanning");
   if (error) {
     console.error(error);
     showBanner(`Could not process that file: ${error}`);
     return;
   }
-  show(data);
+  const fresh = opening;
+  opening = false;
+  show(data, !fresh);
+  if (fresh && Object.keys(job.changes).length) showBanner(`Your changes to ${plural(Object.keys(job.changes).length, "operation")} from last time are back. Reset them from the operation's inspector.`, "info");
+  checkFingerprints();
 };
 worker.onerror = (event) => {
   $("busy").hidden = true;
@@ -1307,6 +1578,7 @@ worker.onerror = (event) => {
 };
 
 async function openFile(file) {
+  if (/\.json$/i.test(file.name)) return openJob(file);
   run(file.name, await file.arrayBuffer());
 }
 
@@ -1324,6 +1596,9 @@ window.addEventListener("drop", (event) => {
 });
 for (const b of document.querySelectorAll(".stages [data-stage]")) b.addEventListener("click", () => setStage(b.dataset.stage));
 $("to-post").addEventListener("click", () => setStage("post"));
+$("undo").addEventListener("click", undo);
+$("redo").addEventListener("click", redo);
+$("save-job").addEventListener("click", saveJob);
 $("play").addEventListener("click", () => setPlaying(!playing));
 $("scrub").addEventListener("input", (event) => { setPlaying(false); seek(event.target.value / 1000 * model.total); });
 $("code-toggle").addEventListener("click", () => { codeOpen[stage] = !codeOpen[stage]; applyCodeOpen(); });
@@ -1342,7 +1617,10 @@ $("code").addEventListener("pointermove", (event) => {
 $("code").addEventListener("pointerleave", () => setFocusQuiet(null));
 for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click", () => presetCamera(b.dataset.view));
 window.addEventListener("keydown", (event) => {
-  if (event.target.closest("input, textarea, select") || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.target.closest("input, textarea, select")) return;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") { event.preventDefault(); if (event.shiftKey) redo(); else undo(); return; }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "y") { event.preventDefault(); redo(); return; }
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
   if (/^[1-5]$/.test(event.key)) setStage(STAGES[Number(event.key) - 1]);
   else if (event.key === " " && model) { event.preventDefault(); setPlaying(!playing); }
   else if (event.key === "Escape") select(null);
@@ -1356,5 +1634,6 @@ function setFocusQuiet(key) {
 }
 
 initView();
+updateJobButtons();
 setStage(stage);
 fetch("plate.step").then((r) => r.arrayBuffer()).then((bytes) => run("plate.step", bytes));

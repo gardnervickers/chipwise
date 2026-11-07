@@ -28,7 +28,10 @@
       <button type="button" role="tab" data-stage="post"><span class="n">5</span>Post</button>
     </nav>
     <div class="actions">
-      <label class="btn open">Open STEP<input id="file" type="file" accept=".step,.stp,.STEP,.STP"></label>
+      <button type="button" id="undo" class="btn" title="Undo (Ctrl+Z)" disabled>Undo</button>
+      <button type="button" id="redo" class="btn" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
+      <label class="btn open" title="Open a STEP file, or a job saved for the open one">Open<input id="file" type="file" accept=".step,.stp,.STEP,.STP,.json"></label>
+      <button type="button" id="save-job" class="btn" title="Save your changes as a job file, to open with the STEP file later">Save job</button>
       <button type="button" id="to-post" class="btn primary">Save G-code</button>
     </div>
   </header>
