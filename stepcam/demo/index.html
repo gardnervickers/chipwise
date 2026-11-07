@@ -69,7 +69,10 @@
   <footer class="timeline">
     <button type="button" id="play" class="btn primary">Play</button>
     <div class="scrub">
-      <div id="segments" class="segments" role="group" aria-label="Operations, in program order"></div>
+      <div class="lane">
+        <div id="segments" class="segments" role="group" aria-label="Operations, in program order"></div>
+        <div id="markers" class="markers" role="group" aria-label="Problems found in the program"></div>
+      </div>
       <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Program position">
     </div>
     <div id="status" class="status" aria-live="off"></div>

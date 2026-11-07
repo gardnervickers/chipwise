@@ -17,7 +17,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
-import { StockSim } from "./sim.js";
+import { StockSim, ON_SIZE_MM, GOUGE_MM } from "./sim.js";
 
 const $ = (id) => document.getElementById(id);
 const FACING = "#a6b0be", ROUGHING = "#e7ebf0", RAPID = "#59626f", BODY = "#8d97a6", UNPLANNED = "#6b7482";
@@ -44,6 +44,7 @@ let focusKey = null;     // what is hovered: a feature, operation or setup key
 let pinKey = null;       // what is selected
 let time = 0;            // playhead, in compressed machining seconds
 let playing = false;
+let simColor = "left";   // the simulated stock: "left" against the part, or "op" by operation
 let codeOpen = { part: false, setups: false, operations: false, simulate: true, post: true };
 // The job: what was changed on the page, by operation id. Everything else follows step2cam.
 // `setup` holds the stock and setup choices that differ from the library's, and the material.
@@ -392,6 +393,7 @@ function initView() {
     if (downAt && Math.hypot(event.clientX - downAt[0], event.clientY - downAt[1]) < 4) select(pick(event, false));
   });
   new ResizeObserver(resizeView).observe(host);
+  new ResizeObserver(() => drawMarkers()).observe($("segments"));
 }
 
 function featureOfFace(face) {
@@ -568,9 +570,107 @@ function ensureSim() {
   const box = model.bounds.stock;
   const colors = [...model.operations.values()].map((op) => [op.id, op.color]);
   view.sim = new StockSim({ min: box.min.toArray(), max: box.max.toArray() }, colors);
+  view.sim.setTarget(model.data.mesh.positions, model.data.mesh.indices);
+  view.sim.colorMode = simColor;
   view.scene.add(view.sim.mesh);
   view.simDirty = true;
   return view.sim;
+}
+
+// ------------------------------------------------------------------------------------------
+// The problem scan: the whole program run once on a stock of its own, a slice at a time so the
+// page stays live. It finds feed moves that cut into the part and rapids that go into stock.
+// ------------------------------------------------------------------------------------------
+
+const RAPID_MM = 0.05;
+let scanToken = 0;
+
+function scanProblems(m) {
+  const token = ++scanToken;
+  m.problems = null;
+  m.scanned = 0;
+  if (!m.bounds.stock || !m.segments.length) { m.problems = []; return; }
+  const box = m.bounds.stock;
+  const sim = new StockSim({ min: box.min.toArray(), max: box.max.toArray() }, [], { headless: true });
+  sim.setTarget(m.data.mesh.positions, m.data.mesh.indices);
+  const found = [];
+  const p = m.positions;
+  let k = 0;
+  const note = (kind, s, depth) => {
+    const last = found[found.length - 1];
+    if (last && last.kind === kind && last.op === s.op && last.lastSegment >= k - 50) {
+      last.count++; last.depth = Math.max(last.depth, depth); last.lastSegment = k;
+      return;
+    }
+    found.push({ kind, op: s.op, segment: k, lastSegment: k, line: s.line, depth, count: 1 });
+  };
+  const slice = () => {
+    if (token !== scanToken) return;
+    const stop = performance.now() + 12;
+    for (; k < m.segments.length && performance.now() < stop; k++) {
+      const s = m.segments[k];
+      const up = s.setup.rotation[2];
+      if (s.rapid) {
+        const at = 6 * k;
+        const depth = sim.intrudes([p[at], p[at + 1], p[at + 2]], [p[at + 3], p[at + 4], p[at + 5]], s.tool, up);
+        if (depth > RAPID_MM) note("rapid", s, depth);
+      } else {
+        sim.gouge = 0;
+        sim.cutSegment(s, p, k, 1);
+        if (sim.gouge > 0) note("gouge", s, sim.gouge);
+      }
+    }
+    m.scanned = k / m.segments.length;
+    if (k < m.segments.length) { setTimeout(slice, 0); return; }
+    m.problems = found;
+    m.finalStock = sim.tally();
+    if (model !== m) return;
+    drawMarkers();
+    buildTree();
+    if (!pinKey) buildInspector();
+  };
+  setTimeout(slice, 0);
+}
+
+const problemText = (p) => p.kind === "gouge"
+  ? `Cuts ${num(p.depth, 2)} mm into the part`
+  : `Rapid ${num(p.depth, 2)} mm into stock`;
+
+function drawMarkers() {
+  const host = $("markers");
+  host.replaceChildren();
+  if (!model?.problems?.length || !model.total) return;
+  const lane = $("segments");
+  const width = lane.clientWidth || 1;
+  const els = new Map([...lane.querySelectorAll(".segment")].map((el) => [el.dataset.key, el]));
+  model.problems.forEach((p, n) => {
+    const el = els.get(p.op);
+    const s = model.segments[p.segment];
+    let x;
+    if (el) {
+      const f = Math.max(0, Math.min(1, (s.end - Number(el.dataset.start)) / Number(el.dataset.span)));
+      x = el.offsetLeft + f * el.offsetWidth;
+    } else {
+      x = s.end / model.total * width;
+    }
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `marker ${p.kind}`;
+    b.style.left = `${(x / width) * 100}%`;
+    b.title = `${problemText(p)}: ${nameOf(p.op)}, line ${p.line + 1}${p.count > 1 ? ` (${p.count} moves)` : ""}`;
+    b.setAttribute("aria-label", b.title);
+    b.addEventListener("click", () => goToProblem(n));
+    host.append(b);
+  });
+}
+
+function goToProblem(n) {
+  const p = model.problems?.[n];
+  if (!p) return;
+  setPlaying(false);
+  if (stage !== "simulate") setStage("simulate");
+  seek(model.segments[p.segment].end);
+  select(p.op);
 }
 
 function applyLayers() {
@@ -796,6 +896,7 @@ function checksOf(m) {
     if (!op.time) out.push({ level: "bad", text: "No toolpath was made for this operation.", key: op.id });
     for (const note of op.notes) out.push({ level: "warn", text: note, key: op.id });
   }
+  for (const p of m.problems || []) out.push({ level: "warn", text: `${problemText(p)} at line ${p.line + 1}${p.count > 1 ? ` (${p.count} moves)` : ""}`, key: p.op });
   for (const w of m.data.plan.warnings) out.push({ level: "warn", text: w });
   for (const g of m.general) out.push({ level: "warn", text: g });
   for (const f of m.features.values()) if (f.status === "not-cut" && f.skipped) out.push({ level: "warn", text: `Not cut: ${f.skipped}`, key: f.id });
@@ -844,6 +945,8 @@ function buildInspector() {
   host.innerHTML = html;
   for (const el of host.querySelectorAll("[data-select]")) el.addEventListener("click", () => select(el.dataset.select));
   for (const el of host.querySelectorAll("[data-save]")) el.addEventListener("click", () => saveProgram(el.dataset.save));
+  for (const el of host.querySelectorAll("[data-problem]")) el.addEventListener("click", () => goToProblem(Number(el.dataset.problem)));
+  for (const el of host.querySelectorAll("[data-sim-color]")) el.addEventListener("click", () => setSimColor(el.dataset.simColor));
   for (const input of host.querySelectorAll("[data-plan]")) {
     const fallback = PLAN_EDITS.find((e) => e.key === input.dataset.plan).fallback;
     const check = () => {
@@ -1117,11 +1220,41 @@ function summarySimulate() {
     field("Position", s ? `${describeTime(s.machining)} · line ${s.line + 1}` : "–"),
     field("Now cutting", s ? nameOf(s.feature || s.op) : "–"),
   ].join("");
-  const side = view.sim?.skippedSide ? notes(["Setups from a side are not simulated yet: the stock shows only top and bottom setups."]) : "";
-  return head("Simulation", "Stock removal from every feed move, coloured by operation")
+  const side = view.sim?.skippedSide || model.segments.some((sg) => Math.abs(sg.setup.rotation[2][2]) < 0.5)
+    ? notes(["Setups from a side are not simulated yet: the stock shows only top and bottom setups."]) : "";
+  const modes = [["left", "What's left"], ["op", "By operation"]].map(([v, label]) =>
+    `<button type="button" class="seg-btn" data-sim-color="${v}" aria-pressed="${simColor === v}">${label}</button>`).join("");
+  const legend = simColor === "left"
+    ? `<div class="legend"><span><i style="background:#3fbf6f"></i>On size (±${ON_SIZE_MM} mm)</span><span><i style="background:linear-gradient(90deg,#6fa8dc,#2251c7)"></i>Stock left, to 2 mm+</span><span><i style="background:#ff4d4d"></i>Into the part</span></div>`
+    : `<div class="legend"><span>Each cut face takes its operation's colour.</span></div>`;
+  return head("Simulation", "Stock removal from every feed move")
     + side
+    + section("Stock colour", `<div class="seg-group" role="group" aria-label="Stock colour">${modes}</div>${legend}`)
+    + section("Problems", problemList(), "whole program")
+    + finalStock()
     + section("Playback", body)
-    + `<p class="later">Space plays and pauses. Click an operation on the timeline to jump to it. Collision and gouge markers come later.</p>`;
+    + `<p class="later">Space plays and pauses. Click an operation or a marker on the timeline to jump to it.</p>`;
+}
+
+function problemList() {
+  if (!model.problems) return `<div class="empty">Checking the program… ${Math.round((model.scanned || 0) * 100)}%</div>`;
+  if (!model.problems.length) return `<div class="note good">No feed move cuts more than ${GOUGE_MM} mm into the part, and no rapid goes into stock.</div>`;
+  return model.problems.map((p, n) => `<button type="button" class="row problem" data-problem="${n}">
+      <span class="dot ${p.kind === "rapid" ? "bad" : "warn"}"></span>
+      <span class="grow"><span class="name">${escapeHtml(problemText(p))}</span><span class="detail">${escapeHtml(nameOf(p.op))} · line ${p.line + 1}${p.count > 1 ? ` · ${p.count} moves` : ""}</span></span></button>`).join("");
+}
+
+function finalStock() {
+  const t = model.finalStock;
+  if (!t) return "";
+  const pct = (v) => `${Math.round(v * 100)}%`;
+  const say = (x) => {
+    const parts = [`${pct(x.size)} on size`];
+    if (x.left) parts.push(`${pct(x.left)} up to ${num(x.most, 1)} mm left`);
+    if (x.gouged) parts.push(`${pct(x.gouged)} cut in`);
+    return parts.join(" · ");
+  };
+  return section("At the end", field("Top", say(t.top), "simulated") + field("Bottom", say(t.bottom), "simulated"), "walls not counted");
 }
 
 function summaryPost() {
@@ -1166,6 +1299,13 @@ function saveProgram(setupId) {
   link.download = `${stem}-${program.setup}.nc`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function setSimColor(mode) {
+  simColor = mode;
+  if (view.sim) { view.sim.colorMode = mode; view.sim.dirty = true; view.simDirty = true; }
+  buildInspector();
+  draw();
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1417,6 +1557,8 @@ function show(data, keep = false) {
   $("to-post").textContent = errors ? `Save G-code · ${plural(errors, "error")}` : "Save G-code";
   showModel(model);
   buildTimeline(model);
+  scanProblems(model);
+  drawMarkers();
   $("code-spacer").style.height = `${model.lines.length * ROW_HEIGHT}px`;
   if (!before) $("code").scrollTop = 0;
   const camera = before && { position: view.camera.position.clone(), up: view.camera.up.clone(), zoom: view.camera.zoom, top: view.camera.top, bottom: view.camera.bottom, target: view.controls.target.clone() };
