@@ -13,7 +13,12 @@ This is our copy of [pzfreo/step2cam](https://github.com/pzfreo/step2cam) (Apach
 - **Planning options in the tool library** (`"plan"`: `margin`, `top_stock`, `bottom_stock`,
   `skin`, `second_side`), read by `rust/src/lib.rs`.
 - **Cutting simulation** (`demo/sim.js`): stock as top and bottom height fields, cut by every
-  feed move. Exact for top and bottom setups; side setups are not simulated.
+  feed move, shown in the Simulate stage. Exact for top and bottom setups; side setups are not
+  simulated.
+- **The page** (`demo/`): one workspace in five stages (Part, Setups, Operations, Simulate,
+  Post), with a job tree, one three.js viewport with layers, an inspector and a timeline. Keys 1
+  to 5 switch stage, space plays, Escape clears the selection. Values are read-only for now;
+  the redesign plan is https://claude.ai/artifact/7zNVpxNxixPEcM7coZucgN.
 - `wasm-opt` is off in `rust/Cargo.toml` (binaryen's download is blocked in our cloud sandbox).
 
 Send fixes that are not chipwise-specific upstream.

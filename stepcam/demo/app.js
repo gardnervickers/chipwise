@@ -1,41 +1,70 @@
-// The step2cam demo page. Draws what worker.js returns: features on the left in
-// three-cad-viewer, the posted G-code on the right in three.js, both in model coordinates and
-// one camera, with features, operations, toolpaths and G-code lines linked to each other.
+// The STEP to CAM page. worker.js recognises features (specify-core), plans them (step2cam) and
+// makes and posts the toolpaths (camlib); this file draws the result as one workspace:
+//
+//   top bar      file, the five stages (Part, Setups, Operations, Simulate, Post), Save
+//   job tree     left: what the stage is about (features, setups, operations, checks)
+//   viewport     one three.js view: part, stock, toolpaths, setup axes, the stock simulation
+//   inspector    right: whatever is selected, or a summary of the stage
+//   timeline     bottom: playback across the operations, with the G-code drawer beside it
+//
+// Features, operations, setups, toolpath segments and G-code lines are all linked: hovering one
+// lights the others, clicking one selects it everywhere. Nothing is editable yet; every value
+// is the engine's, and the inspector says so.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
-import { Display, Viewer } from "three-cad-viewer";
+import { StockSim } from "./sim.js";
 
 const $ = (id) => document.getElementById(id);
 const FACING = "#a6b0be", ROUGHING = "#e7ebf0", RAPID = "#59626f", BODY = "#8d97a6", UNPLANNED = "#6b7482";
+const COVERED = "#b9c2cf", SKIPPED = "#ffb020";
 const PALETTE = ["#2dd4bf", "#5aa9ff", "#ffb020", "#f472b6", "#a78bfa", "#a3e635", "#fb7185", "#38bdf8"];
 const PLAYBACK_SECONDS = 45;
 const ROW_HEIGHT = 20;
+const STAGES = ["part", "setups", "operations", "simulate", "post"];
+
+// What each stage shows by default. The layer buttons change these for the current stage only.
+const STAGE_LAYERS = {
+  part: { part: true, stock: false, paths: false, rapids: false, axes: false, sim: false },
+  setups: { part: true, stock: true, paths: false, rapids: false, axes: true, sim: false },
+  operations: { part: true, stock: false, paths: true, rapids: true, axes: false, sim: false },
+  simulate: { part: false, stock: false, paths: false, rapids: false, axes: false, sim: true },
+  post: { part: true, stock: false, paths: true, rapids: true, axes: true, sim: false },
+};
+const LAYER_NAMES = { part: "Part", stock: "Stock", paths: "Toolpaths", rapids: "Rapids", axes: "Setup axes", sim: "Stock sim" };
 
 let model = null;        // the current part, see buildModel
-let focusKey = null;     // what is hovered: a feature id or an operation id
-let pinKey = null;       // what was clicked
-let time = 0;            // playhead, in estimated machining seconds
+let stage = "operations";
+let layers = structuredClone(STAGE_LAYERS);
+let focusKey = null;     // what is hovered: a feature, operation or setup key
+let pinKey = null;       // what is selected
+let time = 0;            // playhead, in compressed machining seconds
 let playing = false;
+let codeOpen = { part: false, setups: false, operations: false, simulate: true, post: true };
 
 // ------------------------------------------------------------------------------------------
 // The data: operations, features and the parsed G-code
 // ------------------------------------------------------------------------------------------
 
+const setupKey = (id) => `setup:${id}`;
+const sentence = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
 function buildModel(data) {
-  const operations = new Map(), features = new Map();
+  const operations = new Map(), features = new Map(), setups = new Map();
   for (const f of data.analysis.features) {
     if (f.family !== "hole_patterns") features.set(f.id, { ...f, operations: [], color: UNPLANNED });
   }
   let next = 0;
   for (const setup of data.plan.setups) {
+    setups.set(setupKey(setup.id), { ...setup, key: setupKey(setup.id), operations: [], time: 0 });
     setup.operations.forEach((op, n) => {
       const id = `${setup.id}-${n + 1}-${op.kind}`;
       const color = op.kind === "facing" ? FACING : op.kind === "roughing" ? ROUGHING : PALETTE[next++ % PALETTE.length];
-      operations.set(id, { ...op, id, setup, color, name: operationName(op, setup, data.plan), time: 0 });
+      operations.set(id, { ...op, id, setup, color, name: operationName(op, setup, data.plan), time: 0, notes: [], feeds: new Map(), rpm: null, tool: null });
+      setups.get(setupKey(setup.id)).operations.push(id);
       for (const fid of op.features || []) {
         const feature = features.get(fid);
         if (!feature) continue;
@@ -45,16 +74,28 @@ function buildModel(data) {
     });
   }
   const skipped = new Map(data.plan.skipped.map((s) => [s.feature, s.reason]));
-  for (const f of features.values()) f.skipped = skipped.get(f.id);
   const covered = new Set(data.plan.covered_by_roughing);
-  for (const f of features.values()) f.covered = covered.has(f.id);
+  for (const f of features.values()) {
+    f.skipped = skipped.get(f.id);
+    f.covered = covered.has(f.id);
+    f.status = f.operations.length ? "cut" : f.covered ? "covered" : "not-cut";
+  }
+  // step2cam's notes name the operation they are about.
+  const general = [];
+  for (const line of data.log) {
+    const m = line.match(/^note: ([\w-]+): (.*)$/);
+    if (m && operations.has(m[1])) operations.get(m[1]).notes.push(sentence(m[2]));
+    else if (line.startsWith("note: ")) general.push(sentence(line.slice(6)));
+  }
 
   const path = parseProgram(data, operations);
-  const m = { data, operations, features, ...path };
+  const m = { data, operations, features, setups, general, ...path };
   for (const line of m.lines) {
     if (line.op && line.seconds) operations.get(line.op).time += line.seconds;
   }
+  for (const op of operations.values()) setups.get(setupKey(op.setup.id)).time += op.time;
   compressTimeline(m);
+  m.bounds = boundsOf(m);
   return m;
 }
 
@@ -106,7 +147,7 @@ function parseProgram(data, operations) {
 
   for (const program of data.programs) {
     const setup = data.plan.setups.find((s) => s.id === program.setup);
-    let motion = 0, plane = PLANES[17], mode = null, feed = 0, pos = null, tool = null, pending = null;
+    let motion = 0, plane = PLANES[17], mode = null, feed = 0, pos = null, tool = null, pending = null, rpm = null;
     const ranges = program.operations;
     for (const text of program.nc.split("\n")) {
       if (!text.trim()) continue;
@@ -125,14 +166,17 @@ function parseProgram(data, operations) {
       }
       if (words.T != null) pending = words.T;
       if (words.F != null) feed = words.F;
+      if (words.S != null) rpm = words.S;
       const isMotion = codes.some((c) => ["G0", "G1", "G2", "G3"].includes(c));
       const range = ranges.find((r) => motion < r.end && motion >= r.start);
       line.op = range ? range.id : null;
       if (!isMotion) continue;
       motion += 1;
+      const op = range && operations.get(range.id);
+      if (op) { op.tool ??= tool; op.rpm ??= rpm; }
 
       const target = [words.X ?? pos?.[0] ?? 0, words.Y ?? pos?.[1] ?? 0, words.Z ?? pos?.[2] ?? 0];
-      line.feature = range ? nearestFeature(operations.get(range.id), target) : null;
+      line.feature = range ? nearestFeature(op, target) : null;
       line.rapid = mode === 0;
       if (pos) {
         const pts = mode === 2 || mode === 3 ? arcPoints(pos, target, words, plane, mode) : [target];
@@ -149,6 +193,7 @@ function parseProgram(data, operations) {
         }
         line.seconds = length / rate * 60;
         line.last = segments.length - 1;
+        if (op && !line.rapid && feed) op.feeds.set(feed, (op.feeds.get(feed) || 0) + length);
       }
       pos = target;
     }
@@ -189,58 +234,241 @@ function arcPoints(from, to, words, plane, mode) {
   return pts;
 }
 
+// The stock in model coordinates: the box through the corners of the first setup's stock.
+function stockBox(m) {
+  const setup = m.data.plan.setups.find((s) => s.zero === "stock") || m.data.plan.setups[0];
+  if (!setup?.stock) return null;
+  const box = new THREE.Box3();
+  const { min, max } = setup.stock;
+  for (const x of [min[0], max[0]]) for (const y of [min[1], max[1]]) for (const z of [min[2], max[2]]) {
+    box.expandByPoint(new THREE.Vector3(...toModel(setup, [x, y, z])));
+  }
+  return box;
+}
+
+function boundsOf(m) {
+  const [lo, hi] = m.data.mesh.bbox;
+  const part = new THREE.Box3(new THREE.Vector3(...lo), new THREE.Vector3(...hi));
+  const all = part.clone();
+  const stock = stockBox(m);
+  if (stock) all.union(stock);
+  const p = m.positions;
+  for (let i = 0; i < p.length; i += 3) all.expandByPoint(new THREE.Vector3(p[i], p[i + 1], p[i + 2]));
+  return { part, stock, all };
+}
+
 // ------------------------------------------------------------------------------------------
-// Left: the part in three-cad-viewer, one leaf per feature
+// Names and numbers
 // ------------------------------------------------------------------------------------------
 
-const ROOT = "Part";
-let cadDisplay = null, viewer = null, syncing = false;
-let leafByFeature = new Map(), featureByLeaf = new Map();
+const describeTime = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const num = (v, digits = 2) => (v == null || Number.isNaN(v) ? "–" : String(Math.round(v * 10 ** digits) / 10 ** digits));
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-const leafName = (id) => id.replace(/[^\w-]/g, "_");
+function featureLabel(f) {
+  const r = f.record || {};
+  const kind = f.family === "holes" ? "Hole" : f.family.replace(/_/g, " ").replace(/s$/, "");
+  const size = r.diameter ? ` ⌀${num(r.diameter)}` : r.width ? ` ${num(r.width)} wide` : "";
+  const depth = r.bottom === "through" ? " through" : r.depth ? ` × ${num(r.depth)}` : "";
+  return `${kind[0].toUpperCase()}${kind.slice(1)}${size}${depth}`;
+}
+const featureShortId = (f) => f.id.split(":").pop();
 
-function shapeOfFaces(mesh, faceIds, edges) {
-  const vertices = [], normals = [], triangles = [], perFace = [];
-  for (const faceId of faceIds) {
-    const [start, count] = mesh.faces[faceId] || [0, 0];
-    if (!count) continue;
-    const remap = new Map();
-    const faceNormals = [];
+function nameOf(key) {
+  if (!model || !key) return "";
+  if (model.features.has(key)) { const f = model.features.get(key); return `${featureLabel(f)} (#${featureShortId(f)})`; }
+  if (model.operations.has(key)) return model.operations.get(key).name;
+  if (model.setups.has(key)) return `Setup ${model.setups.get(key).id}`;
+  return key;
+}
+
+function toolLabel(tool) {
+  if (!tool) return "–";
+  return `T${tool.number} ${tool.id} · ${toolType(tool)} ⌀${num(tool.diameter)}`;
+}
+const toolType = (tool) => (tool.type || "tool").replace(/_/g, " ");
+
+// The feed used over most of an operation's length, and the slowest (usually the plunge).
+function feedsOf(op) {
+  let main = null, most = -1, low = Infinity;
+  for (const [f, length] of op.feeds) {
+    if (length > most) { most = length; main = f; }
+    low = Math.min(low, f);
+  }
+  return { feed: main, plunge: Number.isFinite(low) && low !== main ? low : null };
+}
+
+function setupSide(setup) {
+  const up = setup.rotation[2];
+  const names = [[[0, 0, 1], "top"], [[0, 0, -1], "bottom"], [[0, -1, 0], "front"], [[0, 1, 0], "back"], [[1, 0, 0], "right"], [[-1, 0, 0], "left"]];
+  const hit = names.find(([v]) => v.every((x, i) => Math.abs(x - up[i]) < 1e-6));
+  return hit ? hit[1] : `along (${up.map((v) => num(v)).join(", ")})`;
+}
+
+// ------------------------------------------------------------------------------------------
+// The viewport: one three.js scene
+// ------------------------------------------------------------------------------------------
+
+const view = {
+  scene: null, renderer: null, camera: null, controls: null,
+  part: null, partColors: null, triFace: null, edges: null, stock: null, axes: null,
+  future: null, done: null, focus: null, tool: null, sim: null, simDirty: false,
+};
+
+function initView() {
+  const host = $("view");
+  view.renderer = new THREE.WebGLRenderer({ antialias: true });
+  view.renderer.setPixelRatio(devicePixelRatio);
+  view.renderer.setClearColor(0x12161c);
+  host.append(view.renderer.domElement);
+  view.scene = new THREE.Scene();
+  view.scene.add(new THREE.AmbientLight(0xffffff, 1.3));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+  sun.position.set(1, -1.5, 2.5);
+  view.scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.5);
+  fill.position.set(-1, 1, -1);
+  view.scene.add(fill);
+  view.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -100000, 100000);
+  view.camera.up.set(0, 0, 1);
+  view.controls = new OrbitControls(view.camera, view.renderer.domElement);
+  view.controls.enableDamping = false;
+  view.controls.zoomToCursor = true;
+  view.controls.addEventListener("change", draw);
+
+  const pointer = new THREE.Vector2(), ray = new THREE.Raycaster();
+  let queued = false, downAt = null;
+  // Hover finds features: facing and roughing lines cover the whole view and would light
+  // everywhere the pointer went. A click can also pick those operations from their toolpath.
+  const pick = (event, featuresOnly) => {
+    if (!model) return null;
+    const rect = view.renderer.domElement.getBoundingClientRect();
+    pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, -(event.clientY - rect.top) / rect.height * 2 + 1);
+    ray.setFromCamera(pointer, view.camera);
+    const pixels = event.pointerType === "touch" ? 12 : 4;
+    ray.params.Line.threshold = pixels * (view.camera.top - view.camera.bottom) / view.camera.zoom / rect.height;
+    if (view.part.visible) {
+      const hit = ray.intersectObject(view.part)[0];
+      const feature = hit && featureOfFace(view.triFace[hit.faceIndex]);
+      if (feature) return feature;
+      if (hit && featuresOnly) return null;
+    }
+    if (view.future.visible) {
+      const hits = ray.intersectObject(view.future)
+        .map((hit) => model.segments[Math.floor(hit.index / 2)])
+        .filter((segment) => segment && !segment.rapid);
+      const feature = hits.find((segment) => segment.feature);
+      if (feature) return feature.feature;
+      if (!featuresOnly && hits.length) return hits[0].op;
+    }
+    return null;
+  };
+  host.addEventListener("pointermove", (event) => {
+    if (event.buttons || queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      const key = pick(event, true);
+      setFocus(key);
+      const hover = $("hover");
+      hover.hidden = !key;
+      if (key) hover.textContent = nameOf(key);
+    });
+  });
+  host.addEventListener("pointerleave", () => { setFocus(null); $("hover").hidden = true; });
+  host.addEventListener("pointerdown", (event) => { downAt = [event.clientX, event.clientY]; });
+  host.addEventListener("pointerup", (event) => {
+    if (downAt && Math.hypot(event.clientX - downAt[0], event.clientY - downAt[1]) < 4) select(pick(event, false));
+  });
+  new ResizeObserver(resizeView).observe(host);
+}
+
+function featureOfFace(face) {
+  return model.faceFeature.get(face) ?? null;
+}
+
+function draw() {
+  if (!view.renderer || !view.focus) return;
+  if (view.sim && view.simDirty) { view.sim.update(); view.simDirty = false; }
+  view.focus.material.resolution.set(view.renderer.domElement.width / devicePixelRatio, view.renderer.domElement.height / devicePixelRatio);
+  view.renderer.render(view.scene, view.camera);
+}
+
+function resizeView() {
+  const box = $("view").getBoundingClientRect();
+  if (!box.width || !box.height) return;
+  view.renderer.setSize(box.width, box.height);
+  frameCamera();
+  draw();
+}
+
+// Keep the frustum's height and fit its width to the canvas.
+function frameCamera() {
+  const c = view.camera, box = $("view").getBoundingClientRect();
+  const half = (c.top - c.bottom) / 2 || 1, aspect = box.width / box.height || 1;
+  c.left = -half * aspect; c.right = half * aspect;
+  c.updateProjectionMatrix();
+}
+
+const VIEWS = { iso: [1, -1, 0.9], top: [0, -0.0001, 1], front: [0, -1, 0], right: [1, 0, 0] };
+
+function presetCamera(name) {
+  if (!model) return;
+  const box = layers[stage].paths ? model.bounds.all : (model.bounds.stock?.clone().union(model.bounds.part) ?? model.bounds.part);
+  const centre = box.getCenter(new THREE.Vector3()), radius = box.getSize(new THREE.Vector3()).length() / 2 || 1;
+  const dir = new THREE.Vector3(...VIEWS[name]).normalize();
+  const c = view.camera;
+  c.position.copy(centre).addScaledVector(dir, radius * 4);
+  c.up.set(0, 0, 1);
+  if (name === "top") c.up.set(0, 1, 0);
+  c.top = radius * 1.08; c.bottom = -radius * 1.08; c.zoom = 1;
+  frameCamera();
+  view.controls.target.copy(centre);
+  c.lookAt(centre);
+  view.controls.update();
+  draw();
+}
+
+// The part as one mesh, one colour per face, so features can be lit by recolouring.
+function buildPart(m) {
+  const mesh = m.data.mesh;
+  const pos = [], nor = [], triFace = [];
+  mesh.faces.forEach(([start, count], face) => {
+    const sums = new Map();
+    const tris = [];
     for (let t = start; t < start + count; t++) {
       const ids = [mesh.indices[3 * t], mesh.indices[3 * t + 1], mesh.indices[3 * t + 2]];
       const [p, q, r] = ids.map((i) => mesh.positions.slice(3 * i, 3 * i + 3));
       const u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]], v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
       const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
       for (const i of ids) {
-        if (!remap.has(i)) {
-          remap.set(i, vertices.length / 3);
-          vertices.push(...mesh.positions.slice(3 * i, 3 * i + 3));
-          faceNormals.push([0, 0, 0]);
-          normals.push(0, 0, 0);
-        }
-        const k = remap.get(i), base = vertices.length / 3 - faceNormals.length;
-        const sum = faceNormals[k - base];
-        sum[0] += n[0]; sum[1] += n[1]; sum[2] += n[2];
-        triangles.push(k);
+        const s = sums.get(i) || [0, 0, 0];
+        s[0] += n[0]; s[1] += n[1]; s[2] += n[2];
+        sums.set(i, s);
       }
+      tris.push(ids);
     }
-    const base = vertices.length / 3 - faceNormals.length;
-    faceNormals.forEach((n, i) => {
-      const len = Math.hypot(...n) || 1;
-      normals[3 * (base + i)] = n[0] / len;
-      normals[3 * (base + i) + 1] = n[1] / len;
-      normals[3 * (base + i) + 2] = n[2] / len;
-    });
-    perFace.push(count);
-  }
-  return {
-    vertices, normals, triangles, edges,
-    obj_vertices: [],
-    face_types: perFace.map(() => 0),
-    edge_types: Array(edges.length / 6).fill(0),
-    triangles_per_face: perFace,
-    segments_per_edge: Array(edges.length / 6).fill(1),
-  };
+    for (const ids of tris) {
+      for (const i of ids) {
+        pos.push(mesh.positions[3 * i], mesh.positions[3 * i + 1], mesh.positions[3 * i + 2]);
+        const s = sums.get(i), len = Math.hypot(...s) || 1;
+        nor.push(s[0] / len, s[1] / len, s[2] / len);
+      }
+      triFace.push(face);
+    }
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(nor), 3));
+  view.partColors = new THREE.BufferAttribute(new Float32Array(pos.length / 3 * 4), 4);
+  geometry.setAttribute("color", view.partColors);
+  view.triFace = triFace;
+  m.faceFeature = new Map();
+  for (const f of m.features.values()) for (const face of f.faces || []) if (!m.faceFeature.has(face)) m.faceFeature.set(face, f.id);
+  return new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({
+    vertexColors: true, transparent: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+  }));
 }
 
 function edgeSegments(mesh) {
@@ -251,268 +479,52 @@ function edgeSegments(mesh) {
   return out;
 }
 
-const LOC = [[0, 0, 0], [0, 0, 0, 1]];
-
-function leaf(parent, name, shape, color, hasEdges) {
-  return {
-    version: 3, id: `${parent}/${name}`, name, type: "shapes", subtype: "solid", shape,
-    state: [1, hasEdges ? 1 : 3], color, alpha: 1, texture: null, loc: LOC, renderback: false, accuracy: null, bb: null,
-  };
-}
-
-function buildShapes(m) {
-  const mesh = m.data.mesh;
-  leafByFeature = new Map();
-  featureByLeaf = new Map();
-  const rootId = `/${ROOT}`;
-  const used = new Set(), parts = [];
-  for (const f of m.features.values()) {
-    const faces = (f.faces || []).filter((i) => !used.has(i));
-    if (!faces.length) continue;
-    faces.forEach((i) => used.add(i));
-    const name = leafName(f.id);
-    parts.push(leaf(rootId, name, shapeOfFaces(mesh, faces, []), f.color, false));
-    leafByFeature.set(f.id, `${rootId}/${name}`);
-    featureByLeaf.set(name, f.id);
-  }
-  const rest = mesh.faces.map((_, i) => i).filter((i) => !used.has(i));
-  parts.unshift(leaf(rootId, "Body", shapeOfFaces(mesh, rest, edgeSegments(mesh)), BODY, true));
-  const [lo, hi] = mesh.bbox;
-  return {
-    version: 3, id: rootId, name: ROOT, loc: LOC, normal_len: 0, parts,
-    bb: { xmin: lo[0], ymin: lo[1], zmin: lo[2], xmax: hi[0], ymax: hi[1], zmax: hi[2] },
-  };
-}
-
-function showPart(m) {
-  const box = $("cad").parentElement.getBoundingClientRect();
-  const size = { cadWidth: Math.floor(box.width), height: Math.floor(box.height), treeWidth: 0 };
-  if (!cadDisplay) {
-    cadDisplay = new Display($("cad"), {
-      ...size, theme: "dark", glass: true, tools: false, measureTools: false, selectTool: false,
-      explodeTool: false, zebraTool: false, studioTool: false, pinning: false,
+// An arrow per setup axis at its zero, and the setup's name beside it.
+function buildAxes(m) {
+  const group = new THREE.Group();
+  const size = m.bounds.part.getSize(new THREE.Vector3()).length() * 0.16;
+  for (const setup of m.data.plan.setups) {
+    const origin = new THREE.Vector3(...setup.origin_model);
+    [0xff6b6b, 0x4ade80, 0x5aa9ff].forEach((color, i) => {
+      const dir = new THREE.Vector3(...setup.rotation[i]);
+      const arrow = new THREE.ArrowHelper(dir, origin, size, color, size * 0.18, size * 0.1);
+      arrow.line.material.depthTest = false; arrow.cone.material.depthTest = false;
+      arrow.renderOrder = 10;
+      group.add(arrow);
     });
-    viewer = new Viewer(cadDisplay, size, onCadChange);
-  } else {
-    viewer.clear();
+    const canvas = document.createElement("canvas");
+    canvas.width = 256; canvas.height = 64;
+    const g = canvas.getContext("2d");
+    g.font = "500 34px 'IBM Plex Sans', sans-serif";
+    g.fillStyle = "#e7ebf0";
+    g.fillText(setup.id, 8, 44);
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false }));
+    sprite.scale.set(size * 1.6, size * 0.4, 1);
+    sprite.position.copy(origin).addScaledVector(new THREE.Vector3(...setup.rotation[2]), size * 1.25);
+    sprite.renderOrder = 11;
+    group.add(sprite);
   }
-  viewer.render(buildShapes(m), {
-    ambientIntensity: 1.1, directIntensity: 1.2, metalness: 0.3, roughness: 0.65,
-    edgeColor: 0x20262e, defaultOpacity: 0.5, normalLen: 0,
-  }, { target: [...centre(m)], up: "Z", ortho: true, control: "orbit", axes: false, axes0: false, grid: [false, false, false] });
-  viewer.setTheme("dark");
-  fitCadMarker(box.width);
-  viewer.presetCamera("iso", fitZoom(m));
+  return group;
 }
 
-// three-cad-viewer frames the part; the toolpaths go past it, so both views start zoomed out
-// far enough to show them.
-function fitZoom(m) {
-  const [lo, hi] = m.data.mesh.bbox;
-  const c = centre(m), part = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
-  let reach = part;
-  for (let i = 0; i < m.positions.length; i += 3) {
-    reach = Math.max(reach, Math.hypot(m.positions[i] - c[0], m.positions[i + 1] - c[1], m.positions[i + 2] - c[2]));
+function showModel(m) {
+  for (const key of ["part", "edges", "stock", "axes", "future", "done", "focus", "tool"]) {
+    if (view[key]) { view.scene.remove(view[key]); view[key] = null; }
   }
-  return part / reach;
-}
+  if (view.sim) { view.scene.remove(view.sim.mesh); view.sim.dispose(); view.sim = null; }
 
-function centre(m) {
-  const [lo, hi] = m.data.mesh.bbox;
-  return [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
-}
-
-function onCadChange(change) {
-  if (change.position || change.quaternion || change.zoom || change.target) copyCameraFromCad();
-}
-
-// The feature under the pointer, from three-cad-viewer's own hover pick.
-function featureUnderPointer() {
-  const info = viewer?.lastObject?.info;
-  const path = info?.solidPath ?? info?.path ?? "";
-  for (const part of path.split("/").reverse()) {
-    if (featureByLeaf.has(part)) return featureByLeaf.get(part);
-  }
-  return null;
-}
-
-let hoverInCad = false;
-function initCadLinks() {
-  const host = $("cad");
-  let queued = false, downAt = null;
-  host.addEventListener("pointermove", (event) => {
-    if (event.pointerType === "touch" || event.buttons || queued) return;
-    queued = true;
-    // The viewer's own hover pick is debounced, so read its answer a moment later.
-    hoverInCad = true;
-    setTimeout(() => {
-      queued = false;
-      if (hoverInCad) setFocus(featureUnderPointer());
-    }, 80);
-  });
-  host.addEventListener("pointerleave", () => {
-    hoverInCad = false;
-    setFocus(null);
-    litCad = undefined;  // the viewer keeps its last hover lit until told otherwise
-    highlightCad();
-  });
-  host.addEventListener("pointerdown", (event) => { downAt = [event.clientX, event.clientY]; });
-  host.addEventListener("pointerup", (event) => {
-    if (!downAt || Math.hypot(event.clientX - downAt[0], event.clientY - downAt[1]) >= 4) return;
-    if (event.pointerType !== "touch") {
-      setPin(featureUnderPointer());
-      return;
-    }
-    setPin(featureAtTap(event));
-  });
-}
-
-// A touch has no hover for the viewer to have picked from. The right view holds the same mesh in
-// the same camera, so look there, nearest first, as a finger is wider than a small hole.
-function featureAtTap(event) {
-  const rect = $("cad").getBoundingClientRect();
-  const ray = new THREE.Raycaster();
-  const faces = model.data.mesh.faces;
-  const around = [[0, 0]];
-  for (const radius of [2, 4, 6, 8, 10, 12]) {
-    for (let i = 0; i < 12; i++) around.push([radius * Math.cos(i * Math.PI / 6), radius * Math.sin(i * Math.PI / 6)]);
-  }
-  for (const [dx, dy] of around) {
-    const x = (event.clientX + dx - rect.left) / rect.width * 2 - 1;
-    const y = -(event.clientY + dy - rect.top) / rect.height * 2 + 1;
-    ray.setFromCamera(new THREE.Vector2(x, y), right.camera);
-    const hit = ray.intersectObject(right.ghost)[0];
-    if (!hit) continue;
-    const face = faces.findIndex(([start, count]) => hit.faceIndex >= start && hit.faceIndex < start + count);
-    const feature = [...model.features.values()].find((f) => f.faces?.includes(face));
-    if (feature) return feature.id;
-  }
-  return null;
-}
-
-// The viewer's axes marker has a fixed size, which would cover much of a small view.
-function fitCadMarker(width) {
-  viewer.rendered.orientationMarker.setVisible(width >= 300);
-}
-
-// ------------------------------------------------------------------------------------------
-// Right: the toolpaths in three.js, in the same camera
-// ------------------------------------------------------------------------------------------
-
-const right = { scene: null, renderer: null, camera: null, controls: null, future: null, done: null, ghost: null, tool: null };
-
-function initRight() {
-  const host = $("gcode-view");
-  right.renderer = new THREE.WebGLRenderer({ antialias: true });
-  right.renderer.setPixelRatio(devicePixelRatio);
-  right.renderer.setClearColor(0x12161c);
-  host.append(right.renderer.domElement);
-  right.scene = new THREE.Scene();
-  right.scene.add(new THREE.AmbientLight(0xffffff, 1.4));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.2);
-  sun.position.set(1, -1, 2);
-  right.scene.add(sun);
-  right.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
-  right.camera.up.set(0, 0, 1);
-  right.controls = new OrbitControls(right.camera, right.renderer.domElement);
-  right.controls.addEventListener("change", () => {
-    drawRight();
-    copyCameraToCad();
-  });
-  const pointer = new THREE.Vector2();
-  const ray = new THREE.Raycaster();
-  let queued = false, downAt = null;
-  // Hover finds features only: facing and roughing lines cover the whole view, and would dim
-  // everything else wherever the pointer went. A click can also pick those operations.
-  const pick = (event, featuresOnly) => {
-    if (!right.future || !model) return null;
-    const rect = right.renderer.domElement.getBoundingClientRect();
-    pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, -(event.clientY - rect.top) / rect.height * 2 + 1);
-    const pixels = event.pointerType === "touch" ? 12 : 3;
-    ray.params.Line.threshold = pixels * (right.camera.top - right.camera.bottom) / right.camera.zoom / rect.height;
-    ray.setFromCamera(pointer, right.camera);
-    const hits = ray.intersectObject(right.future)
-      .map((hit) => model.segments[Math.floor(hit.index / 2)])
-      .filter((segment) => segment && !segment.rapid);
-    const feature = hits.find((segment) => segment.feature);
-    if (feature) return feature.feature;
-    return featuresOnly || !hits.length ? null : hits[0].op;
-  };
-  host.addEventListener("pointermove", (event) => {
-    if (event.buttons || queued) return;
-    queued = true;
-    requestAnimationFrame(() => { queued = false; setFocus(pick(event, true)); });
-  });
-  host.addEventListener("pointerleave", () => setFocus(null));
-  host.addEventListener("pointerdown", (event) => { downAt = [event.clientX, event.clientY]; });
-  host.addEventListener("pointerup", (event) => {
-    if (downAt && Math.hypot(event.clientX - downAt[0], event.clientY - downAt[1]) < 4) setPin(pick(event));
-  });
-}
-
-function drawRight() {
-  if (right.renderer) right.renderer.render(right.scene, right.camera);
-}
-
-function resizeRight() {
-  const box = $("gcode-view").getBoundingClientRect();
-  right.renderer.setSize(box.width, box.height);
-  right.focus?.material.resolution.set(box.width, box.height);
-  copyCameraFromCad();
-}
-
-function copyCameraFromCad() {
-  if (!viewer?.ready || syncing) return;
-  const from = viewer.rendered.camera.getCamera(), to = right.camera;
-  const box = $("gcode-view").getBoundingClientRect();
-  const half = (from.top - from.bottom) / 2, aspect = box.width / box.height;
-  syncing = true;
-  to.position.set(from.position.x, from.position.y, from.position.z);
-  to.quaternion.set(from.quaternion.x, from.quaternion.y, from.quaternion.z, from.quaternion.w);
-  to.left = -half * aspect; to.right = half * aspect; to.top = half; to.bottom = -half;
-  to.near = from.near; to.far = from.far; to.zoom = from.zoom;
-  to.updateProjectionMatrix();
-  to.updateMatrixWorld();
-  const target = viewer.getCameraTarget();
-  right.controls.target.set(target[0], target[1], target[2]);
-  drawRight();
-  syncing = false;
-}
-
-function copyCameraToCad() {
-  if (!viewer?.ready || syncing) return;
-  syncing = true;
-  const c = right.camera, t = right.controls.target;
-  viewer.setCameraTarget([t.x, t.y, t.z], false);
-  viewer.setCameraPosition([c.position.x, c.position.y, c.position.z], false, false);
-  viewer.setCameraZoom(c.zoom, false);
-  syncing = false;
-}
-
-function showToolpaths(m) {
-  for (const key of ["future", "done", "focus", "ghost", "tool", "edges", "stock"]) {
-    if (right[key]) { right.scene.remove(right[key]); right[key] = null; }
-  }
-  const mesh = m.data.mesh;
-  const body = new THREE.BufferGeometry();
-  body.setAttribute("position", new THREE.BufferAttribute(new Float32Array(mesh.positions), 3));
-  body.setIndex(mesh.indices);
-  body.computeVertexNormals();
-  right.ghost = new THREE.Mesh(body, new THREE.MeshLambertMaterial({ color: 0x4a5462, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide }));
-  right.scene.add(right.ghost);
-
+  view.part = buildPart(m);
+  view.scene.add(view.part);
   const edges = new THREE.BufferGeometry();
-  edges.setAttribute("position", new THREE.BufferAttribute(new Float32Array(edgeSegments(mesh)), 3));
-  right.edges = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x626d7c }));
-  right.scene.add(right.edges);
+  edges.setAttribute("position", new THREE.BufferAttribute(new Float32Array(edgeSegments(m.data.mesh)), 3));
+  view.edges = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x20262e }));
+  view.scene.add(view.edges);
 
-  const stockSetup = m.data.plan.setups.find((s) => s.zero === "stock");
-  if (stockSetup) {
-    const a = toModel(stockSetup, stockSetup.stock.min), b = toModel(stockSetup, stockSetup.stock.max);
-    const box = new THREE.Box3(new THREE.Vector3(...a), new THREE.Vector3(...a)).expandByPoint(new THREE.Vector3(...b));
-    right.stock = new THREE.Box3Helper(box, 0x3a4350);
-    right.scene.add(right.stock);
-  }
+  view.stock = new THREE.Group();
+  if (m.bounds.stock) view.stock.add(new THREE.Box3Helper(m.bounds.stock, 0x7c8796));
+  view.scene.add(view.stock);
+  view.axes = buildAxes(m);
+  view.scene.add(view.axes);
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
@@ -521,66 +533,149 @@ function showToolpaths(m) {
   m.futureColors = new THREE.BufferAttribute(new Float32Array(m.positions.length / 3 * 4), 4);
   m.doneColors = new THREE.BufferAttribute(new Float32Array(m.positions.length / 3 * 4), 4);
   geometry.setAttribute("color", m.futureColors);
-  right.future = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }));
+  view.future = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }));
   const done = new THREE.BufferGeometry();
   done.setAttribute("position", geometry.getAttribute("position"));
   done.setAttribute("color", m.doneColors);
-  right.done = new THREE.LineSegments(done, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }));
-  right.scene.add(right.future, right.done);
+  view.done = new THREE.LineSegments(done, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }));
+  view.scene.add(view.future, view.done);
 
-  right.focus = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ linewidth: 3, color: 0xffffff }));
-  right.focus.visible = false;
-  right.focus.frustumCulled = false;
-  right.scene.add(right.focus);
+  view.focus = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ linewidth: 3, color: 0xffffff }));
+  view.focus.visible = false;
+  view.focus.frustumCulled = false;
+  view.scene.add(view.focus);
 
   const shaft = new THREE.CylinderGeometry(1, 1, 1, 24);
   shaft.rotateX(Math.PI / 2);
   shaft.translate(0, 0, 0.5);
-  right.tool = new THREE.Mesh(shaft, new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 }));
-  right.scene.add(right.tool);
+  view.tool = new THREE.Mesh(shaft, new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 }));
+  view.scene.add(view.tool);
+}
+
+// The stock simulation is made the first time it is shown: it costs a grid of the stock.
+function ensureSim() {
+  if (view.sim || !model?.bounds.stock) return view.sim;
+  const box = model.bounds.stock;
+  const colors = [...model.operations.values()].map((op) => [op.id, op.color]);
+  view.sim = new StockSim({ min: box.min.toArray(), max: box.max.toArray() }, colors);
+  view.scene.add(view.sim.mesh);
+  view.simDirty = true;
+  return view.sim;
+}
+
+function applyLayers() {
+  if (!model) return;
+  const on = layers[stage];
+  if (on.sim) ensureSim();
+  view.part.visible = on.part;
+  view.edges.visible = on.part;
+  // Over toolpaths the part is see-through, so the paths inside holes stay in sight.
+  const ghost = on.paths || on.sim;
+  view.part.material.opacity = ghost ? 0.38 : 1;
+  view.part.material.depthWrite = !ghost;
+  view.stock.visible = on.stock;
+  view.axes.visible = on.axes;
+  view.future.visible = on.paths;
+  view.done.visible = on.paths;
+  if (view.sim) view.sim.mesh.visible = on.sim;
+  view.tool.visible = toolShown();
+  paintPart();
+  paintToolpaths();
+  buildLayerButtons();
+}
+
+const toolShown = () => ["operations", "simulate"].includes(stage) && (layers[stage].paths || layers[stage].sim) && time > 0 && time < model.total;
+
+function buildLayerButtons() {
+  const host = $("layers");
+  host.replaceChildren();
+  if (!model) return;
+  for (const name of Object.keys(LAYER_NAMES)) {
+    if (name === "sim" && !model.bounds.stock) continue;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = LAYER_NAMES[name];
+    b.setAttribute("aria-pressed", String(layers[stage][name]));
+    b.addEventListener("click", () => { layers[stage][name] = !layers[stage][name]; applyLayers(); draw(); });
+    host.append(b);
+  }
+}
+
+const statusColor = (f) => (f.status === "cut" ? f.color : f.status === "covered" ? COVERED : f.skipped ? SKIPPED : UNPLANNED);
+
+function paintPart() {
+  if (!model || !view.partColors) return;
+  const key = activeFocus(), lit = litFeatures(key), c = new THREE.Color(), body = new THREE.Color(BODY);
+  const colors = view.partColors.array;
+  const colorOf = new Map();
+  for (const f of model.features.values()) colorOf.set(f.id, new THREE.Color(stage === "part" ? statusColor(f) : f.color));
+  const nowFeature = !key && (playing || time > 0) ? model.segments[currentSegment()]?.feature : null;
+  view.triFace.forEach((face, t) => {
+    const fid = model.faceFeature.get(face);
+    c.copy(fid ? colorOf.get(fid) : body);
+    if (key && !lit.has(fid)) c.lerp(body, 0.75).multiplyScalar(0.7);
+    if (fid && (lit.has(fid) || fid === nowFeature)) c.lerp(new THREE.Color("#ffffff"), 0.25);
+    for (let v = 0; v < 3; v++) colors.set([c.r, c.g, c.b, 1], 12 * t + 4 * v);
+  });
+  view.partColors.needsUpdate = true;
+}
+
+// The features a key stands for: itself, an operation's, or a setup's.
+function litFeatures(key) {
+  const out = new Set();
+  if (!key) return out;
+  if (model.features.has(key)) out.add(key);
+  for (const fid of model.operations.get(key)?.features || []) out.add(fid);
+  for (const id of model.setups.get(key)?.operations || []) for (const fid of model.operations.get(id).features || []) out.add(fid);
+  return out;
+}
+
+function matchesKey(segment, key) {
+  if (!key) return false;
+  if (segment.feature === key || segment.op === key) return true;
+  return model.setups.has(key) && setupKey(segment.setup.id) === key;
 }
 
 function paintToolpaths() {
   if (!model?.futureColors) return;
   const key = activeFocus(), c = new THREE.Color(), rapid = new THREE.Color(RAPID);
   const future = model.futureColors.array, done = model.doneColors.array;
+  const showRapids = layers[stage].rapids;
   const focused = [];
   let focusColor = null;
   model.segments.forEach((s, i) => {
     const op = model.operations.get(s.op);
-    const matches = key && (s.feature === key || s.op === key);
+    const matches = matchesKey(s, key);
     if (s.rapid) c.copy(rapid);
     else c.set(op?.color || UNPLANNED);
     const wholePart = op && !op.features?.length;
     let a = s.rapid ? 0.28 : wholePart ? 0.13 : 0.9, b = s.rapid ? 0.45 : wholePart ? 0.3 : 0.9;
+    if (s.rapid && !showRapids) { a = 0; b = 0; }
     if (key && !matches) { a *= 0.25; b *= 0.2; }
     for (let v = 0; v < 2; v++) {
       future.set([c.r, c.g, c.b, a], 8 * i + 4 * v);
       done.set([c.r, c.g, c.b, b], 8 * i + 4 * v);
     }
-    if (matches && !s.rapid) {
+    if (matches && !s.rapid && !model.setups.has(key)) {
       focusColor ??= op?.color || UNPLANNED;
       for (let k = 0; k < 6; k++) focused.push(model.positions[6 * i + k]);
     }
   });
   model.futureColors.needsUpdate = true;
   model.doneColors.needsUpdate = true;
-  right.focus.visible = focused.length > 0;
+  view.focus.visible = layers[stage].paths && focused.length > 0;
   if (focused.length) {
-    right.focus.geometry.dispose();
-    right.focus.geometry = new LineSegmentsGeometry().setPositions(focused);
-    right.focus.material.color.set(focusColor);
+    view.focus.geometry.dispose();
+    view.focus.geometry = new LineSegmentsGeometry().setPositions(focused);
+    view.focus.material.color.set(focusColor);
     const operation = model.operations.get(key);  // whole-part paths are too dense to draw bold
-    right.focus.material.linewidth = operation && !operation.features?.length ? 1 : 3;
+    view.focus.material.linewidth = operation && !operation.features?.length ? 1 : 3;
   }
-  drawRight();
 }
 
 // ------------------------------------------------------------------------------------------
-// The feature list, the G-code list and the timeline
+// The job tree: what the stage is about
 // ------------------------------------------------------------------------------------------
-
-const describeTime = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
 function rowEvents(el, key) {
   el.dataset.key = key;
@@ -588,51 +683,359 @@ function rowEvents(el, key) {
   el.addEventListener("pointerleave", () => setFocus(null));
   el.addEventListener("focus", () => setFocus(key));
   el.addEventListener("blur", () => setFocus(null));
-  el.addEventListener("click", () => setPin(pinKey === key ? null : key));
+  el.addEventListener("click", () => select(pinKey === key ? null : key));
 }
 
 function button(className, html, key) {
   const el = document.createElement("button");
   el.type = "button"; el.className = className; el.innerHTML = html;
-  rowEvents(el, key);
+  if (key) rowEvents(el, key);
   return el;
 }
 
-const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function group(host, text, right = "") {
+  const d = document.createElement("div");
+  d.className = "group";
+  d.innerHTML = `<span>${escapeHtml(text)}</span><span>${escapeHtml(right)}</span>`;
+  host.append(d);
+}
 
-function buildFeatureList(m) {
-  const host = $("features");
+const swatch = (color) => `<span class="swatch" style="background:${color}"></span>`;
+const opStatus = (op) => (!op.time ? "bad" : op.notes.length ? "warn" : "ok");
+
+function buildTree() {
+  const host = $("tree");
   host.replaceChildren();
-  const head = (text) => { const d = document.createElement("div"); d.className = "side-head"; d.textContent = text; host.append(d); };
-  const ops = [...m.operations.values()];
-  const holes = ops.filter((o) => o.features?.length);
-  if (holes.length) head("Features");
-  for (const op of holes) {
-    const slot = op.kind === "slot", edges = op.kind === "edge_chamfer";
-    const count = slot || edges ? 1 : op.features.length;
-    const what = slot ? "to size" : edges ? "top edges, not the round" : `${count} ${count === 1 ? "hole" : "holes"}`;
-    host.append(button("feature-row", `<span class="swatch" style="background:${op.color}"></span><span><span class="name">${escapeHtml(op.name)}</span><span class="detail">${what}, ${op.time ? describeTime(op.time) : "not posted"}</span></span>`, op.id));
-    if (count > 1) {
-      const chips = document.createElement("div");
-      chips.className = "chips";
-      for (const fid of op.features) chips.append(button("chip", escapeHtml(fid.split(":").pop()), fid));
-      host.append(chips);
-    } else {
-      host.lastChild.dataset.keyAlso = op.features[0];
+  if (!model) { host.innerHTML = `<div class="empty">Open a STEP file, or drop one anywhere on the page.</div>`; return; }
+  if (stage === "part") return buildFeatureTree(host);
+  if (stage === "setups") return buildSetupTree(host);
+  if (stage === "post") return buildCheckTree(host);
+  return buildJobTree(host);
+}
+
+function buildFeatureTree(host) {
+  $("tree-title").textContent = "Features";
+  $("tree-note").textContent = plural(model.features.size, "feature");
+  const all = [...model.features.values()];
+  const groups = [
+    ["Cut by an operation", all.filter((f) => f.status === "cut")],
+    ["Covered by roughing", all.filter((f) => f.status === "covered")],
+    ["Not cut", all.filter((f) => f.status === "not-cut")],
+  ];
+  for (const [title, list] of groups) {
+    if (!list.length) continue;
+    group(host, title, String(list.length));
+    for (const f of list) {
+      const op = f.operations[0] && model.operations.get(f.operations[0]);
+      const detail = op ? op.name : f.covered ? "left to roughing" : f.skipped || "not recognised as something to cut";
+      host.append(button("row", `${swatch(statusColor(f))}<span class="grow"><span class="name">${escapeHtml(featureLabel(f))}</span><span class="detail">#${escapeHtml(featureShortId(f))} · ${escapeHtml(detail)}</span></span>`, f.id));
     }
   }
-  const whole = ops.filter((o) => !o.features?.length);
-  if (whole.length) head("Whole part");
-  for (const op of whole) {
-    host.append(button("feature-row", `<span class="swatch" style="background:${op.color}"></span><span><span class="name">${escapeHtml(op.name)}</span><span class="detail">${describeTime(op.time)}</span></span>`, op.id));
+}
+
+function buildSetupTree(host) {
+  $("tree-title").textContent = "Setups";
+  $("tree-note").textContent = plural(model.setups.size, "setup");
+  if (model.bounds.stock) {
+    group(host, "Stock");
+    const s = model.bounds.stock.getSize(new THREE.Vector3());
+    host.append(button("row", `${swatch("#7c8796")}<span class="grow"><span class="name">Stock box</span><span class="detail">${num(s.x)} × ${num(s.y)} × ${num(s.z)} mm</span></span>`, null));
   }
-  const others = [...m.features.values()].filter((f) => !f.operations.length);
-  if (others.length) head("Not cut by a feature operation");
-  for (const f of others) {
-    const note = f.covered ? "covered by roughing" : f.skipped || "not planned";
-    host.append(button("feature-row", `<span class="swatch" style="background:${f.color}"></span><span><span class="name">${escapeHtml(f.id)}</span><span class="detail">${escapeHtml(note)}</span></span>`, f.id));
+  group(host, "Setups, in order");
+  for (const setup of model.setups.values()) {
+    host.append(button("row", `<span class="dot ${setup.operations.length ? "" : "none"}"></span><span class="grow"><span class="name">Setup ${escapeHtml(setup.id)}</span><span class="detail">From the ${setupSide(setup)} · ${plural(setup.operations.length, "operation")}</span></span><span class="time">${describeTime(setup.time)}</span>`, setup.key));
   }
 }
+
+function buildJobTree(host) {
+  $("tree-title").textContent = "Job";
+  $("tree-note").textContent = `${plural(model.operations.size, "operation")} · ${describeTime(model.machining)}`;
+  for (const setup of model.setups.values()) {
+    host.append(button("row setup-row", `<span class="grow"><span class="name">Setup ${escapeHtml(setup.id)}</span></span><span class="time">${describeTime(setup.time)}</span>`, setup.key));
+    for (const id of setup.operations) {
+      const op = model.operations.get(id);
+      const count = op.features?.length || 0;
+      const what = [op.tool ? `T${op.tool.number} ${toolType(op.tool)} ⌀${num(op.tool.diameter)}` : "no tool", count > 1 ? plural(count, "feature") : null].filter(Boolean).join(" · ");
+      host.append(button("row indent", `<span class="dot ${opStatus(op)}"></span>${swatch(op.color)}<span class="grow"><span class="name">${escapeHtml(op.name.replace(/ \([^)]*\)$/, ""))}</span><span class="detail">${escapeHtml(what)}</span></span><span class="time">${op.time ? describeTime(op.time) : "–"}</span>`, op.id));
+      if (count > 1) {
+        const chips = document.createElement("div");
+        chips.className = "chips";
+        for (const fid of op.features) chips.append(button("chip", escapeHtml(fid.split(":").pop()), fid));
+        host.append(chips);
+      } else if (count === 1) {
+        host.lastChild.dataset.keyAlso = op.features[0];
+      }
+    }
+  }
+  const others = [...model.features.values()].filter((f) => f.status === "not-cut");
+  if (others.length) {
+    group(host, "Not cut", String(others.length));
+    for (const f of others) {
+      host.append(button("row", `${swatch(statusColor(f))}<span class="grow"><span class="name">${escapeHtml(featureLabel(f))}</span><span class="detail">${escapeHtml(f.skipped || "not planned")}</span></span>`, f.id));
+    }
+  }
+}
+
+// What stands between this job and the machine. Errors stop the save; warnings are for reading.
+function checksOf(m) {
+  const out = [];
+  if (m.data.post_error) out.push({ level: "bad", text: `Posting failed: ${m.data.post_error}` });
+  for (const op of m.operations.values()) {
+    if (!op.time) out.push({ level: "bad", text: "No toolpath was made for this operation.", key: op.id });
+    for (const note of op.notes) out.push({ level: "warn", text: note, key: op.id });
+  }
+  for (const w of m.data.plan.warnings) out.push({ level: "warn", text: w });
+  for (const g of m.general) out.push({ level: "warn", text: g });
+  for (const f of m.features.values()) if (f.status === "not-cut" && f.skipped) out.push({ level: "warn", text: `Not cut: ${f.skipped}`, key: f.id });
+  out.push({ level: "warn", text: "Tools and cutting data are placeholders from the demo library, not for a real machine." });
+  if (m.data.notice) out.push({ level: "warn", text: m.data.notice });
+  return out;
+}
+
+function buildCheckTree(host) {
+  const checks = checksOf(model);
+  const errors = checks.filter((c) => c.level === "bad").length;
+  $("tree-title").textContent = "Checks";
+  $("tree-note").textContent = errors ? plural(errors, "error") : `${plural(checks.length, "warning")}`;
+  for (const [level, title] of [["bad", "Errors: fix before saving"], ["warn", "Warnings: read before cutting"]]) {
+    const list = checks.filter((c) => c.level === level);
+    if (!list.length) continue;
+    group(host, title, String(list.length));
+    for (const c of list) {
+      const where = c.key ? `<span class="detail">${escapeHtml(nameOf(c.key))}</span>` : "";
+      host.append(button("row", `<span class="dot ${level}"></span><span class="grow"><span class="name">${escapeHtml(c.text)}</span>${where}</span>`, c.key || null));
+    }
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+// The inspector: whatever is selected, or the stage's summary
+// ------------------------------------------------------------------------------------------
+
+function field(label, value, source = "engine") {
+  return `<div class="field"><span class="label">${escapeHtml(label)}</span><span class="value">${escapeHtml(value)}</span><span class="src">${escapeHtml(source)}</span></div>`;
+}
+const section = (title, body, source = "") => `<div class="section"><h3><span>${escapeHtml(title)}</span><span class="src">${escapeHtml(source)}</span></h3>${body}</div>`;
+const head = (title, sub, color) => `<div class="ins-head"><h2>${color ? swatch(color) : ""}${escapeHtml(title)}</h2>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
+const notes = (list, level = "warn") => list.map((n) => `<div class="note ${level}">${escapeHtml(n)}</div>`).join("");
+const keyLink = (key) => `<button type="button" class="link" data-select="${escapeHtml(key)}">${escapeHtml(nameOf(key))}</button>`;
+
+function buildInspector() {
+  const host = $("inspector");
+  if (!model) { host.innerHTML = head("Nothing open", "Open a STEP file to start."); return; }
+  const key = pinKey;
+  let html;
+  if (model.operations.has(key)) html = inspectOperation(model.operations.get(key));
+  else if (model.features.has(key)) html = inspectFeature(model.features.get(key));
+  else if (model.setups.has(key)) html = inspectSetup(model.setups.get(key));
+  else html = { part: summaryPart, setups: summarySetups, operations: summaryJob, simulate: summarySimulate, post: summaryPost }[stage]();
+  host.innerHTML = html;
+  for (const el of host.querySelectorAll("[data-select]")) el.addEventListener("click", () => select(el.dataset.select));
+  for (const el of host.querySelectorAll("[data-save]")) el.addEventListener("click", () => saveProgram(el.dataset.save));
+}
+
+function inspectOperation(op) {
+  const tool = op.tool, lib = tool || {};
+  const { feed, plunge } = feedsOf(op);
+  const count = op.features?.length || 0;
+  const sub = `${keyLink(setupKey(op.setup.id))} · ${escapeHtml(op.kind.replace(/_/g, " "))}${count ? ` · ${plural(count, "feature")}` : " · whole part"}`;
+  const toolBody = tool ? [
+    field("Tool", `T${tool.number} ${tool.id}`),
+    field("Type", toolType(tool)),
+    field("Diameter", `${num(tool.diameter)} mm`),
+    tool.flute_length != null && field("Flute length", `${num(tool.flute_length)} mm`),
+    tool.stickout != null && field("Stickout", `${num(tool.stickout)} mm`, "library"),
+    tool.holder_diameter != null && field("Holder", `⌀${num(tool.holder_diameter)} × ${num(tool.holder_length)} mm`, "library"),
+  ].filter(Boolean).join("") : `<div class="note bad">No tool in the library fits this operation.</div>`;
+
+  const lib2 = model.data.toolLibrary || {};
+  const path = [
+    op.floor_z != null && field("Floor", `Z ${num(op.floor_z)} mm`),
+    op.top_z != null && field("Top", `Z ${num(op.top_z)} mm`),
+    op.bottom_z != null && field("Bottom", `Z ${num(op.bottom_z)} mm`),
+    op.bottom && field("Hole bottom", op.bottom.replace(/_/g, " ")),
+    op.diameter != null && op.kind !== "roughing" && field("Diameter", `${num(op.diameter)} mm`),
+    op.pitch != null && field("Pitch", `${num(op.pitch)} mm`),
+    lib.peck_mm != null && op.kind === "holes" && field("Peck", `${num(lib.peck_mm)} mm`, "library"),
+    lib.radial_passes != null && op.kind === "thread" && field("Radial passes", String(lib.radial_passes), "library"),
+    lib.spring_passes != null && op.kind === "thread" && field("Spring passes", String(lib.spring_passes), "library"),
+    op.web_mm != null && field("Web left", `${num(op.web_mm)} mm`),
+    op.surface_error_mm != null && field("Surface error", `${num(op.surface_error_mm, 3)} mm`),
+    lib.stepdown_mm != null && ["facing", "roughing", "slot", "counterbore", "wall_finish"].includes(op.kind) && field("Stepdown", `${num(lib.stepdown_mm)} mm`, "library"),
+    lib.stepover_mm != null && ["facing", "roughing", "counterbore"].includes(op.kind) && field("Stepover", `${num(lib.stepover_mm)} mm`, "library"),
+    op.kind === "roughing" && lib2.radial_allowance_mm != null && field("Wall allowance", `${num(lib2.radial_allowance_mm)} mm`, "library"),
+    op.kind === "roughing" && lib2.bottom_allowance_mm != null && field("Floor allowance", `${num(lib2.bottom_allowance_mm)} mm`, "library"),
+    lib2.clearance_mm != null && field("Clearance", `${num(lib2.clearance_mm)} mm`, "library"),
+    lib2.retract_mm != null && field("Retract", `${num(lib2.retract_mm)} mm`, "library"),
+  ].filter(Boolean).join("");
+
+  const cutting = [
+    field("Spindle", op.rpm ? `${num(op.rpm, 0)} rpm` : "–", "program"),
+    field("Feed", feed ? `${num(feed, 0)} mm/min` : "–", "program"),
+    plunge && field("Plunge", `${num(plunge, 0)} mm/min`, "program"),
+    tool?.diameter && op.rpm && field("Surface speed", `${num(Math.PI * tool.diameter * op.rpm / 1000, 0)} m/min`, "derived"),
+    tool?.flutes && feed && op.rpm && field("Chip load", `${num(feed / op.rpm / tool.flutes, 4)} mm`, "derived"),
+    field("Time", op.time ? describeTime(op.time) : "not posted", "estimate"),
+  ].filter(Boolean).join("");
+
+  return head(op.name, sub, op.color)
+    + notes(op.notes)
+    + section("Tool", toolBody, "step2cam's pick")
+    + section("Toolpath", path || `<div class="empty">No settings for this kind.</div>`)
+    + section("Cutting data", cutting, "placeholder library")
+    + (count ? section("Features", `<div class="chips" style="padding:4px 0">${op.features.map((fid) => `<button type="button" class="chip" data-select="${escapeHtml(fid)}">#${escapeHtml(fid.split(":").pop())}</button>`).join("")}</div>`) : "")
+    + `<p class="later">Editing these values, and chipwise cutting data in place of the placeholders, come next.</p>`;
+}
+
+function inspectFeature(f) {
+  const r = f.record || {};
+  const status = f.status === "cut" ? "Cut" : f.status === "covered" ? "Covered by roughing" : "Not cut";
+  const body = [
+    field("Family", f.family.replace(/_/g, " "), "specify-core"),
+    r.diameter != null && field("Diameter", `${num(r.diameter)} mm`, "specify-core"),
+    r.width != null && field("Width", `${num(r.width)} mm`, "specify-core"),
+    r.depth != null && field("Depth", `${num(r.depth)} mm`, "specify-core"),
+    r.bottom && field("Bottom", r.bottom.replace(/_/g, " "), "specify-core"),
+    r.location && field("Location", r.location.map((v) => num(v)).join(", "), "specify-core"),
+    r.axis && field("Axis", r.axis.map((v) => num(v)).join(", "), "specify-core"),
+    r.cbore && field("Counterbore", `⌀${num(r.cbore.diameter)} × ${num(r.cbore.depth)}`, "specify-core"),
+    r.thread && field("Thread", r.thread.spec || "yes", "specify-core"),
+    field("Faces", plural((f.faces || []).length, "face"), "specify-core"),
+  ].filter(Boolean).join("");
+  const cut = f.operations.length
+    ? f.operations.map((id) => `<div class="field"><span class="label">${keyLink(id)}</span><span class="value">${describeTime(model.operations.get(id).time)}</span><span class="src">step2cam</span></div>`).join("")
+    : `<div class="note ${f.skipped ? "warn" : ""}">${escapeHtml(f.covered ? "Left to the roughing pass, which clears it to its allowance." : f.skipped || "step2cam made no operation for it.")}</div>`;
+  return head(featureLabel(f), `#${escapeHtml(featureShortId(f))} · ${status}`, statusColor(f))
+    + section("Geometry", body)
+    + section("Cut by", cut)
+    + `<p class="later">Choosing which operation cuts a feature, or adding one for it, comes later.</p>`;
+}
+
+function inspectSetup(setup) {
+  const size = setup.stock ? setup.stock.max.map((v, i) => v - setup.stock.min[i]) : null;
+  const body = [
+    field("Machined from", `the ${setupSide(setup)}`),
+    field("Zero", `X0 Y0 at the minimum corner, Z0 on the ${setup.zero} top`),
+    size && field("Stock", `${size.map((v) => num(v)).join(" × ")} mm`),
+    field("Origin in the model", setup.origin_model.map((v) => num(v)).join(", ")),
+  ].filter(Boolean).join("");
+  const program = model.data.programs.find((p) => p.setup === setup.id);
+  const ops = setup.operations.map((id) => `<div class="field"><span class="label">${keyLink(id)}</span><span class="value">${model.operations.get(id).time ? describeTime(model.operations.get(id).time) : "–"}</span><span class="src"></span></div>`).join("");
+  return head(`Setup ${setup.id}`, `${plural(setup.operations.length, "operation")} · ${describeTime(setup.time)} est.${program ? ` · ${plural(program.nc.split("\n").length, "line")} of G-code` : ""}`)
+    + section("Work coordinates", body, "step2cam")
+    + section("Operations, in order", ops || `<div class="empty">Nothing to cut from this side.</div>`);
+}
+
+function partSize() {
+  const s = model.bounds.part.getSize(new THREE.Vector3());
+  return `${num(s.x)} × ${num(s.y)} × ${num(s.z)} mm`;
+}
+
+function summaryPart() {
+  const families = new Map();
+  for (const f of model.features.values()) {
+    const k = featureLabel(f);
+    families.set(k, (families.get(k) || 0) + 1);
+  }
+  const rows = [...families].sort((a, b) => b[1] - a[1]).map(([k, n]) => field(k, String(n), "specify-core")).join("");
+  const cut = [...model.features.values()].filter((f) => f.status === "cut").length;
+  return head(model.data.name, `${partSize()} · ${model.data.analysis.binding.face_count} faces`)
+    + (model.data.notice ? notes([model.data.notice]) : "")
+    + section("Recognised", rows || `<div class="empty">No features recognised: roughing only.</div>`)
+    + section("Plan", [field("Cut by an operation", String(cut), "step2cam"), field("Covered by roughing", String(model.data.plan.covered_by_roughing.length), "step2cam"), field("Not cut", String(model.features.size - cut - model.data.plan.covered_by_roughing.length), "step2cam")].join(""))
+    + `<p class="about">Runs in your browser: your file is not uploaded. <a href="https://github.com/pzfreo/step2cam">step2cam</a> uses <a href="https://github.com/pzfreo/specify-core">specify-core</a>, <a href="https://github.com/stevecad/camlib">camlib</a> (<a href="licenses/camlib-LICENSE.txt">MIT</a>) and <a href="https://threejs.org">three.js</a>.</p>`;
+}
+
+function summarySetups() {
+  const s = model.bounds.stock?.getSize(new THREE.Vector3());
+  const lib = model.data.toolLibrary?.plan || {};
+  const body = [
+    s && field("Stock", `${num(s.x)} × ${num(s.y)} × ${num(s.z)} mm`),
+    field("Part", partSize(), "STEP"),
+    lib.margin != null && field("Margin", `${num(lib.margin)} mm`, "library"),
+    lib.top_stock != null && field("Top stock", `${num(lib.top_stock)} mm`, "library"),
+    lib.bottom_stock != null && field("Bottom stock", `${num(lib.bottom_stock)} mm`, "library"),
+    field("Material", "not set yet", "–"),
+    field("Machine", model.data.machine?.name || "–", "library"),
+  ].filter(Boolean).join("");
+  return head("Stock and setups", `${plural(model.setups.size, "setup")}, chosen by step2cam from the sides the features open to`)
+    + section("Stock", body)
+    + `<p class="later">Select a setup to see its zero and its operations. Typing the stock, picking the material and changing setups come with editing.</p>`;
+}
+
+function summaryJob() {
+  const tools = new Map();
+  for (const op of model.operations.values()) if (op.tool) tools.set(op.tool.number, op.tool);
+  const toolRows = [...tools.values()].sort((a, b) => a.number - b.number).map((t) => field(`T${t.number}`, `${toolType(t)} ⌀${num(t.diameter)}`, t.id)).join("");
+  const warnings = [...model.operations.values()].filter((op) => op.notes.length).length;
+  return head("Job", `${plural(model.operations.size, "operation")} in ${plural(model.setups.size, "setup")} · ${describeTime(model.machining)} est.`)
+    + (warnings ? `<div class="note warn">${plural(warnings, "operation has", "operations have")} notes: the yellow dots in the job tree.</div>` : "")
+    + section("Tools", toolRows || `<div class="empty">No tools used.</div>`, "step2cam's picks")
+    + `<p class="later">Select an operation to see its tool, toolpath settings and cutting data. Hover a feature or toolpath to find it in the tree.</p>`;
+}
+
+function summarySimulate() {
+  const i = currentSegment();
+  const s = i >= 0 ? model.segments[i] : null;
+  const body = [
+    field("Machining time", describeTime(model.machining), "estimate"),
+    field("Position", s ? `${describeTime(s.machining)} · line ${s.line + 1}` : "–"),
+    field("Now cutting", s ? nameOf(s.feature || s.op) : "–"),
+  ].join("");
+  const side = view.sim?.skippedSide ? notes(["Setups from a side are not simulated yet: the stock shows only top and bottom setups."]) : "";
+  return head("Simulation", "Stock removal from every feed move, coloured by operation")
+    + side
+    + section("Playback", body)
+    + `<p class="later">Space plays and pauses. Click an operation on the timeline to jump to it. Collision and gouge markers come later.</p>`;
+}
+
+function summaryPost() {
+  const errors = checksOf(model).filter((c) => c.level === "bad");
+  const stem = model.data.name.replace(/\.[^.]*$/, "");
+  const cards = model.data.programs.map((program) => {
+    const setup = model.setups.get(setupKey(program.setup));
+    const tools = new Map();
+    for (const id of setup.operations) { const t = model.operations.get(id).tool; if (t) tools.set(t.number, t); }
+    const lineCount = program.nc.split("\n").filter((l) => l.trim()).length;
+    return `<div class="program"><div class="row-line"><b>Setup ${escapeHtml(program.setup)}</b><span class="time">${describeTime(setup.time)}</span></div>
+      <div class="sub" style="color:var(--muted);font-size:12px">${stem}-${escapeHtml(program.setup)}.nc · ${plural(lineCount, "line")}</div>
+      <div class="tools">${[...tools.values()].sort((a, b) => a.number - b.number).map((t) => `T${t.number} ${escapeHtml(t.id)}`).join(" · ") || "no tools"}</div>
+      <button type="button" class="btn primary" data-save="${escapeHtml(program.setup)}" ${errors.length ? "disabled" : ""}>Save ${escapeHtml(program.setup)}</button></div>`;
+  }).join("");
+  return head("Post", `LinuxCNC, ${model.data.machine?.output_units || "mm"} · one file per setup`)
+    + (errors.length ? `<div class="note bad">Fix the ${plural(errors.length, "error")} in the check list before saving.</div>` : "")
+    + (cards || `<div class="empty">No programs were posted.</div>`)
+    + `<p class="later">The saved files carry the page's notes as comments at the top.</p>`;
+}
+
+// What the page says and a saved file would otherwise lose: it goes in the file as comments.
+function savedText(m, program) {
+  const setup = m.data.plan.setups.find((s) => s.id === program.setup);
+  const leftOut = m.data.plan.warnings.filter((w) => w.includes(" left out: "));
+  const notesOut = [
+    `chipwise STEP to CAM, from ${m.data.name}, setup ${program.setup}`,
+    "PLACEHOLDER TOOLS AND CUTTING DATA: NOT FOR A REAL MACHINE",
+    `X0 Y0 on the minimum corner and Z0 on the top of the ${setup.zero}`,
+    ...leftOut.map((w) => `NOT CUT: ${w}`),
+  ];
+  const comments = notesOut.map((n) => `; ${n.replace(/[^\x20-\x7e]/g, "?")}`);
+  return `${comments.join("\n")}\n${program.nc}`;
+}
+
+function saveProgram(setupId) {
+  const program = model.data.programs.find((p) => p.setup === setupId);
+  if (!program) return;
+  const stem = model.data.name.replace(/\.[^.]*$/, "");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([savedText(model, program)], { type: "text/plain" }));
+  link.download = `${stem}-${program.setup}.nc`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+// ------------------------------------------------------------------------------------------
+// Timeline and G-code drawer
+// ------------------------------------------------------------------------------------------
 
 function buildTimeline(m) {
   const host = $("segments");
@@ -643,54 +1046,20 @@ function buildTimeline(m) {
     const el = document.createElement("button");
     el.type = "button"; el.className = "segment"; el.style.flex = `${op.span} 1 0`;
     el.setAttribute("aria-label", `Go to ${op.name}`);
-    el.title = `${op.name}: ${describeTime(op.time)} est.`;
-    el.innerHTML = `<span class="fill" style="background:${op.color};width:0"></span><span class="label">${op.span / m.total > 0.1 ? escapeHtml(op.name) : ""}</span>`;
+    el.title = `${op.name}: ${describeTime(op.time)} est.${op.notes.length ? `\n${op.notes.join("\n")}` : ""}`;
+    el.innerHTML = `<span class="fill" style="background:${op.color};width:0"></span><span class="label">${op.span / m.total > 0.1 ? escapeHtml(op.name) : ""}</span>${op.notes.length ? '<span class="flag"></span>' : ""}`;
     const at = start;
     el.dataset.key = op.id; el.dataset.start = start; el.dataset.span = op.span;
     el.addEventListener("pointerenter", () => setFocus(op.id));
     el.addEventListener("pointerleave", () => setFocus(null));
-    el.addEventListener("click", () => seek(at));
+    el.addEventListener("click", () => { seek(at); select(op.id); });
     host.append(el);
     start += op.span;
   }
 }
 
-// What the page says and a saved file would otherwise lose: it goes in the file as comments.
-function savedText(m, program) {
-  const setup = m.data.plan.setups.find((s) => s.id === program.setup);
-  const leftOut = m.data.plan.warnings.filter((w) => w.includes(" left out: "));
-  const notes = [
-    `step2cam demo, from ${m.data.name}, setup ${program.setup}`,
-    "PLACEHOLDER TOOLS AND CUTTING DATA: NOT FOR A REAL MACHINE",
-    `X0 Y0 on the minimum corner and Z0 on the top of the ${setup.zero}`,
-    ...leftOut.map((w) => `NOT CUT: ${w}`),
-  ];
-  const comments = notes.map((n) => `; ${n.replace(/[^\x20-\x7e]/g, "?")}`);
-  return `${comments.join("\n")}\n${program.nc}`;
-}
-
-function buildSaveButtons(m) {
-  const host = $("save");
-  host.replaceChildren();
-  const stem = m.data.name.replace(/\.[^.]*$/, "");
-  for (const program of m.data.programs) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = m.data.programs.length > 1 ? `Save ${program.setup}` : "Save G-code";
-    button.title = `Save ${stem}-${program.setup}.nc`;
-    button.addEventListener("click", () => {
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(new Blob([savedText(m, program)], { type: "text/plain" }));
-      link.download = `${stem}-${program.setup}.nc`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    });
-    host.append(button);
-  }
-}
-
 function drawCode() {
-  if (!model) return;
+  if (!model || !codeOpen[stage]) return;
   const host = $("code"), rows = $("code-rows");
   const first = Math.max(0, Math.floor(host.scrollTop / ROW_HEIGHT) - 4);
   const count = Math.ceil(host.clientHeight / ROW_HEIGHT) + 8;
@@ -699,7 +1068,7 @@ function drawCode() {
   const out = [];
   for (let i = first; i < Math.min(model.lines.length, first + count); i++) {
     const line = model.lines[i];
-    const lit = key && (line.feature === key || line.op === key);
+    const lit = key && (line.feature === key || line.op === key || setupKey(line.program) === key);
     const cls = i === now ? "now" : lit ? "focus" : key ? "other" : "";
     out.push(`<div class="code-row ${cls}" data-line="${i}"><span class="n">${i + 1}</span><span>${escapeHtml(line.text)}</span></div>`);
   }
@@ -708,14 +1077,22 @@ function drawCode() {
 
 function scrollCodeTo(line) {
   const host = $("code");
+  if (!codeOpen[stage]) return;
   const y = line * ROW_HEIGHT;
   if (y < host.scrollTop + ROW_HEIGHT || y > host.scrollTop + host.clientHeight - 2 * ROW_HEIGHT) {
     host.scrollTop = Math.max(0, y - host.clientHeight / 3);
   }
 }
 
+function applyCodeOpen() {
+  document.querySelector(".app").classList.toggle("code-open", codeOpen[stage]);
+  $("code-toggle").setAttribute("aria-pressed", String(codeOpen[stage]));
+  if (model) $("code-note").textContent = plural(model.lines.length, "line");
+  requestAnimationFrame(() => { drawCode(); const l = currentLine(); if (l >= 0) scrollCodeTo(l); });
+}
+
 // ------------------------------------------------------------------------------------------
-// The links: focus and playhead
+// The links: focus, selection and playhead
 // ------------------------------------------------------------------------------------------
 
 const activeFocus = () => focusKey || pinKey;
@@ -732,7 +1109,7 @@ function currentSegment() {
 }
 
 function currentLine() {
-  const i = currentSegment();
+  const i = model ? currentSegment() : -1;
   return i < 0 ? -1 : model.segments[i].line;
 }
 
@@ -742,14 +1119,15 @@ function setFocus(key) {
   applyFocus(true);
 }
 
-function setPin(key) {
-  pinKey = key;
+function select(key) {
+  pinKey = key || null;
   focusKey = null;
+  buildInspector();
   applyFocus(true);
 }
 
 function linesOf(key) {
-  return model.lines.filter((l) => l.feature === key || l.op === key);
+  return model.lines.filter((l) => l.feature === key || l.op === key || setupKey(l.program) === key);
 }
 
 function applyFocus(scroll) {
@@ -757,39 +1135,19 @@ function applyFocus(scroll) {
   const key = activeFocus();
   for (const el of document.querySelectorAll("[data-key]")) {
     const on = key && (el.dataset.key === key || el.dataset.keyAlso === key);
-    el.classList.toggle("is-lit", Boolean(on));
-    el.classList.toggle("is-pinned", pinKey !== null && (el.dataset.key === pinKey || el.dataset.keyAlso === pinKey));
+    el.classList.toggle("is-lit", Boolean(on) && el.dataset.key !== pinKey);
+    el.classList.toggle("is-selected", pinKey !== null && (el.dataset.key === pinKey || el.dataset.keyAlso === pinKey));
   }
+  paintPart();
   paintToolpaths();
-  highlightCad();
   if (scroll) {
-    // To what is in focus, or back to the playhead.
     const lines = key ? linesOf(key) : [];
     const target = lines.length ? lines[0].n : currentLine();
     if (target >= 0) scrollCodeTo(target);
   }
   drawCode();
   drawStatus();
-}
-
-// The left view lights what is in focus, or else the feature being cut.
-let litCad = undefined;
-function highlightCad() {
-  if (!viewer?.ready || hoverInCad) return;  // the viewer is already lighting what is under the pointer
-  let key = activeFocus();
-  if (!key) {
-    const i = currentSegment();
-    key = i >= 0 && (playing || time > 0) ? model.segments[i].feature : null;
-  }
-  const feature = model.features.get(key);
-  const operation = model.operations.get(key);
-  const path = feature ? leafByFeature.get(key)
-    : operation?.features?.length === 1 ? leafByFeature.get(operation.features[0])
-    : operation && !operation.features ? `/${ROOT}/Body`
-    : null;
-  if (path === litCad) return;
-  litCad = path;
-  viewer.handleTreeHover(path ?? null);
+  draw();
 }
 
 function drawStatus() {
@@ -798,21 +1156,15 @@ function drawStatus() {
   let text;
   if (key) {
     const lines = linesOf(key);
-    const name = model.features.has(key) ? describeFeature(model.features.get(key)) : model.operations.get(key)?.name || key;
-    text = lines.length ? `${name} · G-code lines ${lines[0].n + 1}–${lines[lines.length - 1].n + 1}` : `${name} · no G-code`;
+    text = lines.length ? `${nameOf(key)} · lines ${lines[0].n + 1}–${lines[lines.length - 1].n + 1}` : `${nameOf(key)} · no G-code`;
   } else if (model.segments.length) {
     const s = model.segments[currentSegment()];
-    const what = s.feature ? describeFeature(model.features.get(s.feature)) : model.operations.get(s.op)?.name || "";
+    const what = nameOf(s.feature || s.op);
     text = `${playing || time > 0 ? "Cutting" : "Ready"}: ${what} · line ${s.line + 1}/${model.lines.length} · ${describeTime(s.machining)}/${describeTime(model.machining)} est.`;
   } else {
     text = "No G-code for this part";
   }
   $("status").textContent = text;
-}
-
-function describeFeature(f) {
-  const r = f.record || {};
-  return `${f.id}${r.diameter ? ` ⌀${r.diameter}` : ""}${r.depth ? ` × ${r.depth}` : ""}`;
 }
 
 function seek(t) {
@@ -832,21 +1184,26 @@ function drawPlayhead() {
   const s = model.segments[i];
   const before = i ? model.segments[i - 1].end : 0;
   const f = s.end > before ? Math.max(0, Math.min(1, (time - before) / (s.end - before))) : 1;
-  right.done.geometry.setDrawRange(0, 2 * i + 2);
+  view.done.geometry.setDrawRange(0, 2 * i + (f > 0 ? 2 : 0));
   const p = model.positions;
   const at = 6 * i;
   const tip = [0, 1, 2].map((k) => p[at + k] + (p[at + 3 + k] - p[at + k]) * f);
-  right.tool.position.set(tip[0], tip[1], tip[2]);
+  view.tool.position.set(tip[0], tip[1], tip[2]);
   const up = new THREE.Vector3(...s.setup.rotation[2]);
-  right.tool.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), up);
+  view.tool.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), up);
   const radius = (s.tool?.diameter || 3) / 2;
-  right.tool.scale.set(radius, radius, s.tool?.stickout || 30);
-  right.tool.visible = time > 0 && time < model.total;
-  drawRight();
+  view.tool.scale.set(radius, radius, s.tool?.stickout || 30);
+  view.tool.visible = toolShown();
+  if (view.sim && layers[stage].sim) {
+    if (time <= 0) view.sim.reset(); else view.sim.seek(model, i, f);
+    view.simDirty = true;
+  }
   scrollCodeTo(s.line);
   drawCode();
-  highlightCad();
   drawStatus();
+  if (stage === "simulate" && !pinKey) buildInspector();
+  paintPart();
+  draw();
 }
 
 let lastFrame = 0;
@@ -871,6 +1228,31 @@ function setPlaying(on) {
 }
 
 // ------------------------------------------------------------------------------------------
+// Stages
+// ------------------------------------------------------------------------------------------
+
+function setStage(name) {
+  if (!STAGES.includes(name)) return;
+  const previous = stage;
+  stage = name;
+  // Operations and Simulate share the job tree, so a selection carries between them; any other
+  // stage starts from its own summary.
+  const shared = ["operations", "simulate"];
+  if (name !== previous && !(shared.includes(name) && shared.includes(previous))) { pinKey = null; focusKey = null; }
+  document.querySelector(".app").dataset.stage = name;
+  for (const b of document.querySelectorAll(".stages [data-stage]")) b.setAttribute("aria-selected", String(b.dataset.stage === name));
+  // A selection that means nothing in the new stage's tree stays: the inspector still shows it.
+  applyCodeOpen();
+  buildTree();
+  buildInspector();
+  if (model) {
+    applyLayers();
+    if (name === "simulate" && previous !== "simulate") drawPlayhead();
+    applyFocus(false);
+  }
+}
+
+// ------------------------------------------------------------------------------------------
 // Loading a part
 // ------------------------------------------------------------------------------------------
 
@@ -881,26 +1263,21 @@ function showBanner(text) {
 
 function show(data) {
   setPlaying(false);
-  focusKey = null; pinKey = null; time = 0; litCad = undefined;
+  focusKey = null; pinKey = null; time = 0;
+  layers = structuredClone(STAGE_LAYERS);
   model = buildModel(data);
+  window.__model = model;
   const holes = [...model.features.values()].filter((f) => f.family === "holes").length;
-  $("meta").textContent = `${data.name} · ${data.analysis.binding.face_count} faces · ${holes} ${holes === 1 ? "hole" : "holes"} · ${data.plan.setups.length} ${data.plan.setups.length === 1 ? "setup" : "setups"} · ${model.lines.length} lines of G-code`;
-  const notes = data.notice ? [data.notice] : [];
-  if (data.post_error) notes.push(`Posting failed: ${data.post_error}`);
-  notes.push(...data.plan.warnings);
-  notes.push(...data.log.filter((l) => /^note: .*no (drill|end mill)/.test(l)).map((l) => l.slice(6)));
-  showBanner(notes.join("\n"));
-  showPart(model);
-  showToolpaths(model);
-  buildFeatureList(model);
+  $("meta").textContent = `${data.name} · ${partSize()} · ${plural(holes, "hole")} · ${plural(data.plan.setups.length, "setup")} · ${describeTime(model.machining)} est.`;
+  const errors = checksOf(model).filter((c) => c.level === "bad").length;
+  $("to-post").textContent = errors ? `Save G-code · ${plural(errors, "error")}` : "Save G-code";
+  showModel(model);
   buildTimeline(model);
-  buildSaveButtons(model);
   $("code-spacer").style.height = `${model.lines.length * ROW_HEIGHT}px`;
   $("code").scrollTop = 0;
-  paintToolpaths();
-  resizeRight();
+  setStage(stage);
+  presetCamera("iso");
   drawPlayhead();
-  applyFocus(false);
 }
 
 // specify-core, step2cam and camlib all run in this worker, in the visitor's browser.
@@ -945,8 +1322,11 @@ window.addEventListener("drop", (event) => {
   app.classList.remove("dragging");
   if (event.dataTransfer.files[0]) openFile(event.dataTransfer.files[0]);
 });
+for (const b of document.querySelectorAll(".stages [data-stage]")) b.addEventListener("click", () => setStage(b.dataset.stage));
+$("to-post").addEventListener("click", () => setStage("post"));
 $("play").addEventListener("click", () => setPlaying(!playing));
 $("scrub").addEventListener("input", (event) => { setPlaying(false); seek(event.target.value / 1000 * model.total); });
+$("code-toggle").addEventListener("click", () => { codeOpen[stage] = !codeOpen[stage]; applyCodeOpen(); });
 $("code").addEventListener("scroll", () => requestAnimationFrame(drawCode));
 $("code").addEventListener("click", (event) => {
   const row = event.target.closest("[data-line]");
@@ -960,9 +1340,13 @@ $("code").addEventListener("pointermove", (event) => {
   setFocusQuiet(line ? line.feature || line.op : null);
 });
 $("code").addEventListener("pointerleave", () => setFocusQuiet(null));
-for (const b of document.querySelectorAll("[data-view]")) {
-  b.addEventListener("click", () => viewer?.presetCamera(b.dataset.view, fitZoom(model)));
-}
+for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click", () => presetCamera(b.dataset.view));
+window.addEventListener("keydown", (event) => {
+  if (event.target.closest("input, textarea, select") || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (/^[1-5]$/.test(event.key)) setStage(STAGES[Number(event.key) - 1]);
+  else if (event.key === " " && model) { event.preventDefault(); setPlaying(!playing); }
+  else if (event.key === "Escape") select(null);
+});
 
 // Hovering the code must not scroll the code away from under the pointer.
 function setFocusQuiet(key) {
@@ -971,14 +1355,6 @@ function setFocusQuiet(key) {
   applyFocus(false);
 }
 
-new ResizeObserver(() => {
-  if (!viewer?.ready) return;
-  const box = $("cad").parentElement.getBoundingClientRect();
-  viewer.resizeCadView(Math.floor(box.width), 0, Math.floor(box.height), true);
-  fitCadMarker(box.width);
-  resizeRight();
-}).observe($("gcode-view"));
-
-initRight();
-initCadLinks();
+initView();
+setStage(stage);
 fetch("plate.step").then((r) => r.arrayBuffer()).then((bytes) => run("plate.step", bytes));
