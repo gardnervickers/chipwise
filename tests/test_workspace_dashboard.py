@@ -57,6 +57,28 @@ def apply(bridge,rows,regenerate=False):
     bridge.Read().notify(args);return json.loads(args.returnData)
 
 
+def test_runtime_update_invalidates_applied_result_without_changing_preferences(bridge,tmp_path):
+    bridge.root=tmp_path
+    runtime={"repo":"/frozen/calculator-v1","native_sha256":"old-native"}
+    path=tmp_path/"runtime.json";path.write_text(json.dumps(runtime))
+    preferences={"cutting_profile":"roughing","cut_load_percent":32}
+    identity={"operation_id":"one","settings":dict(preferences)}
+    before=bridge.operation_fingerprint(identity)
+    bridge.context=lambda op:{"fingerprint":bridge.operation_fingerprint(identity),"supported":True,"editing":False}
+    bridge.dashboard_results["one"]={"fingerprint":before,"revision":"r1","payload":{"value":10}}
+    path.write_text(json.dumps(dict(reversed(list(runtime.items())))))
+    assert bridge.operation_fingerprint(identity)==before
+    runtime["repo"]="/frozen/calculator-v2";path.write_text(json.dumps(runtime))
+    assert bridge.operation_fingerprint(identity)!=before
+    result=apply(bridge,[{"id":"one","revision":"r1"}])
+    assert "calculate again" in result["results"][0]["error"]
+    assert bridge.test_ops[0].value==1
+    assert identity["settings"]==preferences
+    after=bridge.operation_fingerprint(identity)
+    runtime["native_sha256"]="new-native";path.write_text(json.dumps(runtime))
+    assert bridge.operation_fingerprint(identity)!=after
+
+
 def test_palette_docking_failure_keeps_html_requests_connected(bridge):
     handlers=[]
     class Palette:
@@ -119,7 +141,7 @@ def test_shared_apply_result_honors_baseline_units_and_field_isolation():
 def test_regeneration_receives_only_successfully_applied_operations(bridge):
     called=[];bridge.regenerate_operations=lambda operations:called.extend(operations)
     result=apply(bridge,[{"id":"one","revision":"r1"},{"id":"two","revision":"stale"}],regenerate=True)
-    assert called==[bridge.test_ops[0]] and result["generation_note"]=="Toolpath generation requested."
+    assert called==[bridge.test_ops[0]] and result["generation_note"]=="Regenerating invalid toolpaths in the document."
 
 
 def test_regeneration_is_deferred_during_native_edit(bridge):
@@ -128,6 +150,36 @@ def test_regeneration_is_deferred_during_native_edit(bridge):
     bridge.regenerate_operations=forbidden
     result=apply(bridge,[{"id":"one","revision":"r1"}],regenerate=True)
     assert result["results"][0]["applied"] and "closing" in result["generation_note"]
+
+
+def test_regeneration_needs_checkbox_and_successful_apply(bridge):
+    def forbidden(*args):raise AssertionError("generation without a successful selected Apply")
+    bridge.regenerate_operations=forbidden
+    assert apply(bridge,[{"id":"one","revision":"r1"}])["generation_note"] is None
+    result=apply(bridge,[{"id":"two","revision":"stale"}],regenerate=True)
+    assert "error" in result["results"][0] and result["generation_note"] is None
+
+
+def sdk_cam(bridge):
+    calls=[];future=SimpleNamespace(isGenerationCompleted=False,numberOfOperations=2,numberOfCompleted=1)
+    cam=SimpleNamespace(generateAllToolpaths=lambda skip_valid:calls.append(("all",skip_valid)) or future,
+                        generateToolpath=lambda operations:calls.append(("selected",operations)) or future)
+    bridge.app.activeDocument=SimpleNamespace(products=SimpleNamespace(itemByProductType=lambda _:cam))
+    bridge.adsk.cam.CAM=SimpleNamespace(cast=lambda x:x)
+    return calls,future
+
+
+def test_regeneration_delegates_invalid_document_paths_to_fusion_and_keeps_progress(bridge):
+    calls,future=sdk_cam(bridge)
+    bridge.regenerate_operations([bridge.test_ops[0]])
+    assert calls==[("all",True)] and bridge.generation_future is future
+    assert bridge.generation_status()=={"complete":False,"total":2,"completed":1}
+
+
+def test_regeneration_does_not_start_for_empty_input(bridge):
+    calls,_=sdk_cam(bridge);previous=object();bridge.generation_future=previous
+    bridge.regenerate_operations([])
+    assert calls==[] and bridge.generation_future is previous
 
 
 def test_design_without_cam_returns_no_operations(bridge):

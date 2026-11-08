@@ -1,7 +1,7 @@
 """Exercise Fusion write failures without importing the Fusion runtime."""
 from types import SimpleNamespace
 import pytest
-from fusion_addins.MymillCuttingData.operation_contract import apply_parameters
+from fusion_addins.MymillCuttingData.operation_contract import apply_parameters, apply_cutting_result
 
 class Parameter:
     def __init__(self, expression="1", *, fail_write=False, fail_restore=False, readback=None):
@@ -27,6 +27,19 @@ def test_success_updates_only_target_operation_and_repeated_apply_does_not_accum
     a=Parameter(); other=Parameter("9"); target=Parameters(feed=a)
     for value in (2,3):apply_parameters(target,{"feed":str(value)},{"feed":value})
     assert a.expression=="3" and other.expression=="9" and not other.writes
+
+
+def test_success_reports_only_actual_written_names_for_editor_cancel_ownership():
+    bank=Parameters(feed=Parameter(),derived=Parameter("7"))
+    assert apply_parameters(bank,{"feed":"2"},{"feed":2,"derived":7})==("feed",)
+
+
+def test_legacy_apply_propagates_successful_written_names():
+    bank=Parameters(feed=Parameter())
+    op=SimpleNamespace(strategy="face",parameters=bank)
+    values={"readback":{"feed":2}}
+    assert apply_cutting_result(op,{"capabilities":{}},{"mode":"baseline","preset":values},
+                               lambda capabilities,preset:{"feed":"2"})==("feed",)
 
 @pytest.mark.parametrize("checks",[{"feed":2},{"missing":2}])
 def test_missing_control_preflight_leaves_existing_fields_untouched(checks):

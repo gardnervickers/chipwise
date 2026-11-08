@@ -36,6 +36,19 @@ pub fn dispatch(method: &str, input: &Value) -> Value {
 
 pub fn dispatch_result(method: &str, input: &Value) -> Result<Value, FeedsError> {
     match method {
+        "cut_profile_catalog" => Ok(cut_profile_catalog()),
+        "resolve_cut_profile" => resolve_cut_profile(
+            string(input, "operation")?,
+            string(input, "cutter_family")?,
+            input
+                .get("requested")
+                .and_then(Value::as_str)
+                .unwrap_or("auto"),
+        ),
+        "calculate_profiled" => encoded(calculate_profiled(
+            &decode(&input["profiles"])?,
+            &decode(&input["options"])?,
+        )?),
         "evaluate_cut" => encoded(evaluate_cut(
             &decode(&input["request"])?,
             &decode(&input["point"])?,

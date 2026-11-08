@@ -176,6 +176,8 @@ pub struct AdaptiveRampInput {
     pub machine_feed_ceiling_mm_min: f64,
     #[serde(default = "default_true")]
     pub slotting_reference_valid: bool,
+    #[serde(default)]
+    pub milling_entry: bool,
 }
 /// A configured helix envelope and full-width reference feed. This preserves
 /// source feeds for unsupported/unknown entries, and labels all estimates as
@@ -197,7 +199,7 @@ pub fn adaptive_ramp_feed(input: &AdaptiveRampInput) -> Result<serde_json::Value
         "reason":reason,"path_feed_mm_min":source,"source_feed_mm_min":source,
         "ramp_capability_confirmed":false,"entry_load_validated":false})
     };
-    if !["adaptive", "adaptive2d"].contains(&input.operation.as_str()) {
+    if !["adaptive", "adaptive2d"].contains(&input.operation.as_str()) && !input.milling_entry {
         return Ok(preserve("unsupported_operation_entry"));
     }
     if context["enabled"] != Value::Bool(true) {

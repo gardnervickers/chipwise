@@ -451,7 +451,13 @@ pub struct ReamingOptions {
     pub tool_material: String,
     #[serde(default)]
     pub depth_mm: Option<f64>,
+    #[serde(default = "one")]
+    pub speed_fraction: f64,
+    #[serde(default = "half")]
+    pub feed_fraction: f64,
 }
+fn one() -> f64 { 1.0 }
+fn half() -> f64 { 0.5 }
 fn hss() -> String {
     "hss".into()
 }
@@ -478,6 +484,12 @@ pub fn calculate_reaming(
     material: &MaterialProfile,
     options: &ReamingOptions,
 ) -> Result<ReamingResult, FeedsError> {
+    for (name, fraction) in [("speed_fraction", options.speed_fraction),
+                             ("feed_fraction", options.feed_fraction)] {
+        if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
+            return Err(FeedsError::new(format!("{name} must be between zero and one")));
+        }
+    }
     let diameter = options.reamer_diameter_mm;
     let pilot = options.pilot_diameter_mm;
     if !pilot.is_finite() || !diameter.is_finite() || pilot <= 0.0 || pilot >= diameter {
@@ -531,7 +543,10 @@ pub fn calculate_reaming(
         speed = speed.scaled(deep_hole_derating(depth, diameter)?.surface_speed_scale);
     }
     let factor = PI * diameter / 1000.0;
-    let mut rpm = (speed.maximum / factor).min(machine.max_rpm);
+    let selected_speed = if options.speed_fraction == 1.0 { speed.maximum } else {
+        speed.minimum + (speed.maximum - speed.minimum) * options.speed_fraction
+    };
+    let mut rpm = (selected_speed / factor).min(machine.max_rpm);
     let mut violations = BTreeMap::new();
     if rpm < machine.min_rpm {
         violations.insert("rpm_min".into(), (machine.min_rpm - rpm) / machine.min_rpm);
@@ -542,7 +557,9 @@ pub fn calculate_reaming(
             "Spindle maximum is below the reaming speed range; reaming slower is safe.".into(),
         );
     }
-    let feed_per_rev = feed_range.midpoint();
+    let feed_per_rev = if options.feed_fraction == 0.5 { feed_range.midpoint() } else {
+        feed_range.minimum + (feed_range.maximum - feed_range.minimum) * options.feed_fraction
+    };
     let feed = feed_per_rev * rpm;
     if feed > machine.max_feed_mm_min {
         violations.insert(
@@ -624,6 +641,8 @@ pub struct ThreadMillOptions {
     pub surface_speed: Option<Range>,
     #[serde(default)]
     pub chipload: Option<Range>,
+    #[serde(default)]
+    pub max_cutting_force_n: Option<f64>,
 }
 fn yes() -> bool {
     true
@@ -690,6 +709,9 @@ pub fn calculate_thread_milling(
     profiles: &ProfileSnapshot,
     options: &ThreadMillOptions,
 ) -> Result<ThreadMillResult, FeedsError> {
+    if options.max_cutting_force_n.is_some_and(|force| !force.is_finite() || force <= 0.0) {
+        return Err(FeedsError::new("max_cutting_force_n must be finite and positive"));
+    }
     if [options.major_diameter_mm, options.pitch_mm]
         .iter()
         .any(|v| !v.is_finite() || *v <= 0.0)
@@ -757,7 +779,7 @@ pub fn calculate_thread_milling(
                 profiles.tool.max_deflection_mm * strategy.resolved_deflection_scale(),
             ),
             plunge_rate_scale: 1.0,
-            max_cutting_force_n: None,
+            max_cutting_force_n: options.max_cutting_force_n,
             max_cusp_height_mm: None,
             min_relative_tool_life: None,
             deflection_policy: "limit".into(),

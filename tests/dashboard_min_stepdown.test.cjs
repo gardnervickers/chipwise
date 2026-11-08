@@ -4,7 +4,7 @@ const ctx={operation:{id:'1',strategy:'contour2d'},supported:true,tool:{guid:'t'
 
 test('minimum is optional, accepts units and percent, and rejects crossed bounds',()=>{
  const s=W.initial(ctx,null);assert.equal(s.min_doc_mm,null);assert.deepEqual(W.invalidFields(ctx,s),{});
- assert.equal(W.boundPlaceholder(ctx,s,'min_doc_mm'),'Auto');
+ assert.equal(W.boundPlaceholder(ctx,s,'min_doc_mm'),'Profile default');
  W.setBoundText(ctx,s,'min_doc_mm','50%');assert.equal(s.min_doc_mm,9);
  assert.equal(W.settings(ctx,s,{material:'aluminum'}).min_doc_mm,9);
  W.setBoundText(ctx,s,'min_doc_mm','.5 in',25.4);assert.equal(s.min_doc_mm,12.7);
@@ -31,7 +31,9 @@ test('old palette state migrates without losing bounds and adopts the new saved 
 });
 
 test('drilling, threading and source-data modes do not send a minimum',()=>{
- for(const c of [{...ctx,operation:{strategy:'drill'}},{...ctx,operation:{strategy:'thread'}},{...ctx,capabilities:{mode:'baseline'}}]){
+ for(const c of [{...ctx,operation:{strategy:'drill'}},{...ctx,operation:{strategy:'thread'}},{...ctx,capabilities:{mode:'model',profile_scope:{mode:'source_data',reason:'Retain source data.'}}}]){
   const s=W.initial(c,null);W.setInput(s,'min_doc_mm',5);assert.equal(W.settings(c,s,{}).min_doc_mm,undefined);
  }
+ // The legacy capabilities.mode is not a source-data veto: a modeled contour still sends it.
+ const legacy={...ctx,capabilities:{mode:'baseline',profile_scope:{mode:'model'}}},s=W.initial(legacy,null);W.setInput(s,'min_doc_mm',5);assert.equal(W.settings(legacy,s,{}).min_doc_mm,5);
 });

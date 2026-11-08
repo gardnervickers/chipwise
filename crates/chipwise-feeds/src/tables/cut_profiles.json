@@ -1,0 +1,733 @@
+{
+  "schema_version": 1,
+  "catalog_version": "cut-profiles-v1",
+  "load_control": {
+    "default_percent": 50,
+    "min_percent": 0,
+    "max_percent": 100,
+    "anchors": [
+      {
+        "percent": 0,
+        "fraction": 0.35,
+        "label": "Chill"
+      },
+      {
+        "percent": 50,
+        "fraction": 0.75,
+        "label": "Normal"
+      },
+      {
+        "percent": 100,
+        "fraction": 1.0,
+        "label": "Heavy"
+      }
+    ],
+    "basis": "fraction_of_stable_profile_reference_force_budget",
+    "workholding_capacity_verified": false
+  },
+  "profiles": [
+    {
+      "id": "roughing",
+      "label": "Roughing",
+      "description": "Productive milling with deeper axial and lighter radial cuts.",
+      "process": "milling",
+      "strategy_profile": "adaptive_roughing",
+      "families": [
+        "flat_endmill",
+        "single_flute_endmill",
+        "bullnose_endmill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.25,
+          "maximum_ratio": 2.0,
+          "assumed_ratio": 0.75
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.05,
+          "maximum_ratio": 0.25,
+          "assumed_ratio": 0.15,
+          "fixed": false
+        }
+      },
+      "objective": "depth_preferred",
+      "depth_preference_weight": 0.5,
+      "assumptions": [
+        "Radial engagement comes from this selected profile, not inferred remaining stock.",
+        "Prefer a fully modeled exact maximum-depth cut when weighted productivity is within 0.1% of the best variable-depth candidate; no depth is rounded or allowed to exceed a hard limit."
+      ],
+      "entry_policy": {
+        "profile": "slotting",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": false
+      },
+      "model": {
+        "kind": "steady_cut",
+        "load_metric": "modeled_average_tangential_cutting_force_n"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0.001
+    },
+    {
+      "id": "slotting",
+      "label": "Slotting",
+      "description": "Full-width engagement; optimize depth and cutting data within the load budget.",
+      "process": "milling",
+      "strategy_profile": "slotting",
+      "families": [
+        "flat_endmill",
+        "single_flute_endmill",
+        "bullnose_endmill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.05,
+          "maximum_ratio": 0.6,
+          "assumed_ratio": 0.25
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0,
+          "fixed": true
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "Full cutter-width radial engagement is assumed."
+      ],
+      "entry_policy": {
+        "profile": "slotting",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": false
+      },
+      "model": {
+        "kind": "steady_cut",
+        "load_metric": "modeled_average_tangential_cutting_force_n"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    },
+    {
+      "id": "wall_finishing",
+      "label": "Wall finishing",
+      "description": "A light side cut with tight modeled deflection and deeper pass preference.",
+      "process": "milling",
+      "strategy_profile": "profile_finishing",
+      "families": [
+        "flat_endmill",
+        "single_flute_endmill",
+        "bullnose_endmill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "usable_depth",
+          "minimum_ratio": 0.25,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 0.5
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.01,
+          "maximum_ratio": 0.08,
+          "assumed_ratio": 0.04,
+          "fixed": false
+        }
+      },
+      "objective": "depth_preferred",
+      "depth_preference_weight": 0.5,
+      "assumptions": [
+        "Incoming radial stock is declared by this profile or its override, not measured.",
+        "Cleared axial entry is an assumption of this user-selected profile; it is not proof of remaining stock or safe plunge clearance.",
+        "Prefer a fully modeled exact maximum-depth cut when weighted productivity is within 0.1% of the best variable-depth candidate; no depth is rounded or allowed to exceed a hard limit."
+      ],
+      "entry_policy": {
+        "profile": "slotting",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": true
+      },
+      "model": {
+        "kind": "steady_cut",
+        "load_metric": "modeled_average_tangential_cutting_force_n"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0.001
+    },
+    {
+      "id": "floor_finishing",
+      "label": "Floor finishing",
+      "description": "Light axial cleanup with useful lateral coverage.",
+      "process": "milling",
+      "strategy_profile": "pocket_finishing",
+      "families": [
+        "flat_endmill",
+        "single_flute_endmill",
+        "bullnose_endmill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.01,
+          "maximum_ratio": 0.08,
+          "assumed_ratio": 0.03
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.1,
+          "maximum_ratio": 0.6,
+          "assumed_ratio": 0.3,
+          "fixed": false
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "A light axial finishing allowance is assumed. Finished-part flatness is not certified.",
+        "Cleared axial entry is an assumption of this user-selected profile; it is not proof of remaining stock or safe plunge clearance."
+      ],
+      "entry_policy": {
+        "profile": "slotting",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": true
+      },
+      "model": {
+        "kind": "steady_cut",
+        "load_metric": "modeled_average_tangential_cutting_force_n"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    },
+    {
+      "id": "facing",
+      "label": "Facing",
+      "description": "Plan facing depth and width within the cutter or declared insert limits.",
+      "process": "milling",
+      "strategy_profile": "facing",
+      "families": [
+        "flat_endmill",
+        "single_flute_endmill",
+        "bullnose_endmill",
+        "face_mill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "insert_axial",
+          "minimum_ratio": 0.1,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 0.5
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.05,
+          "maximum_ratio": 0.75,
+          "assumed_ratio": 0.35,
+          "fixed": false
+        }
+      },
+      "objective": "depth_preferred",
+      "depth_preference_weight": 0.5,
+      "assumptions": [
+        "Face-mill axial and chipload limits require applicable declared insert data.",
+        "Prefer a fully modeled exact maximum-depth cut when weighted productivity is within 0.1% of the best variable-depth candidate; no depth is rounded or allowed to exceed a hard limit."
+      ],
+      "entry_policy": {
+        "profile": "slotting",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": false
+      },
+      "model": {
+        "kind": "steady_cut",
+        "load_metric": "modeled_average_tangential_cutting_force_n"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0.001
+    },
+    {
+      "id": "surface_finishing",
+      "label": "Surface finishing",
+      "description": "Small-depth, small-stepover finishing with geometry-aware cutter speed.",
+      "process": "milling",
+      "strategy_profile": "profile_finishing",
+      "families": [
+        "flat_endmill",
+        "single_flute_endmill",
+        "bullnose_endmill",
+        "ball_endmill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.01,
+          "maximum_ratio": 0.15,
+          "assumed_ratio": 0.05
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.01,
+          "maximum_ratio": 0.15,
+          "assumed_ratio": 0.05,
+          "fixed": false
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "Declared axial engagement is used; surface contact and remaining stock are not reconstructed.",
+        "Cleared axial entry is an assumption of this user-selected profile; it is not proof of remaining stock or safe plunge clearance."
+      ],
+      "entry_policy": {
+        "profile": "slotting",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": true
+      },
+      "model": {
+        "kind": "steady_cut",
+        "load_metric": "modeled_average_tangential_cutting_force_n"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    },
+    {
+      "id": "chamfering",
+      "label": "Chamfering",
+      "description": "Light edge cutting using the effective diameter of the engaged cone.",
+      "process": "milling",
+      "strategy_profile": "profile_finishing",
+      "families": [
+        "chamfer_mill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.01,
+          "maximum_ratio": 0.2,
+          "assumed_ratio": 0.05
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.01,
+          "maximum_ratio": 0.1,
+          "assumed_ratio": 0.03,
+          "fixed": false
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "Contact depth determines effective diameter. Feature size is not an optimization variable.",
+        "Cleared axial entry is an assumption of this user-selected profile; it is not proof of remaining stock or safe plunge clearance."
+      ],
+      "entry_policy": {
+        "profile": "slotting",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": true
+      },
+      "model": {
+        "kind": "steady_cut",
+        "load_metric": "modeled_average_tangential_cutting_force_n"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    },
+    {
+      "id": "boring",
+      "label": "Boring / circular milling",
+      "description": "End-mill circular interpolation with declared engagement and helix-pitch semantics.",
+      "process": "boring",
+      "strategy_profile": "slotting",
+      "families": [
+        "flat_endmill",
+        "single_flute_endmill",
+        "bullnose_endmill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.01,
+          "maximum_ratio": 0.25,
+          "assumed_ratio": 0.05
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0,
+          "fixed": true
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "Helix pitch is axial advance per orbit; circular feed is tool-center feed."
+      ],
+      "entry_policy": {
+        "profile": "slotting",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": false
+      },
+      "model": {
+        "kind": "steady_cut",
+        "load_metric": "modeled_average_tangential_cutting_force_n"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    },
+    {
+      "id": "drilling",
+      "label": "Drilling",
+      "description": "Drill speed and feed per revolution; hole diameter and depth remain fixed.",
+      "process": "drilling",
+      "strategy_profile": "standard",
+      "families": [
+        "drill",
+        "spot_drill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "hole_depth",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0,
+          "fixed": true
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "The operation owns its hole geometry and peck cycle."
+      ],
+      "entry_policy": {
+        "profile": "drilling",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": false
+      },
+      "model": {
+        "kind": "steady_cut",
+        "load_metric": "modeled_average_tangential_cutting_force_n"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    },
+    {
+      "id": "tapping",
+      "label": "Tapping",
+      "description": "Synchronized tapping with fixed pitch and applicable tapping speed data.",
+      "process": "tapping",
+      "strategy_profile": "standard",
+      "families": [
+        "tap"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "hole_depth",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0,
+          "fixed": true
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "Pitch remains fixed; synchronized feed follows spindle RPM. Reduced speed does not imply reduced tapping torque."
+      ],
+      "entry_policy": {
+        "profile": "synchronized",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": false
+      },
+      "model": {
+        "kind": "specialized",
+        "load_metric": "process_specific"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    },
+    {
+      "id": "thread_milling",
+      "label": "Thread milling",
+      "description": "Thread geometry and center-path feed conversion with supported radial passes.",
+      "process": "thread_milling",
+      "strategy_profile": "profile_finishing",
+      "families": [
+        "thread_mill"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.01,
+          "maximum_ratio": 0.25,
+          "assumed_ratio": 0.05
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 0.01,
+          "maximum_ratio": 0.2,
+          "assumed_ratio": 0.05,
+          "fixed": false
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "The operation owns pitch and thread dimensions."
+      ],
+      "entry_policy": {
+        "profile": "thread_milling",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": false
+      },
+      "model": {
+        "kind": "specialized",
+        "load_metric": "process_specific"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    },
+    {
+      "id": "reaming",
+      "label": "Reaming",
+      "description": "Reaming speed and feed from the supported holemaking model.",
+      "process": "reaming",
+      "strategy_profile": "standard",
+      "families": [
+        "reamer"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "hole_depth",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0,
+          "fixed": true
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "Hole dimensions and finishing stock remain declared process inputs."
+      ],
+      "entry_policy": {
+        "profile": "reaming",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": false
+      },
+      "model": {
+        "kind": "specialized",
+        "load_metric": "process_specific"
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    },
+    {
+      "id": "source_data",
+      "label": "Existing cutting data",
+      "description": "Recognized operation with editable source data; no supported load model is asserted.",
+      "process": "source_data",
+      "strategy_profile": null,
+      "families": [
+        "*"
+      ],
+      "bounds": {
+        "doc": {
+          "basis": "diameter",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0
+        },
+        "woc": {
+          "basis": "diameter",
+          "minimum_ratio": 1.0,
+          "maximum_ratio": 1.0,
+          "assumed_ratio": 1.0,
+          "fixed": false
+        }
+      },
+      "objective": "mrr",
+      "depth_preference_weight": 0.0,
+      "assumptions": [
+        "Existing feeds and pass controls are the reference; no material-specific load prediction is available."
+      ],
+      "entry_policy": {
+        "profile": "preserve",
+        "chipload_scale": 1.0,
+        "angle_policy": "preserve",
+        "scope": "configured_entry_reference",
+        "plunge_assumes_clearance": false
+      },
+      "model": {
+        "kind": "source_data",
+        "load_metric": null
+      },
+      "depth_boundary_utility_tolerance_fraction": 0
+    }
+  ],
+  "suggestion_rules": [
+    {
+      "operations": [
+        "adaptive",
+        "adaptive2d",
+        "pocket",
+        "pocket2d",
+        "model_area_clearance",
+        "pocket_clearing",
+        "rotary_pocket",
+        "multiaxis_roughing",
+        "three_plus_two"
+      ],
+      "profile": "roughing"
+    },
+    {
+      "operations": [
+        "slot",
+        "slot2d"
+      ],
+      "profile": "slotting"
+    },
+    {
+      "operations": [
+        "face"
+      ],
+      "profile": "facing"
+    },
+    {
+      "operations": [
+        "contour2d",
+        "contour",
+        "trace"
+      ],
+      "profile": "wall_finishing"
+    },
+    {
+      "operations": [
+        "horizontal",
+        "flat",
+        "flatlands"
+      ],
+      "profile": "floor_finishing"
+    },
+    {
+      "operations": [
+        "parallel",
+        "scallop",
+        "flow",
+        "morph",
+        "spiral",
+        "radial",
+        "pencil",
+        "project",
+        "ramp",
+        "steep_and_shallow",
+        "blend",
+        "flow2",
+        "geodesic",
+        "morphed_spiral",
+        "contour3d",
+        "rotary_finishing"
+      ],
+      "profile": "surface_finishing"
+    },
+    {
+      "operations": [
+        "chamfer",
+        "chamfer2d",
+        "deburr"
+      ],
+      "profile": "chamfering"
+    },
+    {
+      "operations": [
+        "bore",
+        "circular"
+      ],
+      "profile": "boring"
+    },
+    {
+      "operations": [
+        "drill"
+      ],
+      "profile": "drilling"
+    },
+    {
+      "operations": [
+        "tap",
+        "tapping"
+      ],
+      "profile": "tapping"
+    },
+    {
+      "operations": [
+        "thread",
+        "thread_milling"
+      ],
+      "profile": "thread_milling"
+    },
+    {
+      "operations": [
+        "ream",
+        "reaming"
+      ],
+      "profile": "reaming"
+    },
+    {
+      "operations": [
+        "drill"
+      ],
+      "profile": "tapping"
+    },
+    {
+      "operations": [
+        "drill"
+      ],
+      "profile": "reaming"
+    }
+  ],
+  "family_defaults": {
+    "face_mill": "facing",
+    "flat_endmill": "roughing",
+    "single_flute_endmill": "roughing",
+    "bullnose_endmill": "roughing",
+    "ball_endmill": "surface_finishing",
+    "chamfer_mill": "chamfering",
+    "drill": "drilling",
+    "spot_drill": "drilling",
+    "tap": "tapping",
+    "thread_mill": "thread_milling",
+    "reamer": "reaming"
+  }
+}

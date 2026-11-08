@@ -147,6 +147,7 @@ def adaptive_ramp_feed(
     cutter_diameter_mm: float, slotting_feed_mm_min: float,
     axial_feed_ceiling_mm_min: float, machine_feed_ceiling_mm_min: float,
     slotting_reference_valid: bool = True,
+    milling_entry: bool = False,
 ) -> dict:
     """Generic shallow helix estimate; preserve source for unsupported entries.
 
@@ -171,7 +172,9 @@ def adaptive_ramp_feed(
                 "ramp_capability_confirmed": False,
                 "entry_load_validated": False}
 
-    if operation not in {"adaptive", "adaptive2d"}:
+    # Other milling adapters must explicitly declare their resolved process;
+    # an arbitrary operation label never establishes milling entry semantics.
+    if operation not in {"adaptive", "adaptive2d"} and milling_entry is not True:
         return preserve("unsupported_operation_entry")
     if context.get("enabled") is not True:
         return preserve("entry_disabled_or_unknown")

@@ -14,3 +14,11 @@ test('a hand edit after Apply is told apart from Cancel or undo',()=>{
  assert.equal(W.fusionEdit(op(5000,800),s),null);
  assert.equal(W.fusionEdit(op(4250,650),{}),null);
 });
+test('existing cutting data applied to a modeled operation is compared on its own controls',()=>{
+ // After Source data, Fusion's speed and primary feed controls hold the applied values, not the modeled parameters.
+ const c={...op(4000,700),capabilities:{mode:'model',speed:{name:'tool_spindleSpeed',value:3000},feeds:[{name:'tool_feedCutting',display_value:300}]}};
+ const s={applied_values:[3000,300],before_values:[3000,280],applied_source_data:true};
+ assert.equal(W.fusionEdit(c,s),null);
+ c.capabilities.feeds[0].display_value=350;assert.deepEqual(W.fusionEdit(c,s),{feed:[300,350]});
+ assert.deepEqual(W.sourceMetric(c,true),[3000,350,undefined,undefined]);assert.deepEqual(W.sourceMetric(c).slice(0,2),[4000,700]);
+});

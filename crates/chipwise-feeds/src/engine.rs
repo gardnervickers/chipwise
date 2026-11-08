@@ -30,6 +30,68 @@ pub fn recommend_cut(request: &RecommendationRequest) -> Result<CutResult, Feeds
     search(request)
 }
 
+/// Profile policy changes the utility, never the physical feasibility checks.
+/// The compatibility entry point keeps its original MRR objective.
+pub(crate) fn recommend_profile_cut(
+    request: &RecommendationRequest,
+    depth_preference_weight: f64,
+    depth_boundary_utility_tolerance_fraction: f64,
+) -> Result<CutResult, FeedsError> {
+    let mut search_result = search_with_objective(request, depth_preference_weight);
+    let mut boundary_diagnostics = serde_json::Value::Null;
+    if depth_preference_weight > 0.0 && !request.constraints.doc_mm.is_fixed() {
+        // Solve the exact native depth boundary with the other dimensions
+        // free. A four-dimensional simplex may stop arbitrarily close to the
+        // boundary, which is a materially different pass plan in CAM.
+        let mut boundary_request = request.clone();
+        boundary_request.constraints.doc_mm = Range::fixed(request.constraints.doc_mm.maximum);
+        match search_with_objective(&boundary_request, depth_preference_weight) {
+            Ok(candidate) => {
+                let variable_utility = search_result.as_ref().ok().map(|result| -result.score);
+                let boundary_utility = -candidate.score;
+                let selected = variable_utility.is_none_or(|utility| {
+                    boundary_utility >= utility * (1.0 - depth_boundary_utility_tolerance_fraction)
+                });
+                let relative_loss = variable_utility
+                    .map(|utility| ((utility - boundary_utility) / utility).max(0.0));
+                boundary_diagnostics = json!({
+                    "status":"feasible","selected":selected,"doc_mm":candidate.doc_mm,
+                    "variable_depth_utility":variable_utility,"boundary_utility":boundary_utility,
+                    "relative_utility_loss":relative_loss,
+                    "utility_tolerance_fraction":depth_boundary_utility_tolerance_fraction,
+                    "same_hard_limits_and_load_budget":true,
+                    "reason":if !selected {"utility_loss_exceeds_profile_tolerance"} else if variable_utility.is_some_and(|utility| boundary_utility < utility) {"profile_depth_tie"} else {"higher_utility_or_only_feasible_candidate"}
+                });
+                if selected {
+                    search_result = Ok(candidate);
+                }
+            }
+            Err(error) => {
+                boundary_diagnostics = json!({
+                    "status":"no_feasible_candidate_found","selected":false,"doc_mm":request.constraints.doc_mm.maximum,
+                    "reason":error.message,"same_hard_limits_and_load_budget":true,
+                    "utility_tolerance_fraction":depth_boundary_utility_tolerance_fraction
+                });
+            }
+        }
+    }
+    // Attribute the selected point to the user's original free/fixed inputs,
+    // not the temporary fixed-DOC request used to search one solver boundary.
+    let mut result = explain(request, search_result?);
+    if let Some(diagnostics) = result.recommendation_diagnostics.as_mut() {
+        diagnostics["objective"] = json!(if depth_preference_weight > 0.0 {
+            "maximize_mrr_with_depth_preference"
+        } else {
+            "maximize_mrr"
+        });
+        diagnostics["depth_preference_weight"] = json!(depth_preference_weight);
+        diagnostics["utility_formula"] = json!("mrr * (doc / maximum_doc)^depth_preference_weight");
+        diagnostics["profile_search_version"] = json!("joint-exact-depth-boundary-v1");
+        diagnostics["maximum_depth_candidate"] = boundary_diagnostics;
+    }
+    Ok(result)
+}
+
 pub(crate) fn input_error(request: &RecommendationRequest) -> Option<String> {
     let p = &request.profiles;
     let c = &request.constraints;
@@ -126,6 +188,7 @@ struct Evaluator<'a> {
     error: Option<String>,
     beam: Cantilever,
     peaks: BTreeMap<(i32, i32, i32), f64>,
+    depth_preference_weight: f64,
 }
 impl<'a> Evaluator<'a> {
     fn new(request: &'a RecommendationRequest) -> Self {
@@ -158,6 +221,7 @@ impl<'a> Evaluator<'a> {
             error,
             beam,
             peaks: BTreeMap::new(),
+            depth_preference_weight: 0.0,
         }
     }
     fn evaluate(&mut self, point: CutPoint, full: bool) -> CutResult {
@@ -499,7 +563,12 @@ impl<'a> Evaluator<'a> {
         }
         let valid = violations.is_empty();
         let score = if valid {
-            -mrr
+            if self.depth_preference_weight == 0.0 {
+                -mrr
+            } else {
+                -mrr * (point.doc_mm / constraints.doc_mm.maximum)
+                    .powf(self.depth_preference_weight)
+            }
         } else {
             1.0 + violations.iter().map(|(_, value)| value).sum::<f64>()
         };
@@ -659,7 +728,7 @@ pub(crate) fn deflection_limit(c: &CutConstraints, tool: &ToolProfile) -> Option
         c.max_deflection_mm
     }
 }
-fn stress_limit(request: &RecommendationRequest) -> Option<f64> {
+pub(crate) fn stress_limit(request: &RecommendationRequest) -> Option<f64> {
     request.constraints.max_bending_stress_mpa.or_else(|| {
         if request.constraints.deflection_policy == "report" {
             Some(
@@ -960,6 +1029,13 @@ fn active_variables(c: &CutConstraints) -> Vec<usize> {
 }
 
 fn search(request: &RecommendationRequest) -> Result<CutResult, FeedsError> {
+    search_with_objective(request, 0.0)
+}
+
+fn search_with_objective(
+    request: &RecommendationRequest,
+    depth_preference_weight: f64,
+) -> Result<CutResult, FeedsError> {
     if let Some(error) = input_error(request) {
         return Err(FeedsError::no_valid_cut(
             format!("invalid input: {error}"),
@@ -972,6 +1048,7 @@ fn search(request: &RecommendationRequest) -> Result<CutResult, FeedsError> {
     let active = active_variables(&request.constraints);
     let fixed = fixed_point(&request.constraints);
     let mut evaluator = Evaluator::new(request);
+    evaluator.depth_preference_weight = depth_preference_weight;
     if active.is_empty() {
         let result = evaluator.evaluate(fixed, true);
         if !result.valid {

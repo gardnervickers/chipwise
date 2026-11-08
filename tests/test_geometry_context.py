@@ -7,6 +7,7 @@ import pytest
 
 from fusion_addins.MymillCuttingData import geometry_context as collector
 from fusion_addins.MymillCuttingData.contour_geometry import classify_finishing_contours
+from fusion_addins.MymillCuttingData.path_feed_context import selected_path_feed_context
 
 
 class Collection(list):
@@ -359,3 +360,105 @@ def test_axis_aligned_pass_angle_swaps_stroke_and_crossfeed_and_one_way_link_cos
 def test_vertical_stock_is_removed_from_declared_facing_removal():
     case = facing_case(); case[0].parameters.values.update(useStockToLeave=True, verticalStockToLeave=.05)
     assert collect_face(case)["cut_depth_mm"] == pytest.approx(1.5)
+
+
+def path_context(case):
+    return selected_path_feed_context(*case[:3], SDK, classify_finishing_contours)
+
+
+def test_selected_contact_path_proof_is_kinematics_without_stock_access_or_incoming_woc():
+    case=contour_case()
+    # Setup deliberately supplies only WCS; no stock body, mode or bounds exist.
+    result=path_context(case)
+    path=result["path_feed"]
+    assert path["kind"]=="internal_circle" and path["validated"] is True
+    assert path["contact_diameter_mm"]==pytest.approx(12.7127)
+    assert path["incoming_engagement_inferred"] is False
+    assert path["linear_load_approximation"] is True
+    assert "declared profile" in path["load_assumption_note"]
+    assert len(path["geometry_fingerprint"])==64
+    assert set(result)=={"path_feed"}
+
+
+def test_programmed_contact_offset_is_native_cm_and_changes_fingerprint_only_as_kinematics():
+    case=contour_case();before=path_context(case)["path_feed"]
+    case[0].parameters.values.update(useStockToLeave=True,stockToLeave=.025)
+    after=path_context(case)["path_feed"]
+    assert after["outgoing_radial_stock_mm"]==pytest.approx(.25)
+    assert after["contact_diameter_mm"]==pytest.approx(12.2127)
+    assert after["geometry_fingerprint"]!=before["geometry_fingerprint"]
+    assert after["incoming_engagement_inferred"] is False
+
+
+@pytest.mark.parametrize("changes",[
+    {"compensationType":"in control"},{"surfaceSpeedOnArcs":True},
+    {"doRoughingPasses":True},{"doMultipleFinishingPasses":True},
+    {"wallTaperAngle":1},{"slopeAngle":1},
+    {"view_orientation_mode":"useSelection"},{"view_orientation_flipZ":True},
+    {"useStockToLeave":None},{"useStockToLeave":True,"stockToLeave":float("nan")},
+    {"useStockToLeave":True,"stockToLeave":.4},
+])
+def test_unresolved_or_native_corrected_circle_retains_source_data(changes):
+    case=contour_case();case[0].parameters.values.update(changes)
+    result=path_context(case)
+    assert "path_feed" not in result
+    assert result["profile_model_unavailable_reason"]
+    assert result["feed_reference_assumption"]
+
+
+@pytest.mark.parametrize("change",["ambiguous_faces","missing_input","different_input","partial_ring","unknown_trim","open","reverted"])
+def test_selected_path_never_uses_result_adjacency_or_invents_complete_circle(change):
+    case=contour_case();chain,cylinder,plane=case[3:]
+    if change=="ambiguous_faces":chain.inputGeometry[0].faces.append(plane)
+    elif change=="missing_input":chain.inputGeometry=[]
+    elif change=="different_input":chain.inputGeometry[0].geometry=Circle(center=Vector(1.1,2,3))
+    elif change=="partial_ring":cylinder.edges[0].length/=2
+    elif change=="unknown_trim":cylinder.edges.append(Edge(UnknownCurve(),length=1))
+    elif change=="open":chain.isOpen=True
+    elif change=="reverted":chain.isReverted=True
+    result=path_context(case)
+    assert "path_feed" not in result and result["profile_model_unavailable_reason"]
+
+
+def test_selected_path_linear_perimeter_preserves_native_feed_with_visible_assumption():
+    case=contour_case();case[3].value=[Edge(Line(),length=10)]
+    result=path_context(case)
+    assert "path_feed" not in result and "profile_model_unavailable_reason" not in result
+    assert "Straight selected" in result["feed_reference_assumption"]
+
+
+def test_selected_path_mixed_lines_and_circle_does_not_invent_fixed_multiplier():
+    case=contour_case();case[3].value.append(Edge(Line(),length=10))
+    result=path_context(case)
+    assert "path_feed" not in result and result["profile_model_unavailable_reason"]
+
+
+def test_selected_path_minimum_verified_contact_circle_controls_varying_holes():
+    large=contour_case();small=contour_case()
+    for edge in [small[3].value[0],small[3].inputGeometry[0],*small[4].edges]:
+        edge.geometry.radius=.5;edge.length=2*math.pi*.5
+    small[4].geometry.radius=.5
+    large[0].parameters.values["contours"].chains.append(small[3])
+    path=path_context(large)["path_feed"]
+    assert path["contact_diameter_mm"]==10
+    fingerprint=path["geometry_fingerprint"]
+    small[4].edges[1].geometry.center.z+=.1
+    assert path_context(large)["path_feed"]["geometry_fingerprint"]!=fingerprint
+
+
+def test_selected_path_collection_never_mutates_native_selection():
+    case=contour_case();chain=case[3]
+    original=(chain.isOpen,chain.isReverted,list(chain.inputGeometry),list(chain.value))
+    path_context(case)
+    assert original==(chain.isOpen,chain.isReverted,list(chain.inputGeometry),list(chain.value))
+
+
+@pytest.mark.parametrize("unit,diameter",[("unknown",6.35),("millimeters",True),("millimeters",None),("millimeters",float("inf"))])
+def test_selected_path_refuses_unknown_tool_scale_or_invalid_diameter(unit,diameter):
+    case=contour_case();case[2].update(unit=unit);case[2]["geometry"]["DC"]=diameter
+    assert path_context(case)["profile_model_unavailable_reason"]
+
+
+def test_selected_path_inch_cutter_is_scaled_before_internal_clearance_check():
+    case=contour_case();case[2].update(unit="inches");case[2]["geometry"]["DC"]=.25
+    assert path_context(case)["path_feed"]["contact_diameter_mm"]==pytest.approx(12.7127)

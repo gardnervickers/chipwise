@@ -326,6 +326,9 @@ def apply_plunge_policy(data,payload):
 
 
 def calculate_operation(data):
+    if "cutting_profile" in data or "cut_load_percent" in data:
+        from .profile_cli import calculate_profile_operation
+        return calculate_profile_operation(data)
     cap=data.get("capabilities",{})
     if data.get("plunge_feed_mm_min") is not None and (data["strategy"] in {"drill","thread"} or cap.get("mode")=="baseline" and not (finishing_positioning(data) and {"tool_feedPlunge","tool_feedCutting"}<=baseline_plunge_controls(data).keys())):
         raise ValueError("Plunge feed override requires modeled milling or a finishing operation with an editable mm/min plunge feed")

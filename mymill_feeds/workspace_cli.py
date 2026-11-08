@@ -1,5 +1,5 @@
 """Local dashboard worker: isolated per-operation results and profile discovery."""
-import json, math, sys
+import json, math, os, sys
 from dataclasses import asdict, replace
 from .repository import YamlRepository
 from .panel_cli import calculate_operation
@@ -8,6 +8,7 @@ from .profiles import list_builtin_profiles, load_machine_profile, load_material
 
 
 def catalog():
+    from .cut_profiles import cut_profile_catalog
     result={"materials":[],"machines":[]}
     for kind,loader in (("materials",load_material_profile),("machines",load_machine_profile)):
         for name in list_builtin_profiles(kind):
@@ -18,6 +19,11 @@ def catalog():
                     record.update(asdict(profile))
                 result[kind].append(record)
             except (ValueError,OSError,KeyError):continue
+    # Older Python callers can still discover their material/machine profiles.
+    # A configured Fusion worker requires the native catalog and propagates a
+    # missing/stale-backend error rather than offering a different calculator.
+    if os.environ.get("FUSION_CAM_FEEDS_BACKEND") == "rust" or os.environ.get("FUSION_CAM_FEEDS_NATIVE"):
+        result["cutting_profiles"]=cut_profile_catalog()
     return result
 
 

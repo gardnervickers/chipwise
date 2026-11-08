@@ -7,6 +7,7 @@
 //! fields retain those boundaries for adapters and user interfaces.
 
 pub mod calculator;
+pub mod cut_profiles;
 pub mod cutting_speed;
 pub mod drill_feeds;
 pub mod engine;
@@ -21,6 +22,10 @@ pub mod ramp_feed;
 pub use calculator::{
     calculate, resolve_defaults, CalculationOptions, CalculationOutcome, DefaultOptions,
     DefaultResolution,
+};
+pub use cut_profiles::{
+    calculate_profiled, cut_load_fraction, cut_profile_catalog, resolve_cut_profile,
+    ProfiledOptions, ProfiledOutcome,
 };
 pub use cutting_speed::{
     resolve_automatic_surface_speed, AutomaticSpeedOptions, AutomaticSpeedResolution,

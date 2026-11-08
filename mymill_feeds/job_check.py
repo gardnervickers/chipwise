@@ -1,5 +1,5 @@
-"""Check a CAM job before posting: tool numbers against LinuxCNC tool.tbl and
-known post hazards. Also builds the tool list for loading the rack.
+"""Check a CAM job before posting: known post hazards and available LinuxCNC
+tool measurements. Also builds the tool list for loading the rack.
 
 Pure and standalone: the Fusion add-in loads this file by path, so it must
 not use package-relative imports. tool.tbl is only read, never written.
@@ -59,7 +59,7 @@ def check_job(operations, tool_table, rigid_tapping=None):
     ops = [op for op in operations if not op.get("suppressed")]
     issues = []
     if tool_table is None:
-        issues.append(_issue("warn", "no_tool_table", "tool.tbl could not be read, so tool numbers were not checked against the machine.", []))
+        issues.append(_issue("warn", "no_tool_table", "tool.tbl could not be read, so tool diameter and length comparisons are unavailable.", []))
 
     by_number = {}
     for op in ops:
@@ -86,7 +86,6 @@ def check_job(operations, tool_table, rigid_tapping=None):
             continue
         entry = tool_table.get(number)
         if entry is None:
-            issues.append(_issue("block", "not_in_tool_table", f"{label} is not in tool.tbl.", users))
             continue
         if probing:
             continue

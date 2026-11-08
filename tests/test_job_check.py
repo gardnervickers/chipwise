@@ -30,10 +30,18 @@ def test_clean_job_passes_and_lists_tools():
                                 "stickout_mm": 20, "z_offset_mm": 66.038826, "in_tool_table": True, "operations": ["Op 1", "Op 2"]}]
 
 
-def test_tool_table_mismatches_block():
+def test_known_tool_table_measurement_mismatches_block():
     result = check_job([op("1", 500), op("2", 22, diameter=8), op("3", 2, diameter=1.5)], TABLE, [])
     assert not result["ok"]
-    assert set(codes(result, "block")) == {"not_in_tool_table", "diameter_mismatch", "zero_z_offset"}
+    assert set(codes(result, "block")) == {"diameter_mismatch", "zero_z_offset"}
+
+
+def test_tool_absent_from_machine_table_is_not_a_posting_blocker():
+    result = check_job([op("1", 500, tool_description="New cutter")], TABLE, [])
+    assert result["ok"] and result["issues"] == []
+    assert result["tools"][0]["description"] == "New cutter"
+    assert result["tools"][0]["in_tool_table"] is False
+    assert result["tools"][0]["z_offset_mm"] is None
 
 
 def test_number_reused_for_two_tools_and_one_tool_under_two_numbers():

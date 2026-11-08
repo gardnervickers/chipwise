@@ -19,6 +19,8 @@ FIELDS = {
     "flutes": ("Flute count", "count", 1, 64),
     "tool_material": ("Tool material", "choice", None, None),
     "helix_angle_deg": ("Helix angle", "angle", 0.0, 89.0),
+    "included_angle_deg": ("Included angle", "angle", 0.01, 179.99),
+    "tip_diameter_mm": ("Tip diameter", "length", 0.0, 1000.0),
 }
 
 
@@ -84,7 +86,7 @@ class MissingToolValues(ValueError):
         self.payload = {"tool_values": report}
 
 
-def report(tool, warnings, entered, *, required=True):
+def report(tool, warnings, entered, *, required=True, require_contact_geometry=False):
     """One row per field: status is entered, tool, assumed or missing.
 
     ``value`` is the value the engine used (or would suggest) in millimeters,
@@ -139,4 +141,10 @@ def report(tool, warnings, entered, *, required=True):
         row("helix_angle_deg", "assumed", tool.helix_angle_deg, "Fusion tools have no helix field")
     else:
         row("helix_angle_deg", "tool", tool.helix_angle_deg)
+    if require_contact_geometry and tool.family == "chamfer_mill":
+        for key in ("included_angle_deg", "tip_diameter_mm"):
+            value = getattr(tool, key)
+            row(key, "entered" if key in entered else "missing" if value is None else "tool", value,
+                "Declare the cutter's full included angle; Fusion's TA field is ambiguous."
+                if key == "included_angle_deg" else "Zero means a pointed tip.")
     return rows

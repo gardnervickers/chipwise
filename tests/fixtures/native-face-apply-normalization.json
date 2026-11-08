@@ -1,0 +1,886 @@
+{
+  "note": "Live Fusion Face2 (operation 45) before and after one successful Chipwise Apply in the native editor. Only the tool JSON round-trip and the written feeds differ; the cutter is unchanged.",
+  "sources": {
+    "before": "/private/tmp/chipwise-profile-resumed-editor.json .context",
+    "after": "/private/tmp/chipwise-profile-editor-applied-context.json .context"
+  },
+  "observed": {
+    "applied": {
+      "rpm": 4147.637589931976,
+      "feed_mm_min": 2073.8090731147404,
+      "doc_mm": 2.0,
+      "woc_mm": 6.156475715886738
+    },
+    "woc_max_before_mm": 50.0,
+    "woc_max_after_reset_mm": 37.5
+  },
+  "before": {
+    "capabilities": {
+      "calculation_modes": {
+        "radial_chip_thinning_choices": [
+          null
+        ],
+        "radial_chip_thinning_supported": false,
+        "supported_modes": [
+          "default"
+        ]
+      },
+      "category": {
+        "isAdditiveStrategy": false,
+        "isCuttingStrategy": false,
+        "isDrillingStrategy": false,
+        "isFinishingStrategy": true,
+        "isMillingStrategy": true,
+        "isRotaryStrategy": false,
+        "isTurningStrategy": false
+      },
+      "css": false,
+      "depth_parameter": "maximumStepdown",
+      "feeds": [
+        {
+          "deprecated": false,
+          "display_value": 1623.684833390354,
+          "editable": true,
+          "enabled": true,
+          "expression": "1623.6848333903542 mm/min",
+          "name": "tool_feedCutting",
+          "title": "Cutting Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 1623.684833390354,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 974.2109000342124,
+          "editable": true,
+          "enabled": true,
+          "expression": "tool_feedCutting * 0.6",
+          "name": "tool_feedEntry",
+          "title": "Lead-In Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 974.2109000342124,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 974.2109000342124,
+          "editable": true,
+          "enabled": true,
+          "expression": "tool_feedCutting * 0.6",
+          "name": "tool_feedExit",
+          "title": "Lead-Out Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 974.2109000342124,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 1623.684833390354,
+          "editable": true,
+          "enabled": true,
+          "expression": "tool_feedCutting",
+          "name": "tool_feedTransition",
+          "title": "Transition Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 1623.684833390354,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 150.0,
+          "editable": true,
+          "enabled": true,
+          "expression": "150.0 mm/min",
+          "name": "tool_feedRamp",
+          "title": "Ramp Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 150.0,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 202.96060417379428,
+          "editable": true,
+          "enabled": true,
+          "expression": "202.96060417379428 mm/min",
+          "name": "tool_feedPlunge",
+          "title": "Plunge Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 202.96060417379428,
+          "visible": true
+        }
+      ],
+      "mode": "model",
+      "model_profile": null,
+      "passes": [
+        {
+          "deprecated": false,
+          "display_value": 6.562500000000039,
+          "editable": true,
+          "enabled": true,
+          "expression": "6.562500000000039 mm",
+          "name": "stepover",
+          "title": "Stepover",
+          "unit": "mm",
+          "unit_type": 1,
+          "value": 0.6562500000000039,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 2.0,
+          "editable": true,
+          "enabled": true,
+          "expression": "2.0 mm",
+          "name": "maximumStepdown",
+          "title": "Maximum Stepdown",
+          "unit": "mm",
+          "unit_type": 1,
+          "value": 0.2,
+          "visible": true
+        }
+      ],
+      "pitch_mm": null,
+      "profile_controls": {
+        "doc": {
+          "enable_updates": {},
+          "parameter": "maximumStepdown",
+          "role": "command",
+          "source_mm": 2.0
+        },
+        "reason": "Uncommanded depth or width remains a declared profile assumption.",
+        "woc": {
+          "enable_updates": {},
+          "parameter": "stepover",
+          "role": "command",
+          "source_mm": 6.562500000000039
+        }
+      },
+      "profile_scope": {
+        "mode": "model"
+      },
+      "reason": "",
+      "speed": {
+        "deprecated": false,
+        "editable": true,
+        "enabled": true,
+        "expression": "3608.2036494049057 rpm",
+        "name": "tool_spindleSpeed",
+        "title": "Spindle Speed",
+        "unit_type": 4,
+        "value": 3608.2036494049053,
+        "visible": true
+      },
+      "supported": true,
+      "synchronized": false,
+      "width_parameter": null
+    },
+    "editing": true,
+    "facing_metadata": {
+      "aluminum": {
+        "basis": "user_assumption",
+        "chipload_mm": {
+          "maximum": 0.125,
+          "minimum": 0.1
+        },
+        "max_axial_doc_mm": 2,
+        "source": "User-entered tool facing limits"
+      }
+    },
+    "fingerprint": "d04d3ee49b044ee6dcd6439b67ee74d8f3e52f0804646ed704ea967e6c853818",
+    "insert_metadata": null,
+    "intensity": null,
+    "machine": {
+      "limits": {
+        "max_rpm": 0.0,
+        "min_rpm": 0.0,
+        "peak_torque_rpm": 0.0,
+        "spindle_power_kw": 0.0
+      },
+      "name": "PM728vt 4-axis",
+      "notes": [
+        "Fusion axis limits unavailable; using local profile"
+      ]
+    },
+    "machining_time": {
+      "feed_s": 127.3958102483597,
+      "rapid_s": 0.044,
+      "total_s": 127.43981,
+      "valid": true
+    },
+    "operation": {
+      "id": 45,
+      "name": "Face2",
+      "strategy": "face"
+    },
+    "operation_context": {
+      "bottom_height_mode": "from surface top",
+      "cut_depth_basis": "native_programmed_height_limits",
+      "cut_depth_mm": 2.0000000000000506,
+      "depth_parameter": "maximumStepdown",
+      "even_stepdowns": false,
+      "programmed_bottom_mm": 22.000000000000362,
+      "programmed_top_mm": 24.000000000000412,
+      "ramp": {
+        "angle_deg": null,
+        "enabled": null,
+        "feed_reference": null,
+        "max_center_diameter_mm": null,
+        "max_stepdown_mm": null,
+        "min_center_diameter_mm": null,
+        "source_feed_mm_min": 150.0,
+        "taper_angle_deg": null,
+        "type": null
+      },
+      "top_height_mode": "from stock top"
+    },
+    "parameters": {
+      "maximumStepdown": {
+        "expression": "2.0 mm",
+        "mm": 2.0,
+        "value": 0.2
+      },
+      "stepover": {
+        "expression": "6.562500000000039 mm",
+        "mm": 6.562500000000039,
+        "value": 0.6562500000000039
+      },
+      "tool_feedCutting": {
+        "expression": "1623.6848333903542 mm/min",
+        "mm": 16236.848333903541,
+        "value": 1623.684833390354
+      },
+      "tool_feedPerRevolution": {
+        "expression": "(tool_spindleSpeed > 0) ? tool_feedPlunge / tool_spindleSpeed : 0.0",
+        "mm": 0.05624976411940281,
+        "value": 0.005624976411940281
+      },
+      "tool_feedPlunge": {
+        "expression": "202.96060417379428 mm/min",
+        "mm": 2029.6060417379429,
+        "value": 202.96060417379428
+      },
+      "tool_feedRamp": {
+        "expression": "150.0 mm/min",
+        "mm": 1500.0,
+        "value": 150.0
+      },
+      "tool_spindleSpeed": {
+        "expression": "3608.2036494049057 rpm",
+        "mm": 36082.036494049054,
+        "value": 3608.2036494049053
+      }
+    },
+    "preset_id": "663866fa-91cb-40b4-9c99-d533341b5e49",
+    "saved_settings": null,
+    "supported": true,
+    "tool": {
+      "BMC": "carbide",
+      "GRADE": "Mill Generic",
+      "attributes": {
+        "MymillCuttingData": {
+          "facing-limits-v1": "{\"materials\": {\"aluminum\": {\"basis\": \"user_assumption\", \"chipload_mm\": {\"maximum\": 0.125, \"minimum\": 0.1}, \"max_axial_doc_mm\": 2, \"source\": \"User-entered tool facing limits\"}}, \"version\": 1}"
+        }
+      },
+      "description": "400R 50-22 Face Mill APKT1604 inserts",
+      "geometry": {
+        "CSP": false,
+        "DC": 50,
+        "DCX": 54.665127,
+        "HAND": true,
+        "LB": 48,
+        "LCF": 12,
+        "NOF": 4,
+        "NT": 1,
+        "OAL": 96,
+        "RE": 0.7874,
+        "SFDM": 50,
+        "TA": 11,
+        "TP": 0,
+        "assemblyGaugeLength": 77,
+        "shoulder-diameter": 54.665127,
+        "shoulder-length": 12,
+        "thread-profile-angle": 60,
+        "tip-diameter": 0,
+        "tip-length": 0,
+        "tip-offset": 0,
+        "upper-radius": 0
+      },
+      "guid": "a5529c0d-d91f-45cf-b6c8-c597ee455fbe",
+      "holder": {
+        "description": "Default Holder",
+        "gaugeLength": 29,
+        "guid": "",
+        "product-id": "",
+        "product-link": "",
+        "segments": [
+          {
+            "height": 5,
+            "lower-diameter": 25,
+            "upper-diameter": 30
+          },
+          {
+            "height": 8,
+            "lower-diameter": 30,
+            "upper-diameter": 30
+          },
+          {
+            "height": 2,
+            "lower-diameter": 50,
+            "upper-diameter": 50
+          },
+          {
+            "height": 2,
+            "lower-diameter": 50,
+            "upper-diameter": 46
+          },
+          {
+            "height": 3,
+            "lower-diameter": 46,
+            "upper-diameter": 46
+          },
+          {
+            "height": 2,
+            "lower-diameter": 46,
+            "upper-diameter": 50
+          },
+          {
+            "height": 2,
+            "lower-diameter": 50,
+            "upper-diameter": 50
+          },
+          {
+            "height": 5,
+            "lower-diameter": 42,
+            "upper-diameter": 40
+          }
+        ],
+        "type": "holder",
+        "unit": "millimeters",
+        "vendor": ""
+      },
+      "post-process": {
+        "break-control": false,
+        "comment": "",
+        "diameter-offset": 14,
+        "length-offset": 14,
+        "live": true,
+        "manual-tool-change": false,
+        "number": 14,
+        "turret": 0
+      },
+      "product-id": "APKT1604PDFR-MA3",
+      "product-link": "",
+      "start-values": {
+        "presets": [
+          {
+            "description": "",
+            "expressions": {
+              "tool_coolant": "'mist'",
+              "tool_feedCutting": "300 mm/min",
+              "tool_feedPlunge": "tool_feedCutting * 0.25",
+              "tool_feedRamp": "tool_feedCutting * 0.5",
+              "tool_spindleSpeed": "2000 rpm"
+            },
+            "f_n": 0.0375,
+            "f_z": 0.0375,
+            "guid": "663866fa-91cb-40b4-9c99-d533341b5e49",
+            "material": {
+              "category": "all",
+              "query": "",
+              "use-hardness": false
+            },
+            "n": 2000,
+            "n_ramp": 2000,
+            "name": "Facing (AL)",
+            "ramp-angle": 2,
+            "tool-coolant": "mist",
+            "use-stepdown": false,
+            "use-stepover": false,
+            "v_c": 314.15926535897927,
+            "v_f": 300,
+            "v_f_leadIn": 300,
+            "v_f_leadOut": 300,
+            "v_f_plunge": 75,
+            "v_f_ramp": 150,
+            "v_f_transition": 300
+          },
+          {
+            "description": "",
+            "expressions": {
+              "tool_coolant": "'flood'",
+              "tool_feedCutting": "352 mm/min",
+              "tool_feedPlunge": "44 mm/min",
+              "tool_feedRamp": "44 mm/min",
+              "tool_spindleSpeed": "517 rpm"
+            },
+            "f_n": 0.0851063829787234,
+            "f_z": 0.1702127659574468,
+            "guid": "4a7cfa75-f7e9-479b-b8ec-69ff9bca4300",
+            "material": {
+              "category": "all",
+              "query": "",
+              "use-hardness": false
+            },
+            "n": 517,
+            "n_ramp": 517,
+            "name": "A36 Facing",
+            "ramp-angle": 2,
+            "tool-coolant": "flood",
+            "use-stepdown": false,
+            "use-stepover": false,
+            "v_c": 81.21017009529615,
+            "v_f": 352,
+            "v_f_leadIn": 352,
+            "v_f_leadOut": 352,
+            "v_f_plunge": 44,
+            "v_f_ramp": 44,
+            "v_f_transition": 352
+          }
+        ]
+      },
+      "type": "face mill",
+      "unit": "millimeters",
+      "vendor": ""
+    },
+    "tool_values": {}
+  },
+  "after": {
+    "capabilities": {
+      "calculation_modes": {
+        "radial_chip_thinning_choices": [
+          null
+        ],
+        "radial_chip_thinning_supported": false,
+        "supported_modes": [
+          "default"
+        ]
+      },
+      "category": {
+        "isAdditiveStrategy": false,
+        "isCuttingStrategy": false,
+        "isDrillingStrategy": false,
+        "isFinishingStrategy": true,
+        "isMillingStrategy": true,
+        "isRotaryStrategy": false,
+        "isTurningStrategy": false
+      },
+      "css": false,
+      "depth_parameter": "maximumStepdown",
+      "feeds": [
+        {
+          "deprecated": false,
+          "display_value": 2073.8090731147404,
+          "editable": true,
+          "enabled": true,
+          "expression": "2073.8090731147404 mm/min",
+          "name": "tool_feedCutting",
+          "title": "Cutting Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 2073.8090731147404,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 1244.285443868844,
+          "editable": true,
+          "enabled": true,
+          "expression": "1244.2854438688441 mm/min",
+          "name": "tool_feedEntry",
+          "title": "Lead-In Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 1244.285443868844,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 1244.285443868844,
+          "editable": true,
+          "enabled": true,
+          "expression": "1244.2854438688441 mm/min",
+          "name": "tool_feedExit",
+          "title": "Lead-Out Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 1244.285443868844,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 2073.8090731147404,
+          "editable": true,
+          "enabled": true,
+          "expression": "2073.8090731147404 mm/min",
+          "name": "tool_feedTransition",
+          "title": "Transition Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 2073.8090731147404,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 150.0,
+          "editable": true,
+          "enabled": true,
+          "expression": "150.0 mm/min",
+          "name": "tool_feedRamp",
+          "title": "Ramp Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 150.0,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 259.22613413934255,
+          "editable": true,
+          "enabled": true,
+          "expression": "259.22613413934255 mm/min",
+          "name": "tool_feedPlunge",
+          "title": "Plunge Feedrate",
+          "unit": "mm/min",
+          "unit_type": 3,
+          "value": 259.22613413934255,
+          "visible": true
+        }
+      ],
+      "mode": "model",
+      "model_profile": null,
+      "passes": [
+        {
+          "deprecated": false,
+          "display_value": 6.156475715886738,
+          "editable": true,
+          "enabled": true,
+          "expression": "6.156475715886738 mm",
+          "name": "stepover",
+          "title": "Stepover",
+          "unit": "mm",
+          "unit_type": 1,
+          "value": 0.6156475715886738,
+          "visible": true
+        },
+        {
+          "deprecated": false,
+          "display_value": 2.0,
+          "editable": true,
+          "enabled": true,
+          "expression": "2.0 mm",
+          "name": "maximumStepdown",
+          "title": "Maximum Stepdown",
+          "unit": "mm",
+          "unit_type": 1,
+          "value": 0.2,
+          "visible": true
+        }
+      ],
+      "pitch_mm": null,
+      "profile_controls": {
+        "doc": {
+          "enable_updates": {},
+          "parameter": "maximumStepdown",
+          "role": "command",
+          "source_mm": 2.0
+        },
+        "reason": "Uncommanded depth or width remains a declared profile assumption.",
+        "woc": {
+          "enable_updates": {},
+          "parameter": "stepover",
+          "role": "command",
+          "source_mm": 6.156475715886738
+        }
+      },
+      "profile_scope": {
+        "mode": "model"
+      },
+      "reason": "",
+      "speed": {
+        "deprecated": false,
+        "editable": true,
+        "enabled": true,
+        "expression": "4147.637589931976 rpm",
+        "name": "tool_spindleSpeed",
+        "title": "Spindle Speed",
+        "unit_type": 4,
+        "value": 4147.637589931976,
+        "visible": true
+      },
+      "supported": true,
+      "synchronized": false,
+      "width_parameter": null
+    },
+    "editing": true,
+    "facing_metadata": {
+      "aluminum": {
+        "basis": "user_assumption",
+        "chipload_mm": {
+          "maximum": 0.125,
+          "minimum": 0.1
+        },
+        "max_axial_doc_mm": 2,
+        "source": "User-entered tool facing limits"
+      }
+    },
+    "fingerprint": "878f3c7eca68bd062903fa1eae2a8ca8679a1a70220964958d61e2376ed92910",
+    "insert_metadata": null,
+    "intensity": null,
+    "machine": {
+      "limits": {
+        "max_rpm": 0.0,
+        "min_rpm": 0.0,
+        "peak_torque_rpm": 0.0,
+        "spindle_power_kw": 0.0
+      },
+      "name": "PM728vt 4-axis",
+      "notes": [
+        "Fusion axis limits unavailable; using local profile"
+      ]
+    },
+    "machining_time": null,
+    "operation": {
+      "id": 45,
+      "name": "Face2",
+      "strategy": "face"
+    },
+    "operation_context": {
+      "bottom_height_mode": "from surface top",
+      "cut_depth_basis": "native_programmed_height_limits",
+      "cut_depth_mm": 2.0000000000000506,
+      "depth_parameter": "maximumStepdown",
+      "even_stepdowns": false,
+      "programmed_bottom_mm": 22.000000000000362,
+      "programmed_top_mm": 24.000000000000412,
+      "ramp": {
+        "angle_deg": null,
+        "enabled": null,
+        "feed_reference": null,
+        "max_center_diameter_mm": null,
+        "max_stepdown_mm": null,
+        "min_center_diameter_mm": null,
+        "source_feed_mm_min": 150.0,
+        "taper_angle_deg": null,
+        "type": null
+      },
+      "top_height_mode": "from stock top"
+    },
+    "parameters": {
+      "maximumStepdown": {
+        "expression": "2.0 mm",
+        "mm": 2.0,
+        "value": 0.2
+      },
+      "stepover": {
+        "expression": "6.156475715886738 mm",
+        "mm": 6.156475715886738,
+        "value": 0.6156475715886738
+      },
+      "tool_feedCutting": {
+        "expression": "2073.8090731147404 mm/min",
+        "mm": 20738.090731147404,
+        "value": 2073.8090731147404
+      },
+      "tool_feedPerRevolution": {
+        "expression": "(tool_spindleSpeed > 0) ? tool_feedPlunge / tool_spindleSpeed : 0.0",
+        "mm": 0.062499707006366964,
+        "value": 0.006249970700636697
+      },
+      "tool_feedPlunge": {
+        "expression": "259.22613413934255 mm/min",
+        "mm": 2592.2613413934255,
+        "value": 259.22613413934255
+      },
+      "tool_feedRamp": {
+        "expression": "150.0 mm/min",
+        "mm": 1500.0,
+        "value": 150.0
+      },
+      "tool_spindleSpeed": {
+        "expression": "4147.637589931976 rpm",
+        "mm": 41476.37589931976,
+        "value": 4147.637589931976
+      }
+    },
+    "preset_id": "663866fa-91cb-40b4-9c99-d533341b5e49",
+    "saved_settings": null,
+    "supported": true,
+    "tool": {
+      "BMC": "carbide",
+      "GRADE": "Mill Generic",
+      "attributes": {
+        "MymillCuttingData": {
+          "facing-limits-v1": "{\"materials\": {\"aluminum\": {\"basis\": \"user_assumption\", \"chipload_mm\": {\"maximum\": 0.125, \"minimum\": 0.1}, \"max_axial_doc_mm\": 2, \"source\": \"User-entered tool facing limits\"}}, \"version\": 1}"
+        }
+      },
+      "description": "400R 50-22 Face Mill APKT1604 inserts",
+      "geometry": {
+        "CSP": false,
+        "DC": 50,
+        "DCX": 54.66512700000001,
+        "HAND": true,
+        "LB": 48,
+        "LCF": 12,
+        "NOF": 4,
+        "NT": 1,
+        "OAL": 96,
+        "RE": 0.7873999999999999,
+        "SFDM": 50,
+        "TA": 11,
+        "TP": 0,
+        "assemblyGaugeLength": 77,
+        "shoulder-diameter": 54.66512700000001,
+        "shoulder-length": 12,
+        "thread-profile-angle": 60,
+        "tip-diameter": 48.425200000000004,
+        "tip-length": 0,
+        "tip-offset": 0,
+        "upper-radius": 0
+      },
+      "guid": "a5529c0d-d91f-45cf-b6c8-c597ee455fbe",
+      "holder": {
+        "description": "Default Holder",
+        "gaugeLength": 29,
+        "guid": "",
+        "product-id": "",
+        "product-link": "",
+        "segments": [
+          {
+            "height": 5,
+            "lower-diameter": 25,
+            "upper-diameter": 30
+          },
+          {
+            "height": 8,
+            "lower-diameter": 30,
+            "upper-diameter": 30
+          },
+          {
+            "height": 2,
+            "lower-diameter": 50,
+            "upper-diameter": 50
+          },
+          {
+            "height": 2,
+            "lower-diameter": 50,
+            "upper-diameter": 46
+          },
+          {
+            "height": 3,
+            "lower-diameter": 46,
+            "upper-diameter": 46
+          },
+          {
+            "height": 2,
+            "lower-diameter": 46,
+            "upper-diameter": 50
+          },
+          {
+            "height": 2,
+            "lower-diameter": 50,
+            "upper-diameter": 50
+          },
+          {
+            "height": 5,
+            "lower-diameter": 42,
+            "upper-diameter": 40
+          }
+        ],
+        "type": "holder",
+        "unit": "millimeters",
+        "vendor": ""
+      },
+      "post-process": {
+        "break-control": false,
+        "comment": "",
+        "diameter-offset": 14,
+        "length-offset": 14,
+        "live": true,
+        "manual-tool-change": false,
+        "number": 14,
+        "turret": 0
+      },
+      "product-id": "APKT1604PDFR-MA3",
+      "product-link": "",
+      "start-values": {
+        "presets": [
+          {
+            "description": "",
+            "expressions": {
+              "tool_coolant": "'mist'",
+              "tool_feedCutting": "300 mm/min",
+              "tool_feedPlunge": "tool_feedCutting * 0.25",
+              "tool_feedRamp": "tool_feedCutting * 0.5",
+              "tool_spindleSpeed": "2000 rpm"
+            },
+            "f_n": 0.0375,
+            "f_z": 0.0375,
+            "guid": "663866fa-91cb-40b4-9c99-d533341b5e49",
+            "material": {
+              "category": "all",
+              "query": "",
+              "use-hardness": false
+            },
+            "n": 2000,
+            "n_ramp": 2000,
+            "name": "Facing (AL)",
+            "ramp-angle": 2,
+            "tool-coolant": "mist",
+            "use-stepdown": false,
+            "use-stepover": false,
+            "v_c": 314.15926535897927,
+            "v_f": 300,
+            "v_f_leadIn": 300,
+            "v_f_leadOut": 300,
+            "v_f_plunge": 75,
+            "v_f_ramp": 150,
+            "v_f_transition": 300
+          },
+          {
+            "description": "",
+            "expressions": {
+              "tool_coolant": "'flood'",
+              "tool_feedCutting": "352 mm/min",
+              "tool_feedPlunge": "44 mm/min",
+              "tool_feedRamp": "44 mm/min",
+              "tool_spindleSpeed": "517 rpm"
+            },
+            "f_n": 0.0851063829787234,
+            "f_z": 0.1702127659574468,
+            "guid": "4a7cfa75-f7e9-479b-b8ec-69ff9bca4300",
+            "material": {
+              "category": "all",
+              "query": "",
+              "use-hardness": false
+            },
+            "n": 517,
+            "n_ramp": 517,
+            "name": "A36 Facing",
+            "ramp-angle": 2,
+            "tool-coolant": "flood",
+            "use-stepdown": false,
+            "use-stepover": false,
+            "v_c": 81.21017009529615,
+            "v_f": 352,
+            "v_f_leadIn": 352,
+            "v_f_leadOut": 352,
+            "v_f_plunge": 44,
+            "v_f_ramp": 44,
+            "v_f_transition": 352
+          }
+        ]
+      },
+      "type": "face mill",
+      "unit": "millimeters",
+      "vendor": ""
+    },
+    "tool_values": {}
+  }
+}

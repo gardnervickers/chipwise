@@ -1,5 +1,5 @@
 """Docked operation cutting-data calculator; all Fusion calls stay on the UI thread."""
-import hashlib, json, threading, traceback, sys, importlib.util
+import hashlib, json, math, threading, traceback, sys, importlib.util
 from pathlib import Path
 import adsk.core, adsk.cam, adsk.fusion
 
@@ -11,6 +11,7 @@ bindings=[];palette=None;target=None;document=None;preview=None;busy=False;gener
 dashboard_results={}
 dashboard_catalog=None
 generation_future=None
+editor_transaction=None
 root=Path(__file__).parent
 if str(root) not in sys.path:sys.path.insert(0,str(root))
 def load_contract(name,filename):
@@ -18,11 +19,13 @@ def load_contract(name,filename):
     module=importlib.util.module_from_spec(spec);sys.modules[name]=module;spec.loader.exec_module(module)
     return module
 operation_contract=load_contract("_mymill_operation_contract","operation_contract.py")
-geometry_contract=load_contract("_mymill_geometry_context","geometry_context.py")
-contour_geometry_contract=load_contract("_mymill_contour_geometry","contour_geometry.py")
 capability_contract=load_contract("_mymill_capability_contract","capabilities.py")
 insert_metadata=load_contract("_mymill_insert_metadata","insert_metadata.py")
 entry_contract=load_contract("_mymill_entry_context","entry_context.py")
+path_feed_contract=load_contract("_mymill_path_feed_context","path_feed_context.py")
+contour_direction_contract=load_contract("_mymill_contour_direction","contour_geometry.py")
+finish_contract=load_contract("_mymill_finish_context","finish_context.py")
+editor_contract=load_contract("_mymill_editor_transaction","editor_transaction.py")
 operation_modes=load_contract("_mymill_operation_modes",root.resolve().parents[1]/"mymill_feeds/operation_modes.py")
 tool_values_contract=load_contract("_mymill_tool_values",root.resolve().parents[1]/"mymill_feeds/tool_values.py")
 tool_store=load_contract("_mymill_tool_store","tool_store.py")
@@ -34,22 +37,50 @@ calculator_client=load_contract("_mymill_calculator_client","calculator_client.p
 calculator=calculator_client.Calculator()
 STRATEGIES=operation_contract.STRATEGIES;operation_updates=operation_contract.operation_updates
 apply_parameters=operation_contract.apply_parameters
-apply_cutting_result=operation_contract.apply_cutting_result
 discover=capability_contract.discover;baseline_updates=capability_contract.baseline_updates
 
 def collection(c):return [c.item(i) for i in range(c.count)]
 
+def operation_fingerprint(identity):
+    # Applied receipts describe a result from this exact configured calculator.
+    # A new frozen runtime invalidates the result while retaining user settings.
+    runtime=json.loads((root/"runtime.json").read_text())
+    return hashlib.sha256(json.dumps({**identity,"calculator_runtime":runtime},sort_keys=True).encode()).hexdigest()
+
 def current_operation():
-    global target,document,preview,generation,editor_open,generation_future
+    global target,document,preview,generation,editor_open,generation_future,editor_transaction
     if document!=app.activeDocument:
-        document=app.activeDocument;target=None;preview=None;generation+=1;editor_open=False;dashboard_results.clear();generation_future=None
+        document=app.activeDocument;target=None;preview=None;generation+=1;editor_open=False;dashboard_results.clear();generation_future=None;editor_transaction=None
         machining_times.clear()
     selections=[s.entity for s in ui.activeSelections]
     ops=[e for e in selections if isinstance(e,adsk.cam.Operation)]
     if len(ops)==1 and not editor_open:target=ops[0]
     elif selections and not editor_open:target=None
-    if target and not target.isValid:target=None
+    if target and not target.isValid:target=None;editor_transaction=None
     return target
+
+
+def editor_identity(op):
+    if op is None or not op.isValid or not op.tool:
+        raise ValueError("Native editor operation is no longer valid")
+    return (app.activeDocument,document_key(),op.operationId,json.loads(op.tool.toJson()).get("guid"))
+
+
+def apply_cutting_result(operation,context,result,baseline_writer):
+    """Track exact successful writer ownership while the native editor is open."""
+    if not editor_open:
+        return operation_contract.apply_cutting_result(operation,context,result,baseline_writer)
+    if editor_transaction is None or not editor_transaction.matches(*editor_identity(operation)):
+        raise ValueError("Native editor Cancel baseline is unavailable or changed; reopen the operation before applying")
+    written=operation_contract.apply_cutting_result(operation,context,result,baseline_writer)
+    editor_transaction.record_written(written)
+    return written
+
+
+def editor_failure(message):
+    print(message)
+    if palette and palette.isValid and palette.isVisible:send("error",{"error":message,"context_error":True})
+    else:ui.messageBox(message)
 
 def machine_limits(setup):
     machine=setup.machine
@@ -70,6 +101,162 @@ def machine_limits(setup):
             except RuntimeError:notes.append("Fusion axis limits unavailable; using local profile")
     return {"name":machine.model,"limits":limits,"notes":notes}
 
+
+def parameter_value(op,name):
+    parameter=op.parameters.itemByName(name)
+    return getattr(parameter.value,"value",None) if parameter else None
+
+
+def finite_number(value):
+    return float(value) if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value) else None
+
+
+def scalar_parameter_schema(parameters):
+    """Discover typed controls without evaluating CAD/stock selection values."""
+    names=("FloatParameterValue","BooleanParameterValue","IntegerParameterValue",
+           "StringParameterValue","ChoiceParameterValue")
+    scalar_types=tuple(getattr(adsk.cam,name) for name in names if hasattr(adsk.cam,name))
+    schema=[]
+    for p in parameters:
+        value=p.value
+        if not scalar_types or not isinstance(value,scalar_types):continue
+        raw=value.value
+        if not isinstance(raw,(str,int,float,bool)):continue
+        schema.append({"name":p.name,"title":p.title,"value":raw,"expression":p.expression,
+                       "enabled":p.isEnabled,"editable":p.isEditable,"visible":p.isVisible,
+                       "deprecated":p.isDeprecated,
+                       "unit_type":int(value.type) if isinstance(value,adsk.cam.FloatParameterValue) else None})
+    return schema
+
+
+def native_depth_context(op,profile_controls):
+    """Read programmed height limits, never reconstruct remaining stock.
+
+    Per-selection contour/hole heights expose placeholder values on some Fusion
+    strategies. Preserve their native fields but do not call their difference
+    an evaluated cut depth. A declared profile remains usable without that bound.
+    """
+    doc=(profile_controls or {}).get("doc",{})
+    if doc.get("role")!="command":return {}
+    data={"depth_parameter":doc.get("parameter")}
+    even=parameter_value(op,"useEvenStepdowns")
+    if isinstance(even,bool):data["even_stepdowns"]=even
+    top=finite_number(parameter_value(op,"topHeight_value"))
+    bottom=finite_number(parameter_value(op,"bottomHeight_value"))
+    top_mode=parameter_value(op,"topHeight_mode")
+    bottom_mode=parameter_value(op,"bottomHeight_mode")
+    data.update(top_height_mode=top_mode,bottom_height_mode=bottom_mode)
+    if top is not None:data["programmed_top_mm"]=top*10
+    if bottom is not None:data["programmed_bottom_mm"]=bottom*10
+    per_selection={"from contour","from hole bottom","from hole top","to chamfer width"}
+    if top_mode in per_selection or bottom_mode in per_selection:
+        data["cut_depth_unavailable_reason"]="Depth is evaluated separately for each selected contour or hole."
+    elif top is not None and bottom is not None and top>bottom:
+        data.update(cut_depth_mm=(top-bottom)*10,cut_depth_basis="native_programmed_height_limits")
+    return data
+
+
+def native_cycle_depth_context(op):
+    """Read an evaluated drilling span without pretending pecks are hole depth.
+
+    Per-hole and chamfer targets are evaluated separately inside Fusion and
+    commonly expose zero placeholders. Those cases need an explicit declared
+    depth for depth/diameter derating; this function never walks hole geometry.
+    """
+    top=finite_number(parameter_value(op,"topHeight_value"))
+    bottom=finite_number(parameter_value(op,"bottomHeight_value"))
+    top_mode=parameter_value(op,"topHeight_mode")
+    bottom_mode=parameter_value(op,"bottomHeight_mode")
+    data={"hole_depth_status":"unavailable","top_height_mode":top_mode,"bottom_height_mode":bottom_mode}
+    if top is not None:data["programmed_top_mm"]=top*10
+    if bottom is not None:data["programmed_bottom_mm"]=bottom*10
+    per_selection={"from contour","from hole bottom","from hole top","to chamfer width","from reference operation"}
+    if top_mode in per_selection or bottom_mode in per_selection:
+        data["hole_depth_unavailable_reason"]="Fusion evaluates depth separately for the selected holes; declare Hole depth to apply depth/diameter corrections."
+    elif not isinstance(top_mode,str) or not top_mode or not isinstance(bottom_mode,str) or not bottom_mode:
+        data["hole_depth_unavailable_reason"]="Native drilling height references are unavailable; declare Hole depth."
+    elif top is None or bottom is None or top<=bottom:
+        data["hole_depth_unavailable_reason"]="Native drilling limits do not establish a positive evaluated hole depth; declare Hole depth."
+    elif parameter_value(op,"drillTipThroughBottom") is not False:
+        data["hole_depth_unavailable_reason"]="Native drill-tip extension is not resolved by the height limits; declare total Hole depth."
+    elif parameter_value(op,"cycleType") not in {"drilling","chip-breaking","deep-drilling"}:
+        data["hole_depth_unavailable_reason"]="This cycle has additional depth semantics; declare total Hole depth."
+    else:
+        data.update(hole_depth_status="evaluated",hole_depth_mm=(top-bottom)*10,
+                    hole_depth_basis="native_programmed_height_limits")
+    return data
+
+
+def profile_operation_request(op,ctx,settings):
+    """Forward declared profile choices while retaining native context ownership."""
+    strategy=getattr(op,"strategy",None) or ctx.get("operation",{}).get("strategy")
+    if not strategy:raise ValueError("Native operation strategy is unavailable")
+    return {**settings,"strategy":strategy,"tool":ctx["tool"],
+            "machine_limits":ctx["machine"]["limits"],"operation_context":ctx["operation_context"],
+            "capabilities":ctx["capabilities"],
+            "tool_values":{**ctx["tool_values"],**(settings.get("tool_values") or {})}}
+
+
+def bore_geometry(op,tool):
+    """Selected diameter and programmed offset describe path kinematics only.
+
+    Outgoing Stock to Leave changes the contact circle. It is not incoming WOC
+    and never supplies the declared cutting profile's load assumption.
+    """
+    data={"compensation_type":parameter_value(op,"compensationType"),
+          "finishing_passes":parameter_value(op,"doFinishingPasses"),
+          "multiple_passes":parameter_value(op,"doMultiplePasses")}
+    faces=parameter_value(op,"circularFaces") or []
+    diameters=[];selected=[]
+    for face in faces:
+        cylinder=adsk.core.Cylinder.cast(face.geometry)
+        diameter=finite_number(cylinder.radius*20) if cylinder else None
+        if diameter is None or diameter<=0 or face.isParamReversed is not True:
+            data["profile_model_unavailable_reason"]="Bore feed conversion requires selected internal cylindrical faces."
+            return data
+        origin=[finite_number(getattr(cylinder.origin,n,None)) for n in ("x","y","z")]
+        axis=[finite_number(getattr(cylinder.axis,n,None)) for n in ("x","y","z")]
+        if any(value is None for value in origin+axis) or math.hypot(*axis)<=0:
+            data["profile_model_unavailable_reason"]="Selected bore cylinder geometry is unavailable; retain source data."
+            return data
+        diameters.append(diameter)
+        selected.append({"diameter_mm":diameter,"inside":True,
+                         "origin_mm":[value*10 for value in origin],"axis":axis})
+    if not diameters:
+        data["profile_model_unavailable_reason"]="Select internal cylindrical faces to establish the bore feed circle."
+        return data
+    data["hole_diameter_mm"]=min(diameters)
+    use_stock=parameter_value(op,"useStockToLeave")
+    offset=finite_number(parameter_value(op,"stockToLeave")) if use_stock is True else 0 if use_stock is False else None
+    if offset is None:
+        data["profile_model_unavailable_reason"]="Bore programmed radial offset is unavailable; retain source data."
+        return data
+    data.update(outgoing_radial_stock_mm=offset*10,contact_diameter_mm=min(diameters)-offset*20,
+                contact_diameter_basis="selected_cylinder_minus_programmed_radial_offset")
+    geometry=tool.get("geometry",{})
+    diameter=finite_number(geometry.get("DC"))
+    if diameter is not None and tool.get("unit")=="inches":diameter*=25.4
+    if diameter is None or diameter<=0 or data["contact_diameter_mm"]<=diameter:
+        data["profile_model_unavailable_reason"]="The programmed bore contact diameter must be wider than the cutter."
+    elif data["compensation_type"]!="computer":
+        data["profile_model_unavailable_reason"]="Modeled bore feed conversion requires computer compensation; retain source data."
+    elif data["multiple_passes"] is not False or data["finishing_passes"] is not False:
+        data["profile_model_unavailable_reason"]="Bore radial or finishing passes need per-pass kinematics; retain source data."
+    if not data.get("profile_model_unavailable_reason"):
+        identity={"selected_cylinders":selected,"outgoing_radial_stock_mm":offset*10,
+                  "contact_diameter_mm":data["contact_diameter_mm"],"use_outgoing_offset":use_stock}
+        data["path_feed"]={"kind":"internal_circle","validated":True,
+            "contact_diameter_mm":data["contact_diameter_mm"],
+            "contact_diameters_mm":sorted({diameter-offset*20 for diameter in diameters}),
+            "selected_diameter_mm":data["hole_diameter_mm"],"outgoing_radial_stock_mm":offset*10,
+            "geometry_fingerprint":hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(",", ":")).encode()).hexdigest(),
+            "source":"native_selected_bore_contact_circle",
+            "basis":"selected_internal_cylinder_and_programmed_outgoing_offset",
+            "input_reference":"contour","output_reference":"tool_center_xy",
+            "linear_load_approximation":True,"incoming_engagement_inferred":False,
+            "load_assumption_note":"Only feed-path kinematics are converted; cutting forces and engagement remain the declared profile's linear-cut approximation."}
+    return data
+
 def context(op=None):
     op=op or current_operation()
     if not op:return {"operation":None,"editing":False}
@@ -85,98 +272,92 @@ def context(op=None):
     for n in ["maximumStepdown","optimalLoad","stepover","maximumStepover","threadPitch","tool_spindleSpeed","tool_feedCutting","tool_feedRamp","tool_feedPlunge","tool_feedPerRevolution"]:
         p=op.parameters.itemByName(n)
         if p:parameters[n]={"expression":p.expression,"mm":float(p.value.value)*10,"value":float(p.value.value)}
-    schema=[]
-    for p in op.parameters:
-        v=p.value;raw=getattr(v,"value",None)
-        if not isinstance(raw,(str,int,float,bool)):continue
-        schema.append({"name":p.name,"title":p.title,"value":raw,"expression":p.expression,"enabled":p.isEnabled,"editable":p.isEditable,"visible":p.isVisible,"deprecated":p.isDeprecated,"unit_type":int(v.type) if isinstance(v,adsk.cam.FloatParameterValue) else None})
+    schema=scalar_parameter_schema(op.parameters)
     st=next((s for s in setup.operations.compatibleStrategies if s.name==op.strategy),None)
     category={n:bool(getattr(st,n,False)) for n in ["isMillingStrategy","isTurningStrategy","isDrillingStrategy","isCuttingStrategy","isAdditiveStrategy","isFinishingStrategy","isRotaryStrategy"]}
     capabilities=discover(op.strategy,category,schema,tool)
     # A tool type with no load model in the palette tunes the operation's own feeds.
     modeled_tool=capability_contract.palette_family(tool) is not None
     capabilities["mode"]="model" if op.strategy in STRATEGIES and modeled_tool or capabilities.get("model_profile") else "baseline"
+    # New profiles are selected by the headless worker. Legacy mode metadata
+    # remains for older clients; it does not veto a compatible declared profile.
+    capabilities["profile_scope"]={"mode":"model"}
     operation_context={"ramp":entry_contract.ramp_context(op.strategy,schema)}
+    operation_context.update(native_depth_context(op,capabilities.get("profile_controls")))
+    operation_context.update(finish_contract.native_finish_context(schema))
     if op.strategy=="contour2d":
-        operation_context["roughing_passes"]=bool(op.parameters.itemByName("doRoughingPasses").value.value)
-        operation_context["contour_geometry"]=geometry_contract.collect_contour_geometry(op,setup,tool,adsk,
-            contour_geometry_contract.classify_finishing_contours)
-    if op.strategy=="face":
-        operation_context["facing"]=geometry_contract.collect_facing_geometry(op,setup,adsk)
-    if op.strategy in ("adaptive","adaptive2d"):
+        operation_context["roughing_passes"]=parameter_value(op,"doRoughingPasses")
+        operation_context.update(path_feed_contract.selected_path_feed_context(
+            op,setup,tool,adsk,contour_direction_contract.classify_finishing_contours))
+    if capabilities.get("profile_controls",{}).get("woc",{}).get("parameter")=="optimalLoad":
         operation_context.update(adaptive_geometry(op))
-        nominal=parameters.get("optimalLoad",{}).get("mm")
-        if nominal is not None and nominal>0:operation_context["nominal_load_mm"]=nominal
     if op.strategy=="drill":
-        operation_context["cycle_type"]=op.parameters.itemByName("cycleType").value.value
+        operation_context["cycle_type"]=parameter_value(op,"cycleType")
+        operation_context.update(native_cycle_depth_context(op))
     if op.strategy=="bore":
-        faces=op.parameters.itemByName("circularFaces").value.value
-        diameters=[]
-        for face in faces:
-            cylinder=adsk.core.Cylinder.cast(face.geometry)
-            if not cylinder or not face.isParamReversed:
-                capabilities["mode"]="baseline";continue
-            diameters.append(cylinder.radius*20)
-        if not diameters:capabilities["mode"]="baseline"
-        operation_context["hole_diameter_mm"]=min(diameters) if diameters else 0
-        operation_context["radial_stock_mm"]=float(op.parameters.itemByName("stockToLeave").value.value)*10 if op.parameters.itemByName("useStockToLeave").value.value else 0
-        operation_context["compensation_type"]=op.parameters.itemByName("compensationType").value.value
-        operation_context["finishing_passes"]=bool(op.parameters.itemByName("doFinishingPasses").value.value)
-        operation_context["multiple_passes"]=bool(op.parameters.itemByName("doMultiplePasses").value.value)
+        operation_context.update(bore_geometry(op,tool))
+    elif op.strategy=="circular":
+        operation_context["profile_model_unavailable_reason"]="Circular milling needs validated contact-circle and helix controls; retain source data."
     tool_type=capability_contract.tool_types.normalized_type(tool.get("type"))
     tapping=op.strategy=="drill" and "tapping" in str(operation_context.get("cycle_type","")) and tool_type in capability_contract.tool_types.TAP_TYPES
     if op.strategy=="drill" and operation_context.get("cycle_type") not in {"drilling","chip-breaking","deep-drilling"}:capabilities["mode"]="model" if tapping else "baseline"
     if op.strategy=="thread":
         operation_context.update(thread_geometry(op))
         capabilities["mode"]="model" if tool_type==capability_contract.tool_types.THREAD_MILL and operation_context.get("major_diameter_mm") and operation_context.get("compensation_type")=="computer" else "baseline"
+        if operation_context.get("compensation_type")!="computer":
+            operation_context["profile_model_unavailable_reason"]="Modeled thread feed conversion requires computer compensation; retain source data."
+        elif operation_context.get("major_diameter_estimated") or not operation_context.get("major_diameter_mm"):
+            operation_context["profile_model_unavailable_reason"]="Thread major diameter is not established by native feature data; retain source data."
     if op.strategy=="bore" and (operation_context.get("multiple_passes") or operation_context.get("finishing_passes") or operation_context.get("compensation_type")!="computer"):capabilities["mode"]="baseline"
+    if operation_context.get("profile_model_unavailable_reason"):
+        capabilities["profile_scope"]={"mode":"source_data","reason":operation_context["profile_model_unavailable_reason"]}
+        capabilities["mode"]="baseline"
     capabilities["calculation_modes"]=operation_modes.operation_mode_capabilities(op.strategy,capability_contract.tool_mode_family(tool) if capabilities["mode"]=="model" else "baseline")
     machine=machine_limits(setup)
     identity={"operation_id":op.operationId,"strategy":op.strategy,"tool":tool,"preset_id":preset.id if preset else None,"parameters":expressions,"machine":machine,"operation_context":operation_context,"capabilities":capabilities,"insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values}
-    fingerprint=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
+    fingerprint=operation_fingerprint(identity)
     timing=machining_time(cam,op,expressions,fingerprint)
     return {"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"tool":tool,"preset_id":preset.id if preset else None,
             "insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"intensity":intensity_store.read(op),"saved_settings":job_store.read(op,"operation"),"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
 
 
 def thread_geometry(op):
-    """Selected thread: side, major diameter (modeled thread data, else estimated from the hole) and pitch in mm."""
+    """Selected thread side, programmed pitch and native feature major diameter."""
     def param(name):
         p=op.parameters.itemByName(name)
         return getattr(p.value,"value",None) if p else None
     data={"compensation_type":param("compensationType"),"multiple_passes":bool(param("doMultiplePasses"))}
-    pitch=param("threadPitch")
-    if isinstance(pitch,(int,float)) and pitch>0:data["pitch_mm"]=pitch*10
+    pitch=finite_number(param("threadPitch"))
+    if pitch is not None and pitch>0:data["pitch_mm"]=pitch*10
     sides=set();diameters=[]
     faces=param("circularFaces") or []
     for face in faces:
         cylinder=adsk.core.Cylinder.cast(face.geometry)
-        if not cylinder:continue
-        sides.add(bool(face.isParamReversed));diameters.append(cylinder.radius*20)
+        diameter=finite_number(cylinder.radius) if cylinder else None
+        if diameter is None or diameter<=0:return data
+        sides.add(bool(face.isParamReversed));diameters.append(diameter*20)
     if len(sides)!=1 or not diameters:return data
     internal=sides.pop();data["internal"]=internal
-    major=param("auto_threadMajorDiameter") if param("auto_hasThreadData") else None
-    if isinstance(major,(int,float)) and major>0:
+    data["selected_diameter_mm"]=min(diameters) if internal else max(diameters)
+    major=finite_number(param("auto_threadMajorDiameter")) if param("auto_hasThreadData") is True else None
+    if major is not None and major>0:
         data["major_diameter_mm"]=major*10
-    elif "pitch_mm" in data:
-        # A plain hole is the minor diameter (ISO: D = D1 + 1.0825 P); a boss is the major.
-        data["major_diameter_mm"]=(min(diameters)+1.0825*data["pitch_mm"]) if internal else max(diameters)
-        data["major_diameter_estimated"]=internal
     return data
 
 
 def adaptive_geometry(op):
-    """Cut depth from the evaluated heights and Fusion's peak engagement (cm -> mm)."""
-    def number(name):
-        p=op.parameters.itemByName(name)
-        value=getattr(p.value,"value",None) if p else None
-        return float(value) if isinstance(value,(int,float)) and not isinstance(value,bool) else None
-    top,bottom,load=number("topHeight_value"),number("bottomHeight_value"),number("maximumLoad")
-    even=op.parameters.itemByName("useEvenStepdowns")
+    """Read native radial controls; profile WOC remains a declared assumption."""
     data={}
-    if top is not None and bottom is not None and top>bottom:data["cut_depth_mm"]=(top-bottom)*10
-    if load is not None and load>0:data["maximum_load_mm"]=load*10
-    if even is not None:data["even_stepdowns"]=bool(even.value.value)
+    for parameter,key in (("optimalLoad","nominal_load_mm"),("maximumLoad","maximum_load_mm"),
+                          ("loadDeviation","load_deviation_mm")):
+        value=finite_number(parameter_value(op,parameter))
+        if value is not None and value>=0:data[key]=value*10
+    nominal=data.get("nominal_load_mm")
+    peak=data.get("maximum_load_mm")
+    deviation=data.get("load_deviation_mm")
+    if nominal is not None and nominal>0:
+        if peak is not None and peak>=nominal:data["peak_to_nominal_ratio"]=peak/nominal
+        if deviation is not None:data["load_deviation_ratio"]=deviation/nominal
     return data
 
 
@@ -253,11 +434,12 @@ def generation_status():
 
 
 def regenerate_operations(operations):
+    # Fusion owns dependency scope: skipValid=True regenerates every invalid path in the document,
+    # including dependents invalidated by the applied operations.
     global generation_future
-    collection=adsk.core.ObjectCollection.create()
-    for op in operations:collection.add(op)
+    if not operations:return
     cam=adsk.cam.CAM.cast(app.activeDocument.products.itemByProductType("CAMProductType"))
-    generation_future=cam.generateToolpath(collection)
+    generation_future=cam.generateAllToolpaths(True)
 
 def start_dashboard_worker(data, action):
     config=json.loads((root/"runtime.json").read_text());epoch=generation;doc_key=document_key()
@@ -281,17 +463,38 @@ class Selection(adsk.core.ActiveSelectionEventHandler):
     def notify(self,args):update()
 class Starting(adsk.core.ApplicationCommandEventHandler):
     def notify(self,args):
-        global preview,generation,editor_open
+        global preview,generation,editor_open,editor_transaction
         if args.commandId=="IronEditOperation":
-            current_operation()
+            op=current_operation()
+            if not editor_open:
+                editor_transaction=None
+                try:
+                    if op:editor_transaction=editor_contract.EditorTransaction(*editor_identity(op),scalar_parameter_schema(op.parameters))
+                except Exception as error:editor_failure("Could not capture native editor Cancel bindings: "+str(error))
             preview=None;generation+=1;editor_open=True
         update()
 class Terminated(adsk.core.ApplicationCommandEventHandler):
     def notify(self,args):
-        global target,preview,generation,editor_open
-        if args.commandId=="IronEditOperation":target=None;preview=None;generation+=1;editor_open=False;update()
+        global target,preview,generation,editor_open,editor_transaction
+        if args.commandId!="IronEditOperation":return
+        failure=None
+        try:
+            reason=getattr(args,"terminationReason",None)
+            cancelled=getattr(getattr(adsk.core,"CommandTerminationReason",None),"CancelledTerminationReason",None)
+            if cancelled is not None and reason==cancelled and editor_transaction and editor_transaction.written:
+                op=next((op for _,op in cam_operations() if str(op.operationId)==editor_transaction.operation_id),None)
+                if not editor_transaction.matches(*editor_identity(op)):
+                    raise ValueError("Document, operation or tool changed; Cancel bindings were not restored")
+                editor_transaction.restore_cancelled(op.parameters)
+        except Exception as error:failure="Chipwise could not restore native Cancel bindings: "+str(error)
+        finally:
+            target=None;preview=None;generation+=1;editor_open=False;editor_transaction=None;update()
+        if failure:editor_failure(failure)
 class DocumentChanged(adsk.core.DocumentEventHandler):
-    def notify(self,args):update()
+    def notify(self,args):
+        global editor_transaction
+        if editor_transaction and editor_transaction.document!=app.activeDocument:editor_transaction=None
+        update()
 
 class Result(adsk.core.CustomEventHandler):
     def notify(self,args):
@@ -410,8 +613,7 @@ class Read(adsk.core.HTMLEventHandler):
                     if op is None:raise ValueError("Operation no longer exists")
                     ctx=context(op)
                     if not ctx["supported"]:raise ValueError("Operation has no editable cutting data")
-                    request={**row["settings"],"strategy":op.strategy,"tool":ctx["tool"],"machine_limits":ctx["machine"]["limits"],"operation_context":ctx["operation_context"],"capabilities":ctx["capabilities"],
-                             "tool_values":{**ctx["tool_values"],**(row["settings"].get("tool_values") or {})}}
+                    request=profile_operation_request(op,ctx,row["settings"])
                     jobs.append({"id":key,"fingerprint":ctx["fingerprint"],"revision":row["revision"],"request":request})
                 if not jobs:raise ValueError("Select at least one supported operation")
                 start_dashboard_worker({"jobs":jobs},"calculate_batch");busy=True;args.returnData=json.dumps({"started":True});return
@@ -437,7 +639,7 @@ class Read(adsk.core.HTMLEventHandler):
                 if data.get("regenerate") and applied:
                     if editor_open:generation_note="Regenerate after closing the native operation editor."
                     else:
-                        try:regenerate_operations(applied);generation_note="Toolpath generation requested."
+                        try:regenerate_operations(applied);generation_note="Regenerating invalid toolpaths in the document."
                         except Exception as error:generation_note="Values applied; toolpath generation failed: "+str(error)
                 args.returnData=json.dumps({"results":rows,"workspace":workspace_snapshot(),"generation_note":generation_note});return
             if args.action=="read":args.returnData=json.dumps(context());return
@@ -449,8 +651,7 @@ class Read(adsk.core.HTMLEventHandler):
                 if not ctx.get("supported"):raise ValueError("This operation strategy is not supported yet")
                 config=json.loads((root/"runtime.json").read_text())
                 generation+=1;gen=generation;preview=None
-                request={**data,"strategy":ctx["operation"]["strategy"],"tool":ctx["tool"],"machine_limits":ctx["machine"]["limits"],"operation_context":ctx["operation_context"],"capabilities":ctx["capabilities"],
-                         "tool_values":{**ctx["tool_values"],**(data.get("tool_values") or {})}}
+                request=profile_operation_request(target,ctx,data)
                 busy=True
                 def work():
                     try:
@@ -558,8 +759,26 @@ def show_panel():
     # restart whose stop() ran in another module copy) blocks add(); replace it.
     stale=ui.palettes.itemById(PALETTE_ID)
     if stale and stale.isValid:stale.deleteMe()
-    palette=ui.palettes.add(PALETTE_ID,"Chipwise",(root/"panel.html").as_uri()+"?v="+str((root/"panel.html").stat().st_mtime_ns),True,True,True,470,850,True)
-    bind(palette.incomingFromHTML,Read())
+    # The panel asks for the workspace as soon as it loads, and a request sent before
+    # incomingFromHTML has a handler never resolves; so listen first, then load the panel.
+    # add() needs a local file (it rejects about:blank); blank.html has no scripts.
+    palette=ui.palettes.add(PALETTE_ID,"Chipwise",(root/"blank.html").as_uri(),False,True,True,470,850,True)
+    reader=Read()
+    try:
+        bind(palette.incomingFromHTML,reader)
+        palette.htmlFileURL=(root/"panel.html").as_uri()+"?v="+str((root/"panel.html").stat().st_mtime_ns)
+    except BaseException:
+        # A palette stuck on blank.html would be reused by every reopen; drop it and its
+        # handler so the next open starts over, and report the original failure.
+        failed,palette=palette,None
+        for event,h in [entry for entry in bindings if entry[1] is reader]:
+            bindings.remove((event,h))
+            try:event.remove(h)
+            except Exception:pass
+        try:failed.deleteMe()
+        except Exception:pass
+        raise
+    palette.isVisible=True
     try:palette.dockingState=adsk.core.PaletteDockingStates.PaletteDockStateRight
     except RuntimeError as error:print(f"Chipwise: could not dock the panel; keeping it floating ({error})")
 
@@ -580,8 +799,8 @@ def warm_calculator():
     except Exception:pass
 
 def stop(context_arg=None):
-    global generation,busy,preview,target,editor_open
-    generation+=1;busy=False;preview=None;target=None;editor_open=False;dashboard_results.clear()
+    global generation,busy,preview,target,editor_open,editor_transaction
+    generation+=1;busy=False;preview=None;target=None;editor_open=False;editor_transaction=None;dashboard_results.clear()
     calculator.stop()
     for event,h in bindings:
         try:event.remove(h)

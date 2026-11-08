@@ -276,6 +276,8 @@ def calculate_reaming(
     pilot_diameter_mm: float,
     tool_material: str = "hss",
     depth_mm: float | None = None,
+    speed_fraction: float = 1.0,
+    feed_fraction: float = 0.5,
 ) -> ReamingResult:
     """Reaming from the drilling speed table and drill-equivalent feed per revolution.
 
@@ -288,6 +290,9 @@ def calculate_reaming(
     """
     from .cutting_speed import resolve_automatic_surface_speed
 
+    for name, fraction in (("speed_fraction", speed_fraction), ("feed_fraction", feed_fraction)):
+        if isinstance(fraction, bool) or not math.isfinite(fraction) or not 0 <= fraction <= 1:
+            raise ValueError(f"{name} must be between zero and one")
     if not 0 < pilot_diameter_mm < reamer_diameter_mm:
         raise ValueError("pilot hole must be smaller than the reamer")
     stock = (reamer_diameter_mm - pilot_diameter_mm) / 2.0
@@ -309,14 +314,17 @@ def calculate_reaming(
         speed_range = Range(speed_range.minimum * derating.surface_speed_scale,
                             speed_range.maximum * derating.surface_speed_scale)
     factor = math.pi * reamer_diameter_mm / 1000.0
-    rpm = min(speed_range.maximum / factor, machine.max_rpm)
+    selected_speed = (speed_range.maximum if speed_fraction == 1.0 else
+                      speed_range.minimum + speed_range.span * speed_fraction)
+    rpm = min(selected_speed / factor, machine.max_rpm)
     violations: dict[str, float] = {}
     if rpm < machine.min_rpm:
         violations["rpm_min"] = (machine.min_rpm - rpm) / machine.min_rpm
         rpm = machine.min_rpm
     if rpm * factor < speed_range.minimum:
         warnings.append("Spindle maximum is below the reaming speed range; reaming slower is safe.")
-    feed_per_rev = feed_range.midpoint
+    feed_per_rev = (feed_range.midpoint if feed_fraction == 0.5 else
+                    feed_range.minimum + feed_range.span * feed_fraction)
     feed = feed_per_rev * rpm
     if feed > machine.max_feed_mm_min:
         violations["feed_max"] = (feed - machine.max_feed_mm_min) / machine.max_feed_mm_min
@@ -361,6 +369,15 @@ class ThreadMillResult:
     constraint_utilization: dict[str, float] = field(default_factory=dict)
     peak_cutting_force_n: float = 0.0
 
+    @property
+    def cutting_force_n(self) -> float:
+        """Average tangential force from the reported model power and speed.
+
+        This is the same unit conversion used by the steady-cut engine.  It
+        adds no serialized field or separate load model to legacy results.
+        """
+        return 60000.0 * self.power_kw / self.surface_speed_m_min
+
     def as_dict(self) -> dict:
         return asdict(self)
 
@@ -400,6 +417,7 @@ def calculate_thread_milling(
     max_radial_passes: int = 4,
     surface_speed: Range | None = None,
     chipload: Range | None = None,
+    max_cutting_force_n: float | None = None,
 ) -> ThreadMillResult:
     """Single-form or multi-row thread milling by helical interpolation.
 
@@ -412,6 +430,9 @@ def calculate_thread_milling(
     """
     from .calculator import resolve_defaults, resolve_surface_speed
 
+    if max_cutting_force_n is not None and (isinstance(max_cutting_force_n, bool)
+            or not math.isfinite(max_cutting_force_n) or max_cutting_force_n <= 0):
+        raise ValueError("max_cutting_force_n must be finite and positive")
     if not (math.isfinite(major_diameter_mm) and major_diameter_mm > 0 and math.isfinite(pitch_mm) and pitch_mm > 0):
         raise ValueError("major diameter and pitch must be finite and positive")
     depth = (0.5413 if internal else 0.6134) * pitch_mm
@@ -443,6 +464,7 @@ def calculate_thread_milling(
                 doc_mm=Range.fixed(length), woc_mm=Range.fixed(woc), surface_speed_m_min=speed,
                 chipload_mm=chip, adaptive=True, radial_chip_thinning=True,
                 max_deflection_mm=tool.max_deflection_mm * strategy.resolved_deflection_scale,
+                max_cutting_force_n=max_cutting_force_n,
             ),
         )
         best = None
