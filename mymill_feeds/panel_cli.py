@@ -3,7 +3,8 @@ from __future__ import annotations
 import json, math, sys
 from dataclasses import asdict, replace
 from .calculator import machine_limited_surface_speed, slowed_speed_warning
-from .native_calculations import calculate, resolve_defaults, resolve_operation_mode, resolve_automatic_surface_speed, generic_drill_feed, adaptive_ramp_feed
+from .native_calculations import (calculate, resolve_defaults, resolve_operation_mode,
+    resolve_automatic_surface_speed, generic_drill_feed, adaptive_ramp_feed)
 from .models import Range
 from .cutting_speed import MissingDrillingSpeed
 from .drill_feeds import MIN_DRILL_CHIP_PER_LIP_MM, MissingDrillFeed, drill_feed_floor, slowed_feed_reason
@@ -11,6 +12,9 @@ from .fusion_tool_types import PALETTE_FAMILIES, TAP_TYPES, THREAD_MILL, normali
 from .profiles import builtin_override_notes, load_machine_profile, load_material_profile, load_strategy_profile
 from .recipe_cli import _tool_from_record, _default_envelope, _machine_limited_surface_speed, _slowed_surface_speed, _fusion_preset
 from .tool_values import MissingToolValues, apply_values, report as tool_value_report
+from .adaptive_plan import plan_adaptive_engagement
+from .facing_passes import FacingRaster, calculate_facing_preferred
+from .contour_feed import internal_finish_plan
 
 from fusion_addins.MymillCuttingData.operation_contract import STRATEGIES as OPERATION_STRATEGIES, DRILL_CYCLES
 STRATEGIES = {key: value[0] for key,value in OPERATION_STRATEGIES.items()}
@@ -42,6 +46,34 @@ def operation_stepdown_and_woc(engagement,op_context):
         if peak>woc+1e-9:notes.append(f"peak WOC {peak:.2f} mm (optimal load plus Fusion's deviation)")
         woc=peak
     return max_step,woc,(" ("+"; ".join(notes)+")" if notes else "")
+
+
+def calculate_depth_preferred(*args,doc_mm,**kwargs):
+    """Try the upper depth first, then bounded trials above the old MRR result.
+
+    Feasibility is not assumed monotonic. This finds a preferred tested cut,
+    not a globally deepest cut or an optimum cycle time.
+    """
+    target=doc_mm.maximum;trials=[]
+    def fixed(depth):
+        outcome=calculate(*args,doc_mm=Range.fixed(depth),**kwargs)
+        trials.append({"doc_mm":depth,"found":outcome.result is not None})
+        return outcome
+    def finish(outcome,source):
+        return outcome,{"policy":"maximum_depth_first","target_mm":target,
+                        "minimum_mm":doc_mm.minimum,"selected_mm":outcome.result.doc_mm if outcome.result else None,
+                        "selected_source":source,"fixed_depth_trials":trials,
+                        "global_optimality_proven":False}
+    upper=fixed(target)
+    if upper.result is not None or doc_mm.is_fixed:return finish(upper,"maximum_depth")
+    baseline=calculate(*args,doc_mm=doc_mm,**kwargs)
+    floor=baseline.result.doc_mm if baseline.result is not None else doc_mm.minimum
+    for index in range(1,9):
+        depth=target-(target-floor)*index/8
+        if baseline.result is not None and depth<=floor+1e-9:break
+        candidate=fixed(depth)
+        if candidate.result is not None:return finish(candidate,"shallower_fixed_trial")
+    return finish(baseline,"mrr_fallback")
 
 
 def resolve_machine(data):
@@ -233,13 +265,76 @@ def _deflection_message(tool,best,constraints,fixed_engagement,aggression=100.0)
             +". To cut it: "+", ".join(steps)+".")
 
 
+def finishing_positioning(data):
+    """User-directed clear-entry assumption, never a measurement of stock."""
+    strategy=data["strategy"];cap=data.get("capabilities",{});category=cap.get("category",{})
+    context=data.get("operation_context",{})
+    finishing=(strategy=="contour2d" or category.get("isMillingStrategy") and category.get("isFinishingStrategy"))
+    return bool(finishing and strategy not in {"adaptive","adaptive2d","bore","drill","thread","face"}
+                and data.get("calculation_mode","default") not in {"roughing","hsm"} and not context.get("roughing_passes")
+                and not cap.get("synchronized") and not cap.get("css"))
+
+
+def baseline_plunge_controls(data):
+    # Discovery already returns active, editable controls; reject contradictory flags.
+    return {p["name"]:p for p in data.get("capabilities",{}).get("feeds",[])
+            if p.get("unit_type")==3 and p.get("enabled",True) and p.get("editable",True) and not p.get("deprecated")}
+
+
+def apply_plunge_policy(data,payload):
+    """Only the applied Z feed changes; the load and ramp models stay intact."""
+    baseline=payload.get("mode")=="baseline";preset=payload["preset"]
+    feeds=baseline_plunge_controls(data)
+    supported=(finishing_positioning(data) and {"tool_feedPlunge","tool_feedCutting"}<=feeds.keys()) if baseline else data["strategy"] not in {"drill","thread"}
+    override=data.get("plunge_feed_mm_min")
+    if override is not None and not supported:
+        raise ValueError("Plunge feed override requires modeled milling or a finishing operation with an editable mm/min plunge feed")
+    limit=payload["machine"]["max_feed_mm_min"]
+    if override is not None:
+        if isinstance(override,bool):raise ValueError("Plunge feed must be finite and positive")
+        override=positive(override,"Plunge feed")
+        if override>limit:raise ValueError(f"Plunge feed exceeds the machine feed limit ({limit:g} mm/min)")
+    shown={p["name"]:p for p in payload.get("display",{}).get("feeds",[])}
+    automatic=shown.get("tool_feedPlunge",{}).get("value") if baseline else preset.get("plunge_feedrate_mm_min")
+    cutting=shown.get("tool_feedCutting",{}).get("value") if baseline else preset.get("cutting_feedrate_mm_min")
+    if baseline and automatic is None and "tool_feedPlunge" in feeds and data.get("baseline",{}).get("tool_feedPlunge",feeds["tool_feedPlunge"].get("display_value"))==0:automatic=0
+    ramp=data.get("operation_context",{}).get("ramp") or {}
+    has_entry=ramp.get("enabled") is True or (ramp.get("enabled") is not False and ramp.get("type") not in {None,"noRamp"})
+    use_cutting=supported and finishing_positioning(data) and not has_entry
+    if not use_cutting and override is None:return payload
+    heuristic=automatic
+    if use_cutting:
+        if cutting is None:raise ValueError("Finishing cutting feed must be finite and positive")
+        automatic=positive(cutting,"Finishing cutting feed")
+        if automatic>limit:raise ValueError("Finishing cutting feed exceeds the machine feed limit")
+    value=override if override is not None else automatic
+    if baseline:
+        preset["parameter_updates"]["tool_feedPlunge"]=f"{value} mm/min"
+        preset["readback"]["tool_feedPlunge"]=value
+        if "tool_feedPlunge" in shown:shown["tool_feedPlunge"]["value"]=value
+        else:payload["display"]["feeds"].append({"name":"tool_feedPlunge","label":feeds["tool_feedPlunge"]["title"],"value":value,"unit":"mm/min"})
+    else:preset["plunge_feedrate_mm_min"]=value
+    payload["plunge_feed"]={"source":"user_override" if override is not None else "finishing_positioning",
+                            "feed_mm_min":value,"automatic_mm_min":automatic,"entry_load_validated":False}
+    if use_cutting:payload["plunge_feed"]["heuristic_mm_min"]=heuristic
+    if override is not None:
+        estimate=f"{automatic:.1f} mm/min" if automatic is not None else "unset"
+        payload["warnings"].append(f"Plunge feed {value:g} mm/min is user-entered (automatic estimate {estimate}). Cleared entry and axial cutting loads are not verified; ramp feed is unchanged by this override.")
+    else:
+        payload["warnings"].append("Finishing assumes entry is already clear: plunge positioning uses the cutting feed. Clearance is not measured; set Plunge feed explicitly for an axial cutting entry. Ramp feed is unchanged.")
+    return payload
+
+
 def calculate_operation(data):
+    cap=data.get("capabilities",{})
+    if data.get("plunge_feed_mm_min") is not None and (data["strategy"] in {"drill","thread"} or cap.get("mode")=="baseline" and not (finishing_positioning(data) and {"tool_feedPlunge","tool_feedCutting"}<=baseline_plunge_controls(data).keys())):
+        raise ValueError("Plunge feed override requires modeled milling or a finishing operation with an editable mm/min plunge feed")
     if data.get("capabilities",{}).get("mode")=="baseline":
         resolve_operation_mode(data.get("strategy", "baseline"), "baseline", "baseline",
                                calculation_mode=data.get("calculation_mode", "default"),
                                radial_chip_thinning=data.get("radial_chip_thinning"))
         from .baseline_cli import calculate_baseline
-        return calculate_baseline(data)
+        return apply_plunge_policy(data,calculate_baseline(data))
     if data["strategy"]=="drill" and data.get("operation_context",{}).get("cycle_type") in TAPPING_CYCLES:
         return calculate_tapping_operation(data)
     if data["strategy"]=="thread":
@@ -266,6 +361,7 @@ def calculate_operation(data):
     if indexable_facing and not data.get("facing_limits"):
         raise ValueError("Needs facing limits: set the chipload range and maximum axial cutting depth")
     op_context=data.get("operation_context",{})
+    finish_only_contour=data["strategy"]=="contour2d" and op_context.get("roughing_passes") is False
     if drilling:
         if tool.family not in {"drill","spot_drill"}:raise ValueError("Drill operation requires a twist or spot drill")
         if op_context.get("cycle_type") not in DRILL_CYCLES:raise ValueError("Supported drill cycles: drilling, chip-breaking, deep-drilling; tapping and reaming are not milling feeds")
@@ -278,6 +374,10 @@ def calculate_operation(data):
         raise MissingToolValues(record,tool_values)
     positive(tool.flute_length_mm,"Flute length")
     machine,sources=resolve_machine(data)
+    if data.get("plunge_feed_mm_min") is not None:
+        if isinstance(data["plunge_feed_mm_min"],bool):raise ValueError("Plunge feed must be finite and positive")
+        if positive(data["plunge_feed_mm_min"],"Plunge feed")>machine.max_feed_mm_min:
+            raise ValueError(f"Plunge feed exceeds the machine feed limit ({machine.max_feed_mm_min:g} mm/min)")
     material=load_material_profile(data["material"])
     strategy=load_strategy_profile(strategy_name)
     if mode.requested != "default":
@@ -288,12 +388,18 @@ def calculate_operation(data):
         facing_limits=resolve_facing_limits(data["facing_limits"],aggressiveness=aggression,requested_max_doc_mm=positive(data.get("max_doc_mm"),"Maximum stepdown"))
         doc_cap=facing_limits.max_doc_mm
     else:
-        doc_cap=min(tool.flute_length_mm,tool.stickout_mm) if drilling else positive(data.get("max_doc_mm",min(tool.flute_length_mm*.8,tool.stickout_mm)),"Maximum stepdown")
+        default_doc=min(tool.flute_length_mm*(1 if finish_only_contour else .8),tool.stickout_mm)
+        doc_cap=min(tool.flute_length_mm,tool.stickout_mm) if drilling else positive(data.get("max_doc_mm",default_doc),"Maximum stepdown")
     if mode.radial_chip_thinning is True and data.get("max_woc_mm") is None:
         raise ValueError("Engine radial chip thinning requires explicit maximum engagement")
-    woc_cap=tool.diameter_mm if drilling or data["strategy"]=="bore" else positive(data.get("max_woc_mm",tool.diameter_mm),"Maximum engagement")
+    default_woc=min(.25,tool.diameter_mm) if finish_only_contour else tool.diameter_mm
+    woc_cap=tool.diameter_mm if drilling or data["strategy"]=="bore" else positive(data.get("max_woc_mm",default_woc),"Maximum engagement")
     if woc_cap>tool.diameter_mm:raise ValueError("Engagement cannot exceed cutter diameter")
-    if doc_cap>min(tool.flute_length_mm,tool.stickout_mm):raise ValueError("Stepdown exceeds flute length or stickout")
+    # Max stepdown is a search ceiling, not a demand to exceed tool reach.
+    # Intersect it with geometry before validating a user-entered minimum.
+    requested_doc_cap=doc_cap
+    tool_doc_cap=min(tool.flute_length_mm,tool.stickout_mm)
+    doc_cap=min(doc_cap,tool_doc_cap)
     drill_feed=None
     drill_feed_source="the operation's"
     pilot=None
@@ -334,23 +440,69 @@ def calculate_operation(data):
         warnings.append("Bore uses a full-width load estimate and the smallest selected cylinder minus radial stock for conservative circular-feed conversion; selected pitch is the Z advance per revolution. Circular feed uses XY center-path conversion; helix engagement and bore stock are not measured.")
     woc=Range(min(woc.minimum,woc_cap),min(woc.maximum,woc_cap) if drilling else woc_cap)
     engagement=data.get("operation_engagement")
-    if data["strategy"] in {"adaptive","adaptive2d"} and engagement and strategy.resolved_deflection_policy=="report":
-        # Roughing keeps the operation's own stepdown and optimal load (capped by
-        # Max stepdown/engagement); only speed and feed are calculated.
-        doc_value,woc_value,detail=operation_stepdown_and_woc(engagement,op_context)
-        doc=Range.fixed(min(doc_value,doc_cap))
-        woc=Range.fixed(min(woc_value,woc_cap))
-        warnings.append("Stepdown and WOC come from the operation"+detail+"; roughing keeps the tool below breakage and its deflection "
-                        f"within {strategy.resolved_deflection_scale*deflection_intensity_scale(aggression):.3g}x the tool's limit.")
+    radial_request=data.get("adaptive_radial_policy")
+    if radial_request is not None and radial_request not in ("depth_first","preserve"):
+        raise ValueError("adaptive_radial_policy must be depth_first or preserve")
+    preserved_adaptive_radial=(data["strategy"] in {"adaptive","adaptive2d"}
+        and (bool(engagement) and strategy.resolved_deflection_policy=="report" or radial_request is not None))
+    adaptive_engagement=None
+    adaptive_plan=None
+    if preserved_adaptive_radial:
+        # Peak engagement is a modeled load, not the nominal optimalLoad command.
+        # Depth may increase, while the native radial controls stay unchanged.
+        raw_nominal=engagement["woc_mm"] if engagement else op_context.get("nominal_load_mm")
+        if raw_nominal is None:
+            raise ValueError("Adaptive engagement needs the native optimalLoad and maximumLoad controls")
+        nominal_woc=positive(raw_nominal,"Operation optimal load")
+        peak=op_context.get("maximum_load_mm")
+        if isinstance(peak,bool) or not isinstance(peak,(int,float)) or not math.isfinite(peak) or peak<nominal_woc:
+            raise ValueError("Adaptive radial preservation requires a finite positive maximumLoad peak at least as large as optimalLoad; read the operation again")
+        if engagement:
+            doc_value,woc_value,detail=operation_stepdown_and_woc(engagement,op_context)
+            doc=Range(min(doc_value,doc_cap),doc_cap)
+        else:
+            woc_value,detail=peak," (no prior positive stepdown)"
+        radial_policy=data.get("adaptive_radial_policy")
+        if radial_policy is None:radial_policy="preserve"
+        if radial_policy=="preserve" and woc_cap+1e-9<woc_value:
+            raise ValueError(f"The operation's peak engagement ({woc_value:g} mm) exceeds Max WOC ({woc_cap:g} mm); reduce optimal load and load deviation in Fusion before recalculating")
+        adaptive_plan=plan_adaptive_engagement(policy=radial_policy,cutter_diameter_mm=tool.diameter_mm,
+            source_nominal_woc_mm=nominal_woc,source_peak_woc_mm=woc_value,max_woc_mm=woc_cap)
+        woc=adaptive_plan.peak_woc_mm
+        if (radial_policy=="depth_first" and engagement and engagement["doc_mm"]>=doc_cap-1e-9
+                and nominal_woc<=.25*tool.diameter_mm and woc_value<=woc.maximum):
+            # Once the desired deep/light plan is installed, retain its radial
+            # point instead of re-optimizing a successively shrinking envelope.
+            woc=Range.fixed(woc_value)
+        if radial_policy=="preserve":
+            warnings.append("Radial engagement comes from the operation"+detail+"; depth targets Max stepdown before shallower trials. Roughing keeps the tool below breakage and its deflection "
+                            f"within {strategy.resolved_deflection_scale*deflection_intensity_scale(aggression):.3g}x the tool's limit.")
+        else:
+            warnings.append("Deeper adaptive cuts may reduce nominal engagement and its load deviation together. The original deviation ratio and all depth/load bounds are retained; actual transient engagement is not measured.")
     elif data["strategy"] in {"adaptive","adaptive2d"}:
         # Without operation values, keep the search inside 5-25% of diameter so
         # a binding limit cannot turn adaptive clearing into a slot or a skim.
         band_low,band_high=.05*tool.diameter_mm,.25*tool.diameter_mm
         woc=Range(min(band_low,woc_cap),min(band_high,woc_cap))
+    circular_plan=None
     if data["strategy"]=="contour2d":
         woc=Range.fixed(woc_cap)
+        if finish_only_contour:
+            circular_plan=internal_finish_plan(op_context.get("contour_geometry"),
+                cutter_diameter_mm=tool.diameter_mm,radial_stock_mm=woc_cap)
+            if circular_plan is not None:
+                woc=Range.fixed(circular_plan.effective_woc_mm)
         if not op_context.get("roughing_passes"):
-            warnings.append("Contour engagement is an explicit load assumption, not a geometry measurement; radial-pass controls are unchanged.")
+            warnings.append(f"Contour load assumes {woc_cap:g} mm of incoming radial finish stock, not the outgoing Stock to Leave setting. This is not a geometry measurement; radial-pass controls are unchanged.")
+    min_doc=None
+    if not drilling and data.get("min_doc_mm") is not None:
+        min_doc=positive(data["min_doc_mm"],"Minimum stepdown")
+        if min_doc>doc.maximum:
+            raise ValueError(f"Minimum stepdown ({min_doc:g} mm) exceeds the available maximum stepdown ({doc.maximum:g} mm)")
+        # An explicit floor replaces the automatic one. Fixed operation
+        # engagement stays fixed; a conflicting floor is rejected above.
+        doc=Range(min_doc,doc.maximum)
+        warnings.append(f"Minimum calculated stepdown is {min_doc:g} mm; lighter-stepdown fallback is disabled. Fusion may still use a smaller final or evenly divided depth pass.")
     # The slider expands the chipload and available-load budget within profile limits.
     budget=0.5+0.5*aggression/100
     machine=replace(machine,power_scale=machine.power_scale*budget,torque_scale=machine.torque_scale*budget)
@@ -398,10 +550,29 @@ def calculate_operation(data):
         surface=explicit if explicit is not None else _machine_limited_surface_speed(tool,speed_machine,material,strategy)
         if explicit is None:
             slowed=_slowed_surface_speed(tool,speed_machine,material,strategy)
-    outcome=calculate(machine,tool,material,strategy,doc_mm=doc,woc_mm=woc,
-                      surface_speed=surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
-                      radial_chip_thinning=mode.radial_chip_thinning,pilot_diameter_mm=pilot,
-                      max_deflection_mm=max_deflection)
+    facing_context=op_context.get("facing") or {}
+    facing_selection=None
+    use_facing_plan=(facing and facing_context.get("cut_depth_mm") is not None
+                     and facing_context.get("raster") is not None)
+    if use_facing_plan:
+        # The former broad facing floor prevented deep/light alternatives.
+        # Only the automatic width floor changes; user maxima remain hard caps.
+        woc=Range(min(.02*tool.diameter_mm,woc_cap),woc_cap)
+    prefer_depth=data["strategy"]=="contour2d" or preserved_adaptive_radial
+    def solve(stage_doc,stage_woc,stage_surface):
+        kwargs=dict(doc_mm=stage_doc,woc_mm=stage_woc,surface_speed=stage_surface,chipload=chip,
+                    rpm_cap=rpm_cap,seed=0,restarts=16,radial_chip_thinning=mode.radial_chip_thinning,
+                    pilot_diameter_mm=pilot,max_deflection_mm=max_deflection)
+        if use_facing_plan:
+            def face_trial(depth,width):
+                return calculate(machine,tool,material,strategy,**{**kwargs,"doc_mm":depth,"woc_mm":width})
+            raster_data=facing_context.get("raster")
+            raster=FacingRaster(**raster_data) if raster_data else None
+            return calculate_facing_preferred(face_trial,doc_mm=stage_doc,woc_mm=stage_woc,
+                total_depth_mm=positive(facing_context["cut_depth_mm"],"Facing removal depth"),raster=raster)
+        if prefer_depth:return calculate_depth_preferred(machine,tool,material,strategy,**kwargs)
+        return calculate(machine,tool,material,strategy,**kwargs),None
+    outcome,depth_preference=solve(doc,woc,surface)
     if outcome.result is None and not drilling and not facing:
         # Only when the normal envelope has no valid cut, relax floors in stages:
         # stepdown first (keeping engagement), then engagement. The search
@@ -409,16 +580,14 @@ def calculate_operation(data):
         # normal envelope can handle, or engagement collapses to the floor.
         # A spindle that cannot reach catalog speed is pinned at its top RPM;
         # only when every stage fails there may it slow to its peak-torque RPM.
-        light_doc=doc if doc.is_fixed else Range(min(doc.minimum,max(.1,.05*tool.diameter_mm)),doc.maximum)
+        light_doc=doc if doc.is_fixed or min_doc is not None else Range(min(doc.minimum,max(.1,.05*tool.diameter_mm)),doc.maximum)
         light_woc=woc if woc.is_fixed else Range(min(woc.minimum,max(.02,.02*tool.diameter_mm)),woc.maximum)
         stages=[(light_doc,woc,"stepdown"),(light_doc,light_woc,"stepdown and engagement")]
         attempts=[(stage_doc,stage_woc,what,surface) for stage_doc,stage_woc,what in stages if (stage_doc,stage_woc)!=(doc,woc)]
         if slowed is not None:
             attempts+=[(doc,woc,None,slowed)]+[(stage_doc,stage_woc,what,slowed) for stage_doc,stage_woc,what,_ in attempts]
         for stage_doc,stage_woc,what,stage_surface in attempts:
-            light=calculate(machine,tool,material,strategy,doc_mm=stage_doc,woc_mm=stage_woc,
-                            surface_speed=stage_surface,chipload=chip,rpm_cap=rpm_cap,seed=0,restarts=16,
-                            radial_chip_thinning=mode.radial_chip_thinning,max_deflection_mm=max_deflection)
+            light,light_depth=solve(stage_doc,stage_woc,stage_surface)
             if light.result is not None:
                 if what is not None:
                     warnings.append(f"No cut fits the normal envelope (stepdown >= {doc.minimum:.2f} mm, engagement >= {woc.minimum:.2f} mm) "
@@ -427,6 +596,7 @@ def calculate_operation(data):
                 if slowed is not None and stage_surface is slowed:
                     warnings.append(slowed_speed_warning(slowed,tool,speed_machine))
                 outcome=light
+                depth_preference=light_depth
                 break
     if outcome.result is None:
         message=outcome.error or "No valid cut within these limits"
@@ -435,13 +605,27 @@ def calculate_operation(data):
             raise ValueError(_drill_torque_message(outcome.request.machine,tool,best,chip,budget,aggression,pilot))
         fixed_engagement=bool(doc.is_fixed and woc.is_fixed and engagement)
         if best is not None and "deflection_max" in best.violations:
-            raise ValueError(_deflection_message(tool,best,outcome.request.constraints,fixed_engagement,aggression))
-        if best is not None and fixed_engagement:
+            message=_deflection_message(tool,best,outcome.request.constraints,fixed_engagement,aggression)
+        elif best is not None and fixed_engagement:
             message+=". The operation's stepdown and optimal load are kept as set; reduce them in the operation if this persists."
+        if min_doc is not None:
+            message+=f" The requested minimum stepdown of {min_doc:g} mm was kept; lower it or reduce the engagement if appropriate."
         raise ValueError(message)
     result=outcome.result
+    if use_facing_plan:
+        facing_selection=depth_preference
+        depth_preference=None
+    if adaptive_plan is not None:
+        adaptive_engagement=adaptive_plan.selected(result.woc_mm)
+    if depth_preference:
+        depth_preference["depth_basis"]="command_stepdown_upper_bound"
+        depth_preference["effective_pass_depth_may_be_smaller"]=True
+    if depth_preference and depth_preference["selected_source"]!="maximum_depth":
+        warnings.append(f"No valid cut was found at the requested {depth_preference['target_mm']:g} mm maximum depth; selected {result.doc_mm:g} mm from bounded shallower trials. A globally deepest cut is not proven.")
     warnings.extend(w for w in outcome.warnings if w not in warnings)
     mode_diagnostics=mode.as_dict()
+    if facing_selection:mode_diagnostics["objective"]=facing_selection["policy"]
+    elif depth_preference:mode_diagnostics["objective"]="prefer_deepest_tested_then_mrr"
     mode_diagnostics["radial_chip_thinning_enabled"]=result.feed_diagnostics.radial_chip_thinning_enabled
     if mode.requested=="finishing":
         warnings.append("Finishing selects reduced-chipload cutting data; surface finish, tolerance and remaining stock are not modeled.")
@@ -479,14 +663,29 @@ def calculate_operation(data):
         preset["ramp_feedrate_mm_min"]=min(preset["ramp_feedrate_mm_min"],preset["cutting_feedrate_mm_min"])
         preset["lead_in_feedrate_mm_min"]=preset["cutting_feedrate_mm_min"]*.6
         preset["lead_out_feedrate_mm_min"]=preset["cutting_feedrate_mm_min"]*.6
+    circular_diagnostics=None
+    if circular_plan is not None:
+        circular_diagnostics=circular_plan.feed(result.feed_mm_min,machine.max_feed_mm_min)
+        preset["cutting_feedrate_mm_min"]=circular_diagnostics["tool_center_feed_mm_min"]
+        preset["lead_in_feedrate_mm_min"]=preset["cutting_feedrate_mm_min"]*.6
+        preset["lead_out_feedrate_mm_min"]=preset["cutting_feedrate_mm_min"]*.6
+        # This control declares incoming radial stock; the load model uses the
+        # larger circular equivalent, not a new radial-pass command.
+        preset["woc_mm"]=circular_plan.radial_stock_mm
+        warnings.append("Internal finishing uses the selected circle and its equivalent radial engagement, then converts peripheral feed to tool-center feed. Incoming stock is assumed; linear-equivalent load/MRR estimates are conservative, not measured toolpath loads.")
     # Entry uses its own full-width chipload reference at the operation RPM.
     # Do not copy chip-thinned adaptive cutting feed into the ramp phase.
     ramp_context=op_context.get("ramp")
     ramp_diagnostics=None
     if data["strategy"] in {"adaptive", "adaptive2d"} or ramp_context is not None:
         slotting=load_strategy_profile("slotting")
-        slot_chip=resolve_defaults(machine,tool,material,slotting)["chipload"].final_range if tool.family in {"flat_endmill", "single_flute_endmill"} else None
-        slot_fz=(slot_chip.minimum+(slot_chip.maximum-slot_chip.minimum)*aggression/100) if slot_chip else None
+        slot_defaults=resolve_defaults(machine,tool,material,slotting)["chipload"] if tool.family in {"flat_endmill", "single_flute_endmill"} else None
+        slot_chip=slot_defaults.final_range if slot_defaults else None
+        ramp_chip_scale=1.5 if material.name.lower()=="aluminum" else 1.0
+        base_slot_fz=(slot_chip.minimum+(slot_chip.maximum-slot_chip.minimum)*aggression/100) if slot_chip else None
+        requested_slot_fz=base_slot_fz*ramp_chip_scale if base_slot_fz else None
+        slot_fz=min(requested_slot_fz,slot_defaults.exact_override.maximum) if slot_defaults and slot_defaults.exact_override else requested_slot_fz
+        reference_chip_ceiling=slot_fz
         ramp_diagnostics=adaptive_ramp_feed(
             context=ramp_context,operation=data["strategy"],cutter_family=tool.family,
             cutter_diameter_mm=tool.diameter_mm,
@@ -517,6 +716,13 @@ def calculate_operation(data):
             if slot_reference:
                 slot_fz=slot_reference.chipload_mm
         ramp_diagnostics["slotting_chipload_mm"]=slot_fz
+        ramp_diagnostics["reference_chipload_base_mm"]=base_slot_fz
+        ramp_diagnostics["reference_chipload_requested_mm"]=requested_slot_fz
+        ramp_diagnostics["reference_chipload_ceiling_mm"]=reference_chip_ceiling
+        ramp_diagnostics["selected_chipload_to_base_ratio"]=slot_reference.chipload_mm/base_slot_fz if slot_reference and base_slot_fz else None
+        ramp_diagnostics["reference_chipload_applied_mm"]=slot_reference.chipload_mm if slot_reference else None
+        ramp_diagnostics["reference_chipload_policy_scale"]=ramp_chip_scale
+        ramp_diagnostics["reference_policy"]="aluminum_150_percent_operator_feedback" if ramp_chip_scale!=1 else "reduced_slotting_profile"
         ramp_diagnostics["reference_rpm"]=result.rpm
         ramp_value=ramp_diagnostics["path_feed_mm_min"]
         if ramp_value is None:
@@ -524,13 +730,23 @@ def calculate_operation(data):
         else:
             preset["ramp_feedrate_mm_min"]=ramp_value
         if ramp_diagnostics["status"]=="estimated":
-            warnings.append("Ramp is a generic shallow-entry estimate from the reduced full-width slotting profile at cutting RPM, corrected for configured minimum helix diameter. Reference load is checked at configured pitch per orbit; center-cutting capability, generated geometry and bottom-edge loads are unverified; axial ceiling uses the plunge heuristic.")
+            warnings.append("Ramp uses a load-checked full-width reference at cutting RPM, corrected for configured minimum helix diameter. Aluminum reference chipload requests a 1.5x ceiling over the reduced slotting profile, informed by the reported healthy 150% trial; this is a policy choice, not tool-maker certification. Center-cutting capability, generated geometry and bottom-edge loads remain unverified; axial ceiling uses the plunge heuristic." if ramp_chip_scale!=1 else "Ramp is a generic shallow-entry estimate from the reduced full-width slotting profile at cutting RPM, corrected for configured minimum helix diameter. Reference load is checked at configured pitch per orbit; center-cutting capability, generated geometry and bottom-edge loads are unverified; axial ceiling uses the plunge heuristic.")
         elif ramp_diagnostics["reason"] not in RAMP_SILENT_REASONS:
             # Only a ramp the operation actually has gets a note, in words rather than the internal code.
             kept="kept at its current value" if ramp_diagnostics["path_feed_mm_min"] is not None else "left unset"
             warnings.append("Ramp feed "+kept+": "+RAMP_REASON_TEXT.get(ramp_diagnostics["reason"],"ramp entry is not modeled")+".")
     if tool.family=="face_mill":warnings.append("Face-mill load estimate uses the existing generic cutter model; insert geometry is not modeled.")
-    return {"ok":True,"preset":preset,"result":result.as_dict(),"feed_reference":("tool_center_xy" if data["strategy"]=="bore" else "linear"),"machine":asdict(machine),"sources":sources,"calculation_mode":mode_diagnostics,"ramp_feed":ramp_diagnostics,"speed_resolution":speed_resolution.as_dict() if speed_resolution else None,"facing_limits":facing_limits.as_dict() if facing_limits else None,"tool_values":tool_values,"warnings":warnings}
+    payload={"ok":True,"preset":preset,"result":result.as_dict(),"feed_reference":("tool_center_xy" if data["strategy"]=="bore" else "linear"),"machine":asdict(machine),"sources":sources,"calculation_mode":mode_diagnostics,"ramp_feed":ramp_diagnostics,"speed_resolution":speed_resolution.as_dict() if speed_resolution else None,"facing_limits":facing_limits.as_dict() if facing_limits else None,"tool_values":tool_values,"warnings":warnings}
+    payload["stepdown_limits"]={"requested_max_mm":data.get("max_doc_mm"),"profile_max_mm":requested_doc_cap,
+                               "flute_length_mm":tool.flute_length_mm,"stickout_mm":tool.stickout_mm,
+                               "effective_max_mm":doc_cap,"limited_by_tool":doc_cap<requested_doc_cap}
+    if depth_preference:payload["depth_preference"]=depth_preference
+    if facing_selection:payload["facing_selection"]=facing_selection
+    if circular_diagnostics:
+        payload["circular_feed"]=circular_diagnostics
+        payload["feed_reference"]="tool_center_xy"
+    if adaptive_engagement:payload["adaptive_engagement"]=adaptive_engagement
+    return apply_plunge_policy(data,payload)
 
 # No ramp on this operation, or none Chipwise models: nothing to tell the user.
 RAMP_SILENT_REASONS={"unsupported_operation_entry","entry_disabled_or_unknown"}

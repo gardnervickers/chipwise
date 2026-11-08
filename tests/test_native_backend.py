@@ -160,3 +160,35 @@ def test_configured_recipe_addin_runs_actual_native_calculations(tmp_path, monke
     assert output.command[:3] == [sys.executable, "-m", "mymill_feeds.recipe_cli"]
     assert output.returncode == 0 and output.payload["ok"]
     assert output.payload["tools"][0]["recipes"][0]["ok"]
+
+
+def test_native_planar_reference_conversion_never_calls_python_math(monkeypatch):
+    from mymill_feeds import native_calculations
+    from mymill_feeds.path_feed import CircularFeedResult
+    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
+    monkeypatch.setenv("FUSION_CAM_FEEDS_NATIVE", str(BINARY))
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Python circular-feed math called in native route")
+    monkeypatch.setattr(native_calculations.planar_circular_feed.__wrapped__, "__code__", forbidden.__code__)
+    converted = native_calculations.planar_circular_feed(
+        feed_mm_min=500, input_reference="contour", contour_diameter_mm=10,
+        cutter_diameter_mm=6, side="internal", max_feed_mm_min=600)
+    assert isinstance(converted, CircularFeedResult)
+    assert converted.tool_center_feed_mm_min == pytest.approx(200)
+    assert converted.contour_feed_mm_min == pytest.approx(500)
+    assert converted.within_feed_limit
+    assert converted.input_reference == "contour"
+    json.dumps(converted.as_dict(), allow_nan=False)
+
+
+def test_native_planar_missing_binary_refuses_without_reference_fallback(tmp_path, monkeypatch):
+    from mymill_feeds import native_calculations
+    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
+    monkeypatch.setenv("FUSION_CAM_FEEDS_NATIVE", str(tmp_path / "missing-native"))
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Python circular-feed fallback called")
+    monkeypatch.setattr(native_calculations.planar_circular_feed.__wrapped__, "__code__", forbidden.__code__)
+    with pytest.raises(NativeBackendError, match="Could not run Rust"):
+        native_calculations.planar_circular_feed(
+            feed_mm_min=500, input_reference="contour", contour_diameter_mm=10,
+            cutter_diameter_mm=6, side="internal", max_feed_mm_min=600)

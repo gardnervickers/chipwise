@@ -11,3 +11,10 @@ nix-runtime*
 .runtime*
 
 .direnv/
+
+# Reproducible upstream source and generated browser bundles.
+vendor/
+target/
+target-threaded/
+site/
+.cache/

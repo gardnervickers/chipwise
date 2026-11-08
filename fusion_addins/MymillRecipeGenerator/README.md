@@ -37,8 +37,8 @@ The shared installer builds `chipwise-feeds-native` with the project Nix shell,
 checks its protocol/source identity, and records its absolute path and SHA-256
 in both add-ins' `runtime.json`. Use `--native /absolute/path/to/chipwise-feeds-native`
 to configure an already built binary. No host Python extension is installed.
-Both add-ins keep their Python Fusion adapters and use the same Rust feeds crate
-as the browser for modeled cutting calculations. Profile/catalog loading and
+Both add-ins keep their Python Fusion adapters and use the native Rust feeds crate
+for modeled cutting calculations. Profile/catalog loading and
 preset formatting remain in Python. Source-data tuning retains its existing
 simple scaling behavior.
 

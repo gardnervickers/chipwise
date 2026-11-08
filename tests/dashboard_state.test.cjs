@@ -125,14 +125,34 @@ test('facing limits are bound to the resolved material and survive reset without
 });
 
 
-test('saved facing limits populate other operations and follow material without leaking overrides',()=>{
- const c={...ctx,tool:{...ctx.tool,type:'face mill'},operation:{id:'face',strategy:'face'},capabilities:{mode:'model'},facing_metadata:{aluminum:{chipload_mm:{minimum:.04,maximum:.08},max_axial_doc_mm:2,source:'Insert data',basis:'manufacturer'},steel:{chipload_mm:{minimum:.02,maximum:.04},max_axial_doc_mm:1,source:'Steel data',basis:'user_assumption'}}};
- const s=W.initial(c,null);W.ensureFacingMaterial(c,s,'aluminum');
+const facingCtx=()=>({...ctx,tool:{...ctx.tool,type:'face mill'},operation:{id:'face',strategy:'face'},capabilities:{mode:'model'},facing_metadata:{aluminum:{chipload_mm:{minimum:.04,maximum:.08},max_axial_doc_mm:2,source:'Insert data',basis:'manufacturer'},steel:{chipload_mm:{minimum:.02,maximum:.04},max_axial_doc_mm:1,source:'Steel data',basis:'user_assumption'}}});
+test('saved facing tool limits follow material while an explicit Max stepdown is kept',()=>{
+ const c=facingCtx(),s=W.initial(c,null);W.ensureFacingMaterial(c,s,'aluminum');
  assert.equal(s.face_chipload_min_mm,.04);assert.equal(s.max_doc_mm,2);assert.equal(s.overrides.face_chipload_min_mm,undefined);assert.deepEqual(W.invalidFields(c,s),{});
  assert.equal(W.settings(c,s,{material:'aluminum'},null).facing_limits.basis,'manufacturer');
- W.setInput(s,'max_doc_mm',.5);W.ensureFacingMaterial(c,s,'steel');assert.equal(s.max_doc_mm,1);assert.equal(s.face_chipload_min_mm,.02);
- W.ensureFacingMaterial(c,s,'brass');assert.equal(s.face_chipload_min_mm,null);assert.equal(W.validFacingLimits(s),false);
- const other=W.initial({...c,operation:{id:'other',strategy:'face'}},null);W.ensureFacingMaterial(c,other,'aluminum');assert.equal(other.max_doc_mm,2);
+ const inherited=W.initial({...c,operation:{id:'inherited',strategy:'face'}},null);W.ensureFacingMaterial(c,inherited,'aluminum');
+ W.setInput(s,'max_doc_mm',.5);s.applied=s.revision;let before=s.revision;
+ assert.equal(W.ensureFacingMaterial(c,s,'steel'),true);assert.notEqual(s.revision,before);assert.equal(s.applied,null);
+ assert.equal(s.max_doc_mm,.5);assert.equal(s.overrides.max_doc_mm,true);assert.equal(s.defaults.max_doc_mm,1);assert.equal(W.savedSettings(s).max_doc_mm,.5);assert.equal(W.settings(c,s,{material:'steel'},null).max_doc_mm,.5);
+ // The other facing limits still come from the new material's saved data.
+ assert.equal(s.face_chipload_min_mm,.02);assert.equal(s.face_chipload_max_mm,.04);assert.equal(s.face_max_axial_doc_mm,1);assert.equal(W.settings(c,s,{material:'steel'},null).facing_limits.source,'Steel data');assert.deepEqual(W.invalidFields(c,s),{});
+ before=s.revision;assert.equal(W.ensureFacingMaterial(c,s,'brass'),true);assert.notEqual(s.revision,before);
+ assert.equal(s.max_doc_mm,.5);assert.equal(s.overrides.max_doc_mm,true);assert.equal(s.defaults.max_doc_mm,null);assert.equal(W.savedSettings(s).max_doc_mm,.5);
+ assert.equal(s.face_chipload_min_mm,null);assert.equal(W.validFacingLimits(s),false);const blocked=W.invalidFields(c,s);assert.equal(blocked.face_max_axial_doc_mm,true);assert.equal(blocked.max_doc_mm,undefined);
+ // Clearing the override inherits the current material's default, not a remembered one.
+ W.setBoundText(c,s,'max_doc_mm','');assert.equal(s.max_doc_mm,null);assert.equal(s.overrides.max_doc_mm,false);assert.equal(W.savedSettings(s),null);
+ W.ensureFacingMaterial(c,s,'steel');assert.equal(s.max_doc_mm,1);assert.equal(s.overrides.max_doc_mm,false);
+ // An operation that inherited its stepdown is unaffected by another operation's override and follows its material.
+ assert.equal(inherited.max_doc_mm,2);assert.equal(inherited.overrides.max_doc_mm,undefined);
+ W.ensureFacingMaterial(c,inherited,'steel');assert.equal(inherited.max_doc_mm,1);assert.equal(W.savedSettings(inherited),null);
+ const other=W.initial({...c,operation:{id:'other',strategy:'face'}},null);W.ensureFacingMaterial(c,other,'aluminum');assert.equal(other.max_doc_mm,2);assert.equal(other.overrides.max_doc_mm,undefined);
+});
+test('a Max stepdown adopted from the document survives material changes and reset inherits the current material',()=>{
+ const c=facingCtx(),s=W.initial(c,null);W.ensureFacingMaterial(c,s,'aluminum');W.adoptSettings(s,{max_doc_mm:.75});
+ W.ensureFacingMaterial(c,s,'steel');assert.equal(s.max_doc_mm,.75);assert.equal(s.overrides.max_doc_mm,true);assert.deepEqual(W.savedSettings(s),{max_doc_mm:.75});
+ W.ensureFacingMaterial(c,s,'brass');assert.equal(s.max_doc_mm,.75);assert.deepEqual(W.savedSettings(s),{max_doc_mm:.75});
+ W.ensureFacingMaterial(c,s,'steel');const reset=W.reset(c,s);assert.equal(reset.max_doc_mm,1);assert.equal(reset.defaults.max_doc_mm,1);assert.equal(reset.overrides.max_doc_mm,false);assert.equal(W.savedSettings(reset),null);
+ const peer=W.initial({...c,operation:{id:'peer',strategy:'face'}},null);W.ensureFacingMaterial(c,peer,'brass');assert.equal(peer.max_doc_mm,null);assert.equal(peer.overrides.max_doc_mm,undefined);
 });
 test('refresh preserves incomplete pending edits and saved changes refresh tool defaults',()=>{
  const c={...ctx,tool:{...ctx.tool,type:'face mill'},operation:{id:'face',strategy:'face'},capabilities:{mode:'model'},facing_metadata:{}};
@@ -218,4 +238,16 @@ test('tapping skips drill feed validation and threads skip stepdown caps',()=>{
  const s=W.initial(tap,null);assert.equal(W.isTapping(tap),true);assert.deepEqual(W.invalidFields(tap,s),{});
  const thread={...ctx,operation:{id:'th',strategy:'thread'},capabilities:{mode:'model'},parameters:{threadPitch:{mm:1.5}}};
  const t=W.initial(thread,null);t.max_doc_mm=0;t.max_woc_mm=0;assert.deepEqual(W.invalidFields(thread,t),{});
+});
+
+test('invalid explicit Max stepdown text survives material changes and stays blocked until cleared',()=>{
+ const c=facingCtx(),s=W.initial(c,null);W.ensureFacingMaterial(c,s,'aluminum');W.setBoundText(c,s,'max_doc_mm','1.5oops');
+ for(const material of ['steel','brass','steel']){
+  const before=s.revision;W.ensureFacingMaterial(c,s,material);assert.notEqual(s.revision,before);
+  assert.equal(s.bound_invalid_text.max_doc_mm,'1.5oops');assert.equal(W.boundInputText(c,s,'max_doc_mm'),'1.5oops');assert.equal(s.overrides.max_doc_mm,true);
+  assert.equal(W.invalidFields(c,s).max_doc_mm,true);
+ }
+ W.setBoundText(c,s,'max_doc_mm','');assert.equal(s.max_doc_mm,1);assert.equal(s.overrides.max_doc_mm,false);
+ assert.equal(Object.hasOwn(s.bound_invalid_text,'max_doc_mm'),false);assert.equal(W.boundInputText(c,s,'max_doc_mm'),'');assert.deepEqual(W.invalidFields(c,s),{});
+ W.ensureFacingMaterial(c,s,'aluminum');assert.equal(s.max_doc_mm,2);
 });

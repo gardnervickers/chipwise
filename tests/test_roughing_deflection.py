@@ -22,7 +22,7 @@ PALETTE_LIMIT = 0.0254
 
 def adaptive(tool, material, doc, woc):
     return {"strategy": "adaptive2d", "aggressiveness": 50, "material": material, "machine_profile": "mymill",
-            "machine_limits": {}, "operation_context": {}, "tool": copy.deepcopy(tool), "max_doc_mm": doc,
+            "machine_limits": {}, "operation_context": {"maximum_load_mm":woc}, "tool": copy.deepcopy(tool), "max_doc_mm": doc,
             "max_woc_mm": tool["geometry"]["DC"], "operation_engagement": {"doc_mm": doc, "woc_mm": woc}}
 
 

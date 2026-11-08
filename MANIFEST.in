@@ -1,6 +1,7 @@
 include flake.nix flake.lock pytest.ini AGENTS.md docs-feeds-and-speeds.md
-recursive-include tests *.py *.cjs *.yaml *.json *.ini *.tbl
+include Cargo.toml Cargo.lock
+recursive-include crates/chipwise-feeds *.rs *.json Cargo.toml
+recursive-include tests *.py *.cjs *.yaml *.json *.ini *.tbl *.md
 recursive-include docs *.md
-recursive-include scripts *.py
-recursive-include posts *.cps *.md
-recursive-include tests/fixtures/fusion_post *.cnc *.ngc *.txt *.md
+recursive-include scripts *.py *.sh
+global-exclude runtime.json .mymill-feeds-session.yaml *.py[cod] .DS_Store

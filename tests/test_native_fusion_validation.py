@@ -154,6 +154,7 @@ def test_native_parallel_batch_keeps_order_profiles_and_job_errors(native):
              "request": request(machine_profile="mymill" if i % 2 else "pm728vt",
                                 aggressiveness=20 + 5 * i)} for i in range(13)]
     jobs[6]["request"]["max_doc_mm"] = 100
+    jobs[6]["request"]["min_doc_mm"] = 100
     results = calculate_batch(jobs, workers=2)
     assert [row["id"] for row in results] == [job["id"] for job in jobs]
     for job, row in zip(jobs, results):
@@ -231,7 +232,7 @@ def test_actual_fusion_handlers_preview_then_apply_cached_native_result(native, 
 
 @pytest.mark.parametrize("change", ["cancel", "fingerprint", "generation", "calculation_error"])
 def test_actual_fusion_handlers_reject_cancel_stale_and_failed_native_results(native, fusion, change):
-    data = request(max_doc_mm=100) if change == "calculation_error" else request()
+    data = request(max_doc_mm=100, min_doc_mm=100) if change == "calculation_error" else request()
     assert _read(fusion, "calculate", data) == {"started": True}
     if change == "cancel":
         fusion.Terminated().notify(SimpleNamespace(commandId="IronEditOperation"))

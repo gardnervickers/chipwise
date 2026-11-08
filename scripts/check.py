@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Build and check the native feeds backend and Fusion adapters."""
+from pathlib import Path
+import subprocess
+import tarfile
+import tomllib
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(*command):
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def check_distributions():
+    """Keep native build inputs in the sdist and runtime state out of packages."""
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    source = ROOT / "dist" / f"chipwise-{version}.tar.gz"
+    wheel = ROOT / "dist" / f"chipwise-{version}-py3-none-any.whl"
+    with tarfile.open(source) as archive:
+        names = {str(Path(name).relative_to(f"chipwise-{version}"))
+                 for name in archive.getnames()}
+    required = {"Cargo.toml", "Cargo.lock", "crates/chipwise-feeds/Cargo.toml",
+                "crates/chipwise-feeds/build.rs",
+                "crates/chipwise-feeds/src/bin/chipwise-feeds-native.rs",
+                "mymill_feeds/native_backend.py", "mymill_feeds/native_calculations.py",
+                "fusion_addins/MymillCuttingData/dashboard.js",
+                "scripts/install_fusion_addins.py"}
+    required.update(str(path.relative_to(ROOT)) for path in
+                    (ROOT / "crates/chipwise-feeds/src").rglob("*") if path.is_file())
+    missing = required - names
+    if missing:
+        raise SystemExit(f"Source distribution is missing required inputs: {sorted(missing)}")
+    with zipfile.ZipFile(wheel) as archive:
+        wheel_names = set(archive.namelist())
+    for name in names | wheel_names:
+        parts = Path(name).parts
+        if ("runtime.json" in parts or ".mymill-feeds-session.yaml" in parts
+                or "archive" in parts or "stepcam" in parts
+                or "target" in parts or ".cache" in parts):
+            raise SystemExit(f"Distribution contains excluded runtime/archive content: {name}")
+
+
+def main():
+    run("cargo", "build", "--locked", "--release", "-p", "chipwise-feeds",
+        "--bin", "chipwise-feeds-native")
+    run("cargo", "test", "--workspace", "--locked", "--release")
+    run("python", "-m", "pytest", "-q")
+    dashboards = sorted(str(path) for path in (ROOT / "tests").glob("dashboard_*.test.cjs"))
+    if not dashboards:
+        raise SystemExit("No Fusion dashboard tests were found")
+    run("node", "--test", *dashboards)
+    run("python", "scripts/generate-rust-feeds-fixtures.py", "--check")
+    run("python", "-m", "build", "--no-isolation")
+    check_distributions()
+
+
+if __name__ == "__main__":
+    main()
