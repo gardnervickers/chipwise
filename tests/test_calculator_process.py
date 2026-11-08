@@ -34,7 +34,8 @@ def _request(**changes):
 
 
 def _config(repo=REPO):
-    return {"repo": str(repo), "python": sys.executable, "config_root": os.environ["FUSION_CAM_CONFIG_ROOT"]}
+    return {"repo": str(repo), "python": sys.executable, "config_root": os.environ["FUSION_CAM_CONFIG_ROOT"],
+            "native": str(REPO / "target/release/chipwise-feeds-native")}
 
 
 def _gone(pid):

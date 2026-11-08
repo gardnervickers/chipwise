@@ -18,8 +18,6 @@ def load_contract(name,filename):
     module=importlib.util.module_from_spec(spec);sys.modules[name]=module;spec.loader.exec_module(module)
     return module
 operation_contract=load_contract("_mymill_operation_contract","operation_contract.py")
-geometry_contract=load_contract("_mymill_geometry_context","geometry_context.py")
-contour_geometry_contract=load_contract("_mymill_contour_geometry","contour_geometry.py")
 capability_contract=load_contract("_mymill_capability_contract","capabilities.py")
 insert_metadata=load_contract("_mymill_insert_metadata","insert_metadata.py")
 entry_contract=load_contract("_mymill_entry_context","entry_context.py")
@@ -43,7 +41,6 @@ def current_operation():
     global target,document,preview,generation,editor_open,generation_future
     if document!=app.activeDocument:
         document=app.activeDocument;target=None;preview=None;generation+=1;editor_open=False;dashboard_results.clear();generation_future=None
-        machining_times.clear()
     selections=[s.entity for s in ui.activeSelections]
     ops=[e for e in selections if isinstance(e,adsk.cam.Operation)]
     if len(ops)==1 and not editor_open:target=ops[0]
@@ -99,14 +96,8 @@ def context(op=None):
     operation_context={"ramp":entry_contract.ramp_context(op.strategy,schema)}
     if op.strategy=="contour2d":
         operation_context["roughing_passes"]=bool(op.parameters.itemByName("doRoughingPasses").value.value)
-        operation_context["contour_geometry"]=geometry_contract.collect_contour_geometry(op,setup,tool,adsk,
-            contour_geometry_contract.classify_finishing_contours)
-    if op.strategy=="face":
-        operation_context["facing"]=geometry_contract.collect_facing_geometry(op,setup,adsk)
     if op.strategy in ("adaptive","adaptive2d"):
         operation_context.update(adaptive_geometry(op))
-        nominal=parameters.get("optimalLoad",{}).get("mm")
-        if nominal is not None and nominal>0:operation_context["nominal_load_mm"]=nominal
     if op.strategy=="drill":
         operation_context["cycle_type"]=op.parameters.itemByName("cycleType").value.value
     if op.strategy=="bore":
@@ -134,7 +125,7 @@ def context(op=None):
     machine=machine_limits(setup)
     identity={"operation_id":op.operationId,"strategy":op.strategy,"tool":tool,"preset_id":preset.id if preset else None,"parameters":expressions,"machine":machine,"operation_context":operation_context,"capabilities":capabilities,"insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values}
     fingerprint=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
-    timing=machining_time(cam,op,expressions,fingerprint)
+    timing=machining_time(cam,op,expressions)
     return {"operation":{"id":op.operationId,"name":op.name,"strategy":op.strategy},"tool":tool,"preset_id":preset.id if preset else None,
             "insert_metadata":insert_data,"facing_metadata":facing_data,"tool_values":tool_values,"machine":machine,"parameters":parameters,"operation_context":operation_context,"capabilities":capabilities,"supported":capabilities["supported"],"fingerprint":fingerprint,"intensity":intensity_store.read(op),"saved_settings":job_store.read(op,"operation"),"machining_time":timing,"editing":bool(editor_open and target and target.operationId==op.operationId)}
 
@@ -181,12 +172,10 @@ def adaptive_geometry(op):
 
 
 machining_times={}
-def machining_time(cam,op,expressions,model_fingerprint=None):
-    """Cache by complete operation parameters and the current generation cohort."""
+def machining_time(cam,op,expressions):
+    """Fusion's machining time for the existing toolpath, cached until it or its feeds change."""
     if not op.hasToolpath:return None
-    cohort=generation_status()
-    key=(op.operationId,bool(op.isToolpathValid),hashlib.sha256(json.dumps(expressions,sort_keys=True).encode()).hexdigest(),
-         model_fingerprint,id(generation_future),json.dumps(cohort,sort_keys=True))
+    key=(op.operationId,bool(op.isToolpathValid),hashlib.sha256(json.dumps({k:v for k,v in expressions.items() if k.startswith("tool_")},sort_keys=True).encode()).hexdigest())
     if key not in machining_times:
         try:
             t=cam.getMachiningTime(op,1.0,500.0,0.0)  # rapid 500 cm/min (5 m/min), no tool-change time
@@ -559,9 +548,8 @@ def show_panel():
     stale=ui.palettes.itemById(PALETTE_ID)
     if stale and stale.isValid:stale.deleteMe()
     palette=ui.palettes.add(PALETTE_ID,"Chipwise",(root/"panel.html").as_uri()+"?v="+str((root/"panel.html").stat().st_mtime_ns),True,True,True,470,850,True)
+    palette.dockingState=adsk.core.PaletteDockingStates.PaletteDockStateRight
     bind(palette.incomingFromHTML,Read())
-    try:palette.dockingState=adsk.core.PaletteDockingStates.PaletteDockStateRight
-    except RuntimeError as error:print(f"Chipwise: could not dock the panel; keeping it floating ({error})")
 
 def run(context_arg):
     global custom_event

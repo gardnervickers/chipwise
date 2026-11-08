@@ -14,7 +14,7 @@ def request():
 
 
 def test_batch_isolates_failed_calculation_and_preserves_revision():
-    bad=request();bad.update(max_doc_mm=100,min_doc_mm=100)
+    bad=request();bad["max_doc_mm"]=100
     result=calculate_batch([{"id":"bad","fingerprint":"a","revision":"v1","request":bad},{"id":"good","fingerprint":"b","revision":"v2","request":request()}])
     assert not result[0]["payload"]["ok"] and result[1]["payload"]["ok"]
     assert result[1]["revision"]=="v2"
@@ -55,28 +55,6 @@ def bridge(monkeypatch):
 def apply(bridge,rows,regenerate=False):
     args=SimpleNamespace(action="apply_batch",data=json.dumps({"document_id":"doc","operations":rows,"regenerate":regenerate}))
     bridge.Read().notify(args);return json.loads(args.returnData)
-
-
-def test_palette_docking_failure_keeps_html_requests_connected(bridge):
-    handlers=[]
-    class Palette:
-        isValid=True
-        isVisible=True
-        incomingFromHTML=SimpleNamespace(add=lambda handler:handlers.append(handler))
-        @property
-        def dockingState(self):return None
-        @dockingState.setter
-        def dockingState(self,value):
-            assert handlers, "HTML must connect before docking is attempted"
-            raise RuntimeError("InternalValidationError : pArea")
-    palette=Palette()
-    bridge.ui.palettes=SimpleNamespace(itemById=lambda _:None,add=lambda *args:palette)
-    bridge.adsk.core.PaletteDockingStates=SimpleNamespace(PaletteDockStateRight=1)
-    bridge.show_panel()
-    assert bridge.palette is palette and palette.isVisible
-    args=SimpleNamespace(action="workspace",data="{}")
-    handlers[0].notify(args)
-    assert json.loads(args.returnData)=={"setups":[]}
 
 
 def test_batch_apply_isolates_operations_and_skips_stale_settings(bridge):

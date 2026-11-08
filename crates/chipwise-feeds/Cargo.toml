@@ -8,3 +8,6 @@ description = "Pure feeds and speeds calculations for Chipwise"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
+
+[build-dependencies]
+sha2.workspace = true

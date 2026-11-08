@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chipwise STEP to CAM</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="tool-library-manager.css">
+<link rel="stylesheet" href="machine-profile-manager.css">
+<script type="importmap">
+{"imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.184.0/examples/jsm/"
+}}
+</script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div class="app" data-stage="operations">
+  <header class="topbar">
+    <div class="brand">Chipwise</div>
+    <div id="meta" class="meta">No part open</div>
+    <nav class="stages" role="tablist" aria-label="Workflow stages">
+      <button type="button" role="tab" data-stage="part"><span class="n">1</span>Part</button>
+      <button type="button" role="tab" data-stage="setups"><span class="n">2</span>Setups</button>
+      <button type="button" role="tab" data-stage="operations"><span class="n">3</span>Operations</button>
+      <button type="button" role="tab" data-stage="simulate"><span class="n">4</span>Simulate</button>
+      <button type="button" role="tab" data-stage="post"><span class="n">5</span>Post</button>
+    </nav>
+    <div class="profiles" role="group" aria-label="Tools and machine for this part">
+      <button type="button" id="open-tools" class="btn profile-btn" aria-controls="manager" aria-expanded="false" disabled><span class="k">Tool library</span><span class="v">loading…</span></button>
+      <button type="button" id="open-machine" class="btn profile-btn" aria-controls="manager" aria-expanded="false" disabled><span class="k">Machine</span><span class="v">loading…</span></button>
+    </div>
+    <div class="actions">
+      <button type="button" id="undo" class="btn" title="Undo (Ctrl+Z)" disabled>Undo</button>
+      <button type="button" id="redo" class="btn" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
+      <label class="btn open" title="Open a STEP file, or a job saved for the open one">Open<input id="file" type="file" accept=".step,.stp,.STEP,.STP,.json"></label>
+      <button type="button" id="save-job" class="btn" title="Save your changes as a job file, to open with the STEP file later">Save job</button>
+      <button type="button" id="to-post" class="btn primary">Save G-code</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+  <div id="profile-status" class="profile-status" role="status" hidden></div>
+
+  <main class="workspace">
+    <section id="manager" class="panel manager" aria-labelledby="manager-title" hidden>
+      <div class="panel-head manager-head">
+        <button type="button" id="manager-back" class="btn" title="Back to the part. With edits this screen has not saved, it asks first; saved changes stay.">← Back to the part</button>
+        <h2 id="manager-title" tabindex="-1">Tool library</h2>
+        <span class="manager-note">A change takes effect when the screen saves it; leaving with edits it has not saved asks first. Each saved change plans the open part again, and Save G-code waits for the new program.</span>
+      </div>
+      <div id="manager-body" class="panel-body manager-body"></div>
+    </section>
+
+    <aside class="panel tree" aria-label="Job">
+      <div class="panel-head"><h2 id="tree-title">Job</h2><span id="tree-note"></span></div>
+      <div id="tree" class="panel-body"></div>
+    </aside>
+
+    <section class="viewport" aria-label="3D view">
+      <div id="view" class="view"></div>
+      <div class="overlay top-right" role="group" aria-label="Camera">
+        <button type="button" data-view="iso">Iso</button>
+        <button type="button" data-view="top">Top</button>
+        <button type="button" data-view="front">Front</button>
+        <button type="button" data-view="right">Right</button>
+      </div>
+      <div id="layers" class="overlay bottom-left" role="group" aria-label="Layers"></div>
+      <div id="hover" class="overlay top-left hover" hidden></div>
+    </section>
+
+    <section id="code-panel" class="panel code-panel" aria-label="G-code">
+      <div class="panel-head"><h2>G-code</h2><span id="code-note"></span></div>
+      <div id="code" class="code" tabindex="0" aria-label="G-code"><div id="code-spacer"><div id="code-rows"></div></div></div>
+    </section>
+
+    <aside class="panel inspector" aria-label="Inspector">
+      <div id="inspector" class="panel-body"></div>
+    </aside>
+  </main>
+
+  <footer class="timeline">
+    <button type="button" id="play" class="btn primary">Play</button>
+    <div class="scrub">
+      <div class="lane">
+        <div id="segments" class="segments" role="group" aria-label="Operations, in program order"></div>
+        <div id="markers" class="markers" role="group" aria-label="Problems found in the program"></div>
+      </div>
+      <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Program position">
+    </div>
+    <div id="status" class="status" aria-live="off"></div>
+    <button type="button" id="code-toggle" class="btn" aria-pressed="false">G-code</button>
+  </footer>
+
+  <div id="busy" class="busy" hidden><div>Recognising features, planning and posting, in your browser…</div></div>
+</div>
+</body>
+</html>

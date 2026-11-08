@@ -1,44 +1,6 @@
 # Chipwise
 
-Browser CAM adapted from [step2cam](https://github.com/pzfreo/step2cam), with STEP
-feature recognition through specify-core/quiddity, a Rust planner and feeds
-engine, and LinuxCNC output through pinned stevecad/camlib. The browser project
-model keeps detected geometry, user corrections, and strategy choices separate.
-
-The Rust/browser path is under active development. The existing Python feeds
-utilities and Fusion add-ins remain intact; wiring Fusion to Rust is deferred.
-See [browser CAM foundation](docs/browser-cam.md) and the exact
-[upstream pins](upstream-sources.json).
-
-## Browser development
-
-```sh
-nix develop -c scripts/build-web.sh
-nix develop -c python scripts/serve-web.py
-# Open http://127.0.0.1:8790
-```
-
-Use `scripts/build-web.sh --ui-only` for the fixture UI preview without compute
-artifacts, or `--reference` for the preserved upstream browser example. A UI-only
-preview does not validate STEP import or generated toolpaths. The local server
-sends COOP/COEP headers for browser compute. Dependency fetching requires the
-provisioned `robo-gh` helper and preserves unexpected local vendor changes.
-
-- `apps/web/`: Chipwise browser UI.
-- `packages/`: project state and bounded browser compute workers.
-- `rust/`: adapted step2cam planner, jobs, and LinuxCNC post.
-- `crates/`: pure Rust project model and feeds engine.
-- `demo/`, `references/step2cam/`: preserved upstream references.
-
-The reviewer runs `nix develop -c scripts/check.sh` once on a frozen candidate;
-`--legacy` also checks the existing Python/Fusion baseline. Workers run focused
-package tests. Full browser build and browser smoke checks remain separate.
-
-## Existing Python and Fusion utilities
-
-Machine-aware feeds-and-speeds calculations and Fusion CAM add-ins. Calculate
-from operation tool and engagement limits, tune intensity, and apply isolated
-operation overrides. Extracted from `mymill`.
+Machine-aware feeds-and-speeds calculations and Fusion CAM add-ins. Calculate from the operation’s tool and engagement limits, tune intensity, and apply isolated operation overrides. Extracted from `mymill`; the existing Python imports, commands, and Fusion add-in IDs remain compatible.
 
 - `mymill_feeds/`: reusable engine, profile loaders, JSON/terminal interfaces, and catalog editor.
 - `fusion_addins/MymillCuttingData/`: cutting-data palette for an open operation.

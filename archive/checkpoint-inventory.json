@@ -12100,5 +12100,10 @@
   },
   "candidate_original_full_cohort_sha256": "8f9aa3cc3629d29dd6b69c5b4b660f9f71e93c65a3b6489a31f150bfc80f2427",
   "primary_non_generated_inventory_sha256": "1702c38f47343e3765f59f67d005c48289e8f639c68dd1662b8e553fac58fa07",
-  "candidate_non_generated_inventory_sha256": "1241fe65cd79862cc8cc7a267cef70669d3ecb8be3b3223be68385663963c382"
+  "candidate_non_generated_inventory_sha256": "1241fe65cd79862cc8cc7a267cef70669d3ecb8be3b3223be68385663963c382",
+  "source_commits": {
+    "primary": "c6e716a7797ca0492515eae94162be40bd3d4281",
+    "published_base": "8b517f052b5b1188afd4f25f822bb5493ed3486c",
+    "candidate": "The containing merge checkpoint commit; its first parent is the primary checkpoint."
+  }
 }

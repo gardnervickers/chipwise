@@ -1,6 +1,6 @@
 [workspace]
-members = ["rust", "crates/chipwise-feeds", "crates/chipwise-project"]
-exclude = ["vendor/camlib"]
+members = ["crates/chipwise-feeds"]
+exclude = ["stepcam/rust", "stepcam/vendor/camlib"]
 resolver = "3"
 
 [workspace.dependencies]

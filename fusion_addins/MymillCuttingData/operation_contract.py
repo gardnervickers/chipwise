@@ -96,15 +96,6 @@ def apply_cutting_result(operation, context, result, baseline_writer):
         updates.pop("tool_rampSpindleSpeed", None)
     if not baseline and operation.strategy == "contour2d" and not context["operation_context"].get("roughing_passes"):
         updates.pop("maximumStepover", None)
-    adaptive=result.get("adaptive_engagement") if not baseline and operation.strategy in {"adaptive","adaptive2d"} else None
-    if adaptive and adaptive.get("radial_controls")=="preserve":
-        updates.pop("optimalLoad",None)
-    elif adaptive and adaptive.get("radial_controls")=="optimize":
-        # Model width is the peak; native optimalLoad is only its nominal part.
-        # Write both radial controls explicitly so an old expression cannot
-        # silently add a larger deviation to the newly selected nominal load.
-        updates["optimalLoad"]=f"{adaptive['nominal_woc_mm']} mm"
-        updates["loadDeviation"]=f"{adaptive['load_deviation_mm']} mm"
     if operation.parameters.itemByName("doMultipleDepths") is None:
         updates.pop("doMultipleDepths", None)
     checks = dict(values["readback"]) if baseline else {
@@ -128,12 +119,4 @@ def apply_cutting_result(operation, context, result, baseline_writer):
         if width and width in updates: checks[width] = values["woc_mm"]/10
         if "doMultipleDepths" in updates: checks["doMultipleDepths"] = True
         if "useAngle" in updates: checks["useAngle"] = False
-    if adaptive and adaptive.get("radial_controls")=="preserve":
-        checks["optimalLoad"]=adaptive["nominal_woc_mm"]/10
-        if adaptive.get("modeled_peak_woc_mm") is not None:
-            checks["maximumLoad"]=adaptive["modeled_peak_woc_mm"]/10
-    elif adaptive and adaptive.get("radial_controls")=="optimize":
-        checks.update(optimalLoad=adaptive["nominal_woc_mm"]/10,
-                      loadDeviation=adaptive["load_deviation_mm"]/10,
-                      maximumLoad=adaptive["modeled_peak_woc_mm"]/10)
     apply_parameters(operation.parameters, updates, checks)

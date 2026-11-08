@@ -6,7 +6,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .calculator import calculate, machine_limited_surface_speed, resolve_defaults, slowed_surface_speed
+from .calculator import machine_limited_surface_speed, slowed_surface_speed
+from .native_calculations import calculate, resolve_defaults
+from .native_backend import NativeBackendError
 from .fusion_tool_types import DEFAULT_HELIX_ANGLE_DEG, tool_family
 from .models import GeometrySource, Range, ToolProfile
 from .parallel import default_workers, run_in_order
@@ -123,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
             ],
             "skipped_tools": skipped,
         }
-    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, NativeBackendError) as exc:
         payload = {
             "ok": False,
             "schema_version": SCHEMA_VERSION,

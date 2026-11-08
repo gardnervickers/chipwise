@@ -18,8 +18,6 @@ longDescription = "Generic milling post for LinuxCNC (EMC2).";
 extension = "ngc";
 
 var useM06 = true;
-// Must match the machine [PROBE] TOOL_NUMBER and HAL probe source.
-var machineProbeToolNumber = 99;
 var fusionProbingSubroutinePath = "subroutines/fusion_probing";
 
 // >>>>> INCLUDED FROM ../common/linuxcnc.cps
@@ -127,18 +125,10 @@ properties = {
   },
   useRigidTapping: {
     title      : "Use rigid tapping",
-    description: "Unavailable on this machine: spindle encoder/index feedback is not configured.",
+    description: "Disable to use G84/G74 for tapping cycle with the floating head.",
     group      : "preferences",
     type       : "boolean",
-    value      : false,
-    scope      : "post"
-  },
-  allowFloatingTapping: {
-    title      : "Floating tapping holder fitted",
-    description: "Enable G84/G74 only with a floating tapping holder and a commissioned spindle reversal cycle.",
-    group      : "preferences",
-    type       : "boolean",
-    value      : false,
+    value      : true,
     scope      : "post"
   }
 };
@@ -203,8 +193,7 @@ var settings = {
     // {id: COOLANT_THROUGH_TOOL, on: [8, 88], off: [9, 89]}
     // {id: COOLANT_THROUGH_TOOL, on: "M88 P3 (myComment)", off: "M89"}
     coolants: [
-      // This mill has one M7 mist output; Fusion flood requests use it too.
-      {id:COOLANT_FLOOD, on:7},
+      {id:COOLANT_FLOOD, on:8},
       {id:COOLANT_MIST, on:7},
       {id:COOLANT_THROUGH_TOOL},
       {id:COOLANT_AIR},
@@ -277,11 +266,6 @@ function programHasProbeOperations() {
 }
 
 function onOpen() {
-  // Probe Basic settings and calibration are stored in this metric machine's units.
-  // Refuse inch probing instead of emitting inch moves with raw metric settings.
-  if (programHasProbeOperations() && unit != MM) {
-    error(localize("Inch probing is not supported. Post probing operations in millimeters."));
-  }
   // define and enable machine configuration
   receivedMachineConfiguration = machineConfiguration.isReceived();
   if (typeof defineMachine == "function") {
@@ -315,7 +299,7 @@ function onParameter(name, value) {
   case "probe-output-work-offset":
     if (inspectionRunning) {
       probeOutputWorkOffset = 1000;
-    } else if (typeof value != "number" || !isFinite(value) || Math.floor(value) != value || value <= 0 || value > PROBE_MAX_WORK_OFFSET) {
+    } else if (value <= 0 || value > PROBE_MAX_WORK_OFFSET) {
       error(localize("Probe output work offset out of range. This post supports G54..G59.3 only."));
     } else {
       probeOutputWorkOffset = value;
@@ -404,9 +388,6 @@ function setSmoothing(mode) {
 }
 
 function onSection() {
-  if (isProbeOperation() && tool.number != machineProbeToolNumber) {
-    error(localize("Part probing requires machine probe tool T" + machineProbeToolNumber + "."));
-  }
   var forceSectionRestart = optionalSection && !currentSection.isOptional();
   optionalSection = currentSection.isOptional();
   var insertToolCall = isToolChangeNeeded("number") || forceSectionRestart;
@@ -489,22 +470,6 @@ function onSpindleSpeed(spindleSpeed) {
 }
 
 function onCycle() {
-  // Validate before any orientation-based cycle expansion can bypass the
-  // machine tapping contract.
-  if (cycleType && cycleType.indexOf("tapping") != -1) {
-    if (cycleType != "tapping" && cycleType != "left-tapping" && cycleType != "right-tapping") {
-      error(localize("This tapping cycle is not supported. Use a plain G84/G74 floating-holder cycle."));
-    }
-    if (getProperty("useRigidTapping")) {
-      error(localize("Rigid tapping is unavailable: this machine has no commissioned spindle encoder/index feedback."));
-    }
-    if (!getProperty("allowFloatingTapping")) {
-      error(localize("Tapping requires a floating tapping holder. Enable Floating tapping holder fitted only for a commissioned G84/G74 setup."));
-    }
-    if (getProperty("useG95ForTapping")) {
-      error(localize("G95 tapping requires spindle feedback. Use G94 with the floating tapping holder on this machine."));
-    }
-  }
   writeBlock(gPlaneModal.format(17));
 }
 
@@ -787,14 +752,43 @@ function onCyclePoint(x, y, z) {
   case "tapping":
   case "left-tapping":
   case "right-tapping":
-    {
+    if (getProperty("useRigidTapping")) {
+      cycleExpanded = true;
+      repositionToCycleClearance(cycle, x, y, z);
+      writeBlock(
+        gAbsIncModal.format(90), gMotionModal.format(0),
+        gPlaneModal.getCurrent() == 17 ? zOutput.format(cycle.retract) : "",
+        gPlaneModal.getCurrent() == 18 ? yOutput.format(cycle.retract) : "",
+        gPlaneModal.getCurrent() == 19 ? xOutput.format(cycle.retract) : ""
+      );
+      writeBlock(
+        gAbsIncModal.format(90), gFormat.format(33.1),
+        gPlaneModal.getCurrent() == 17 ? zOutput.format(z) : "",
+        gPlaneModal.getCurrent() == 18 ? yOutput.format(y) : "",
+        gPlaneModal.getCurrent() == 19 ? xOutput.format(x) : "",
+        "K" + pitchFormat.format(tool.threadPitch)
+      );
+      gMotionModal.reset();
+      writeBlock(
+        gAbsIncModal.format(90), gMotionModal.format(0),
+        gPlaneModal.getCurrent() == 17 ? zOutput.format(cycle.clearance) : "",
+        gPlaneModal.getCurrent() == 18 ? yOutput.format(cycle.clearance) : "",
+        gPlaneModal.getCurrent() == 19 ? xOutput.format(cycle.clearance) : ""
+      );
+    } else {
       if (cycleType == "tapping") {
         var code = (tool.type == TOOL_TAP_LEFT_HAND) ? 74 : 84;
       } else {
         var code = (cycleType == "left-tapping") ? 74 : 84;
       }
       var P = !cycle.dwell ? 0 : clamp(0.001, cycle.dwell, 99999999); // in seconds
-      var F = feedOutput.format(tool.getThreadPitch() * rpmFormat.getResultingValue(spindleSpeed));
+      var F;
+      if (getProperty("useG95ForTapping")) {
+        writeBlock(gFeedModeModal.format(95));
+        F = pitchOutput.format(tool.threadPitch);
+      } else {
+        F = feedOutput.format(tool.getThreadPitch() * rpmFormat.getResultingValue(spindleSpeed));
+      }
       writeBlock(
         gRetractModal.format(98), gAbsIncModal.format(90), gCycleModal.format(code),
         getCommonCycle(x, y, z, cycle.retract),
@@ -2225,12 +2219,15 @@ function writeToolCall(tool, insertToolCall) {
       }
     }
 
-    // The machine's M6 remap already provides the manual prompt and optional
-    // measurement. An M0-only branch would leave LinuxCNC's tool identity stale.
-    if (!isFirstSection() && getProperty("optionalStop") && insertToolCall) {
-      onCommand(COMMAND_OPTIONAL_STOP);
+    if (tool.manualToolChange) {
+      onCommand(COMMAND_STOP);
+      writeComment("MANUAL TOOL CHANGE TO T" + toolFormat.format(tool.number));
+    } else {
+      if (!isFirstSection() && getProperty("optionalStop") && insertToolCall) {
+        onCommand(COMMAND_OPTIONAL_STOP);
+      }
+      onCommand(COMMAND_LOAD_TOOL);
     }
-    onCommand(COMMAND_LOAD_TOOL);
   });
   if (typeof forceModals == "function" && (insertToolCall || getProperty("safeStartAllOperations"))) {
     forceModals();

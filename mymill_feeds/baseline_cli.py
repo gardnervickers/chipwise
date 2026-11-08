@@ -64,7 +64,7 @@ def _tap_reference(data,machine,rpm):
     diameter=geometry.get("DC");pitch=data["capabilities"].get("pitch_mm");material=data.get("material")
     if not (diameter and pitch and material) or normalized_type(tool.get("type")) not in TAP_TYPES:return []
     try:
-        from .holemaking import calculate_tapping
+        from .native_calculations import calculate_tapping
         from .profiles import load_material_profile
         factor=25.4 if tool.get("unit")=="inches" else 1
         ref=calculate_tapping(machine,load_material_profile(material),nominal_diameter_mm=float(diameter)*factor,pitch_mm=float(pitch))
