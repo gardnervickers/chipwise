@@ -1,0 +1,525 @@
+--- a/crates/haecceity/src/step.rs
++++ b/crates/haecceity/src/step.rs
+@@ -2,6 +2,9 @@
+ //!
+ //! Mirrors `quiddity.import_step_geometry`: geometry only, assemblies flattened, lengths in
+ //! millimetres (OpenCascade's default import unit).
++
++mod unit_normalization;
++pub use unit_normalization::{UnitNormalization, POLICY as UNIT_NORMALIZATION_POLICY};
+ 
+ use std::collections::HashMap;
+ 
+@@ -1926,6 +1929,7 @@
+     model: m::StepModel,
+     report: step_io::Report,
+     graph: step_io::parser::Graph,
++    unit_normalization: UnitNormalization,
+ }
+ 
+ #[cfg(test)]
+@@ -1940,12 +1944,14 @@
+         let parse_error = |e| StepError::Parse(crate::p21::parse_message(bytes, &e));
+         let (model, report) = step_io::read(bytes).map_err(parse_error)?;
+         let graph = step_io::parser::parse(bytes).map_err(parse_error)?;
++        let unit_normalization = unit_normalization::qualify(&graph, &report, &model)?;
+         refuse_dropped_shapes(&graph, &report)?;
+         check_curve_wrappers(&model)?;
+         Ok(Parsed {
+             model,
+             report,
+             graph,
++            unit_normalization,
+         })
+     }
+ }
+@@ -1965,6 +1971,7 @@
+         model,
+         report,
+         graph,
++        ..
+     } = parsed;
+     let outer = match scope {
+         Scope::Placed(outer) => outer,
+@@ -2606,6 +2613,11 @@
+     StepFile::read(bytes).map(|file| file.parts)
+ }
+ 
++/// Parts and physical-unit evidence from the same admitted parsed file.
++pub fn read_part_definitions_with_units(bytes: &[u8]) -> Result<(Vec<PartDefinition>, UnitNormalization), StepError> {
++    StepFile::read(bytes).map(|file| (file.parts, file.parsed.unit_normalization))
++}
++
+ /// The distinct parts of a whole file's read (see [`read_part_definitions`]), each named after
+ /// an assembly of `assemblies` that holds it alone, if one does.
+ fn part_definitions(read: Read, assemblies: &[Assembly]) -> Result<Vec<PartDefinition>, StepError> {
+--- /dev/null
++++ b/crates/haecceity/src/step/unit_normalization.rs
+@@ -0,0 +1,452 @@
++//! Conservative physical-unit admission, before geometry or placement construction.
++//! This is a format subset, not an extra coordinate scaling pass. The raw graph is the
++//! native step-io parser's graph; its interpretation must match the actual typed consumers.
++use super::StepError;
++use std::collections::{HashMap, HashSet};
++use step_io::parser::{Attribute as A, Graph, RawEntity};
++
++pub const POLICY: &str = "uniform-file-units-v1";
++
++#[derive(Clone, Debug)]
++pub struct UnitNormalization {
++    pub factor_to_mm: f64,
++    pub context_id: u64,
++    pub context_ids: Vec<u64>,
++}
++
++fn fail(reason: impl std::fmt::Display) -> StepError {
++    StepError::Unsupported(format!("{POLICY}: {reason}"))
++}
++fn facets(e: &RawEntity) -> Vec<(&str, &[A])> {
++    match e {
++        RawEntity::Simple {
++            name, attributes, ..
++        } => vec![(name, attributes)],
++        RawEntity::Complex { parts, .. } => parts
++            .iter()
++            .map(|p| (p.name.as_str(), p.attributes.as_slice()))
++            .collect(),
++    }
++}
++fn facet<'a>(e: &'a RawEntity, name: &str) -> Result<Option<&'a [A]>, StepError> {
++    let found: Vec<_> = facets(e).into_iter().filter(|(n, _)| *n == name).collect();
++    if found.len() > 1 {
++        return Err(fail(format!("duplicate {name} facet at #{}", e.id())));
++    }
++    Ok(found.first().map(|(_, a)| *a))
++}
++fn entity<'a>(g: &'a Graph, dropped: &HashSet<u64>, id: u64) -> Result<&'a RawEntity, StepError> {
++    if dropped.contains(&id) {
++        return Err(fail(format!("dropped unit/context entity #{id}")));
++    }
++    g.entities
++        .get(&id)
++        .ok_or_else(|| fail(format!("missing unit/context entity #{id}")))
++}
++fn reference(a: &A) -> Result<u64, StepError> {
++    match a {
++        A::EntityRef(id) => Ok(*id),
++        _ => Err(fail("expected unit/context reference")),
++    }
++}
++fn number(a: &A) -> Result<f64, StepError> {
++    match a {
++        A::Real(v) => Ok(*v),
++        A::Integer(v) => Ok(*v as f64),
++        _ => Err(fail("expected numeric unit factor")),
++    }
++}
++fn positive(v: f64) -> Result<f64, StepError> {
++    if v.is_finite() && v > 0.0 {
++        Ok(v)
++    } else {
++        Err(fail("unit factor must be finite and strictly positive"))
++    }
++}
++fn dimensions(g: &Graph, dropped: &HashSet<u64>, a: &A, length: bool) -> Result<(), StepError> {
++    let e = entity(g, dropped, reference(a)?)?;
++    let values =
++        facet(e, "DIMENSIONAL_EXPONENTS")?.ok_or_else(|| fail("missing dimensional exponents"))?;
++    if values.len() != 7 {
++        return Err(fail("malformed dimensional exponents"));
++    }
++    for (i, v) in values.iter().enumerate() {
++        if number(v)? != if length && i == 0 { 1.0 } else { 0.0 } {
++            return Err(fail("unit dimensional role mismatch"));
++        }
++    }
++    Ok(())
++}
++fn prefix(a: &A) -> Result<f64, StepError> {
++    if matches!(a, A::Unset) {
++        return Ok(1.0);
++    }
++    let A::Enum(s) = a else {
++        return Err(fail("malformed SI prefix"));
++    };
++    Ok(match s.as_str() {
++        "EXA" => 1e18,
++        "PETA" => 1e15,
++        "TERA" => 1e12,
++        "GIGA" => 1e9,
++        "MEGA" => 1e6,
++        "KILO" => 1e3,
++        "HECTO" => 1e2,
++        "DECA" => 1e1,
++        "DECI" => 1e-1,
++        "CENTI" => 1e-2,
++        "MILLI" => 1e-3,
++        "MICRO" => 1e-6,
++        "NANO" => 1e-9,
++        "PICO" => 1e-12,
++        "FEMTO" => 1e-15,
++        "ATTO" => 1e-18,
++        _ => return Err(fail("unsupported SI prefix")),
++    })
++}
++// Only explicitly role-tagged complex SI/length-conversion units are admitted. In
++// particular a display name cannot confer a length role, and DERIVED_UNIT is refused.
++fn unit(
++    g: &Graph,
++    dropped: &HashSet<u64>,
++    id: u64,
++    active: &mut HashSet<u64>,
++) -> Result<(u8, f64), StepError> {
++    if active.len() >= 16 || !active.insert(id) {
++        return Err(fail("unit conversion chain too deep or cyclic"));
++    }
++    let e = entity(g, dropped, id)?;
++    if !matches!(e, RawEntity::Complex { .. }) {
++        return Err(fail(format!(
++            "unit #{id} requires explicit dimensional role"
++        )));
++    }
++    let names = facets(e);
++    let length = facet(e, "LENGTH_UNIT")?.is_some();
++    let angle = facet(e, "PLANE_ANGLE_UNIT")?.is_some();
++    let solid = facet(e, "SOLID_ANGLE_UNIT")?.is_some();
++    if [length, angle, solid].iter().filter(|v| **v).count() != 1 {
++        return Err(fail(format!("unknown or competing unit roles at #{id}")));
++    }
++    let role_name = if length {
++        "LENGTH_UNIT"
++    } else if angle {
++        "PLANE_ANGLE_UNIT"
++    } else {
++        "SOLID_ANGLE_UNIT"
++    };
++    let si = facet(e, "SI_UNIT")?;
++    let conversion = facet(e, "CONVERSION_BASED_UNIT")?;
++    if si.is_some() == conversion.is_some() {
++        return Err(fail("unit must have exactly one recognized encoding"));
++    }
++    let allowed = if si.is_some() {
++        "SI_UNIT"
++    } else {
++        "CONVERSION_BASED_UNIT"
++    };
++    if names.len() != 3
++        || names
++            .iter()
++            .any(|(n, _)| !["NAMED_UNIT", role_name, allowed].contains(n))
++    {
++        return Err(fail(format!(
++            "unsupported or competing unit facets at #{id}"
++        )));
++    }
++    let role = facet(e, role_name)?.unwrap();
++    if !role.is_empty() {
++        return Err(fail("malformed dimensional role"));
++    }
++    let named = facet(e, "NAMED_UNIT")?.ok_or_else(|| fail("missing named-unit dimensions"))?;
++    if named.len() != 1 {
++        return Err(fail("malformed named-unit dimensions"));
++    }
++    let factor = if let Some(si) = si {
++        if si.len() != 2 || !matches!(named[0], A::Derived) {
++            return Err(fail("malformed SI dimensions"));
++        }
++        if length {
++            if si[1] != A::Enum("METRE".into()) {
++                return Err(fail("length role is not SI metre"));
++            }
++            prefix(&si[0])?
++        } else {
++            if si
++                != [
++                    A::Unset,
++                    A::Enum(if angle { "RADIAN" } else { "STERADIAN" }.into()),
++                ]
++            {
++                return Err(fail("v1 requires explicit unprefixed radian angles"));
++            }
++            1.0
++        }
++    } else {
++        if !length {
++            return Err(fail("v1 refuses conversion-based plane angles"));
++        }
++        dimensions(g, dropped, &named[0], true)?;
++        let c = conversion.unwrap();
++        if c.len() != 2 || !matches!(c[0], A::String(_)) {
++            return Err(fail("malformed conversion-based unit"));
++        }
++        let measure = entity(g, dropped, reference(&c[1])?)?;
++        let m = facet(measure, "LENGTH_MEASURE_WITH_UNIT")?
++            .ok_or_else(|| fail("conversion requires LENGTH_MEASURE_WITH_UNIT"))?;
++        if !matches!(measure, RawEntity::Simple { .. }) || m.len() != 2 {
++            return Err(fail("malformed conversion measure"));
++        }
++        let A::Typed { type_name, value } = &m[0] else {
++            return Err(fail("conversion requires typed LENGTH_MEASURE"));
++        };
++        if type_name != "LENGTH_MEASURE" {
++            return Err(fail("conversion measure dimensional role mismatch"));
++        }
++        let value = positive(number(value)?)?;
++        let (base_length, base) = unit(g, dropped, reference(&m[1])?, active)?;
++        if base_length != 0 {
++            return Err(fail("length conversion base is not a length"));
++        }
++        positive(value * base)?
++    };
++    active.remove(&id);
++    Ok((
++        if length {
++            0
++        } else if angle {
++            1
++        } else {
++            2
++        },
++        positive(factor)?,
++    ))
++}
++
++pub(super) fn qualify(
++    g: &Graph,
++    report: &step_io::Report,
++    model: &step_io::StepModel,
++) -> Result<UnitNormalization, StepError> {
++    let dropped: HashSet<_> = report.dropped.iter().map(|(id, _)| *id).collect();
++    // Include every raw context, even one the typed model dropped or global choice ignores.
++    let contexts: Vec<_> = g
++        .entities
++        .values()
++        .filter(|e| {
++            facets(e).iter().any(|(n, _)| {
++                n.ends_with("REPRESENTATION_CONTEXT") || *n == "GLOBAL_UNIT_ASSIGNED_CONTEXT"
++            })
++        })
++        .collect();
++    let globals: Vec<_> = contexts
++        .iter()
++        .filter(|e| {
++            facets(e)
++                .iter()
++                .any(|(n, _)| *n == "GLOBAL_UNIT_ASSIGNED_CONTEXT")
++        })
++        .collect();
++    if globals.len() != 1 {
++        return Err(fail(format!(
++            "requires exactly one global 3D context, found {}",
++            globals.len()
++        )));
++    }
++    let ctx = entity(g, &dropped, globals[0].id())?;
++    let mut parametric = HashSet::new();
++    for e in &contexts {
++        if e.id() == ctx.id() {
++            continue;
++        }
++        entity(g, &dropped, e.id())?;
++        if !matches!(e, RawEntity::Complex { .. })
++            || facets(e).len() != 3
++            || facet(e, "GEOMETRIC_REPRESENTATION_CONTEXT")? != Some(&[A::Integer(2)])
++            || facet(e, "PARAMETRIC_REPRESENTATION_CONTEXT")? != Some(&[])
++        {
++            return Err(fail(format!("unsupported additional context #{}", e.id())));
++        }
++        let r = facet(e, "REPRESENTATION_CONTEXT")?
++            .ok_or_else(|| fail("missing parametric representation context"))?;
++        if r.len() != 2 || r.iter().any(|a| !matches!(a, A::String(_))) {
++            return Err(fail("malformed parametric context"));
++        }
++        parametric.insert(e.id());
++    }
++    if !matches!(ctx, RawEntity::Complex { .. }) {
++        return Err(fail("requires a complex global 3D context"));
++    }
++    let geometric = facet(ctx, "GEOMETRIC_REPRESENTATION_CONTEXT")?
++        .ok_or_else(|| fail("missing geometric context"))?;
++    if geometric != [A::Integer(3)] {
++        return Err(fail("requires three-dimensional geometry"));
++    }
++    let rep = facet(ctx, "REPRESENTATION_CONTEXT")?
++        .ok_or_else(|| fail("missing representation context"))?;
++    if rep.len() != 2 || rep.iter().any(|a| !matches!(a, A::String(_))) {
++        return Err(fail("malformed representation context"));
++    }
++    if facets(ctx).iter().any(|(n, _)| {
++        ![
++            "GEOMETRIC_REPRESENTATION_CONTEXT",
++            "REPRESENTATION_CONTEXT",
++            "GLOBAL_UNIT_ASSIGNED_CONTEXT",
++            "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT",
++        ]
++        .contains(n)
++    }) {
++        return Err(fail("unsupported context facets"));
++    }
++    let assigned =
++        facet(ctx, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?.ok_or_else(|| fail("missing global units"))?;
++    let [A::List(units)] = assigned else {
++        return Err(fail("malformed global units"));
++    };
++    // An optional explicit steradian is inert to geometry; every reference is still classified.
++    // Unknown competing refs cannot disappear through the first-classified-unit fallback.
++    if !(2..=3).contains(&units.len()) {
++        return Err(fail("requires exactly one length and one radian unit"));
++    }
++    let (mut length, mut angle, mut solid_angle) = (None, false, false);
++    for r in units {
++        let (role, factor) = unit(g, &dropped, reference(r)?, &mut HashSet::new())?;
++        if role == 0 {
++            if length.replace(factor).is_some() {
++                return Err(fail("competing length units"));
++            }
++        } else if role == 1 {
++            if angle {
++                return Err(fail("competing angle units"));
++            }
++            angle = true;
++        } else {
++            if solid_angle {
++                return Err(fail("competing solid angle units"));
++            }
++            solid_angle = true;
++        }
++    }
++    let to_si = length.ok_or_else(|| fail("missing length unit"))?;
++    if !angle {
++        return Err(fail("missing explicit radian unit"));
++    }
++    if let Some(uncertainty) = facet(ctx, "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")? {
++        let [A::List(refs)] = uncertainty else {
++            return Err(fail("malformed uncertainty context"));
++        };
++        if refs.len() != 1 {
++            return Err(fail("requires unique length uncertainty"));
++        }
++        let e = entity(g, &dropped, reference(&refs[0])?)?;
++        let a = facet(e, "UNCERTAINTY_MEASURE_WITH_UNIT")?
++            .ok_or_else(|| fail("unsupported uncertainty measure"))?;
++        if !matches!(e, RawEntity::Simple { .. }) || a.len() != 4 {
++            return Err(fail("malformed uncertainty measure"));
++        }
++        let A::Typed { type_name, value } = &a[0] else {
++            return Err(fail("uncertainty requires typed LENGTH_MEASURE"));
++        };
++        if type_name != "LENGTH_MEASURE" {
++            return Err(fail("uncertainty dimensional role mismatch"));
++        }
++        positive(number(value)?)?;
++        let (role, factor) = unit(g, &dropped, reference(&a[1])?, &mut HashSet::new())?;
++        if role != 0 || factor != to_si {
++            return Err(fail("uncertainty does not use qualified length units"));
++        }
++    }
++    fn references(a: &A, out: &mut Vec<u64>) {
++        match a {
++            A::EntityRef(n) => out.push(*n),
++            A::List(a) => a.iter().for_each(|a| references(a, out)),
++            A::Typed { value, .. } => references(value, out),
++            _ => {}
++        }
++    }
++    let mut users: HashMap<u64, Vec<&RawEntity>> = HashMap::new();
++    for e in g.entities.values() {
++        let mut refs = Vec::new();
++        for (_, a) in facets(e) {
++            a.iter().for_each(|a| references(a, &mut refs));
++        }
++        refs.sort_unstable();
++        refs.dedup();
++        for id in refs {
++            users.entry(id).or_default().push(e);
++        }
++    }
++    // Unit-free 2D domains are only pcurve parameter spaces. Reader::pcurves applies
++    // global mm/radian factors by the basis surface's parameter roles; these contexts
++    // must never be used as a physical shape context or generic coordinate domain.
++    for &id in &parametric {
++        let mut count = 0;
++        for e in users.get(&id).into_iter().flatten() {
++            let a = facet(e, "DEFINITIONAL_REPRESENTATION")?
++                .ok_or_else(|| fail("2D context used outside pcurve definition"))?;
++            if !matches!(e, RawEntity::Simple { .. }) || a.len() != 3 || reference(&a[2])? != id {
++                return Err(fail("malformed pcurve definition context"));
++            }
++            entity(g, &dropped, e.id())?;
++            let mut pcurves = 0;
++            for user in users.get(&e.id()).into_iter().flatten() {
++                let a = facet(user, "PCURVE")?
++                    .ok_or_else(|| fail("2D definition used outside pcurve"))?;
++                if !matches!(user, RawEntity::Simple { .. })
++                    || a.len() != 3
++                    || reference(&a[2])? != e.id()
++                {
++                    return Err(fail("malformed pcurve reference"));
++                }
++                entity(g, &dropped, user.id())?;
++                pcurves += 1;
++            }
++            if pcurves == 0 {
++                return Err(fail("unbound 2D pcurve definition"));
++            }
++            count += 1;
++        }
++        if count == 0 {
++            return Err(fail("unbound 2D parametric context"));
++        }
++    }
++    let mut shapes = 0;
++    for (&id, e) in &g.entities {
++        for (name, attrs) in facets(e) {
++            if !name.ends_with("REPRESENTATION") || name.ends_with("DEFINITION_REPRESENTATION") {
++                continue;
++            }
++            let context = attrs
++                .last()
++                .ok_or_else(|| fail(format!("missing representation context at #{id}")))?;
++            let context = reference(context)?;
++            if context != ctx.id()
++                && !(name == "DEFINITIONAL_REPRESENTATION" && parametric.contains(&context))
++            {
++                return Err(fail(format!(
++                    "representation #{id} does not use a qualified context"
++                )));
++            }
++            entity(g, &dropped, id)?;
++            if name.ends_with("SHAPE_REPRESENTATION") {
++                shapes += 1;
++            }
++        }
++    }
++    if shapes == 0 {
++        return Err(fail("context-free shape fallback is not qualified"));
++    }
++    let actual = model.scene().units();
++    if actual.length.as_ref().map(|u| u.to_si) != Some(to_si)
++        || actual.angle.as_ref().map(|u| u.to_si) != Some(1.0)
++    {
++        return Err(fail(
++            "qualified units disagree with native global consumers",
++        ));
++    }
++    Ok(UnitNormalization {
++        factor_to_mm: positive(to_si * 1000.0)?,
++        context_id: ctx.id(),
++        context_ids: contexts.iter().map(|e| e.id()).collect(),
++    })
++}
+--- a/crates/haecceity/src/express.rs
++++ b/crates/haecceity/src/express.rs
+@@ -1037,8 +1037,10 @@
+         match (v, ty) {
+             (Param::Unset, _) => push(out, at, Kind::Unset, "`$` inside a value".into()),
+             (Param::Derived, _) => push(out, at, Kind::Derived, "`*` inside a value".into()),
+-            (Param::Typed { .. }, Ty::Named(_)) if let Some(select) = self.select_of(ty) => {
+-                self.select(v, select, at, out);
++            (Param::Typed { .. }, Ty::Named(_)) if self.select_of(ty).is_some() => {
++                if let Some(select) = self.select_of(ty) {
++                    self.select(v, select, at, out);
++                }
+             }
+             (Param::Typed { type_name, .. }, _) => push(
+                 out,

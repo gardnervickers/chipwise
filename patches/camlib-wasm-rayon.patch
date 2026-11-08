@@ -1,0 +1,530 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -16,8 +16,11 @@
+ 
+ [features]
+ profile-planning = []
++# Opt-in shared-memory WebAssembly preflight; the default/native backend is unchanged.
++wasm-threads = ["dep:rayon"]
+ 
+ [dependencies]
++rayon = { version = "=1.12.0", optional = true }
+ robust = "=1.2.0"
+ cavalier_contours = "=0.9.0"
+ clipper2-rust = "=1.2.0"
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -36,6 +36,7 @@
+  "cavalier_contours",
+  "clipper2-rust",
+  "crc32fast",
++ "rayon",
+  "robust",
+  "serde",
+  "serde_json",
+@@ -99,6 +100,31 @@
+ ]
+ 
+ [[package]]
++name = "crossbeam-deque"
++version = "0.8.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
++dependencies = [
++ "crossbeam-epoch",
++ "crossbeam-utils",
++]
++
++[[package]]
++name = "crossbeam-epoch"
++version = "0.9.21"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
++dependencies = [
++ "crossbeam-utils",
++]
++
++[[package]]
++name = "crossbeam-utils"
++version = "0.8.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
++
++[[package]]
+ name = "crypto-common"
+ version = "0.1.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -117,6 +143,12 @@
+  "block-buffer",
+  "crypto-common",
+ ]
++
++[[package]]
++name = "either"
++version = "1.19.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+ 
+ [[package]]
+ name = "generic-array"
+@@ -271,6 +303,26 @@
+ ]
+ 
+ [[package]]
++name = "rayon"
++version = "1.12.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
++dependencies = [
++ "either",
++ "rayon-core",
++]
++
++[[package]]
++name = "rayon-core"
++version = "1.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
++dependencies = [
++ "crossbeam-deque",
++ "crossbeam-utils",
++]
++
++[[package]]
+ name = "robust"
+ version = "1.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+diff --git a/src/roughing.rs b/src/roughing.rs
+--- a/src/roughing.rs
++++ b/src/roughing.rs
+@@ -19,6 +19,10 @@
+ use std::{collections::VecDeque, sync::OnceLock};
+ 
+ pub(crate) mod parallel;
++#[cfg(feature = "wasm-threads")]
++pub use parallel::{
++    PreflightMetrics, configure_preflight_workers, preflight_metrics, reset_preflight_metrics,
++};
+ 
+ #[derive(Clone, Debug, Serialize)]
+ pub struct ShadowReport {
+@@ -874,9 +878,7 @@
+         // ordered collection and shared cancellation; use that path for a
+         // multi-layer job as well as for expensive individual mesh shadows.
+         let workers = if depths.len() >= 4 || target.mesh.triangles.len() >= 4096 {
+-            std::thread::available_parallelism()
+-                .map_or(1, usize::from)
+-                .min(16)
++            parallel::worker_count()
+         } else {
+             1
+         };
+diff --git a/src/roughing/parallel.rs b/src/roughing/parallel.rs
+--- a/src/roughing/parallel.rs
++++ b/src/roughing/parallel.rs
+@@ -1,5 +1,6 @@
+ //! Bounded independent preflight jobs; no motion is emitted until all succeed.
+ use crate::stock::CancelSignal;
++#[cfg(not(all(target_arch = "wasm32", feature = "wasm-threads")))]
+ use std::{
+     sync::{
+         atomic::{AtomicBool, AtomicUsize, Ordering},
+@@ -31,6 +32,24 @@
+             })
+             .collect();
+     }
++    #[cfg(all(target_arch = "wasm32", feature = "wasm-threads"))]
++    return ordered_rayon(count, workers, cancel, job, accept);
++    #[cfg(not(all(target_arch = "wasm32", feature = "wasm-threads")))]
++    ordered_threads(count, workers, cancel, job, accept)
++}
++
++#[cfg(not(all(target_arch = "wasm32", feature = "wasm-threads")))]
++fn ordered_threads<T: Send, F, A>(
++    count: usize,
++    workers: usize,
++    cancel: &impl CancelSignal,
++    job: F,
++    mut accept: A,
++) -> Result<Vec<T>, String>
++where
++    F: Fn(usize, &dyn CancelSignal) -> Result<T, String> + Sync,
++    A: FnMut(&T) -> Result<(), String>,
++{
+     let workers = workers.min(count);
+     let stop = AtomicBool::new(false);
+     let next = AtomicUsize::new(0);
+@@ -92,6 +111,24 @@
+             Ok(values.into_iter().map(Option::unwrap).collect())
+         }
+     })
++}
++
++#[cfg(feature = "wasm-threads")]
++mod wasm_threads;
++#[cfg(all(target_arch = "wasm32", feature = "wasm-threads"))]
++use wasm_threads::ordered_rayon;
++#[cfg(feature = "wasm-threads")]
++pub use wasm_threads::{
++    PreflightMetrics, configure_preflight_workers, preflight_metrics, reset_preflight_metrics,
++};
++
++pub(crate) fn worker_count() -> usize {
++    #[cfg(all(target_arch = "wasm32", feature = "wasm-threads"))]
++    return wasm_threads::configured_workers();
++    #[cfg(not(all(target_arch = "wasm32", feature = "wasm-threads")))]
++    std::thread::available_parallelism()
++        .map_or(1, usize::from)
++        .min(16)
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/roughing/parallel/wasm_threads.rs b/src/roughing/parallel/wasm_threads.rs
+--- /dev/null
++++ b/src/roughing/parallel/wasm_threads.rs
+@@ -0,0 +1,343 @@
++//! Optional independent-depth preflight on an initialized Rayon pool.
++//!
++//! The dedicated caller polls cancellation and accepts bounded completed work;
++//! it is separate from the N pool workers and counts toward the host's budget.
++//! `accept` is the existing commutative aggregate resource check, not a stock
++//! commit. Final values retain input order. All motion/stock mutation follows
++//! successful preparation on the caller, as in the default backend.
++//!
++//! Native unwind panics become errors after every worker joins. A WASM build
++//! using panic=abort can trap a pool worker instead; the host must discard that
++//! entire instance and every child worker before single-thread fallback. This
++//! backend never authorizes publication of a partial collection.
++use crate::stock::CancelSignal;
++use serde::Serialize;
++use std::{
++    panic::{AssertUnwindSafe, catch_unwind},
++    sync::{
++        Mutex,
++        atomic::{AtomicBool, AtomicUsize, Ordering},
++        mpsc,
++    },
++};
++
++static WORKERS: AtomicUsize = AtomicUsize::new(1);
++static REQUESTED: AtomicUsize = AtomicUsize::new(0);
++static STARTED: AtomicUsize = AtomicUsize::new(0);
++static FINISHED: AtomicUsize = AtomicUsize::new(0);
++static ACTIVE: AtomicUsize = AtomicUsize::new(0);
++static PEAK: AtomicUsize = AtomicUsize::new(0);
++static INDICES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
++
++/// Initialize the host pool first, then configure at most its real size. The
++/// default is one: merely loading this optional artifact never starts threads.
++pub fn configure_preflight_workers(workers: usize) -> Result<(), String> {
++    if workers == 0 || workers > 16 {
++        return Err("preflight workers must be in 1..=16".into());
++    }
++    if ACTIVE.load(Ordering::SeqCst) != 0 {
++        return Err("cannot configure active preflight workers".into());
++    }
++    if workers > 1 && workers > rayon::current_num_threads() {
++        return Err("preflight workers exceed the initialized Rayon pool".into());
++    }
++    WORKERS.store(workers, Ordering::SeqCst);
++    Ok(())
++}
++#[cfg(target_arch = "wasm32")]
++pub(super) fn configured_workers() -> usize {
++    WORKERS.load(Ordering::SeqCst)
++}
++
++/// Diagnostic counters only, never an input to geometry or safety decisions.
++/// The host resets them only when this instance has no running job.
++#[derive(Clone, Debug, Serialize)]
++pub struct PreflightMetrics {
++    pub requested_jobs: usize,
++    pub started_jobs: usize,
++    pub finished_jobs: usize,
++    pub active_jobs: usize,
++    pub peak_active_jobs: usize,
++    pub rayon_worker_indices: Vec<usize>,
++}
++pub fn preflight_metrics() -> PreflightMetrics {
++    let mut indices = INDICES
++        .lock()
++        .unwrap_or_else(|error| error.into_inner())
++        .clone();
++    indices.sort_unstable();
++    PreflightMetrics {
++        requested_jobs: REQUESTED.load(Ordering::SeqCst),
++        started_jobs: STARTED.load(Ordering::SeqCst),
++        finished_jobs: FINISHED.load(Ordering::SeqCst),
++        active_jobs: ACTIVE.load(Ordering::SeqCst),
++        peak_active_jobs: PEAK.load(Ordering::SeqCst),
++        rayon_worker_indices: indices,
++    }
++}
++pub fn reset_preflight_metrics() -> Result<(), String> {
++    if ACTIVE.load(Ordering::SeqCst) != 0 {
++        return Err("cannot reset active preflight metrics".into());
++    }
++    REQUESTED.store(0, Ordering::SeqCst);
++    STARTED.store(0, Ordering::SeqCst);
++    FINISHED.store(0, Ordering::SeqCst);
++    PEAK.store(0, Ordering::SeqCst);
++    INDICES
++        .lock()
++        .unwrap_or_else(|error| error.into_inner())
++        .clear();
++    Ok(())
++}
++struct Running;
++impl Running {
++    fn enter() -> Self {
++        STARTED.fetch_add(1, Ordering::SeqCst);
++        let active = ACTIVE.fetch_add(1, Ordering::SeqCst) + 1;
++        PEAK.fetch_max(active, Ordering::SeqCst);
++        if let Some(index) = rayon::current_thread_index() {
++            let mut indices = INDICES.lock().unwrap_or_else(|error| error.into_inner());
++            if !indices.contains(&index) {
++                indices.push(index);
++            }
++        }
++        Self
++    }
++}
++impl Drop for Running {
++    fn drop(&mut self) {
++        ACTIVE.fetch_sub(1, Ordering::SeqCst);
++        FINISHED.fetch_add(1, Ordering::SeqCst);
++    }
++}
++struct StopOnDrop<'a>(&'a AtomicBool);
++impl Drop for StopOnDrop<'_> {
++    fn drop(&mut self) {
++        self.0.store(true, Ordering::Relaxed);
++    }
++}
++
++pub(super) fn ordered_rayon<T: Send, F, A>(
++    count: usize,
++    workers: usize,
++    cancel: &impl CancelSignal,
++    job: F,
++    mut accept: A,
++) -> Result<Vec<T>, String>
++where
++    F: Fn(usize, &dyn CancelSignal) -> Result<T, String> + Sync,
++    A: FnMut(&T) -> Result<(), String>,
++{
++    let workers = workers.min(count);
++    let stop = AtomicBool::new(false);
++    let panicked = AtomicBool::new(false);
++    let next = AtomicUsize::new(0);
++    REQUESTED.fetch_add(count, Ordering::SeqCst);
++    rayon::in_place_scope(|scope| {
++        let (tx, rx) = mpsc::sync_channel(workers);
++        // On a caller panic this sets stop before the receiver is dropped and
++        // before in_place_scope joins workers. No producer remains in send().
++        let _stop_on_drop = StopOnDrop(&stop);
++        for _ in 0..workers {
++            let (tx, job, stop, next, panicked) = (tx.clone(), &job, &stop, &next, &panicked);
++            scope.spawn(move |_| {
++                let result = catch_unwind(AssertUnwindSafe(|| {
++                    while !stop.load(Ordering::Relaxed) {
++                        let index = next.fetch_add(1, Ordering::Relaxed);
++                        if index >= count {
++                            break;
++                        }
++                        let value = {
++                            let _running = Running::enter();
++                            job(index, stop)
++                        };
++                        if tx.send((index, value)).is_err() {
++                            break;
++                        }
++                    }
++                }));
++                if result.is_err() {
++                    panicked.store(true, Ordering::SeqCst);
++                    stop.store(true, Ordering::Relaxed);
++                }
++            });
++        }
++        drop(tx);
++        let mut values: Vec<Option<T>> = std::iter::repeat_with(|| None).take(count).collect();
++        let (mut received, mut failure) = (0, None);
++        while received < count {
++            if cancel.is_cancelled() {
++                failure = Some("roughing layer preparation cancelled".into());
++                break;
++            }
++            if panicked.load(Ordering::SeqCst) {
++                failure = Some("roughing layer worker panicked".into());
++                break;
++            }
++            // WASM's std clock/recv_timeout is not portable. This dedicated
++            // caller keeps polling shared cancellation; the host budgets it as
++            // one additional occupied worker, without running Rayon jobs here.
++            match rx.try_recv() {
++                Ok((index, Ok(value))) => {
++                    if let Err(error) = accept(&value) {
++                        failure = Some(error);
++                        break;
++                    }
++                    values[index] = Some(value);
++                    received += 1;
++                }
++                Ok((_, Err(error))) => {
++                    failure = Some(error);
++                    break;
++                }
++                Err(mpsc::TryRecvError::Empty) => std::hint::spin_loop(),
++                Err(mpsc::TryRecvError::Disconnected) => {
++                    failure = Some("roughing layer worker stopped before completion".into());
++                    break;
++                }
++            }
++        }
++        stop.store(true, Ordering::Relaxed);
++        drop(rx); // Unblock bounded senders BEFORE scope waits for their joins.
++        if let Some(error) = failure {
++            Err(error)
++        } else {
++            Ok(values.into_iter().map(Option::unwrap).collect())
++        }
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{
++        cell::Cell,
++        sync::{Barrier, Once},
++        thread,
++    };
++    fn pool() {
++        static INIT: Once = Once::new();
++        INIT.call_once(|| {
++            rayon::ThreadPoolBuilder::new()
++                .num_threads(4)
++                .build_global()
++                .unwrap()
++        });
++    }
++    #[test]
++    fn rayon_matches_serial_output_and_reports_actual_overlapping_jobs() {
++        pool();
++        reset_preflight_metrics().unwrap();
++        let expected =
++            super::super::ordered(40, 1, &|| false, |i, _| Ok(i * i + 17), |_| Ok(())).unwrap();
++        let caller = thread::current().id();
++        let accepted = Cell::new(0);
++        let barrier = Barrier::new(4);
++        let result = ordered_rayon(
++            40,
++            4,
++            &|| false,
++            |i, _| {
++                assert_ne!(thread::current().id(), caller);
++                if i < 4 {
++                    barrier.wait();
++                }
++                Ok(i * i + 17)
++            },
++            |_| {
++                assert_eq!(thread::current().id(), caller);
++                accepted.set(accepted.get() + 1);
++                Ok(())
++            },
++        )
++        .unwrap();
++        assert_eq!(result, expected);
++        assert_eq!(accepted.get(), 40);
++        let metrics = preflight_metrics();
++        assert_eq!(metrics.started_jobs, 40);
++        assert_eq!(metrics.finished_jobs, 40);
++        assert_eq!(metrics.active_jobs, 0);
++        assert!(metrics.peak_active_jobs >= 4);
++        assert!(metrics.rayon_worker_indices.len() >= 4);
++    }
++    #[test]
++    fn rayon_non_sync_cancellation_stops_and_joins_all_started_jobs() {
++        pool();
++        let entered = AtomicUsize::new(0);
++        let ended = AtomicUsize::new(0);
++        let polls = Cell::new(0);
++        let cancel = || {
++            polls.set(polls.get() + 1);
++            entered.load(Ordering::SeqCst) > 0
++        };
++        let result = ordered_rayon(
++            32,
++            4,
++            &cancel,
++            |_, signal| {
++                entered.fetch_add(1, Ordering::SeqCst);
++                while !signal.is_cancelled() {
++                    thread::yield_now();
++                }
++                ended.fetch_add(1, Ordering::SeqCst);
++                Err::<usize, _>("worker cancelled".into())
++            },
++            |_| Ok(()),
++        );
++        assert!(result.unwrap_err().contains("cancelled"));
++        assert_eq!(entered.load(Ordering::SeqCst), ended.load(Ordering::SeqCst));
++    }
++    #[test]
++    fn rayon_budget_refusal_keeps_work_bounded_and_returns_no_partial_vector() {
++        pool();
++        let started = AtomicUsize::new(0);
++        let mut accepted = 0;
++        let result = ordered_rayon(
++            1000,
++            4,
++            &|| false,
++            |i, _| {
++                started.fetch_add(1, Ordering::SeqCst);
++                Ok(i)
++            },
++            |_| {
++                accepted += 1;
++                if accepted > 3 {
++                    Err("aggregate budget".into())
++                } else {
++                    Ok(())
++                }
++            },
++        );
++        assert!(result.unwrap_err().contains("aggregate budget"));
++        assert_eq!(accepted, 4);
++        assert!(started.load(Ordering::SeqCst) <= accepted + 2 * 4);
++    }
++    #[test]
++    fn rayon_worker_unwind_and_caller_accept_unwind_do_not_deadlock() {
++        pool();
++        let result = ordered_rayon(
++            100,
++            4,
++            &|| false,
++            |i, _| {
++                if i == 0 {
++                    panic!("worker test");
++                }
++                Ok(i)
++            },
++            |_| Ok(()),
++        );
++        assert!(result.unwrap_err().contains("worker"));
++        assert!(
++            catch_unwind(AssertUnwindSafe(|| ordered_rayon(
++                100,
++                4,
++                &|| false,
++                |i, _| Ok(i),
++                |_| -> Result<(), String> { panic!("caller test") }
++            )))
++            .is_err()
++        );
++    }
++}

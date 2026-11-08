@@ -55,7 +55,7 @@ def test_a_batch_in_workers_matches_the_batch_calculated_in_turn():
     jobs = [
         {"id": "a", "fingerprint": "fa", "revision": "1", "request": _request()},
         {"id": "b", "fingerprint": "fb", "revision": "1", "request": _request(aggressiveness=90)},
-        {"id": "too deep", "fingerprint": "fc", "revision": "1", "request": _request(max_doc_mm=100)},
+        {"id": "too deep", "fingerprint": "fc", "revision": "1", "request": _request(max_doc_mm=100,min_doc_mm=100)},
         {"id": "c", "fingerprint": "fd", "revision": "2", "request": _request(material="steel_1018")},
     ]
     in_turn = calculate_batch(jobs, workers=1)

@@ -1,0 +1,30 @@
+{
+  "workload": "Canonical recorded UI sample with automatic em12 facing AND roughing; distinct from explicitem6-facing327",
+  "kernelSourceSha256": "1adc616d858a25108639211d7389e43b64065f1649b39dd61414815ca7919ca4",
+  "wasmSha256": "e9893db3b264bd1ccca11e3ab5568c2c63f74fdaddd8bc83c85476b2798fa99c",
+  "engineBuildId": "cbbdc991138062e029571d37f731be7304363b7909fd1f9bb74ac1c9e6d29599",
+  "ncSha256": "c12df47a6791f932caa6dcf99e9d36b640408275ed51e10068300120901274cb",
+  "motions": 296,
+  "operationEndpoints": [
+    40,
+    184,
+    204,
+    283,
+    296
+  ],
+  "tools": [
+    "em12",
+    "em12",
+    "drill4.2",
+    "drill6.6",
+    "drill8"
+  ],
+  "fixtureBodies": 3,
+  "clearMotions": 296,
+  "uncertainMotions": 0,
+  "nativeCaptureSha256": "8275c726743e1d0a585c911201a1304d18c60ef4a1006eb24b512f0793d4b8d1",
+  "inputRecordingSha256": "b0f436dc69b92b72ca3b0f4ed1c20eef12f7f6b068f7ac02c2d8f3efa3a7e166",
+  "inputRecordedSampleProjectExactTextSha256": "55ab5242bac83bf194bc82754830f6605f9cefb83c5141367ea4685414feaef8",
+  "sourceStepSha256": "0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e",
+  "provenance": "296 native capture executed reviewed patcha01; finalapprovede1 delta is ONLY developmentStockFront guard+diagnostic. CanonicalRaster path is identical by source review. This is NOT a claim of fresh finalguard296execution. Finalguard327 execution was separately rerun exactly."
+}

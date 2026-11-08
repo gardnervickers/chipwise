@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chipwise</title>
+<link rel="stylesheet" href="src/styles.css">
+<link rel="stylesheet" href="src/ui/feature-corrections.css">
+<script type="importmap">
+{"imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.184.0/examples/jsm/"
+}}
+</script>
+<script type="module" src="src/main.js"></script>
+</head>
+<body>
+<div class="app" id="app" data-workspace="toolpaths" data-loading="true">
+  <header class="hdr" id="hdr"></header>
+  <aside class="side" id="side" aria-label="Browser"></aside>
+  <main class="stage" id="stage">
+    <section class="view" id="view" aria-label="3D view">
+      <div class="view-canvas" id="view-canvas"></div>
+      <div class="view-ui" id="view-ui"></div>
+    </section>
+    <section class="dock" id="dock" aria-label="Operation timeline"></section>
+  </main>
+  <aside class="insp" id="insp" aria-label="Inspector"></aside>
+  <footer class="status" id="status"></footer>
+  <div class="layer" id="layer"></div>
+</div>
+<noscript>Chipwise needs JavaScript.</noscript>
+</body>
+</html>

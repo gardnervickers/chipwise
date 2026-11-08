@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chipwise · Feature corrections (isolated demo)</title>
+  <link rel="stylesheet" href="./demo.css">
+  <link rel="stylesheet" href="../src/ui/feature-corrections.css">
+</head>
+<body>
+  <div class="d-app" id="app">
+    <header class="d-hdr">
+      <div class="d-brand"><span class="d-mark" aria-hidden="true"></span>Chipwise</div>
+      <span class="d-sep"></span>
+      <span class="d-project">bracket-plate.step</span>
+      <span class="d-tag">Isolated demo · feature corrections</span>
+      <span class="d-grow"></span>
+      <span class="d-rev" id="rev"></span>
+      <button class="d-btn" id="undo" type="button">Undo</button>
+      <button class="d-btn" id="redo" type="button">Redo</button>
+    </header>
+    <aside class="d-side" aria-label="Project items" id="side"></aside>
+    <main class="d-stage" id="stage">
+      <section class="d-card" aria-labelledby="scenario-title">
+        <h2 id="scenario-title">Host scenarios</h2>
+        <p class="d-muted">These buttons stand in for things the real app does. Each uses the frozen backend snapshot directly.</p>
+        <div class="d-scenarios">
+          <button class="d-btn" type="button" data-scenario="redraw">Redraw the host</button>
+          <span>An unrelated re-render that replaces the inspector DOM. The context is unchanged, so nothing is described again; an open draft keeps its token, values, focus and caret.</span>
+          <button class="d-btn" type="button" data-scenario="elsewhere">Edit elsewhere</button>
+          <span>Commits an unrelated edit. The context changes, so an open draft goes out of date and needs Refresh.</span>
+          <button class="d-btn" type="button" data-scenario="redetect">Re-run recognition</button>
+          <span>Replaces the catalog with a new run of the same records. Outstanding tokens become stale.</span>
+          <button class="d-btn" type="button" data-scenario="evict">Describe 40 times</button>
+          <span>Describe calls made elsewhere in the app. The editor keeps only the last 32 tokens, so an open draft's token is evicted and Apply reports STALE_EDIT; Refresh is explicit.</span>
+        </div>
+        <div class="d-controls">
+          <label>Native answer delay
+            <select id="delay"><option value="0">Immediate</option><option value="1200" selected>1.2 s</option><option value="4000">4 s</option></select></label>
+          <label>Selected setup
+            <select id="setup"><option value="top" selected>top</option><option value="missing">missing (no such setup)</option></select></label>
+        </div>
+      </section>
+      <section class="d-card" aria-labelledby="log-title">
+        <h2 id="log-title">Host log</h2>
+        <ol class="d-log" id="log"></ol>
+      </section>
+    </main>
+    <aside class="d-insp" id="insp" aria-label="Details"></aside>
+    <footer class="d-status" id="status"></footer>
+  </div>
+  <script type="module" src="./demo.js"></script>
+</body>
+</html>

@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 1,
+  "workload": {
+    "description": "Frozen five-operation vise sample; facing explicitly em6, roughing automatic em12",
+    "sourceStepSha256": "0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e",
+    "sampleSha256": "6d4c1d8016d139944633798e2c6171e020454ec21b976984aec22559d5485d98",
+    "libraryFileSha256": "04177de7dff95e6a26892bad80e1ee1d60ac8f8d7b67534e0345c7f825d2754b",
+    "setupTransform": {
+      "originModel": [
+        -52,
+        -32,
+        6
+      ],
+      "rotation": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ]
+      ]
+    },
+    "stock": {
+      "min": [
+        0,
+        0,
+        -11
+      ],
+      "max": [
+        104,
+        64,
+        0
+      ]
+    }
+  },
+  "contracts": [
+    {
+      "id": "historical-267-five-operation-em6-facing",
+      "kernelSourceSha256": "267cfc35b8fb404d9cad5b0ec786dd3b00b98fb8f23714568517caaec24dd99e",
+      "wasmSha256": "1571b2bee44326a28ff5576e9c07f835193898bb151f59f5241d8db50346aeb0",
+      "bindingsSha256": "823c9d730a7ed054d1d82d18fc65e9218bac6083872e6f7b684d4e815655935d",
+      "engineBuildId": "d1cd1693bb2701c80bcd3f914746d7ee239a21384c6b22b5b27cf659a4368e80",
+      "motions": 5001,
+      "ncSha256": "94d7d527b34d14054077541d1444daae889c2c5376d2eefaed8beb240544c1b9",
+      "fixtureBodies": 3,
+      "remainingMaterial": "not_configured",
+      "operations": [
+        {
+          "kind": "facing",
+          "toolId": "em6",
+          "start": 0,
+          "end": 70
+        },
+        {
+          "kind": "roughing",
+          "toolId": "em12",
+          "start": 70,
+          "end": 4889
+        },
+        {
+          "kind": "holes",
+          "toolId": "drill4.2",
+          "start": 4889,
+          "end": 4909
+        },
+        {
+          "kind": "holes",
+          "toolId": "drill6.6",
+          "start": 4909,
+          "end": 4988
+        },
+        {
+          "kind": "holes",
+          "toolId": "drill8",
+          "start": 4988,
+          "end": 5001
+        }
+      ],
+      "provenance": "Previously independently accepted actual267 full-job/pose proof; unchanged historical workload contract"
+    },
+    {
+      "id": "corrected-stock-domain-five-operation-em6-facing",
+      "motions": 327,
+      "ncSha256": "e669dced78ec3ce0066011e2ad36c4e4049b323b4f9f4bf6733a96db262613ad",
+      "fixtureBodies": 3,
+      "remainingMaterial": "not_configured",
+      "operations": [
+        {
+          "kind": "facing",
+          "toolId": "em6",
+          "start": 0,
+          "end": 70
+        },
+        {
+          "kind": "roughing",
+          "toolId": "em12",
+          "start": 70,
+          "end": 215
+        },
+        {
+          "kind": "holes",
+          "toolId": "drill4.2",
+          "start": 215,
+          "end": 235
+        },
+        {
+          "kind": "holes",
+          "toolId": "drill6.6",
+          "start": 235,
+          "end": 314
+        },
+        {
+          "kind": "holes",
+          "toolId": "drill8",
+          "start": 314,
+          "end": 327
+        }
+      ],
+      "normalizedSourceGeometryRolesSha256": "4bc031cf2c3fd96ac5ef3733341c7dbce58c2d398099de2223f396feb12c94f4",
+      "finalDisplayStock": {
+        "nativeGrid": [
+          400,
+          247
+        ],
+        "displayGrid": [
+          64,
+          64
+        ],
+        "heightBoundsSha256": "96c926150a7ee90b33eecd8fda193d6e236310f0f26589d31439cca4098f4d52"
+      },
+      "nativeOracle": {
+        "inputSha256": "cf36d5eb2aef3d6abc271211a29b733008a1bc372b2af281c0a015447b40487b",
+        "outputSha256": "fba021da070d7be1608a3fe05189dd4ce3c835726e3ac0eb3c73d01b9aa2a669",
+        "nativeRawStockCells": 98800,
+        "rawStockCellBoundsSha256": "083b742df1a94c452c460eaad7dbff6107d58aafd525a755cb10564413e401dd",
+        "curveKinds": [
+          "arc",
+          "helix",
+          "line"
+        ],
+        "finalGuardIdentitySha256": "e949377d6f2bf762c07fbb0333a08b2f8bb6c8f7b2f9768efd57d9604e4d7eea",
+        "patchSha256": "e1b32e6a91e6ab1f31815de0d09af865702c6d14ce2dfd051c8f659a4565b93c"
+      },
+      "kernelSourceSha256": "1adc616d858a25108639211d7389e43b64065f1649b39dd61414815ca7919ca4",
+      "wasmSha256": "e9893db3b264bd1ccca11e3ab5568c2c63f74fdaddd8bc83c85476b2798fa99c",
+      "bindingsSha256": "823c9d730a7ed054d1d82d18fc65e9218bac6083872e6f7b684d4e815655935d",
+      "engineBuildId": "cbbdc991138062e029571d37f731be7304363b7909fd1f9bb74ac1c9e6d29599",
+      "provenance": "Independent native execution of exact cf36d5eb task against final approved immutable1adc source;327motion source geometry/roles and98800cell final stock fixed before actualWASM replay"
+    }
+  ]
+}

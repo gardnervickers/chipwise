@@ -2,6 +2,7 @@
 const W=WorkspaceState,$=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let workspace={setups:[]},states={},setups={},preferences={material:'aluminum',profile:'mymill',machine_overrides:{},defaultLevel:50,regenerate:true,regenerate_v:2},catalog={materials:[],machines:[]},calculating=new Set(),attempts={},lastInputAt=0,dragging=false,renderPending=false,machineDraft=null,machinePending=false,busy=false,queue=new Set(),timer,signature='',demo=!window.adsk&&new URLSearchParams(location.search).has('demo');
 let insertDraft=null,facingSaveBusy=false,layoutSignature='',toolPending={},toolSaveDraft=null;
+let openDetailsId;
 const drafts=new Map();
 let units=localStorage.getItem('cutting-data-units')||'mm';
 const scale=()=>units==='mm'?1:25.4,dim=x=>Number.isFinite(+x)?(+x/scale()).toFixed(units==='mm'?3:4).replace(/\.?0+$/,''):'—',feed=x=>Number.isFinite(+x)?(+x/scale()).toFixed(units==='mm'?1:2):'—';
@@ -9,7 +10,7 @@ const allOps=()=>workspace.setups.flatMap(s=>s.operations),view=()=>W.visible(wo
 const storageKey=()=> 'cutting-data-dashboard-v1:'+workspace.document_id;
 function persist(){if(workspace.document_id){localStorage.setItem(storageKey(),JSON.stringify({preferences,states,setups,tool_pending:toolPending}));saveJob()}}
 function status(text){$('status').textContent=text;}
-function loadDocument(d){drafts.clear();layoutSignature='';attempts={};queue.clear();clearTimeout(timer);states={};setups={};toolPending={};try{const saved=JSON.parse(localStorage.getItem('cutting-data-dashboard-v1:'+d.document_id)||'null');if(saved){states=saved.states||{};setups=saved.setups||{};toolPending=saved.tool_pending||{};preferences={...preferences,...saved.preferences};if(preferences.regenerate_v!==2){preferences.regenerate=true;preferences.regenerate_v=2}}}catch(_){}signature='';}
+function loadDocument(d){drafts.clear();layoutSignature='';openDetailsId=undefined;attempts={};queue.clear();clearTimeout(timer);states={};setups={};toolPending={};try{const saved=JSON.parse(localStorage.getItem('cutting-data-dashboard-v1:'+d.document_id)||'null');if(saved){states=saved.states||{};setups=saved.setups||{};toolPending=saved.tool_pending||{};preferences={...preferences,...saved.preferences};if(preferences.regenerate_v!==2){preferences.regenerate=true;preferences.regenerate_v=2}}}catch(_){}signature='';}
 function theme(){const value=workspace.theme;document.documentElement.classList.toggle('light',value==='light'||value==='classic'||(!value&&!matchMedia('(prefers-color-scheme: dark)').matches));document.documentElement.classList.toggle('dark-gray',value==='dark-gray')}
 function fillSelect(element,rows,value,inherit){element.innerHTML=(inherit?'<option value="">Use shared setting</option>':'')+rows.map(r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>').join('');if(!rows.some(r=>r.id===value)&&value)element.insertAdjacentHTML('beforeend','<option value="'+esc(value)+'">'+esc(value)+'</option>');element.value=value||'';}
 function globals(){
@@ -92,9 +93,14 @@ function snapshot(d){
  if(d.error){status(d.error);return}
  if(d.document_id!==workspace.document_id)loadDocument(d);
  workspace=d;busy=!!d.busy;if(d.catalog)catalog=d.catalog;theme();if(machinePending&&catalog.machines.some(m=>m.id===preferences.profile)){machinePending=false;$('configure-machine').disabled=false;openMachine()}
- for(const c of allOps()){const id=String(c.operation.id);states[id]=W.initial(c,states[id],setupLevel());W.ownIntensity(states[id],setupLevel());if(W.ensureFacingMaterial(c,states[id],materialFor(group(id)?.id))&&states[id].selected)queue.add(id);if(W.isIndexableFace(c)&&!W.validFacingLimits(states[id]))states[id].open=true;const s=states[id];if(s.applied&&s.applied_fingerprint!==c.fingerprint){
+ for(const c of allOps()){const id=String(c.operation.id);states[id]=W.initial(c,states[id],setupLevel());W.ownIntensity(states[id],setupLevel());if(W.ensureFacingMaterial(c,states[id],materialFor(group(id)?.id))&&states[id].selected)queue.add(id);const s=states[id];if(s.applied&&s.applied_fingerprint!==c.fingerprint){
   // Feeds edited by hand after Apply: keep them out of the next Apply-all unless chosen again.
   const edit=W.fusionEdit(c,s);if(edit){s.fusion_edit=edit;if(!d.editing&&s.selected){s.selected=false;queue.delete(id)}}s.applied=null}}
+ if(openDetailsId===undefined){
+  const initial=ops().find(c=>states[c.operation.id].open)||ops().find(c=>W.isIndexableFace(c)&&!W.validFacingLimits(states[c.operation.id]));
+  openDetailsId=initial?String(initial.operation.id):null;
+  if(initial)states[openDetailsId].open=true;
+ }
  const adopted=[...new Set([...syncIntensity(),...syncJob()])];if(adopted.length)change(adopted);saveIntensity();saveJob();
  queueAutomatic();
  $('document-name').textContent=d.document_name||'No CAM document';$('editor-warning').hidden=!d.editing;$('select-all').hidden=!!d.editing;
@@ -152,8 +158,9 @@ function numeric(id,label,value,key,kind='length',extra=''){
  return '<label class="field"><span class="field-label">'+esc(label)+'</span><input aria-label="'+esc(label)+'" type="number" data-id="'+esc(id)+'" data-field="'+esc(key)+'" data-kind="'+kind+'" placeholder="'+esc(placeholder)+'"'+(fixed?' data-fixed-placeholder="true"':'')+' title="Leave empty to use the default" aria-invalid="'+!!W.invalidFields(get(id),s)[key]+'" value="'+esc(s.overrides?.[key]?shown(value):'')+'" min="0.000001" step="any" '+extra+'></label>'
 }
 function boundTitle(c,s,key){
- const basis=W.boundBasis(c,s,key),basisLabel=key==='max_woc_mm'?'diameter':key==='max_doc_mm'&&W.isIndexableFace(c)?'tool axial limit':key==='max_doc_mm'&&c.operation.strategy!=='bore'?'flute length':'source maximum';
- return 'Maximum allowed; enter '+units+' or a percentage of '+basisLabel+' ('+(basis==null?'not set':dim(basis)+' '+units)+'). Clear to restore default.';
+ const basis=W.boundBasis(c,s,key),isDoc=['min_doc_mm','max_doc_mm'].includes(key),basisLabel=key==='max_woc_mm'?'diameter':isDoc&&W.isIndexableFace(c)?'tool axial limit':isDoc&&c.operation.strategy!=='bore'?'flute length':'source maximum';
+ if(key==='max_woc_mm'&&W.finishOnlyContour(c))return 'Assumed incoming radial stock removed by this finishing cut, not outgoing Stock to Leave or measured stock. Enter '+units+' or a percentage of cutter diameter. Clear to restore the default.';
+ return (key==='min_doc_mm'?'Minimum calculated stepdown; no fallback below this value. Fusion may use smaller final or even depth passes; enter ':'Maximum allowed; enter ')+units+' or a percentage of '+basisLabel+' ('+(basis==null?'not set':dim(basis)+' '+units)+'). Clear to restore default.';
 }
 function boundHint(c,s,key){const text=W.boundPlaceholder(c,s,key,scale(),units);return text==='Auto'&&W.invalidFields(c,s)[key]?'Required':text}
 function bound(id,label,key){
@@ -164,7 +171,7 @@ const operationLabels={adaptive2d:'2D adaptive',adaptive:'3D adaptive',face:'Fac
 function operationLabel(c){if(W.isTapping(c))return 'Tapping';return operationLabels[c.operation.strategy]||W.strategyLabel(c.operation.strategy)||'Operation'}
 function hasDraft(id){return [...drafts.values()].some(d=>d.id===String(id))}
 function writeInput(s,input){
- if(input.kind==='choice')return W.setInput(s,input.field,input.field==='radial_chip_thinning'?(input.text==='auto'?null:input.text==='engine'):input.text,input.field==='calculation_mode'?input.text==='default':input.text==='auto');
+ if(input.kind==='choice')return W.setInput(s,input.field,input.field==='radial_chip_thinning'?(input.text==='auto'?null:input.text==='engine'):input.text,input.field==='calculation_mode'?input.text==='default':input.field==='adaptive_radial_policy'?input.text==='depth_first':input.text==='auto');
  if(input.bound)return W.setBoundText(get(input.id),s,input.field,input.text,scale(),W.boundMode(s,input.field));
  if(input.text.trim()==='')return W.setInput(s,input.field,null,true);  // empty restores the default
  let value=Number(input.text);
@@ -211,7 +218,9 @@ function choice(id,label,key,value,rows){
 }
 function modeControl(c,s){
  const modes=W.modeCapabilities(c).supported_modes;
- return modes.length>1?choice(String(c.operation.id),'Cutting mode','calculation_mode',s.calculation_mode,modes.map(mode=>[mode,modeLabels[mode]||mode])):'';
+ const cutting=modes.length>1?choice(String(c.operation.id),'Cutting mode','calculation_mode',s.calculation_mode,modes.map(mode=>[mode,modeLabels[mode]||mode])):'';
+ const radial=W.modeledAdaptive(c)?choice(String(c.operation.id),'Engagement','adaptive_radial_policy',s.adaptive_radial_policy,[['depth_first','Prefer deeper cuts'],['preserve','Keep current engagement']]):'';
+ return cutting+radial;
 }
 function detailControls(c,s){
  const id=String(c.operation.id),cap=c.capabilities||{},strategy=c.operation.strategy;let html='';
@@ -219,19 +228,20 @@ function detailControls(c,s){
  if(cap.mode==='baseline'){
   let body='';
   if(cap.speed)body+=numeric(id,cap.css?'RPM cap':'Starting RPM',s.baseline[cap.speed.name],'baseline:'+cap.speed.name,'rpm');
-  if(!cap.synchronized)for(const p of cap.feeds||[])body+=numeric(id,p.title+' · '+(p.unit==='mm/rev'?units+'/rev':units+'/min'),s.baseline[p.name],'baseline:'+p.name,'length','min="0"');
+  if(!cap.synchronized)for(const p of cap.feeds||[])if(!(W.supportsPlunge(c)&&p.name==='tool_feedPlunge'))body+=numeric(id,p.title+' · '+(p.unit==='mm/rev'?units+'/rev':units+'/min'),s.baseline[p.name],'baseline:'+p.name,'length','min="0"');
   if(cap.passes?.length)body+=cap.passes.map(p=>bound(id,p.title,'pass_values:'+p.name)).join('');
   html+=section('Starting values','<div class="fields">'+body+'</div>','This operation type has no load model, so its existing feeds are scaled within machine limits.');
  }else{
   html+=section('Cutting',modeControl(c,s)+(W.modeCapabilities(c).radial_chip_thinning_supported?choice(id,'Chip thinning','radial_chip_thinning',s.radial_chip_thinning==null?'auto':s.radial_chip_thinning?'engine':'off',[['auto','From cutting mode'],['engine','Calculated here'],['off','Handled in CAM']]):''));
   const opDoc=c.parameters?.maximumStepdown?.mm,opWoc=c.parameters?.optimalLoad?.mm,fromOperation=['adaptive','adaptive2d'].includes(strategy)&&opDoc>0&&opWoc>0;
   let caps='';const tapping=W.isTapping(c);
-  if(!['drill','thread'].includes(strategy))caps+=bound(id,strategy==='bore'?'Max helix pitch':'Max stepdown','max_doc_mm');
-  if(!['bore','drill','thread'].includes(strategy))caps+=bound(id,strategy==='contour2d'&&!c.operation_context?.roughing_passes?'WOC':'Max WOC','max_woc_mm');
+  if(!['drill','thread'].includes(strategy))caps+=bound(id,strategy==='bore'?'Min helix pitch':'Min stepdown','min_doc_mm')+bound(id,strategy==='bore'?'Max helix pitch':'Max stepdown','max_doc_mm');
+  if(!['bore','drill','thread'].includes(strategy))caps+=bound(id,W.finishOnlyContour(c)?'Finish allowance':'Max WOC','max_woc_mm');
   if(strategy==='face'&&!W.isIndexableFace(c))caps+=numeric(id,'Max feed/tooth · '+units,s.face_feed_per_tooth_mm,'face_feed_per_tooth_mm');
   if(strategy==='drill'&&!tapping){caps+=numeric(id,'Max feed/rev · '+units,s.drill_feed_per_rev_mm,'drill_feed_per_rev_mm');caps+=numeric(id,'Hole depth · '+units,s.hole_depth_mm,'hole_depth_mm','length','placeholder="Not set"');if(W.isTwistDrill(c))caps+=numeric(id,'Pilot hole · '+units,s.pilot_diameter_mm,'pilot_diameter_mm','length','placeholder="None"')}
   html+=section('Limits',caps?'<div class="fields">'+caps+'</div>':'',
-   fromOperation?'Stepdown '+dim(opDoc)+' '+units+' and WOC '+dim(opWoc)+' '+units+' (Fusion’s optimal load) come from the operation; these only cap them.'
+   fromOperation||W.modeledAdaptive(c)?'Targets Max stepdown. Prefer deeper cuts may reduce Fusion’s nominal optimal load; the calculation includes its allowed peak-load deviation. With Keep current engagement, radial controls are preserved.'
+   :W.finishOnlyContour(c)?'Finish allowance is assumed incoming radial stock remaining for this cut, not outgoing Stock to Leave or a measurement. The calculation prefers deeper stepdowns at this allowance.'
    :tapping?'Feed follows the tap pitch; only spindle speed is calculated and written.':strategy==='thread'?'Pitch and thread diameter come from the operation; radial passes are added when one pass is too heavy.':strategy==='drill'?'Holes 3×D and deeper reduce speed and feed.'+(W.isTwistDrill(c)?' A pilot hole lowers the torque this drill needs.':''):'');
   if(W.isIndexableFace(c)){
    html+='<section class="group tool-limits"><h3>Tool cutting limits <span class="tool-save" data-tool-save="'+id+'"></span></h3><div class="fields">'+
@@ -246,6 +256,7 @@ function detailControls(c,s){
     numeric(id,'Max · m/min',s.surface_speed_max_m_min,'surface_speed_max_m_min','scalar','placeholder="Automatic"')+'</div></details>');
   }
  }
+ if(W.supportsPlunge(c))html+=section('Entry','<div class="fields">'+numeric(id,'Plunge feed · '+units+'/min',s.plunge_feed_mm_min,'plunge_feed_mm_min')+'</div>','Auto uses cutting feed for finishing with an assumed clear entry; other entries use the plunge estimate. Ramp feed is separate.');
  html+='<section class="group"><h3>Details</h3><div class="tool-description" data-tool-description="'+id+'"></div><div class="diagnostics" data-diagnostics="'+id+'"></div></section>';
  html+='<div class="detail-actions"><button class="quiet" data-action="calculate" data-id="'+id+'" hidden>Retry calculation</button><button class="quiet" data-action="reset" data-id="'+id+'">Reset this operation</button>'+(W.isIndexableFace(c)?'<button class="quiet" data-action="insert" data-id="'+id+'">Insert information</button>':'')+'</div>';
  return html;
@@ -274,6 +285,7 @@ function diagnostics(c,s){
    [Number.isFinite(cut.surface_speed_m_min)?cut.surface_speed_m_min.toFixed(1):'—','Vc · m/min'],
    [Number.isFinite(cut.chipload_mm)?dim(cut.chipload_mm):'—',units+(c.operation.strategy==='drill'?'/rev':'/tooth')],
    ...(c.operation_context?.ramp?.enabled===true?[[Number.isFinite(preset.ramp_feedrate_mm_min)?feed(preset.ramp_feedrate_mm_min):'—','Ramp · '+units+'/min']]:[]),
+   ...(c.operation_context?.ramp?.enabled===true&&r.ramp_feed?.status==='estimated'&&Number.isFinite(r.ramp_feed.axial_feed_mm_min)?[[feed(r.ramp_feed.axial_feed_mm_min),(r.ramp_feed.axial_feed_is_upper_bound?'Ramp Z ceiling':'Ramp Z feed')+' · '+units+'/min']]:[]),
    [Number.isFinite(preset.plunge_feedrate_mm_min)?feed(preset.plunge_feedrate_mm_min):'—','Plunge · '+units+'/min'],
    [Number.isFinite(cut.power_kw)?cut.power_kw.toFixed(3):'—','Est. kW'],
    ...(c.operation.strategy==='drill'?(Number.isFinite(cut.thrust_force_n)?[[Math.round(cut.thrust_force_n),'Thrust · N']]:[]):[
@@ -283,7 +295,21 @@ function diagnostics(c,s){
   const usage=W.constraintUsage(c);
   if(usage.length)html+='<div class="usage" aria-label="Share of each limit used">'+usage.map(u=>'<div class="usage-row'+(u.percent>=99?' at':'')+'"><span>'+esc(u.label)+'</span><span class="usage-bar"><span style="width:'+Math.min(100,u.percent)+'%"></span></span><span>'+u.percent+'%</span></div>').join('')+'</div>';
  }
+ const facing=r.facing_selection;
+ if(facing){
+  const depth=facing.selected_mm,total=facing.total_depth_mm,levels=Number.isFinite(total)&&total>0&&Number.isFinite(depth)&&depth>0?Math.max(1,Math.ceil(total/depth-1e-9)):null;
+  const parts=[levels?levels+' estimated depth '+(levels===1?'pass':'passes'):null,Number.isFinite(facing.estimated_time_s)?'modeled traverse time '+W.duration(facing.estimated_time_s):'traverse-time estimate unavailable'].filter(Boolean);
+  html+='<p class="hint">Facing plan: '+esc(parts.join(' · '))+'.'+(Number.isFinite(facing.estimated_time_s)?' Rectangular travel estimate; Fusion’s generated path may differ.':'')+'</p>';
+ }
+ const circular=r.circular_feed;
+ if(circular?.status==='converted'&&Number.isFinite(circular.contour_feed_mm_min)&&Number.isFinite(circular.tool_center_feed_mm_min)){
+  const diameter=circular.controlling_contour_diameter_mm??circular.contour_diameter_mm;
+  html+='<p class="hint">'+(Number.isFinite(diameter)?'Internal circle Ø'+esc(dim(diameter))+' '+units+': ':'Circular feed: ')+esc(feed(circular.contour_feed_mm_min))+' '+units+'/min peripheral reference → '+esc(feed(circular.tool_center_feed_mm_min))+' '+units+'/min tool center.</p>';
+ }
+ const adaptive=r.adaptive_engagement;
+ if(adaptive?.radial_controls==='optimize'&&Number.isFinite(adaptive.nominal_woc_mm)&&Number.isFinite(adaptive.modeled_peak_woc_mm))html+='<p class="hint">Adaptive plan: '+esc(dim(adaptive.nominal_woc_mm))+' '+units+' nominal engagement · '+esc(dim(adaptive.modeled_peak_woc_mm))+' '+units+' peak. Engagement may be reduced to reach a deeper cut.</p>';
  const notes=W.warningSummary(r.warnings),provenance=r.facing_limits?.source,mode=r.calculation_mode;
+ if(c.operation_context?.ramp?.enabled===true&&r.ramp_feed?.status==='estimated'){const angle=r.ramp_feed.nominal_ramp_angle_deg??c.operation_context.ramp.angle_deg;if(Number.isFinite(angle))html+='<p class="hint">Helical entry is configured at '+esc(angle)+'°. The axial rate is a configured-geometry estimate; angle and helix diameter also affect entry time.</p>'}
  if(notes.details.length||provenance||mode||r.mode==='baseline')html+='<details class="assumptions"><summary>Calculation details</summary><ul>'+(provenance?'<li>Tool limits: '+esc(provenance)+'</li>':'')+(r.speed_resolution?'<li>Cutting-speed data: '+esc(r.speed_resolution.source.replaceAll('_',' '))+'</li>':'')+(mode?'<li>Cutting mode: '+esc(modeLabels[mode.requested]||mode.requested)+'. Radial chip thinning: '+(mode.radial_chip_thinning_enabled?'enabled':'disabled')+'. Uses declared engagement; finish quality and transient engagement are not predicted.</li>':'')+(r.mode==='baseline'?'<li>Existing-data tuning: no material-specific load prediction.</li>':'')+notes.details.map(note=>'<li>'+esc(note)+'</li>').join('')+'</ul></details>';
  return html;
 }
@@ -313,7 +339,7 @@ function updateCards(){
    let value;if(input.dataset.kind==='choice')value=key==='radial_chip_thinning'?(s[key]==null?'auto':s[key]?'engine':'off'):s[key];
    else if(input.type==='range')value=String(s[key]);
    else if(input.dataset.bound){value=W.boundInputText(c,s,key,scale());const placeholder=boundHint(c,s,key);if(input.placeholder!==placeholder)input.placeholder=placeholder;const unit=input.parentElement?.querySelector('.unit-toggle');if(unit){const label=W.boundMode(s,key)==='percent'?'%':units;if(unit.textContent!==label)unit.textContent=label}}
-   else {const parts=key.split(':'),raw=parts.length===2?s[parts[0]][parts[1]]:s[key],value=!s.overrides?.[key]?'':fieldText(raw,input.dataset.kind);if(!input.dataset.fixedPlaceholder){const placeholder=numericPlaceholder(s,key,input.dataset.kind,invalid[key]);if(input.placeholder!==placeholder)input.placeholder=placeholder}}
+   else {const parts=key.split(':'),raw=parts.length===2?s[parts[0]][parts[1]]:s[key];value=!s.overrides?.[key]?'':fieldText(raw,input.dataset.kind);if(!input.dataset.fixedPlaceholder){const placeholder=numericPlaceholder(s,key,input.dataset.kind,invalid[key]);if(input.placeholder!==placeholder)input.placeholder=placeholder}}
    if(input.value!==value)input.value=value;
    if(input.dataset.bound)input.title=boundTitle(c,s,key);
   });
@@ -340,8 +366,28 @@ function updateCards(){
  }
  for(const setup of view().setups){const el=document.querySelector('select[data-setup="'+setup.id+'"]');if(el){const index=workspace.setups.findIndex(g=>g.id===setup.id),value=setups[setup.id]?.material||(index===0?preferences.material:'');if(el.value!==value)el.value=value;el.setAttribute('aria-invalid',!materialFor(setup.id));el.classList.toggle('is-default',!value)}}
 }
+function normalizeDetails(){
+ // Keep the user's current card when background validation also requests details.
+ const chosen=openDetailsId&&states[openDetailsId]?.open?openDetailsId:Object.keys(states).find(id=>states[id].open);
+ for(const [id,s] of Object.entries(states))s.open=id===chosen;
+ openDetailsId=chosen||null;
+}
+function toggleDetails(id,open=!states[id]?.open){
+ if(!states[id])return;
+ const article=document.querySelector('[data-card="'+id+'"]'),top=article?.getBoundingClientRect().top;
+ for(const [key,s] of Object.entries(states))s.open=key===String(id)&&open;
+ openDetailsId=open?String(id):null;
+ persist();render();
+ // Measure after layout (including browser scroll anchoring), then compensate
+ // for the space removed by another card. Preserve the card the user clicked.
+ if(article?.isConnected&&Number.isFinite(top)){
+  const shift=article.getBoundingClientRect().top-top;
+  if(Math.abs(shift)>.5)window.scrollBy({top:shift,left:0,behavior:'instant'});
+ }
+}
 function render(){
- const visible=view(),next=JSON.stringify([workspace.document_id,workspace.editing,units,catalog.materials.map(m=>m.id),visible.setups.map(g=>[g.id,g.name,g.operations.map(c=>[c.operation.id,c.operation.name,states[c.operation.id].identity,W.modeCapabilities(c)])])]);
+ normalizeDetails();
+ const visible=view(),next=JSON.stringify([workspace.document_id,workspace.editing,units,catalog.materials.map(m=>m.id),visible.setups.map(g=>[g.id,g.name,g.operations.map(c=>[c.operation.id,c.operation.name,states[c.operation.id].identity,W.modeCapabilities(c),W.finishOnlyContour(c)])])]);
  if(next!==layoutSignature){
   layoutSignature=next;let html='';
   for(const setup of visible.setups){
@@ -444,11 +490,11 @@ $('operations').addEventListener('focusout',e=>{if(e.target.dataset.field&&draft
 $('operations').addEventListener('toggle',e=>{const d=e.target;if(d.dataset.advanced){states[d.dataset.advanced].advanced_open=d.open;persist()}},true);
 $('operations').addEventListener('click',e=>{
  // In compact view the row itself opens the full card.
- if(preferences.compact&&!e.target.closest('button,input,select,label,.op-details')){const row=e.target.closest('.card:not(.open)');if(row){const s=states[row.dataset.card];if(s){s.open=true;persist();render()}return}}
+ if(preferences.compact&&!e.target.closest('button,input,select,label,.op-details')){const row=e.target.closest('.card:not(.open)');if(row){toggleDetails(row.dataset.card,true);return}}
  const b=e.target.closest('button[data-action]');if(!b)return;
  if(b.dataset.action==='collapse-setup'){const st=setups[b.dataset.setup]||(setups[b.dataset.setup]={});st.collapsed=!st.collapsed;persist();updateCards();return}
  const id=b.dataset.id,s=states[id];
- if(b.dataset.action==='details'){s.open=!s.open;persist();render()}
+ if(b.dataset.action==='details')toggleDetails(id);
  if(b.dataset.action==='apply')apply([id]);
  if(b.dataset.action==='calculate')calculate([id],true);
  if(b.dataset.action==='copy-facing'){
@@ -479,7 +525,7 @@ $('apply-selected').onclick=()=>apply(W.selected(workspace,states).map(c=>String
 $('select-all').onclick=()=>{const list=ops().filter(c=>c.supported),value=!list.every(c=>states[c.operation.id].selected);list.forEach(c=>{states[c.operation.id].selected=value;if(!value)queue.delete(String(c.operation.id))});persist();queueAutomatic();render();schedule()};
 document.querySelectorAll('[data-unit]').forEach(b=>b.onclick=()=>{if(b.dataset.unit===units)return;if(drafts.size){status('Finish editing the input before changing units.');return}units=b.dataset.unit;localStorage.setItem('cutting-data-units',units);globals();render()});
 let demoWorkspace;
-async function demoBridge(action,data){if(action==='check_job'){const ops=demoWorkspace.setups.flatMap(g=>g.operations);return {document_id:demoWorkspace.document_id,ok:false,issues:[{level:'block',code:'zero_z_offset',message:'T14 has no measured Z offset in tool.tbl. Measure its length before running.',operations:['1']},{level:'block',code:'stale_toolpath',message:'1 toolpath is out of date: Alignment bores. Regenerate before posting.',operations:['3']}],tools:[{number:14,description:'50 mm APKT face mill',diameter_mm:50,stickout_mm:48,z_offset_mm:0,in_tool_table:true,operations:[ops[0].operation.name]},{number:22,description:'6.35 mm carbide end mill',diameter_mm:6.35,stickout_mm:25,z_offset_mm:66.038826,in_tool_table:true,operations:ops.slice(1).map(c=>c.operation.name)}]}}if(action==='save_job_settings'){for(const row of data.setups||[]){const g=demoWorkspace.setups.find(g=>g.id===row.id);if(g)g.saved_settings=row.value}for(const row of data.operations||[]){const c=demoWorkspace.setups.flatMap(g=>g.operations).find(c=>String(c.operation.id)===row.id);if(c)c.saved_settings=row.value}return {workspace:demoWorkspace}}if(action==='tool_libraries')return {libraries:[{url:'hub:/Shop/mymill rack',name:'mymill rack',location:'Hub',folder:'Shop'},{url:'hub:/Shop/Borrowed',name:'Borrowed',location:'Hub',folder:'Shop'},{url:'local:/Local tools',name:'Local tools',location:'Local',folder:''}],source_url:get(data.id)?.tool?.guid==='demo-t22'?'hub:/Shop/mymill rack':null};if(action==='save_tool_values'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid){c.tool_values={...(c.tool_values||{}),...data.values};c.fingerprint+='-tool';c.result=null}return {values:data.values,library:data.library_url?{ok:true,url:data.library_url,name:data.library_url.split('/').pop(),action:'updated'}:null,workspace:demoWorkspace}}if(action==='save_facing_limits'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)(c.facing_metadata||={})[data.material]=data.limits;return {limits:data.limits,workspace:demoWorkspace}}if(action==='save_insert'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)c.insert_metadata=data.metadata;return {metadata:data.metadata,workspace:demoWorkspace}}if(action==='save_intensity'){for(const row of data.operations||[]){const c=demoWorkspace.setups.flatMap(g=>g.operations).find(c=>String(c.operation.id)===row.id);if(c)c.intensity=row.value}return {workspace:demoWorkspace}}if(action==='workspace')return demoWorkspace;if(action==='catalog'){receive('catalog',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='save_machine'){const m=demoWorkspace.catalog.machines.find(m=>m.id===data.id);Object.assign(m,data.values);receive('save_machine',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='calculate_batch'){demoWorkspace.busy=true;setTimeout(()=>{const results=[];for(const job of data.operations){const ctx=get(job.id),r=JSON.parse(JSON.stringify(ctx.sample_result)),f=.5+.5*job.settings.aggressiveness/100;if(ctx.sample_tool_values){const entered=job.settings.tool_values||{},report=ctx.sample_tool_values.map(row=>Object.hasOwn(entered,row.key)?{...row,status:'entered',value:entered[row.key]}:row),missing=report.filter(row=>row.status==='missing');if(missing.length){results.push({id:job.id,revision:job.revision,payload:{ok:false,error:toolName(ctx)+' has no '+missing.map(row=>row.label.toLowerCase()).join(' and ')+'. Enter it on the card to calculate.',tool_values:report}});continue}r.tool_values=report}if(r.mode==='baseline'){r.display.feeds.forEach(p=>p.value*=f);r.display.passes.forEach(p=>p.value=job.settings.pass_values[p.name]||p.value)}else{r.preset.cutting_feedrate_mm_min*=f;r.preset.doc_mm=Math.min(r.preset.doc_mm,job.settings.max_doc_mm);r.preset.woc_mm=Math.min(r.preset.woc_mm,job.settings.max_woc_mm)}ctx.result=r;ctx.result_revision=job.revision;ctx.can_apply=true;results.push({id:job.id,revision:job.revision,payload:r})}demoWorkspace.busy=false;receive('batch_result',{ok:true,results});snapshot(demoWorkspace)},250);return {started:true}}if(action==='apply_batch'){const results=[];for(const row of data.operations){const ctx=get(row.id);const r=ctx.result;if(r.mode==='baseline'){ctx.capabilities.feeds.forEach(p=>{const f=r.display.feeds.find(f=>f.name===p.name);if(f){p.display_value=f.value;p.value=p.unit_type===1?f.value/10:f.value}});ctx.capabilities.passes.forEach(p=>{const v=r.display.passes.find(v=>v.name===p.name);if(v){p.display_value=v.value;p.value=v.value/10}});if(ctx.capabilities.speed)ctx.capabilities.speed.value=r.display.rpm}else{ctx.parameters.tool_spindleSpeed.value=r.preset.spindle_speed_rpm;ctx.parameters.tool_feedCutting.value=r.preset.cutting_feedrate_mm_min;const name=ctx.operation.strategy==='bore'?'threadPitch':'maximumStepdown';ctx.parameters[name].mm=r.preset.doc_mm;const width=ctx.operation.strategy==='face'?'stepover':'optimalLoad';ctx.parameters[width].mm=r.preset.woc_mm}ctx.fingerprint+='-applied';ctx.can_apply=false;ctx.result=null;results.push({id:row.id,applied:true})}return {results,workspace:demoWorkspace}}return {}}
+async function demoBridge(action,data){if(action==='check_job'){const ops=demoWorkspace.setups.flatMap(g=>g.operations);return {document_id:demoWorkspace.document_id,ok:false,issues:[{level:'block',code:'zero_z_offset',message:'T14 has no measured Z offset in tool.tbl. Measure its length before running.',operations:['1']},{level:'block',code:'stale_toolpath',message:'1 toolpath is out of date: Alignment bores. Regenerate before posting.',operations:['3']}],tools:[{number:14,description:'50 mm APKT face mill',diameter_mm:50,stickout_mm:48,z_offset_mm:0,in_tool_table:true,operations:[ops[0].operation.name]},{number:22,description:'6.35 mm carbide end mill',diameter_mm:6.35,stickout_mm:25,z_offset_mm:66.038826,in_tool_table:true,operations:ops.slice(1).map(c=>c.operation.name)}]}}if(action==='save_job_settings'){for(const row of data.setups||[]){const g=demoWorkspace.setups.find(g=>g.id===row.id);if(g)g.saved_settings=row.value}for(const row of data.operations||[]){const c=demoWorkspace.setups.flatMap(g=>g.operations).find(c=>String(c.operation.id)===row.id);if(c)c.saved_settings=row.value}return {workspace:demoWorkspace}}if(action==='tool_libraries')return {libraries:[{url:'hub:/Shop/mymill rack',name:'mymill rack',location:'Hub',folder:'Shop'},{url:'hub:/Shop/Borrowed',name:'Borrowed',location:'Hub',folder:'Shop'},{url:'local:/Local tools',name:'Local tools',location:'Local',folder:''}],source_url:get(data.id)?.tool?.guid==='demo-t22'?'hub:/Shop/mymill rack':null};if(action==='save_tool_values'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid){c.tool_values={...(c.tool_values||{}),...data.values};c.fingerprint+='-tool';c.result=null}return {values:data.values,library:data.library_url?{ok:true,url:data.library_url,name:data.library_url.split('/').pop(),action:'updated'}:null,workspace:demoWorkspace}}if(action==='save_facing_limits'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)(c.facing_metadata||={})[data.material]=data.limits;return {limits:data.limits,workspace:demoWorkspace}}if(action==='save_insert'){for(const c of demoWorkspace.setups.flatMap(g=>g.operations))if(c.tool.guid===data.tool_guid)c.insert_metadata=data.metadata;return {metadata:data.metadata,workspace:demoWorkspace}}if(action==='save_intensity'){for(const row of data.operations||[]){const c=demoWorkspace.setups.flatMap(g=>g.operations).find(c=>String(c.operation.id)===row.id);if(c)c.intensity=row.value}return {workspace:demoWorkspace}}if(action==='workspace')return demoWorkspace;if(action==='catalog'){receive('catalog',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='save_machine'){const m=demoWorkspace.catalog.machines.find(m=>m.id===data.id);Object.assign(m,data.values);receive('save_machine',{ok:true,catalog:demoWorkspace.catalog});return {started:true}}if(action==='calculate_batch'){demoWorkspace.busy=true;setTimeout(()=>{const results=[];for(const job of data.operations){const ctx=get(job.id),r=JSON.parse(JSON.stringify(ctx.sample_result)),f=.5+.5*job.settings.aggressiveness/100;if(ctx.sample_tool_values){const entered=job.settings.tool_values||{},report=ctx.sample_tool_values.map(row=>Object.hasOwn(entered,row.key)?{...row,status:'entered',value:entered[row.key]}:row),missing=report.filter(row=>row.status==='missing');if(missing.length){results.push({id:job.id,revision:job.revision,payload:{ok:false,error:toolName(ctx)+' has no '+missing.map(row=>row.label.toLowerCase()).join(' and ')+'. Enter it on the card to calculate.',tool_values:report}});continue}r.tool_values=report}if(r.mode==='baseline'){r.display.feeds.forEach(p=>p.value*=f);r.display.passes.forEach(p=>p.value=job.settings.pass_values[p.name]||p.value)}else{r.preset.cutting_feedrate_mm_min*=f;r.preset.doc_mm=Math.min(r.preset.doc_mm,job.settings.max_doc_mm);r.preset.woc_mm=Math.min(r.preset.woc_mm,job.settings.max_woc_mm);if(job.settings.plunge_feed_mm_min!=null)r.preset.plunge_feedrate_mm_min=job.settings.plunge_feed_mm_min}ctx.result=r;ctx.result_revision=job.revision;ctx.can_apply=true;results.push({id:job.id,revision:job.revision,payload:r})}demoWorkspace.busy=false;receive('batch_result',{ok:true,results});snapshot(demoWorkspace)},250);return {started:true}}if(action==='apply_batch'){const results=[];for(const row of data.operations){const ctx=get(row.id);const r=ctx.result;if(r.mode==='baseline'){ctx.capabilities.feeds.forEach(p=>{const f=r.display.feeds.find(f=>f.name===p.name);if(f){p.display_value=f.value;p.value=p.unit_type===1?f.value/10:f.value}});ctx.capabilities.passes.forEach(p=>{const v=r.display.passes.find(v=>v.name===p.name);if(v){p.display_value=v.value;p.value=v.value/10}});if(ctx.capabilities.speed)ctx.capabilities.speed.value=r.display.rpm}else{ctx.parameters.tool_spindleSpeed.value=r.preset.spindle_speed_rpm;ctx.parameters.tool_feedCutting.value=r.preset.cutting_feedrate_mm_min;const name=ctx.operation.strategy==='bore'?'threadPitch':'maximumStepdown';ctx.parameters[name].mm=r.preset.doc_mm;const width=ctx.operation.strategy==='face'?'stepover':'optimalLoad';ctx.parameters[width].mm=r.preset.woc_mm}ctx.fingerprint+='-applied';ctx.can_apply=false;ctx.result=null;results.push({id:row.id,applied:true})}return {results,workspace:demoWorkspace}}return {}}
 async function init(){theme();if(demo){$('demo-banner').hidden=false;demoWorkspace=await(await fetch('demo-workspace.json')).json()}await read();await bridge('catalog').catch(e=>status(e.message));status(demo?'Interaction preview · no Fusion changes.':'Calculations update automatically. Apply writes the ready values to Fusion.');setInterval(()=>{if(!demo&&!busy)read()},2500)}init();
 
 const insertFields={manufacturer:['Manufacturer','text'],part_number:['Part number','text'],grade:['Grade','text'],entering_angle_deg:['Entering angle · degrees','number'],nose_radius_mm:['Nose radius · mm','number'],cutting_edge_length_mm:['Cutting edge length · mm','number']};

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Isolated CubeCL interval proof</title>
+<pre id="status">Awaiting explicit proof invocation.</pre>
+<script type="module">
+  import init, { runSuite } from './pkg/chipwise_cubecl_eval.js';
+  window.runCubeclProof = async (fixtureIds = null) => {
+    await init();
+    const suite = await fetch('/prototype/gpu-dexel/oracle/fixtures.json').then(response => {
+      if (!response.ok) throw new Error(`Fixture HTTP ${response.status}`);
+      return response.json();
+    });
+    if (fixtureIds) suite.cases = suite.cases.filter(item => fixtureIds.includes(item.id));
+    const started = performance.now();
+    const result = JSON.parse(await runSuite(JSON.stringify(suite)));
+    result.browserProofMs = performance.now() - started;
+    window.cubeclProof = result;
+    document.querySelector('#status').textContent = JSON.stringify(result, null, 2);
+    return result;
+  };
+  window.cubeclReady = true;
+</script>

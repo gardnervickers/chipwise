@@ -11,10 +11,17 @@ def test_bounds_and_live_machine_caps():
  assert cut["doc_mm"]<=3 and cut["woc_mm"]<=1.302
  assert result["machine"]["spindle_power_kw"]==.746
 
-@pytest.mark.parametrize("key,value",[("aggressiveness",float("nan")),("aggressiveness",101),("max_doc_mm",19),("max_woc_mm",7),("max_doc_mm",0),("strategy","bore")])
+@pytest.mark.parametrize("key,value",[("aggressiveness",float("nan")),("aggressiveness",101),("max_woc_mm",7),("max_doc_mm",0),("strategy","bore")])
 def test_rejects_unusable_request(key,value):
  r=request();r[key]=value
  with pytest.raises(ValueError):calculate_operation(r)
+
+def test_maximum_stepdown_above_flutes_is_a_search_ceiling():
+ r=request();r['max_doc_mm']=19
+ result=calculate_operation(r)
+ assert result['result']['valid'] and result['result']['doc_mm']<=18
+ assert result['stepdown_limits']['requested_max_mm']==19
+ assert result['stepdown_limits']['effective_max_mm']==18
 
 def test_aggression_changes_budget_without_exceeding_bounds():
  r=request();r["aggressiveness"]=0;a=calculate_operation(r);r["aggressiveness"]=100;b=calculate_operation(r)

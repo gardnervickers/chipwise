@@ -5,6 +5,9 @@
  const primary=c=>(c.feeds||[]).find(p=>['tool_feedCutting','tool_feedCuttingRel','tool_feedPlunge'].includes(p.name))||(c.feeds||[])[0];
  const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
  const isIndexableFace=ctx=>ctx.operation?.strategy==='face'&&/face[ _-]*mill|facemill/i.test(ctx.tool?.type||'');
+ const finishOnlyContour=ctx=>ctx.operation?.strategy==='contour2d'&&ctx.operation_context?.roughing_passes===false;
+ const modeledContour=ctx=>ctx.operation?.strategy==='contour2d'&&ctx.capabilities?.mode!=='baseline';
+ const modeledAdaptive=ctx=>['adaptive','adaptive2d'].includes(ctx.operation?.strategy)&&ctx.capabilities?.mode!=='baseline';
  const modeCapabilities=ctx=>ctx.capabilities?.calculation_modes||{supported_modes:["default"],radial_chip_thinning_supported:false,radial_chip_thinning_choices:[null]};
  function normalizedGeometry(type,geometry){
   // Fusion fills a flat cutter's zero tip diameter with DC on native Apply.
@@ -21,15 +24,16 @@
   const diameter=(g.DC||0)*scale,rpm=p.tool_spindleSpeed?.value||0;
   const state={identity:identity(ctx),revision:revision(),selected:!!ctx.supported,open:false,aggressiveness:defaultLevel,baseline:{},pass_values:{}};
   const reach=g.LB*scale,flutes=g.LCF*scale;
-  state.max_doc_mm=ctx.operation?.strategy==='bore'?p.threadPitch?.mm||Math.min(flutes*.8,reach):Math.min(flutes*.8,reach);
-  state.doc_default_policy='flute80';
+  state.max_doc_mm=ctx.operation?.strategy==='bore'?p.threadPitch?.mm||Math.min(flutes*.8,reach):Math.min(flutes*(finishOnlyContour(ctx)?1:.8),reach);
+  state.doc_default_policy=finishOnlyContour(ctx)?'flute100':'flute80';
+  state.min_doc_mm=null;state.plunge_feed_mm_min=null;
   state.face_chipload_min_mm=null;state.face_chipload_max_mm=null;state.face_max_axial_doc_mm=null;
   if(isIndexableFace(ctx)){state.max_doc_mm=null;state.doc_default_policy='declared-axial-limit'}
   const strategy=ctx.operation?.strategy;
   const width=strategy==='face'?p.stepover:strategy==='contour2d'?p.maximumStepover:p.optimalLoad||p.maximumStepover||p.stepover;
   state.max_woc_mm=diameter;
-  if(ctx.operation?.strategy==='contour2d'&&!ctx.operation_context?.roughing_passes)state.max_woc_mm=diameter;
-  state.calculation_mode="default";state.radial_chip_thinning=null;
+  if(finishOnlyContour(ctx))state.max_woc_mm=Math.min(.25,diameter);
+  state.calculation_mode="default";state.radial_chip_thinning=null;state.adaptive_radial_policy=modeledAdaptive(ctx)?'depth_first':null;
   state.surface_speed_min_m_min=null;state.surface_speed_max_m_min=null;state.rpm_cap=null;
   state.face_feed_per_tooth_mm=g.NOF&&rpm?p.tool_feedCutting?.value/(rpm*g.NOF):0;
   // No feed per revolution on the operation: the engine takes one from its drill feed table.
@@ -38,24 +42,42 @@
   for(const f of c.feeds||[])state.baseline[f.name]=f.display_value;
   if(c.speed)state.baseline[c.speed.name]=c.speed.value;
   for(const p of c.passes||[])state.pass_values[p.name]=p.display_value;
-  state.defaults={calculation_mode:"default",radial_chip_thinning:null,face_chipload_min_mm:null,face_chipload_max_mm:null,face_max_axial_doc_mm:null,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,operation_engagement:operationEngagement(ctx),hole_depth_mm:null,pilot_diameter_mm:null,rpm_cap:null,surface_speed_min_m_min:null,surface_speed_max_m_min:null,aggressiveness:defaultLevel};
+  state.defaults={calculation_mode:"default",radial_chip_thinning:null,adaptive_radial_policy:state.adaptive_radial_policy,face_chipload_min_mm:null,face_chipload_max_mm:null,face_max_axial_doc_mm:null,min_doc_mm:null,plunge_feed_mm_min:null,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,operation_engagement:operationEngagement(ctx),hole_depth_mm:null,pilot_diameter_mm:null,rpm_cap:null,surface_speed_min_m_min:null,surface_speed_max_m_min:null,aggressiveness:defaultLevel};
   for(const [key,value] of Object.entries(state.baseline))state.defaults['baseline:'+key]=value;
   for(const [key,value] of Object.entries(state.pass_values))state.defaults['pass_values:'+key]=value;
-  state.overrides={};state.bound_default_policy='flute80-diameter100';
+  state.overrides={};state.bound_default_policy=finishOnlyContour(ctx)?'contour-flute100-allowance025-v1':'flute80-diameter100';state.plunge_default_policy='finishing-positioning-v1';state.calculation_default_policy='facing-circle-adaptive-depth-v1';
   if(previous&&normalizedIdentity(previous.identity)===state.identity){
    previous.identity=state.identity;
-   if(previous.bound_default_policy!=='flute80-diameter100'&&c.mode!=='baseline'){
+   const previousHadDefaults=!!previous.defaults;
+   if(Object.hasOwn(previous,'adaptive_radial_policy')&&!Object.hasOwn(previous.defaults||{},'adaptive_radial_policy'))(previous.overrides||={}).adaptive_radial_policy=true;
+   if(previous.bound_default_policy!==state.bound_default_policy&&c.mode!=='baseline'){
     previous.revision=revision();previous.applied=null;
    }
    if(!previous.defaults){
     previous.defaults=state.defaults;previous.overrides={};
     for(const [key,value] of Object.entries(state.defaults))if(readField(previous,key)!==value)previous.overrides[key]=true;
    }
+   if(modeledContour(ctx)){
+    const knownPolicy=['flute80-diameter100','contour-flute100-allowance025-v1'].includes(previous.bound_default_policy);
+    for(const key of ['max_doc_mm','max_woc_mm']){
+     const inherited=previousHadDefaults&&knownPolicy&&previous.overrides&&previous.overrides[key]!==true&&Object.hasOwn(previous.defaults,key)&&Object.is(previous[key],previous.defaults[key]);
+     // Legacy scalars without inherited-value provenance remain user choices,
+     // even when they happen to equal the newly introduced default.
+     if(!inherited&&Object.hasOwn(previous,key))(previous.overrides||={})[key]=true;
+     if(!Object.is(previous.defaults[key],state.defaults[key])){
+      if(inherited)previous[key]=state[key];
+      previous.defaults[key]=state.defaults[key];previous.revision=revision();previous.applied=null;
+     }
+    }
+    previous.doc_default_policy=state.doc_default_policy;
+   }
    // New controls inherit defaults without resetting saved operation bounds.
-   for(const key of ['calculation_mode','radial_chip_thinning']){
+   for(const key of ['calculation_mode','radial_chip_thinning','adaptive_radial_policy','min_doc_mm','plunge_feed_mm_min']){
     if(!Object.hasOwn(previous,key)){previous[key]=state[key];previous.revision=revision();previous.applied=null}
     previous.defaults[key]=state.defaults[key];
    }
+   if(previous.plunge_default_policy!==state.plunge_default_policy){previous.plunge_default_policy=state.plunge_default_policy;previous.revision=revision();previous.applied=null}
+   if(previous.calculation_default_policy!==state.calculation_default_policy){previous.calculation_default_policy=state.calculation_default_policy;previous.revision=revision();previous.applied=null}
    previous.bound_default_policy=state.bound_default_policy;
    return previous;
   }
@@ -87,12 +109,12 @@
   const override=!empty,changed=!Object.is(readField(state,key),next)||!!state.overrides?.[key]!==override;
   const parts=key.split(':');if(parts.length===2)state[parts[0]][parts[1]]=next;else state[key]=next;
   (state.overrides||= {})[key]=override;
-  if(key==='face_max_axial_doc_mm'){state.defaults.max_doc_mm=next;if(!state.overrides.max_doc_mm)state.max_doc_mm=next}
+  if(key==='face_max_axial_doc_mm'&&state.doc_default_policy==='declared-axial-limit'){state.defaults.max_doc_mm=next;if(!state.overrides.max_doc_mm)state.max_doc_mm=next}
   return changed;
  }
  function boundBasis(ctx,state,key){
   const g=ctx.tool?.geometry||{},factor=ctx.tool?.unit==='inches'?25.4:1;
-  if(key==='max_doc_mm')return isIndexableFace(ctx)?state.face_max_axial_doc_mm:ctx.operation.strategy==='bore'?state.defaults[key]:g.LCF*factor;
+  if(key==='max_doc_mm'||key==='min_doc_mm')return isIndexableFace(ctx)?state.face_max_axial_doc_mm:ctx.operation.strategy==='bore'?state.defaults.max_doc_mm:g.LCF*factor;
   if(key==='max_woc_mm')return g.DC*factor;
   return state.defaults?.[key];
  }
@@ -130,7 +152,10 @@
  }
  function reset(ctx,state,defaultLevel=50){
   const next=initial(ctx,null,defaultLevel);
+  const freshDefaults=next.defaults;
   next.defaults={...state.defaults,aggressiveness:defaultLevel};
+  next.defaults.adaptive_radial_policy=freshDefaults.adaptive_radial_policy;
+  if(modeledContour(ctx))for(const key of ['max_doc_mm','max_woc_mm'])next.defaults[key]=freshDefaults[key];
   for(const key of Object.keys(next.defaults))setInput(next,key,null,true);
   if(isIndexableFace(ctx)){for(const key of ['face_chipload_min_mm','face_chipload_max_mm','face_max_axial_doc_mm']){next[key]=state[key];next.overrides[key]=state.overrides?.[key]||false}next.face_limits_material=state.face_limits_material;next.facing_saved_signature=state.facing_saved_signature;next.facing_dirty=state.facing_dirty;next.defaults.max_doc_mm=next.face_max_axial_doc_mm;next.max_doc_mm=next.face_max_axial_doc_mm}
   // The document's saved intensity is kept, so Apply-free resets still clear it there.
@@ -174,15 +199,20 @@
   const modes=modeCapabilities(ctx);
   if(!modes.supported_modes.includes(state.calculation_mode))bad.calculation_mode=true;
   if(!modes.radial_chip_thinning_choices.some(value=>Object.is(value,state.radial_chip_thinning)))bad.radial_chip_thinning=true;
+  if(modeledAdaptive(ctx)&&!['depth_first','preserve'].includes(state.adaptive_radial_policy))bad.adaptive_radial_policy=true;
   const check=(key,value,zero=false)=>{if(value==null||!Number.isFinite(+value)||(zero?+value<0:+value<=0))bad[key]=true};
   if(cap.mode==='baseline'){
    if(cap.speed)check('baseline:'+cap.speed.name,state.baseline[cap.speed.name]);
-   for(const f of cap.feeds||[])check('baseline:'+f.name,state.baseline[f.name],f!==primary(cap));
+   for(const f of cap.feeds||[])if(!(supportsPlunge(ctx)&&f.name==='tool_feedPlunge'))check('baseline:'+f.name,state.baseline[f.name],f!==primary(cap));
    for(const p of cap.passes||[])check('pass_values:'+p.name,state.pass_values[p.name]);
   }else{
    // An indexable face mill inherits its stepdown from the axial limit; flag only the missing limit.
    const inheritsMissingAxial=isIndexableFace(ctx)&&!state.overrides?.max_doc_mm&&!(state.face_max_axial_doc_mm>0);
    if(!['drill','thread'].includes(strategy)&&!inheritsMissingAxial)check('max_doc_mm',state.max_doc_mm);
+   if(!['drill','thread'].includes(strategy)&&state.min_doc_mm!=null){
+    check('min_doc_mm',state.min_doc_mm);
+    if(+state.min_doc_mm>+state.max_doc_mm)bad.min_doc_mm=bad.max_doc_mm=true;
+   }
    if(!['bore','drill','thread'].includes(strategy))check('max_woc_mm',state.max_woc_mm);
    if(['face','drill','thread'].includes(strategy)){
     if(state.surface_speed_min_m_min!=null||state.surface_speed_max_m_min!=null){
@@ -199,7 +229,11 @@
     if(isTwistDrill(ctx)&&state.pilot_diameter_mm!=null){check('pilot_diameter_mm',state.pilot_diameter_mm);if(+state.pilot_diameter_mm>=diameter)bad.pilot_diameter_mm=true}
    }
   }
-  for(const key of ['max_doc_mm','max_woc_mm',...Object.keys(state.pass_values||{}).map(k=>'pass_values:'+k)]){
+  if(supportsPlunge(ctx)&&state.plunge_feed_mm_min!=null)check('plunge_feed_mm_min',state.plunge_feed_mm_min);
+  // Max stepdown is a search ceiling; the calculator intersects it with tool
+  // reach and declared axial limits. A hard minimum or radial/pass bound still
+  // cannot exceed its applicable basis.
+  for(const key of ['min_doc_mm','max_woc_mm',...Object.keys(state.pass_values||{}).map(k=>'pass_values:'+k)]){
    const relevant=key.startsWith('pass_values:')?cap.mode==='baseline':cap.mode!=='baseline'&&strategy!=='drill'&&(key!=='max_woc_mm'||strategy!=='bore');
    if(relevant){const basis=boundBasis(ctx,state,key);if(Number.isFinite(basis)&&readField(state,key)>basis+1e-9)bad[key]=true}
   }
@@ -211,8 +245,17 @@
   const p=ctx.parameters||{},doc=p.maximumStepdown?.mm,woc=p.optimalLoad?.mm;
   return Number.isFinite(doc)&&doc>0&&Number.isFinite(woc)&&woc>0?{doc_mm:doc,woc_mm:woc}:undefined;
  }
+ function cappedStepdown(ctx){return ctx.capabilities?.mode!=='baseline'&&!['drill','thread'].includes(ctx.operation?.strategy)}
+ function supportsPlunge(ctx){
+  if(ctx.capabilities?.mode!=='baseline')return cappedStepdown(ctx);
+  const cap=ctx.capabilities||{},category=cap.category||{},strategy=ctx.operation?.strategy;
+  const finishing=strategy==='contour2d'||category.isMillingStrategy&&category.isFinishingStrategy;
+  return !!(finishing&&!['adaptive','adaptive2d','bore','drill','thread','face'].includes(strategy)&&!ctx.operation_context?.roughing_passes&&!cap.synchronized&&!cap.css&&['tool_feedPlunge','tool_feedCutting'].every(name=>cap.feeds?.some(p=>p.name===name&&p.unit_type===3&&p.enabled!==false&&p.editable!==false&&!p.deprecated)));
+ }
  function settings(ctx,state,global,setup){
-  return {calculation_mode:state.calculation_mode,radial_chip_thinning:state.radial_chip_thinning,facing_limits:isIndexableFace(ctx)?{chipload_mm:{minimum:state.face_chipload_min_mm,maximum:state.face_chipload_max_mm},max_axial_doc_mm:state.face_max_axial_doc_mm,source:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.source||'User-entered facing limits',basis:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.basis||'user_assumption'}:undefined,material:setup?.material||global.material,machine_profile:setup?.profile||global.profile,machine_overrides:{...global.machine_overrides},aggressiveness:state.aggressiveness,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,surface_speed_m_min:['face','drill','thread'].includes(ctx.operation.strategy)&&(state.surface_speed_min_m_min!=null||state.surface_speed_max_m_min!=null)?{minimum:state.surface_speed_min_m_min,maximum:state.surface_speed_max_m_min}:undefined,rpm_cap:state.rpm_cap,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,operation_engagement:operationEngagement(ctx),hole_depth_mm:ctx.operation.strategy==='drill'&&state.hole_depth_mm!=null?state.hole_depth_mm:undefined,pilot_diameter_mm:isTwistDrill(ctx)&&ctx.operation.strategy==='drill'&&state.pilot_diameter_mm!=null?state.pilot_diameter_mm:undefined,baseline:{...state.baseline},pass_values:{...state.pass_values}};
+  const baseline={...state.baseline};
+  if(supportsPlunge(ctx)&&ctx.capabilities?.mode==='baseline'&&(!Number.isFinite(+baseline.tool_feedPlunge)||baseline.tool_feedPlunge==null||+baseline.tool_feedPlunge<0))baseline.tool_feedPlunge=ctx.capabilities.feeds.find(p=>p.name==='tool_feedPlunge').display_value;
+  return {calculation_mode:state.calculation_mode,radial_chip_thinning:state.radial_chip_thinning,adaptive_radial_policy:modeledAdaptive(ctx)?state.adaptive_radial_policy:undefined,facing_limits:isIndexableFace(ctx)?{chipload_mm:{minimum:state.face_chipload_min_mm,maximum:state.face_chipload_max_mm},max_axial_doc_mm:state.face_max_axial_doc_mm,source:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.source||'User-entered facing limits',basis:!state.facing_dirty&&ctx.facing_metadata?.[state.face_limits_material]?.basis||'user_assumption'}:undefined,material:setup?.material||global.material,machine_profile:setup?.profile||global.profile,machine_overrides:{...global.machine_overrides},aggressiveness:state.aggressiveness,plunge_feed_mm_min:supportsPlunge(ctx)?state.plunge_feed_mm_min:undefined,min_doc_mm:cappedStepdown(ctx)?state.min_doc_mm:undefined,max_doc_mm:state.max_doc_mm,max_woc_mm:state.max_woc_mm,surface_speed_m_min:['face','drill','thread'].includes(ctx.operation.strategy)&&(state.surface_speed_min_m_min!=null||state.surface_speed_max_m_min!=null)?{minimum:state.surface_speed_min_m_min,maximum:state.surface_speed_max_m_min}:undefined,rpm_cap:state.rpm_cap,face_feed_per_tooth_mm:state.face_feed_per_tooth_mm,drill_feed_per_rev_mm:state.drill_feed_per_rev_mm,operation_engagement:operationEngagement(ctx),hole_depth_mm:ctx.operation.strategy==='drill'&&state.hole_depth_mm!=null?state.hole_depth_mm:undefined,pilot_diameter_mm:isTwistDrill(ctx)&&ctx.operation.strategy==='drill'&&state.pilot_diameter_mm!=null?state.pilot_diameter_mm:undefined,baseline,pass_values:{...state.pass_values}};
  }
  function needsCalculation(ctx,state){
   return !(ctx.result?.ok&&ctx.result_revision===state.revision)&&!(state.applied===state.revision&&state.applied_fingerprint===ctx.fingerprint);
@@ -281,11 +324,22 @@
  }
  function changed(current,next){return Number.isFinite(+current)&&Number.isFinite(+next)&&+current>0&&Math.abs(next-current)>Math.max(1e-9,Math.abs(current)*.01)}
  function cycleEstimate(ctx){
-  // Fusion machining time now, and an estimate after Apply: feed time scales
-  // with the cutting-feed ratio; rapids and tool changes are unchanged.
+  // Feed-only projection is useful only while the programmed path stays the same.
+  // A new stepdown or stepover changes pass placement and cannot use this ratio.
   const t=ctx.machining_time;if(!t||!Number.isFinite(t.total_s))return null;
-  const before=t.total_s,current=ctx.parameters?.tool_feedCutting?.value,next=ctx.result?.ok&&ctx.result.preset?.cutting_feedrate_mm_min;
-  const after=Number.isFinite(+current)&&Number.isFinite(+next)&&+next>0?before-t.feed_s+t.feed_s*current/next:null;
+  const result=ctx.result?.ok&&ctx.result,preset=result?.preset,p=ctx.parameters||{},strategy=ctx.operation?.strategy;
+  const differs=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)>Math.max(1e-7,Math.abs(a)*1e-7);
+  let pathChanged=!!preset&&differs((p.maximumStepdown||p.threadPitch)?.mm,preset.doc_mm);
+  if(preset&&strategy==='face')pathChanged=pathChanged||differs(p.stepover?.mm,preset.woc_mm);
+  if(preset&&strategy==='contour2d'&&ctx.operation_context?.roughing_passes)pathChanged=pathChanged||differs(p.maximumStepover?.mm,preset.woc_mm);
+  const adaptive=result?.adaptive_engagement;
+  if(preset&&['adaptive','adaptive2d'].includes(strategy)&&!adaptive)pathChanged=pathChanged||differs(p.optimalLoad?.mm,preset.woc_mm);
+  if(adaptive?.radial_controls==='optimize'){
+   const nominal=p.optimalLoad?.mm,peak=ctx.operation_context?.maximum_load_mm,delta=Number.isFinite(peak)&&Number.isFinite(nominal)?peak-nominal:null;
+   pathChanged=pathChanged||!Number.isFinite(nominal)||!Number.isFinite(delta)||!Number.isFinite(adaptive.nominal_woc_mm)||!Number.isFinite(adaptive.load_deviation_mm)||differs(nominal,adaptive.nominal_woc_mm)||differs(delta,adaptive.load_deviation_mm);
+  }
+  const before=t.total_s,current=p.tool_feedCutting?.value,next=preset?.cutting_feedrate_mm_min;
+  const after=!pathChanged&&Number.isFinite(+current)&&Number.isFinite(+next)&&+next>0?before-t.feed_s+t.feed_s*current/next:null;
   return {before,after,stale:!t.valid};
  }
  function duration(seconds){if(!Number.isFinite(seconds))return '—';const s=Math.round(seconds),h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60;return h?h+':'+String(m).padStart(2,'0')+':'+String(r).padStart(2,'0'):m+':'+String(r).padStart(2,'0')}
@@ -384,6 +438,6 @@
   }
   return Object.keys(edit).length?edit:null;
  }
- const api={appliedCycle,fusionEdit,docSync,savedSettings,adoptSettings,intensitySync,ownIntensity,toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
+ const api={modeledAdaptive,finishOnlyContour,supportsPlunge,appliedCycle,fusionEdit,docSync,savedSettings,adoptSettings,intensitySync,ownIntensity,toolReport,toolValueRows,toolValues,missingToolValues,unsavedToolValues,parseToolValue,facingSources,relativeChange,constraintUsage,intensityHint,strategyLabel,isTapping,isTwistDrill,boundInputText,boundPlaceholder,limitSummary,fixedEngagement,changed,cycleEstimate,duration,selectionSummary,modeCapabilities,facingLimits,validFacingLimits,ensureFacingMaterial,isIndexableFace,revision,identity,initial,setInput,boundBasis,boundMode,boundDisplay,setBoundInput,boundText,setBoundText,reset,resetSelected,warningSummary,settings,ready,selected,metric,primary,visible,setupMaterial,invalidFields,sourceMetric,needsCalculation,attemptKey};
  if(typeof module!=='undefined')module.exports=api;root.WorkspaceState=api;
 })(typeof window!=='undefined'?window:globalThis);

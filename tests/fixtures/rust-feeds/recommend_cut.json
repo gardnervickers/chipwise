@@ -1,0 +1,3087 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "adjusted_chipload_mm": 0.03,
+          "available_torque_nm": 2.1316950000000006,
+          "axial_chip_thinning_factor": 1.0,
+          "bending_stress_mpa": 93.38073409850251,
+          "chipload_mm": 0.03,
+          "constraint_utilization": {
+            "deflection": 0.5010356442961601,
+            "feed": 0.045114787018175055,
+            "power": 0.028518393723272882,
+            "rpm": 0.7519131169695843,
+            "torque": 0.028518393723272875
+          },
+          "cutting_force_n": 19.147249545805415,
+          "deflection_mm": 0.012726305365122466,
+          "doc_mm": 3.0,
+          "effective_diameter_mm": 6.35,
+          "feed_correction_factor": 1.0,
+          "feed_diagnostics": {
+            "axial_feed_multiplier": 1.0,
+            "feed_per_revolution_mm": 0.09,
+            "feed_per_tooth_mm": 0.03,
+            "max_chip_thickness_mm": 0.02185518142907788,
+            "mean_chip_thickness_mm": 0.011577468639406067,
+            "radial_chip_thinning_enabled": false,
+            "radial_feed_multiplier": 1.0
+          },
+          "feed_mm_min": 270.68872210905033,
+          "limiting_constraints": [
+            "rpm",
+            "deflection",
+            "feed"
+          ],
+          "mrr_cm3_min": 0.812066166327151,
+          "peak_cutting_force_n": 68.67683404752454,
+          "plunge_mm_min": 90.22957403635012,
+          "power_kw": 0.019147249545805413,
+          "radial_chip_thinning_factor": 1.0,
+          "recommendation_diagnostics": {
+            "bound_proximity_fraction": 0.02,
+            "fixed_variables": [
+              "surface_speed_m_min",
+              "chipload_mm",
+              "woc_mm",
+              "doc_mm"
+            ],
+            "global_optimality_proven": false,
+            "limits": {
+              "chipload_mm": {
+                "fixed": true,
+                "lower": 0.03,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 0.03,
+                "value": 0.03
+              },
+              "deflection": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 0.0254,
+                "value": 0.012726305365122466
+              },
+              "doc_mm": {
+                "fixed": true,
+                "lower": 3.0,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 3.0,
+                "value": 3.0
+              },
+              "doc_vs_flute_length": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 19,
+                "value": 3.0
+              },
+              "doc_vs_stickout": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 25,
+                "value": 3.0
+              },
+              "feed": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "mm/min",
+                "upper": 6000.0,
+                "value": 270.68872210905033
+              },
+              "power": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "kW",
+                "upper": 0.6714,
+                "value": 0.019147249545805413
+              },
+              "rpm": {
+                "fixed": false,
+                "lower": 75.0,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "rpm",
+                "upper": 4000.0,
+                "value": 3007.652467878337
+              },
+              "surface_speed_m_min": {
+                "fixed": true,
+                "lower": 60.0,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "m/min",
+                "upper": 60.0,
+                "value": 60.0
+              },
+              "torque": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine_at_recommended_rpm",
+                "unit": "N m",
+                "upper": 2.1316950000000006,
+                "value": 0.060792517307932184
+              },
+              "woc_mm": {
+                "fixed": true,
+                "lower": 1.0,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 1.0,
+                "value": 1.0
+              },
+              "woc_vs_tool": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 6.35,
+                "value": 1.0
+              }
+            },
+            "objective": "maximize_mrr",
+            "optimized_variables": [],
+            "phase_feed_basis": {
+              "cutting": "steady_cut_model",
+              "lead_in_out": "not_modeled",
+              "plunge": "strategy_scaled_heuristic",
+              "ramp": "not_modeled"
+            },
+            "scope": "steady_cut_only",
+            "search_method": "fixed_evaluation"
+          },
+          "rpm": 3007.652467878337,
+          "score": -0.812066166327151,
+          "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
+          "spindle_range": null,
+          "surface_diagnostics": {
+            "feed_mark_height_mm": 3.5433070866141735e-05,
+            "max_cusp_height_mm": 3.5433070866141735e-05,
+            "relative_tool_life": 1.0,
+            "stepover_scallop_height_mm": null,
+            "taylor_exponent": 0.25
+          },
+          "surface_speed_m_min": 60.0,
+          "thrust_force_n": null,
+          "tool_engagement_angle_deg": 46.76129653898797,
+          "torque_nm": 0.060792517307932184,
+          "valid": true,
+          "violations": {},
+          "warnings": [
+            "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
+          ],
+          "woc_mm": 1.0,
+          "workholding_diagnostics": {
+            "applied": false,
+            "mode": "normal"
+          }
+        }
+      },
+      "id": "fixed-valid",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.03,
+            "minimum": 0.03
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 3.0,
+            "minimum": 3.0
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": null,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 60.0,
+            "minimum": 60.0
+          },
+          "woc_mm": {
+            "maximum": 1.0,
+            "minimum": 1.0
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": 0,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "normal"
+      },
+      "kind": "recommend_cut"
+    },
+    {
+      "expected": {
+        "error": {
+          "best_attempt": {
+            "adjusted_chipload_mm": 0.03,
+            "available_torque_nm": 2.1316950000000006,
+            "axial_chip_thinning_factor": 1.0,
+            "bending_stress_mpa": 93.38073409850251,
+            "chipload_mm": 0.03,
+            "constraint_utilization": {
+              "deflection": 12726.305365122465,
+              "feed": 0.045114787018175055,
+              "power": 0.028518393723272882,
+              "rpm": 0.7519131169695843,
+              "torque": 0.028518393723272875
+            },
+            "cutting_force_n": 19.147249545805415,
+            "deflection_mm": 0.012726305365122466,
+            "doc_mm": 3.0,
+            "effective_diameter_mm": 6.35,
+            "feed_correction_factor": 1.0,
+            "feed_diagnostics": {
+              "axial_feed_multiplier": 1.0,
+              "feed_per_revolution_mm": 0.09,
+              "feed_per_tooth_mm": 0.03,
+              "max_chip_thickness_mm": 0.02185518142907788,
+              "mean_chip_thickness_mm": 0.011577468639406067,
+              "radial_chip_thinning_enabled": false,
+              "radial_feed_multiplier": 1.0
+            },
+            "feed_mm_min": 270.68872210905033,
+            "limiting_constraints": [
+              "deflection",
+              "rpm",
+              "feed"
+            ],
+            "mrr_cm3_min": 0.812066166327151,
+            "peak_cutting_force_n": 68.67683404752454,
+            "plunge_mm_min": 90.22957403635012,
+            "power_kw": 0.019147249545805413,
+            "radial_chip_thinning_factor": 1.0,
+            "recommendation_diagnostics": null,
+            "rpm": 3007.652467878337,
+            "score": 12727.295365122467,
+            "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
+            "spindle_range": null,
+            "surface_diagnostics": {
+              "feed_mark_height_mm": 3.5433070866141735e-05,
+              "max_cusp_height_mm": 3.5433070866141735e-05,
+              "relative_tool_life": 1.0,
+              "stepover_scallop_height_mm": null,
+              "taylor_exponent": 0.25
+            },
+            "surface_speed_m_min": 60.0,
+            "thrust_force_n": null,
+            "tool_engagement_angle_deg": 46.76129653898797,
+            "torque_nm": 0.060792517307932184,
+            "valid": false,
+            "violations": {
+              "deflection_max": 12726.295365122467
+            },
+            "warnings": [
+              "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
+            ],
+            "woc_mm": 1.0,
+            "workholding_diagnostics": null
+          },
+          "message": "fixed inputs do not satisfy machine constraints; closest evaluated candidate violates: deflection_max",
+          "type": "NoValidCutError"
+        },
+        "ok": false
+      },
+      "id": "fixed-invalid",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.03,
+            "minimum": 0.03
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 3.0,
+            "minimum": 3.0
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": 1e-08,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 60.0,
+            "minimum": 60.0
+          },
+          "woc_mm": {
+            "maximum": 1.0,
+            "minimum": 1.0
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": 0,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "normal"
+      },
+      "kind": "recommend_cut"
+    },
+    {
+      "expected": {
+        "error": {
+          "best_attempt": {
+            "adjusted_chipload_mm": 0.0,
+            "available_torque_nm": 0.0,
+            "axial_chip_thinning_factor": 0.0,
+            "bending_stress_mpa": 0.0,
+            "chipload_mm": 0.03,
+            "constraint_utilization": {},
+            "cutting_force_n": 0.0,
+            "deflection_mm": 0.0,
+            "doc_mm": 3.0,
+            "effective_diameter_mm": 0.0,
+            "feed_correction_factor": 0.0,
+            "feed_diagnostics": null,
+            "feed_mm_min": 0.0,
+            "limiting_constraints": [],
+            "mrr_cm3_min": 0.0,
+            "peak_cutting_force_n": 0.0,
+            "plunge_mm_min": 0.0,
+            "power_kw": 0.0,
+            "radial_chip_thinning_factor": 0.0,
+            "recommendation_diagnostics": null,
+            "rpm": 0.0,
+            "score": 2.0,
+            "specific_cutting_energy_kw_per_cm3_min": 0.0,
+            "spindle_range": null,
+            "surface_diagnostics": null,
+            "surface_speed_m_min": 60.0,
+            "thrust_force_n": null,
+            "tool_engagement_angle_deg": 0.0,
+            "torque_nm": 0.0,
+            "valid": false,
+            "violations": {
+              "workholding_mode must be normal, gentle or very_gentle": 1.0
+            },
+            "warnings": [],
+            "woc_mm": 1.0,
+            "workholding_diagnostics": null
+          },
+          "message": "invalid input: workholding_mode must be normal, gentle or very_gentle; closest evaluated candidate violates: workholding_mode must be normal, gentle or very_gentle",
+          "type": "NoValidCutError"
+        },
+        "ok": false
+      },
+      "id": "invalid-input",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.03,
+            "minimum": 0.03
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 3.0,
+            "minimum": 3.0
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": null,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 60.0,
+            "minimum": 60.0
+          },
+          "woc_mm": {
+            "maximum": 1.0,
+            "minimum": 1.0
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": 0,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "unknown"
+      },
+      "kind": "recommend_cut"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "adjusted_chipload_mm": 0.03261898766287376,
+          "available_torque_nm": 1.6028513878697548,
+          "axial_chip_thinning_factor": 1.0,
+          "bending_stress_mpa": 188.0050373138936,
+          "chipload_mm": 0.03261898766287376,
+          "constraint_utilization": {
+            "deflection": 0.9999989947683269,
+            "feed": 0.06523789571455486,
+            "power": 0.10923561367053676,
+            "rpm": 0.9999987796802053,
+            "torque": 0.10923561367053675
+          },
+          "cutting_force_n": 55.145970071377704,
+          "deflection_mm": 0.0253999744671155,
+          "doc_mm": 3.976228076792083,
+          "effective_diameter_mm": 6.35,
+          "feed_correction_factor": 1.0,
+          "feed_diagnostics": {
+            "axial_feed_multiplier": 1.0,
+            "feed_per_revolution_mm": 0.09785696298862127,
+            "feed_per_tooth_mm": 0.03261898766287376,
+            "max_chip_thickness_mm": 0.030296983718906254,
+            "mean_chip_thickness_mm": 0.01723654174235862,
+            "radial_chip_thinning_enabled": false,
+            "radial_feed_multiplier": 1.0
+          },
+          "feed_mm_min": 391.42737428732914,
+          "limiting_constraints": [
+            "deflection",
+            "rpm",
+            "power"
+          ],
+          "mrr_cm3_min": 3.110502887385139,
+          "peak_cutting_force_n": 142.23551649365118,
+          "plunge_mm_min": 130.47579142910973,
+          "power_kw": 0.07334079101839838,
+          "radial_chip_thinning_factor": 1.0,
+          "recommendation_diagnostics": {
+            "bound_proximity_fraction": 0.02,
+            "fixed_variables": [],
+            "global_optimality_proven": false,
+            "limits": {
+              "chipload_mm": {
+                "fixed": false,
+                "lower": 0.01,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 0.06,
+                "value": 0.03261898766287376
+              },
+              "deflection": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 0.0254,
+                "value": 0.0253999744671155
+              },
+              "doc_mm": {
+                "fixed": false,
+                "lower": 0.5,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 4.0,
+                "value": 3.976228076792083
+              },
+              "doc_vs_flute_length": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 19,
+                "value": 3.976228076792083
+              },
+              "doc_vs_stickout": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 25,
+                "value": 3.976228076792083
+              },
+              "feed": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "mm/min",
+                "upper": 6000.0,
+                "value": 391.42737428732914
+              },
+              "power": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "kW",
+                "upper": 0.6714,
+                "value": 0.07334079101839838
+              },
+              "rpm": {
+                "fixed": false,
+                "lower": 75.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "machine",
+                "unit": "rpm",
+                "upper": 4000.0,
+                "value": 3999.995118720821
+              },
+              "surface_speed_m_min": {
+                "fixed": false,
+                "lower": 40.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "m/min",
+                "upper": 80.0,
+                "value": 79.7963560239891
+              },
+              "torque": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine_at_recommended_rpm",
+                "unit": "N m",
+                "upper": 1.6028513878697548,
+                "value": 0.17508845497662417
+              },
+              "woc_mm": {
+                "fixed": false,
+                "lower": 0.2,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 2.0,
+                "value": 1.9985182875504335
+              },
+              "woc_vs_tool": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 6.35,
+                "value": 1.9985182875504335
+              }
+            },
+            "objective": "maximize_mrr",
+            "optimized_variables": [
+              "surface_speed_m_min",
+              "chipload_mm",
+              "woc_mm",
+              "doc_mm"
+            ],
+            "phase_feed_basis": {
+              "cutting": "steady_cut_model",
+              "lead_in_out": "not_modeled",
+              "plunge": "strategy_scaled_heuristic",
+              "ramp": "not_modeled"
+            },
+            "scope": "steady_cut_only",
+            "search_method": "boundary_seeded_multistart_simplex"
+          },
+          "rpm": 3999.995118720821,
+          "score": -3.110502887385139,
+          "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
+          "spindle_range": null,
+          "surface_diagnostics": {
+            "feed_mark_height_mm": 4.18896990610516e-05,
+            "max_cusp_height_mm": 4.18896990610516e-05,
+            "relative_tool_life": 0.06314045802519623,
+            "stepover_scallop_height_mm": null,
+            "taylor_exponent": 0.25
+          },
+          "surface_speed_m_min": 79.7963560239891,
+          "thrust_force_n": null,
+          "tool_engagement_angle_deg": 68.25074124942132,
+          "torque_nm": 0.17508845497662417,
+          "valid": true,
+          "violations": {},
+          "warnings": [],
+          "woc_mm": 1.9985182875504335,
+          "workholding_diagnostics": {
+            "applied": false,
+            "mode": "normal"
+          }
+        }
+      },
+      "id": "optimizer-seed-0",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.06,
+            "minimum": 0.01
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 4.0,
+            "minimum": 0.5
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": null,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 80.0,
+            "minimum": 40.0
+          },
+          "woc_mm": {
+            "maximum": 2.0,
+            "minimum": 0.2
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": 0,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "normal"
+      },
+      "kind": "recommend_cut"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "adjusted_chipload_mm": 0.03261898766287376,
+          "available_torque_nm": 1.6028513878697548,
+          "axial_chip_thinning_factor": 1.0,
+          "bending_stress_mpa": 188.0050373138936,
+          "chipload_mm": 0.03261898766287376,
+          "constraint_utilization": {
+            "deflection": 0.9999989947683269,
+            "feed": 0.06523789571455486,
+            "power": 0.10923561367053676,
+            "rpm": 0.9999987796802053,
+            "torque": 0.10923561367053675
+          },
+          "cutting_force_n": 55.145970071377704,
+          "deflection_mm": 0.0253999744671155,
+          "doc_mm": 3.976228076792083,
+          "effective_diameter_mm": 6.35,
+          "feed_correction_factor": 1.0,
+          "feed_diagnostics": {
+            "axial_feed_multiplier": 1.0,
+            "feed_per_revolution_mm": 0.09785696298862127,
+            "feed_per_tooth_mm": 0.03261898766287376,
+            "max_chip_thickness_mm": 0.030296983718906254,
+            "mean_chip_thickness_mm": 0.01723654174235862,
+            "radial_chip_thinning_enabled": false,
+            "radial_feed_multiplier": 1.0
+          },
+          "feed_mm_min": 391.42737428732914,
+          "limiting_constraints": [
+            "deflection",
+            "rpm",
+            "power"
+          ],
+          "mrr_cm3_min": 3.110502887385139,
+          "peak_cutting_force_n": 142.23551649365118,
+          "plunge_mm_min": 130.47579142910973,
+          "power_kw": 0.07334079101839838,
+          "radial_chip_thinning_factor": 1.0,
+          "recommendation_diagnostics": {
+            "bound_proximity_fraction": 0.02,
+            "fixed_variables": [],
+            "global_optimality_proven": false,
+            "limits": {
+              "chipload_mm": {
+                "fixed": false,
+                "lower": 0.01,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 0.06,
+                "value": 0.03261898766287376
+              },
+              "deflection": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 0.0254,
+                "value": 0.0253999744671155
+              },
+              "doc_mm": {
+                "fixed": false,
+                "lower": 0.5,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 4.0,
+                "value": 3.976228076792083
+              },
+              "doc_vs_flute_length": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 19,
+                "value": 3.976228076792083
+              },
+              "doc_vs_stickout": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 25,
+                "value": 3.976228076792083
+              },
+              "feed": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "mm/min",
+                "upper": 6000.0,
+                "value": 391.42737428732914
+              },
+              "power": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "kW",
+                "upper": 0.6714,
+                "value": 0.07334079101839838
+              },
+              "rpm": {
+                "fixed": false,
+                "lower": 75.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "machine",
+                "unit": "rpm",
+                "upper": 4000.0,
+                "value": 3999.995118720821
+              },
+              "surface_speed_m_min": {
+                "fixed": false,
+                "lower": 40.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "m/min",
+                "upper": 80.0,
+                "value": 79.7963560239891
+              },
+              "torque": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine_at_recommended_rpm",
+                "unit": "N m",
+                "upper": 1.6028513878697548,
+                "value": 0.17508845497662417
+              },
+              "woc_mm": {
+                "fixed": false,
+                "lower": 0.2,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 2.0,
+                "value": 1.9985182875504335
+              },
+              "woc_vs_tool": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 6.35,
+                "value": 1.9985182875504335
+              }
+            },
+            "objective": "maximize_mrr",
+            "optimized_variables": [
+              "surface_speed_m_min",
+              "chipload_mm",
+              "woc_mm",
+              "doc_mm"
+            ],
+            "phase_feed_basis": {
+              "cutting": "steady_cut_model",
+              "lead_in_out": "not_modeled",
+              "plunge": "strategy_scaled_heuristic",
+              "ramp": "not_modeled"
+            },
+            "scope": "steady_cut_only",
+            "search_method": "boundary_seeded_multistart_simplex"
+          },
+          "rpm": 3999.995118720821,
+          "score": -3.110502887385139,
+          "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
+          "spindle_range": null,
+          "surface_diagnostics": {
+            "feed_mark_height_mm": 4.18896990610516e-05,
+            "max_cusp_height_mm": 4.18896990610516e-05,
+            "relative_tool_life": 0.06314045802519623,
+            "stepover_scallop_height_mm": null,
+            "taylor_exponent": 0.25
+          },
+          "surface_speed_m_min": 79.7963560239891,
+          "thrust_force_n": null,
+          "tool_engagement_angle_deg": 68.25074124942132,
+          "torque_nm": 0.17508845497662417,
+          "valid": true,
+          "violations": {},
+          "warnings": [],
+          "woc_mm": 1.9985182875504335,
+          "workholding_diagnostics": {
+            "applied": false,
+            "mode": "normal"
+          }
+        }
+      },
+      "id": "optimizer-seed-1",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.06,
+            "minimum": 0.01
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 4.0,
+            "minimum": 0.5
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": null,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 80.0,
+            "minimum": 40.0
+          },
+          "woc_mm": {
+            "maximum": 2.0,
+            "minimum": 0.2
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": 1,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "normal"
+      },
+      "kind": "recommend_cut"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "adjusted_chipload_mm": 0.03261898766287376,
+          "available_torque_nm": 1.6028513878697548,
+          "axial_chip_thinning_factor": 1.0,
+          "bending_stress_mpa": 188.0050373138936,
+          "chipload_mm": 0.03261898766287376,
+          "constraint_utilization": {
+            "deflection": 0.9999989947683269,
+            "feed": 0.06523789571455486,
+            "power": 0.10923561367053676,
+            "rpm": 0.9999987796802053,
+            "torque": 0.10923561367053675
+          },
+          "cutting_force_n": 55.145970071377704,
+          "deflection_mm": 0.0253999744671155,
+          "doc_mm": 3.976228076792083,
+          "effective_diameter_mm": 6.35,
+          "feed_correction_factor": 1.0,
+          "feed_diagnostics": {
+            "axial_feed_multiplier": 1.0,
+            "feed_per_revolution_mm": 0.09785696298862127,
+            "feed_per_tooth_mm": 0.03261898766287376,
+            "max_chip_thickness_mm": 0.030296983718906254,
+            "mean_chip_thickness_mm": 0.01723654174235862,
+            "radial_chip_thinning_enabled": false,
+            "radial_feed_multiplier": 1.0
+          },
+          "feed_mm_min": 391.42737428732914,
+          "limiting_constraints": [
+            "deflection",
+            "rpm",
+            "power"
+          ],
+          "mrr_cm3_min": 3.110502887385139,
+          "peak_cutting_force_n": 142.23551649365118,
+          "plunge_mm_min": 130.47579142910973,
+          "power_kw": 0.07334079101839838,
+          "radial_chip_thinning_factor": 1.0,
+          "recommendation_diagnostics": {
+            "bound_proximity_fraction": 0.02,
+            "fixed_variables": [],
+            "global_optimality_proven": false,
+            "limits": {
+              "chipload_mm": {
+                "fixed": false,
+                "lower": 0.01,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 0.06,
+                "value": 0.03261898766287376
+              },
+              "deflection": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 0.0254,
+                "value": 0.0253999744671155
+              },
+              "doc_mm": {
+                "fixed": false,
+                "lower": 0.5,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 4.0,
+                "value": 3.976228076792083
+              },
+              "doc_vs_flute_length": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 19,
+                "value": 3.976228076792083
+              },
+              "doc_vs_stickout": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 25,
+                "value": 3.976228076792083
+              },
+              "feed": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "mm/min",
+                "upper": 6000.0,
+                "value": 391.42737428732914
+              },
+              "power": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "kW",
+                "upper": 0.6714,
+                "value": 0.07334079101839838
+              },
+              "rpm": {
+                "fixed": false,
+                "lower": 75.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "machine",
+                "unit": "rpm",
+                "upper": 4000.0,
+                "value": 3999.995118720821
+              },
+              "surface_speed_m_min": {
+                "fixed": false,
+                "lower": 40.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "m/min",
+                "upper": 80.0,
+                "value": 79.7963560239891
+              },
+              "torque": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine_at_recommended_rpm",
+                "unit": "N m",
+                "upper": 1.6028513878697548,
+                "value": 0.17508845497662417
+              },
+              "woc_mm": {
+                "fixed": false,
+                "lower": 0.2,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 2.0,
+                "value": 1.9985182875504335
+              },
+              "woc_vs_tool": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 6.35,
+                "value": 1.9985182875504335
+              }
+            },
+            "objective": "maximize_mrr",
+            "optimized_variables": [
+              "surface_speed_m_min",
+              "chipload_mm",
+              "woc_mm",
+              "doc_mm"
+            ],
+            "phase_feed_basis": {
+              "cutting": "steady_cut_model",
+              "lead_in_out": "not_modeled",
+              "plunge": "strategy_scaled_heuristic",
+              "ramp": "not_modeled"
+            },
+            "scope": "steady_cut_only",
+            "search_method": "boundary_seeded_multistart_simplex"
+          },
+          "rpm": 3999.995118720821,
+          "score": -3.110502887385139,
+          "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
+          "spindle_range": null,
+          "surface_diagnostics": {
+            "feed_mark_height_mm": 4.18896990610516e-05,
+            "max_cusp_height_mm": 4.18896990610516e-05,
+            "relative_tool_life": 0.06314045802519623,
+            "stepover_scallop_height_mm": null,
+            "taylor_exponent": 0.25
+          },
+          "surface_speed_m_min": 79.7963560239891,
+          "thrust_force_n": null,
+          "tool_engagement_angle_deg": 68.25074124942132,
+          "torque_nm": 0.17508845497662417,
+          "valid": true,
+          "violations": {},
+          "warnings": [],
+          "woc_mm": 1.9985182875504335,
+          "workholding_diagnostics": {
+            "applied": false,
+            "mode": "normal"
+          }
+        }
+      },
+      "id": "optimizer-seed--7",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.06,
+            "minimum": 0.01
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 4.0,
+            "minimum": 0.5
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": null,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 80.0,
+            "minimum": 40.0
+          },
+          "woc_mm": {
+            "maximum": 2.0,
+            "minimum": 0.2
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": -7,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "normal"
+      },
+      "kind": "recommend_cut"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "adjusted_chipload_mm": 0.03261898766287376,
+          "available_torque_nm": 1.6028513878697548,
+          "axial_chip_thinning_factor": 1.0,
+          "bending_stress_mpa": 188.0050373138936,
+          "chipload_mm": 0.03261898766287376,
+          "constraint_utilization": {
+            "deflection": 0.9999989947683269,
+            "feed": 0.06523789571455486,
+            "power": 0.10923561367053676,
+            "rpm": 0.9999987796802053,
+            "torque": 0.10923561367053675
+          },
+          "cutting_force_n": 55.145970071377704,
+          "deflection_mm": 0.0253999744671155,
+          "doc_mm": 3.976228076792083,
+          "effective_diameter_mm": 6.35,
+          "feed_correction_factor": 1.0,
+          "feed_diagnostics": {
+            "axial_feed_multiplier": 1.0,
+            "feed_per_revolution_mm": 0.09785696298862127,
+            "feed_per_tooth_mm": 0.03261898766287376,
+            "max_chip_thickness_mm": 0.030296983718906254,
+            "mean_chip_thickness_mm": 0.01723654174235862,
+            "radial_chip_thinning_enabled": false,
+            "radial_feed_multiplier": 1.0
+          },
+          "feed_mm_min": 391.42737428732914,
+          "limiting_constraints": [
+            "deflection",
+            "rpm",
+            "power"
+          ],
+          "mrr_cm3_min": 3.110502887385139,
+          "peak_cutting_force_n": 142.23551649365118,
+          "plunge_mm_min": 130.47579142910973,
+          "power_kw": 0.07334079101839838,
+          "radial_chip_thinning_factor": 1.0,
+          "recommendation_diagnostics": {
+            "bound_proximity_fraction": 0.02,
+            "fixed_variables": [],
+            "global_optimality_proven": false,
+            "limits": {
+              "chipload_mm": {
+                "fixed": false,
+                "lower": 0.01,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 0.06,
+                "value": 0.03261898766287376
+              },
+              "deflection": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 0.0254,
+                "value": 0.0253999744671155
+              },
+              "doc_mm": {
+                "fixed": false,
+                "lower": 0.5,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 4.0,
+                "value": 3.976228076792083
+              },
+              "doc_vs_flute_length": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 19,
+                "value": 3.976228076792083
+              },
+              "doc_vs_stickout": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 25,
+                "value": 3.976228076792083
+              },
+              "feed": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "mm/min",
+                "upper": 6000.0,
+                "value": 391.42737428732914
+              },
+              "power": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "kW",
+                "upper": 0.6714,
+                "value": 0.07334079101839838
+              },
+              "rpm": {
+                "fixed": false,
+                "lower": 75.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "machine",
+                "unit": "rpm",
+                "upper": 4000.0,
+                "value": 3999.995118720821
+              },
+              "surface_speed_m_min": {
+                "fixed": false,
+                "lower": 40.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "m/min",
+                "upper": 80.0,
+                "value": 79.7963560239891
+              },
+              "torque": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine_at_recommended_rpm",
+                "unit": "N m",
+                "upper": 1.6028513878697548,
+                "value": 0.17508845497662417
+              },
+              "woc_mm": {
+                "fixed": false,
+                "lower": 0.2,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 2.0,
+                "value": 1.9985182875504335
+              },
+              "woc_vs_tool": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 6.35,
+                "value": 1.9985182875504335
+              }
+            },
+            "objective": "maximize_mrr",
+            "optimized_variables": [
+              "surface_speed_m_min",
+              "chipload_mm",
+              "woc_mm",
+              "doc_mm"
+            ],
+            "phase_feed_basis": {
+              "cutting": "steady_cut_model",
+              "lead_in_out": "not_modeled",
+              "plunge": "strategy_scaled_heuristic",
+              "ramp": "not_modeled"
+            },
+            "scope": "steady_cut_only",
+            "search_method": "boundary_seeded_multistart_simplex"
+          },
+          "rpm": 3999.995118720821,
+          "score": -3.110502887385139,
+          "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
+          "spindle_range": null,
+          "surface_diagnostics": {
+            "feed_mark_height_mm": 4.18896990610516e-05,
+            "max_cusp_height_mm": 4.18896990610516e-05,
+            "relative_tool_life": 0.06314045802519623,
+            "stepover_scallop_height_mm": null,
+            "taylor_exponent": 0.25
+          },
+          "surface_speed_m_min": 79.7963560239891,
+          "thrust_force_n": null,
+          "tool_engagement_angle_deg": 68.25074124942132,
+          "torque_nm": 0.17508845497662417,
+          "valid": true,
+          "violations": {},
+          "warnings": [],
+          "woc_mm": 1.9985182875504335,
+          "workholding_diagnostics": {
+            "applied": false,
+            "mode": "normal"
+          }
+        }
+      },
+      "id": "optimizer-seed-4294967297",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.06,
+            "minimum": 0.01
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 4.0,
+            "minimum": 0.5
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": null,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 80.0,
+            "minimum": 40.0
+          },
+          "woc_mm": {
+            "maximum": 2.0,
+            "minimum": 0.2
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": 4294967297,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "normal"
+      },
+      "kind": "recommend_cut"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "adjusted_chipload_mm": 0.0217671551075427,
+          "available_torque_nm": 2.1316950000000006,
+          "axial_chip_thinning_factor": 1.0,
+          "bending_stress_mpa": 112.0656009053364,
+          "chipload_mm": 0.0217671551075427,
+          "constraint_utilization": {
+            "cutting_force": 0.9073700088638789,
+            "deflection": 0.9999973997385012,
+            "feed": 0.6671062000037236,
+            "power": 0.04475708057267467,
+            "rpm": 1.0,
+            "torque": 0.044757080572674655
+          },
+          "cutting_force_n": 30.04990389649377,
+          "deflection_mm": 0.015239899765010754,
+          "doc_mm": 3.246039100313804,
+          "effective_diameter_mm": 6.35,
+          "feed_correction_factor": 1.0,
+          "feed_diagnostics": {
+            "axial_feed_multiplier": 1.0,
+            "feed_per_revolution_mm": 0.0653014653226281,
+            "feed_per_tooth_mm": 0.0217671551075427,
+            "max_chip_thickness_mm": 0.020219101407165062,
+            "mean_chip_thickness_mm": 0.011503531436971911,
+            "radial_chip_thinning_enabled": false,
+            "radial_feed_multiplier": 1.0
+          },
+          "feed_mm_min": 196.40411333367405,
+          "limiting_constraints": [
+            "rpm",
+            "deflection",
+            "cutting_force"
+          ],
+          "mrr_cm3_min": 1.274465567357212,
+          "peak_cutting_force_n": 83.00209283319822,
+          "plunge_mm_min": 65.46803777789135,
+          "power_kw": 0.03004990389649377,
+          "radial_chip_thinning_factor": 1.0,
+          "recommendation_diagnostics": {
+            "bound_proximity_fraction": 0.02,
+            "fixed_variables": [
+              "surface_speed_m_min"
+            ],
+            "global_optimality_proven": false,
+            "limits": {
+              "chipload_mm": {
+                "fixed": false,
+                "lower": 0.01,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 0.06,
+                "value": 0.0217671551075427
+              },
+              "cutting_force": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "N",
+                "upper": 33.11758555268909,
+                "value": 30.04990389649377
+              },
+              "deflection": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 0.015239939392838402,
+                "value": 0.015239899765010754
+              },
+              "doc_mm": {
+                "fixed": false,
+                "lower": 0.5,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 4.0,
+                "value": 3.246039100313804
+              },
+              "doc_vs_flute_length": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 19,
+                "value": 3.246039100313804
+              },
+              "doc_vs_stickout": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 25,
+                "value": 3.246039100313804
+              },
+              "feed": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "mm/min",
+                "upper": 294.41206412498906,
+                "value": 196.40411333367405
+              },
+              "power": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "kW",
+                "upper": 0.6714,
+                "value": 0.03004990389649377
+              },
+              "rpm": {
+                "fixed": false,
+                "lower": 75.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "machine",
+                "unit": "rpm",
+                "upper": 3007.652467878337,
+                "value": 3007.652467878337
+              },
+              "surface_speed_m_min": {
+                "fixed": true,
+                "lower": 60.0,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "m/min",
+                "upper": 60.0,
+                "value": 60.0
+              },
+              "torque": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine_at_recommended_rpm",
+                "unit": "N m",
+                "upper": 2.1316950000000006,
+                "value": 0.09540844487136772
+              },
+              "woc_mm": {
+                "fixed": false,
+                "lower": 0.2,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 2.0,
+                "value": 1.9990505698975007
+              },
+              "woc_vs_tool": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 6.35,
+                "value": 1.9990505698975007
+              }
+            },
+            "objective": "maximize_mrr",
+            "optimized_variables": [
+              "chipload_mm",
+              "woc_mm",
+              "doc_mm"
+            ],
+            "phase_feed_basis": {
+              "cutting": "steady_cut_model",
+              "lead_in_out": "not_modeled",
+              "plunge": "strategy_scaled_heuristic",
+              "ramp": "not_modeled"
+            },
+            "scope": "steady_cut_only",
+            "search_method": "boundary_seeded_multistart_simplex"
+          },
+          "rpm": 3007.652467878337,
+          "score": -1.274465567357212,
+          "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
+          "spindle_range": null,
+          "surface_diagnostics": {
+            "feed_mark_height_mm": 1.8653899270701666e-05,
+            "max_cusp_height_mm": 1.8653899270701666e-05,
+            "relative_tool_life": 1.0,
+            "stepover_scallop_height_mm": null,
+            "taylor_exponent": 0.25
+          },
+          "surface_speed_m_min": 60.0,
+          "thrust_force_n": null,
+          "tool_engagement_angle_deg": 68.26108257991508,
+          "torque_nm": 0.09540844487136772,
+          "valid": true,
+          "violations": {},
+          "warnings": [],
+          "woc_mm": 1.9990505698975007,
+          "workholding_diagnostics": {
+            "applied": true,
+            "baseline": {
+              "cutting_force_n": 55.195975921148495,
+              "deflection_mm": 0.025399898988064003,
+              "doc_mm": 3.9998184065120217,
+              "feed_mm_min": 294.41206412498906,
+              "mrr_cm3_min": 2.340951605385648,
+              "rpm": 3007.652467878337,
+              "woc_mm": 1.9879092697510279
+            },
+            "deflection_ratio": 0.5999984398431008,
+            "force_budget_fraction": 0.6,
+            "force_ratio": 0.5444220053183273,
+            "max_cutting_force_n": 33.11758555268909,
+            "max_deflection_mm": 0.015239939392838402,
+            "max_feed_mm_min": 294.41206412498906,
+            "max_rpm": 3007.652467878337,
+            "mode": "gentle",
+            "mrr_ratio": 0.5444220053183273,
+            "scope": "steady_milling_only",
+            "workholding_capacity_verified": false
+          }
+        }
+      },
+      "id": "workholding-gentle",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.06,
+            "minimum": 0.01
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 4.0,
+            "minimum": 0.5
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": null,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 60.0,
+            "minimum": 60.0
+          },
+          "woc_mm": {
+            "maximum": 2.0,
+            "minimum": 0.2
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": 0,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "gentle"
+      },
+      "kind": "recommend_cut"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "adjusted_chipload_mm": 0.024634767749883563,
+          "available_torque_nm": 2.1316950000000006,
+          "axial_chip_thinning_factor": 1.0,
+          "bending_stress_mpa": 64.3517383426941,
+          "chipload_mm": 0.024634767749883563,
+          "constraint_utilization": {
+            "cutting_force": 0.7438928692001824,
+            "deflection": 0.9999947735958862,
+            "feed": 0.7549910045849049,
+            "power": 0.021404472019214426,
+            "rpm": 1.0,
+            "torque": 0.02140447201921442
+          },
+          "cutting_force_n": 14.370962513700565,
+          "deflection_mm": 0.008889918183274604,
+          "doc_mm": 1.3711890329833405,
+          "effective_diameter_mm": 6.35,
+          "feed_correction_factor": 1.0,
+          "feed_diagnostics": {
+            "axial_feed_multiplier": 1.0,
+            "feed_per_revolution_mm": 0.0739043032496507,
+            "feed_per_tooth_mm": 0.024634767749883563,
+            "max_chip_thickness_mm": 0.02288494259545742,
+            "mean_chip_thickness_mm": 0.013020979880702643,
+            "radial_chip_thinning_enabled": false,
+            "radial_feed_multiplier": 1.0
+          },
+          "feed_mm_min": 222.27846005564092,
+          "limiting_constraints": [
+            "rpm",
+            "deflection",
+            "feed"
+          ],
+          "mrr_cm3_min": 0.6094960222361859,
+          "peak_cutting_force_n": 45.222908347719866,
+          "plunge_mm_min": 74.09282001854697,
+          "power_kw": 0.014370962513700566,
+          "radial_chip_thinning_factor": 1.0,
+          "recommendation_diagnostics": {
+            "bound_proximity_fraction": 0.02,
+            "fixed_variables": [
+              "surface_speed_m_min"
+            ],
+            "global_optimality_proven": false,
+            "limits": {
+              "chipload_mm": {
+                "fixed": false,
+                "lower": 0.01,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 0.06,
+                "value": 0.024634767749883563
+              },
+              "cutting_force": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "N",
+                "upper": 19.31859157240197,
+                "value": 14.370962513700565
+              },
+              "deflection": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 0.008889964645822401,
+                "value": 0.008889918183274604
+              },
+              "doc_mm": {
+                "fixed": false,
+                "lower": 0.5,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "mm",
+                "upper": 4.0,
+                "value": 1.3711890329833405
+              },
+              "doc_vs_flute_length": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 19,
+                "value": 1.3711890329833405
+              },
+              "doc_vs_stickout": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 25,
+                "value": 1.3711890329833405
+              },
+              "feed": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "mm/min",
+                "upper": 294.41206412498906,
+                "value": 222.27846005564092
+              },
+              "power": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine",
+                "unit": "kW",
+                "upper": 0.6714,
+                "value": 0.014370962513700566
+              },
+              "rpm": {
+                "fixed": false,
+                "lower": 75.0,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "machine",
+                "unit": "rpm",
+                "upper": 3007.652467878337,
+                "value": 3007.652467878337
+              },
+              "surface_speed_m_min": {
+                "fixed": true,
+                "lower": 60.0,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "request",
+                "unit": "m/min",
+                "upper": 60.0,
+                "value": 60.0
+              },
+              "torque": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "machine_at_recommended_rpm",
+                "unit": "N m",
+                "upper": 2.1316950000000006,
+                "value": 0.045627805980999296
+              },
+              "woc_mm": {
+                "fixed": false,
+                "lower": 0.2,
+                "near_lower_bound": false,
+                "near_upper_bound": true,
+                "source": "request",
+                "unit": "mm",
+                "upper": 2.0,
+                "value": 1.9997521171899988
+              },
+              "woc_vs_tool": {
+                "fixed": false,
+                "lower": null,
+                "near_lower_bound": false,
+                "near_upper_bound": false,
+                "source": "tool",
+                "unit": "mm",
+                "upper": 6.35,
+                "value": 1.9997521171899988
+              }
+            },
+            "objective": "maximize_mrr",
+            "optimized_variables": [
+              "chipload_mm",
+              "woc_mm",
+              "doc_mm"
+            ],
+            "phase_feed_basis": {
+              "cutting": "steady_cut_model",
+              "lead_in_out": "not_modeled",
+              "plunge": "strategy_scaled_heuristic",
+              "ramp": "not_modeled"
+            },
+            "scope": "steady_cut_only",
+            "search_method": "boundary_seeded_multistart_simplex"
+          },
+          "rpm": 3007.652467878337,
+          "score": -0.6094960222361859,
+          "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
+          "spindle_range": null,
+          "surface_diagnostics": {
+            "feed_mark_height_mm": 2.3892589846090683e-05,
+            "max_cusp_height_mm": 2.3892589846090683e-05,
+            "relative_tool_life": 1.0,
+            "stepover_scallop_height_mm": null,
+            "taylor_exponent": 0.25
+          },
+          "surface_speed_m_min": 60.0,
+          "thrust_force_n": null,
+          "tool_engagement_angle_deg": 68.27471130045458,
+          "torque_nm": 0.045627805980999296,
+          "valid": true,
+          "violations": {},
+          "warnings": [],
+          "woc_mm": 1.9997521171899988,
+          "workholding_diagnostics": {
+            "applied": true,
+            "baseline": {
+              "cutting_force_n": 55.195975921148495,
+              "deflection_mm": 0.025399898988064003,
+              "doc_mm": 3.9998184065120217,
+              "feed_mm_min": 294.41206412498906,
+              "mrr_cm3_min": 2.340951605385648,
+              "rpm": 3007.652467878337,
+              "woc_mm": 1.9879092697510279
+            },
+            "deflection_ratio": 0.34999817075856016,
+            "force_budget_fraction": 0.35,
+            "force_ratio": 0.2603625042200638,
+            "max_cutting_force_n": 19.31859157240197,
+            "max_deflection_mm": 0.008889964645822401,
+            "max_feed_mm_min": 294.41206412498906,
+            "max_rpm": 3007.652467878337,
+            "mode": "very_gentle",
+            "mrr_ratio": 0.26036250422006385,
+            "scope": "steady_milling_only",
+            "workholding_capacity_verified": false
+          }
+        }
+      },
+      "id": "workholding-very_gentle",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.06,
+            "minimum": 0.01
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 4.0,
+            "minimum": 0.5
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": null,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 60.0,
+            "minimum": 60.0
+          },
+          "woc_mm": {
+            "maximum": 2.0,
+            "minimum": 0.2
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": 0,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "very_gentle"
+      },
+      "kind": "recommend_cut"
+    },
+    {
+      "expected": {
+        "error": {
+          "best_attempt": {
+            "adjusted_chipload_mm": 0.01,
+            "available_torque_nm": 2.1316950000000006,
+            "axial_chip_thinning_factor": 1.0,
+            "bending_stress_mpa": 3.387881121196879,
+            "chipload_mm": 0.01,
+            "constraint_utilization": {
+              "deflection": 471.2002923224152,
+              "feed": 0.015038262339391685,
+              "power": 0.00031687104136969866,
+              "rpm": 0.7519131169695843,
+              "torque": 0.0003168710413696986
+            },
+            "cutting_force_n": 0.21274721717561568,
+            "deflection_mm": 0.00047120029232241515,
+            "doc_mm": 0.5,
+            "effective_diameter_mm": 6.35,
+            "feed_correction_factor": 1.0,
+            "feed_diagnostics": {
+              "axial_feed_multiplier": 1.0,
+              "feed_per_revolution_mm": 0.03,
+              "feed_per_tooth_mm": 0.01,
+              "max_chip_thickness_mm": 0.003493082364223439,
+              "mean_chip_thickness_mm": 0.0017653124310612232,
+              "radial_chip_thinning_enabled": false,
+              "radial_feed_multiplier": 1.0
+            },
+            "feed_mm_min": 90.22957403635012,
+            "limiting_constraints": [
+              "deflection",
+              "rpm",
+              "feed"
+            ],
+            "mrr_cm3_min": 0.00902295740363501,
+            "peak_cutting_force_n": 2.3255084501895116,
+            "plunge_mm_min": 30.07652467878337,
+            "power_kw": 0.00021274721717561568,
+            "radial_chip_thinning_factor": 1.0,
+            "recommendation_diagnostics": null,
+            "rpm": 3007.652467878337,
+            "score": 472.2002913224152,
+            "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
+            "spindle_range": null,
+            "surface_diagnostics": {
+              "feed_mark_height_mm": 3.937007874015748e-06,
+              "max_cusp_height_mm": 3.937007874015748e-06,
+              "relative_tool_life": 1.0,
+              "stepover_scallop_height_mm": null,
+              "taylor_exponent": 0.25
+            },
+            "surface_speed_m_min": 60.0,
+            "thrust_force_n": null,
+            "tool_engagement_angle_deg": 20.445009608210444,
+            "torque_nm": 0.0006754724145325799,
+            "valid": false,
+            "violations": {
+              "deflection_max": 471.2002913224152
+            },
+            "warnings": [
+              "Actual maximum chip thickness 0.0035 mm is below the chipload range minimum 0.0100 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
+            ],
+            "woc_mm": 0.2,
+            "workholding_diagnostics": null
+          },
+          "message": "no valid cut found for the requested machine/tool/material envelope; closest evaluated candidate violates: deflection_max",
+          "type": "NoValidCutError"
+        },
+        "ok": false
+      },
+      "id": "optimizer-no-feasible-best-attempt",
+      "input": {
+        "constraints": {
+          "adaptive": false,
+          "chipload_mm": {
+            "maximum": 0.06,
+            "minimum": 0.01
+          },
+          "deflection_policy": "limit",
+          "doc_mm": {
+            "maximum": 4.0,
+            "minimum": 0.5
+          },
+          "max_bending_stress_mpa": null,
+          "max_cusp_height_mm": null,
+          "max_cutting_force_n": null,
+          "max_deflection_mm": 1e-12,
+          "min_relative_tool_life": null,
+          "pilot_diameter_mm": null,
+          "plunge_rate_scale": 1.0,
+          "radial_chip_thinning": null,
+          "surface_speed_m_min": {
+            "maximum": 60.0,
+            "minimum": 60.0
+          },
+          "woc_mm": {
+            "maximum": 2.0,
+            "minimum": 0.2
+          }
+        },
+        "family": {
+          "ballnose": false,
+          "description": "General-purpose flat end mills.",
+          "geometry": "flat",
+          "material_adjustments": {
+            "aluminum": {
+              "chipload_scale": 1.0,
+              "surface_speed_scale": 1.0
+            }
+          },
+          "name": "flat_endmill"
+        },
+        "initialization_tries": 16,
+        "machine": {
+          "chipload_scale": 0.9,
+          "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+          "energy_factors": [],
+          "holder_compliance_um_per_n": 0.0,
+          "max_accel_mm_s2": null,
+          "max_feed_mm_min": 6000.0,
+          "max_rpm": 4000.0,
+          "max_thrust_n": null,
+          "min_rpm": 75.0,
+          "name": "pm728vt",
+          "peak_torque_rpm": 1000.0,
+          "power_scale": 0.9,
+          "speed_ranges": [],
+          "spindle_power_kw": 0.746,
+          "surface_speed_scale": 0.9,
+          "torque_scale": 0.9
+        },
+        "material": {
+          "chip_thickness_exponent": 0.25,
+          "description": "Generic starting values derived from the original calculator tables.",
+          "name": "aluminum",
+          "tooling": {
+            "carbide": {
+              "chipload_ratio": {
+                "maximum": 0.0125,
+                "minimum": 0.0063
+              },
+              "surface_speed_m_min": {
+                "maximum": 762.0,
+                "minimum": 381.0
+              }
+            },
+            "hss": {
+              "chipload_ratio": {
+                "maximum": 0.0063,
+                "minimum": 0.0031
+              },
+              "surface_speed_m_min": {
+                "maximum": 182.9,
+                "minimum": 91.4
+              }
+            }
+          },
+          "unit_power_kw_per_cm3_min": 0.015017
+        },
+        "provenance": {},
+        "restarts": 4,
+        "seed": 0,
+        "strategy": null,
+        "tool": {
+          "ballnose": false,
+          "coating": "",
+          "corner_radius_mm": null,
+          "description": "",
+          "diameter_mm": 6.35,
+          "family": "flat_endmill",
+          "flute_length_mm": 19,
+          "flutes": 3,
+          "geometry_sources": {},
+          "helix_angle_deg": 30.0,
+          "included_angle_deg": null,
+          "manufacturer": "",
+          "material_adjustments": {},
+          "material_overrides": {},
+          "max_deflection_mm": 0.0254,
+          "modulus_gpa": null,
+          "name": "frozen carbide endmill",
+          "notes": "",
+          "product_name": "",
+          "product_url": "",
+          "shank_diameter_mm": null,
+          "shoulder_length_mm": null,
+          "source_label": "",
+          "status": "draft",
+          "stickout_mm": 25,
+          "tags": [],
+          "tip_diameter_mm": null,
+          "tool_id": null,
+          "tool_material": "carbide",
+          "tool_number": null
+        },
+        "workholding_mode": "normal"
+      },
+      "kind": "recommend_cut"
+    }
+  ],
+  "oracle": {
+    "config_root": "tests/fixtures/mill-config",
+    "generator": "scripts/generate-rust-feeds-fixtures.py",
+    "implementation": "chipwise-python",
+    "source_sha256": {
+      "mymill_feeds/__init__.py": "cb2a12fafbb60a31916c9a8adf5376c0455bdc1805974857d321c0a1cf9c6505",
+      "mymill_feeds/agent_cli.py": "45a00d3ac840b5c95c87b2e75c856dd1ecd940a7b74aa55806957cb017f91a90",
+      "mymill_feeds/baseline_cli.py": "4122dd1e446e48f16ded3452b5007a74e533472b083bcc3c2dcb3163ef2fe179",
+      "mymill_feeds/calculator.py": "ddd3016c9ea1a34114bb2e3b8327072eed930dbd16d580f15196e891bdff170d",
+      "mymill_feeds/calculator_server.py": "eadf7d573d71db335fab182977c04aee37a9ffe82a34bb7d2760dc8c104bfcaa",
+      "mymill_feeds/calibration.py": "df33a62877f5870b4ecff98b5564f2d6cabd6672e13fb6cf423dcf7b7e4f1524",
+      "mymill_feeds/cli.py": "6b3bf404e1db4b8172999613e191810cc839fe9543cf5604cd489f8d0395b33a",
+      "mymill_feeds/cutting_speed.py": "9ba64ae2b9c39523270bd3e54f992e242c9d7c26698a53cc8e836a40a0e43425",
+      "mymill_feeds/data/generic_drilling_feeds.yaml": "9988278d03b826860e3af3170de4ae51e696a47b140efbf73c861bbc22c3182a",
+      "mymill_feeds/data/generic_drilling_speeds.yaml": "c192344b6e302530314540fe75616bd3465571251ee4555199237e40384da18b",
+      "mymill_feeds/data/tapping_speeds.yaml": "b0abd8c72726098325d156cd584e5d65b19808b7c80c1e5c3a97a9d727bbdd6e",
+      "mymill_feeds/data/tools.yaml": "969acd7f194335255b6ed6292be99142f7499587ef24d481fb4bfe04de67aa18",
+      "mymill_feeds/drill_feeds.py": "78fc1126170e89a56afb14557b61d6680f3d3289832c2e1e86a5c36e1e555c12",
+      "mymill_feeds/engine.py": "4029479f43a3f25f96a698ed661a24bf0a6d9e74ecf711d6a919f9c26deea7e3",
+      "mymill_feeds/facing_limits.py": "ad7a428c683b99a7b26a4694cc17d7a0896e8fa6ab6209247e1c3cc92606e3c8",
+      "mymill_feeds/fusion_tool_types.py": "f53aa2c05aa6e405a42852092c315e1d286337f9784e8d481041f1d67ce77362",
+      "mymill_feeds/holemaking.py": "a43fe3ea2f6e920eb943c33a3d44f37c507c8f29aad0adf032584b096f157c05",
+      "mymill_feeds/job_check.py": "ed06d73d1f4830d2637f1aba3c06e3091de2d5727be567c9dcf421af1d54f39e",
+      "mymill_feeds/models.py": "c3c04a50569d06135cc77688300e32e9a489bac85997771d1d0cc9f82eba7488",
+      "mymill_feeds/operation_modes.py": "d897cb7902f58e86afa499b0e30e6c0a56d791d592297ebd7949b9a07d5ae403",
+      "mymill_feeds/package_files.py": "c7c83aff3783bca6969a1c83c45db2c0f1ecdd8522e9781f5cf54b76f414c3c0",
+      "mymill_feeds/panel_cli.py": "cb47829aab733cfd0c86f9cade928da4380bc35778a0e49fbcf02d5e2e84f1d8",
+      "mymill_feeds/parallel.py": "acab5e49706f0a87d89ce95e1c38cb57e5c7a0fe8475aed7126b512ba1571fa7",
+      "mymill_feeds/path_feed.py": "320e9db17f60115e6cc24b0fd6de46dac732e8a12b8cef048edee225cb27cd79",
+      "mymill_feeds/profiles.py": "0afe4e8a8b7cf5de90aab7fc07b7eac58f57bc66d856d6eafcbab4125e083f49",
+      "mymill_feeds/profiles/machines/pm728vt.yaml": "170b166bbe01c53acc5749a3f9bcc40c2dbc14b96d4b27292c3ed0785e4e2c73",
+      "mymill_feeds/profiles/machines/tormach_770.yaml": "8ee1a780a4e2b49a2cb557a83ebe9e84f720444d47219f1ae95f84982c0b3be7",
+      "mymill_feeds/profiles/materials/a36_hot_rolled.yaml": "5fdcd4b2c2f64c382f45f4ee4dc1b9c760e5cbfb9ceb3d8c083354febdf5ded5",
+      "mymill_feeds/profiles/materials/acetal.yaml": "5d68550820b1062523ee7d8d7c34e923a3a5f1a512f2623cd5300eb9c34656de",
+      "mymill_feeds/profiles/materials/aluminum.yaml": "a6f985c5d627f8a360e70e764399c041a39d1853bbb9793db80e2bec31e6cc08",
+      "mymill_feeds/profiles/materials/aluminum_cast_high_silicon.yaml": "daba4e71ff270bc61f726b5ae7c69b3ff69ed7cd2898483f040d1b7bb4ffb890",
+      "mymill_feeds/profiles/materials/brass.yaml": "71c05dbe456d6335ca679a7b92e18e5c3fb5e9cf409bda9c9907029c1ca06cf2",
+      "mymill_feeds/profiles/materials/cast_iron.yaml": "69f4e134b9ebaf18b096e287acec3ed43dbe73211e483c415e4880888f326455",
+      "mymill_feeds/profiles/materials/machinable_wax.yaml": "aff802e2ac8f8ea914526704e7888c6aa52f086a3ac06549606479bab2827f0e",
+      "mymill_feeds/profiles/materials/stainless_steel.yaml": "d31f498a485cb0d19d3139996d9be4e914452be979779ff10c2c99490066c902",
+      "mymill_feeds/profiles/materials/steel_1018.yaml": "4a9385b23d94aab12d18598e41a7dc6530d70b972db2a4b2825499fcd621be59",
+      "mymill_feeds/profiles/materials/steel_4140.yaml": "5b51fc79da8e0408ae6456f8817ed5ab9af83d892fc4ba545262a0c8d1bf2065",
+      "mymill_feeds/profiles/materials/titanium.yaml": "700614590ee82e5735ef1127f1f735a950a5c8595d01c1812c540c9e6f074e20",
+      "mymill_feeds/profiles/strategies/adaptive_roughing.yaml": "85ec6d2c2a2fedc5797129b8a292928660213e0316b86de0b80169bc9750a791",
+      "mymill_feeds/profiles/strategies/facing.yaml": "54dafb4db30154aca3dfabecb09f11504962b53936129b30f06c5516590e206c",
+      "mymill_feeds/profiles/strategies/pocket_finishing.yaml": "eb1a68b7c40e1aad50fec6038b0e7a0d3ac1db90d3a85b794770edfeb34f8f54",
+      "mymill_feeds/profiles/strategies/profile_finishing.yaml": "bb1898ada72f80bb7196ed74bd1fd1ed36f2520574d4beea25cc8ab54cafbaf4",
+      "mymill_feeds/profiles/strategies/slotting.yaml": "4ae614732616167e6c1c888574ce2d39e3304ebced44c68f84275eff3f43f13f",
+      "mymill_feeds/profiles/strategies/standard.yaml": "5a9dc3f29e95d0621e5616025a3c6b9680d9bef7169eb9ccb86d0904556fdd23",
+      "mymill_feeds/profiles/tool_families/ball_endmill.yaml": "5b18c155c5897d24041e92bc8ab71145df24de5e6750078e618b187340793da1",
+      "mymill_feeds/profiles/tool_families/bullnose_endmill.yaml": "f8a5f0721aa7fd57ab828406b6bb43bd1599b15855b5f40b990b9f29fb8f0264",
+      "mymill_feeds/profiles/tool_families/chamfer_mill.yaml": "cc81b205eb4fc58562f0734ac1bbfc1888f87d5d53d725e2915ced90600c7b6f",
+      "mymill_feeds/profiles/tool_families/drill.yaml": "f22226ca3ad6928ef2ecdac09d07303e5e0db74a581f2edbcfbfe1d5616a2a0c",
+      "mymill_feeds/profiles/tool_families/face_mill.yaml": "3646a74488e35e98bca6ec3bf55d2ef2200109816cd9908d45ac70d32b862e87",
+      "mymill_feeds/profiles/tool_families/flat_endmill.yaml": "d24eb3794d33a34bab8b71f8cc0175f853476d44b09f68016821223108f6b77b",
+      "mymill_feeds/profiles/tool_families/single_flute_endmill.yaml": "613ddc14a9f42ffb86de785a0ed05869d306e49be82cd476597d2ab7858c0925",
+      "mymill_feeds/profiles/tool_families/spot_drill.yaml": "f7276ac322133c44c45f811b85c9ae22adb2dd907f763c10dc2439aa8ae63da6",
+      "mymill_feeds/profiles/tools/hss_3_8_3fl.yaml": "01c587995a54980e27d9d9bd36549f9034b3bf5438889b79955d08be1490f905",
+      "mymill_feeds/ramp_feed.py": "3031794168d22758570bc6c097e528b41169a7d1a1c3372afddb1d840b225651",
+      "mymill_feeds/recipe_cli.py": "ac5ebb0d8eb6b30abf24502dcdc55e5fb7af428f1365e5c30872479ee85046af",
+      "mymill_feeds/repository.py": "77a9a14037925ff446934e9e06fc35e9ca28cbd2f9ba93ed93582ad1167c9385",
+      "mymill_feeds/session.py": "a8e2100c6e23284daa07d5799a1751adcc1cbfb35c1b76fe0b60c93a10e391c4",
+      "mymill_feeds/tool_values.py": "aca1d4950a6adce1ed1ef55c4bf5312993bcf12f98800d0838437381b14351a2",
+      "mymill_feeds/tui.py": "b4de64fbee7a73a7bd5d93fb25135b144cd10f7104adeea87601d7e05e417ae5",
+      "mymill_feeds/workspace_cli.py": "06cd43b054684ff7871e93060b694309b2a1894a143d7c2cec3bb98c1e07152d",
+      "scripts/generate-rust-feeds-fixtures.py": "636427d9af32dc80256870b14870ff95e83a67e9f5351c1293e9d9dab056b9dd",
+      "tests/fixtures/mill-config/.mymill-feeds-session.yaml": "29fb600177e2d1ded9f1c8a4e938adf120feaba2f903710b4dde23ea24d9a940",
+      "tests/fixtures/mill-config/mymill_feeds/data/mymill_calibration.yaml": "701061a99e62927df3f6c6a9534b2611de1fc68f6c653ebc89b4aa31ca29e066",
+      "tests/fixtures/mill-config/mymill_feeds/data/tool_table_tools.yaml": "a7fb4adee4e966321dc2cf165d5566bef99ecbde5254e7c94a21a5492290ae3d",
+      "tests/fixtures/mill-config/mymill_feeds/data/tools.yaml": "e371084cd4b6b8a91aa8d803e994f125423f4ae121d6f1c5fc109fdd271ee6a5",
+      "tests/fixtures/mill-config/mymill_feeds/profiles/machines/mymill.yaml": "fe9d4cbb36505587a4d99e2ff4fbce94c3646c3bd84f7109d0c1ac255c48589a",
+      "tests/fixtures/mill-config/mymill_feeds/profiles/machines/pm728vt.yaml": "170b166bbe01c53acc5749a3f9bcc40c2dbc14b96d4b27292c3ed0785e4e2c73",
+      "tests/fixtures/mill-config/mymill_feeds/profiles/machines/tormach_770.yaml": "8ee1a780a4e2b49a2cb557a83ebe9e84f720444d47219f1ae95f84982c0b3be7"
+    },
+    "version": 1
+  },
+  "schema_version": 1,
+  "tolerances": {
+    "array_order": "exact",
+    "categorical": "exact",
+    "float_absolute": 1e-11,
+    "float_relative": 1e-09
+  }
+}

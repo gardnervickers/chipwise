@@ -1,0 +1,6 @@
+{
+  "name": "@chipwise/project",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js"
+}

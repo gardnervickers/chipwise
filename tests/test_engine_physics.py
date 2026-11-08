@@ -294,7 +294,7 @@ def test_load_at_engaged_centroid_reduces_deep_cut_deflection():
 def test_deep_adaptive_keeps_full_stepdown_with_narrow_engagement():
     from mymill_feeds.panel_cli import calculate_operation
     request = {"strategy": "adaptive2d", "aggressiveness": 50, "material": "aluminum", "machine_profile": "pm728vt",
-               "machine_limits": {}, "operation_context": {"ramp": None}, "max_doc_mm": 20.8, "max_woc_mm": 6.35,
+               "machine_limits": {}, "operation_context": {"ramp": None,"maximum_load_mm":1.29}, "max_doc_mm": 20.8, "max_woc_mm": 6.35,
                "tool": {"type": "flat end mill", "BMC": "carbide", "unit": "millimeters",
                         "geometry": {"DC": 6.35, "NOF": 3, "LCF": 26, "LB": 28, "SFDM": 6.35, "shoulder-length": 26}}}
     result = calculate_operation(request)["result"]
@@ -322,20 +322,22 @@ def test_strategy_deflection_policy_inference():
     assert StrategyProfile(name="profile_finishing", deflection_policy="report").resolved_deflection_policy == "report"
 
 
-def test_palette_keeps_operation_engagement_for_roughing():
+def test_palette_prefers_depth_and_preserves_peak_radial_engagement_for_roughing():
     from mymill_feeds.panel_cli import calculate_operation
     request = {"strategy": "adaptive2d", "aggressiveness": 50, "material": "aluminum", "machine_profile": "pm728vt",
-               "machine_limits": {}, "operation_context": {"ramp": None}, "max_doc_mm": 20.8, "max_woc_mm": 6.35,
+               "machine_limits": {}, "operation_context": {"ramp": None,"maximum_load_mm":1.29}, "max_doc_mm": 20.8, "max_woc_mm": 6.35,
                "operation_engagement": {"doc_mm": 11.44, "woc_mm": 1.29},
                "tool": {"type": "flat end mill", "BMC": "carbide", "unit": "millimeters",
                         "geometry": {"DC": 6.35, "NOF": 3, "LCF": 26, "LB": 28, "SFDM": 6.35, "shoulder-length": 26}}}
     out = calculate_operation(request)
-    assert (out["result"]["doc_mm"], out["result"]["woc_mm"]) == (11.44, 1.29)
+    assert 11.44<=out["result"]["doc_mm"]<=20.8
+    assert out["depth_preference"]["target_mm"]==20.8
+    assert out["result"]["woc_mm"]==1.29
     # Roughing holds deflection only to 4x the tool's limit.
     deflection = out["result"]["recommendation_diagnostics"]["limits"]["deflection"]
     assert deflection["upper"] == pytest.approx(4 * 0.0254) and deflection["value"] <= deflection["upper"]
-    capped = calculate_operation({**request, "max_woc_mm": 1.0})
-    assert capped["result"]["woc_mm"] == 1.0
+    with pytest.raises(ValueError,match="peak engagement.*Max WOC"):
+        calculate_operation({**request, "max_woc_mm": 1.0})
 
 
 @pytest.mark.parametrize("context,expected", [

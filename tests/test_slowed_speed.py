@@ -17,7 +17,7 @@ TOOL = ToolProfile(name="3/8 carbide", family="flat_endmill", tool_material="car
 
 def adaptive(aggressiveness):
     return {"strategy": "adaptive2d", "aggressiveness": aggressiveness, "material": "aluminum",
-            "machine_profile": "mymill", "machine_limits": {}, "operation_context": {},
+            "machine_profile": "mymill", "machine_limits": {}, "operation_context": {"maximum_load_mm":1.43},
             "tool": copy.deepcopy(KODIAK_3_8), "max_doc_mm": 19.05, "max_woc_mm": 9.525,
             "operation_engagement": {"doc_mm": 19.05, "woc_mm": 1.43}}
 

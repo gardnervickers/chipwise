@@ -126,11 +126,20 @@ def run_recipe_generator(
         restarts=restarts,
     )
     env = os.environ.copy()
+    config = {}
     local_config = repo / "fusion_addins" / "MymillRecipeGenerator" / "runtime.json"
     if local_config.is_file():
         config = json.loads(local_config.read_text())
+        repo = Path(config.get("repo", repo))
         if config.get("config_root"):
             env["FUSION_CAM_CONFIG_ROOT"] = config["config_root"]
+    env["FUSION_CAM_FEEDS_BACKEND"] = "rust"
+    env["FUSION_CAM_FEEDS_NATIVE"] = config.get("native", str(repo / "target/release/chipwise-feeds-native"))
+    env.pop("FUSION_CAM_FEEDS_NATIVE_SHA256", None)
+    if config.get("native_sha256"):
+        env["FUSION_CAM_FEEDS_NATIVE_SHA256"] = config["native_sha256"]
+    if config.get("python"):
+        command = [config["python"], "-m", "mymill_feeds.recipe_cli", *command[4:]]
     for key in (
         "PYTHONHOME",
         "PYTHONPATH",
@@ -138,6 +147,8 @@ def run_recipe_generator(
         "__PYVENV_LAUNCHER__",
     ):
         env.pop(key, None)
+    if config.get("python"):
+        env["PYTHONPATH"] = str(repo.resolve())
     env["PATH"] = ":".join(
         item
         for item in (

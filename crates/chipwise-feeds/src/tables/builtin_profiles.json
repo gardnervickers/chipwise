@@ -1,0 +1,463 @@
+{
+  "materials": {
+    "a36_hot_rolled": {
+      "chip_thickness_exponent": 0.25,
+      "description": "Conservative starting values for A36 hot rolled mild steel on lighter bench mills. Tuned to avoid crawl-feed recommendations on small HSS tools while staying meaningfully below typical aggressive carbide data.",
+      "name": "a36_hot_rolled",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.0042,
+            "minimum": 0.0019
+          },
+          "surface_speed_m_min": {
+            "maximum": 95.0,
+            "minimum": 45.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.0045,
+            "minimum": 0.0022
+          },
+          "surface_speed_m_min": {
+            "maximum": 24.0,
+            "minimum": 12.0
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.043
+    },
+    "acetal": {
+      "chip_thickness_exponent": 0.25,
+      "description": "Generic starting values for acetal, Delrin, and similar engineering plastics.",
+      "name": "acetal",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.016,
+            "minimum": 0.008
+          },
+          "surface_speed_m_min": {
+            "maximum": 610.0,
+            "minimum": 305.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.008,
+            "minimum": 0.004
+          },
+          "surface_speed_m_min": {
+            "maximum": 305.0,
+            "minimum": 152.0
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.008
+    },
+    "aluminum": {
+      "chip_thickness_exponent": 0.25,
+      "description": "Generic starting values derived from the original calculator tables.",
+      "name": "aluminum",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.0125,
+            "minimum": 0.0063
+          },
+          "surface_speed_m_min": {
+            "maximum": 762.0,
+            "minimum": 381.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.0063,
+            "minimum": 0.0031
+          },
+          "surface_speed_m_min": {
+            "maximum": 182.9,
+            "minimum": 91.4
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.015017
+    },
+    "aluminum_cast_high_silicon": {
+      "chip_thickness_exponent": 0.25,
+      "description": "High-silicon cast aluminum (A380, A390 and similar). Silicon is abrasive, so the RedLine carbide chart caps speed at 450 SFM uncoated / 560 SFM TiCN (p216) where wrought aluminum is listed above 500 SFM; HSS is not recommended (listed N/A on p220), so no HSS data is provided. Unit power is not differentiated from wrought aluminum.",
+      "name": "aluminum_cast_high_silicon",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.008,
+            "minimum": 0.006
+          },
+          "surface_speed_m_min": {
+            "maximum": 171.0,
+            "minimum": 137.0
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.015017
+    },
+    "brass": {
+      "chip_thickness_exponent": 0.25,
+      "description": "Generic starting values for free-machining brass alloys.",
+      "name": "brass",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.008,
+            "minimum": 0.004
+          },
+          "surface_speed_m_min": {
+            "maximum": 305.0,
+            "minimum": 152.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.005,
+            "minimum": 0.0025
+          },
+          "surface_speed_m_min": {
+            "maximum": 152.0,
+            "minimum": 61.0
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.023
+    },
+    "cast_iron": {
+      "chip_thickness_exponent": 0.28,
+      "description": "Generic starting values for gray cast iron and similar grades.",
+      "name": "cast_iron",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.005,
+            "minimum": 0.0025
+          },
+          "surface_speed_m_min": {
+            "maximum": 122.0,
+            "minimum": 61.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.003,
+            "minimum": 0.0015
+          },
+          "surface_speed_m_min": {
+            "maximum": 30.0,
+            "minimum": 15.0
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.038
+    },
+    "machinable_wax": {
+      "chip_thickness_exponent": 0.25,
+      "description": "Generic starting values for machinable wax and other very low-load materials.",
+      "name": "machinable_wax",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.02,
+            "minimum": 0.01
+          },
+          "surface_speed_m_min": {
+            "maximum": 762.0,
+            "minimum": 366.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.01,
+            "minimum": 0.005
+          },
+          "surface_speed_m_min": {
+            "maximum": 366.0,
+            "minimum": 183.0
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.005
+    },
+    "stainless_steel": {
+      "chip_thickness_exponent": 0.21,
+      "description": "Generic starting values for austenitic stainless steels. Unit power from kc1 = 2800 N/mm2, mc = 0.21 at 0.1 mm mean chip.",
+      "name": "stainless_steel",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.003,
+            "minimum": 0.0015
+          },
+          "surface_speed_m_min": {
+            "maximum": 61.0,
+            "minimum": 30.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.003,
+            "minimum": 0.0015
+          },
+          "surface_speed_m_min": {
+            "maximum": 15.0,
+            "minimum": 7.5
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.0757
+    },
+    "steel_1018": {
+      "chip_thickness_exponent": 0.25,
+      "description": "Low-carbon steels (1018, 1020, 12L14). Speeds and per-diameter feeds from the RedLine general-purpose carbide (p216, uncoated-AlTiN SFM) and HSS (p220, uncoated SFM) end mill charts; unit power from kc1 = 1500 N/mm2, mc = 0.25 at 0.1 mm mean chip. The a36_hot_rolled profile is intentionally more conservative for light bench mills.",
+      "name": "steel_1018",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.006,
+            "minimum": 0.004
+          },
+          "surface_speed_m_min": {
+            "maximum": 107.0,
+            "minimum": 61.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.006,
+            "minimum": 0.003
+          },
+          "surface_speed_m_min": {
+            "maximum": 61.0,
+            "minimum": 46.0
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.0444
+    },
+    "steel_4140": {
+      "chip_thickness_exponent": 0.25,
+      "description": "Medium-carbon and low-alloy steels below 32 HRC (4140 annealed or prehard, 1045, 4340, 8620). Speeds and per-diameter feeds from the RedLine general-purpose carbide (p216) and HSS (p220) end mill charts; unit power from kc1 = 1700 N/mm2, mc = 0.25 at 0.1 mm mean chip. Above 32 HRC, use explicit cutting data.",
+      "name": "steel_4140",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.006,
+            "minimum": 0.004
+          },
+          "surface_speed_m_min": {
+            "maximum": 107.0,
+            "minimum": 61.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.006,
+            "minimum": 0.003
+          },
+          "surface_speed_m_min": {
+            "maximum": 30.0,
+            "minimum": 23.0
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.0504
+    },
+    "titanium": {
+      "chip_thickness_exponent": 0.23,
+      "description": "Titanium (commercially pure and 6Al-4V share the RedLine chart rows). Carbide uses the uncoated SFM range only (p216), HSS the uncoated range (p220). Unit power is from kc1 = 1300 N/mm2, mc = 0.23 for commercially pure titanium; 6Al-4V needs more power and lower speed, so treat these as an upper bound for alloys. Use flood coolant and avoid rubbing.",
+      "name": "titanium",
+      "tooling": {
+        "carbide": {
+          "chipload_ratio": {
+            "maximum": 0.006,
+            "minimum": 0.004
+          },
+          "surface_speed_m_min": {
+            "maximum": 91.0,
+            "minimum": 61.0
+          }
+        },
+        "hss": {
+          "chipload_ratio": {
+            "maximum": 0.006,
+            "minimum": 0.003
+          },
+          "surface_speed_m_min": {
+            "maximum": 30.0,
+            "minimum": 21.0
+          }
+        }
+      },
+      "unit_power_kw_per_cm3_min": 0.0368
+    }
+  },
+  "strategies": {
+    "adaptive_roughing": {
+      "adaptive": true,
+      "chipload_scale": 1.1,
+      "deflection_policy": "report",
+      "deflection_scale": 4.0,
+      "description": "Constant-engagement roughing with chip thinning enabled and a conservative plunge rate.",
+      "name": "adaptive_roughing",
+      "plunge_rate_scale": 0.6,
+      "radial_chip_thinning": null,
+      "surface_speed_scale": 1.0
+    },
+    "facing": {
+      "adaptive": false,
+      "chipload_scale": 0.9,
+      "deflection_policy": "report",
+      "deflection_scale": 4.0,
+      "description": "Broad, shallow facing cuts with a conservative plunge recommendation.",
+      "name": "facing",
+      "plunge_rate_scale": 0.5,
+      "radial_chip_thinning": null,
+      "surface_speed_scale": 0.95
+    },
+    "pocket_finishing": {
+      "adaptive": false,
+      "chipload_scale": 0.5,
+      "deflection_policy": "limit",
+      "deflection_scale": 1.0,
+      "description": "Light finishing passes in pockets with conservative feed per tooth and plunge.",
+      "name": "pocket_finishing",
+      "plunge_rate_scale": 0.4,
+      "radial_chip_thinning": true,
+      "surface_speed_scale": 1.0
+    },
+    "profile_finishing": {
+      "adaptive": false,
+      "chipload_scale": 0.55,
+      "deflection_policy": "limit",
+      "deflection_scale": 1.0,
+      "description": "Light profile finishing with reduced chipload and a softer plunge recommendation.",
+      "name": "profile_finishing",
+      "plunge_rate_scale": 0.4,
+      "radial_chip_thinning": true,
+      "surface_speed_scale": 1.05
+    },
+    "slotting": {
+      "adaptive": false,
+      "chipload_scale": 0.7,
+      "deflection_policy": "report",
+      "deflection_scale": 4.0,
+      "description": "Full-width or high-engagement slotting with reduced chipload, speed, and plunge.",
+      "name": "slotting",
+      "plunge_rate_scale": 0.45,
+      "radial_chip_thinning": null,
+      "surface_speed_scale": 0.8
+    },
+    "standard": {
+      "adaptive": false,
+      "chipload_scale": 1.0,
+      "deflection_policy": "report",
+      "deflection_scale": 4.0,
+      "description": "Neutral baseline for conventional milling and general-purpose recommendations.",
+      "name": "standard",
+      "plunge_rate_scale": 1.0,
+      "radial_chip_thinning": null,
+      "surface_speed_scale": 1.0
+    }
+  },
+  "tool_families": {
+    "ball_endmill": {
+      "ballnose": true,
+      "description": "Ball nose end mills with reduced default chipload and surface speed.",
+      "geometry": "ball",
+      "material_adjustments": {
+        "aluminum": {
+          "chipload_scale": 0.75,
+          "surface_speed_scale": 0.85
+        }
+      },
+      "name": "ball_endmill"
+    },
+    "bullnose_endmill": {
+      "ballnose": false,
+      "description": "Corner-radius end mills with slightly reduced default chipload.",
+      "geometry": "bullnose",
+      "material_adjustments": {
+        "aluminum": {
+          "chipload_scale": 0.9,
+          "surface_speed_scale": 0.95
+        }
+      },
+      "name": "bullnose_endmill"
+    },
+    "chamfer_mill": {
+      "ballnose": false,
+      "description": "Chamfer and engraving tools for light edge-breaking passes.",
+      "geometry": "chamfer",
+      "material_adjustments": {
+        "aluminum": {
+          "chipload_scale": 1.0,
+          "surface_speed_scale": 1.0
+        }
+      },
+      "name": "chamfer_mill"
+    },
+    "drill": {
+      "ballnose": false,
+      "description": "Twist drills using feed-per-revolution semantics in the calculator.",
+      "geometry": "drill",
+      "material_adjustments": {
+        "aluminum": {
+          "chipload_scale": 1.0,
+          "surface_speed_scale": 1.0
+        }
+      },
+      "name": "drill"
+    },
+    "face_mill": {
+      "ballnose": false,
+      "description": "Indexable face mills require explicit cutting data or tool-specific material overrides. Load estimates remain generic.",
+      "geometry": "face",
+      "material_adjustments": {},
+      "name": "face_mill"
+    },
+    "flat_endmill": {
+      "ballnose": false,
+      "description": "General-purpose flat end mills.",
+      "geometry": "flat",
+      "material_adjustments": {
+        "aluminum": {
+          "chipload_scale": 1.0,
+          "surface_speed_scale": 1.0
+        }
+      },
+      "name": "flat_endmill"
+    },
+    "single_flute_endmill": {
+      "ballnose": false,
+      "description": "Single-flute end mills tuned for lighter radial engagement and higher chipload per tooth.",
+      "geometry": "flat",
+      "material_adjustments": {
+        "aluminum": {
+          "chipload_scale": 1.2,
+          "surface_speed_scale": 1.0
+        }
+      },
+      "name": "single_flute_endmill"
+    },
+    "spot_drill": {
+      "ballnose": false,
+      "description": "Spot drills and center drills using drilling feed semantics.",
+      "geometry": "drill",
+      "material_adjustments": {
+        "aluminum": {
+          "chipload_scale": 1.0,
+          "surface_speed_scale": 1.0
+        }
+      },
+      "name": "spot_drill"
+    }
+  }
+}

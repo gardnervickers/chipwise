@@ -1,0 +1,54 @@
+{
+  "materials": {
+    "a36_hot_rolled": [
+      12.19,
+      24.38
+    ],
+    "acetal": [
+      15.24,
+      15.24
+    ],
+    "aluminum": [
+      27.43,
+      30.48
+    ],
+    "aluminum_cast_high_silicon": [
+      27.43,
+      30.48
+    ],
+    "brass": [
+      18.29,
+      30.48
+    ],
+    "cast_iron": [
+      10.67,
+      18.29
+    ],
+    "machinable_wax": [
+      15.24,
+      15.24
+    ],
+    "stainless_steel": [
+      4.57,
+      13.72
+    ],
+    "steel_1018": [
+      12.19,
+      24.38
+    ],
+    "steel_4140": [
+      9.14,
+      13.72
+    ],
+    "titanium": [
+      12.19,
+      18.29
+    ]
+  },
+  "proxies": {
+    "aluminum_cast_high_silicon": "Cast high-silicon aluminum uses the aluminum-alloy tap speed.",
+    "machinable_wax": "Machinable wax uses the thermoplastics tap speed as a proxy.",
+    "titanium": "Tap speed is for commercially pure titanium; alpha/alpha-beta alloys such as 6Al-4V list 10-25 SFM."
+  },
+  "reference": "https://ecomm.productivity.com/customer/docs/skudocs/NAA3%20-%20TP%202021%20Catalog%20Standard%20Tapping%20Speeds%20-%20P232.pdf"
+}

@@ -1,0 +1,408 @@
+diff --git a/src/pocket.rs b/src/pocket.rs
+--- a/src/pocket.rs
++++ b/src/pocket.rs
+@@ -8,7 +8,7 @@
+     Point,
+     entry::{EntryFitOptions, PendingMove, PocketEntries, entry_line, fit_entries},
+     motion::{Coolant, Curve, Event, Motion, MoveKind, Plane, SpindleDirection, Vec3},
+-    planar::{Boolean, Boundary, ConstructionOptions, PlanarRegion, PreparedRegion},
++    planar::{Boolean, Boundary, Component, ConstructionOptions, PlanarRegion, PreparedRegion},
+     stock::{CancelSignal, Stock, StockSpec},
+     tool::{CutterShape, ToolAssembly, valid_id},
+ };
+@@ -979,6 +979,9 @@
+     source: PreparedRegion,
+     source_owner: Arc<()>,
+     centers: PreparedRegion,
++    // Roughing targets material inside the original stock, independently of
++    // the larger source used to admit off-stock entries and complete routes.
++    material_domain: Option<PreparedRegion>,
+     radius: f64,
+     source_edges: Vec<Stroke>,
+     source_bounds: Vec<StrokeBounds>,
+@@ -1058,9 +1061,11 @@
+             initial,
+             first_motion_id,
+             GuideMode::Raster(guide_radius),
++            false,
+             cancel,
+         )
+     }
++    #[cfg(test)]
+     pub(crate) fn prepare_offset(
+         op: PocketOperation,
+         assembly: &ToolAssembly,
+@@ -1077,8 +1082,27 @@
+             initial,
+             first_motion_id,
+             GuideMode::Offset { coverage_margin_mm },
++            false,
+             cancel,
+         )
++    }
++    /// Roughing alone has an original-stock material domain. The full source
++    /// remains authoritative for entry/route clearance; the stock box only
++    /// bounds where a guide can possibly remove material.
++    pub(crate) fn prepare_roughing_guides(
++        op: PocketOperation,
++        assembly: &ToolAssembly,
++        stock: &StockSpec,
++        initial: Vec3,
++        first_motion_id: u64,
++        guide_radius: Option<f64>,
++        offset_margin: Option<f64>,
++        cancel: &impl CancelSignal,
++    ) -> Result<Self, String> {
++        let mode = offset_margin.map_or(GuideMode::Raster(guide_radius), |coverage_margin_mm| {
++            GuideMode::Offset { coverage_margin_mm }
++        });
++        Self::prepare_core(op, assembly, stock, initial, first_motion_id, mode, true, cancel)
+     }
+     fn prepare_core(
+         op: PocketOperation,
+@@ -1087,6 +1111,7 @@
+         initial: Vec3,
+         first_motion_id: u64,
+         mode: GuideMode,
++        stock_domain: bool,
+         cancel: &impl CancelSignal,
+     ) -> Result<Self, String> {
+         if cancel.is_cancelled() {
+@@ -1171,8 +1196,44 @@
+         }
+         let source = simplified.prepare(options)?;
+         let simplified_segments = source.summary().segments;
+-        let construction =
+-            source.cutter_region(radius, op.radial_allowance_mm + 16. * op.tolerance_mm)?;
++        let rectangle = |reach: f64| PlanarRegion {
++            version: 1,
++            units: "mm".into(),
++            name: format!("{}-stock-material", op.id),
++            boundary_error_mm: 0.,
++            source: serde_json::json!({"stock": stock, "guide_sweep_radius_mm": reach}),
++            components: vec![Component {
++                outer: Boundary { vertices: vec![
++                    [stock.min_mm[0] - reach, stock.min_mm[1] - reach, 0.],
++                    [stock.max_mm[0] + reach, stock.min_mm[1] - reach, 0.],
++                    [stock.max_mm[0] + reach, stock.max_mm[1] + reach, 0.],
++                    [stock.min_mm[0] - reach, stock.max_mm[1] + reach, 0.],
++                ] },
++                holes: vec![],
++            }],
++        };
++        let material_domain = if stock_domain {
++            // Apply the retained-part allowance before intersecting stock:
++            // the original stock edge is not a wall that should retain stock.
++            Some(source.offset_prepared(op.radial_allowance_mm)?.region().boolean_prepared(
++                &rectangle(0.).prepare(options)?, Boolean::Intersection,
++            )?.into_parts().1)
++        } else { None };
++        // Generate guides from a stock-derived domain, independently of the
++        // full source used for entry/route admission. A guide's swept disk
++        // cannot touch stock beyond its radius. Before cutter erosion, allow
++        // that contact radius plus the radius/allowance/error erosion itself.
++        // Keep numerical guards outside the exact contact boundary. Clipping
++        // before erosion also preserves analytic arcs in the resulting guides.
++        let guide_source = if stock_domain {
++            let reach = 2. * radius + op.radial_allowance_mm
++                + source.definition().boundary_error_mm + 64. * op.tolerance_mm;
++            Some(source.boolean_prepared(
++                &rectangle(reach).prepare(options)?, Boolean::Intersection,
++            )?.into_parts().1)
++        } else { None };
++        let construction = guide_source.as_ref().unwrap_or(&source)
++            .cutter_region(radius, op.radial_allowance_mm + 16. * op.tolerance_mm)?;
+         let center = construction.region.prepare(options)?;
+         if cancel.is_cancelled() {
+             return Err("pocket planning cancelled".into());
+@@ -1258,6 +1319,9 @@
+                 (strokes, raster_strokes, None)
+             };
+         let mut diagnostics = construction.diagnostics;
++        if stock_domain {
++            diagnostics.push("Roughing guides target possible contact with original stock only; the larger source admits entries/routes independently, and stock/assembly/fixture verification remains required".into());
++        }
+         if let Some(clockwise) = op.boundary_clockwise {
+             diagnostics.push(if offset_report.is_some() {
+                 format!("offset outer loops clockwise={clockwise}, holes opposite; whole guides scheduled through admitted routes before any stock filtering")
+@@ -1350,6 +1414,7 @@
+             source,
+             source_owner: Arc::new(()),
+             centers: center,
++            material_domain,
+             radius,
+             source_edges,
+             strokes,
+@@ -1491,6 +1556,33 @@
+                     }
+                     candidates.push(edge.a);
+                     candidates.push(stroke_point(edge, 0.5));
++                }
++            }
++        }
++        if self.material_domain.is_some() {
++            // Proposal geometry only. Every seed still passes whole-source,
++            // component, complete-disk and route admission in fit_entries.
++            // Stock faces provide nearby off-stock seeds instead of making
++            // the distant construction rectangle an entry target.
++            let guard = 64. * self.operation.tolerance_mm
++                + self.source.definition().boundary_error_mm
++                + 1024. * f64::EPSILON * self.source_magnitude;
++            let distance = swept_radius + guard;
++            for component in &self.centers.definition().components {
++                for boundary in std::iter::once(&component.outer).chain(&component.holes) {
++                    for edge in Stroke::from_boundary(boundary) {
++                        if cancel.is_cancelled() {
++                            return Err("roughing stock-edge candidate preparation cancelled".into());
++                        }
++                        for point in [edge.a, stroke_point(edge, 0.5)] {
++                            candidates.extend([
++                                [self.stock_spec.min_mm[0] - distance, point[1]],
++                                [self.stock_spec.max_mm[0] + distance, point[1]],
++                                [point[0], self.stock_spec.min_mm[1] - distance],
++                                [point[0], self.stock_spec.max_mm[1] + distance],
++                            ]);
++                        }
++                    }
+                 }
+             }
+         }
+@@ -2056,12 +2148,14 @@
+         #[cfg(feature = "profile-planning")]
+         let _profile = crate::planning_profile::span("guide.residual");
+         let inflated = self.centers.offset_prepared(-radius)?;
+-        let desired = self
+-            .source
+-            .offset_prepared(self.operation.radial_allowance_mm)?;
+-        desired
+-            .region()
+-            .boolean_prepared(inflated.region(), Boolean::Difference)
++        let desired;
++        let domain = if let Some(material) = &self.material_domain {
++            material
++        } else {
++            desired = self.source.offset_prepared(self.operation.radial_allowance_mm)?;
++            desired.region()
++        };
++        domain.boolean_prepared(inflated.region(), Boolean::Difference)
+     }
+     /// Deferred diagnostic work. Actual material removal can stream first;
+     /// a pending or unknown residual must never be interpreted as all clear.
+@@ -2077,15 +2171,7 @@
+         if cancel.is_cancelled() {
+             return Err("pocket report cancelled".into());
+         }
+-        let residual = (|| {
+-            let inflated = self.centers.offset_prepared(-self.radius)?;
+-            let desired = self
+-                .source
+-                .offset_prepared(self.operation.radial_allowance_mm)?;
+-            desired
+-                .region()
+-                .boolean_prepared(inflated.region(), Boolean::Difference)
+-        })();
++        let residual = self.guide_residual(self.radius);
+         if cancel.is_cancelled() {
+             return Err("pocket report cancelled".into());
+         }
+diff --git a/src/adaptive.rs b/src/adaptive.rs
+--- a/src/adaptive.rs
++++ b/src/adaptive.rs
+@@ -482,20 +482,52 @@
+         first_id: u64,
+         cancel: &impl CancelSignal,
+     ) -> Result<Self, String> {
++        Self::prepare_domain(op, tool, spec, initial, first_id, false, cancel)
++    }
++    pub(crate) fn prepare_roughing(
++        op: AdaptivePocketOperation,
++        tool: &ToolAssembly,
++        spec: &StockSpec,
++        initial: Vec3,
++        first_id: u64,
++        cancel: &impl CancelSignal,
++    ) -> Result<Self, String> {
++        Self::prepare_domain(op, tool, spec, initial, first_id, true, cancel)
++    }
++    fn prepare_domain(
++        op: AdaptivePocketOperation,
++        tool: &ToolAssembly,
++        spec: &StockSpec,
++        initial: Vec3,
++        first_id: u64,
++        stock_domain: bool,
++        cancel: &impl CancelSignal,
++    ) -> Result<Self, String> {
++        // StockFront derives coverage components from its original entry seed.
++        // Its development driver still couples that seed to the full centre
++        // domain. Preserve that supported path until those authorities are
++        // separated there as well; this optimization must not break completion.
++        let stock_domain_requested = stock_domain;
++        let stock_domain = stock_domain && op.path_strategy == AdaptivePathStrategy::DiskFront;
++        let prepare_guides = |guide_radius, cancel: &_| {
++            if stock_domain {
++                PocketPlan::prepare_roughing_guides(
++                    op.pocket.clone(), tool, spec, initial, first_id,
++                    Some(guide_radius), None, cancel,
++                )
++            } else {
++                PocketPlan::prepare_guides(
++                    op.pocket.clone(), tool, spec, initial, first_id,
++                    Some(guide_radius), cancel,
++                )
++            }
++        };
+         let prepared = tool.prepare()?;
+         let r = prepared.cutter().definition().diameter_mm / 2.;
+         let (radius, min_radius, bound) = op.validate_parameters(r)?;
+         let guard = 16. * op.pocket.tolerance_mm;
+         let a = r + radius;
+-        let coarse = PocketPlan::prepare_guides(
+-            op.pocket.clone(),
+-            tool,
+-            spec,
+-            initial,
+-            first_id,
+-            Some(a),
+-            cancel,
+-        )?;
++        let coarse = prepare_guides(a, cancel)?;
+         let variable = min_radius < radius;
+         let coarse_coverage = if variable {
+             op.boundary_tolerance_mm / 2.
+@@ -508,15 +540,7 @@
+             .map(|s| (*s, radius, coarse_coverage))
+             .collect();
+         let (guides, fine_count) = if variable {
+-            let fine = PocketPlan::prepare_guides(
+-                op.pocket.clone(),
+-                tool,
+-                spec,
+-                initial,
+-                first_id,
+-                Some(r + min_radius),
+-                cancel,
+-            )?;
++            let fine = prepare_guides(r + min_radius, cancel)?;
+             let cover = coarse.guide_cover_region(
+                 radius - min_radius + op.boundary_tolerance_mm - coarse_coverage - 2. * guard,
+             )?;
+@@ -650,6 +674,9 @@
+         if let Some(front) = &front {
+             report.front = Some(front.report.clone());
+             report.diagnostics.push("Development stock_front: committed-sweep coverage and proven-clear re-entry; broad geometry, full dynamics and performance qualification remain open; unresolved steering/coverage stops with an error".into());
++            if stock_domain_requested {
++                report.diagnostics.push("Development stock_front retains its original full construction/entry guide domain; stock-bounded air-cut optimization is not implemented for this strategy".into());
++            }
+         }
+         let heights = crate::heights::Heights::resolve(
+             op.pocket.clearance_z_mm,
+diff --git a/src/roughing.rs b/src/roughing.rs
+--- a/src/roughing.rs
++++ b/src/roughing.rs
+@@ -932,18 +932,19 @@
+                 let mut plan = match op.clearing {
+                     RoughingClearing::Offset {
+                         coverage_margin_mm, ..
+-                    } => LayerPlan::Pocket(Box::new(PocketPlan::prepare_offset(
++                    } => LayerPlan::Pocket(Box::new(PocketPlan::prepare_roughing_guides(
+                         pocket,
+                         tool,
+                         &material_spec,
+                         initial,
+                         1,
+-                        coverage_margin_mm,
++                        None,
++                        Some(coverage_margin_mm),
+                         &cancel,
+                     )?)),
+                     RoughingClearing::Raster { routing, .. } => {
+                         let p =
+-                            PocketPlan::prepare(pocket, tool, &material_spec, initial, 1, &cancel)?;
++                            PocketPlan::prepare_roughing_guides(pocket, tool, &material_spec, initial, 1, None, None, &cancel)?;
+                         LayerPlan::Pocket(Box::new(if let Some(policy) = routing {
+                             p.with_routing(policy, &cancel)?
+                         } else {
+@@ -958,7 +959,7 @@
+                         local_orbit_tolerance_mm,
+                         boundary_tolerance_mm,
+                         ..
+-                    } => LayerPlan::Adaptive(Box::new(AdaptivePlan::prepare(
++                    } => LayerPlan::Adaptive(Box::new(AdaptivePlan::prepare_roughing(
+                         AdaptivePocketOperation {
+                             pocket,
+                             path_strategy,
+diff --git a/tests/roughing.rs b/tests/roughing.rs
+--- a/tests/roughing.rs
++++ b/tests/roughing.rs
+@@ -452,13 +452,19 @@
+ #[test]
+ fn real_cad_roughing_streams_both_entries_and_preserves_whole_columns_and_every_stock_cell() {
+     let cancel = AtomicBool::new(false);
+-    for adaptive in [false, true] {
++    for strategy in ["raster", "offset", "adaptive"] {
++        let adaptive = strategy == "adaptive";
+         for clockwise in [false, true] {
+             let mut m = fixture(adaptive);
+             let Operation::Roughing(op) = &mut m.operations[0] else {
+                 panic!("fixture")
+             };
+             op.clockwise = clockwise;
++            if strategy == "offset" {
++                op.clearing = camlib::roughing::RoughingClearing::Offset {
++                    stepover_mm: 0.6, coverage_margin_mm: 0.01,
++                };
++            }
+             m.validate().unwrap();
+             let mut plan = OperationPlan::prepare(
+                 m.operations[0].clone(),
+@@ -490,6 +496,17 @@
+                     assert!(motion.curve.start()[2] >= 12. && current[2] >= 12.);
+                 }
+                 certify_part(&motion.curve);
++                if motion.kind == MoveKind::Cut {
++                    // Independent original-stock contact envelope. Adaptive
++                    // guide disks include the orbit; actual cutter-center
++                    // orbits can add that radius once more. Entry/routes are
++                    // admitted separately and are deliberately not clamped.
++                    let reach = if adaptive { 2.01 } else { 1.01 };
++                    let xy = bounds(&motion.curve, 0., 1.);
++                    assert!(xy[0][0] >= -reach && xy[1][0] <= 32. + reach
++                        && xy[0][1] >= -reach && xy[1][1] <= 28. + reach,
++                        "{strategy}: cut targets construction air: {xy:?}");
++                }
+                 if matches!(motion.kind, MoveKind::Retract)
+                     || matches!(motion.curve, Curve::Helix { .. })
+                 {
+@@ -583,6 +600,20 @@
+                     );
+                 }
+             }
++            // Exact edge/corner probes supplement the every-cell oracle:
++            // trimming the guide domain must not leave an uncut stock rim.
++            for p in (0..=64).flat_map(|i| {
++                let x = i as f64 * 0.5;
++                [[x, 0.], [x, 28.]]
++            }).chain((0..=56).flat_map(|i| {
++                let y = i as f64 * 0.5;
++                [[0., y], [32., y]]
++            })) {
++                let height = curves.iter().map(|c| exact_height(c, p))
++                    .fold(10f64, f64::min);
++                assert!(height <= floor + 1e-6,
++                    "{strategy}: uncut stock boundary {p:?}: {height}");
++            }
+             for (i, cell) in stock.cells().iter().enumerate() {
+                 let p = stock.cell_center(i).unwrap();
+                 let height = curves
+@@ -897,6 +928,10 @@
+     let angle = 2. * 0.75f64.acos().to_degrees();
+     for layer in report["layers"].as_array().unwrap() {
+         let clearing = &layer["clearing"];
++        assert!(clearing["diagnostics"].as_array().unwrap().iter().any(|message|
++            message.as_str().is_some_and(|text| text.contains(
++                "stock-bounded air-cut optimization is not implemented for this strategy"
++            ))));
+         assert_eq!(clearing["front"]["coverage_complete"], true);
+         assert!(clearing["front"]["completed_components"].as_u64().unwrap() > 0);
+         // Exterior convex material exclusion and completed enclosed fan.

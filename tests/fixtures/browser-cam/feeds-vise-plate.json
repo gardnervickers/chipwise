@@ -1,0 +1,46 @@
+{
+  "format": "chipwise-feeds-browser-sample",
+  "version": 1,
+  "id": "illustrative-feeds-vise-plate",
+  "name": "Face and drill a plate with Rust feeds",
+  "illustrative": true,
+  "baseSample": "vise-plate.json",
+  "profileAsset": "feeds-vise-profiles.json",
+  "description": "Opt-in bounded feeds-model integration: face and drill the canonical plate/vise using explicit illustrative frozen inputs. Roughing remains disabled with unverified engagement coverage; automatic bore-entry loads are unsupported.",
+  "operationRules": [
+    {
+      "kind": "facing",
+      "toolId": "em6",
+      "strategy": "facing"
+    },
+    {
+      "kind": "roughing",
+      "enabled": false,
+      "reason": "Roughing is outside this bounded automatic-feeds sample: nominal radial step does not prove instantaneous entry/corner engagement. Remaining margin material is unverified."
+    },
+    {
+      "kind": "holes",
+      "diameter": 4.2,
+      "toolId": "drill4.2",
+      "strategy": "standard"
+    },
+    {
+      "kind": "holes",
+      "diameter": 6.6,
+      "toolId": "drill6.6",
+      "strategy": "standard"
+    },
+    {
+      "kind": "holes",
+      "diameter": 8,
+      "toolId": "drill8",
+      "strategy": "standard"
+    }
+  ],
+  "limitations": [
+    "Canonical stock, source and fixture poses are referenced from vise-plate.json rather than copied.",
+    "This opt-in sample is not the accepted default UI cutting-data configuration until its activation is explicitly reviewed.",
+    "Automatic bore cutting-data selection is unavailable because virgin helical-entry loads are outside the steady model. Explicit manual library tool-center feeds retain their existing meaning.",
+    "This bounded sample enables facing and twist drilling only. The outside stock margin remains; it does not claim finished-to-size roughing coverage. Automatic bore cutting-data selection refuses because its virgin helical-entry load model is not established."
+  ]
+}

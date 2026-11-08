@@ -1,0 +1,158 @@
+[
+  {
+    "unit": "mm",
+    "rawEdge": 25.4,
+    "expectedMmEdge": 25.4,
+    "file": "cube-mm.step",
+    "sha256": "6d91ece23df5368b1055b4b56edf67a1d3bcf865e33d9f92b317ee1af55caabe"
+  },
+  {
+    "unit": "cm",
+    "rawEdge": 2.54,
+    "expectedMmEdge": 25.4,
+    "file": "cube-cm.step",
+    "sha256": "fba1df41eb5bfda422e2289fd56afb16287c0f03002ea348b8d15b92a7046717"
+  },
+  {
+    "unit": "inch",
+    "rawEdge": 1.0,
+    "expectedMmEdge": 25.4,
+    "file": "cube-inch.step",
+    "sha256": "b17be1977ef3d3471fbbb72d292c7b5aa0e03df93ac400a38629c3532a6acd08"
+  },
+  {
+    "unit": "metre",
+    "rawEdge": 0.0254,
+    "expectedMmEdge": 25.4,
+    "file": "cube-metre.step",
+    "sha256": "9a9a1d827567883b0e9c6754d4618ecd7841cef1356d2c483bc261b39bf9a042"
+  },
+  {
+    "unit": "missing",
+    "rawEdge": 25.4,
+    "expectedMmEdge": null,
+    "file": "cube-missing.step",
+    "sha256": "c4805755373737b189581cef0188b2101bc331e9471a21cc76b7dab6d5a4555f"
+  },
+  {
+    "unit": "derived-cm",
+    "rawEdge": 2.54,
+    "expectedMmEdge": 25.4,
+    "file": "cube-derived-cm.step",
+    "sha256": "94e65512b3e2d16606a98dce05223008efb7a8a924631cbec133731d1c3b161a"
+  },
+  {
+    "unit": "mm",
+    "file": "cube-mm-translated.step",
+    "rawEdge": 25.4,
+    "expectedMmEdge": 25.4,
+    "expectedMmMin": [
+      12.7,
+      -7.62,
+      5.08
+    ],
+    "sha256": "9394c22487bcca2fa693bec4e1ff521b20f2a5d931deb91569e0f9605cd3da40"
+  },
+  {
+    "unit": "cm",
+    "file": "cube-cm-translated.step",
+    "rawEdge": 2.54,
+    "expectedMmEdge": 25.4,
+    "expectedMmMin": [
+      12.7,
+      -7.62,
+      5.08
+    ],
+    "sha256": "aa40c71cb72d0e6201db31f79c46322bdeb28b0587ec6b9dcd64e5d9c8e68115"
+  },
+  {
+    "unit": "mm",
+    "file": "cubes-mm-shared-context.step",
+    "parts": 2,
+    "expectedMmEdges": [
+      25.4,
+      12.7
+    ],
+    "sha256": "35deb607f894d8e93331fc4ce3832be84ea513fe66de6047c7da4a93cc57924a"
+  },
+  {
+    "unit": "mm",
+    "file": "cone-radian-mm.step",
+    "expectedMmBounds": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        15.0,
+        15.0,
+        5.0
+      ]
+    ],
+    "semiAngleRadians": 0.7853981633974483,
+    "expectedAreaMm2": 138.84009181744895,
+    "sha256": "86e6e5bc5ea938ada75b6467f59422f412a8b27a7c3d0c4b1e0975d07b246995"
+  },
+  {
+    "unit": "cm",
+    "file": "cone-radian-cm.step",
+    "expectedMmBounds": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        15.0,
+        15.0,
+        5.0
+      ]
+    ],
+    "semiAngleRadians": 0.7853981633974483,
+    "expectedAreaMm2": 138.84009181744895,
+    "sha256": "cc05e779f1d0a4f1999fc549d7800123698d2c5ae7e209cc2fdbfd6b37c65e97"
+  },
+  {
+    "unit": "mm",
+    "file": "cone-trimmed-radian-mm.step",
+    "semiAngleRadians": 0.7853981633974483,
+    "trimAngleRadians": 1.5707963267948966,
+    "expectedMmBounds": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        15.0,
+        15.0,
+        5.0
+      ]
+    ],
+    "expectedAreaMm2": 138.84009181744895,
+    "nativePath": "TRIMMED_CURVE -> step-io arc_from_trims/to_nurbs -> Reader Curve::Nurbs",
+    "sha256": "c84fa70659b069f3c6229b0c7155a4da05ac4fb2881c8b4cb1f80b9efe5acad1"
+  },
+  {
+    "unit": "cm",
+    "file": "cone-trimmed-radian-cm.step",
+    "semiAngleRadians": 0.7853981633974483,
+    "trimAngleRadians": 1.5707963267948966,
+    "expectedMmBounds": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        15.0,
+        15.0,
+        5.0
+      ]
+    ],
+    "expectedAreaMm2": 138.84009181744895,
+    "nativePath": "TRIMMED_CURVE -> step-io arc_from_trims/to_nurbs -> Reader Curve::Nurbs",
+    "sha256": "3a90aabf6140c61ca3702a41c6143216fc495c58c89b35e9dfba2f5b48c69c2e"
+  }
+]

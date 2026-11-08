@@ -1,0 +1,1640 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "radial_chip_thinning_choices": [
+            null,
+            false,
+            true
+          ],
+          "radial_chip_thinning_supported": true,
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ]
+        }
+      },
+      "id": "capability-adaptive-flat_endmill",
+      "input": {
+        "cutter_family": "flat_endmill",
+        "operation": "adaptive"
+      },
+      "kind": "operation_mode_capabilities"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive-flat_endmill-default-None",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": false,
+          "radial_policy": "disabled_cam_or_user_owned",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive-flat_endmill-default-False",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": true,
+          "radial_policy": "engine",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive-flat_endmill-default-True",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "roughing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive-flat_endmill-roughing-None",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": false,
+          "radial_policy": "disabled_cam_or_user_owned",
+          "requested": "roughing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive-flat_endmill-roughing-False",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": true,
+          "radial_policy": "engine",
+          "requested": "roughing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive-flat_endmill-roughing-True",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for adaptive/flat_endmill; supported modes: default, roughing, hsm",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-adaptive-flat_endmill-finishing-None",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for adaptive/flat_endmill; supported modes: default, roughing, hsm",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-adaptive-flat_endmill-finishing-False",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for adaptive/flat_endmill; supported modes: default, roughing, hsm",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-adaptive-flat_endmill-finishing-True",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "adaptive_roughing",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "hsm",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive-flat_endmill-hsm-None",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "adaptive_roughing",
+          "radial_chip_thinning": false,
+          "radial_policy": "disabled_cam_or_user_owned",
+          "requested": "hsm",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive-flat_endmill-hsm-False",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "adaptive_roughing",
+          "radial_chip_thinning": true,
+          "radial_policy": "engine",
+          "requested": "hsm",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive-flat_endmill-hsm-True",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "radial_chip_thinning_choices": [
+            null,
+            false,
+            true
+          ],
+          "radial_chip_thinning_supported": true,
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ]
+        }
+      },
+      "id": "capability-adaptive2d-bullnose_endmill",
+      "input": {
+        "cutter_family": "bullnose_endmill",
+        "operation": "adaptive2d"
+      },
+      "kind": "operation_mode_capabilities"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-default-None",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": false,
+          "radial_policy": "disabled_cam_or_user_owned",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-default-False",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": true,
+          "radial_policy": "engine",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-default-True",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "roughing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-roughing-None",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": false,
+          "radial_policy": "disabled_cam_or_user_owned",
+          "requested": "roughing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-roughing-False",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": true,
+          "radial_policy": "engine",
+          "requested": "roughing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-roughing-True",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for adaptive2d/bullnose_endmill; supported modes: default, roughing, hsm",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-finishing-None",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for adaptive2d/bullnose_endmill; supported modes: default, roughing, hsm",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-finishing-False",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for adaptive2d/bullnose_endmill; supported modes: default, roughing, hsm",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-finishing-True",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "adaptive_roughing",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "hsm",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-hsm-None",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "adaptive_roughing",
+          "radial_chip_thinning": false,
+          "radial_policy": "disabled_cam_or_user_owned",
+          "requested": "hsm",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-hsm-False",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "adaptive_roughing",
+          "radial_chip_thinning": true,
+          "radial_policy": "engine",
+          "requested": "hsm",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "hsm"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-adaptive2d-bullnose_endmill-hsm-True",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "bullnose_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "radial_chip_thinning_choices": [
+            null,
+            false,
+            true
+          ],
+          "radial_chip_thinning_supported": true,
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ]
+        }
+      },
+      "id": "capability-contour2d-single_flute_endmill",
+      "input": {
+        "cutter_family": "single_flute_endmill",
+        "operation": "contour2d"
+      },
+      "kind": "operation_mode_capabilities"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-single_flute_endmill-default-None",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": false,
+          "radial_policy": "disabled_cam_or_user_owned",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-single_flute_endmill-default-False",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": true,
+          "radial_policy": "engine",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-single_flute_endmill-default-True",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "roughing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-single_flute_endmill-roughing-None",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": false,
+          "radial_policy": "disabled_cam_or_user_owned",
+          "requested": "roughing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-single_flute_endmill-roughing-False",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": true,
+          "radial_policy": "engine",
+          "requested": "roughing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-single_flute_endmill-roughing-True",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "profile_finishing",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "finishing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-single_flute_endmill-finishing-None",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "profile_finishing",
+          "radial_chip_thinning": false,
+          "radial_policy": "disabled_cam_or_user_owned",
+          "requested": "finishing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-single_flute_endmill-finishing-False",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "profile_finishing",
+          "radial_chip_thinning": true,
+          "radial_policy": "engine",
+          "requested": "finishing",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default",
+            "roughing",
+            "finishing"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-single_flute_endmill-finishing-True",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "hsm mode is unsupported for contour2d/single_flute_endmill; supported modes: default, roughing, finishing",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-single_flute_endmill-hsm-None",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "hsm mode is unsupported for contour2d/single_flute_endmill; supported modes: default, roughing, finishing",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-single_flute_endmill-hsm-False",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "hsm mode is unsupported for contour2d/single_flute_endmill; supported modes: default, roughing, finishing",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-single_flute_endmill-hsm-True",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "single_flute_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "radial_chip_thinning_choices": [
+            null
+          ],
+          "radial_chip_thinning_supported": false,
+          "supported_modes": [
+            "default"
+          ]
+        }
+      },
+      "id": "capability-contour2d-ball_endmill",
+      "input": {
+        "cutter_family": "ball_endmill",
+        "operation": "contour2d"
+      },
+      "kind": "operation_mode_capabilities"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-contour2d-ball_endmill-default-None",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "Explicit radial chip thinning is supported only for adaptive2d/contour2d end mills",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-default-False",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "Explicit radial chip thinning is supported only for adaptive2d/contour2d end mills",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-default-True",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "roughing mode is unsupported for contour2d/ball_endmill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-roughing-None",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "roughing mode is unsupported for contour2d/ball_endmill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-roughing-False",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "roughing mode is unsupported for contour2d/ball_endmill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-roughing-True",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for contour2d/ball_endmill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-finishing-None",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for contour2d/ball_endmill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-finishing-False",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for contour2d/ball_endmill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-finishing-True",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "hsm mode is unsupported for contour2d/ball_endmill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-hsm-None",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "hsm mode is unsupported for contour2d/ball_endmill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-hsm-False",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "hsm mode is unsupported for contour2d/ball_endmill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-contour2d-ball_endmill-hsm-True",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "ball_endmill",
+        "default_profile": "standard",
+        "operation": "contour2d",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "radial_chip_thinning_choices": [
+            null
+          ],
+          "radial_chip_thinning_supported": false,
+          "supported_modes": [
+            "default"
+          ]
+        }
+      },
+      "id": "capability-drill-drill",
+      "input": {
+        "cutter_family": "drill",
+        "operation": "drill"
+      },
+      "kind": "operation_mode_capabilities"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "result": {
+          "engagement_basis": "declared_operation_bounds_not_measured_stock",
+          "finish_quality_validated": false,
+          "objective": "maximize_mrr",
+          "profile": "standard",
+          "radial_chip_thinning": null,
+          "radial_policy": "profile_default",
+          "requested": "default",
+          "scope": "steady_cut_only",
+          "supported_modes": [
+            "default"
+          ],
+          "transient_engagement_validated": false
+        }
+      },
+      "id": "mode-drill-drill-default-None",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "Explicit radial chip thinning is supported only for adaptive2d/contour2d end mills",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-default-False",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "Explicit radial chip thinning is supported only for adaptive2d/contour2d end mills",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-default-True",
+      "input": {
+        "calculation_mode": "default",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "roughing mode is unsupported for drill/drill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-roughing-None",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "roughing mode is unsupported for drill/drill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-roughing-False",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "roughing mode is unsupported for drill/drill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-roughing-True",
+      "input": {
+        "calculation_mode": "roughing",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for drill/drill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-finishing-None",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for drill/drill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-finishing-False",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "finishing mode is unsupported for drill/drill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-finishing-True",
+      "input": {
+        "calculation_mode": "finishing",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "hsm mode is unsupported for drill/drill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-hsm-None",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": null
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "hsm mode is unsupported for drill/drill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-hsm-False",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": false
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "hsm mode is unsupported for drill/drill; supported modes: default",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-drill-drill-hsm-True",
+      "input": {
+        "calculation_mode": "hsm",
+        "cutter_family": "drill",
+        "default_profile": "standard",
+        "operation": "drill",
+        "radial_chip_thinning": true
+      },
+      "kind": "resolve_operation_mode"
+    },
+    {
+      "expected": {
+        "error": {
+          "message": "calculation_mode must be default, roughing, finishing, or hsm",
+          "type": "ValueError"
+        },
+        "ok": false
+      },
+      "id": "mode-invalid-name",
+      "input": {
+        "calculation_mode": "unknown",
+        "cutter_family": "flat_endmill",
+        "default_profile": "standard",
+        "operation": "adaptive"
+      },
+      "kind": "resolve_operation_mode"
+    }
+  ],
+  "oracle": {
+    "config_root": "tests/fixtures/mill-config",
+    "generator": "scripts/generate-rust-feeds-fixtures.py",
+    "implementation": "chipwise-python",
+    "source_sha256": {
+      "mymill_feeds/__init__.py": "cb2a12fafbb60a31916c9a8adf5376c0455bdc1805974857d321c0a1cf9c6505",
+      "mymill_feeds/agent_cli.py": "45a00d3ac840b5c95c87b2e75c856dd1ecd940a7b74aa55806957cb017f91a90",
+      "mymill_feeds/baseline_cli.py": "4122dd1e446e48f16ded3452b5007a74e533472b083bcc3c2dcb3163ef2fe179",
+      "mymill_feeds/calculator.py": "ddd3016c9ea1a34114bb2e3b8327072eed930dbd16d580f15196e891bdff170d",
+      "mymill_feeds/calculator_server.py": "eadf7d573d71db335fab182977c04aee37a9ffe82a34bb7d2760dc8c104bfcaa",
+      "mymill_feeds/calibration.py": "df33a62877f5870b4ecff98b5564f2d6cabd6672e13fb6cf423dcf7b7e4f1524",
+      "mymill_feeds/cli.py": "6b3bf404e1db4b8172999613e191810cc839fe9543cf5604cd489f8d0395b33a",
+      "mymill_feeds/cutting_speed.py": "9ba64ae2b9c39523270bd3e54f992e242c9d7c26698a53cc8e836a40a0e43425",
+      "mymill_feeds/data/generic_drilling_feeds.yaml": "9988278d03b826860e3af3170de4ae51e696a47b140efbf73c861bbc22c3182a",
+      "mymill_feeds/data/generic_drilling_speeds.yaml": "c192344b6e302530314540fe75616bd3465571251ee4555199237e40384da18b",
+      "mymill_feeds/data/tapping_speeds.yaml": "b0abd8c72726098325d156cd584e5d65b19808b7c80c1e5c3a97a9d727bbdd6e",
+      "mymill_feeds/data/tools.yaml": "969acd7f194335255b6ed6292be99142f7499587ef24d481fb4bfe04de67aa18",
+      "mymill_feeds/drill_feeds.py": "78fc1126170e89a56afb14557b61d6680f3d3289832c2e1e86a5c36e1e555c12",
+      "mymill_feeds/engine.py": "4029479f43a3f25f96a698ed661a24bf0a6d9e74ecf711d6a919f9c26deea7e3",
+      "mymill_feeds/facing_limits.py": "ad7a428c683b99a7b26a4694cc17d7a0896e8fa6ab6209247e1c3cc92606e3c8",
+      "mymill_feeds/fusion_tool_types.py": "f53aa2c05aa6e405a42852092c315e1d286337f9784e8d481041f1d67ce77362",
+      "mymill_feeds/holemaking.py": "a43fe3ea2f6e920eb943c33a3d44f37c507c8f29aad0adf032584b096f157c05",
+      "mymill_feeds/job_check.py": "ed06d73d1f4830d2637f1aba3c06e3091de2d5727be567c9dcf421af1d54f39e",
+      "mymill_feeds/models.py": "c3c04a50569d06135cc77688300e32e9a489bac85997771d1d0cc9f82eba7488",
+      "mymill_feeds/operation_modes.py": "d897cb7902f58e86afa499b0e30e6c0a56d791d592297ebd7949b9a07d5ae403",
+      "mymill_feeds/package_files.py": "c7c83aff3783bca6969a1c83c45db2c0f1ecdd8522e9781f5cf54b76f414c3c0",
+      "mymill_feeds/panel_cli.py": "cb47829aab733cfd0c86f9cade928da4380bc35778a0e49fbcf02d5e2e84f1d8",
+      "mymill_feeds/parallel.py": "acab5e49706f0a87d89ce95e1c38cb57e5c7a0fe8475aed7126b512ba1571fa7",
+      "mymill_feeds/path_feed.py": "320e9db17f60115e6cc24b0fd6de46dac732e8a12b8cef048edee225cb27cd79",
+      "mymill_feeds/profiles.py": "0afe4e8a8b7cf5de90aab7fc07b7eac58f57bc66d856d6eafcbab4125e083f49",
+      "mymill_feeds/profiles/machines/pm728vt.yaml": "170b166bbe01c53acc5749a3f9bcc40c2dbc14b96d4b27292c3ed0785e4e2c73",
+      "mymill_feeds/profiles/machines/tormach_770.yaml": "8ee1a780a4e2b49a2cb557a83ebe9e84f720444d47219f1ae95f84982c0b3be7",
+      "mymill_feeds/profiles/materials/a36_hot_rolled.yaml": "5fdcd4b2c2f64c382f45f4ee4dc1b9c760e5cbfb9ceb3d8c083354febdf5ded5",
+      "mymill_feeds/profiles/materials/acetal.yaml": "5d68550820b1062523ee7d8d7c34e923a3a5f1a512f2623cd5300eb9c34656de",
+      "mymill_feeds/profiles/materials/aluminum.yaml": "a6f985c5d627f8a360e70e764399c041a39d1853bbb9793db80e2bec31e6cc08",
+      "mymill_feeds/profiles/materials/aluminum_cast_high_silicon.yaml": "daba4e71ff270bc61f726b5ae7c69b3ff69ed7cd2898483f040d1b7bb4ffb890",
+      "mymill_feeds/profiles/materials/brass.yaml": "71c05dbe456d6335ca679a7b92e18e5c3fb5e9cf409bda9c9907029c1ca06cf2",
+      "mymill_feeds/profiles/materials/cast_iron.yaml": "69f4e134b9ebaf18b096e287acec3ed43dbe73211e483c415e4880888f326455",
+      "mymill_feeds/profiles/materials/machinable_wax.yaml": "aff802e2ac8f8ea914526704e7888c6aa52f086a3ac06549606479bab2827f0e",
+      "mymill_feeds/profiles/materials/stainless_steel.yaml": "d31f498a485cb0d19d3139996d9be4e914452be979779ff10c2c99490066c902",
+      "mymill_feeds/profiles/materials/steel_1018.yaml": "4a9385b23d94aab12d18598e41a7dc6530d70b972db2a4b2825499fcd621be59",
+      "mymill_feeds/profiles/materials/steel_4140.yaml": "5b51fc79da8e0408ae6456f8817ed5ab9af83d892fc4ba545262a0c8d1bf2065",
+      "mymill_feeds/profiles/materials/titanium.yaml": "700614590ee82e5735ef1127f1f735a950a5c8595d01c1812c540c9e6f074e20",
+      "mymill_feeds/profiles/strategies/adaptive_roughing.yaml": "85ec6d2c2a2fedc5797129b8a292928660213e0316b86de0b80169bc9750a791",
+      "mymill_feeds/profiles/strategies/facing.yaml": "54dafb4db30154aca3dfabecb09f11504962b53936129b30f06c5516590e206c",
+      "mymill_feeds/profiles/strategies/pocket_finishing.yaml": "eb1a68b7c40e1aad50fec6038b0e7a0d3ac1db90d3a85b794770edfeb34f8f54",
+      "mymill_feeds/profiles/strategies/profile_finishing.yaml": "bb1898ada72f80bb7196ed74bd1fd1ed36f2520574d4beea25cc8ab54cafbaf4",
+      "mymill_feeds/profiles/strategies/slotting.yaml": "4ae614732616167e6c1c888574ce2d39e3304ebced44c68f84275eff3f43f13f",
+      "mymill_feeds/profiles/strategies/standard.yaml": "5a9dc3f29e95d0621e5616025a3c6b9680d9bef7169eb9ccb86d0904556fdd23",
+      "mymill_feeds/profiles/tool_families/ball_endmill.yaml": "5b18c155c5897d24041e92bc8ab71145df24de5e6750078e618b187340793da1",
+      "mymill_feeds/profiles/tool_families/bullnose_endmill.yaml": "f8a5f0721aa7fd57ab828406b6bb43bd1599b15855b5f40b990b9f29fb8f0264",
+      "mymill_feeds/profiles/tool_families/chamfer_mill.yaml": "cc81b205eb4fc58562f0734ac1bbfc1888f87d5d53d725e2915ced90600c7b6f",
+      "mymill_feeds/profiles/tool_families/drill.yaml": "f22226ca3ad6928ef2ecdac09d07303e5e0db74a581f2edbcfbfe1d5616a2a0c",
+      "mymill_feeds/profiles/tool_families/face_mill.yaml": "3646a74488e35e98bca6ec3bf55d2ef2200109816cd9908d45ac70d32b862e87",
+      "mymill_feeds/profiles/tool_families/flat_endmill.yaml": "d24eb3794d33a34bab8b71f8cc0175f853476d44b09f68016821223108f6b77b",
+      "mymill_feeds/profiles/tool_families/single_flute_endmill.yaml": "613ddc14a9f42ffb86de785a0ed05869d306e49be82cd476597d2ab7858c0925",
+      "mymill_feeds/profiles/tool_families/spot_drill.yaml": "f7276ac322133c44c45f811b85c9ae22adb2dd907f763c10dc2439aa8ae63da6",
+      "mymill_feeds/profiles/tools/hss_3_8_3fl.yaml": "01c587995a54980e27d9d9bd36549f9034b3bf5438889b79955d08be1490f905",
+      "mymill_feeds/ramp_feed.py": "3031794168d22758570bc6c097e528b41169a7d1a1c3372afddb1d840b225651",
+      "mymill_feeds/recipe_cli.py": "ac5ebb0d8eb6b30abf24502dcdc55e5fb7af428f1365e5c30872479ee85046af",
+      "mymill_feeds/repository.py": "77a9a14037925ff446934e9e06fc35e9ca28cbd2f9ba93ed93582ad1167c9385",
+      "mymill_feeds/session.py": "a8e2100c6e23284daa07d5799a1751adcc1cbfb35c1b76fe0b60c93a10e391c4",
+      "mymill_feeds/tool_values.py": "aca1d4950a6adce1ed1ef55c4bf5312993bcf12f98800d0838437381b14351a2",
+      "mymill_feeds/tui.py": "b4de64fbee7a73a7bd5d93fb25135b144cd10f7104adeea87601d7e05e417ae5",
+      "mymill_feeds/workspace_cli.py": "06cd43b054684ff7871e93060b694309b2a1894a143d7c2cec3bb98c1e07152d",
+      "scripts/generate-rust-feeds-fixtures.py": "636427d9af32dc80256870b14870ff95e83a67e9f5351c1293e9d9dab056b9dd",
+      "tests/fixtures/mill-config/.mymill-feeds-session.yaml": "29fb600177e2d1ded9f1c8a4e938adf120feaba2f903710b4dde23ea24d9a940",
+      "tests/fixtures/mill-config/mymill_feeds/data/mymill_calibration.yaml": "701061a99e62927df3f6c6a9534b2611de1fc68f6c653ebc89b4aa31ca29e066",
+      "tests/fixtures/mill-config/mymill_feeds/data/tool_table_tools.yaml": "a7fb4adee4e966321dc2cf165d5566bef99ecbde5254e7c94a21a5492290ae3d",
+      "tests/fixtures/mill-config/mymill_feeds/data/tools.yaml": "e371084cd4b6b8a91aa8d803e994f125423f4ae121d6f1c5fc109fdd271ee6a5",
+      "tests/fixtures/mill-config/mymill_feeds/profiles/machines/mymill.yaml": "fe9d4cbb36505587a4d99e2ff4fbce94c3646c3bd84f7109d0c1ac255c48589a",
+      "tests/fixtures/mill-config/mymill_feeds/profiles/machines/pm728vt.yaml": "170b166bbe01c53acc5749a3f9bcc40c2dbc14b96d4b27292c3ed0785e4e2c73",
+      "tests/fixtures/mill-config/mymill_feeds/profiles/machines/tormach_770.yaml": "8ee1a780a4e2b49a2cb557a83ebe9e84f720444d47219f1ae95f84982c0b3be7"
+    },
+    "version": 1
+  },
+  "schema_version": 1,
+  "tolerances": {
+    "array_order": "exact",
+    "categorical": "exact",
+    "float_absolute": 1e-11,
+    "float_relative": 1e-09
+  }
+}

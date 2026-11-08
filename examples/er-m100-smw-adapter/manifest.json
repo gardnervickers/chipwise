@@ -1,0 +1,301 @@
+{
+  "schema_version": 1,
+  "id": "er-m100-smw-adapter",
+  "units": "mm",
+  "source": {
+    "file": "assembly.step",
+    "original_filename": "ER-M100 Compact SMW Adapter - CAM.step",
+    "sha256": "87004aacabc1093803c1157b70a1092a870f05839a795eb6581bc5b7cd2fdd15",
+    "size_bytes": 2170286,
+    "step_schema": "AUTOMOTIVE_DESIGN / AP214",
+    "export_timestamp": "2026-11-07T16:03:57-05:00",
+    "global_3d_context_ids": [
+      40204,
+      40205,
+      40206,
+      40207,
+      40208,
+      40209,
+      40210,
+      40211,
+      40212,
+      40213,
+      40214,
+      40215,
+      40216,
+      40217
+    ],
+    "length_unit_entity": 40218,
+    "length_unit": "SI_UNIT(.MILLI.,.METRE.)",
+    "angle_unit": "radian",
+    "occurrences": 9,
+    "distinct_solid_definitions": 8
+  },
+  "roles": {
+    "target": {
+      "file": "target.step",
+      "sha256": "7a6df96fa393a16a3290d602af257c8f3cc66daf098196b4dc91a1893c1336ce",
+      "source_selector": "ER-M100 Compact SMW Adapter - CAM/Model:1",
+      "bounds_mm": {
+        "min": [
+          -172.66005000000018,
+          -74.90000000000089,
+          107.3299999999996
+        ],
+        "max": [
+          -8.660049999999814,
+          24.099999999999763,
+          122.33000000000001
+        ],
+        "size": [
+          164.00000000000037,
+          99.00000000000065,
+          15.000000000000412
+        ]
+      },
+      "occurrences": 1,
+      "faces": 54,
+      "volume_mm3": 223942.18036761048,
+      "occurrence_selectors": [
+        "ER-M100 Compact SMW Adapter - CAM/Model:1"
+      ],
+      "world_transform_3x4": [
+        [
+          1.0,
+          3.64985819345499e-15,
+          -3.30590024481509e-32,
+          -90.66005
+        ],
+        [
+          -3.64985819345499e-15,
+          1.0,
+          -3.89948171738522e-15,
+          -25.4000000000005
+        ],
+        [
+          -1.419949629397823e-29,
+          3.89948171738522e-15,
+          1.0,
+          98.3299999999998
+        ]
+      ]
+    },
+    "stock": {
+      "file": "stock.step",
+      "sha256": "4372d61217353ebb87d080b5936c1037c2490a2d959203da4c75fc75a8514fb1",
+      "source_selector": "ER-M100 Compact SMW Adapter - CAM/Stock:1",
+      "bounds_mm": {
+        "min": [
+          -175.66005000000018,
+          -77.90000000000092,
+          100.32999999999959
+        ],
+        "max": [
+          -5.660049999999757,
+          27.099999999999813,
+          124.33000000000041
+        ],
+        "size": [
+          170.00000000000043,
+          105.00000000000072,
+          24.000000000000824
+        ]
+      },
+      "occurrences": 1,
+      "faces": 6,
+      "volume_mm3": 428400.0,
+      "occurrence_selectors": [
+        "ER-M100 Compact SMW Adapter - CAM/Stock:1"
+      ],
+      "world_transform_3x4": [
+        [
+          -3.64985819345499e-15,
+          1.0,
+          2.36809648639459e-15,
+          -90.66005
+        ],
+        [
+          -1.0,
+          -3.6498581934549805e-15,
+          -3.89948171738523e-15,
+          -25.4000000000005
+        ],
+        [
+          -3.899481717385222e-15,
+          -2.368096486394604e-15,
+          1.0,
+          100.33
+        ]
+      ]
+    },
+    "fixtures": {
+      "file": "fixtures.step",
+      "sha256": "57206fae179998b7d8ca1815ff5b6bd09c280170f0459785c2aa1a261ea45715",
+      "source_selector": "ER-M100 Compact SMW Adapter - CAM/Fixture:1",
+      "bounds_mm": {
+        "min": [
+          -330.20000000000067,
+          -139.70000000000013,
+          50.79999999999995
+        ],
+        "max": [
+          330.19999999999936,
+          88.89999999999989,
+          104.45750000000015
+        ],
+        "size": [
+          660.4000000000001,
+          228.60000000000002,
+          53.657500000000205
+        ]
+      },
+      "occurrences": 7,
+      "faces": 1224,
+      "volume_mm3": 3388835.7880878854,
+      "occurrence_selectors": [
+        "ER-M100 Compact SMW Adapter - CAM/Fixture:1/Fixed Side:1/1/2\" Fixed Side Base:1",
+        "ER-M100 Compact SMW Adapter - CAM/Fixture:1/Fixed Side:1/Top Jaw:1",
+        "ER-M100 Compact SMW Adapter - CAM/Fixture:1/Fixture Plate:1",
+        "ER-M100 Compact SMW Adapter - CAM/Fixture:1/Moving Side:1/1/2\" Adjustable Side Base:1",
+        "ER-M100 Compact SMW Adapter - CAM/Fixture:1/Moving Side:1/Moving Top Jaw:1",
+        "ER-M100 Compact SMW Adapter - CAM/Fixture:1/Insert Bars:1/Gen3 Smooth Insert Bar:1",
+        "ER-M100 Compact SMW Adapter - CAM/Fixture:1/Insert Bars:1/Gen3 Smooth Insert Bar:2"
+      ],
+      "world_transform_3x4": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ]
+      ]
+    }
+  },
+  "principal_top_stock_equivalence": {
+    "plan": {
+      "margin": 3,
+      "top_stock": 2,
+      "bottom_stock": 7,
+      "rough_from": "top"
+    },
+    "convention": "Current planner stock lower-left XY / top Z. Assembly frame only; not verified Fusion WCS.",
+    "rotation": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        0
+      ],
+      [
+        0,
+        0,
+        1
+      ]
+    ],
+    "origin_model": [
+      -175.66005,
+      -77.9,
+      124.33
+    ],
+    "stock": {
+      "min": [
+        0,
+        0,
+        -24
+      ],
+      "max": [
+        170,
+        105,
+        0
+      ]
+    },
+    "precision": "Native BRep bounds. Frozen snapshot mesh.bbox is serialized at four decimals; current planner uses that bbox.",
+    "predicted_from_frozen_snapshot_bbox": {
+      "origin_model": [
+        -175.6601,
+        -77.9,
+        124.33
+      ],
+      "stock": {
+        "min": [
+          0,
+          0,
+          -24
+        ],
+        "max": [
+          170,
+          105,
+          0
+        ]
+      },
+      "x_shift_from_native_mm": -5e-05,
+      "evidence": "Frozen target snapshot mesh.bbox plus inspected plan.rs mesh.bbox/Frame::new convention; not CAM generation."
+    }
+  },
+  "validation": {
+    "native_geometry": "All nine original solid occurrences valid; derivative roundtrip receipts preserve world bounds, volume, face count/type/center/area signatures within recorded tolerances.",
+    "frozen_import_receipt": "frozen-import-receipt.json",
+    "fixture_collision_checks": false,
+    "cam_generation": false,
+    "fusion_comparison": false,
+    "physical_machining": false,
+    "cam_generation_attempted": true,
+    "cam_generation_status": "refused on frozen R4; zero programs",
+    "frozen_cam_refusal_receipt": "cam-refusal-r4.json",
+    "frozen_cam_refusal_receipt_sha256": "25782c99c68d59f325bd1aceac9ce37f40b60abcc35456dcd949aabdb7030f20",
+    "frozen_cam_refusal_report": "cam-refusal-r4.md",
+    "later_strategy_candidates_tested": false
+  },
+  "limitations": [
+    "Original assembly is refused by frozen uniform-file-units-v1: 14 global 3D contexts. No original numeric part IDs were extracted.",
+    "Frozen published worker selects most faces; fixture plate has 819 faces and intended Model has 54. No assembly role selection implemented.",
+    "Target-only derivative has distinct source hash and part 0; bind extraction to that source, never original assembly hash.",
+    "Role derivatives retain placed BRep geometry; original hierarchy/colors/materials remain in assembly.step and inventory. Derivative exporter product names are generic.",
+    "Published planner derives box stock from margins; importing stock.step does not adopt it as job stock.",
+    "Six principal orientations only; later setup stock initialized independently, no verified continuous stock transfer.",
+    "Assembly placements are not Fusion CAM setup WCS; Fusion setup/operation/tool/post metadata is absent.",
+    "No imported fixture planning, collision, holder-clearance, or independent finished-target validation.",
+    "Target import passes, but the recorded frozen R4 generation with stock offsets 3/2/7 and existing second_side=true refuses at setup top: constructed-region topology validation, ring 0 needs at least three points. No program was emitted; later R5/Offset candidates were not tested here."
+  ],
+  "inspected_backend": {
+    "source": "/private/tmp/chipwise-tool-machine-candidate-20261107-r4/source/stepcam",
+    "site": "/private/tmp/chipwise-tool-machine-candidate-20261107-r4/site",
+    "preview": "http://127.0.0.1:8806",
+    "note": "Primary checkout has separate older root apps/packages implementation. This asset package changes neither implementation."
+  },
+  "known_cam_refusal": {
+    "candidate": "R4",
+    "status": "refused",
+    "program_count": 0,
+    "source_sha256": "7a6df96fa393a16a3290d602af257c8f3cc66daf098196b4dc91a1893c1336ce",
+    "planning_options": {
+      "bottom_stock": 7,
+      "second_side": true,
+      "margin": 3,
+      "top_stock": 2,
+      "rough_from": "top"
+    },
+    "source_cohort_sha256": "60bc49e6ae5eecb4e4d368982cf5636da70fc134cf75e3db6753bbaaee5286b0",
+    "cam_wasm_sha256": "561830b718b8e0492d8de03b75fcc5770e00be5145d812ecb7b5e77b61fbabd3",
+    "error_prefix": "setup top: constructed region failed topology validation: component 0, boundary 1: ring 0 needs at least three points",
+    "receipt": "cam-refusal-r4.json",
+    "report": "cam-refusal-r4.md",
+    "scope": "Exact isolated R4 attempt only; no newer R5/Offset candidate was tested here."
+  }
+}

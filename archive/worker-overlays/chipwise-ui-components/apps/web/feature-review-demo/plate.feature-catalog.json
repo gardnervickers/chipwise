@@ -1,0 +1,2452 @@
+{
+  "schemaVersion": 1,
+  "binding": {
+    "sourceHash": "sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e",
+    "partId": "0",
+    "loaderVersion": 2,
+    "declaredFaceCount": 14
+  },
+  "rawBinding": {
+    "source_sha256": "0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e",
+    "face_count": 14,
+    "loader_version": 2,
+    "part": 0
+  },
+  "extractionIdentity": null,
+  "bindingStrength": "declared_loader_version_only",
+  "scopeKey": "{\"binding\":{\"declaredFaceCount\":14,\"loaderVersion\":2,\"partId\":\"0\",\"sourceHash\":\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\"},\"bindingMetadata\":{\"face_count\":14,\"loader_version\":2,\"part\":\"0\",\"source_sha256\":\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\"},\"extractionIdentity\":null}",
+  "faces": [
+    {
+      "id": 0,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",0]",
+      "descriptor": {
+        "id": 0,
+        "kind": "plane",
+        "area": 600.0000000000001,
+        "centroid": [
+          -50,
+          0,
+          0
+        ],
+        "direction": [
+          -1,
+          0,
+          0
+        ]
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [],
+      "featureReferences": []
+    },
+    {
+      "id": 1,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",1]",
+      "descriptor": {
+        "id": 1,
+        "kind": "plane",
+        "area": 1000,
+        "centroid": [
+          0,
+          -30,
+          0
+        ],
+        "direction": [
+          0,
+          -1,
+          0
+        ]
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [],
+      "featureReferences": []
+    },
+    {
+      "id": 2,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",2]",
+      "descriptor": {
+        "id": 2,
+        "kind": "plane",
+        "area": 5730.608429954676,
+        "centroid": [
+          -0.108793,
+          0,
+          5
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ]
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [],
+      "featureReferences": []
+    },
+    {
+      "id": 3,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",3]",
+      "descriptor": {
+        "id": 3,
+        "kind": "plane",
+        "area": 1000,
+        "centroid": [
+          0,
+          30,
+          0
+        ],
+        "direction": [
+          0,
+          1,
+          0
+        ]
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [],
+      "featureReferences": []
+    },
+    {
+      "id": 4,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",4]",
+      "descriptor": {
+        "id": 4,
+        "kind": "plane",
+        "area": 5730.608429954676,
+        "centroid": [
+          -0.108793,
+          0,
+          -5
+        ],
+        "direction": [
+          0,
+          0,
+          -1
+        ]
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [],
+      "featureReferences": []
+    },
+    {
+      "id": 5,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",5]",
+      "descriptor": {
+        "id": 5,
+        "kind": "plane",
+        "area": 600.0000000000001,
+        "centroid": [
+          50,
+          0,
+          0
+        ],
+        "direction": [
+          1,
+          0,
+          0
+        ]
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [],
+      "featureReferences": []
+    },
+    {
+      "id": 6,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",6]",
+      "descriptor": {
+        "id": 6,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          -30,
+          -15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          -30,
+          -15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [
+        "holes:6",
+        "hole_patterns.grid:6.7.8.10.11.13"
+      ],
+      "featureReferences": [
+        {
+          "featureId": "holes:6",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        },
+        {
+          "featureId": "hole_patterns.grid:6.7.8.10.11.13",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",7]",
+      "descriptor": {
+        "id": 7,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          0,
+          -15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          0,
+          -15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [
+        "holes:7",
+        "hole_patterns.grid:6.7.8.10.11.13"
+      ],
+      "featureReferences": [
+        {
+          "featureId": "holes:7",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        },
+        {
+          "featureId": "hole_patterns.grid:6.7.8.10.11.13",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",8]",
+      "descriptor": {
+        "id": 8,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          30,
+          -15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          30,
+          -15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [
+        "holes:8",
+        "hole_patterns.grid:6.7.8.10.11.13"
+      ],
+      "featureReferences": [
+        {
+          "featureId": "holes:8",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        },
+        {
+          "featureId": "hole_patterns.grid:6.7.8.10.11.13",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",9]",
+      "descriptor": {
+        "id": 9,
+        "kind": "cylinder",
+        "area": 251.3274122871836,
+        "centroid": [
+          0,
+          0,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          0,
+          0,
+          -5
+        ],
+        "radius": 4
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [
+        "holes:9"
+      ],
+      "featureReferences": [
+        {
+          "featureId": "holes:9",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",10]",
+      "descriptor": {
+        "id": 10,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          -30,
+          15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          -30,
+          15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [
+        "holes:10",
+        "hole_patterns.grid:6.7.8.10.11.13"
+      ],
+      "featureReferences": [
+        {
+          "featureId": "holes:10",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        },
+        {
+          "featureId": "hole_patterns.grid:6.7.8.10.11.13",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            3
+          ]
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",11]",
+      "descriptor": {
+        "id": 11,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          0,
+          15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          0,
+          15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [
+        "holes:11",
+        "hole_patterns.grid:6.7.8.10.11.13"
+      ],
+      "featureReferences": [
+        {
+          "featureId": "holes:11",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        },
+        {
+          "featureId": "hole_patterns.grid:6.7.8.10.11.13",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            4
+          ]
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",12]",
+      "descriptor": {
+        "id": 12,
+        "kind": "cylinder",
+        "area": 131.94689145077137,
+        "centroid": [
+          45,
+          0,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          45,
+          0,
+          -5
+        ],
+        "radius": 2.1
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [
+        "holes:12"
+      ],
+      "featureReferences": [
+        {
+          "featureId": "holes:12",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"faces\",13]",
+      "descriptor": {
+        "id": 13,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          30,
+          15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          30,
+          15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      "origin": "extractor_surface_descriptor",
+      "independentProof": "not_established",
+      "featureIds": [
+        "holes:13",
+        "hole_patterns.grid:6.7.8.10.11.13"
+      ],
+      "featureReferences": [
+        {
+          "featureId": "holes:13",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        },
+        {
+          "featureId": "hole_patterns.grid:6.7.8.10.11.13",
+          "status": "resolved",
+          "role": "faces",
+          "path": [
+            "faces",
+            5
+          ]
+        }
+      ]
+    }
+  ],
+  "features": [
+    {
+      "id": "holes:6",
+      "family": "holes",
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"features\",\"holes:6\"]",
+      "descriptor": {
+        "id": "holes:6",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            -30,
+            -15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          6
+        ]
+      },
+      "record": {
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "location": [
+          -30,
+          -15,
+          5
+        ],
+        "diameter": 6.6,
+        "depth": 10,
+        "bottom": "through",
+        "cbore": null,
+        "spotface": null,
+        "csink": null
+      },
+      "origin": "extractor_recognition_record",
+      "independentProof": "not_established",
+      "references": [
+        {
+          "faceId": 6,
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ],
+      "faceIds": [
+        6
+      ],
+      "members": [],
+      "unresolvedFaceIds": []
+    },
+    {
+      "id": "holes:7",
+      "family": "holes",
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"features\",\"holes:7\"]",
+      "descriptor": {
+        "id": "holes:7",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            0,
+            -15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          7
+        ]
+      },
+      "record": {
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "location": [
+          0,
+          -15,
+          5
+        ],
+        "diameter": 6.6,
+        "depth": 10,
+        "bottom": "through",
+        "cbore": null,
+        "spotface": null,
+        "csink": null
+      },
+      "origin": "extractor_recognition_record",
+      "independentProof": "not_established",
+      "references": [
+        {
+          "faceId": 7,
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ],
+      "faceIds": [
+        7
+      ],
+      "members": [],
+      "unresolvedFaceIds": []
+    },
+    {
+      "id": "holes:8",
+      "family": "holes",
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"features\",\"holes:8\"]",
+      "descriptor": {
+        "id": "holes:8",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            30,
+            -15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          8
+        ]
+      },
+      "record": {
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "location": [
+          30,
+          -15,
+          5
+        ],
+        "diameter": 6.6,
+        "depth": 10,
+        "bottom": "through",
+        "cbore": null,
+        "spotface": null,
+        "csink": null
+      },
+      "origin": "extractor_recognition_record",
+      "independentProof": "not_established",
+      "references": [
+        {
+          "faceId": 8,
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ],
+      "faceIds": [
+        8
+      ],
+      "members": [],
+      "unresolvedFaceIds": []
+    },
+    {
+      "id": "holes:9",
+      "family": "holes",
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"features\",\"holes:9\"]",
+      "descriptor": {
+        "id": "holes:9",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            0,
+            0,
+            5
+          ],
+          "diameter": 8,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          9
+        ]
+      },
+      "record": {
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "location": [
+          0,
+          0,
+          5
+        ],
+        "diameter": 8,
+        "depth": 10,
+        "bottom": "through",
+        "cbore": null,
+        "spotface": null,
+        "csink": null
+      },
+      "origin": "extractor_recognition_record",
+      "independentProof": "not_established",
+      "references": [
+        {
+          "faceId": 9,
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ],
+      "faceIds": [
+        9
+      ],
+      "members": [],
+      "unresolvedFaceIds": []
+    },
+    {
+      "id": "holes:10",
+      "family": "holes",
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"features\",\"holes:10\"]",
+      "descriptor": {
+        "id": "holes:10",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            -30,
+            15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          10
+        ]
+      },
+      "record": {
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "location": [
+          -30,
+          15,
+          5
+        ],
+        "diameter": 6.6,
+        "depth": 10,
+        "bottom": "through",
+        "cbore": null,
+        "spotface": null,
+        "csink": null
+      },
+      "origin": "extractor_recognition_record",
+      "independentProof": "not_established",
+      "references": [
+        {
+          "faceId": 10,
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ],
+      "faceIds": [
+        10
+      ],
+      "members": [],
+      "unresolvedFaceIds": []
+    },
+    {
+      "id": "holes:11",
+      "family": "holes",
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"features\",\"holes:11\"]",
+      "descriptor": {
+        "id": "holes:11",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            0,
+            15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          11
+        ]
+      },
+      "record": {
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "location": [
+          0,
+          15,
+          5
+        ],
+        "diameter": 6.6,
+        "depth": 10,
+        "bottom": "through",
+        "cbore": null,
+        "spotface": null,
+        "csink": null
+      },
+      "origin": "extractor_recognition_record",
+      "independentProof": "not_established",
+      "references": [
+        {
+          "faceId": 11,
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ],
+      "faceIds": [
+        11
+      ],
+      "members": [],
+      "unresolvedFaceIds": []
+    },
+    {
+      "id": "holes:12",
+      "family": "holes",
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"features\",\"holes:12\"]",
+      "descriptor": {
+        "id": "holes:12",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            45,
+            0,
+            5
+          ],
+          "diameter": 4.2,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          12
+        ]
+      },
+      "record": {
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "location": [
+          45,
+          0,
+          5
+        ],
+        "diameter": 4.2,
+        "depth": 10,
+        "bottom": "through",
+        "cbore": null,
+        "spotface": null,
+        "csink": null
+      },
+      "origin": "extractor_recognition_record",
+      "independentProof": "not_established",
+      "references": [
+        {
+          "faceId": 12,
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ],
+      "faceIds": [
+        12
+      ],
+      "members": [],
+      "unresolvedFaceIds": []
+    },
+    {
+      "id": "holes:13",
+      "family": "holes",
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"features\",\"holes:13\"]",
+      "descriptor": {
+        "id": "holes:13",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            30,
+            15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          13
+        ]
+      },
+      "record": {
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "location": [
+          30,
+          15,
+          5
+        ],
+        "diameter": 6.6,
+        "depth": 10,
+        "bottom": "through",
+        "cbore": null,
+        "spotface": null,
+        "csink": null
+      },
+      "origin": "extractor_recognition_record",
+      "independentProof": "not_established",
+      "references": [
+        {
+          "faceId": 13,
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        }
+      ],
+      "faceIds": [
+        13
+      ],
+      "members": [],
+      "unresolvedFaceIds": []
+    },
+    {
+      "id": "hole_patterns.grid:6.7.8.10.11.13",
+      "family": "hole_patterns",
+      "key": "[\"{\\\"binding\\\":{\\\"declaredFaceCount\\\":14,\\\"loaderVersion\\\":2,\\\"partId\\\":\\\"0\\\",\\\"sourceHash\\\":\\\"sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"bindingMetadata\\\":{\\\"face_count\\\":14,\\\"loader_version\\\":2,\\\"part\\\":\\\"0\\\",\\\"source_sha256\\\":\\\"0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e\\\"},\\\"extractionIdentity\\\":null}\",\"features\",\"hole_patterns.grid:6.7.8.10.11.13\"]",
+      "descriptor": {
+        "id": "hole_patterns.grid:6.7.8.10.11.13",
+        "family": "hole_patterns",
+        "record": {
+          "holes": [
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                -30,
+                -15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                0,
+                -15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                30,
+                -15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                -30,
+                15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                0,
+                15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                30,
+                15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            }
+          ],
+          "rows": 2,
+          "cols": 3,
+          "row_pitch": 30,
+          "col_pitch": 30,
+          "angle": 0,
+          "center": [
+            0,
+            0,
+            5
+          ],
+          "kind": "grid"
+        },
+        "faces": [
+          6,
+          7,
+          8,
+          10,
+          11,
+          13
+        ],
+        "members": [
+          "holes:6",
+          "holes:7",
+          "holes:8",
+          "holes:10",
+          "holes:11",
+          "holes:13"
+        ]
+      },
+      "record": {
+        "holes": [
+          {
+            "axis": [
+              0,
+              0,
+              -1
+            ],
+            "location": [
+              -30,
+              -15,
+              5
+            ],
+            "diameter": 6.6,
+            "depth": 10,
+            "bottom": "through",
+            "cbore": null,
+            "spotface": null,
+            "csink": null
+          },
+          {
+            "axis": [
+              0,
+              0,
+              -1
+            ],
+            "location": [
+              0,
+              -15,
+              5
+            ],
+            "diameter": 6.6,
+            "depth": 10,
+            "bottom": "through",
+            "cbore": null,
+            "spotface": null,
+            "csink": null
+          },
+          {
+            "axis": [
+              0,
+              0,
+              -1
+            ],
+            "location": [
+              30,
+              -15,
+              5
+            ],
+            "diameter": 6.6,
+            "depth": 10,
+            "bottom": "through",
+            "cbore": null,
+            "spotface": null,
+            "csink": null
+          },
+          {
+            "axis": [
+              0,
+              0,
+              -1
+            ],
+            "location": [
+              -30,
+              15,
+              5
+            ],
+            "diameter": 6.6,
+            "depth": 10,
+            "bottom": "through",
+            "cbore": null,
+            "spotface": null,
+            "csink": null
+          },
+          {
+            "axis": [
+              0,
+              0,
+              -1
+            ],
+            "location": [
+              0,
+              15,
+              5
+            ],
+            "diameter": 6.6,
+            "depth": 10,
+            "bottom": "through",
+            "cbore": null,
+            "spotface": null,
+            "csink": null
+          },
+          {
+            "axis": [
+              0,
+              0,
+              -1
+            ],
+            "location": [
+              30,
+              15,
+              5
+            ],
+            "diameter": 6.6,
+            "depth": 10,
+            "bottom": "through",
+            "cbore": null,
+            "spotface": null,
+            "csink": null
+          }
+        ],
+        "rows": 2,
+        "cols": 3,
+        "row_pitch": 30,
+        "col_pitch": 30,
+        "angle": 0,
+        "center": [
+          0,
+          0,
+          5
+        ],
+        "kind": "grid"
+      },
+      "origin": "extractor_recognition_record",
+      "independentProof": "not_established",
+      "references": [
+        {
+          "faceId": 6,
+          "role": "faces",
+          "path": [
+            "faces",
+            0
+          ]
+        },
+        {
+          "faceId": 7,
+          "role": "faces",
+          "path": [
+            "faces",
+            1
+          ]
+        },
+        {
+          "faceId": 8,
+          "role": "faces",
+          "path": [
+            "faces",
+            2
+          ]
+        },
+        {
+          "faceId": 10,
+          "role": "faces",
+          "path": [
+            "faces",
+            3
+          ]
+        },
+        {
+          "faceId": 11,
+          "role": "faces",
+          "path": [
+            "faces",
+            4
+          ]
+        },
+        {
+          "faceId": 13,
+          "role": "faces",
+          "path": [
+            "faces",
+            5
+          ]
+        }
+      ],
+      "faceIds": [
+        6,
+        7,
+        8,
+        10,
+        11,
+        13
+      ],
+      "members": [
+        "holes:6",
+        "holes:7",
+        "holes:8",
+        "holes:10",
+        "holes:11",
+        "holes:13"
+      ],
+      "unresolvedFaceIds": []
+    }
+  ],
+  "loops": {
+    "availability": "not_supplied",
+    "items": []
+  },
+  "regions": {
+    "availability": "not_supplied",
+    "items": []
+  },
+  "sourceExistingAnnotations": [],
+  "meshEvidence": {
+    "availability": "source_bound",
+    "representation": "tessellated_approximation",
+    "binding": {
+      "sourceHash": "sha256:0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e",
+      "partId": "0",
+      "loaderVersion": 2,
+      "declaredFaceCount": 14
+    },
+    "format": "pmi-assist-mesh",
+    "version": 2,
+    "missing": [],
+    "faceMapping": "not_inferred_from_row_order"
+  },
+  "reports": {
+    "refused": {
+      "availability": "not_supplied",
+      "value": null
+    },
+    "unexplained": {
+      "availability": "not_supplied",
+      "value": null
+    },
+    "unproved": {
+      "availability": "not_supplied",
+      "value": null
+    }
+  },
+  "issues": [],
+  "accounting": {
+    "suppliedFaces": 14,
+    "recognizedFeatures": 9,
+    "unclaimedFaceIds": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "unresolvedFaceReferences": [],
+    "recognitionIsIndependentProof": false,
+    "unclaimedMeaning": "no supplied feature-to-face relation; recognition and machinability are not established by this count"
+  },
+  "rawAnalysis": {
+    "schema": 1,
+    "binding": {
+      "source_sha256": "0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e",
+      "face_count": 14,
+      "loader_version": 2,
+      "part": 0
+    },
+    "faces": [
+      {
+        "id": 0,
+        "kind": "plane",
+        "area": 600.0000000000001,
+        "centroid": [
+          -50,
+          0,
+          0
+        ],
+        "direction": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": 1,
+        "kind": "plane",
+        "area": 1000,
+        "centroid": [
+          0,
+          -30,
+          0
+        ],
+        "direction": [
+          0,
+          -1,
+          0
+        ]
+      },
+      {
+        "id": 2,
+        "kind": "plane",
+        "area": 5730.608429954676,
+        "centroid": [
+          -0.108793,
+          0,
+          5
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "id": 3,
+        "kind": "plane",
+        "area": 1000,
+        "centroid": [
+          0,
+          30,
+          0
+        ],
+        "direction": [
+          0,
+          1,
+          0
+        ]
+      },
+      {
+        "id": 4,
+        "kind": "plane",
+        "area": 5730.608429954676,
+        "centroid": [
+          -0.108793,
+          0,
+          -5
+        ],
+        "direction": [
+          0,
+          0,
+          -1
+        ]
+      },
+      {
+        "id": 5,
+        "kind": "plane",
+        "area": 600.0000000000001,
+        "centroid": [
+          50,
+          0,
+          0
+        ],
+        "direction": [
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": 6,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          -30,
+          -15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          -30,
+          -15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      {
+        "id": 7,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          0,
+          -15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          0,
+          -15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      {
+        "id": 8,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          30,
+          -15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          30,
+          -15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      {
+        "id": 9,
+        "kind": "cylinder",
+        "area": 251.3274122871836,
+        "centroid": [
+          0,
+          0,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          0,
+          0,
+          -5
+        ],
+        "radius": 4
+      },
+      {
+        "id": 10,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          -30,
+          15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          -30,
+          15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      {
+        "id": 11,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          0,
+          15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          0,
+          15,
+          -5
+        ],
+        "radius": 3.3
+      },
+      {
+        "id": 12,
+        "kind": "cylinder",
+        "area": 131.94689145077137,
+        "centroid": [
+          45,
+          0,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          45,
+          0,
+          -5
+        ],
+        "radius": 2.1
+      },
+      {
+        "id": 13,
+        "kind": "cylinder",
+        "area": 207.34511513692638,
+        "centroid": [
+          30,
+          15,
+          0
+        ],
+        "direction": [
+          0,
+          0,
+          1
+        ],
+        "origin": [
+          30,
+          15,
+          -5
+        ],
+        "radius": 3.3
+      }
+    ],
+    "features": [
+      {
+        "id": "holes:6",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            -30,
+            -15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          6
+        ]
+      },
+      {
+        "id": "holes:7",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            0,
+            -15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          7
+        ]
+      },
+      {
+        "id": "holes:8",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            30,
+            -15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          8
+        ]
+      },
+      {
+        "id": "holes:9",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            0,
+            0,
+            5
+          ],
+          "diameter": 8,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          9
+        ]
+      },
+      {
+        "id": "holes:10",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            -30,
+            15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          10
+        ]
+      },
+      {
+        "id": "holes:11",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            0,
+            15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          11
+        ]
+      },
+      {
+        "id": "holes:12",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            45,
+            0,
+            5
+          ],
+          "diameter": 4.2,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          12
+        ]
+      },
+      {
+        "id": "holes:13",
+        "family": "holes",
+        "record": {
+          "axis": [
+            0,
+            0,
+            -1
+          ],
+          "location": [
+            30,
+            15,
+            5
+          ],
+          "diameter": 6.6,
+          "depth": 10,
+          "bottom": "through",
+          "cbore": null,
+          "spotface": null,
+          "csink": null
+        },
+        "faces": [
+          13
+        ]
+      },
+      {
+        "id": "hole_patterns.grid:6.7.8.10.11.13",
+        "family": "hole_patterns",
+        "record": {
+          "holes": [
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                -30,
+                -15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                0,
+                -15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                30,
+                -15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                -30,
+                15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                0,
+                15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            },
+            {
+              "axis": [
+                0,
+                0,
+                -1
+              ],
+              "location": [
+                30,
+                15,
+                5
+              ],
+              "diameter": 6.6,
+              "depth": 10,
+              "bottom": "through",
+              "cbore": null,
+              "spotface": null,
+              "csink": null
+            }
+          ],
+          "rows": 2,
+          "cols": 3,
+          "row_pitch": 30,
+          "col_pitch": 30,
+          "angle": 0,
+          "center": [
+            0,
+            0,
+            5
+          ],
+          "kind": "grid"
+        },
+        "faces": [
+          6,
+          7,
+          8,
+          10,
+          11,
+          13
+        ],
+        "members": [
+          "holes:6",
+          "holes:7",
+          "holes:8",
+          "holes:10",
+          "holes:11",
+          "holes:13"
+        ]
+      }
+    ],
+    "dimensioning": {
+      "frame": {
+        "origin": [
+          -0.10879282186618093,
+          3.0936010479400075e-16,
+          -9.768359037568029e-17
+        ],
+        "x": [
+          1,
+          0,
+          0
+        ],
+        "y": [
+          0,
+          1,
+          0
+        ],
+        "z": [
+          0,
+          0,
+          1
+        ],
+        "gauge": "orthogonal"
+      },
+      "bounds": [
+        [
+          -49.89120717813382,
+          -30,
+          -5
+        ],
+        [
+          50.10879282186618,
+          30,
+          5
+        ]
+      ],
+      "holes": [
+        {
+          "support": {
+            "feature": "hole:6",
+            "faces": [
+              6
+            ],
+            "body": 0,
+            "at": [
+              -29.891207178,
+              -15,
+              5
+            ],
+            "plane": false
+          },
+          "direction": [
+            0,
+            0,
+            -1
+          ],
+          "diameter": 6.6,
+          "depth": null,
+          "traversal": 10,
+          "bottom": "through",
+          "details": []
+        },
+        {
+          "support": {
+            "feature": "hole:7",
+            "faces": [
+              7
+            ],
+            "body": 0,
+            "at": [
+              0.10879282187,
+              -15,
+              5
+            ],
+            "plane": false
+          },
+          "direction": [
+            0,
+            0,
+            -1
+          ],
+          "diameter": 6.6,
+          "depth": null,
+          "traversal": 10,
+          "bottom": "through",
+          "details": []
+        },
+        {
+          "support": {
+            "feature": "hole:8",
+            "faces": [
+              8
+            ],
+            "body": 0,
+            "at": [
+              30.108792822,
+              -15,
+              5
+            ],
+            "plane": false
+          },
+          "direction": [
+            0,
+            0,
+            -1
+          ],
+          "diameter": 6.6,
+          "depth": null,
+          "traversal": 10,
+          "bottom": "through",
+          "details": []
+        },
+        {
+          "support": {
+            "feature": "hole:9",
+            "faces": [
+              9
+            ],
+            "body": 0,
+            "at": [
+              0.10879282187,
+              0,
+              5
+            ],
+            "plane": false
+          },
+          "direction": [
+            0,
+            0,
+            -1
+          ],
+          "diameter": 8,
+          "depth": null,
+          "traversal": 10,
+          "bottom": "through",
+          "details": []
+        },
+        {
+          "support": {
+            "feature": "hole:10",
+            "faces": [
+              10
+            ],
+            "body": 0,
+            "at": [
+              -29.891207178,
+              15,
+              5
+            ],
+            "plane": false
+          },
+          "direction": [
+            0,
+            0,
+            -1
+          ],
+          "diameter": 6.6,
+          "depth": null,
+          "traversal": 10,
+          "bottom": "through",
+          "details": []
+        },
+        {
+          "support": {
+            "feature": "hole:11",
+            "faces": [
+              11
+            ],
+            "body": 0,
+            "at": [
+              0.10879282187,
+              15,
+              5
+            ],
+            "plane": false
+          },
+          "direction": [
+            0,
+            0,
+            -1
+          ],
+          "diameter": 6.6,
+          "depth": null,
+          "traversal": 10,
+          "bottom": "through",
+          "details": []
+        },
+        {
+          "support": {
+            "feature": "hole:12",
+            "faces": [
+              12
+            ],
+            "body": 0,
+            "at": [
+              45.108792822,
+              0,
+              5
+            ],
+            "plane": false
+          },
+          "direction": [
+            0,
+            0,
+            -1
+          ],
+          "diameter": 4.2,
+          "depth": null,
+          "traversal": 10,
+          "bottom": "through",
+          "details": []
+        },
+        {
+          "support": {
+            "feature": "hole:13",
+            "faces": [
+              13
+            ],
+            "body": 0,
+            "at": [
+              30.108792822,
+              15,
+              5
+            ],
+            "plane": false
+          },
+          "direction": [
+            0,
+            0,
+            -1
+          ],
+          "diameter": 6.6,
+          "depth": null,
+          "traversal": 10,
+          "bottom": "through",
+          "details": []
+        }
+      ],
+      "patterns": [
+        {
+          "members": [
+            "hole:6",
+            "hole:7",
+            "hole:8",
+            "hole:10",
+            "hole:11",
+            "hole:13"
+          ],
+          "arrangement": "grid"
+        }
+      ],
+      "planes": [
+        {
+          "support": {
+            "feature": "plane:0",
+            "faces": [
+              0
+            ],
+            "body": 0,
+            "at": [
+              -49.89120717813382,
+              0,
+              0
+            ],
+            "plane": true
+          },
+          "axis": 0,
+          "body": 0
+        },
+        {
+          "support": {
+            "feature": "plane:1",
+            "faces": [
+              1
+            ],
+            "body": 0,
+            "at": [
+              0,
+              -30,
+              0
+            ],
+            "plane": true
+          },
+          "axis": 1,
+          "body": 0
+        },
+        {
+          "support": {
+            "feature": "plane:2",
+            "faces": [
+              2
+            ],
+            "body": 0,
+            "at": [
+              0,
+              0,
+              5
+            ],
+            "plane": true
+          },
+          "axis": 2,
+          "body": 0
+        },
+        {
+          "support": {
+            "feature": "plane:3",
+            "faces": [
+              3
+            ],
+            "body": 0,
+            "at": [
+              0,
+              30,
+              0
+            ],
+            "plane": true
+          },
+          "axis": 1,
+          "body": 0
+        },
+        {
+          "support": {
+            "feature": "plane:4",
+            "faces": [
+              4
+            ],
+            "body": 0,
+            "at": [
+              0,
+              0,
+              -5
+            ],
+            "plane": true
+          },
+          "axis": 2,
+          "body": 0
+        },
+        {
+          "support": {
+            "feature": "plane:5",
+            "faces": [
+              5
+            ],
+            "body": 0,
+            "at": [
+              50.10879282186618,
+              0,
+              0
+            ],
+            "plane": true
+          },
+          "axis": 0,
+          "body": 0
+        }
+      ],
+      "steps": {
+        "axis": 2,
+        "heights": [],
+        "shoulders": []
+      },
+      "cartesian_envelope": true,
+      "deferred": [],
+      "datums": [],
+      "round_axes": [],
+      "specified": [],
+      "policy": {
+        "origins": [
+          "automatic",
+          "automatic",
+          "automatic"
+        ],
+        "general_tolerance": true,
+        "references": false
+      }
+    },
+    "existing": [],
+    "part": {}
+  }
+}

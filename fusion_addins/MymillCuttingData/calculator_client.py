@@ -20,7 +20,7 @@ COMMANDS = ("mymill_feeds.panel_cli", "mymill_feeds.workspace_cli")
 # Folders under the repository whose files the calculator process may have loaded, and the file
 # endings that count (empty: every file): the calculator package with its data and profiles, and the
 # add-in modules it imports.
-WATCHED = (("mymill_feeds", ""), ("fusion_addins", ".py"))
+WATCHED = (("mymill_feeds", ""), ("fusion_addins", ".py"), ("crates/chipwise-feeds", ""))
 
 
 def environment(config, base=None):
@@ -28,6 +28,11 @@ def environment(config, base=None):
     env.pop("PYTHONHOME", None)
     env["PYTHONPATH"] = config["repo"]
     env["FUSION_CAM_CONFIG_ROOT"] = config.get("config_root", config["repo"])
+    env["FUSION_CAM_FEEDS_BACKEND"] = "rust"
+    env["FUSION_CAM_FEEDS_NATIVE"] = config.get("native", os.path.join(config["repo"], "target", "release", "chipwise-feeds-native"))
+    env.pop("FUSION_CAM_FEEDS_NATIVE_SHA256", None)
+    if config.get("native_sha256"):
+        env["FUSION_CAM_FEEDS_NATIVE_SHA256"] = config["native_sha256"]
     return env
 
 
@@ -42,6 +47,12 @@ def signature(config, env):
     files = []
     for folder, ending in WATCHED:
         _scan(os.path.join(config["repo"], folder), ending, files)
+    for path in (os.path.join(config["repo"], "Cargo.toml"), os.path.join(config["repo"], "Cargo.lock"), env["FUSION_CAM_FEEDS_NATIVE"]):
+        try:
+            stat = os.stat(path)
+            files.append((path, stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            files.append((path, None, None))
     return json.dumps(config, sort_keys=True), tuple(sorted(env.items())), tuple(sorted(files))
 
 

@@ -1,0 +1,46 @@
+# CubeCL interval-kernel evaluation — 2026-11-07
+
+Keep hand-written wgpu/WGSL as Chipwise's primary prototype. CubeCL 0.11.3 is feasible for this bounded workload: the Rust kernel actually ran on native Metal and browser WebGPU and passed the same 14-case independent f64 oracle. The evidence establishes feasibility, not a performance advantage or a drop-in backend replacement. Retain this isolated implementation for future work that would benefit from Rust kernel abstractions or additional GPU runtimes.
+
+The exact kernel is [src/kernel.rs](src/kernel.rs); host packing, asynchronous readback, validation and batch publication are in [src/lib.rs](src/lib.rs). This standalone workspace owns its Cargo manifest and lock. It does not change the production workspace, CAM kernel, UI, machine configuration, or active application artifact.
+
+**Supported contract and results.** The input is the shared `../gpu-dexel/oracle/fixtures.json` contract: an initial axis-aligned box, three families of sampled axis rays, ordered straight full-sphere capsule sweeps, and at most 16 live sorted material intervals per ray. Zero-length sweeps are spheres. Tangencies have no removed interior. Capacity overflow and unqualified numerical conditioning refuse an entire batch, leaving its preceding committed state intact. The GPU calculates capsule intersections and interval subtraction; the CPU initializes the box intervals, packs buffers, checks GPU results, and publishes whole batches.
+
+Native Metal on Apple M4 Max and Chrome 156 WebGPU on a non-fallback Apple Metal 3 adapter each passed all 14 fixtures: 10 complete histories, three capacity refusals, and one permitted near-parallel numerical refusal. Each comparison checked 88,747 independent off-boundary occupancy witnesses plus interval symmetric differences. Maximum endpoint error was approximately 0.00003058604 mm against the unchanged 0.001 mm engineering tolerance. This is sampled-ray agreement, not finite-cell conservative occupancy, arbitrary cutter geometry, certified machining accuracy, or physical acceptance.
+
+An initial world-origin quadratic calculation failed the translated fixture while the other 13 passed. Parameterizing each ray about the cut's axial origin, then restoring world-coordinate interval endpoints, removed cancellation without changing the tolerance or source geometry. The failed intermediate receipt remains separate from the final passing receipt. Numerical refusal also remains explicit; passing the matrix does not mean every geometrically valid input is supported.
+
+**Actual data layout and generated code.** Five explicit storage buffers hold flattened ray descriptors, source intervals, capsule sweeps, destination intervals and per-ray flags. CubeCL adds a sixth metadata storage binding. A state occupies 33 f32 values: an exact integer count in 0..16 followed by 16 endpoint pairs. Each invocation has two private fixed arrays of 32 f32 values and a variable live count. Workgroups contain 64 invocations. Capacity is a compile-time specialization, producing separate observed pipelines for capacities 16, 1 and 2. GPU allocation of unbounded lists was not attempted.
+
+The GPU output is initialized with invalid count/flag sentinels. Before publishing a candidate, the host checks known flags, finite integer counts, capacity, finite ordered disjoint endpoints and stock bounds. A failed batch never replaces the previous state. Browser instrumentation observed 18 real dispatches, 36 successful maps and no device loss. Device-loss, cancellation and application lifecycle fault parity were not tested for CubeCL.
+
+This Rust source generates WGSL at runtime; it is not the primary prototype's hand-written WGSL. Captured native WGSL uses `read_write` storage declarations for its inputs, while the browser generated `read` input declarations; generated entrypoint suffixes also differ. Native capacity-16 code is about 12.7 KB and 640 lines. Actual browser shader bytes and hashes are retained separately, so no byte-identical native/browser shader claim is made. All arithmetic in this demonstrated kernel is f32; it supplies no f64 geometry guarantee.
+
+**Toolchain and build evidence.** CubeCL is pinned to `=0.11.3`, with defaults disabled and only `std,wgpu` enabled. The lock pins wgpu 30.0.1. The project's normal Rust 1.91.1 rejects required CubeCL dependencies that need Rust 1.95. An additive `nix develop .#cubecl` shell pins official Rust 1.95.0; the normal shell and root Cargo lock remain unchanged. The WebAssembly build additionally requires the normal `getrandom` 0.4 `wasm_js` feature, recorded only in this workspace's target-specific dependencies. No upstream source patch was used.
+
+Measured build commands are preserved in the evidence bundle. The first native dependency build took 25.51 seconds and ended at a source macro error; that is not a successful clean-build measurement. Explicit runtime `f32::new` literals and free `min/max` calls resolved the macro's compile-time/runtime distinction; the corrected incremental native build took 2.30 seconds. The first successful optimized wasm library build took 27.03 seconds after the initial missing-feature failure. Binding generation reused that build and took 0.79 seconds. The final local-coordinate wasm rebuild plus binding generation took 2.70 seconds. Native execution used an unoptimized debug host binary; wasm used the optimized release host. Those build profiles are intentionally reported separately.
+
+The served wasm-bindgen artifact is 10,559,360 bytes of uncompressed WASM plus 49,546 bytes of JavaScript, with wasm-opt disabled. A deterministic gzip calculation for the WASM produced 2,295,896 bytes; serving compression was not benchmarked. These are this evaluation's artifact sizes, not minimum attainable CubeCL sizes.
+
+**Timing boundary and recommendation.** Host timings include allocation/upload, CubeCL JIT and pipeline work, dispatch, and readback. In the native full-fixture run, first uses of the three capacity specializations took roughly 95–153 ms per case; subsequent distinct cases took roughly 0.8–3.3 ms. These are single-run host observations, not isolated GPU timings or a throughput benchmark. Driver caches, shader specialization and host compilation profile affect them. The primary wgpu prototype initializes stock on the GPU, whereas this evaluation initializes it on the CPU; readback and lifecycle paths also differ. Raw timings must not be used for a speedup comparison.
+
+CubeCL's Rust DSL expressed bounded local arrays, branching, loops, f32 geometry and a working shared native/browser dispatch path. It also introduced a newer Rust requirement, a separate wgpu major version, a substantial browser JIT/compiler artifact, extra specialization latency, and macro diagnostics that initially pointed at the function attribute rather than the offending expression. None of this proves poor eventual throughput. It does mean this experiment supplies no measured reason to replace the already working small WGSL kernel. Revisit adoption with a specific abstraction or backend requirement and a like-for-like benchmark that includes initialization, transfer, specialization and retained-state semantics.
+
+Reproduction uses the project shell and isolated caches, for example:
+
+```sh
+CARGO_HOME=/private/tmp/chipwise-cubecl-cargo \
+CARGO_TARGET_DIR=/private/tmp/chipwise-cubecl-target \
+XDG_CACHE_HOME=/private/tmp/chipwise-cubecl-nix-cache \
+nix develop .#cubecl -c cargo build --manifest-path prototype/cubecl-eval/Cargo.toml --locked
+
+/private/tmp/chipwise-cubecl-target/debug/chipwise-cubecl-eval \
+  prototype/gpu-dexel/oracle/fixtures.json > /private/tmp/cubecl-result.json
+nix develop .#cubecl -c node prototype/cubecl-eval/verify.mjs /private/tmp/cubecl-result.json
+```
+
+The native Metal enumeration required execution outside this session's restricted process sandbox. For browser reproduction, build with `wasm-pack build prototype/cubecl-eval --target web --out-dir web/pkg --no-opt --release`, serve the repository root, open the neutral `prototype/cubecl-eval/web/` harness in a fresh context, and invoke `await window.runCubeclProof()`. The harness is a proof utility and is not integrated with the application. The verifier requires the exact full fixture ID set by default; `--subset` explicitly labels a partial check.
+
+Primary API/version references: [pinned release toolchain and dependencies](https://github.com/tracel-ai/cubecl/blob/v0.11.3/Cargo.toml), [pinned launch example](https://github.com/tracel-ai/cubecl/blob/v0.11.3/examples/gelu/src/lib.rs), [pinned wgpu runtime and async initialization](https://github.com/tracel-ai/cubecl/blob/v0.11.3/crates/cubecl-wgpu/src/runtime.rs), and [pinned wgpu feature definitions](https://github.com/tracel-ai/cubecl/blob/v0.11.3/crates/cubecl-wgpu/Cargo.toml).
+
+Final evidence is frozen under `/private/tmp/chipwise-cubecl-evaluation-20261107-r1/manifest.json`. Browser tiny and full receipts are retained independently; the full receipt includes HTTP source/artifact hashes, actual generated shader text, adapter requests, dispatches and maps. Source review and these focused GPU proofs do not establish application adoption or physical machining behavior.

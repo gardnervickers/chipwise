@@ -1,0 +1,73 @@
+{
+  "format": "chipwise-browser-sample",
+  "version": 1,
+  "id": "illustrative-vise-plate",
+  "name": "Plate in a vise",
+  "units": "mm",
+  "illustrative": true,
+  "description": "A nominal 100 x 60 x 10 mm plate, 104 x 64 x 11 mm stock, and simplified rectangular vise solids. Dimensions and cutting data are illustrative, not a calibrated physical setup.",
+  "source": {
+    "name": "plate.step",
+    "url": "../plate.step",
+    "sha256": "0336b397faae8d94757b1fb0c4a1eca152428559298c6da66c9134851667781e",
+    "analysisFixture": "../plate.analysis.json",
+    "meshFixture": "../plate.mesh.json"
+  },
+  "setup": {
+    "id": "top",
+    "zero": "stock",
+    "rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+    "origin_model": [-52, -32, 6],
+    "stock": {"min": [0, 0, -11], "max": [104, 64, 0]},
+    "fixtures": [
+      {
+        "id": "vise-fixed-jaw",
+        "name": "Fixed jaw",
+        "role": "jaw",
+        "shape": {"kind": "box", "size": [120, 12, 16]},
+        "frame": {"origin": [52, -6, -12], "xAxis": [1, 0, 0], "yAxis": [0, 1, 0], "zAxis": [0, 0, 1]}
+      },
+      {
+        "id": "vise-moving-jaw",
+        "name": "Moving jaw",
+        "role": "jaw",
+        "shape": {"kind": "box", "size": [120, 12, 16]},
+        "frame": {"origin": [52, 70, -12], "xAxis": [1, 0, 0], "yAxis": [0, 1, 0], "zAxis": [0, 0, 1]}
+      },
+      {
+        "id": "vise-body",
+        "name": "Vise body",
+        "role": "body",
+        "shape": {"kind": "box", "size": [150, 110, 30]},
+        "frame": {"origin": [52, 32, -35], "xAxis": [1, 0, 0], "yAxis": [0, 1, 0], "zAxis": [0, 0, 1]}
+      }
+    ]
+  },
+  "fixture_clearance_mm": 2,
+  "verificationCases": [
+    {
+      "id": "clear-inset-feed",
+      "description": "Nominal inset tool descent between the jaws, above the vise body.",
+      "toolId": "em6",
+      "startTipMm": [22, 17, 2],
+      "endTipMm": [22, 17, -12],
+      "expectedFixtureStatus": "clear"
+    },
+    {
+      "id": "deliberate-jaw-contact",
+      "description": "Deliberately invalid nominal feed crossing inside the fixed jaw; it must be refused by fixture verification.",
+      "toolId": "em6",
+      "startTipMm": [22, -6, -8],
+      "endTipMm": [82, -6, -8],
+      "expectedFixtureStatus": "violation",
+      "expectedFixtureId": "vise-fixed-jaw"
+    }
+  ],
+  "limitations": [
+    "Fixture solids are nominal rectangular prisms. Screw, handle, swivel base, deformation, clamping force, machine travel, and physical measurement errors are not modeled.",
+    "The source part uses model coordinates. Render it in the top setup with p_setup = rotation * (p_model - origin_model); fixture centers and stock bounds already use that setup frame.",
+    "Requested paths near jaw-held edges may be constrained or refused; generated roughing coverage must not be presented as a finished surface.",
+    "The two verification cases are fixture-check regressions, not independent proof of complete stock removal or a physically safe machining setup.",
+    "Continuous stock transfer between setups, PathPilot acceptance, and live Fusion integration are deferred."
+  ]
+}

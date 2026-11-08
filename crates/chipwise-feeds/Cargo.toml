@@ -1,0 +1,10 @@
+[package]
+name = "chipwise-feeds"
+version = "0.1.0"
+edition = "2021"
+description = "Pure feeds and speeds calculations for Chipwise"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
