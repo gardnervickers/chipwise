@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt};
 
+mod numbers;
 mod options;
 
-pub use linuxcnc::verification_source as linuxcnc_verification_source;
+pub use linuxcnc::{LinuxCncPrecision, verification_source as linuxcnc_verification_source};
 pub use options::{PostCoolant, PostOptions, ToolChangePolicy, WorkOffset};
 
 /// Machine limits shared by the planner and post. Travel, when supplied, is

@@ -6,13 +6,16 @@ use camlib::{
     motion::{Curve, Motion, MoveKind},
     planar::{ConstructionOptions, PreparedRegion},
     pocket::Operation,
+    stock::Stock,
     stream::StreamManifest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, VecDeque},
+    num::NonZeroUsize,
+};
 
-const MAX_WITNESSES: usize = 32;
 const Z_MARGIN_MM: f64 = 1e-6;
 
 #[derive(Default)]
@@ -396,11 +399,38 @@ fn path_distance(point: [f64; 2], curve: &Curve) -> f64 {
 
 #[derive(Default)]
 pub(super) struct Review {
+    grid: HashMap<usize, ResidualCell>,
     unexplained: usize,
     intentional: usize,
+    deferred: usize,
     cells: Sha256,
-    witnesses: Vec<([f64; 3], f64)>,
-    deferred: std::collections::BTreeMap<usize, (usize, [f64; 3])>,
+}
+
+#[derive(Clone, Copy)]
+struct ResidualCell {
+    deferred_area: Option<NonZeroUsize>,
+    target: f64,
+}
+
+struct Region {
+    xy: [usize; 4],
+    z: [f64; 2],
+    depth: f64,
+    cells: usize,
+}
+
+impl Region {
+    fn include(&mut self, x: usize, y: usize, target: f64, top: f64) {
+        self.xy = [
+            self.xy[0].min(x),
+            self.xy[1].min(y),
+            self.xy[2].max(x + 1),
+            self.xy[3].max(y + 1),
+        ];
+        self.z = [self.z[0].min(target), self.z[1].max(top)];
+        self.depth = self.depth.max(top - target);
+        self.cells += 1;
+    }
 }
 
 impl Review {
@@ -409,46 +439,75 @@ impl Review {
             self.intentional += 1;
             return;
         }
-        if let Some(index) = intent.deferred.iter().position(|area| area.covers(finding)) {
-            let [x0, y0, x1, y1] = finding.xy_mm;
-            let point = [(x0 + x1) / 2., (y0 + y1) / 2., finding.actual_height_mm[1]];
-            self.deferred.entry(index).or_insert((0, point)).0 += 1;
-            return;
+        let deferred_area = intent.deferred.iter().position(|area| area.covers(finding));
+        if deferred_area.is_some() {
+            self.deferred += 1;
+        } else {
+            self.unexplained += 1;
+            self.cells.update(finding.cell_index.to_le_bytes());
         }
-        self.unexplained += 1;
-        self.cells.update(finding.cell_index.to_le_bytes());
-        if self.witnesses.len() < MAX_WITNESSES {
-            let [x0, y0, x1, y1] = finding.xy_mm;
-            let point = [(x0 + x1) / 2., (y0 + y1) / 2., finding.actual_height_mm[1]];
-            self.witnesses.push((point, finding.residual_height_mm[0]));
-        }
+        self.grid.insert(
+            finding.cell_index as usize,
+            ResidualCell {
+                deferred_area: deferred_area.and_then(|index| NonZeroUsize::new(index + 1)),
+                target: finding.target_height_mm[1],
+            },
+        );
     }
 
     pub(super) fn summary(&self) -> Value {
-        let deferred: usize = self.deferred.values().map(|(count, _)| count).sum();
-        json!({"unaddressed_definite_cells":self.unexplained,"intentional_definite_cells":self.intentional,"deferred_definite_cells":deferred})
+        json!({"unaddressed_definite_cells":self.unexplained,"intentional_definite_cells":self.intentional,"deferred_definite_cells":self.deferred})
+    }
+
+    // Adjacent cells belong to one stock region when their confirmed excess
+    // touches across a grid edge and the same machining intent applies.
+    fn take_region(
+        &mut self,
+        seed: usize,
+        first: ResidualCell,
+        [width, height]: [usize; 2],
+        stock_top: impl Fn(usize) -> f64,
+    ) -> Region {
+        let mut region = Region {
+            xy: [usize::MAX, usize::MAX, 0, 0],
+            z: [f64::INFINITY, f64::NEG_INFINITY],
+            depth: 0.,
+            cells: 0,
+        };
+        let mut pending = VecDeque::from([(seed, first)]);
+        while let Some((index, cell)) = pending.pop_front() {
+            let [x, y] = [index % width, index / width];
+            let top = stock_top(index);
+            region.include(x, y, cell.target, top);
+            let neighbors = [
+                index.checked_sub(1).filter(|_| x > 0),
+                (x + 1 < width).then_some(index + 1),
+                index.checked_sub(width),
+                (y + 1 < height).then_some(index + width),
+            ];
+            for neighbor in neighbors.into_iter().flatten() {
+                if let Some(&other) = self.grid.get(&neighbor)
+                    && other.deferred_area == cell.deferred_area
+                    && other.target <= top + Z_MARGIN_MM
+                    && cell.target <= stock_top(neighbor) + Z_MARGIN_MM
+                {
+                    self.grid.remove(&neighbor);
+                    pending.push_back((neighbor, other));
+                }
+            }
+        }
+        region
     }
 
     pub(super) fn append_problems(
-        &self,
+        mut self,
         setup: &Value,
         report: &Report,
+        stock: &Stock,
         problems: &mut Vec<Value>,
         intent: &Intent,
     ) {
-        for (&index, &(count, point)) in &self.deferred {
-            let area = &intent.deferred[index];
-            let mut finding =
-                crate::problems::problem("left", &area.owner, None, Some(point), None, &area.text);
-            finding["severity"] = json!("note");
-            finding["residualCells"] = json!(count);
-            let mut patch = area.fix.clone();
-            patch["setup"] = setup.clone();
-            finding["fix"] = json!({"label":"Add op", "patch":patch});
-            finding["feature"] = json!(area.feature);
-            problems.push(finding);
-        }
-        if self.unexplained == 0 {
+        if self.grid.is_empty() {
             return;
         }
         let mut identity = self.cells.clone();
@@ -456,22 +515,55 @@ impl Review {
         identity.update(&report.stock_sha256);
         identity.update(&report.target_sha256);
         let review = format!("{:x}", identity.finalize());
-        let message = if self.unexplained == 1 {
-            "Unaddressed stock remains at 1 location on the finished part".into()
-        } else {
-            format!(
-                "Unaddressed stock remains at {} locations on the finished part",
-                self.unexplained
-            )
-        };
-        for &(point, depth) in &self.witnesses {
-            let mut problem =
-                crate::problems::problem("left", "", None, Some(point), Some(depth), &message);
-            problem["severity"] = json!("warning");
-            problem["blocksPost"] = json!(true);
-            problem["stockReview"] = json!(review);
-            problem["residualCells"] = json!(self.unexplained);
-            problems.push(problem);
+        let mut seeds: Vec<_> = self.grid.keys().copied().collect();
+        seeds.sort_unstable();
+        let [x, y, _] = stock.spec().min_mm;
+        let [dx, dy] = stock.cell_widths_mm();
+        for index in seeds {
+            let Some(cell) = self.grid.remove(&index) else {
+                continue;
+            };
+            let region = self.take_region(index, cell, stock.dimensions(), |i| {
+                stock.cells()[i].lower_mm
+            });
+            let [x0, y0, x1, y1] = region.xy.map(|i| i as f64);
+            let [z0, z1] = region.z;
+            let point = [
+                x + (x0 + x1) * dx / 2.,
+                y + (y0 + y1) * dy / 2.,
+                (z0 + z1) / 2.,
+            ];
+            let size = [(x1 - x0) * dx, (y1 - y0) * dy, z1 - z0];
+            let area = cell
+                .deferred_area
+                .map(|index| &intent.deferred[index.get() - 1]);
+            let description = area.map_or("Unaddressed stock", |area| area.text.as_str());
+            let owner = area.map_or("", |area| area.owner.as_str());
+            let message =
+                crate::problems::stock_region_message(description, None, point, size, region.depth);
+            let mut finding = crate::problems::problem(
+                "left",
+                owner,
+                None,
+                Some(point),
+                Some(region.depth),
+                &message,
+            );
+            finding["what"] = json!("material");
+            finding["regionDescription"] = json!(description);
+            finding["regionSize"] = json!(size.map(|value| (value * 1000.).round() / 1000.));
+            finding["residualCells"] = json!(region.cells);
+            if let Some(area) = area {
+                let mut patch = area.fix.clone();
+                patch["setup"] = setup.clone();
+                finding["fix"] = json!({"label":"Add op", "patch":patch});
+                finding["feature"] = json!(area.feature);
+            } else {
+                finding["severity"] = json!("warning");
+                finding["blocksPost"] = json!(true);
+                finding["stockReview"] = json!(review);
+            }
+            problems.push(finding);
         }
     }
 }
@@ -560,18 +652,29 @@ mod tests {
     }
 
     #[test]
-    fn counts_proven_leftovers_past_the_display_cap() {
+    fn stock_regions_join_touching_confirmed_excess_across_the_grid() {
         let intent = Intent::default();
         let mut review = Review::default();
-        for i in 0..MAX_WITNESSES + 5 {
-            let mut finding = cell(0., 0., 0., 1.);
-            finding.cell_index = i as u32;
+        let mut stock_top = [0.; 15];
+        for (x, y, target, stock) in [
+            (0, 0, 0., 1.),
+            (0, 1, 0., 1.5),
+            (1, 1, 0., 2.),
+            (2, 1, 3., 4.), // Adjacent XY with no shared stock height.
+            (4, 0, 0., 1.), // No wrap across the row boundary.
+        ] {
+            let mut finding = cell(x as f64 * 0.25, y as f64 * 0.25, target, stock);
+            finding.cell_index = y * 5 + x;
+            stock_top[finding.cell_index as usize] = stock;
             review.observe(&intent, &finding);
         }
-        assert_eq!(
-            review.summary()["unaddressed_definite_cells"],
-            MAX_WITNESSES + 5
-        );
-        assert_eq!(review.witnesses.len(), MAX_WITNESSES);
+        assert_eq!(review.summary()["unaddressed_definite_cells"], 5);
+        let first = review.grid.remove(&0).unwrap();
+        let region = review.take_region(0, first, [5, 3], |i| stock_top[i]);
+        assert_eq!(region.cells, 3);
+        assert_eq!(region.xy, [0, 0, 2, 2]);
+        assert_eq!(region.z, [0., 2.]);
+        assert_eq!(region.depth, 2.);
+        assert_eq!(review.grid.len(), 2);
     }
 }

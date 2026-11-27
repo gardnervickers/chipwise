@@ -101,6 +101,25 @@ pub fn stock_review(problem: &Value) -> Option<&str> {
     }
 }
 
+/// Describe the bounds of a verified residual stock region in work coordinates.
+pub fn stock_region_message(
+    description: &str,
+    feature: Option<&str>,
+    [x, y, z]: [f64; 3],
+    [width, length, _]: [f64; 3],
+    depth: f64,
+) -> String {
+    let description = description.trim_end_matches('.');
+    let location = feature.map_or_else(
+        || "Region centred".into(),
+        |name| format!("Region near {name} centred"),
+    );
+    let [x, y, z, width, length, depth] = [x, y, z, width, length, depth].map(display_mm);
+    format!(
+        "{description}. {location} at X {x}, Y {y}, Z {z} mm, about {width} by {length} mm with up to {depth} mm of confirmed excess."
+    )
+}
+
 /// Notes and confirmed leftover warnings can be acknowledged by the operator.
 pub fn can_accept(problem: &Value) -> bool {
     problem["severity"] == "note"

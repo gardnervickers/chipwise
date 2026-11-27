@@ -197,7 +197,7 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
         let mut readback = Vec::new();
         if post.id() == "linuxcnc" {
             let verification =
-                ProgramVerification::new(setup, &posted, &options, allowed_tools.clone());
+                ProgramVerification::new(setup, &posted, &options, allowed_tools.clone())?;
             let mut blockers = Vec::new();
             output::collect_post_checks(
                 &verification,

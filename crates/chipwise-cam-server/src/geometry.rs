@@ -109,8 +109,20 @@ fn part_indices(part: &Part) -> Result<Vec<u32>, String> {
     read(&part.mesh["indices"], "STEP mesh indices")
 }
 
-fn face_id(index: usize) -> String {
+pub(crate) fn face_id(index: usize) -> String {
     format!("face-{index}")
+}
+
+pub(crate) fn face_name(face: &Value) -> &str {
+    face["name"]
+        .as_str()
+        .unwrap_or_else(|| match face["kind"].as_str() {
+            Some("plane") => "Planar face",
+            Some("cylinder") => "Cylindrical face",
+            Some("cone") => "Conical face",
+            Some("torus") => "Toroidal face",
+            _ => "Face",
+        })
 }
 
 fn edge_id(index: usize) -> String {
@@ -205,15 +217,7 @@ pub(crate) fn features(part: &Part, planned: &Planned) -> Result<Value, String> 
         if is_top {
             top_faces.insert(index);
         }
-        let name = face["name"]
-            .as_str()
-            .unwrap_or_else(|| match face["kind"].as_str() {
-                Some("plane") => "Planar face",
-                Some("cylinder") => "Cylindrical face",
-                Some("cone") => "Conical face",
-                Some("torus") => "Toroidal face",
-                _ => "Face",
-            });
+        let name = face_name(face);
         result.push(json!({
             "id":id, "kind":"face", "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
             "tags": if is_top {vec!["top"]} else {vec![]}

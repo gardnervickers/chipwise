@@ -61,7 +61,7 @@ fn registry_advertises_the_linuxcnc_post_and_its_options() {
     assert_eq!(post.file_extension(), "ngc");
     assert_eq!(
         post.options_schema()["properties"]["units"]["enum"],
-        json!(["mm"])
+        json!(["mm", "inch"])
     );
     assert_eq!(
         post.tapping_mode(&Machine::default()),
@@ -94,6 +94,68 @@ fn linuxcnc_facing_snapshot() {
         assert_eq!(range.first, range.last);
         assert!(!range.stationary);
         assert!(lines[range.first - 1].ends_with(command));
+    }
+}
+
+#[test]
+fn posted_words_round_inward_at_machine_limits_in_both_units() {
+    let mut program = facing();
+    program.machine.decimals = 7;
+    program.machine.min_spindle_rpm = 300.2;
+    program.machine.max_spindle_rpm = 8091.9;
+    program.machine.max_feed_mm_min = 1527.9;
+    program.events[2] = Event::Spindle {
+        rpm: 8091.81,
+        direction: SpindleDirection::Cw,
+    };
+    let Event::Motion { motion: plunge } = &mut program.events[4] else {
+        unreachable!();
+    };
+    plunge.feed_mm_min = Some(254.6479);
+    let Event::Motion { motion: cut } = &mut program.events[5] else {
+        unreachable!();
+    };
+    cut.feed_mm_min = Some(1527.8875);
+    let Curve::Line { end, .. } = &mut cut.curve else {
+        unreachable!();
+    };
+    end[0] = 10.1234567;
+    let Event::Motion { motion: retract } = &mut program.events[6] else {
+        unreachable!();
+    };
+    let Curve::Line { start, end } = &mut retract.curve else {
+        unreachable!();
+    };
+    start[0] = 10.1234567;
+    end[0] = 10.1234567;
+    program.events.push(Event::Spindle {
+        rpm: 300.21,
+        direction: SpindleDirection::Cw,
+    });
+    let post = lookup("linuxcnc").unwrap();
+    for (units, units_word, plunge, cut) in [
+        ("mm", "G21", "G1 Z-0.5 F255", "G1 X10.1235 Y0 Z-0.5 F1527"),
+        (
+            "inch",
+            "G20",
+            "G1 Z-0.0197 F10",
+            "G1 X0.3986 Y0 Z-0.0197 F60.1",
+        ),
+    ] {
+        let options = PostOptions {
+            units: units.into(),
+            ..PostOptions::default()
+        };
+        let output = post.post(&program, &options).unwrap();
+        let lines: Vec<_> = output.text.lines().collect();
+        for command in [units_word, "M3 S8091", "M3 S301", plunge, cut] {
+            assert!(
+                lines.contains(&command),
+                "missing {command:?} in {}",
+                output.text
+            );
+        }
+        assert_eq!(output.checks.verified_segments, 3);
     }
 }
 
@@ -281,6 +343,37 @@ fn floating_tap_posts_an_explicit_feed_and_cancels_the_cycle() {
 }
 
 #[test]
+fn tapping_uses_rounded_rpm_and_the_selected_units() {
+    let mut program = tapping();
+    program.events[2] = Event::Spindle {
+        rpm: 500.7,
+        direction: SpindleDirection::Cw,
+    };
+    for index in [4, 5] {
+        let Event::Motion { motion } = &mut program.events[index] else {
+            unreachable!();
+        };
+        motion.feed_mm_min = Some(500.7 * 0.8);
+    }
+    let post = lookup("linuxcnc").unwrap();
+    for (rigid, units, cycle) in [
+        (false, "mm", "G84 Z-5 R5 P0 F401"),
+        (false, "inch", "G84 Z-0.1969 R0.1969 P0 F15.8"),
+        (true, "mm", "G33.1 Z-5 K0.8"),
+        (true, "inch", "G33.1 Z-0.1969 K0.0315"),
+    ] {
+        program.machine.rigid_tapping = rigid;
+        let options = PostOptions {
+            units: units.into(),
+            ..PostOptions::default()
+        };
+        let output = post.post(&program, &options).unwrap();
+        assert!(output.text.lines().any(|line| line == "M3 S501"));
+        assert!(output.text.lines().any(|line| line == cycle));
+    }
+}
+
+#[test]
 fn setup_header_comments_are_passive_numbered_and_optional() {
     let mut program = facing();
     program.header_comments = vec![
@@ -315,7 +408,7 @@ fn drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion()
         z_mm: -5.,
         r_mm: 1.,
         initial_z_mm: 5.,
-        feed_mm_min: 120.,
+        feed_mm_min: 120.3,
         peck_mm: None,
         dwell_s: None,
         reentry_mm: None,
@@ -341,7 +434,7 @@ fn drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion()
                 } else {
                     MoveKind::Rapid
                 },
-                feed_mm_min: (index == 2).then_some(120.),
+                feed_mm_min: (index == 2).then_some(120.3),
                 curve: Curve::Line {
                     start: points[0],
                     end: points[1],
@@ -372,6 +465,21 @@ fn drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion()
         range.first == cycle_line && range.last == cycle_line && !range.stationary
     }));
     assert!(output.operation_lines["drill"] < cycle_line);
+
+    let inch = post
+        .post(
+            &program,
+            &PostOptions {
+                units: "inch".into(),
+                ..PostOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        inch.text
+            .contains("G98 G81 X0.0787 Y0.1181 Z-0.1969 R0.0394 F4.7\nG80\n")
+    );
+    assert_eq!(inch.checks.verified_segments, 4);
 
     let Event::Cycle { z_mm, .. } = &mut program.events[4] else {
         unreachable!()

@@ -107,6 +107,19 @@ async fn default_sample_jobs_export_without_acceptance() {
             "{sample}: {}",
             post["export"]
         );
+        if sample == "bracket" {
+            assert_program_word_precision(&post, "G21", 0).await;
+            let inch = json_request(
+                "POST",
+                &job.path("/post"),
+                json!({"options": {"units": "inch"}}),
+                Some(1),
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(inch["export"]["eligible"], true, "{}", inch["checks"]);
+            assert_program_word_precision(&inch, "G20", 1).await;
+        }
         assert!(
             checked["problems"]
                 .as_array()
@@ -122,6 +135,42 @@ async fn default_sample_jobs_export_without_acceptance() {
                 }),
             "{sample}: {checked}"
         );
+    }
+}
+
+async fn assert_program_word_precision(post: &Value, units: &str, feed_places: usize) {
+    for file in post["files"].as_array().unwrap() {
+        let code = String::from_utf8(program(file).await).unwrap();
+        let mut saw_units = false;
+        let mut saw_spindle = false;
+        let mut saw_feed = false;
+        for line in code.lines() {
+            let block = line.split_once('(').map_or(line, |(words, _)| words);
+            for word in block.split_whitespace() {
+                saw_units |= word == units;
+                let max_places = match word.as_bytes()[0] {
+                    b'S' => {
+                        saw_spindle = true;
+                        0
+                    }
+                    b'F' => {
+                        saw_feed = true;
+                        feed_places
+                    }
+                    b'X' | b'Y' | b'Z' | b'I' | b'J' | b'K' | b'R' => 4,
+                    _ => continue,
+                };
+                let (integer, fraction) = word[1..].split_once('.').unwrap_or((&word[1..], ""));
+                assert!(
+                    integer.parse::<i64>().is_ok()
+                        && fraction.len() <= max_places
+                        && fraction.bytes().all(|byte| byte.is_ascii_digit()),
+                    "{}: {word} exceeds the {max_places}-place limit in {line}",
+                    file["name"]
+                );
+            }
+        }
+        assert!(saw_units && saw_spindle && saw_feed, "{}", file["name"]);
     }
 }
 
@@ -582,6 +631,22 @@ async fn sample_plan_verify_post_and_download() {
         .iter()
         .filter(|p| p["kind"] == "left")
         .collect();
+    let notes: Vec<_> = snapshot["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| note["kind"] == "left")
+        .collect();
+    assert!(!notes.is_empty(), "expected bracket corner stock notes");
+    for note in notes {
+        let region = leftover_summaries
+            .iter()
+            .find(|region| region["id"] == note["target"]["problem"])
+            .expect("each stock note points to its own region");
+        assert_stock_region_message(region);
+        assert_eq!(note["text"], region["text"]);
+        assert_eq!(note["count"], 1);
+    }
     let leftover: Vec<_> = checked["problemGroups"]
         .as_array()
         .unwrap()
@@ -1069,52 +1134,54 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
         .await;
     revision = rev(&shallow);
     let checked = job.verify(revision).await;
-    let finding = checked["problems"]
+    let findings: Vec<_> = checked["problems"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|problem| problem["kind"] == "left" && problem["severity"] == "warning")
-        .expect("unaddressed stock finding");
-    assert_eq!(finding["blocksPost"], true);
-    let group = checked["problemGroups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|group| group["kind"] == "left")
-        .expect("grouped uncut stock");
-    let locations = group["locations"].as_array().unwrap();
-    assert_eq!(group["count"], locations.len());
-    assert_eq!(finding["count"], locations.len());
-    assert!(locations.len() > 1);
-    assert_eq!(
-        checked["problems"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|problem| problem["stockReview"] == finding["stockReview"])
-            .count(),
-        1
-    );
-    assert!(group["residualCells"].as_u64().unwrap() > locations.len() as u64);
-    assert!(
-        locations
-            .iter()
-            .any(|location| location["problem"] == finding["id"]
-                && location["xyz"] == finding["xyz"])
-    );
-    assert_eq!(finding["accepted"], false);
+        .filter(|problem| problem["kind"] == "left" && problem["severity"] == "warning")
+        .collect();
+    let finding = findings.first().expect("unaddressed stock region");
     let unaccepted = job.plan(revision).await;
     assert_eq!(unaccepted["readiness"]["state"], "blocked");
+    let post = job.post(revision).await;
+    assert_eq!(post["export"]["eligible"], false);
     assert!(
-        unaccepted["readiness"]["blockers"]
+        findings
+            .iter()
+            .any(|region| region["residualCells"].as_u64().unwrap() > 1)
+    );
+    for region in &findings {
+        let group = checked["problemGroups"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|issue| issue["target"]["problem"] == finding["id"])
-    );
-    assert_eq!(job.post(revision).await["export"]["eligible"], false);
-    let finding_id = locations.last().unwrap()["problem"].as_u64().unwrap();
-    assert_ne!(finding["id"], finding_id);
+            .find(|group| group["id"] == region["id"])
+            .expect("one group per residual region");
+        let locations = group["locations"].as_array().unwrap();
+        assert_eq!(group["count"], 1);
+        assert_eq!(locations.len(), 1);
+        assert_eq!(locations[0]["problem"], region["id"]);
+        assert_eq!(locations[0]["xyz"], region["xyz"]);
+        assert_eq!(group["regionSize"], region["regionSize"]);
+        assert_eq!(region["accepted"], false);
+        assert_eq!(region["blocksPost"], true);
+        assert_eq!(region["stockReview"], finding["stockReview"]);
+        assert_stock_region_message(region);
+        let blocker = unaccepted["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|issue| issue["target"]["problem"] == region["id"])
+            .expect("each stock region has its own blocker");
+        assert_eq!(blocker["text"], region["text"]);
+        assert!(
+            post["export"]["blockedReasons"]
+                .as_array()
+                .unwrap()
+                .contains(&region["text"])
+        );
+    }
+    let finding_id = findings.last().unwrap()["id"].as_u64().unwrap();
     let path = format!("/verify/problems/{finding_id}/accept");
     let updated = job.edit("POST", &path, json!({}), revision).await;
     let checked = job.verify(rev(&updated)).await;
@@ -1124,21 +1191,8 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
         .iter()
         .filter(|problem| problem["stockReview"] == finding["stockReview"])
         .collect::<Vec<_>>();
-    assert_eq!(accepted.len(), 1);
-    assert_eq!(accepted[0]["accepted"], true);
-    let group = checked["problemGroups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|group| group["id"] == accepted[0]["id"])
-        .unwrap();
-    assert!(
-        group["locations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|location| location["accepted"] == true)
-    );
+    assert_eq!(accepted.len(), findings.len());
+    assert!(accepted.iter().all(|region| region["accepted"] == true));
     assert_eq!(job.plan(rev(&updated)).await["readiness"]["state"], "ready");
     assert_eq!(job.post(rev(&updated)).await["export"]["eligible"], true);
     let result = json_request(
@@ -1167,6 +1221,37 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
     assert_eq!(
         job.plan(rev(&changed)).await["readiness"]["state"],
         "blocked"
+    );
+}
+
+fn assert_stock_region_message(region: &Value) {
+    let xyz = region["xyz"].as_array().unwrap();
+    let size = region["regionSize"].as_array().unwrap();
+    let depth = region["depth"].as_f64().unwrap();
+    let label = region["nearestFeature"]["name"].as_str().unwrap();
+    let message = region["text"].as_str().unwrap();
+    assert_eq!(xyz.len(), 3);
+    assert!(xyz.iter().all(Value::is_number));
+    assert_eq!(size.len(), 3);
+    assert!(size.iter().all(|extent| extent.as_f64().unwrap() > 0.));
+    assert!(depth > 0.);
+    assert!(message.contains(label), "{message}");
+    assert!(
+        message.contains(&format!(
+            "centred at X {}, Y {}, Z {} mm",
+            xyz[0].as_f64().unwrap(),
+            xyz[1].as_f64().unwrap(),
+            xyz[2].as_f64().unwrap(),
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "about {} by {} mm with up to {depth} mm of confirmed excess",
+            size[0].as_f64().unwrap(),
+            size[1].as_f64().unwrap(),
+        )),
+        "{message}"
     );
 }
 

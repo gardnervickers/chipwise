@@ -28,46 +28,29 @@ fn repeated_notes_collapse_and_checks_show_twelve_before_overflow() {
 }
 
 #[test]
-fn left_verification_findings_are_grouped_by_operation() {
-    let mut problems = Vec::new();
-    for id in 1..=64 {
-        problems.push(json!({
-            "id": id, "kind":"left", "severity":"note", "setup":"top", "op":null,
-            "nearestOp": {"id":"rough", "name":"3D roughing"},
-            "text":"stock remains above the part mesh target surface",
-        }));
-    }
-    problems.push(json!({"id":65, "kind":"left", "severity":"note", "setup":"top", "op":"drill"}));
-    problems.push(json!({
-        "id":66, "kind":"left", "severity":"note", "setup":"top", "op":"rough",
-        "text":"A corner is left uncut", "accepted":true, "acceptanceNote":"Hand-finish",
-    }));
-    let targets: Vec<_> = (1..=65).map(|id| json!({"problem":id})).collect();
+fn left_verification_checks_display_each_region() {
+    let corner = "Stock near open pocket centred at X 2, Y 3, Z -4 mm, about 2 by 1 mm with up to 0.2 mm of confirmed excess.";
+    let bore = "Stock near blind bore centred at X 8, Y 5, Z -8 mm, about 3 by 3 mm with up to 0.4 mm of confirmed excess.";
     let model = report(json!({
         "job": {
-            "readiness":{"notes":[{
-                "kind":"left", "text":"Material left at 65 stock locations",
-                "count":65, "targets":targets
-            }]},
-            "setups":[{"id":"top","ops":[
-                {"id":"rough","n":2,"name":"3D roughing"},
-                {"id":"drill","n":3,"name":"Drill"},
-            ]}],
+            "readiness":{"notes":[
+                {"kind":"left","text":corner,"count":1,"targets":[{"problem":1}]},
+                {"kind":"left","text":bore,"count":1,"targets":[{"problem":2}]}
+            ]},
         },
-        "verify":{"problems":problems},
+        "verify":{"problems":[
+            {"id":1,"kind":"left","severity":"note","setup":"top","text":corner},
+            {"id":2,"kind":"left","severity":"note","setup":"top","text":bore},
+            {"id":3,"kind":"left","severity":"note","setup":"top","text":"A corner is left uncut",
+             "accepted":true,"acceptanceNote":"Hand-finish"}
+        ]},
         "generatedAt": "2026-11-27 09:30",
     }));
     assert_eq!(model.checks.len(), 3);
     assert_eq!(model.checks[0].tag, "Accepted");
     assert!(model.checks[0].text.contains("Hand-finish"));
-    assert_eq!(
-        model.checks[1].text,
-        "Material left at 64 locations, op 2 3D roughing."
-    );
-    assert_eq!(
-        model.checks[2].text,
-        "Material left at 1 location, op 3 Drill."
-    );
+    assert_eq!(model.checks[1].text, corner);
+    assert_eq!(model.checks[2].text, bore);
 }
 
 #[test]

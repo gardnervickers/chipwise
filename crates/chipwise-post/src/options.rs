@@ -127,8 +127,8 @@ impl Default for PostOptions {
 
 impl PostOptions {
     pub fn validate(&self) -> Result<(), String> {
-        if self.units != "mm" {
-            return Err("post units must be mm".into());
+        if !matches!(self.units.as_str(), "mm" | "inch") {
+            return Err("post units must be mm or inch".into());
         }
         if self
             .safe_z_mm

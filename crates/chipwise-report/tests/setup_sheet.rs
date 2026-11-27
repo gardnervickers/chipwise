@@ -2,9 +2,10 @@ use std::{
     env,
     ffi::OsStr,
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use chipwise_report::{build_model, render_html, render_json, render_text, ReportInput};
@@ -148,14 +149,20 @@ struct OutputDir(PathBuf);
 
 impl OutputDir {
     fn new() -> Self {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let dir = env::temp_dir().join(format!(
-            "chipwise-report-test-{}-{}",
-            std::process::id(),
-            stamp.as_nanos()
-        ));
-        fs::create_dir(&dir).unwrap();
-        Self(dir)
+        static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+        let base = env::temp_dir();
+        loop {
+            let sequence = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!(
+                "chipwise-report-test-{}-{sequence}",
+                std::process::id()
+            ));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create {}: {error}", dir.display()),
+            }
+        }
     }
 }
 

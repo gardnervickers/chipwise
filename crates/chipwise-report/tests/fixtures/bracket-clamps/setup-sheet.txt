@@ -29,7 +29,7 @@ CHECKS AND NOTES
   PASS      No collisions with either toe clamp or the datum pad.
   NOTE      The two clamp lands remain for a second fixture. Remove the four tabs after the bracket is off the
             fixture.
-  NOTE      Material left at 1 location, op 4 Contour: accessible outside profile.
+  NOTE      The four holding tabs remain 1 mm tall as programmed (setup 1, op 4).
 
 bracket | O1401 | rev 8 | Page 1 of 2
 

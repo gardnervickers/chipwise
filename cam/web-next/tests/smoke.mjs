@@ -61,13 +61,14 @@ try {
   await screenshot('01-workbench');
 
   await control('Change coolant').click();
-  await page.locator('#setup-coolant').getByText('The material profile recommends flood.').waitFor();
+  const floodRecommendation = page.locator('#setup-coolant').getByText(/^The (?:.+ )?material profile recommends flood\./);
+  await floodRecommendation.waitFor();
   assert.equal(await page.locator('#coolant').inputValue(),'auto');
   await page.locator('#coolant').selectOption('off');
   await page.waitForFunction(() => document.querySelector('#coolant')?.value === 'off');
   await ready();
   await page.locator('#coolant').selectOption('auto');
-  await page.locator('#setup-coolant').getByText('The material profile recommends flood.').waitFor();
+  await floodRecommendation.waitFor();
   await ready();
   await control('Close (Esc)').click();
 
@@ -86,7 +87,12 @@ try {
   await corner.getByRole('spinbutton',{name:'Size Y (mm)'}).fill('16');
   await corner.getByRole('button',{name:'Add keep-out',exact:true}).click();
   await page.getByRole('rowheader',{name:/K1.*Keep-out/}).waitFor();
-  await ready();
+  const fixtureReadiness = page.locator('#readiness .state').filter({hasText:/^(READY TO POST|NOT READY)$/});
+  await fixtureReadiness.waitFor();
+  const fixtureLeavesStock = (await fixtureReadiness.textContent()) === 'NOT READY';
+  if (fixtureLeavesStock) {
+    await page.locator('#readiness').getByText(/Unaddressed stock/).first().waitFor();
+  }
   assert.equal(await page.getByRole('spinbutton',{name:'K1 size X (mm)'}).inputValue(),'18');
   await page.locator('#inspector .pbody').evaluate((panel) => { panel.scrollTop = 0; });
   await screenshot('03-job-setup');
@@ -96,6 +102,11 @@ try {
     return /keep.?out/i.test(text) && (text.includes(label) || text.includes(id) || /titanium|ti-6al-4v/i.test(text));
   }, { label:titaniumLabel,id:titaniumId });
   assert.match(await text.textContent(), /K1|keep.?out/i);
+
+  if (fixtureLeavesStock) {
+    await control('Undo: Add keep-out').click();
+    await ready();
+  }
 
   if (extended) {
     await control('Undo: Add keep-out').click();

@@ -125,7 +125,10 @@ fn bracket_blind_m5_holes_are_drilled_and_tapped_and_deep_drills_retract_rapidly
         3
     );
     for segment in tap_feeds {
-        assert!((segment.feed_mm_min.unwrap() - segment.spindle_rpm * 0.8).abs() < 0.001);
+        assert_eq!(
+            segment.feed_mm_min,
+            Some((segment.spindle_rpm * 0.8).round())
+        );
     }
 
     for center in deep_through["centers"].as_array().unwrap() {

@@ -1,17 +1,18 @@
 //! Shared LinuxCNC readback for the native plan and the section-8 post endpoint.
-pub use crate::problems::{can_accept, stock_review};
+pub use crate::problems::{can_accept, stock_region_message, stock_review};
 
 use crate::{
     Planned, SetupProgram,
     problems::{problem, record_ids},
 };
-use camlib::motion::{Curve, Event, Plane as CamPlane};
+use camlib::motion::{Curve, Event, MoveKind, Plane as CamPlane};
 use chipwise_gcode::contract::{
     ArcDirection, Limits, MachineConfig, Plane, PlannedKind, PlannedMotion, PlannedProgram,
     PlannedToolChange, Report, Severity, Tolerances,
 };
 use chipwise_post::{
-    PostCoolant, PostOptions, PostedProgram, ToolChangePolicy, linuxcnc_verification_source,
+    LinuxCncPrecision, PostCoolant, PostOptions, PostedProgram, ToolChangePolicy,
+    linuxcnc_verification_source,
 };
 use serde_json::{Value, json};
 use std::{
@@ -43,7 +44,8 @@ impl ProgramVerification {
         posted: &PostedProgram,
         options: &PostOptions,
         allowed_tools: Option<Vec<u32>>,
-    ) -> Self {
+    ) -> Result<Self, String> {
+        let precision = LinuxCncPrecision::new(&setup.program.machine, options)?;
         let mut machine = MachineConfig {
             initial_machine_xyz: setup.program.initial_position_mm,
             ..MachineConfig::default()
@@ -56,6 +58,7 @@ impl ProgramVerification {
             ..PlannedProgram::default()
         };
         let mut rpm = 0.;
+        let mut posted_rpm = 0.;
         let mut tool = None;
         let mut motions = 0;
         let mut motion_ids = Vec::new();
@@ -149,6 +152,13 @@ impl ProgramVerification {
                         end[v] = start[v];
                     }
                     motion_ids.push(motion.id);
+                    let feed_mm_min = motion
+                        .feed_mm_min
+                        .map(|feed| {
+                            precision
+                                .feed_mm_min(feed, (motion.kind == MoveKind::Tap).then_some(rpm))
+                        })
+                        .transpose()?;
                     intended.motions.push(PlannedMotion {
                         kind,
                         end,
@@ -156,8 +166,8 @@ impl ProgramVerification {
                         plane,
                         direction,
                         turns,
-                        feed_mm_min: motion.feed_mm_min,
-                        rpm: Some(rpm),
+                        feed_mm_min,
+                        rpm: Some(posted_rpm),
                         tool,
                         op_id: Some(motion.operation.clone()),
                         work_offset: None,
@@ -185,7 +195,10 @@ impl ProgramVerification {
                         });
                     }
                 }
-                Event::Spindle { rpm: speed, .. } => rpm = *speed,
+                Event::Spindle { rpm: speed, .. } => {
+                    rpm = *speed;
+                    posted_rpm = precision.spindle_rpm(rpm)?;
+                }
                 _ => {}
             }
         }
@@ -205,6 +218,10 @@ impl ProgramVerification {
         let tolerances = Tolerances {
             position_mm: setup.program.machine.tolerance_mm,
             chord_mm: setup.program.machine.tolerance_mm,
+            // Expected rates already include the post's quantization. Allow only
+            // floating-point noise from parsing and conversion back to mm/min.
+            feed_percent: 1e-10,
+            rpm_percent: 1e-10,
             ..Tolerances::default()
         };
         let digital_air = if options.coolant == Some(PostCoolant::Air) {
@@ -212,7 +229,7 @@ impl ProgramVerification {
         } else {
             None
         };
-        ProgramVerification {
+        Ok(ProgramVerification {
             machine,
             limits,
             intended,
@@ -220,7 +237,7 @@ impl ProgramVerification {
             motion_ids,
             fed_clearance,
             digital_air,
-        }
+        })
     }
 }
 
@@ -339,14 +356,18 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
                     }
                 }
                 if planned.job.postprocessor == "linuxcnc" {
-                    let check = append_post_problems(
+                    match append_post_problems(
                         setup,
                         &posted,
                         options,
                         allowed_tools.clone(),
                         problems,
-                    );
-                    report["postedVerification"] = check;
+                    ) {
+                        Ok(check) => report["postedVerification"] = check,
+                        Err(reason) => {
+                            problems.push(problem("limit", "", None, None, None, &reason));
+                        }
+                    }
                 }
                 posts.insert(setup.setup.clone(), Arc::new(posted));
             }
@@ -391,8 +412,8 @@ fn append_post_problems(
     options: &PostOptions,
     allowed_tools: Option<Vec<u32>>,
     problems: &mut Vec<Value>,
-) -> Value {
-    let verification = ProgramVerification::new(setup, post, options, allowed_tools);
+) -> Result<Value, String> {
+    let verification = ProgramVerification::new(setup, post, options, allowed_tools)?;
     let report = verification.verify(&post.text);
     for finding in report.findings.iter().flatten() {
         let motion = finding.line.and_then(|line| {
@@ -441,5 +462,5 @@ fn append_post_problems(
         issue["with"] = json!("posted G-code");
         problems.push(issue);
     }
-    json!({"passed":passed,"comparison":comparison})
+    Ok(json!({"passed":passed,"comparison":comparison}))
 }

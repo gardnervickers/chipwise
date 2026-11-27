@@ -259,6 +259,6 @@ fn a_current_stock_review_can_be_accepted_and_saved() {
             .iter()
             .any(|problem| problem["id"] == finding["id"])
     );
-    assert!(reviewed.len() > 1);
+    assert!(finding["residualCells"].as_u64().unwrap() > 1);
     assert!(reviewed.iter().all(|problem| problem["accepted"] == true));
 }

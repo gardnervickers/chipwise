@@ -44,13 +44,12 @@ impl Post<'_> {
         };
         // G81 in G17 has only axis-aligned lines and an implicit rapid
         // return to the clearance plane. Decode those moves independently.
-        let decoded = interpret(&format!("G21 G90 G17 G94\n{block}\nG80\nM2\n"), &config);
+        let units = self.precision.unit_code();
+        let decoded = interpret(&format!("{units} G90 G17 G94\n{block}\nG80\nM2\n"), &config);
         let count = *covers as usize;
         if !decoded.program_ended || decoded.segments.len() != count {
             return Ok(None);
         }
-        let feed_epsilon =
-            0.5 * 10_f64.powi(-(self.machine.decimals as i32)) + f64::EPSILON * feed_mm_min;
         let mut position = self.position;
         let mut bounds = self.motion_bounds;
         let mut events = events;
@@ -65,8 +64,10 @@ impl Post<'_> {
                 (MoveKind::Rapid, None, None) => segment.is_rapid(),
                 (MoveKind::Plunge, Some(planned), Some(posted)) => {
                     segment.is_feed()
-                        && (posted - planned).abs() <= feed_epsilon
-                        && posted <= self.machine.max_feed_mm_min
+                        && self
+                            .precision
+                            .feed_mm_min(planned, None)
+                            .is_ok_and(|expected| expected == posted)
                 }
                 _ => false,
             };

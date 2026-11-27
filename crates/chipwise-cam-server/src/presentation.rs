@@ -347,15 +347,9 @@ pub fn snapshot(
             }
         }
         if let Some(verification) = verification {
-            let mut reported_stock = HashSet::new();
             for problem in
                 rows(&verification["problems"]).filter(|problem| problem["accepted"] != true)
             {
-                if let Some(review) = crate::output::stock_review(problem)
-                    && !reported_stock.insert(review)
-                {
-                    continue;
-                }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
                 let message = ["message", "text", "what"]
                     .into_iter()
@@ -411,14 +405,17 @@ pub fn snapshot(
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
-    let mut groups = BTreeMap::<String, Vec<Value>>::new();
+    let mut groups = BTreeMap::<_, Vec<Value>>::new();
     for note in notes {
         let kind = note["kind"].as_str().unwrap_or("plan").to_owned();
-        groups.entry(kind).or_default().push(note);
+        let region = (kind == "left")
+            .then(|| note["target"]["problem"].as_u64())
+            .flatten();
+        groups.entry((kind, region)).or_default().push(note);
     }
     groups
         .into_iter()
-        .map(|(kind, entries)| {
+        .map(|((kind, _), entries)| {
             let count = entries.len();
             let first = &entries[0];
             let first_text = first["text"].as_str().unwrap_or_default();
@@ -428,7 +425,6 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                     format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
                 }
                 (_, 1, _) => first_text.to_owned(),
-                ("left", count, true) => format!("Material left at {count} stock locations"),
                 (_, count, _) => format!("{count} {} notes", kind.replace('_', " ")),
             };
             let targets = entries
@@ -1327,15 +1323,15 @@ mod tests {
     }
 
     #[test]
-    fn groups_same_kind_notes_with_their_original_targets() {
+    fn groups_chamfer_notes_and_keeps_stock_regions_separate() {
         let reason = "chamfer: no operation cuts it, so the edge stays sharp (chamfer it by hand)";
         let grouped = group_notes(vec![
             issue("chamfer", reason, json!({"feature":"chamfers:2"})),
             issue("chamfer", reason, json!({"feature":"chamfers:9"})),
-            issue("left", "Material left", json!({"problem":1})),
-            issue("left", "Material left", json!({"problem":2})),
+            issue("left", "Stock near Pocket 1", json!({"problem":1})),
+            issue("left", "Stock near Pocket 2", json!({"problem":2})),
         ]);
-        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped.len(), 3);
         assert_eq!(
             grouped[0]["text"],
             "2 chamfer targets left sharp for hand deburring"
@@ -1343,7 +1339,11 @@ mod tests {
         assert_eq!(grouped[0]["count"], 2);
         assert_eq!(grouped[0]["targets"][0]["feature"], "chamfers:2");
         assert_eq!(grouped[0]["targets"][1]["feature"], "chamfers:9");
-        assert_eq!(grouped[1]["targets"][0]["problem"], 1);
-        assert_eq!(grouped[1]["targets"][1]["problem"], 2);
+        for (index, group) in grouped[1..].iter().enumerate() {
+            let problem = index + 1;
+            assert_eq!(group["text"], format!("Stock near Pocket {problem}"));
+            assert_eq!(group["count"], 1);
+            assert_eq!(group["targets"], json!([{"problem":problem}]));
+        }
     }
 }

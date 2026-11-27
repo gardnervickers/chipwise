@@ -884,7 +884,8 @@ fn stock_summary(
                     "stock is below the part mesh target surface",
                 ));
             }
-            stock_review.append_problems(setup, &report, &mut problems, stock_intent);
+            let stock_review_summary = stock_review.summary();
+            stock_review.append_problems(setup, &report, stock, &mut problems, stock_intent);
             if !report.complete {
                 problems.push(part_comparison_problem(
                     "Part comparison did not finish",
@@ -897,7 +898,7 @@ fn stock_summary(
                 "tolerance_mm":report.comparison_tolerance_mm,
                 "target_sha256":report.target_sha256,
                 "authorized_chamfer_groups":allowances.len(),
-                "stock_review":stock_review.summary(),
+                "stock_review":stock_review_summary,
             })
         }
         Err(reason) => {

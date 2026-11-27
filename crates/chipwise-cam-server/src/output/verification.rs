@@ -1,6 +1,7 @@
 //! Locate and group verification findings while retaining their individual IDs.
 
 use camlib::motion::{Curve, MoveKind, Vec3};
+use chipwise_cam::verification::stock_region_message;
 pub(crate) use chipwise_cam::verification::{can_accept, stock_review};
 use chipwise_cam::{Part, Planned};
 use serde_json::{Value, json};
@@ -26,6 +27,7 @@ pub fn verification(
     let simulation = chipwise_cam::simulate(planned);
     let labels = DiagnosticLabels::new(Some(draft), Some(planned));
     let features = feature_anchors(part, planned);
+    let faces = face_anchors(part, planned);
     let mut problems = Vec::new();
     for setup in values(&simulation["setups"]) {
         let setup_id = setup["setup"].as_str().unwrap_or_default();
@@ -67,12 +69,38 @@ pub fn verification(
             } else {
                 body
             };
-            let named_feature = issue["feature"]
-                .as_str()
-                .and_then(|id| features.iter().find(|feature| feature.id == id));
-            let nearest_feature = named_feature
-                .map(|feature| json!({"id":feature.id,"name":feature.name}))
-                .or_else(|| xyz.and_then(|xyz| nearest_feature(&features, xyz)));
+            let named_feature = issue["feature"].as_str().and_then(|id| {
+                features
+                    .iter()
+                    .chain(&faces)
+                    .find(|feature| feature.id == id)
+            });
+            let nearest_feature = named_feature.or_else(|| {
+                let xyz = xyz?;
+                nearest_feature(&features, xyz).or_else(|| {
+                    (kind == "left")
+                        .then(|| nearest_feature(&faces, xyz))
+                        .flatten()
+                })
+            });
+            let region_size = serde_json::from_value(issue["regionSize"].clone())
+                .ok()
+                .and_then(|size| {
+                    let origin = geometry::display_point(planned, setup_id, [0.; 3])?;
+                    let extent = geometry::display_point(planned, setup_id, size)?;
+                    Some(std::array::from_fn(|i| {
+                        rounded((extent[i] - origin[i]).abs(), 1000.)
+                    }))
+                });
+            let region_text = issue["regionDescription"].as_str().and_then(|description| {
+                Some(stock_region_message(
+                    description,
+                    nearest_feature.map(|feature| feature.name.as_str()),
+                    xyz?,
+                    region_size?,
+                    issue["depth"].as_f64()?,
+                ))
+            });
             let nearest_op = issue["op"]
                 .as_str()
                 .filter(|id| !id.is_empty())
@@ -85,9 +113,12 @@ pub fn verification(
             let mut problem = json!({
                 "id":problems.len() + 1, "kind":kind, "severity":issue["severity"],
                 "setup":setup_id, "op":issue["op"], "line":issue["line"], "moveIndex":move_index,
-                "xyz":xyz, "depth":issue["depth"], "text":labels.text(message),
+                "xyz":xyz, "depth":issue["depth"],
+                "text":labels.text(region_text.as_deref().unwrap_or(message)),
                 "what":labels.text(what), "with":target, "contactBody":issue["contact_body"],
-                "contactStatus":issue["status"], "nearestFeature":nearest_feature, "nearestOp":nearest_op,
+                "contactStatus":issue["status"],
+                "nearestFeature":nearest_feature.map(|feature| json!({"id":feature.id,"name":feature.name})),
+                "nearestOp":nearest_op,
                 "accepted":issue["accepted"],
             });
             for field in [
@@ -100,6 +131,9 @@ pub fn verification(
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
                 }
+            }
+            if let Some(size) = region_size {
+                problem["regionSize"] = json!(size);
             }
             problems.push(problem);
         }
@@ -132,13 +166,29 @@ fn values(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-struct Feature<'a> {
-    id: &'a str,
-    name: &'a str,
+struct Feature {
+    id: String,
+    name: String,
     anchors: Vec<Vec3>,
 }
 
-fn feature_anchors<'a>(part: &'a Part, planned: &Planned) -> Vec<Feature<'a>> {
+fn face_anchors(part: &Part, planned: &Planned) -> Vec<Feature> {
+    values(&part.analysis["faces"])
+        .iter()
+        .filter_map(|face| {
+            let point = serde_json::from_value(face["centroid"].clone()).ok()?;
+            let index = usize::try_from(face["id"].as_u64()?).ok()?;
+            let name = geometry::face_name(face);
+            Some(Feature {
+                id: geometry::face_id(index),
+                name: format!("{name} (face {index})"),
+                anchors: vec![geometry::display_model_point(planned, point)?],
+            })
+        })
+        .collect()
+}
+
+fn feature_anchors(part: &Part, planned: &Planned) -> Vec<Feature> {
     let face_centroids: HashMap<_, _> = values(&part.analysis["faces"])
         .iter()
         .filter_map(|face| {
@@ -170,12 +220,16 @@ fn feature_anchors<'a>(part: &'a Part, planned: &Planned) -> Vec<Feature<'a>> {
                     anchors.push(point);
                 }
             }
-            (!anchors.is_empty()).then_some(Feature { id, name, anchors })
+            (!anchors.is_empty()).then_some(Feature {
+                id: id.into(),
+                name: name.into(),
+                anchors,
+            })
         })
         .collect()
 }
 
-fn nearest_feature(features: &[Feature<'_>], xyz: Vec3) -> Option<Value> {
+fn nearest_feature(features: &[Feature], xyz: Vec3) -> Option<&Feature> {
     features
         .iter()
         .flat_map(|feature| {
@@ -185,7 +239,7 @@ fn nearest_feature(features: &[Feature<'_>], xyz: Vec3) -> Option<Value> {
                 .map(move |&point| (feature, distance_sq(xyz, point)))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(feature, _)| json!({"id":feature.id, "name":feature.name}))
+        .map(|(feature, _)| feature)
 }
 
 fn nearest_cut(program: &chipwise_cam::SetupProgram, xyz: Vec3) -> Option<&str> {
@@ -260,7 +314,13 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         ]
         .map(|field| problem[field].as_str().unwrap_or_default());
         by_message
-            .entry((key, problem["blocksPost"] == true))
+            .entry((
+                key,
+                problem["blocksPost"] == true,
+                problem
+                    .get("regionSize")
+                    .and_then(|_| problem["id"].as_u64()),
+            ))
             .or_default()
             .push(problem);
     }
@@ -283,6 +343,9 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         if first["blocksPost"] == true {
             group["blocksPost"] = json!(true);
             group["residualCells"] = first["residualCells"].clone();
+        }
+        if let Some(size) = first.get("regionSize") {
+            group["regionSize"] = size.clone();
         }
         if first["kind"] == "left" {
             let mut summary = first.clone();

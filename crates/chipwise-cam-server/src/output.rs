@@ -161,7 +161,7 @@ pub fn post(
         let base = if single { joined.len() } else { 0 };
         collect_sections(setup, &posted, &name, base, &mut sections, &mut line_maps);
         let verification =
-            ProgramVerification::new(setup, &posted, &setup_options, allowed_tools.clone());
+            ProgramVerification::new(setup, &posted, &setup_options, allowed_tools.clone())?;
         checks.push(json!({
             "id":format!("{}-readback",setup.setup), "status":"pass", "setup":setup.setup, "file":name,
             "text":format!("Native post checked {} motion blocks", posted.checks.readback_blocks),

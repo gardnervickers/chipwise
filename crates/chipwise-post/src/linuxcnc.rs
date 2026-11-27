@@ -4,19 +4,22 @@
 use crate::{
     Machine, MotionLines, PostChecks, PostCoolant, PostError, PostOptions, PostedProgram,
     Postprocessor, Program, TappingMode, ToolChangeLine, ToolChangePolicy, WorkOffset,
+    numbers::NumberFormat,
 };
 use camlib::{
     motion::{Bounds3, Coolant, Curve, Event, Motion, MoveKind, Plane, SpindleDirection, Vec3},
-    post_decode::{Config, Decoder, Rule, format_words},
+    post_decode::{Config, Decoder, Rule},
     post_rounding::{RadiusTolerance, circular_words},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 mod g81;
+mod precision;
 mod readback;
 mod tapping;
 
+pub use precision::LinuxCncPrecision;
 pub use readback::verification_source;
 
 const GEOMETRY_TOLERANCE: f64 = 1e-5;
@@ -59,7 +62,7 @@ impl Postprocessor for LinuxCnc {
                 "safe_z_mm": {"type":"number", "minimum":-1e6, "maximum":1e6, "title":"Safe Z in work coordinates (mm)"},
                 "retract_mm": {"type":"number", "minimum":0, "maximum":1e6, "title":"Retract above stock (mm)"},
                 "tool_change_policy": {"type":"string", "enum":["machine","preloaded"],"default":"machine","title":"Tool change policy"},
-                "units": {"type":"string", "enum":["mm"], "default":"mm", "title":"Units"},
+                "units": {"type":"string", "enum":["mm","inch"], "default":"mm", "title":"Units"},
                 "line_numbers": {"type":"boolean", "default":false, "title":"Line numbers"},
                 "comments": {"type":"boolean", "default":true, "title":"Comments"}
             },
@@ -149,6 +152,7 @@ fn finite_pose(position: Vec3) -> bool {
 struct Post<'a> {
     machine: &'a Machine,
     options: &'a PostOptions,
+    precision: LinuxCncPrecision<'a>,
     decoder: Decoder,
     lines: Vec<String>,
     position: Vec3,
@@ -229,6 +233,7 @@ impl<'a> Post<'a> {
         let mut post = Self {
             machine,
             options,
+            precision: LinuxCncPrecision::new(machine, options)?,
             decoder,
             lines: Vec::new(),
             position,
@@ -268,9 +273,9 @@ impl<'a> Post<'a> {
         for note in &program.notes {
             post.comment(note);
         }
+        post.block(post.precision.unit_code());
         for block in [
-            "G21", "G90", "G91.1", "G17", "G94", "G97", "G40", "G49", "G80", "G92.1", "G61.1",
-            "M5", "M9",
+            "G90", "G91.1", "G17", "G94", "G97", "G40", "G49", "G80", "G92.1", "G61.1", "M5", "M9",
         ] {
             post.block(block);
         }
@@ -355,7 +360,19 @@ impl<'a> Post<'a> {
     }
 
     fn words(&self, addresses: &str, values: &[f64]) -> Result<Vec<String>, String> {
-        format_words(addresses, values, 1., self.machine.decimals)
+        addresses
+            .chars()
+            .zip(values)
+            .map(|(address, &value)| match address {
+                'F' => self.precision.feed_word(value),
+                'P' => NumberFormat {
+                    decimals: self.machine.decimals,
+                    unit: 1.,
+                }
+                .word(address, value),
+                _ => self.precision.coordinate.word(address, value),
+            })
+            .collect()
     }
 
     fn event(&mut self, event: &Event) -> Result<(), String> {
@@ -487,14 +504,8 @@ impl<'a> Post<'a> {
             self.spindle = None;
             return Ok(());
         }
-        let limits = self.machine.min_spindle_rpm..=self.machine.max_spindle_rpm;
-        let word = self.words("S", &[rpm])?.join(" ");
+        let word = self.precision.spindle_word(rpm)?;
         let written = parse_word(&word)?;
-        if written <= 0. || !limits.contains(&rpm) || !limits.contains(&written) {
-            return Err(format!(
-                "spindle speed {rpm} RPM (posted {written} RPM) is outside machine limits"
-            ));
-        }
         let code = if direction == SpindleDirection::Cw {
             "M3"
         } else {
@@ -636,17 +647,21 @@ impl<'a> Post<'a> {
     fn decode(&self, block: &str, plane: Plane, feed: Option<f64>) -> Result<Curve, String> {
         let decoded = self
             .decoder
-            .decode(block, self.position, Some(1.), Some(plane))?
+            .decode(
+                block,
+                self.position,
+                Some(self.precision.coordinate.unit),
+                Some(plane),
+            )?
             .ok_or("motion block could not be decoded")?;
         if decoded.rapid != feed.is_none() {
             return Err("posted block changed rapid/feed semantics".into());
         }
-        let feed_tolerance = 0.5 * 10_f64.powi(-(self.machine.decimals as i32));
-        if let Some((actual, intended)) = decoded.feed.zip(feed)
-            && (actual > self.machine.max_feed_mm_min
-                || (actual - intended).abs() > feed_tolerance + f64::EPSILON * intended)
-        {
-            return Err("posted feed exceeds limits or output precision".into());
+        let expected = feed
+            .map(|planned| self.precision.feed_mm_min(planned, None))
+            .transpose()?;
+        if decoded.feed != expected {
+            return Err("posted feed differs from the rounded planned feed".into());
         }
         Ok(decoded.curve)
     }
@@ -709,8 +724,8 @@ impl<'a> Post<'a> {
         let (end, offsets) = circular_words(
             &motion.curve,
             self.position,
-            1.,
-            self.machine.decimals,
+            self.precision.coordinate.unit,
+            self.precision.coordinate.decimals,
             GEOMETRY_TOLERANCE,
             self.machine.tolerance_mm,
             RADIUS_TOLERANCE,
