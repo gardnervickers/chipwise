@@ -16,6 +16,9 @@
 {% for reason in sheet.status.sentences %}
 {{ reason|paragraph("  - ") }}
 {% endfor %}
+{% if sheet.status.more %}
+{{ ("+" ~ sheet.status.more ~ " more: see Checks and notes")|paragraph("  ") }}
+{% endif %}
 {% endif %}
 
 {% for fact in sheet.facts %}

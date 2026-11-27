@@ -13,6 +13,13 @@ fn ready() -> Value {
     })
 }
 
+fn manifold() -> Value {
+    json!({
+        "job": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/manifold/job.json")).unwrap(),
+        "tools": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/manifold/tools.json")).unwrap(),
+    })
+}
+
 #[test]
 fn status_gates_on_readiness_post_and_verification() {
     let mut value = ready();
@@ -170,7 +177,7 @@ fn flip_steps_cover_both_vise_axes_and_side_faces() {
 #[test]
 fn tools_take_per_op_maximum_and_ignore_disabled_ops() {
     let model = build(json!({
-        "tools":[{"number":2,"dia":5,"stickout":40},{"number":10,"dia":8,"stickout":30}],
+        "tools":[{"number":2,"kind":"flat","dia":5,"stickout":40},{"number":10,"dia":8,"stickout":30}],
         "job":{"setups":[{"ops":[
             {"id":"op1","n":4,"toolId":"T10","params":{"stickout":{"value":20}}},
             {"id":"op2","n":6,"toolId":"T2","params":{"stickout":24},"readouts":{"feedReductionPct":20}},
@@ -187,6 +194,59 @@ fn tools_take_per_op_maximum_and_ignore_disabled_ops() {
     assert_eq!(model.tools[1].stickout, "23.0");
     assert!(model.tools[1].note.is_empty());
     assert_eq!(model.setups[0].disabled, ["7 —"]);
+}
+
+#[test]
+fn long_reach_notes_apply_only_to_milling_tools() {
+    let mut value = manifold();
+    value["job"]["setups"][1]["ops"][4]["readouts"]["feedReductionPct"] = 20.into();
+    let model = build(value);
+    let flagged_tools: Vec<_> = model
+        .tools
+        .iter()
+        .filter(|tool| !tool.note.is_empty())
+        .map(|tool| tool.tool.as_str())
+        .collect();
+    assert_eq!(flagged_tools, ["T2"]);
+    let drill = &model.setups[1].ops[4];
+    assert_eq!(drill.tool, "T7");
+    assert_eq!(drill.notes[0].text, "feeds reduced 20 %.");
+}
+
+#[test]
+fn each_manifold_setup_shows_the_current_stock_grip_limit() {
+    let mut value = manifold();
+    let model = build(value.clone());
+    assert!(model.setups[0]
+        .front_svg
+        .contains("lowest side cut Z −38.0 (grip limit)"));
+    assert!(model.setups[1]
+        .front_svg
+        .contains("lowest side cut Z −36.0 (grip limit)"));
+
+    value["job"]["setups"][1]["origin"]["z"] = "partTop".into();
+    assert!(build(value.clone()).setups[1]
+        .front_svg
+        .contains("lowest side cut Z −34.0 (grip limit)"));
+
+    value["job"]["setups"][1]["fixtures"]["vise"] = Value::Null;
+    assert!(!build(value).setups[1].front_svg.contains("grip limit"));
+}
+
+#[test]
+fn only_side_cuts_below_the_grip_limit_get_a_note() {
+    let mut value = manifold();
+    let setup = &mut value["job"]["setups"][1];
+    setup["ops"][2]["params"]["zBottom"] = (-37.5).into();
+    let model = build(value);
+    let notes: Vec<_> = model.setups[1]
+        .ops
+        .iter()
+        .flat_map(|op| op.notes.iter().map(move |note| (op.n, note)))
+        .filter(|(_, note)| note.text.contains("grip limit"))
+        .map(|(op, note)| (op, note.tag, note.text.as_str()))
+        .collect();
+    assert_eq!(notes, [(3, "Note", "cuts below the grip limit by 1.5 mm.")]);
 }
 
 #[test]
@@ -232,4 +292,80 @@ fn single_program_is_shared_and_op_hints_are_derived() {
     assert_eq!(model.setups[1].file, "combined.ngc");
     assert_eq!(model.setups[0].ops[0].hint,
         "zigzag 45°, stay down, climb, 10 % engagement, Ra 1.6 µm, peck Q2 (G83), to grip limit, 4 tabs 3.0 × 1.0 mm");
+}
+
+#[test]
+fn not_ready_fixture_lists_each_issue_once_with_specific_details() {
+    let model = build(json!({
+        "job": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/not-ready/job.json")).unwrap(),
+        "post": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/not-ready/post.json")).unwrap(),
+        "verify": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/not-ready/verify.json")).unwrap(),
+    }));
+    assert_eq!(model.status.class, "bad");
+    assert_eq!(
+        model.status.sentences,
+        [
+            "Setup 1, op 1: invalid feed. Maximum permitted feed is 1120 mm/min.",
+            "Setup 1, op 2 (Counterbore Ø12 × 2): No counterbore tool in the selected carousel.",
+            "Collision involving holder and C2 at line 48 at X 38.0 Y 36.0 Z −1.0 (setup 1, op 1).",
+        ]
+    );
+    assert_eq!(model.status.more, None);
+}
+
+#[test]
+fn distinct_blockers_use_structured_operations_and_normalized_fallback_text() {
+    let mut value = ready();
+    value["job"]["setups"] = json!([
+        {"id":"top", "ops":[{"id":"op-1"}]},
+        {"id":"bottom", "ops":[{"id":"op-1"}]}
+    ]);
+    value["job"]["readiness"] = json!({
+        "state":"blocked",
+        "blockers":[
+            "Check material",
+            {"kind":"collision","text":"A clamp was hit", "target":{"problem":10}},
+            {"kind":"collision","text":"Another clamp was hit", "target":{"problem":11}},
+        ]
+    });
+    value["post"]["export"] = json!({"eligible":false,"blockedReasons":["  CHECK   material!  "]});
+    value["verify"] = json!({"rev":14,"current":true,"problems":[
+        {"id":10,"kind":"collision","severity":"error","setup":"top","op":"op-1",
+         "text":"Holder hit C1."},
+        {"kind":"collision","severity":"error","setup":"top","op":"op-1",
+         "text":"Holder collided with C1.","line":48,"xyz":[38,36,-1]},
+        {"id":11,"kind":"collision","severity":"error","setup":"bottom","op":"op-1",
+         "text":"Holder hit C1."}
+    ]});
+    let model = build(value);
+    assert_eq!(
+        model.status.sentences,
+        [
+            "Check material.",
+            "Holder collided with C1 at line 48 at X 38.0 Y 36.0 Z −1.0 (setup 1, op 1).",
+            "Holder hit C1 (setup 2, op 1).",
+        ]
+    );
+}
+
+#[test]
+fn not_ready_banner_lists_six_issues_and_preserves_overflow_in_checks() {
+    let mut value = ready();
+    value["job"]["readiness"] = json!({
+        "state": "blocked",
+        "blockers": (1..=8).map(|i| format!("Problem {i}")).collect::<Vec<_>>(),
+    });
+    let model = build(value);
+    assert_eq!(model.status.sentences.len(), 6);
+    assert_eq!(model.status.more, Some(2));
+    assert_eq!(
+        model
+            .checks
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Problem 7.", "Problem 8."]
+    );
+    assert!(crate::render_html(&model).contains("<span>+2 more: see Checks and notes</span>"));
+    assert!(crate::render_text(&model).contains("\n  +2 more: see Checks and notes\n"));
 }

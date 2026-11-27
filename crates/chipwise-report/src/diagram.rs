@@ -186,6 +186,8 @@ const STOCK_STYLE: &str =
 const PART_STYLE: &str = r##"fill="#fff" stroke="#111418" stroke-width="1.6""##;
 const MONO: &str = r#"font-family="ui-monospace,monospace""#;
 const BOLD: &str = r#"font-weight="700""#;
+const LABEL_HALO: &str =
+    r##"paint-order="stroke fill" stroke="#fff" stroke-width="3" stroke-linejoin="round""##;
 const INK: &str = "#111418";
 const GREY: &str = "#3d444d";
 const RED: &str = "#b3261e";
@@ -246,9 +248,7 @@ impl<'a> Scene<'a> {
             .filter_map(|item| Rect::centered(item.center, item.size).map(|rect| (item, rect)))
             .collect();
         let parallels = vise.is_some() && input.parallels;
-        let lowest_side_cut = input
-            .lowest_side_cut
-            .filter(|cut| vise.is_some() && cut.is_finite());
+        let lowest_side_cut = input.lowest_side_cut.filter(|cut| cut.is_finite());
 
         let mut xy = envelope.xy();
         let mut z = envelope.xz().y;
@@ -645,7 +645,7 @@ fn draw_front(input: &DiagramInput<'_>, scene: &Scene<'_>) -> String {
         write!(aria, " Vise grip {} mm.", length(grip)).unwrap();
     }
     if let Some(z) = scene.lowest_side_cut {
-        write!(aria, " Lowest side cut Z {} mm.", length(z)).unwrap();
+        write!(aria, " Lowest side cut Z {} mm (grip limit).", length(z)).unwrap();
     }
     for (item, _) in &scene.fixtures {
         if let Some(height) = clamp_height(item) {
@@ -792,13 +792,6 @@ fn front_references(
             y,
             r##"stroke="#6b737d" stroke-width=".8""##,
         );
-        label(
-            svg,
-            396.0,
-            (y - 5.0).max(10.0),
-            &format!("part top Z {}", length(part.max[2])),
-            &format!(r#"{MONO} text-anchor="end""#),
-        );
     }
     if let Some(cut) = scene.lowest_side_cut {
         let y = view.y(cut);
@@ -809,7 +802,7 @@ fn front_references(
                 y - 36.0
             }
         } else {
-            y - 16.0
+            y - 5.0
         };
         line(
             svg,
@@ -823,15 +816,17 @@ fn front_references(
             svg,
             20.0,
             label_y,
-            "lowest side",
-            &format!(r#"{MONO} fill="{RED}""#),
+            &format!("lowest side cut Z {} (grip limit)", length(cut)),
+            &format!(r#"{MONO} {LABEL_HALO} fill="{RED}""#),
         );
+    }
+    if let Some(part) = part_top {
         label(
             svg,
-            20.0,
-            label_y + 11.0,
-            &format!("cut Z {}", length(cut)),
-            &format!(r#"{MONO} fill="{RED}""#),
+            396.0,
+            view.y(part.max[2]) + 12.0,
+            &format!("part top Z {}", length(part.max[2])),
+            &format!(r#"{MONO} {LABEL_HALO} text-anchor="end""#),
         );
     }
 }

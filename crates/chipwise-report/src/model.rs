@@ -10,8 +10,10 @@ use crate::format::{
 };
 use crate::input::ProgramParam as P;
 use crate::input::{
-    self, Job, Note, Op, Origin, Param, PostResult, Problem, ReportInput, Setup, Stock, Tool,
+    self, Job, Op, Origin, Param, PostResult, Problem, ReportInput, Setup, Stock, Tool,
 };
+
+mod readiness;
 
 #[derive(Debug, Serialize)]
 pub struct SheetModel {
@@ -39,6 +41,8 @@ pub struct Status {
     pub class: &'static str,
     pub label: &'static str,
     pub sentences: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -185,13 +189,6 @@ fn join(parts: impl IntoIterator<Item = String>, separator: &str) -> String {
         .join(separator)
 }
 
-fn listing(notes: &[Note]) -> impl Iterator<Item = &str> {
-    notes
-        .iter()
-        .map(Note::text)
-        .filter(|text| !text.trim().is_empty())
-}
-
 fn matching(id: &str, setup: &Setup, index: usize) -> bool {
     !id.is_empty() && (id == setup.id || id.parse::<usize>().ok() == Some(index + 1))
 }
@@ -221,18 +218,27 @@ fn problem_text(problem: &Problem) -> String {
     if let Some(depth) = problem.depth {
         text.push_str(&format!(" ({:.2} mm)", depth));
     }
+    append_problem_location(&mut text, problem);
+    text
+}
+
+fn append_problem_location(text: &mut String, problem: &Problem) {
+    let strip_punctuation =
+        |text: &mut String| text.truncate(text.trim_end_matches(['.', '!', '?']).len());
     if let Some(line) = problem.line {
-        text.push_str(&format!(" at line {line}"));
+        let location = format!("line {line}");
+        if !text.to_ascii_lowercase().contains(&location) {
+            strip_punctuation(text);
+            text.push_str(&format!(" at {location}"));
+        }
     }
     if let Some([x, y, z]) = problem.xyz {
-        text.push_str(&format!(
-            " at X {} Y {} Z {}",
-            length(x),
-            length(y),
-            length(z)
-        ));
+        let location = format!("X {} Y {} Z {}", length(x), length(y), length(z));
+        if !text.contains(&location) {
+            strip_punctuation(text);
+            text.push_str(&format!(" at {location}"));
+        }
     }
-    text
 }
 
 fn for_op(problem: &Problem, setup: &Setup, index: usize, op: &Op) -> bool {
@@ -243,6 +249,9 @@ fn for_op(problem: &Problem, setup: &Setup, index: usize, op: &Op) -> bool {
 
 fn problem_on_sheet(job: &Job, problem: &Problem, accepted: bool) -> String {
     let mut text = problem_text(problem);
+    if !accepted && problem.severity == "error" && !problem.text.is_empty() {
+        append_problem_location(&mut text, problem);
+    }
     for (i, setup) in job.setups.iter().enumerate() {
         if let Some((j, op)) = setup
             .ops
@@ -284,57 +293,17 @@ fn current_post(input: &ReportInput) -> Option<&PostResult> {
         .filter(|post| post.rev.is_some() && post.rev == input.job.rev)
 }
 
-fn status(input: &ReportInput, checks: &[Tagged]) -> Status {
+fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
     let job = &input.job;
     let verify = input.verify.as_ref();
     let post = current_post(input);
-    let mut blockers: Vec<_> = listing(&job.readiness.blockers).map(sentence).collect();
+    let mut blockers = readiness::blockers(job, post, verify);
     if job.readiness.state == "blocked" && blockers.is_empty() {
         blockers.push("The job reports that it is blocked.".into());
     }
-    if let Some(post) = post {
-        blockers.extend(listing(&post.export.blocked_reasons).map(sentence));
-        if post.export.eligible == Some(false) && post.export.blocked_reasons.is_empty() {
-            blockers.push("The post result is ineligible for export.".into());
-        }
-        blockers.extend(
-            post.checks
-                .iter()
-                .filter(|check| check.status == "fail")
-                .map(|check| sentence(first(&check.text, "A post check failed"))),
-        );
+    if blockers.is_empty() && post.is_some_and(|p| p.export.eligible == Some(false)) {
+        blockers.push("The post result is ineligible for export.".into());
     }
-    if let Some(verify) = verify {
-        blockers.extend(
-            verify
-                .problems
-                .iter()
-                .filter(|p| !p.accepted && p.severity == "error")
-                .map(|p| problem_on_sheet(job, p, false)),
-        );
-    }
-    for (i, setup) in job.setups.iter().enumerate() {
-        for (j, op) in setup.ops.iter().enumerate().filter(|(_, op)| op.enabled) {
-            let context = format!("Setup {}, op {}", i + 1, op_number(op, j));
-            if matches!(op.status.as_str(), "noTool" | "blocked" | "refused") {
-                blockers.push(sentence(&format!(
-                    "{context}: {}",
-                    first(&op.reason, op_status(&op.status))
-                )));
-            }
-            for (key, param) in op.params.entries() {
-                if !param.valid() {
-                    blockers.push(sentence(&format!(
-                        "{context}: invalid {}. {}",
-                        field(key).0,
-                        param.message()
-                    )));
-                }
-            }
-        }
-    }
-    let mut seen = BTreeSet::new();
-    blockers.retain(|blocker| seen.insert(blocker.clone()));
     let older_post = matches!(
         (input.post.as_ref().and_then(|post| post.rev), job.rev),
         (Some(post), Some(job)) if post < job
@@ -349,6 +318,7 @@ fn status(input: &ReportInput, checks: &[Tagged]) -> Status {
             class: "draft",
             label: "DRAFT — NOT POSTED",
             sentences: vec![text.into()],
+            more: None,
         };
     }
     let verify_current = verify.is_none_or(|verify| {
@@ -368,10 +338,24 @@ fn status(input: &ReportInput, checks: &[Tagged]) -> Status {
         }
     }
     if !blockers.is_empty() {
+        const MAX_BLOCKERS: usize = 6;
+        let more = if blockers.len() > MAX_BLOCKERS {
+            let remaining = blockers.split_off(MAX_BLOCKERS);
+            let count = remaining.len();
+            for text in remaining {
+                if !checks.iter().any(|check| check.text == text) {
+                    checks.push(Tagged::new("Fail", text));
+                }
+            }
+            Some(count)
+        } else {
+            None
+        };
         return Status {
             class: "bad",
             label: "NOT READY — DO NOT RUN",
             sentences: blockers,
+            more,
         };
     }
     let summary = verify.map_or("", |v| &v.summary);
@@ -389,6 +373,7 @@ fn status(input: &ReportInput, checks: &[Tagged]) -> Status {
     Status {
         class: "ok",
         label: "READY TO RUN",
+        more: None,
         sentences: vec![
             sentence(first(
                 summary,
@@ -510,6 +495,41 @@ fn stickout(op: &Op, tool: Option<&Tool>) -> Option<f64> {
         .or_else(|| tool.and_then(|t| t.stickout))
 }
 
+fn long_reach_ratio(tool: Option<&Tool>, stickout: Option<f64>) -> Option<f64> {
+    let tool = tool?;
+    let dia = tool.dia.filter(|d| *d > 0.0)?;
+    let ratio = stickout? / dia;
+    if ratio <= 4.0 {
+        return None;
+    }
+    let kind = tool.kind.to_ascii_lowercase().replace(['-', '_', ' '], "");
+    matches!(
+        kind.as_str(),
+        "flat"
+            | "ball"
+            | "bull"
+            | "ballnose"
+            | "bullnose"
+            | "endmill"
+            | "flatendmill"
+            | "ballendmill"
+            | "bullendmill"
+            | "ballnoseendmill"
+            | "bullnoseendmill"
+            | "singlefluteendmill"
+            | "facemill"
+            | "chamfer"
+            | "chamfermill"
+            | "deburr"
+            | "deburrmill"
+            | "chamferdeburr"
+            | "chamfer/deburr"
+            | "engraving"
+            | "engravingmill"
+    )
+    .then_some(ratio)
+}
+
 fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
     let mut tools = BTreeMap::<ToolKey, ToolUse>::new();
     for (i, setup) in input.job.setups.iter().enumerate() {
@@ -519,11 +539,10 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
             };
             let entry = tools.entry(key).or_default();
             entry.item = entry.item.or_else(|| tool_for(input, op));
-            max(&mut entry.stickout, stickout(op, entry.item));
-            if let Some(dia) = entry.item.and_then(|t| t.dia).filter(|d| *d > 0.0) {
-                if stickout(op, entry.item).is_some_and(|s| s / dia > 4.0) {
-                    max(&mut entry.reduction, op.readouts.feed_reduction_pct);
-                }
+            let stickout = stickout(op, entry.item);
+            max(&mut entry.stickout, stickout);
+            if long_reach_ratio(entry.item, stickout).is_some() {
+                max(&mut entry.reduction, op.readouts.feed_reduction_pct);
             }
             entry
                 .used_in
@@ -536,10 +555,6 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
         .into_iter()
         .map(|(key, usage)| {
             let dia = usage.item.and_then(|t| t.dia);
-            let ratio = usage
-                .stickout
-                .zip(dia.filter(|d| *d > 0.0))
-                .map(|(s, d)| s / d);
             ToolRow {
                 tool: key.label(),
                 description: shown(usage.item.map_or("", |t| &t.description)).into(),
@@ -558,7 +573,7 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
                     })
                     .collect::<Vec<_>>()
                     .join(" · "),
-                note: ratio.filter(|r| *r > 4.0).map_or_else(String::new, |r| {
+                note: long_reach_ratio(usage.item, usage.stickout).map_or_else(String::new, |r| {
                     let mut note = format!("Long reach, L/D {}.", length(r));
                     if let Some(reduction) = usage.reduction {
                         note.push_str(&format!(" Feeds reduced {} %.", compact(reduction)));
@@ -720,12 +735,7 @@ fn op_row(input: &ReportInput, setup: &Setup, i: usize, op: &Op, j: usize) -> Op
     let tool = tool_key(input, op).map_or_else(|| MISSING.into(), |key| key.label());
     if let Some(reduction) = op.readouts.feed_reduction_pct.filter(|_| !has_reach_note) {
         let item = tool_for(input, op);
-        let ratio = item
-            .and_then(|t| t.dia)
-            .filter(|d| *d > 0.0)
-            .zip(stickout(op, item))
-            .map(|(d, s)| s / d);
-        let prefix = ratio.filter(|r| *r > 4.0).map_or_else(String::new, |r| {
+        let prefix = long_reach_ratio(item, stickout(op, item)).map_or_else(String::new, |r| {
             format!("Long reach {tool} (L/D {}), ", length(r))
         });
         notes.push(Tagged::new(
@@ -1431,9 +1441,15 @@ fn setup_page(
         finished,
         index > 0,
     );
+    // The bottom of the current stock plus the grip depth is the jaw-top plane.
+    let grip_limit = piece
+        .stock
+        .zip(grip)
+        .zip(origin.zero[2])
+        .filter(|((stock, grip), _)| *grip >= 0.0 && *grip <= size(*stock)[2])
+        .map(|((stock, grip), z0)| stock.min[2] + grip - z0);
     let (file, program, lines, bytes) = setup_program(input, setup, index, stem);
     let mut cut = None::<(f64, u32, &Op)>;
-    let mut side_cut = None::<f64>;
     let mut changes = 0;
     let mut last = None;
     let mut tools = BTreeSet::new();
@@ -1458,17 +1474,23 @@ fn setup_page(
         } else {
             all_timed = false;
         }
+        let mut row = op_row(input, setup, index, op, j);
         if let Some(z) = z_bottom(op) {
             if cut.is_none_or(|(lowest, _, _)| lowest > z) {
                 cut = Some((z, op_number(op, j), op));
             }
-            if op.kind == "contour" || op.params.flag(P::GripLimit) {
-                side_cut = Some(side_cut.map_or(z, |lowest| lowest.min(z)));
+            if let Some(limit) = grip_limit.filter(|limit| {
+                z < *limit && (op.kind == "contour" || op.params.flag(P::GripLimit))
+            }) {
+                row.notes.push(Tagged::new(
+                    "Note",
+                    format!("cuts below the grip limit by {} mm", length(limit - z)),
+                ));
             }
         }
         max(&mut clearance, op.params.number(P::Clearance));
         max(&mut retract, op.params.number(P::Retract));
-        ops.push(op_row(input, setup, index, op, j));
+        ops.push(row);
     }
     let total = all_timed.then_some(total + changes as f64 * tool_change_seconds(input));
 
@@ -1667,11 +1689,7 @@ fn setup_page(
             safe,
         ));
     } else {
-        let z_above_jaw = piece
-            .stock
-            .zip(grip)
-            .zip(origin.zero[2])
-            .map(|((stock, grip), z0)| z0 - (stock.min[2] + grip));
+        let z_above_jaw = grip_limit.map(|limit| -limit);
         if z_above_jaw.is_some() || piece.part.is_some() {
             steps.push(join(
                 [
@@ -1742,7 +1760,7 @@ fn setup_page(
         },
         fixtures: geom_fixtures,
         features: geom_features,
-        lowest_side_cut: side_cut,
+        lowest_side_cut: grip_limit,
     });
     let has_overrides = ops
         .iter()
@@ -1891,8 +1909,8 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("");
-    let checks = checks(input);
-    let status = status(input, &checks);
+    let mut checks = checks(input);
+    let status = status(input, &mut checks);
     let (setups, times): (Vec<_>, Vec<_>) = (0..job.setups.len())
         .map(|i| setup_page(input, i, stem, status.class == "ok"))
         .unzip();
