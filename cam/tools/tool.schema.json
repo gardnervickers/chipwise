@@ -1,0 +1,403 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Chipwise tool library",
+  "description": "Chipwise tool library v1. Cross-field and per-kind constraints are checked by chipwise-tools validate.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "units": {
+      "const": "mm"
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/tool"
+      }
+    },
+    "holders": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/holder"
+      },
+      "default": []
+    }
+  },
+  "required": [
+    "schema_version",
+    "name",
+    "units",
+    "tools"
+  ],
+  "$defs": {
+    "tool": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "number": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "vendor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "product_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "flat_endmill",
+            "ball_endmill",
+            "bullnose_endmill",
+            "single_flute_endmill",
+            "chamfer_mill",
+            "face_mill",
+            "spot_drill",
+            "drill",
+            "tap",
+            "thread_mill",
+            "reamer",
+            "boring_bar",
+            "counterbore",
+            "countersink",
+            "engraver",
+            "slot_mill",
+            "dovetail",
+            "lollipop",
+            "probe",
+            "other"
+          ]
+        },
+        "material": {
+          "type": "string",
+          "minLength": 1
+        },
+        "coating": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "units": {
+          "const": "mm"
+        },
+        "geometry": {
+          "$ref": "#/$defs/geometry"
+        },
+        "holder": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "#/$defs/holder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gauge_length": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "stickout": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "stickout_is_estimate": {
+          "type": "boolean",
+          "default": false
+        },
+        "coolant_capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coolant"
+          },
+          "default": []
+        },
+        "max_rpm": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "cutting_data_overrides": {},
+        "notes": {
+          "type": "string",
+          "default": ""
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "material",
+        "units",
+        "geometry",
+        "source"
+      ]
+    },
+    "geometry": {
+      "type": "object",
+      "properties": {
+        "diameter": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "flute_length": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "overall_length": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "shank_diameter": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "neck_diameter": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "neck_length": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "pitch": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "min_pitch": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "max_pitch": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "corner_radius": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tip_angle": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "maximum": 180
+        },
+        "taper_angle": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "exclusiveMaximum": 90
+        },
+        "tip_diameter": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "flutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "helix_angle": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "exclusiveMaximum": 90
+        },
+        "thread_size": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Lengths in millimeters and angles in degrees. Omitted and null values represent unknown dimensions."
+    },
+    "holder": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/holder_segment"
+          }
+        },
+        "gauge_length": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "spindle_taper": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "segments"
+      ]
+    },
+    "holder_segment": {
+      "type": "object",
+      "properties": {
+        "lower_diameter": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "upper_diameter": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "lower_diameter",
+        "upper_diameter",
+        "height"
+      ]
+    },
+    "coolant": {
+      "enum": [
+        "flood",
+        "mist",
+        "air",
+        "through_spindle"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "enum": [
+            "fusion",
+            "linuxcnc",
+            "chipwise"
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "original_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "original_unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "format"
+      ]
+    }
+  }
+}
