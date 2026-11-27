@@ -298,6 +298,8 @@ pub struct Setup {
     pub side: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixture: Option<SetupFixture>,
+    /// Empty until the planner assigns this setup an available work offset.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub work_offset: String,
     pub origin: Origin,
     pub secondary_roughing: bool,
@@ -309,7 +311,7 @@ impl Default for Setup {
             id: "top".into(),
             side: "top".into(),
             fixture: None,
-            work_offset: "G54".into(),
+            work_offset: String::new(),
             origin: Origin::default(),
             secondary_roughing: false,
         }
@@ -540,7 +542,9 @@ impl Job {
                     setup.id
                 ));
             }
-            setup.offset_number()?;
+            if !setup.work_offset.is_empty() {
+                setup.offset_number()?;
+            }
             setup.origin.validate()?;
         }
         Ok(())

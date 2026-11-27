@@ -10,6 +10,10 @@ Program name and number are optional comments. `work_offset` selects G54 through
 
 The default `machine` tool-change policy emits `T`, `M6` and `G43 H`. `preloaded` supports a single stationary tool assignment and emits `G43 H`. Select the matching tool and position it at the planned starting pose before running a preloaded program. Set `coolant` to `flood` for M8, `mist` for M7, or `off`. For `air`, select the mapping wired in the machine's HAL configuration. Use `air_via_m7: true` for the mist relay with M7/M9, or set `air_output` to a digital output pin for M64/M65. LinuxCNC documents its [G-code dialect](https://linuxcnc.org/docs/html/gcode/g-code.html) and [M-code behavior](https://linuxcnc.org/docs/stable/html/gcode/m-code.html).
 
+The default `g28: true` adds `G91 G28 Z0` followed by `G90` before every M6, including the first tool load. Set `g28: false` when the controller's M6 procedure supplies the retract. Establish a safe stored G28 Z position and clearance route on the controller before running a program with this option. CAM checks the retract syntax and the cutting motions from the declared post-change pose. The G28 and M6 travel depend on the controller configuration. Consecutive operations using the same tool and length register retain the spindle and coolant state across a stationary handoff. An S word updates a changed speed, and a coolant command switches modes when needed.
+
+The bundled `generic-mill` models a 12-pocket carousel and an eight-second tool change for estimates. Its programs use the standard LinuxCNC T/M6 sequence. On a machine with hand-loaded tools, LinuxCNC's configured M6 procedure provides the operator prompt.
+
 Readback checks nominal work-coordinate motion. The controller's actual work offsets, starting pose, tool-length entries, M6 route, and digital-output mapping require machine verification. Rigid tapping uses G33.1 with a rounded pitch word. Floating-holder tapping uses G84 with feed calculated from the posted RPM and planned pitch before feed rounding.
 
 ## Add a post

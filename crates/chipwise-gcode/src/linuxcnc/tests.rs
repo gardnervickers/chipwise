@@ -98,6 +98,33 @@ fn checks_the_linuxcnc_preamble_and_matches_assumed_m6_reset_points() {
 }
 
 #[test]
+fn tool_change_retract_checks_incremental_z_and_keeps_the_m6_endpoint() {
+    let source = "G91 G28 Z0\nG90\nT1\nM6\nG43 H1\nG0 X1 Z5\nM2\n";
+    let mut machine = MachineConfig {
+        initial_machine_xyz: [0., 0., 5.],
+        g28: [19., 20., 25.],
+        tool_change_xyz_by_line: BTreeMap::from([(4, [0., 0., 5.])]),
+        tool_change_retract_lines: [1].into(),
+        ..MachineConfig::default()
+    };
+    let nominal = interpret(source, &machine);
+    assert!(nominal.diagnostics.is_empty());
+    assert_eq!(nominal.segments.len(), 1);
+    assert_eq!(nominal.segments[0].start_machine, [0., 0., 5.]);
+    assert_eq!(nominal.segments[0].end_machine, [1., 0., 5.]);
+
+    let invalid = interpret(&source.replace("G28 Z0", "G28 X0"), &machine);
+    assert_eq!(invalid.diagnostics[0].code, "invalid_block");
+    assert_eq!(invalid.diagnostics[0].line, Some(1));
+
+    machine.tool_change_retract_lines.clear();
+    let physical = interpret(source, &machine);
+    assert!(physical.diagnostics.is_empty());
+    assert_eq!(physical.segments.len(), 2);
+    assert_eq!(physical.segments[0].end_machine, [0., 0., 25.]);
+}
+
+#[test]
 fn inverse_time_uses_helical_length_and_requires_f_on_each_feed() {
     let report = interpret(
         "G0 X5 Z2\nG93 G3 I-5 J0 Z-3 P2 F2\nG1 Z-4\nM30",

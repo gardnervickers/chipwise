@@ -269,6 +269,7 @@ async fn events(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<R
 struct MeshQuery {
     #[serde(default = "part_mesh")]
     what: String,
+    setup: Option<String>,
 }
 
 fn part_mesh() -> String {
@@ -281,17 +282,13 @@ async fn mesh(
     Query(query): Query<MeshQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let (part, planned, settings) = {
+    let (part, planned) = {
         let state = job.lock()?;
         let planned = state.require_plan()?;
-        (
-            state.part.clone().expect("planned part"),
-            planned,
-            state.draft.settings.clone(),
-        )
+        (state.part.clone().expect("planned part"), planned)
     };
     let bytes = tokio::task::spawn_blocking(move || {
-        geometry::mesh(&part, &planned, &query.what, &settings)
+        geometry::mesh(&part, &planned, &query.what, query.setup.as_deref())
     })
     .await
     .map_err(ApiError::internal)?
@@ -303,9 +300,15 @@ fn glb(bytes: Vec<u8>) -> Response {
     ([(header::CONTENT_TYPE, "model/gltf-binary")], bytes).into_response()
 }
 
+#[derive(Deserialize)]
+struct FeaturesQuery {
+    setup: Option<String>,
+}
+
 async fn features(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
+    Query(query): Query<FeaturesQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let job = app.find(&id)?;
     let (part, planned) = {
@@ -313,7 +316,11 @@ async fn features(
         (state.part.clone(), state.require_plan()?)
     };
     let result = tokio::task::spawn_blocking(move || {
-        geometry::features(&part.expect("planned part"), &planned)
+        geometry::features(
+            &part.expect("planned part"),
+            &planned,
+            query.setup.as_deref(),
+        )
     })
     .await
     .map_err(ApiError::internal)?
@@ -324,6 +331,7 @@ async fn features(
 #[derive(Deserialize)]
 struct PathsQuery {
     ops: Option<String>,
+    setup: Option<String>,
 }
 
 async fn toolpaths(
@@ -332,9 +340,11 @@ async fn toolpaths(
     Query(query): Query<PathsQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let (planned, setups, posted) = {
+    let (planned, setups, display, posted) = {
         let state = job.lock()?;
         let planned = state.require_plan()?;
+        let display =
+            geometry::display_frame(&planned, query.setup.as_deref()).map_err(ApiError::invalid)?;
         let selected =
             geometry::toolpath_selection(query.ops.as_deref()).map_err(ApiError::invalid)?;
         let mut number = 0;
@@ -343,10 +353,13 @@ async fn toolpaths(
             .engine
             .setups
             .iter()
-            .map(|setup| {
-                let operations = state
-                    .draft
-                    .ordered_operations(&setup.id)
+            .filter_map(|setup| {
+                let operations = state.draft.ordered_operations(&setup.id);
+                if query.setup.as_ref().is_some_and(|id| *id != setup.id) {
+                    number += operations.len() as u64;
+                    return None;
+                }
+                let operations = operations
                     .into_iter()
                     .filter_map(|op| {
                         number += 1;
@@ -356,16 +369,17 @@ async fn toolpaths(
                             .then(|| op.id.clone())
                     })
                     .collect::<Vec<_>>();
-                (setup.id.clone(), operations)
+                Some((setup.id.clone(), operations))
             })
             .collect::<Vec<_>>();
-        (planned, setups, state.latest_post().cloned())
+        (planned, setups, display, state.latest_post().cloned())
     };
     let body = toolpath_body(move |writer| {
         geometry::write_toolpaths(
             writer,
             &planned,
             &setups,
+            display,
             posted.as_ref().map(|post| &post.line_maps),
         )
     });
@@ -759,7 +773,10 @@ async fn verification(
     let job = app.find(&id)?;
     let state = job.lock()?;
     Ok(Json(state.verification.as_ref().map_or_else(
-        || json!({"rev":state.rev, "current":false, "problems":[]}),
+        || {
+            json!({"rev":state.rev, "current":false, "pct":state.verification_pct, "problems":[],
+            "deviationMesh":state.current_plan().map(|_| job.deviation_url(state.rev))})
+        },
         output::verification_response,
     )))
 }
@@ -784,10 +801,15 @@ async fn verify(
             "Job changed before verification started",
         ));
     }
+    let pct = {
+        let state = job.lock()?;
+        check_rev(&state, Some(rev))?;
+        state.verification_pct
+    };
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({
-            "rev":rev, "changed":{"opsRecalculated":0, "opsNoTool":[]},
+            "rev":rev, "pct":pct, "changed":{"opsRecalculated":0, "opsNoTool":[]},
         })),
     ))
 }
@@ -803,22 +825,16 @@ async fn deviation(
     Query(query): Query<DeviationQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let (part, planned) = {
+    let (planned, part) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
-        if state.verification.is_none() {
-            return Err(ApiError::new(
-                StatusCode::TOO_EARLY,
-                "Verification is in progress",
-            ));
-        }
         (
-            state.part.clone().expect("verified part"),
             state.require_plan()?,
+            state.part.clone().expect("planned part"),
         )
     };
     let bytes = tokio::task::spawn_blocking(move || {
-        let simulation = chipwise_cam::simulate(&planned);
+        let simulation = chipwise_cam::simulation_preview(&planned);
         geometry::deviation(&part, &planned, &simulation)
     })
     .await

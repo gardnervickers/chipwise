@@ -5,7 +5,7 @@ import { atTime, positionAt } from './simulation.js';
 import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, problemLocations, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize } from './setup.js';
 import { featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
-import { canDownload, dock, moveOp, nowAt, postPanel, readiness, readinessDetails, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
+import { canDownload, defaultPostOptions, dock, moveOp, nowAt, postPanel, readiness, readinessDetails, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
 const model = new Workbench();
@@ -330,7 +330,7 @@ function settings(path,value) {
         s.materialChange = { ...result?.changed, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
       }
       if (path === 'post') {
-        s.postOptions.options = {comments:true,lineNumbers:false,arcs:true,g28:false};
+        s.postOptions.options = {...defaultPostOptions};
         s.fileIndex = 0;
       }
     },

@@ -1074,6 +1074,9 @@ fn origin_words(
     let x = axis_words(&origin.x, "left", "right");
     let y = axis_words(&origin.y, "front", "back");
     let (z, z_short, z_coordinate) = match origin.z.as_str() {
+        "stockTop" if later && native_frame => {
+            ("top of original blank", "original blank top", Some(0.))
+        }
         "stockTop" if later => (
             "top of remaining stock",
             "remaining stock top",
@@ -1438,10 +1441,18 @@ fn setup_page(
         "Y" | "y" => Some('Y'),
         _ => None,
     });
-    let change = previous
-        .zip(side)
-        .filter(|(a, b)| a != b)
-        .map(|(a, b)| flip(a, b, axis));
+    let change = previous.zip(side).filter(|(a, b)| a != b).map(|(a, b)| {
+        let rotation_axis = if !setup.operator_note.is_empty()
+            && matches!(
+                (a, b),
+                (Side::Top, Side::Bottom) | (Side::Bottom, Side::Top)
+            ) {
+            Some('X')
+        } else {
+            axis
+        };
+        flip(a, b, rotation_axis)
+    });
     let finished = setup
         .finished_faces
         .unwrap_or(index > 0 && change.is_some());
@@ -1709,10 +1720,12 @@ fn setup_page(
                     previous.name()
                 ));
             }
-            steps.push(turn.clone());
+            steps.push(first(&setup.operator_note, turn).into());
         } else {
             steps_title = format!("Re-fixture from setup {index}");
-            steps.push(if previous.zip(side).is_some() {
+            steps.push(if !setup.operator_note.is_empty() {
+                setup.operator_note.clone()
+            } else if previous.zip(side).is_some() {
                 "Remove the part and deburr. Re-fixture with the same side up.".into()
             } else {
                 "Remove the part and deburr. Confirm which side is up before re-fixturing.".into()

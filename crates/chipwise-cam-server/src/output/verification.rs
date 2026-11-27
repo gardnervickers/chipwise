@@ -1,8 +1,8 @@
 //! Locate and group verification findings while retaining their individual IDs.
 
 use camlib::motion::{Curve, MoveKind, Vec3};
-use chipwise_cam::verification::stock_region_message;
 pub(crate) use chipwise_cam::verification::{can_accept, stock_review};
+use chipwise_cam::verification::{leftover_count, stock_region_message};
 use chipwise_cam::{Part, Planned};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -23,8 +23,9 @@ pub fn verification(
     draft: &Draft,
     rev: u64,
     deviation_mesh: &str,
+    progress: impl Fn(u8) + Sync,
 ) -> Value {
-    let simulation = chipwise_cam::simulate(planned);
+    let simulation = chipwise_cam::simulate_with_progress(planned, progress);
     let labels = DiagnosticLabels::new(Some(draft), Some(planned));
     let features = feature_anchors(part, planned);
     let faces = face_anchors(part, planned);
@@ -160,7 +161,7 @@ pub fn verification(
         }));
     }
     json!({
-        "rev":rev, "current":true, "problems":problems,
+        "rev":rev, "current":true, "pct":100, "problems":problems,
         "deviationMesh":deviation_mesh,
     })
 }
@@ -364,7 +365,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         items.sort_by_key(|item| item["id"].as_u64());
     }
     json!({
-        "rev":report["rev"], "current":report["current"], "deviationMesh":report["deviationMesh"],
-        "problems":summaries, "problemGroups":groups,
+        "rev":report["rev"], "current":report["current"], "pct":report["pct"], "deviationMesh":report["deviationMesh"],
+        "problems":summaries, "problemGroups":groups, "leftoverCount":leftover_count(problems),
     })
 }

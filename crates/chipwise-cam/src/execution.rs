@@ -6,12 +6,12 @@ use crate::{
 };
 use camlib::{
     limits::LinkGuard,
-    material::{Assessment, Options as MaterialOptions, SurfaceEnclosure, SurfaceTarget},
+    material::{Assessment, Options as MaterialOptions, Report, SurfaceEnclosure, SurfaceTarget},
     motion::{Event, Motion, MoveKind},
     operation::OperationPlan,
     pocket::Operation,
     stock::{Stock, StockSpec},
-    stream::{DEFAULT_FRAME_LIMIT, StreamManifest, StreamProducer},
+    stream::{DEFAULT_FRAME_LIMIT, MillingCheckpoint, StreamManifest, StreamProducer},
     stream_verification::{Binding, Check},
     surface::SurfaceMesh,
     tool::PreparedAssembly,
@@ -20,12 +20,16 @@ use camlib::{
 use chipwise_post::{OperationRange, Program};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::{OnceLock, atomic::AtomicBool};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, OnceLock, atomic::AtomicBool},
+};
 
 mod evidence;
 mod residual;
 
 pub(crate) use evidence::Evidence;
+pub(crate) use residual::OppositeStock;
 
 const MAX_MOTIONS: u64 = 350_000;
 
@@ -34,9 +38,19 @@ pub(crate) struct RunResult {
     pub outcomes: Vec<(String, (&'static str, Option<String>))>,
     pub cutting_operations: Vec<String>,
     pub simulation: Simulation,
-    pub clear_prefix: Vec<usize>,
+    pub clear_prefix: Vec<OperationPrefix>,
+    pub checkpoints: VecDeque<(usize, Arc<MillingCheckpoint>)>,
+    pub timeline: Arc<Vec<u64>>,
     #[cfg(test)]
     pub replayed: usize,
+    #[cfg(test)]
+    pub restored: usize,
+}
+
+pub(crate) struct OperationPrefix {
+    events: usize,
+    motions: u64,
+    timeline: usize,
 }
 
 pub(crate) fn run(
@@ -51,7 +65,36 @@ pub(crate) fn run(
         .map_err(|error| format!("setup {}: invalid CAM manifest: {error}", job.setup))?;
     let initial_position = manifest.initial_position_mm;
     let binding = Binding::new(&manifest)?;
-    let mut producer = StreamProducer::new(manifest.clone())?;
+    let resume = prefix
+        .and_then(|(previous, length)| {
+            previous
+                .checkpoints
+                .iter()
+                .rev()
+                .find(|(count, _)| *count <= length)
+        })
+        .and_then(|(count, prior)| {
+            StreamProducer::from_milling_prefix(manifest.clone(), prior)
+                .ok()
+                .map(|producer| (*count, producer))
+        });
+    let (restored, mut producer) = match resume {
+        Some((count, producer)) => (count, producer),
+        None => (0, StreamProducer::new(manifest.clone())?),
+    };
+    let mut checkpoints = prefix.map_or_else(VecDeque::new, |(prior, _)| {
+        prior
+            .checkpoints
+            .iter()
+            .take_while(|(count, _)| *count <= restored)
+            .cloned()
+            .collect()
+    });
+    // Bound retained dense grids per setup variant. Newer boundaries are
+    // preferred because a suffix edit can reuse the most work there.
+    let grid_bytes =
+        std::mem::size_of::<camlib::stock::HeightBounds>() * producer.stock()?.cells().len();
+    let checkpoint_limit = (12 * 1024 * 1024 / grid_bytes).min(8);
     let cancel = AtomicBool::new(false);
     let mut events = Vec::new();
     let mut motions = Vec::new();
@@ -96,7 +139,14 @@ pub(crate) fn run(
             ));
             continue;
         }
-        let start = producer.completed();
+        let prior = prefix.map(|(prior, _)| prior);
+        let start = if index < restored {
+            index.checked_sub(1).map_or(0, |index| {
+                prior.expect("retained execution").clear_prefix[index].motions
+            })
+        } else {
+            producer.completed()
+        };
         let scoped: Vec<_> = fixtures::applicable(setup, op_id).collect();
         let avoid_fixtures = || {
             scoped.iter().filter(|fixture| {
@@ -107,7 +157,7 @@ pub(crate) fn run(
                 })
             })
         };
-        let scene = if scoped.is_empty() {
+        let scene = if index < restored || scoped.is_empty() {
             None
         } else {
             let scene: Scene = serde_json::from_value(fixtures::scene(
@@ -118,7 +168,29 @@ pub(crate) fn run(
         };
         let mut attempt = Attempt::default();
         let mut checkpoint = None;
-        let outcome = if let Some(cached_events) = prefix.and_then(|(result, length)| {
+        let mut end = None;
+        let outcome = if index < restored {
+            let prior = prior.expect("retained execution");
+            let cached_events = prior
+                .operation_events(index)
+                .expect("retained operation events");
+            let boundary = &prior.clear_prefix[index];
+            let from = index
+                .checked_sub(1)
+                .map_or(0, |index| prior.clear_prefix[index].timeline);
+            attempt.events = cached_events.to_vec();
+            attempt.timeline = prior.timeline[from..boundary.timeline].to_vec();
+            attempt.motions = cached_events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Motion { motion } => Some(motion.clone()),
+                    _ => None,
+                })
+                .collect();
+            end = Some(boundary.motions);
+            timing::reused(operation.id());
+            Ok(())
+        } else if let Some(cached_events) = prefix.and_then(|(result, length)| {
             (index < length)
                 .then(|| result.operation_events(index))
                 .flatten()
@@ -159,8 +231,9 @@ pub(crate) fn run(
                 active_tool,
             )
         };
+        let end = end.unwrap_or_else(|| producer.completed());
         match outcome {
-            Ok(()) if producer.completed() == start => {
+            Ok(()) if end == start => {
                 // A tool change without any motion is outside the checked
                 // trajectory. Rewind it before planning the next operation.
                 let Some(checkpoint) = checkpoint else {
@@ -174,7 +247,6 @@ pub(crate) fn run(
                 outcomes.push((operation.id().into(), ("generated", attempt.entry_note)));
             }
             Ok(()) => {
-                let end = producer.completed();
                 if let Operation::Roughing(roughing) = operation
                     && !attempt.uncertain
                 {
@@ -248,7 +320,21 @@ pub(crate) fn run(
                     ("generated", attempt.entry_note)
                 };
                 if !attempt.uncertain && clear_prefix.len() == index {
-                    clear_prefix.push(events.len());
+                    clear_prefix.push(OperationPrefix {
+                        events: events.len(),
+                        motions: end,
+                        timeline: timeline.len(),
+                    });
+                    if index >= restored
+                        && checkpoint_limit > 0
+                        && index + 1 < manifest.operations.len()
+                        && let Ok(checkpoint) = producer.retain_milling_prefix(index + 1)
+                    {
+                        checkpoints.push_back((index + 1, Arc::new(checkpoint)));
+                        if checkpoints.len() > checkpoint_limit {
+                            checkpoints.pop_front();
+                        }
+                    }
                 }
                 outcomes.push((operation.id().into(), (status, reason)));
             }
@@ -358,11 +444,12 @@ pub(crate) fn run(
             ));
         }
     }
+    let timeline = Arc::new(timeline);
     let simulation = Simulation::new(
         setup,
-        producer.stock()?.clone(),
+        Stock::from_snapshot(producer.stock()?.snapshot())?,
         surface,
-        timeline,
+        timeline.clone(),
         problems,
         !motions.is_empty(),
         allowances,
@@ -390,17 +477,21 @@ pub(crate) fn run(
         cutting_operations,
         simulation,
         clear_prefix,
+        checkpoints,
+        timeline,
         #[cfg(test)]
         replayed: prefix.map_or(0, |(_, length)| length),
+        #[cfg(test)]
+        restored,
     })
 }
 
 impl RunResult {
     fn operation_events(&self, index: usize) -> Option<&[Event]> {
-        let end = *self.clear_prefix.get(index)?;
+        let end = self.clear_prefix.get(index)?.events;
         let start = index
             .checked_sub(1)
-            .map_or(0, |prior| self.clear_prefix[prior]);
+            .map_or(0, |prior| self.clear_prefix[prior].events);
         self.program.as_ref()?.program.events.get(start..end)
     }
 }
@@ -730,7 +821,7 @@ pub(crate) fn uncut(
         setup,
         stock,
         surface,
-        Vec::new(),
+        Arc::default(),
         Vec::new(),
         false,
         Vec::new(),
@@ -741,19 +832,26 @@ pub(crate) fn uncut(
 /// A final stock state and target from a checked execution. Geometry comparison
 /// is independent of path generation and can run after publication of the plan.
 pub(crate) struct Simulation {
-    report: OnceLock<Value>,
+    comparison: OnceLock<StockComparison>,
     input: std::sync::Mutex<Option<SimulationInput>>,
+    setup: Value,
+    stock: Stock,
+    stock_intent: residual::Intent,
+    pub(crate) frame: Option<residual::Frame>,
+    pub(crate) checked_stock: bool,
 }
 
 struct SimulationInput {
-    setup: Value,
-    stock: Stock,
     surface: Result<SurfaceMesh, String>,
-    timeline: Vec<u64>,
+    timeline: Arc<Vec<u64>>,
     problems: Vec<Value>,
     has_program: bool,
     allowances: Vec<Allowance>,
-    stock_intent: residual::Intent,
+}
+
+struct StockComparison {
+    report: Value,
+    residual: Option<(residual::Review, Report)>,
 }
 
 impl Simulation {
@@ -761,29 +859,36 @@ impl Simulation {
         setup: &Value,
         stock: Stock,
         surface: Result<SurfaceMesh, String>,
-        timeline: Vec<u64>,
+        timeline: Arc<Vec<u64>>,
         problems: Vec<Value>,
         has_program: bool,
         allowances: Vec<Allowance>,
         stock_intent: residual::Intent,
     ) -> Self {
+        let checked_stock = has_program && problems.is_empty();
         Self {
-            report: OnceLock::new(),
+            comparison: OnceLock::new(),
             input: std::sync::Mutex::new(Some(SimulationInput {
-                setup: setup["id"].clone(),
-                stock,
                 surface,
                 timeline,
                 problems,
                 has_program,
                 allowances,
-                stock_intent,
             })),
+            setup: setup["id"].clone(),
+            frame: residual::Frame::from_setup(setup),
+            stock,
+            stock_intent,
+            checked_stock,
         }
     }
 
-    pub(crate) fn report(&self) -> &Value {
-        self.report.get_or_init(|| {
+    pub(crate) fn preview(&self) -> Value {
+        json!({"setup":self.setup, "stock":sample_stock(&self.stock)})
+    }
+
+    pub(crate) fn report(&self, opposite: &[OppositeStock<'_>]) -> Value {
+        let comparison = self.comparison.get_or_init(|| {
             let _timing = timing::stage("final stock verification");
             let input = self
                 .input
@@ -792,31 +897,43 @@ impl Simulation {
                 .take()
                 .expect("first stock comparison");
             stock_summary(
-                &input.setup,
-                &input.stock,
+                &self.setup,
+                &self.stock,
                 input.surface,
-                input.timeline,
+                &input.timeline,
                 input.problems,
                 input.has_program,
                 &input.allowances,
-                &input.stock_intent,
+                &self.stock_intent,
                 &AtomicBool::new(false),
             )
-        })
+        });
+        let mut report = comparison.report.clone();
+        if let Some((review, target)) = &comparison.residual {
+            let mut review = review.clone();
+            review.exclude_cleared_margin(&self.stock, opposite);
+            report["leftover"]["stock_review"] = review.summary();
+            let problems = report["problems"].as_array_mut().expect("stock problems");
+            review.append_problems(
+                &self.setup,
+                target,
+                &self.stock,
+                problems,
+                &self.stock_intent,
+            );
+        }
+        report
+    }
+
+    pub(crate) fn opposite_stock<'a>(&self, other: &'a Self) -> Option<OppositeStock<'a>> {
+        if !other.checked_stock {
+            return None;
+        }
+        OppositeStock::new(self.frame?, other.frame?, &other.stock)
     }
 }
 
-fn stock_summary(
-    setup: &Value,
-    stock: &Stock,
-    surface: Result<SurfaceMesh, String>,
-    timeline: Vec<u64>,
-    mut problems: Vec<Value>,
-    has_program: bool,
-    allowances: &[Allowance],
-    stock_intent: &residual::Intent,
-    cancel: &AtomicBool,
-) -> Value {
+fn sample_stock(stock: &Stock) -> Value {
     let spec = stock.spec();
     let [nx, ny] = stock.dimensions();
     let width = nx.min(100);
@@ -829,6 +946,22 @@ fn stock_summary(
             heights.push(stock.cells()[sample_y * nx + sample_x].upper_mm);
         }
     }
+    json!({"min":spec.min_mm, "max":spec.max_mm,
+        "width":width, "height":height, "heights_mm":heights})
+}
+
+fn stock_summary(
+    setup: &Value,
+    stock: &Stock,
+    surface: Result<SurfaceMesh, String>,
+    timeline: &[u64],
+    mut problems: Vec<Value>,
+    has_program: bool,
+    allowances: &[Allowance],
+    stock_intent: &residual::Intent,
+    cancel: &AtomicBool,
+) -> StockComparison {
+    let spec = stock.spec();
     let [dx, dy] = stock.cell_widths_mm();
     let mut removed = [0., 0.];
     for cell in stock.cells() {
@@ -875,7 +1008,7 @@ fn stock_summary(
             cancel,
         )
     });
-    let leftover = match target {
+    let (leftover, residual) = match target {
         Ok(report) => {
             let summary_start = problems.len();
             for finding in &report.findings {
@@ -907,36 +1040,39 @@ fn stock_summary(
                     "stock is below the part mesh target surface",
                 ));
             }
-            let stock_review_summary = stock_review.summary();
-            stock_review.append_problems(setup, &report, stock, &mut problems, stock_intent);
             if !report.complete {
                 problems.push(part_comparison_problem(
                     "Part comparison did not finish",
                     has_program,
                 ));
             }
-            json!({
-                "status":if report.complete {"compared"} else {"partial"}, "removed_mm3":removed,
-                "residual":report.residual,"gouge":report.gouge,
-                "tolerance_mm":report.comparison_tolerance_mm,
-                "target_sha256":report.target_sha256,
-                "authorized_chamfer_groups":allowances.len(),
-                "stock_review":stock_review_summary,
-            })
+            (
+                json!({
+                    "status":if report.complete {"compared"} else {"partial"}, "removed_mm3":removed,
+                    "residual":report.residual,"gouge":report.gouge,
+                    "tolerance_mm":report.comparison_tolerance_mm,
+                    "target_sha256":report.target_sha256,
+                    "authorized_chamfer_groups":allowances.len(),
+                }),
+                Some((stock_review, report)),
+            )
         }
         Err(reason) => {
             problems.push(part_comparison_problem(
                 &format!("Part comparison unavailable: {reason}"),
                 has_program,
             ));
-            json!({"status":"unavailable", "removed_mm3": removed, "reason":reason})
+            (
+                json!({"status":"unavailable", "removed_mm3": removed, "reason":reason}),
+                None,
+            )
         }
     };
-    json!({
-        "setup":setup, "stock":{"min":spec.min_mm, "max":spec.max_mm,
-            "width":width, "height":height, "heights_mm":heights},
+    let report = json!({
+        "setup":setup, "stock":sample_stock(stock),
         "removed_material_timeline":timeline, "problems":problems, "leftover":leftover,
-    })
+    });
+    StockComparison { report, residual }
 }
 
 fn part_comparison_problem(reason: &str, has_program: bool) -> Value {

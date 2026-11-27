@@ -1,7 +1,7 @@
 //! Versioned JSON types shared by the library and CLI.
 
 use serde::{Deserialize, Deserializer, Serialize, de};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const REPORT_SCHEMA: &str = "chipwise.gcode-report/1";
 pub const PLANNED_SCHEMA: &str = "chipwise.planned-motions/1";
@@ -51,6 +51,10 @@ pub struct MachineConfig {
     /// keyed by the one-based physical line containing M6.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_change_xyz_by_line: BTreeMap<usize, Xyz>,
+    /// In nominal CAM readback these specific G28 Z retracts belong to the
+    /// controller-managed tool-change route, whose endpoint is modeled at M6.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub tool_change_retract_lines: BTreeSet<usize>,
 }
 
 impl Default for MachineConfig {
@@ -66,6 +70,7 @@ impl Default for MachineConfig {
             initial_machine_xyz: [0.0; 3],
             initial_tool: None,
             tool_change_xyz_by_line: BTreeMap::new(),
+            tool_change_retract_lines: BTreeSet::new(),
         }
     }
 }
@@ -114,6 +119,9 @@ impl MachineConfig {
         }
         if self.tool_change_xyz_by_line.contains_key(&0) {
             return Some("Tool-change positions must name one-based source lines.".into());
+        }
+        if self.tool_change_retract_lines.contains(&0) {
+            return Some("Tool-change retracts must name one-based source lines.".into());
         }
         None
     }

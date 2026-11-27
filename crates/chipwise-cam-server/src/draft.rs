@@ -137,6 +137,7 @@ impl Draft {
         job.stock = native_stock(&settings["stock"], part.bbox)?;
         job.default_setup_fixture = Some(SetupFixture::Vise);
         if let Some(first) = job.setups.first_mut() {
+            first.work_offset = wcs.into();
             first.origin = origin;
         } else if wcs != "G54" || !is_default_origin(&settings["origin"]) {
             job.setups.push(Setup {
@@ -145,8 +146,13 @@ impl Draft {
                 ..Setup::default()
             });
         }
+        // Older workbench files used one offset for every setup. Keep distinct
+        // saved assignments and have the engine allocate any duplicates.
+        let mut used_offsets = BTreeSet::new();
         for setup in &mut job.setups {
-            setup.work_offset = wcs.into();
+            if !setup.work_offset.is_empty() && !used_offsets.insert(setup.work_offset.clone()) {
+                setup.work_offset.clear();
+            }
             if let Some(fixture) = self.setup_fixtures.get(&setup.id) {
                 setup.fixture = Some(setup_fixture(fixture)?);
             }
@@ -464,10 +470,6 @@ impl Draft {
                     id: side.into(),
                     side: side.into(),
                     fixture: Some(native_fixture),
-                    origin: Origin {
-                        reference: Reference::Part,
-                        ..Origin::default()
-                    },
                     secondary_roughing: side == "bottom",
                     ..Setup::default()
                 });

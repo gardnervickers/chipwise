@@ -369,11 +369,11 @@ export function mockServer() {
         const record = await makeJob(id,await body(req));
         jobs.set(id,record);
         send(res,{jobId:id,rev:1,progress:`/api/jobs/${id}/events`},202);
-        ['reading','features','planning','feeds','verifying'].forEach((phase,index) => setTimeout(() => {
-          record.phases.push({type:'phase',phase,pct:100});
+        ['reading','features','planning','feeds'].forEach((phase,index) => setTimeout(() => {
+          record.phases.push({type:'phase',rev:1,phase,pct:100});
           emit(record,record.phases.at(-1));
-          if (phase === 'verifying') recalculate(record,120);
         },42*(index+1)));
+        setTimeout(() => recalculate(record,120),210);
         return;
       }
       const [, , id, resource, key, action] = route;

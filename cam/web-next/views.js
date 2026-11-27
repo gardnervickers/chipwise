@@ -238,7 +238,7 @@ export function dock(s) {
   return s.job && s.step === 'sim' ? timeline(s) : '';
 }
 
-export const defaultPostOptions = { comments:true, lineNumbers:false, arcs:true, g28:false };
+export const defaultPostOptions = { comments:true, lineNumbers:false, arcs:true, g28:true };
 const optionLabels = { comments:'Comments with op names & tools', g28:'Tool change safe retract (G28 Z)', lineNumbers:'Line numbers', arcs:'Arcs as G2/G3' };
 
 function postDisclosure(id, label, summary, content) {

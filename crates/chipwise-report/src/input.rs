@@ -339,6 +339,7 @@ pub struct Setup {
     pub(crate) stock_bounds: Option<crate::diagram::Bounds>,
     pub(crate) part_bounds: Option<crate::diagram::Bounds>,
     pub touch_off: String,
+    pub operator_note: String,
     pub finished_faces: Option<bool>,
     pub parallels: Option<bool>,
     pub features: Vec<Feature>,

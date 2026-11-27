@@ -320,7 +320,7 @@ try {
   await page.locator('#step-sim').click();
   await page.getByRole('heading',{name:'Simulation',exact:true}).waitFor();
   await disclosure('#verification-settings');
-  // The mock emits an intermediate percentage. The native verifier currently emits the endpoints.
+  // The mock always emits a predictable intermediate percentage.
   const intermediateProgress = extended ? page.evaluate(() => new Promise((resolve) => {
     const progress = new MutationObserver(() => {
       if (['#readiness', '.sim-head .sub'].every((selector) =>
@@ -407,6 +407,18 @@ try {
   await disclosure('#post-options');
   const post = page.getByRole('group',{name:'Postprocessor'}).getByRole('radio',{name:/LinuxCNC/i});
   assert.equal(await post.isChecked(),true);
+  const retract = page.locator('#post-opt-g28');
+  assert.equal(await retract.isChecked(),true);
+  if (extended) {
+    for (const enabled of [false,true]) {
+      await Promise.all([
+        page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/post') &&
+          request.postDataJSON().options.g28 === enabled),
+        retract.setChecked(enabled),
+      ]);
+      await page.locator('#download:enabled').waitFor();
+    }
+  }
   await disclosure('#post-preview');
   await page.getByRole('textbox',{name:'Search G-code'}).waitFor();
   const filename = await downloadProgram();

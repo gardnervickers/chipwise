@@ -208,6 +208,8 @@ class Program:
     feed_words: list = field(default_factory=list)
     coolant_words: list = field(default_factory=list)
     tool_changes: list = field(default_factory=list)
+    pending_g28_retract: int | None = None
+    tool_change_retracts: set[int] = field(default_factory=set)
     comments: list = field(default_factory=list)
     dwells: list = field(default_factory=list)
     notes: list = field(default_factory=list)
@@ -371,6 +373,9 @@ class Program:
                 raise ValueError("M6 has no selected tool")
             self.tool = self.selected or None
             self.tool_changes.append((line, self.selected))
+            if self.motions and self.motions[-1].line == self.pending_g28_retract:
+                self.tool_change_retracts.add(self.motions[-1].line)
+            self.pending_g28_retract = None
             self.spindle = 5
         if ms.intersection((3, 4, 5)):
             self.spindle = int(next(iter(ms.intersection((3, 4, 5)))))
@@ -444,7 +449,10 @@ class Program:
         elif 28 in gs:
             if explicit and axes:
                 raise ValueError("G28 with XYZ cannot share a block with an explicit motion mode")
-            if axes:
+            if self.incremental and axes == {"Z"} and words["Z"] == 0:
+                # The zero increment creates no intermediate travel, even from an unknown pose.
+                self.pending_g28_retract = line
+            elif axes:
                 self.leg(line, self.target(words), True, 0)
             self.machine_move(line, axes or AXES, 0, "G28")
         elif active:
@@ -868,13 +876,14 @@ def rpm_rule(program, part, stock, cuts):
 
 
 def wcs_rule(program, part, stock, cuts):
-    wrong = [move.line for move in program.motions if move.wcs != 55 or move.machine in ("G28", "G53")]
+    moves = [move for move in program.motions if move.line not in program.tool_change_retracts]
+    wrong = [move.line for move in moves if move.wcs != 55 or move.machine in ("G28", "G53")]
     if wrong:
         return check("wcs-g55", "FAIL", "Motion uses a work offset other than G55 or bypasses it through G28/G53.", wrong)
-    if not program.motions:
+    if not moves:
         return check("wcs-g55", "FAIL", "No G55 motion found.")
-    return check("wcs-g55", "PASS", "All motion uses G55. Verify the actual G55 origin is stock min X, min Y, top Z.",
-                 (move.line for move in program.motions))
+    return check("wcs-g55", "PASS", "Work moves use G55. Verify the actual G55 origin is stock min X, min Y, top Z.",
+                 (move.line for move in moves))
 
 
 def inch_rule(program, part, stock, cuts):

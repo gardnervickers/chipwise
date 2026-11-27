@@ -155,7 +155,7 @@ export class Workbench extends EventTarget {
       if (event.rev != null && event.rev < this.revFloor) return;
       const newer = event.rev != null && event.rev > this.revFloor;
       const planning = event.type === 'rev' && event.state === 'planning';
-      const progressEvent = event.type === 'verify' || (event.type === 'phase' && event.phase === 'verifying');
+      const progressEvent = event.type === 'verify';
       const verifying = progressEvent && Number.isFinite(event.pct) && event.pct < 100;
       if (newer || planning || (verifying && this.s.verified)) {
         this.markStale(event.rev,planning);
@@ -168,6 +168,7 @@ export class Workbench extends EventTarget {
       if (progressEvent && Number.isFinite(event.pct) && event.pct >= 0 && event.pct <= 100) {
         this.s.verifyProgressRev = event.rev;
         this.s.verifyPct = event.pct;
+        this.s.phase.verifying = event.pct;
         this.s.planning = false;
         if (event.pct === 100) this.scheduleSync(15);
       }

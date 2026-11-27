@@ -229,8 +229,12 @@ impl Planner {
                 cutting_operations: Vec::new(),
                 simulation: execution::uncut(setup, surface)?,
                 clear_prefix: Vec::new(),
+                checkpoints: VecDeque::new(),
+                timeline: Arc::default(),
                 #[cfg(test)]
                 replayed: 0,
+                #[cfg(test)]
+                restored: 0,
             }
         };
         let result = Arc::new(result);
@@ -333,7 +337,7 @@ mod tests {
     use crate::{Operation, analyse_step, simulate};
 
     #[test]
-    fn last_operation_edit_replays_the_checked_prefix() {
+    fn last_operation_edit_reuses_verified_stock() {
         let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
         let mut planner = Planner::default();
         let mut job = Job::default();
@@ -352,6 +356,7 @@ mod tests {
         let changed = planner.plan_preview(&part, edit.clone()).unwrap();
         let new_top = &changed.simulations[0];
         assert_eq!(new_top.replayed, top.clear_prefix.len() - 1);
+        assert_eq!(new_top.restored, new_top.replayed);
 
         let fresh = Planner::default().plan_preview(&part, edit).unwrap();
         assert_eq!(

@@ -159,7 +159,6 @@ pub(crate) fn coolant_setting(job: &Job, machine: &chipwise_tools::Machine) -> C
 
 pub(crate) fn post_options(job: &Job, coolant: PostCoolant) -> Result<PostOptions, String> {
     let mut options = job.post_options.clone();
-    options.work_offset = options.work_offset.or(job.wcs);
     options.coolant = Some(coolant);
     if coolant == PostCoolant::Air && options.air_output.is_none() {
         options.air_via_m7 = true;
@@ -168,8 +167,12 @@ pub(crate) fn post_options(job: &Job, coolant: PostCoolant) -> Result<PostOption
     Ok(options)
 }
 
-pub(crate) fn configure_setup(job: &Job, setup: &mut Setup) {
-    if let Some(offset) = job.post_options.work_offset.or(job.wcs) {
+pub(crate) fn setup_offset_override(job: &Job, first: bool) -> Option<chipwise_post::WorkOffset> {
+    job.post_options.work_offset.or(job.wcs.filter(|_| first))
+}
+
+pub(crate) fn configure_setup(job: &Job, first: bool, setup: &mut Setup) {
+    if let Some(offset) = setup_offset_override(job, first) {
         setup.work_offset = offset.code().into();
     }
     if let Some(origin) = job.origin {
@@ -181,8 +184,9 @@ pub(crate) fn effective_setups(job: &Job) -> Vec<Setup> {
     job.setups
         .iter()
         .cloned()
-        .map(|mut setup| {
-            configure_setup(job, &mut setup);
+        .enumerate()
+        .map(|(index, mut setup)| {
+            configure_setup(job, index == 0, &mut setup);
             setup
         })
         .collect()

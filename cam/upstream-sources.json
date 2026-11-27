@@ -57,6 +57,10 @@
       {
         "path": "patches/camlib-adaptive-return-compaction.patch",
         "sha256": "b80ea992b6c9d8fc61ea49b6509f8c88c606bd2c82078c86d73541860248aab9"
+      },
+      {
+        "path": "patches/camlib-verified-milling-prefix.patch",
+        "sha256": "aef9473fbb5b050b920ec6d9c6111e956c3d6b6a1e90b3ea6b1d71a7812d5f35"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

@@ -1,5 +1,5 @@
 name: generic-mill
-description: Generic three-axis LinuxCNC mill with a modeled 2.2 kW spindle and manual tool changes.
+description: Generic three-axis LinuxCNC mill with a modeled 2.2 kW spindle and 12-pocket automatic tool changer.
 min_rpm: 300
 max_rpm: 24000
 peak_torque_rpm: 6000
@@ -8,9 +8,9 @@ spindle_power_kw: 2.2
 travel: {x: 600, y: 400, z: 400}
 max_rapid_mm_min: 8000
 tool_changer:
-  kind: manual
-  capacity: 1
-  tool_change_time_s: 45
+  kind: carousel
+  capacity: 12
+  tool_change_time_s: 8
 coolant: [flood, mist, air]
 controller: linuxcnc
 default_post: linuxcnc

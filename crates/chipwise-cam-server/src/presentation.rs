@@ -396,7 +396,8 @@ pub fn snapshot(
             "modelBounds":part.map(|part| part.bbox),
             "featureCount":part.map(geometry::feature_count)},
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
-        "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes)}})
+        "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes),
+            "leftoverCount":verification.map(|report| chipwise_cam::verification::leftover_count(rows(&report["problems"])))}})
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {

@@ -29,10 +29,6 @@ pub fn posts() -> Value {
                     properties.insert("lineNumbers".into(), numbers);
                 }
                 properties.insert("arcs".into(), json!({"type":"boolean", "default":true, "title":"Allow arcs"}));
-                properties.insert("g28".into(), json!({
-                    "type":"boolean", "default":false, "title":"Use G28",
-                    "description":"Requires a commissioned controller home position and clearance route",
-                }));
                 // Air selection may set this in the job. A static library
                 // default would overwrite the selected controller mapping.
                 if let Some(air) = properties.get_mut("air_via_m7").and_then(Value::as_object_mut) {
@@ -88,7 +84,7 @@ pub fn post(
         _ => return Err("split must be perSetup or single".into()),
     };
     let extension = processor.file_extension();
-    let (options, arcs, g28) = selected_options(planned, request)?;
+    let (options, arcs) = selected_options(planned, request)?;
     let tools = effective_tools(planned);
     let allowed_tools = restricted_tool_numbers(planned);
     let labels = DiagnosticLabels::from_snapshot(snapshot, planned);
@@ -135,11 +131,6 @@ pub fn post(
         } else {
             blockers.push(reason);
         }
-    }
-    if g28 {
-        let reason = "G28 requires a commissioned controller home position and clearance route";
-        blockers.push(reason.into());
-        checks.push(json!({"id":"g28", "status":"fail", "text":reason}));
     }
     let mut joined: Vec<String> = Vec::new();
     let mut combined: Option<ProgramVerification> = None;
@@ -297,19 +288,14 @@ pub fn post(
     })
 }
 
-fn selected_options(
-    planned: &Planned,
-    request: &Value,
-) -> Result<(PostOptions, bool, bool), String> {
+fn selected_options(planned: &Planned, request: &Value) -> Result<(PostOptions, bool), String> {
     let mut block =
         serde_json::to_value(&planned.effective_post_options).map_err(|e| e.to_string())?;
     let mut arcs = true;
-    let mut g28 = false;
     if let Some(options) = request.get("options") {
         for (key, value) in options.as_object().ok_or("options must be an object")? {
             match key.as_str() {
                 "arcs" => arcs = value.as_bool().ok_or("arcs must be a boolean")?,
-                "g28" => g28 = value.as_bool().ok_or("g28 must be a boolean")?,
                 "lineNumbers" => block["line_numbers"] = value.clone(),
                 "coolant" | "work_offset" | "retract_mm"
                     if block.get(key).unwrap_or(&Value::Null) != value =>
@@ -339,7 +325,7 @@ fn selected_options(
     }
     let result: PostOptions = serde_json::from_value(block).map_err(|e| e.to_string())?;
     result.validate()?;
-    Ok((result, arcs, g28))
+    Ok((result, arcs))
 }
 
 pub(crate) fn setup_index(planned: &Planned, setup: &SetupProgram) -> usize {
@@ -489,6 +475,9 @@ pub(crate) fn configure_setup_post(
     };
     options.setup_comments = vec![format!("Work offset = {offset}")];
     if let Some(context) = SetupContext::find(planned, &setup.setup) {
+        if let Some(note) = context.operator_note(offset) {
+            options.setup_comments.push(note);
+        }
         options.setup_comments.push(context.touch_off());
         let size = context.stock_size.map(|value| {
             format!("{value:.2}")
