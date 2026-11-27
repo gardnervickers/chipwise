@@ -1,0 +1,448 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chipwise.dev/schemas/part-insight/diff.v1.json",
+  "title": "Chipwise Part Insight Diff v1",
+  "description": "Feature and model deltas between two version 1 reports in a common part frame.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "before",
+    "after",
+    "added",
+    "removed",
+    "changed",
+    "unchanged",
+    "bbox_delta",
+    "volume_delta_mm3",
+    "method"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "before": {
+      "type": "string"
+    },
+    "after": {
+      "type": "string"
+    },
+    "added": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Feature"
+      }
+    },
+    "removed": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Feature"
+      }
+    },
+    "changed": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Change"
+      }
+    },
+    "unchanged": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Feature"
+      }
+    },
+    "bbox_delta": {
+      "$ref": "#/$defs/BoundingBox"
+    },
+    "volume_delta_mm3": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "method": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "BoundingBox": {
+      "description": "Part-frame bounds and X/Y/Z extents in millimetres. In bbox_delta, every field is after minus before.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min_mm",
+        "max_mm",
+        "size_mm"
+      ],
+      "properties": {
+        "min_mm": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "max_mm": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "size_mm": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
+    },
+    "Change": {
+      "description": "A paired old and new feature differing in one or more measured fields.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "after",
+        "fields",
+        "match_method"
+      ],
+      "properties": {
+        "before": {
+          "$ref": "#/$defs/Feature"
+        },
+        "after": {
+          "$ref": "#/$defs/Feature"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "position",
+              "diameter",
+              "depth",
+              "radius",
+              "width",
+              "length",
+              "angle",
+              "surface_area",
+              "axis",
+              "end",
+              "mouth",
+              "subtype"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "match_method": {
+          "enum": [
+            "same_location",
+            "same_rounded_geometry",
+            "nearby_similar_geometry"
+          ]
+        }
+      }
+    },
+    "Confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "Dimensions": {
+      "description": "Feature geometry. Null fields represent measurements that do not apply or could not be made.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "width_mm",
+        "length_mm",
+        "depth_mm",
+        "diameter_mm",
+        "radius_mm",
+        "angle_deg",
+        "surface_area_mm2",
+        "axis",
+        "hole_end",
+        "hole_mouth"
+      ],
+      "properties": {
+        "width_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "length_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "depth_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diameter_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "radius_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "angle_deg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "surface_area_mm2": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "axis": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hole_end": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HoleEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hole_mouth": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HoleMouth"
+          }
+        }
+      }
+    },
+    "Direction": {
+      "description": "Positive direction pointing out of the part toward the spindle.",
+      "type": "string",
+      "enum": [
+        "+Z",
+        "-Z",
+        "+X",
+        "-X",
+        "+Y",
+        "-Y"
+      ]
+    },
+    "Evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "location",
+        "confidence",
+        "method"
+      ],
+      "properties": {
+        "location": {
+          "$ref": "#/$defs/Location"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "method": {
+          "type": "string"
+        }
+      }
+    },
+    "Feature": {
+      "description": "One feature with model-local face references and revision-stable geometry fingerprints.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "subtype",
+        "geometry_fingerprint",
+        "positioned_fingerprint",
+        "dimensions",
+        "approach_directions",
+        "evidence"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FeatureKind"
+        },
+        "subtype": {
+          "type": "string"
+        },
+        "geometry_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "positioned_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "dimensions": {
+          "$ref": "#/$defs/Dimensions"
+        },
+        "approach_directions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Direction"
+          }
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "FeatureKind": {
+      "type": "string",
+      "enum": [
+        "pocket",
+        "slot",
+        "corner",
+        "floor_fillet",
+        "hole",
+        "region3d",
+        "chamfer"
+      ]
+    },
+    "HoleEnd": {
+      "type": "string",
+      "enum": [
+        "through",
+        "blind",
+        "unknown"
+      ]
+    },
+    "HoleMouth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "diameter_mm",
+        "depth_mm",
+        "included_angle_deg"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/MouthKind"
+        },
+        "diameter_mm": {
+          "type": "number"
+        },
+        "depth_mm": {
+          "type": "number"
+        },
+        "included_angle_deg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Location": {
+      "description": "Part-frame point in millimetres plus zero-based specify-core face indices local to this import.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "xyz_mm",
+        "face_ids"
+      ],
+      "properties": {
+        "xyz_mm": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "MouthKind": {
+      "type": "string",
+      "enum": [
+        "counterbore",
+        "spotface",
+        "countersink",
+        "chamfer"
+      ]
+    }
+  }
+}

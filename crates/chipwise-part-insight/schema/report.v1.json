@@ -1,0 +1,1167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chipwise.dev/schemas/part-insight/report.v1.json",
+  "title": "Chipwise Part Insight Report v1",
+  "description": "Machining insight report for one imported STEP part.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "summary",
+    "source",
+    "health",
+    "corners",
+    "deepest_pocket",
+    "thickness",
+    "holes",
+    "reachability",
+    "setup",
+    "features",
+    "tool_fits",
+    "findings"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "summary": {
+      "$ref": "#/$defs/Summary"
+    },
+    "source": {
+      "type": "string"
+    },
+    "health": {
+      "$ref": "#/$defs/Health"
+    },
+    "corners": {
+      "$ref": "#/$defs/Corners"
+    },
+    "deepest_pocket": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DeepestPocket"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "thickness": {
+      "$ref": "#/$defs/Thickness"
+    },
+    "holes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HoleGroup"
+      }
+    },
+    "reachability": {
+      "$ref": "#/$defs/Reachability"
+    },
+    "setup": {
+      "$ref": "#/$defs/SetupPlan"
+    },
+    "features": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Feature"
+      }
+    },
+    "tool_fits": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ToolFit"
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    }
+  },
+  "$defs": {
+    "BoundingBox": {
+      "description": "Part-frame bounds and X/Y/Z extents in millimetres. In bbox_delta, every field is after minus before.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min_mm",
+        "max_mm",
+        "size_mm"
+      ],
+      "properties": {
+        "min_mm": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "max_mm": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "size_mm": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
+    },
+    "Confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "Corner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "radius_mm",
+        "max_tool_diameter_mm",
+        "direction",
+        "evidence"
+      ],
+      "properties": {
+        "radius_mm": {
+          "type": "number"
+        },
+        "max_tool_diameter_mm": {
+          "type": "number"
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Direction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "Corners": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vertical",
+        "floor"
+      ],
+      "properties": {
+        "vertical": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Corner"
+          },
+          "maxItems": 5
+        },
+        "floor": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Corner"
+          },
+          "maxItems": 5
+        }
+      }
+    },
+    "DeepestPocket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature_id",
+        "depth_mm",
+        "opening_width_mm",
+        "depth_to_width",
+        "direction",
+        "evidence"
+      ],
+      "properties": {
+        "feature_id": {
+          "type": "string"
+        },
+        "depth_mm": {
+          "type": "number"
+        },
+        "opening_width_mm": {
+          "type": "number"
+        },
+        "depth_to_width": {
+          "type": "number"
+        },
+        "direction": {
+          "$ref": "#/$defs/Direction"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "Dimensions": {
+      "description": "Feature geometry. Null fields represent measurements that do not apply or could not be made.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "width_mm",
+        "length_mm",
+        "depth_mm",
+        "diameter_mm",
+        "radius_mm",
+        "angle_deg",
+        "surface_area_mm2",
+        "axis",
+        "hole_end",
+        "hole_mouth"
+      ],
+      "properties": {
+        "width_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "length_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "depth_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diameter_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "radius_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "angle_deg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "surface_area_mm2": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "axis": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hole_end": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HoleEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hole_mouth": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HoleMouth"
+          }
+        }
+      }
+    },
+    "Direction": {
+      "description": "Positive direction pointing out of the part toward the spindle.",
+      "type": "string",
+      "enum": [
+        "+Z",
+        "-Z",
+        "+X",
+        "-X",
+        "+Y",
+        "-Y"
+      ]
+    },
+    "DirectionCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "direction",
+        "reachable_area_mm2",
+        "reachable_percent",
+        "reachable_face_ids",
+        "partially_reachable_face_ids"
+      ],
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/Direction"
+        },
+        "reachable_area_mm2": {
+          "type": "number"
+        },
+        "reachable_percent": {
+          "type": "number"
+        },
+        "reachable_face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "partially_reachable_face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "Evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "location",
+        "confidence",
+        "method"
+      ],
+      "properties": {
+        "location": {
+          "$ref": "#/$defs/Location"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "method": {
+          "type": "string"
+        }
+      }
+    },
+    "Feature": {
+      "description": "One feature with model-local face references and revision-stable geometry fingerprints.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "subtype",
+        "geometry_fingerprint",
+        "positioned_fingerprint",
+        "dimensions",
+        "approach_directions",
+        "evidence"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FeatureKind"
+        },
+        "subtype": {
+          "type": "string"
+        },
+        "geometry_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "positioned_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "dimensions": {
+          "$ref": "#/$defs/Dimensions"
+        },
+        "approach_directions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Direction"
+          }
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "FeatureKind": {
+      "type": "string",
+      "enum": [
+        "pocket",
+        "slot",
+        "corner",
+        "floor_fillet",
+        "hole",
+        "region3d",
+        "chamfer"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "severity",
+        "message",
+        "evidence"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Verdict"
+        },
+        "message": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "FitStatus": {
+      "type": "string",
+      "enum": [
+        "fits",
+        "no_tool",
+        "needs_review",
+        "not_checked"
+      ]
+    },
+    "Health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "units",
+        "bbox",
+        "volume_mm3",
+        "solid_count",
+        "closed",
+        "manifold",
+        "planar_loop_fault_face_ids",
+        "failed_tessellation_face_ids",
+        "limited_tessellation_face_ids",
+        "tiny_faces",
+        "sliver_edges",
+        "evidence"
+      ],
+      "properties": {
+        "units": {
+          "$ref": "#/$defs/Units"
+        },
+        "bbox": {
+          "$ref": "#/$defs/BoundingBox"
+        },
+        "volume_mm3": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "solid_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "manifold": {
+          "type": "boolean"
+        },
+        "planar_loop_fault_face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "failed_tessellation_face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "limited_tessellation_face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "tiny_faces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TinyFace"
+          }
+        },
+        "sliver_edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SliverEdge"
+          }
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "HoleEnd": {
+      "type": "string",
+      "enum": [
+        "through",
+        "blind",
+        "unknown"
+      ]
+    },
+    "HoleGroup": {
+      "description": "Bores grouped by rounded diameter, bore depth, directed axis, end, mouth geometry and thread evidence.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "diameter_mm",
+        "depth_mm",
+        "axis_into_part",
+        "end",
+        "mouth",
+        "positions",
+        "thread_guess",
+        "fit_hint",
+        "circular_pocket"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "diameter_mm": {
+          "type": "number"
+        },
+        "depth_mm": {
+          "type": "number"
+        },
+        "axis_into_part": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "end": {
+          "$ref": "#/$defs/HoleEnd"
+        },
+        "mouth": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HoleMouth"
+          }
+        },
+        "positions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HolePosition"
+          }
+        },
+        "thread_guess": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadGuess"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fit_hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "circular_pocket": {
+          "type": "boolean"
+        }
+      }
+    },
+    "HoleMouth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "diameter_mm",
+        "depth_mm",
+        "included_angle_deg"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/MouthKind"
+        },
+        "diameter_mm": {
+          "type": "number"
+        },
+        "depth_mm": {
+          "type": "number"
+        },
+        "included_angle_deg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "HolePosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature_id",
+        "evidence"
+      ],
+      "properties": {
+        "feature_id": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "Location": {
+      "description": "Part-frame point in millimetres plus zero-based specify-core face indices local to this import.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "xyz_mm",
+        "face_ids"
+      ],
+      "properties": {
+        "xyz_mm": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "Measurement": {
+      "description": "Scalar length in millimetres with observed location, confidence and method.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value_mm",
+        "evidence"
+      ],
+      "properties": {
+        "value_mm": {
+          "type": "number"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "MouthKind": {
+      "type": "string",
+      "enum": [
+        "counterbore",
+        "spotface",
+        "countersink",
+        "chamfer"
+      ]
+    },
+    "MouthToolFit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mouth",
+        "fitting_tool_ids",
+        "best_tool_id"
+      ],
+      "properties": {
+        "mouth": {
+          "$ref": "#/$defs/HoleMouth"
+        },
+        "fitting_tool_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "best_tool_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "RankedDirection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "direction",
+        "score",
+        "reachable_percent",
+        "flat_support_percent",
+        "feature_count",
+        "support_face_ids"
+      ],
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/Direction"
+        },
+        "score": {
+          "type": "number"
+        },
+        "reachable_percent": {
+          "type": "number"
+        },
+        "flat_support_percent": {
+          "type": "number"
+        },
+        "feature_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "support_face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "Reachability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "directions",
+        "undercut_faces",
+        "unevaluated_face_ids",
+        "tessellated_area_mm2",
+        "evidence"
+      ],
+      "properties": {
+        "directions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DirectionCoverage"
+          },
+          "minItems": 6,
+          "maxItems": 6
+        },
+        "undercut_faces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Location"
+          }
+        },
+        "unevaluated_face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "tessellated_area_mm2": {
+          "type": "number"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "Setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "direction",
+        "covers_feature_ids",
+        "covers_face_ids",
+        "reason"
+      ],
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/Direction"
+        },
+        "covers_feature_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "covers_face_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "SetupPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ranked_directions",
+        "first",
+        "second",
+        "flip_needed",
+        "remaining_feature_ids",
+        "evidence"
+      ],
+      "properties": {
+        "ranked_directions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RankedDirection"
+          },
+          "minItems": 6,
+          "maxItems": 6
+        },
+        "first": {
+          "$ref": "#/$defs/Setup"
+        },
+        "second": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Setup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flip_needed": {
+          "type": "boolean"
+        },
+        "remaining_feature_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "SliverEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "edge_id",
+        "length"
+      ],
+      "properties": {
+        "edge_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "length": {
+          "$ref": "#/$defs/Measurement"
+        }
+      }
+    },
+    "Summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verdict",
+        "findings"
+      ],
+      "properties": {
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 3,
+          "maxItems": 5
+        }
+      }
+    },
+    "Thickness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "wall",
+        "floor",
+        "thin_wall_below_mm",
+        "thin_floor_below_mm"
+      ],
+      "properties": {
+        "wall": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measurement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "floor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measurement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thin_wall_below_mm": {
+          "type": "number"
+        },
+        "thin_floor_below_mm": {
+          "type": "number"
+        }
+      }
+    },
+    "ThreadBasis": {
+      "type": "string",
+      "enum": [
+        "tap_drill_diameter",
+        "nominal_major_diameter",
+        "authored_thread"
+      ]
+    },
+    "ThreadGuess": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "designation",
+        "basis",
+        "confidence",
+        "note"
+      ],
+      "properties": {
+        "designation": {
+          "type": "string"
+        },
+        "basis": {
+          "$ref": "#/$defs/ThreadBasis"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "TinyFace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "area_mm2",
+        "evidence"
+      ],
+      "properties": {
+        "area_mm2": {
+          "type": "number"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "ToolFit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature_id",
+        "status",
+        "fitting_tool_ids",
+        "best_tool_id",
+        "mouth_fits",
+        "note",
+        "evidence"
+      ],
+      "properties": {
+        "feature_id": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/FitStatus"
+        },
+        "fitting_tool_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "best_tool_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mouth_fits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MouthToolFit"
+          }
+        },
+        "note": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "Units": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "declared",
+        "mm_per_step_unit",
+        "converted_to_mm",
+        "looks_like_inches",
+        "evidence"
+      ],
+      "properties": {
+        "declared": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mm_per_step_unit": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "converted_to_mm": {
+          "type": "boolean"
+        },
+        "looks_like_inches": {
+          "type": "boolean"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      }
+    },
+    "Verdict": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "warnings",
+        "blockers"
+      ]
+    }
+  }
+}

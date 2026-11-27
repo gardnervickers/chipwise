@@ -1,0 +1,18 @@
+[package]
+name = "chipwise-part-insight"
+version = "0.1.0"
+edition = "2024"
+description = "Machining insight reports for STEP imports"
+default-run = "chipwise-insight"
+
+[[bin]]
+name = "chipwise-insight"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+specify-core = { git = "https://github.com/pzfreo/specify-core", rev = "70f0496286b3a7c5c4cd435588a5490bd1b97a75", default-features = false }
+haecceity = { git = "https://github.com/pzfreo/quiddity", tag = "v0.4.7" }
+step-io = "0.3.0"
