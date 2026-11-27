@@ -74,6 +74,8 @@ td.n { white-space:nowrap; }
 tbody tr:nth-child(even) td { background:#fafbfc; }
 tr.note td { padding-top:0; border-bottom:.2mm solid var(--rule); color:var(--ink-2); font-size:7.8pt; }
 tr.has-note td { border-bottom:0; }
+.op-note { display:block; }
+.op-note + .op-note { margin-top:.6mm; }
 tfoot td { border-bottom:0; border-top:.3mm solid var(--ink); font-weight:600; }
 .box-cell { width:5mm; }
 .chk { display:inline-block; width:3.2mm; height:3.2mm; border:.3mm solid var(--ink); border-radius:.4mm; vertical-align:-.5mm; }
@@ -142,20 +144,29 @@ dl.kv dd .big { font:700 11pt var(--mono); }
   .screen-only { display:none !important; }
   body { font-size:8.8pt; }
   .page { display:block; }
-  .page > * + * { margin-top:3mm; }
-  .setup-bar + .twocol figure svg { max-height:62mm; }
+  .page > * + * { margin-top:2.5mm; }
+  .twocol figure { padding:1.5mm; }
+  .twocol figure svg { max-height:47mm; }
+  .twocol figure .front-view + svg { max-height:26mm; }
   table { font-size:8.3pt; }
   #overview td { padding-top:.8mm; padding-bottom:.8mm; }
   #overview .note td { padding-top:0; }
   .checks li { padding:.7mm 0; }
   td { padding:1mm 1.4mm; } th { padding:.7mm 1.4mm; }
+  .operations td { padding:.7mm 1.1mm; }
+  .operations tr.note td { padding-top:0; line-height:1.25; }
+  /* Keep each operation's notes together on paper without a new line per sentence. */
+  .op-note { display:inline; }
+  .op-note + .op-note { margin-top:0; }
+  .op-note + .op-note::before { content:" · "; }
+  .op-note .tag.note { display:none; }
   .facts div { padding:1.2mm 2.2mm; }
-  .box { padding:2mm 3mm; }
-  ol.steps { gap:.8mm; font-size:8.4pt; }
+  .box { padding:1.5mm 2.5mm; }
+  ol.steps { gap:.8mm; font-size:8.4pt; line-height:1.25; }
   .twocol { grid-template-columns:84mm 1fr; }
   .head h1 { font-size:17pt; } .setup-bar { padding:1.8mm 3mm; } .setup-bar .no { font-size:13pt; } .setup-bar h1 { font-size:12pt; }
   .signoff div { padding-top:3mm; }
-  dl.kv { gap:.6mm 3mm; font-size:8.2pt; } .stack { gap:3mm; } .box h2 { margin-bottom:1mm; }
+  dl.kv { gap:.5mm 3mm; font-size:8.2pt; line-height:1.25; } .stack { gap:3mm; } .box h2 { margin-bottom:1mm; }
 }
 </style>
 </head>
@@ -209,17 +220,17 @@ dl.kv dd .big { font:700 11pt var(--mono); }
   <section aria-labelledby="t-run">
     <h2 class="sec" id="t-run">Run order <small>Run setups in this order. Each setup has its own page.</small></h2>
     <table class="run">
-      <thead><tr><th>Setup</th><th>Side up</th><th>Holding</th><th>Work offset · origin</th><th>File · program</th><th class="r">Ops</th><th class="r">Time</th></tr></thead>
+      <thead><tr><th>Setup</th><th>Side up</th><th>Holding</th><th>Work offset · origin</th><th>File</th><th class="r">Ops</th><th class="r">Time</th></tr></thead>
       <tbody>
 
         <tr><td class="n">1</td><td>Top</td><td>Vise, grip 6 mm</td>
           <td><b class="mono">G54</b> · <span class="muted">stock front-left, Z0 stock top</span></td>
-          <td><span class="mono run-file">manifold_setup1.ngc</span><br><span class="muted">O1001 · 1710 lines</span></td>
+          <td><span class="mono run-file">manifold_setup1.ngc</span><br><span class="muted">1710 lines</span></td>
           <td class="r n">10</td><td class="r n">15:34</td></tr>
 
         <tr><td class="n">2</td><td>Bottom (flip about X)</td><td>Vise, grip 6 mm, soft jaws</td>
           <td><b class="mono">G55</b> · <span class="muted">part front-left, Z0 remaining stock top</span></td>
-          <td><span class="mono run-file">manifold_setup2.ngc</span><br><span class="muted">O1002 · 606 lines</span></td>
+          <td><span class="mono run-file">manifold_setup2.ngc</span><br><span class="muted">606 lines</span></td>
           <td class="r n">6</td><td class="r n">5:24</td></tr>
 
       </tbody>
@@ -343,19 +354,23 @@ Z0 top of stock</dd>
 
         <tr class="has-note"><td class="n">2</td><td>Adaptive roughing: deep pocket <span class="faint">· 10 % engagement</span></td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span class="ovr">2400<sup class="m">*</sup></span></td><td class="r n"><span>21.8</span> / <span>1.0</span></td><td class="r n"><span>−23.8</span></td><td class="n">212–600</td><td class="r n">4:12</td></tr>
 
-        <tr class="note"><td></td><td colspan="8"><span class="tag ovr">Override</span> feed set to 2400, calculated 2130.</td></tr>
-
-        <tr class="note"><td></td><td colspan="8"><span class="tag note">Note</span> Leaves 0.2 mm on the floor and 0.3 mm on the walls.</td></tr>
+        <tr class="note"><td></td><td colspan="8">
+<span class="op-note"><span class="tag ovr">Override</span> feed set to 2400, calculated 2130.</span> <span class="op-note"><span class="tag note">Note</span> Leaves 0.2 mm on the floor and 0.3 mm on the walls.</span>
+        </td></tr>
 
 
         <tr class="has-note"><td class="n">3</td><td>Rest roughing: pocket corners</td><td class="tn">T2</td><td class="r n"><span>10000</span></td><td class="r n"><span>900</span></td><td class="r n"><span>5.0</span> / <span>0.4</span></td><td class="r n"><span>−23.8</span></td><td class="n">601–801</td><td class="r n">2:05</td></tr>
 
-        <tr class="note"><td></td><td colspan="8"><span class="tag note">Note</span> Long reach T2 (L&#x2f;D 6.5), feeds reduced 20 %.</td></tr>
+        <tr class="note"><td></td><td colspan="8">
+<span class="op-note"><span class="tag note">Note</span> Long reach T2 (L&#x2f;D 6.5), feeds reduced 20 %.</span>
+        </td></tr>
 
 
         <tr class="has-note"><td class="n">4</td><td>Wall finish: pocket and island <span class="faint">· climb, 1 pass</span></td><td class="tn">T2</td><td class="r n"><span>10000</span></td><td class="r n"><span>1100</span></td><td class="r n"><span>22.0</span> / <span>0.3</span></td><td class="r n"><span>−24.0</span></td><td class="n">802–905</td><td class="r n">1:40</td></tr>
 
-        <tr class="note"><td></td><td colspan="8"><span class="tag info">Accepted</span> Material left 0.3 mm in the 3 mm corners of the island. Accepted by the programmer: Hand-finish.</td></tr>
+        <tr class="note"><td></td><td colspan="8">
+<span class="op-note"><span class="tag info">Accepted</span> Material left 0.3 mm in the 3 mm corners of the island. Accepted by the programmer: Hand-finish.</span>
+        </td></tr>
 
 
         <tr><td class="n">5</td><td>Floor finish: pocket <span class="faint">· offset, Ra 1.6 µm</span></td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span>1800</span></td><td class="r n"><span>0.2</span> / <span>4.0</span></td><td class="r n"><span>−24.0</span></td><td class="n">906–1010</td><td class="r n">0:55</td></tr>
@@ -457,7 +472,9 @@ Z0 top of remaining stock</dd>
 
         <tr class="has-note"><td class="n">3</td><td>Contour: outside, lower band</td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span>1900</span></td><td class="r n"><span>5.0</span> / <span>0.3</span></td><td class="r n"><span>−7.0</span></td><td class="n">331–470</td><td class="r n">1:15</td></tr>
 
-        <tr class="note"><td></td><td colspan="8"><span class="tag note">Note</span> Overlaps the setup 1 contour by 0.5 mm. Expect a faint witness line 4.5 mm up from this face.</td></tr>
+        <tr class="note"><td></td><td colspan="8">
+<span class="op-note"><span class="tag note">Note</span> Overlaps the setup 1 contour by 0.5 mm. Expect a faint witness line 4.5 mm up from this face.</span>
+        </td></tr>
 
 
         <tr><td class="n">4</td><td>Spot drill × 2</td><td class="tn">T5</td><td class="r n"><span>5000</span></td><td class="r n"><span>500</span></td><td class="r n">—</td><td class="r n"><span>−3.8</span></td><td class="n">471–490</td><td class="r n">0:12</td></tr>

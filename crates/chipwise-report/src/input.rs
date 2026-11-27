@@ -14,6 +14,7 @@ pub struct ReportInput {
     pub tools: Library<Tool>,
     pub machines: Library<Machine>,
     pub materials: Library<Material>,
+    pub programs: BTreeMap<String, String>,
     pub generated_at: String,
 }
 
@@ -55,6 +56,14 @@ fn identifier<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Strin
         Value::Number(value) => value.to_string(),
         _ => String::new(),
     })
+}
+
+fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 pub(crate) fn tool_number(id: &str) -> Option<u32> {
@@ -182,8 +191,11 @@ impl Job {
 #[serde(default)]
 pub struct Origin {
     pub reference: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub x: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub y: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub z: String,
     pub custom: Option<[f64; 3]>,
 }
@@ -255,7 +267,7 @@ pub struct Readiness {
 #[serde(untagged)]
 pub enum Note {
     Text(String),
-    Details(NoteDetails),
+    Details(Box<NoteDetails>),
 }
 
 impl Note {
@@ -277,9 +289,23 @@ impl Note {
 #[serde(default)]
 pub struct NoteDetails {
     pub text: String,
+    pub detail: Option<String>,
     pub status: String,
     pub kind: String,
     pub target: Option<NoteTarget>,
+    pub count: Option<usize>,
+    #[serde(deserialize_with = "null_to_default")]
+    pub targets: Vec<NoteTarget>,
+}
+
+impl NoteDetails {
+    pub(crate) fn targets(&self) -> &[NoteTarget] {
+        if self.targets.is_empty() {
+            self.target.as_slice()
+        } else {
+            &self.targets
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -292,6 +318,7 @@ pub struct NoteTarget {
     pub field: String,
     #[serde(deserialize_with = "identifier")]
     pub problem: String,
+    pub text: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -301,6 +328,7 @@ pub struct Setup {
     pub id: String,
     pub name: String,
     pub side: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub fixture: String,
     pub wcs: String,
     pub origin: Option<Origin>,
@@ -337,9 +365,17 @@ pub struct Op {
     pub name: String,
     pub enabled: bool,
     pub status: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub reason: String,
+    #[serde(deserialize_with = "null_to_default")]
+    pub calculation_notes: Vec<Note>,
     #[serde(deserialize_with = "identifier")]
     pub tool_id: String,
+    pub tool_number: Option<u32>,
+    #[serde(deserialize_with = "null_to_default")]
+    pub tool_description: String,
+    #[serde(flatten)]
+    pub z: ZValues,
     pub time: Option<f64>,
     pub params: Params,
     pub readouts: Readouts,
@@ -355,7 +391,11 @@ impl Default for Op {
             enabled: true,
             status: String::new(),
             reason: String::new(),
+            calculation_notes: Vec::new(),
             tool_id: String::new(),
+            tool_number: None,
+            tool_description: String::new(),
+            z: ZValues::default(),
             time: None,
             params: Params::default(),
             readouts: Readouts::default(),
@@ -370,6 +410,50 @@ pub struct Readouts {
     pub feed_reduction_pct: Option<f64>,
     pub notes: Vec<Note>,
     pub z_bottom: Option<f64>,
+    #[serde(flatten)]
+    pub z: ZValues,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ZValues {
+    z_bottom: Option<f64>,
+    z_min: Option<f64>,
+    bottom_z: Option<f64>,
+    bottom: Option<f64>,
+    depth: Option<f64>,
+}
+
+impl ZValues {
+    fn bottom(&self) -> Option<f64> {
+        self.z_bottom
+            .or(self.z_min)
+            .or(self.bottom_z)
+            .or(self.bottom)
+            .or(self.depth)
+    }
+}
+
+impl Op {
+    pub(crate) fn snapshot_z_bottom(&self) -> Option<f64> {
+        self.readouts
+            .z_bottom
+            .or_else(|| self.readouts.z.bottom())
+            .or_else(|| self.z.bottom())
+    }
+
+    pub(crate) fn z_bottom_param(&self) -> Option<&Param> {
+        self.params.get(ProgramParam::ZBottom).or_else(|| {
+            let depth = self.params.get(ProgramParam::Depth)?;
+            // Section 8 also uses positive depth for the length of a hole or
+            // bore. It does not identify a position in the work coordinates.
+            let hole = matches!(
+                self.kind.as_str(),
+                "drill" | "bore" | "counterbore" | "tap" | "holes"
+            );
+            (!hole || number(depth.value()).is_none_or(|z| z <= 0.0)).then_some(depth)
+        })
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -380,13 +464,18 @@ pub struct Params(BTreeMap<String, Param>);
 pub(crate) enum ProgramParam {
     Rpm,
     Feed,
+    Plunge,
     Ap,
     Ae,
+    LeaveFloors,
+    LeaveWalls,
     ZBottom,
+    Depth,
     Stickout,
     Clearance,
     Retract,
     Pattern,
+    Strategy,
     Angle,
     Linking,
     Direction,
@@ -406,17 +495,22 @@ impl ProgramParam {
         match self {
             Self::Rpm => &["rpm", "spindleRpm"],
             Self::Feed => &["feed", "feedRate"],
-            Self::Ap => &["ap"],
-            Self::Ae => &["ae"],
-            Self::ZBottom => &["zBottom", "bottomZ"],
+            Self::Plunge => &["plunge"],
+            Self::Ap => &["ap", "stepdown"],
+            Self::Ae => &["ae", "stepover"],
+            Self::LeaveFloors => &["leaveFloors"],
+            Self::LeaveWalls => &["leaveWalls"],
+            Self::ZBottom => &["zBottom", "bottomZ", "zMin", "bottom"],
+            Self::Depth => &["depth"],
             Self::Stickout => &["stickout"],
             Self::Clearance => &["clearance", "clearanceHeight"],
             Self::Retract => &["retract", "retractHeight"],
             Self::Pattern => &["pattern"],
-            Self::Angle => &["angle"],
+            Self::Strategy => &["strategy"],
+            Self::Angle => &["angle", "passAngle"],
             Self::Linking => &["linking"],
             Self::Direction => &["direction"],
-            Self::Engagement => &["engagementPct", "maxEngagementPct"],
+            Self::Engagement => &["engagementPct", "maxEngagementPct", "radialEngagementPct"],
             Self::Ra => &["ra"],
             Self::Cycle => &["cycle"],
             Self::Peck => &["peck"],
@@ -440,9 +534,13 @@ pub(crate) fn parameter_display(key: &str) -> (&str, NumberStyle) {
     match key {
         "rpm" | "spindleRpm" => ("spindle speed", Integer),
         "feed" | "feedRate" => ("feed", Integer),
-        "ap" => ("axial depth", Length),
-        "ae" => ("radial engagement", Length),
-        "zBottom" | "bottomZ" => ("Z bottom", Length),
+        "plunge" => ("plunge feed", Integer),
+        "ap" | "stepdown" => ("axial depth", Length),
+        "ae" | "stepover" => ("radial engagement", Length),
+        "leaveFloors" => ("floor allowance", Length),
+        "leaveWalls" => ("wall allowance", Length),
+        "zBottom" | "bottomZ" | "zMin" | "bottom" => ("Z bottom", Length),
+        "depth" => ("depth", Length),
         "stickout" => ("stickout", Length),
         "clearance" | "clearanceHeight" => ("clearance", Length),
         "retract" | "retractHeight" => ("retract", Length),
@@ -572,6 +670,7 @@ pub struct Section {
     pub op: String,
     #[serde(deserialize_with = "identifier")]
     pub setup: String,
+    pub file: String,
     pub start_line: Option<u64>,
     pub end_line: Option<u64>,
 }
@@ -621,6 +720,15 @@ pub struct Problem {
     pub accepted: bool,
     pub text: String,
     pub acceptance_note: String,
+    pub nearest_op: Option<ProblemOperation>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ProblemOperation {
+    #[serde(deserialize_with = "identifier")]
+    pub id: String,
+    pub name: String,
 }
 
 /// Encode an identifier as one URL path segment.

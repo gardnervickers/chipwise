@@ -25,8 +25,10 @@ nix develop -c cargo run -p chipwise-report -- setup-sheet \
 Supply `--machines` and `--materials` to resolve profiles by ID. The default
 formats are `html,txt,json`. Select a subset with `--format html,txt`, for
 example. Outputs are named `STEM-setup-sheet.EXT`, with `job` as the stem
-when the snapshot has no part filename. Omit `--generated-at` to leave the
-timestamp unspecified. Older post results produce draft pages with predicted
+when the snapshot has no part filename. Omit `--generated-at` to use the
+current local time to the minute. Pass `--program FILE` for each posted NC
+file to fill in missing Z values. Each filename must match its name in the
+post result. Older post results produce draft pages with predicted
 filenames and empty line and size fields unless the job has a blocker.
 
 For an HTTP CAM server, replace the local job, post, verification and tool
@@ -50,6 +52,16 @@ snapshot. The Post step's **Setup sheet** link opens the printable HTML.
 **Download setup sheet (text)** downloads the text twin. See the
 [CAM API](../API.md#verify-post-and-report).
 
+To enable the Z fallback on those endpoints, read the response metadata and
+the `output::Posted.files` text from the same current post under the job lock.
+Pass the files to `ReportInput.programs` as a map from post filename to
+complete NC text, keeping `sections[].file`, `startLine` and `endLine` in the
+post metadata. The ranges are one-based physical file lines, inclusive at
+both ends. Preserve the header so the scan can pick up G90 and the motion
+mode before the first section. Pass readiness notes and their `count` and
+`targets` through without concatenating target detail into the note title.
+Native workholding dimensions and setup origins remain inputs from the job.
+
 ## Snapshot conventions
 
 The input adapter uses section 8 of the [CAM design spec](../design/design-spec.md).
@@ -62,8 +74,10 @@ These conventions cover details its sketch leaves open.
   takes precedence over draft state. Stale post files, sections and checks
   are excluded.
 - Tool, machine and material catalogs are arrays of records or objects keyed
-  by ID. Operations use a catalog tool ID or its numeric tool number
-  (`T10` and `10` resolve to the same number). Machine and material
+  by ID. Operation `toolId` selects a catalog tool or supplies its numeric
+  tool number (`T10` and `10` resolve to the same number). Top-level
+  `toolNumber` and `toolDescription` supply the selected tool's number and
+  description when present. Machine and material
   selections can be an ID or an inline record. An inline machine setting
   takes priority over the catalog. Use `toolChangeTime` in seconds.
   Operation `time` is cut/program time before tool changes. If an enabled
@@ -74,7 +88,9 @@ These conventions cover details its sketch leaves open.
   `sizeBytes`). Files associate by setup ID or one-based setup number,
   then by file order. A single unassigned file for multiple setups can
   stand for the whole job. Sections and verify problems identify an
-  operation by ID, with optional `setup` for repeated IDs. If the file
+  operation by ID, with optional `setup` for repeated IDs. A section's
+  `file` selects the matching NC text and otherwise defaults to the setup's
+  program file. If the file
   omits its program number, per-setup O numbers are consecutive from the
   configured one. Draft filenames use the part stem and configured or
   LinuxCNC extension. The post or verify result can supply a `summary`.
@@ -97,19 +113,36 @@ These conventions cover details its sketch leaves open.
   Jaw thickness and parallels in the drawing are schematic. The figure
   uses outlines and one scale for both views.
 - Operation params accept value objects or bare values. Illustrated
-  fields include `rpm`, `feed`, `ap`, `ae`, `zBottom`, `stickout`,
-  `clearance`, `retract`, `pattern`, `angle`, `linking`,
-  `direction`, `engagementPct`, `ra`, `cycle`, `peck`,
+  fields include `rpm` (`spindleRpm`), `feed` (`feedRate`), `plunge`,
+  `ap` (`stepdown`), `ae` (`stepover`), `stickout`, `leaveFloors`,
+  `leaveWalls`, `clearance` (`clearanceHeight`), `retract`
+  (`retractHeight`), `strategy`, `pattern`, `angle` (`passAngle`),
+  `linking`, `direction`, `engagementPct` (`maxEngagementPct` or
+  `radialEngagementPct`), `ra`, `cycle`, `peck`,
   `toGripLimit`, `passes`, `through`, `parallelsClearX` and
-  `tabs: {count,width,height,placement}`. For setup clearance and
-  retract the sheet shows the highest enabled values. Readouts can carry
-  `zBottom`, `powerPct`, `feedReductionPct` and `notes`.
-  Notes may be strings or records with `text` and optional `status`.
-  Verify problems can supply `text` and `acceptanceNote`.
+  `tabs: {count,width,height,placement}`. Z bottom accepts `zBottom`,
+  `bottomZ`, `zMin`, `bottom` or `depth` in params, readouts or on the
+  operation. Supply a signed Z coordinate in the operation's work coordinates.
+  Positive `params.depth` is a cut length in native drilling and boring ops.
+  Use `zBottom` or `zMin` for a positive coordinate in params.
+  When a value is absent, posted sections can supply the lowest absolute
+  motion Z and the highest absolute G0 Z for clearance. The scan uses literal
+  coordinates, respects G90/G91, and skips G43, G28 and machine-coordinate
+  moves. For setup clearance and retract the sheet shows the highest enabled
+  values. Readouts can also carry `powerPct`, `feedReductionPct` and
+  `notes`. An operation's `calculationNotes` and `reason` appear in its
+  Operations table. Notes may be strings or records with `text` and optional
+  `status`. Readiness notes can supply `count`, `detail` and
+  `targets[].text` for operation-specific notes. Verify problems can supply
+  `text`, `acceptanceNote` and `nearestOp`.
 
 ## Validation
 
-Update fixture snapshots after an intentional rendering change.
+The `real-bracket`, `real-manifold` and `real-mold` fixtures were captured
+from the section-8 API at `140d4a2` after current verification and a LinuxCNC
+post with `split: "perSetup"`. Each contains the job, post and verification
+JSON, the NC files for the recorded ranges, and fixed-time HTML, text and JSON
+goldens. Update the goldens after an intentional rendering change.
 
 ```sh
 UPDATE_GOLDEN=1 nix develop -c cargo test -p chipwise-report --test setup_sheet

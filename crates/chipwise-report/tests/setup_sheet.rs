@@ -19,6 +19,9 @@ const CASES: &[(&str, usize, &str)] = &[
     ("draft", 1, "DRAFT — NOT POSTED"),
     ("disabled-op", 1, "READY TO RUN"),
     ("minimal", 0, "DRAFT — NOT POSTED"),
+    ("real-bracket", 1, "READY TO RUN"),
+    ("real-manifold", 2, "READY TO RUN"),
+    ("real-mold", 1, "READY TO RUN"),
 ];
 
 fn fixture(name: &str) -> PathBuf {
@@ -38,7 +41,22 @@ fn read_input(path: &Path) -> ReportInput {
         }
     }
     assert!(input.get("job").is_some(), "{}", path.display());
+    let mut programs = serde_json::Map::new();
+    for file in program_files(path) {
+        programs.insert(
+            file.file_name().unwrap().to_str().unwrap().into(),
+            fs::read_to_string(file).unwrap().into(),
+        );
+    }
+    input["programs"] = Value::Object(programs);
     serde_json::from_value(input).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn program_files(path: &Path) -> impl Iterator<Item = PathBuf> {
+    path.read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension() == Some(OsStr::new("ngc")))
 }
 
 fn assert_text_contract(case: &str, text: &str) {
@@ -182,6 +200,36 @@ fn file_cli_writes_the_requested_formats_with_the_part_stem() {
 }
 
 #[test]
+fn file_cli_reads_multiple_posted_programs_by_name() {
+    let path = fixture("real-manifold");
+    let output_dir = OutputDir::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_chipwise-report"));
+    command
+        .arg("setup-sheet")
+        .arg("--job")
+        .arg(path.join("job.json"))
+        .arg("--post")
+        .arg(path.join("post.json"))
+        .arg("--verify")
+        .arg(path.join("verify.json"));
+    for program in program_files(&path) {
+        command.arg("--program").arg(program);
+    }
+    let result = command
+        .args(["--generated-at", GENERATED_AT, "--format", "json", "--out"])
+        .arg(&output_dir.0)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = fs::read_to_string(output_dir.0.join("manifold-setup-sheet.json")).unwrap();
+    assert_eq!(output, render_json(&build_model(&read_input(&path))));
+}
+
+#[test]
 fn server_cli_skips_optional_404s_and_posts_only_on_request() {
     use std::{
         collections::BTreeSet,
@@ -214,6 +262,7 @@ fn server_cli_skips_optional_404s_and_posts_only_on_request() {
                 }
                 Err(error) => panic!("test HTTP listener: {error}"),
             };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();

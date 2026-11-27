@@ -74,6 +74,8 @@ td.n { white-space:nowrap; }
 tbody tr:nth-child(even) td { background:#fafbfc; }
 tr.note td { padding-top:0; border-bottom:.2mm solid var(--rule); color:var(--ink-2); font-size:7.8pt; }
 tr.has-note td { border-bottom:0; }
+.op-note { display:block; }
+.op-note + .op-note { margin-top:.6mm; }
 tfoot td { border-bottom:0; border-top:.3mm solid var(--ink); font-weight:600; }
 .box-cell { width:5mm; }
 .chk { display:inline-block; width:3.2mm; height:3.2mm; border:.3mm solid var(--ink); border-radius:.4mm; vertical-align:-.5mm; }
@@ -142,20 +144,29 @@ dl.kv dd .big { font:700 11pt var(--mono); }
   .screen-only { display:none !important; }
   body { font-size:8.8pt; }
   .page { display:block; }
-  .page > * + * { margin-top:3mm; }
-  .setup-bar + .twocol figure svg { max-height:62mm; }
+  .page > * + * { margin-top:2.5mm; }
+  .twocol figure { padding:1.5mm; }
+  .twocol figure svg { max-height:47mm; }
+  .twocol figure .front-view + svg { max-height:26mm; }
   table { font-size:8.3pt; }
   #overview td { padding-top:.8mm; padding-bottom:.8mm; }
   #overview .note td { padding-top:0; }
   .checks li { padding:.7mm 0; }
   td { padding:1mm 1.4mm; } th { padding:.7mm 1.4mm; }
+  .operations td { padding:.7mm 1.1mm; }
+  .operations tr.note td { padding-top:0; line-height:1.25; }
+  /* Keep each operation's notes together on paper without a new line per sentence. */
+  .op-note { display:inline; }
+  .op-note + .op-note { margin-top:0; }
+  .op-note + .op-note::before { content:" · "; }
+  .op-note .tag.note { display:none; }
   .facts div { padding:1.2mm 2.2mm; }
-  .box { padding:2mm 3mm; }
-  ol.steps { gap:.8mm; font-size:8.4pt; }
+  .box { padding:1.5mm 2.5mm; }
+  ol.steps { gap:.8mm; font-size:8.4pt; line-height:1.25; }
   .twocol { grid-template-columns:84mm 1fr; }
   .head h1 { font-size:17pt; } .setup-bar { padding:1.8mm 3mm; } .setup-bar .no { font-size:13pt; } .setup-bar h1 { font-size:12pt; }
   .signoff div { padding-top:3mm; }
-  dl.kv { gap:.6mm 3mm; font-size:8.2pt; } .stack { gap:3mm; } .box h2 { margin-bottom:1mm; }
+  dl.kv { gap:.5mm 3mm; font-size:8.2pt; line-height:1.25; } .stack { gap:3mm; } .box h2 { margin-bottom:1mm; }
 }
 </style>
 </head>
@@ -209,7 +220,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
   <section aria-labelledby="t-run">
     <h2 class="sec" id="t-run">Run order <small>Run setups in this order. Each setup has its own page.</small></h2>
     <table class="run">
-      <thead><tr><th>Setup</th><th>Side up</th><th>Holding</th><th>Work offset · origin</th><th>File · program</th><th class="r">Ops</th><th class="r">Time</th></tr></thead>
+      <thead><tr><th>Setup</th><th>Side up</th><th>Holding</th><th>Work offset · origin</th><th>File</th><th class="r">Ops</th><th class="r">Time</th></tr></thead>
       <tbody>
 <tr><td colspan="7">—</td></tr>
       </tbody>
