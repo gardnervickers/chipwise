@@ -1,0 +1,618 @@
+--- a/src/contour.rs
++++ b/src/contour.rs
+@@ -11,5 +11,8 @@
+ use serde::{Deserialize, Serialize};
+ 
++mod entry;
+ mod tabs;
++
++pub use entry::{ProfileEntry, ProfileLead, ProfileLeadKind};
+ 
+ fn is_zero(value: &f64) -> bool {
+@@ -46,4 +49,7 @@
+     pub lead_in_mm: f64,
+     pub lead_out_mm: f64,
++    /// Checked entries, with split paths where the machining limits obstruct a contour.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub profile_entry: Option<ProfileEntry>,
+     pub spindle_rpm: f64,
+     pub work_offset: u8,
+@@ -124,4 +130,7 @@
+     pub loops_completed: usize,
+     pub retained_analytic_arcs: usize,
++    pub open_paths: usize,
++    pub omitted_open_paths: usize,
++    pub skipped_entries: usize,
+     pub machining_scope: &'static str,
+     pub wall_completion: &'static str,
+@@ -302,4 +311,13 @@
+             cancel,
+         )?;
++        let (mut leads, open_paths, omitted_open_paths) = entry::prepare(
++            &op,
++            &mut prepared,
++            spec,
++            cutter.diameter_mm / 2.,
++            target,
++            false,
++            cancel,
++        )?;
+         let tabs = tabs::prepare(
+             &op,
+@@ -310,4 +328,21 @@
+             cancel,
+         )?;
++        if op
++            .tabs
++            .as_ref()
++            .is_some_and(|tabs| tabs.positions_mm.is_some())
++        {
++            // Explicit positions may relocate the seam to keep whole tabs on the path.
++            leads = entry::prepare(
++                &op,
++                &mut prepared,
++                spec,
++                cutter.diameter_mm / 2.,
++                target,
++                true,
++                cancel,
++            )?
++            .0;
++        }
+         let edges = prepared.edges;
+         let arcs = prepared.arcs;
+@@ -365,17 +400,25 @@
+         let mut nodes = 0;
+         let mut tests = 0;
+-        for ring in &loops {
++        for (i, ring) in loops.iter().enumerate() {
+             let start = ring[0].curve(target).start();
+             let finish = ring.last().unwrap().curve(target).end();
+-            let curves = ring.iter().map(|s| s.curve(target)).chain([
+-                Curve::Line {
+-                    start: lead_point(ring, target, op.lead_in_mm, false),
+-                    end: start,
+-                },
+-                Curve::Line {
+-                    start: finish,
+-                    end: lead_point(ring, target, op.lead_out_mm, true),
+-                },
+-            ]);
++            let lead_curves = if let Some(leads) = leads.get(i) {
++                leads.map(|lead| lead.map(|stroke| stroke.curve(target)))
++            } else {
++                [
++                    Some(Curve::Line {
++                        start: lead_point(ring, target, op.lead_in_mm, false),
++                        end: start,
++                    }),
++                    Some(Curve::Line {
++                        start: finish,
++                        end: lead_point(ring, target, op.lead_out_mm, true),
++                    }),
++                ]
++            };
++            let curves = ring
++                .iter()
++                .map(|s| s.curve(target))
++                .chain(lead_curves.into_iter().flatten());
+             for curve in curves {
+                 if matches!(curve,Curve::Line{start,end} if start==end) {
+@@ -395,5 +438,5 @@
+                 if let Some(check) = checked.unclear {
+                     return Err(format!(
+-                        "contour protected-part continuous admission {:?}; change cutter/lead/geometry or tolerance: {:?}",
++                        "contour protected-part continuous admission {:?}; review cutter, geometry and tolerance: {:?}",
+                         check.status,
+                         check.findings.first()
+@@ -418,4 +461,7 @@
+             loops_completed: 0,
+             retained_analytic_arcs: arcs,
++            open_paths,
++            omitted_open_paths,
++            skipped_entries: 0,
+             machining_scope: "selected profile band; outside stock is not cleared",
+             wall_completion: "not_certified; concave/unreachable residual stock needs independent material checks",
+@@ -458,4 +504,8 @@
+         }
+         motion.tabs = tabs;
++        if op.profile_entry.is_some() {
++            motion.profile_leads = leads;
++            motion.entry_radius = Some(cutter.diameter_mm / 2.);
++        }
+         if let Some(limits) = limits {
+             motion.limits = Some(crate::limits::PreparedLimits::new(
+@@ -498,4 +548,5 @@
+         self.report.cut_edges_emitted = self.motion.cuts;
+         self.report.loops_completed = self.motion.closed_loops;
++        self.report.skipped_entries = self.motion.skipped_entries;
+         Ok(motion)
+     }
+--- /dev/null
++++ b/src/contour/entry.rs
+@@ -0,0 +1,332 @@
++use super::{Compensation, ContourOperation, tabs};
++use crate::{
++    Point,
++    limits::{PreparedLimits, REGION_CLEARANCE},
++    pocket::Stroke,
++    profiles::{ProfileLoop, Profiles, stroke_length, stroke_point},
++    stock::{CancelSignal, StockSpec},
++};
++use serde::{Deserialize, Serialize};
++use std::f64::consts::FRAC_PI_2;
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct ProfileEntry {
++    pub lead_in: ProfileLead,
++    pub lead_out: ProfileLead,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub start_xy_mm: Option<Point>,
++}
++
++#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct ProfileLead {
++    pub kind: ProfileLeadKind,
++    /// Radius of a quarter-circle arc, or length of a straight lead.
++    pub size_mm: f64,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum ProfileLeadKind {
++    Arc,
++    Line,
++    None,
++}
++
++type Leads = [Option<Stroke>; 2];
++
++pub(super) fn prepare(
++    op: &ContourOperation,
++    profiles: &mut Profiles,
++    stock: &StockSpec,
++    radius: f64,
++    target: f64,
++    keep_seam: bool,
++    cancel: &impl CancelSignal,
++) -> Result<(Vec<Leads>, usize, usize), String> {
++    let Some(entry) = &op.profile_entry else {
++        return Ok((Vec::new(), 0, 0));
++    };
++    for lead in [entry.lead_in, entry.lead_out] {
++        if !lead.size_mm.is_finite()
++            || !(0. ..=1e6).contains(&lead.size_mm)
++            || lead.kind != ProfileLeadKind::None && lead.size_mm <= 16. * op.tolerance_mm
++        {
++            return Err("profile lead length or radius is out of range".into());
++        }
++    }
++    if entry
++        .start_xy_mm
++        .is_some_and(|xy| xy.iter().any(|v| !v.is_finite() || v.abs() > 1e6))
++    {
++        return Err("profile start needs finite X/Y in the work frame".into());
++    }
++    if op.compensation != Compensation::Computer {
++        return Err("open profile entries need computer cutter compensation".into());
++    }
++    let limits = op.limits.as_ref().filter(|limits| !limits.is_empty());
++    let proof = limits
++        .map(|limits| PreparedLimits::new(limits, radius, op.tolerance_mm))
++        .transpose()?;
++    let clipping = limits
++        .map(|limits| PreparedLimits::new(limits, radius + REGION_CLEARANCE, op.tolerance_mm))
++        .transpose()?;
++    let check = |lead: Option<Stroke>| match (lead, &proof) {
++        (Some(stroke), Some(proof)) => proof.allows_curve(&stroke.curve(target), true),
++        _ => Ok(true),
++    };
++    let air = |lead: Option<Stroke>, point: Point| {
++        let point = lead.map_or(point, |lead| lead.a);
++        (0..2).any(|axis| {
++            point[axis] + radius + 16. * op.tolerance_mm < stock.min_mm[axis]
++                || point[axis] - radius - 16. * op.tolerance_mm > stock.max_mm[axis]
++        })
++    };
++    let mut new_paths = Vec::new();
++    let mut leads = Vec::new();
++    let mut open_paths = 0;
++    let mut omitted_paths = 0;
++    for ring in std::mem::take(&mut profiles.loops) {
++        let outside = outward_side(&ring.strokes, ring.hole.is_some());
++        let Some(chains) = clip(&ring.strokes, clipping.as_ref(), target, cancel)? else {
++            let (ring, pair) = closed(
++                ring,
++                entry,
++                outside,
++                op.tolerance_mm,
++                keep_seam,
++                &check,
++                &air,
++                cancel,
++            )?;
++            new_paths.push(ring);
++            leads.push(pair);
++            continue;
++        };
++        if op.tabs.is_some() {
++            return Err("Profile limits interrupt the holding-tab loop. Move the limits or use a separate setup for tabs.".into());
++        }
++        let mut chains = chains;
++        if let Some(point) = entry.start_xy_mm {
++            chains.sort_by(|a, b| distance(a[0].a, point).total_cmp(&distance(b[0].a, point)));
++        }
++        for chain in chains {
++            let Some((strokes, pair)) = open(chain, entry, outside, &check)? else {
++                omitted_paths += 1;
++                continue;
++            };
++            new_paths.push(ProfileLoop {
++                strokes,
++                component: ring.component,
++                hole: ring.hole,
++            });
++            leads.push(pair);
++            open_paths += 1;
++        }
++    }
++    if new_paths.is_empty() {
++        return Err("Profile limits leave no passes with clearance for the cutter and leads; change leads or region.".into());
++    }
++    profiles.edges = new_paths.iter().map(|path| path.strokes.len()).sum();
++    profiles.arcs = new_paths
++        .iter()
++        .flat_map(|path| &path.strokes)
++        .filter(|s| s.arc.is_some())
++        .count();
++    profiles.loops = new_paths;
++    Ok((leads, open_paths, omitted_paths))
++}
++
++fn distance(a: Point, b: Point) -> f64 {
++    (a[0] - b[0]).hypot(a[1] - b[1])
++}
++
++fn outward_side(strokes: &[Stroke], hole: bool) -> f64 {
++    let area: f64 = strokes
++        .iter()
++        .map(|stroke| {
++            let mid = stroke_point(stroke, 0.5);
++            let wedge = |a: Point, b: Point| a[0] * b[1] - a[1] * b[0];
++            wedge(stroke.a, mid) + wedge(mid, stroke.b)
++        })
++        .sum();
++    if (area > 0.) != hole { 1. } else { -1. }
++}
++
++fn lead(edge: Stroke, profile: ProfileLead, side: f64, end: bool) -> Option<Stroke> {
++    let point = if end { edge.b } else { edge.a };
++    let [tx, ty] = edge.tangent(end);
++    let radius = profile.size_mm;
++    let away = [point[0] + side * ty * radius, point[1] - side * tx * radius];
++    let build = |other, arc| {
++        let (a, b) = if end { (point, other) } else { (other, point) };
++        Some(Stroke { a, b, arc })
++    };
++    match profile.kind {
++        ProfileLeadKind::None => None,
++        ProfileLeadKind::Line => build(away, None),
++        ProfileLeadKind::Arc => {
++            let along = if end { radius } else { -radius };
++            build(
++                [away[0] + along * tx, away[1] + along * ty],
++                Some((away, -side * FRAC_PI_2)),
++            )
++        }
++    }
++}
++
++fn portion(stroke: Stroke, start: f64, end: f64) -> Stroke {
++    Stroke {
++        a: stroke_point(&stroke, start),
++        b: stroke_point(&stroke, end),
++        arc: stroke
++            .arc
++            .map(|(center, sweep)| (center, sweep * (end - start))),
++    }
++}
++
++fn clip(
++    strokes: &[Stroke],
++    limits: Option<&PreparedLimits>,
++    z: f64,
++    cancel: &impl CancelSignal,
++) -> Result<Option<Vec<Vec<Stroke>>>, String> {
++    let Some(limits) = limits else {
++        return Ok(None);
++    };
++    let mut paths = Vec::new();
++    let mut current = Vec::new();
++    let mut modified = false;
++    for stroke in strokes {
++        if cancel.is_cancelled() {
++            return Err("profile limit clipping cancelled".into());
++        }
++        let spans = limits.allowed_spans(&stroke.curve(z), true)?;
++        modified |= spans.as_slice() != [[0., 1.]];
++        let mut previous = 0.;
++        for [start, end] in spans {
++            if start != previous && !current.is_empty() {
++                paths.push(std::mem::take(&mut current));
++            }
++            current.push(portion(*stroke, start, end));
++            previous = end;
++        }
++        if previous != 1. && !current.is_empty() {
++            paths.push(std::mem::take(&mut current));
++        }
++    }
++    if !modified {
++        return Ok(None);
++    }
++    if current.last().is_some_and(|last| {
++        paths
++            .first()
++            .is_some_and(|first| distance(first[0].a, last.b) < 1e-9)
++    }) {
++        current.append(&mut paths.remove(0));
++    }
++    if !current.is_empty() {
++        paths.push(current);
++    }
++    Ok(Some(paths))
++}
++
++fn closed(
++    mut ring: ProfileLoop,
++    entry: &ProfileEntry,
++    side: f64,
++    tolerance: f64,
++    keep_seam: bool,
++    check: &impl Fn(Option<Stroke>) -> Result<bool, String>,
++    air: &impl Fn(Option<Stroke>, Point) -> bool,
++    cancel: &impl CancelSignal,
++) -> Result<(ProfileLoop, Leads), String> {
++    let guard = 16. * tolerance;
++    let mut candidates = Vec::new();
++    if let Some(point) = entry.start_xy_mm.filter(|_| !keep_seam) {
++        candidates.push((tabs::nearest(&ring.strokes, point).along, 0., true));
++    }
++    let mut along = 0.;
++    for stroke in &ring.strokes {
++        let length = stroke_length(stroke);
++        if !keep_seam {
++            let midpoint = stroke_point(stroke, 0.5);
++            let score = entry
++                .start_xy_mm
++                .map_or(-length, |point| distance(point, midpoint));
++            candidates.push((along + 0.5 * length, score, false));
++        }
++        along += length;
++    }
++    candidates.push((0., f64::INFINITY, false));
++    candidates.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.total_cmp(&b.1)));
++    let mut best = None;
++    for (station, _, preferred) in candidates {
++        if cancel.is_cancelled() {
++            return Err("profile entry planning cancelled".into());
++        }
++        let mut strokes = ring.strokes.clone();
++        tabs::move_seam(&mut strokes, station, guard)?;
++        let pair = [
++            lead(strokes[0], entry.lead_in, side, false),
++            lead(*strokes.last().unwrap(), entry.lead_out, side, true),
++        ];
++        if check(pair[0])? && check(pair[1])? {
++            let outside = air(pair[0], strokes[0].a);
++            if preferred || outside {
++                ring.strokes = strokes;
++                return Ok((ring, pair));
++            }
++            if best.is_none() {
++                best = Some((strokes, pair));
++            }
++        }
++    }
++    let (strokes, pair) = best
++        .ok_or("The profile has no checked entry and exit; change leads, start point or region.")?;
++    ring.strokes = strokes;
++    Ok((ring, pair))
++}
++
++fn open(
++    mut chain: Vec<Stroke>,
++    entry: &ProfileEntry,
++    side: f64,
++    check: &impl Fn(Option<Stroke>) -> Result<bool, String>,
++) -> Result<Option<(Vec<Stroke>, Leads)>, String> {
++    let Some(first) = clear_open_lead(&mut chain, entry.lead_in, side, false, check)? else {
++        return Ok(None);
++    };
++    chain.reverse();
++    let Some(last) = clear_open_lead(&mut chain, entry.lead_out, side, true, check)? else {
++        return Ok(None);
++    };
++    chain.reverse();
++    Ok(Some((chain, [first, last])))
++}
++
++fn clear_open_lead(
++    chain: &mut Vec<Stroke>,
++    config: ProfileLead,
++    side: f64,
++    end: bool,
++    check: &impl Fn(Option<Stroke>) -> Result<bool, String>,
++) -> Result<Option<Option<Stroke>>, String> {
++    for (index, &stroke) in chain.iter().enumerate() {
++        for portion_in in [0., 0.05, 0.15, 0.35, 0.65, 0.9] {
++            let trimmed = if end {
++                portion(stroke, 0., 1. - portion_in)
++            } else {
++                portion(stroke, portion_in, 1.)
++            };
++            let placed = lead(trimmed, config, side, end);
++            if check(placed)? {
++                chain[index] = trimmed;
++                chain.drain(..index);
++                return Ok(Some(placed));
++            }
++        }
++    }
++    Ok(None)
++}
+--- a/src/contour/tabs.rs
++++ b/src/contour/tabs.rs
+@@ -173,11 +173,11 @@
+ 
+ #[derive(Clone, Copy)]
+-struct Location {
++pub(super) struct Location {
+     distance: f64,
+     point: Point,
+-    along: f64,
+-}
+-
+-fn nearest(strokes: &[Stroke], point: Point) -> Location {
++    pub(super) along: f64,
++}
++
++pub(super) fn nearest(strokes: &[Stroke], point: Point) -> Location {
+     let mut nearest = Location {
+         distance: f64::INFINITY,
+@@ -217,5 +217,5 @@
+ 
+ /// Start at a clear interval between tabs. Splitting a stroke preserves its exact line or arc.
+-fn move_seam(strokes: &mut Vec<Stroke>, seam: f64, guard: f64) -> Result<f64, String> {
++pub(super) fn move_seam(strokes: &mut Vec<Stroke>, seam: f64, guard: f64) -> Result<f64, String> {
+     let mut start = 0.;
+     for index in 0..strokes.len() {
+--- a/src/profiles.rs
++++ b/src/profiles.rs
+@@ -101,4 +101,6 @@
+     pub entry_radius: Option<f64>,
+     pub skipped_entries: usize,
++    /// Optional entry/exit strokes for contours using checked profile entries.
++    pub profile_leads: Vec<[Option<Stroke>; 2]>,
+     entry_ramp: std::vec::IntoIter<crate::motion::Curve>,
+     stay_down_at_end: bool,
+@@ -229,5 +231,5 @@
+     for &(a, b, lift) in lifts {
+         if a <= 0. || b >= total {
+-            return Err("the limits block the start or end of a profile loop (where it enters and leaves): change the loop start, leads or limits".into());
++            return Err("the limits block the start or end of a profile loop (where it enters and leaves): review the loop geometry or limits".into());
+         }
+         raised.push((a, b, vec![(a, base(a)), (a, lift), (b, lift), (b, base(b))]));
+@@ -363,4 +365,5 @@
+             entry_radius: None,
+             skipped_entries: 0,
++            profile_leads: Vec::new(),
+             entry_ramp: Vec::new().into_iter(),
+             stay_down_at_end: false,
+@@ -517,5 +520,10 @@
+         let mut min = [x, y];
+         let mut max = min;
+-        for stroke in &self.loops[self.ring] {
++        let path = self
++            .profile_leads
++            .get(self.ring)
++            .and_then(|leads| leads[0].as_ref())
++            .map_or(self.loops[self.ring].as_slice(), std::slice::from_ref);
++        for stroke in path {
+             let stroke_len = stroke_length(stroke);
+             let span = stroke_len.min(max_length - length);
+@@ -616,4 +624,13 @@
+             };
+             let first = self.loops[self.ring][0].curve(entry_z).start();
++            let leads = self
++                .profile_leads
++                .get(self.ring)
++                .copied()
++                .unwrap_or_default();
++            let lead_start = leads[0].map_or_else(
++                || lead_point(&self.loops[self.ring], z, self.settings.lead_in, false),
++                |stroke| stroke.curve(z).start(),
++            );
+             let resume = self
+                 .level_entries
+@@ -649,6 +666,5 @@
+                     // Travel at the current rapid height (clearance before the
+                     // first pass, the retract height between passes).
+-                    let mut end = resume
+-                        .unwrap_or_else(|| lead_point(&self.loops[self.ring], z, s.lead_in, false));
++                    let mut end = resume.unwrap_or(lead_start);
+                     end[2] = self.position[2];
+                     (
+@@ -697,5 +713,5 @@
+                         Curve::Line {
+                             start: self.position,
+-                            end: lead_point(&self.loops[self.ring], height, s.lead_in, false),
++                            end: [lead_start[0], lead_start[1], height],
+                         },
+                         MoveKind::Plunge,
+@@ -713,8 +729,11 @@
+                 }
+                 Phase::LeadIn => (
+-                    Curve::Line {
+-                        start: self.position,
+-                        end: first,
+-                    },
++                    leads[0].map_or(
++                        Curve::Line {
++                            start: self.position,
++                            end: first,
++                        },
++                        |stroke| stroke.curve(entry_z),
++                    ),
+                     MoveKind::Lead,
+                     Phase::Cut,
+@@ -741,8 +760,11 @@
+                 }
+                 Phase::LeadOut => (
+-                    Curve::Line {
+-                        start: self.position,
+-                        end: lead_point(&self.loops[self.ring], z, s.lead_out, true),
+-                    },
++                    leads[1].map_or_else(
++                        || Curve::Line {
++                            start: self.position,
++                            end: lead_point(&self.loops[self.ring], z, s.lead_out, true),
++                        },
++                        |stroke| stroke.curve(z),
++                    ),
+                     MoveKind::Lead,
+                     Phase::Retract,
+@@ -782,19 +804,28 @@
+                 Phase::Done => unreachable!(),
+             };
++            // Coincident lead-out and lead-in endpoints may differ by
++            // arithmetic roundoff after dividing the boundary stroke.
++            let stationary = matches!(curve, Curve::Line { start, end }
++                if (start[0] - end[0]).hypot(start[1] - end[1]).hypot(start[2] - end[2]) < 1e-9);
+             // Entries, leads, retracts and rapids must respect the limits as
+             // they are (the loop's cut moves were already lifted over them).
+             if self.phase != Phase::Cut
+                 && let Some(limits) = &self.limits
+-                && !matches!(curve, Curve::Line { start, end } if start == end)
++                && !stationary
+                 && !limits
+                     .allows_curve(&curve, !matches!(kind, MoveKind::Rapid | MoveKind::Link))?
+             {
++                let fix = if self.profile_leads.is_empty() {
++                    "review heights or limits"
++                } else {
++                    "change leads, heights or limits"
++                };
+                 return Err(format!(
+-                    "a {kind:?} move from {:?} to {:?} enters an avoid area (or a lead or entry leaves the containment): change leads, heights or limits",
++                    "a {kind:?} move from {:?} to {:?} enters an avoid area (or a lead or entry leaves the containment): {fix}",
+                     curve.start(),
+                     curve.end()
+                 ));
+             }
+-            let motion = if matches!(curve,Curve::Line {start,end}if start==end) {
++            let motion = if stationary {
+                 None
+             } else {

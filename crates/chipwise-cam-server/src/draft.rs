@@ -135,7 +135,10 @@ impl Draft {
             compat::configure_origin(native_origin(&settings["origin"])?, &settings["origin"])?;
         job.origin = None; // The workbench owns the primary setup origin and preserves each side's frame.
         job.stock = native_stock(&settings["stock"], part.bbox)?;
-        job.default_setup_fixture = Some(SetupFixture::Vise);
+        if let Some(workholding) = settings.get("workholding") {
+            job.workholding = serde_json::from_value(workholding.clone())
+                .map_err(|_| "workholding must be none, vise, clamps or plate")?;
+        }
         if let Some(first) = job.setups.first_mut() {
             first.work_offset = wcs.into();
             first.origin = origin;
@@ -163,7 +166,7 @@ impl Draft {
         job.fixtures.validate_for_setup(
             part.bbox,
             &frame,
-            primary.fixture.or(job.default_setup_fixture),
+            Some(job.effective_workholding(Some(&primary)).into()),
         )?;
 
         let mut job = compat::apply_job_settings(job, settings)?;
@@ -243,18 +246,6 @@ impl Draft {
             .collect();
         self.settings["machine"]["profileId"] = json!(engine.machine);
         self.engine = engine;
-        for setup in &planned.job.setups {
-            self.setup_fixtures
-                .entry(setup.id.clone())
-                .or_insert_with(|| {
-                    match setup.fixture {
-                        Some(SetupFixture::Clamp) => "clamp",
-                        Some(SetupFixture::None) => "none",
-                        _ => "vise",
-                    }
-                    .into()
-                });
-        }
     }
 
     pub fn edit(
@@ -351,7 +342,10 @@ impl Draft {
                         kind: native_kind.into(),
                         targets: supported.then_some(targets),
                         geometry: (!supported).then(|| {
-                            json!({"refusal":format!("{kind} has no native machining operation.")})
+                            let reason = chipwise_cam::unavailable_operation_reason(native_kind)
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("{kind} has no native machining operation."));
+                            json!({"refusal":reason})
                         }),
                         ..Operation::default()
                     },
@@ -698,7 +692,8 @@ impl Draft {
                 "Single full-depth plastic finishing",
             ),
             (
-                settings["tools"]["maxStickout"].is_number(),
+                settings["tools"]["maxStickout"].is_number()
+                    && !compat::job_field("tools", "maxStickout"),
                 "tools.maxStickout",
                 "Maximum permitted tool stickout",
             ),
@@ -1002,8 +997,10 @@ fn setup_fixture(fixture: &str) -> Result<SetupFixture, String> {
     match fixture {
         "vise" => Ok(SetupFixture::Vise),
         "clamp" => Ok(SetupFixture::Clamp),
+        "clamps" => Ok(SetupFixture::Clamp),
+        "plate" => Ok(SetupFixture::Plate),
         "none" => Ok(SetupFixture::None),
-        _ => Err("fixture must be vise, clamp or none".into()),
+        _ => Err("fixture must be vise, clamps, plate or none".into()),
     }
 }
 
@@ -1108,6 +1105,9 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
 }
 
 fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
+    if edit.kind.as_deref() == Some("bore") {
+        op.overrides.insert("hole_method".into(), json!("bore"));
+    }
     for (key, value) in &edit.params {
         let Some(property) = native_param(&op.kind, key) else {
             continue;
@@ -1115,9 +1115,10 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
         if param_error(key, value, settings).is_none()
             && !awaiting_param(&op.kind, key, value, &edit.params)
         {
-            let value = match (key.as_str(), value.as_str()) {
+            let value = match (property, value.as_str()) {
                 ("strategy", Some("zigzag")) => json!("raster"),
                 ("linking", Some("oneWay")) => json!("one-way"),
+                ("start_point", Some(point)) if point != "auto" => json!(profile_start_xy(point)),
                 _ => value.clone(),
             };
             op.overrides.insert(property.into(), value);
@@ -1226,12 +1227,13 @@ pub fn engine_catalog() -> &'static [Value] {
 fn engine_kind(kind: &str) -> Option<&'static Value> {
     engine_catalog()
         .iter()
-        .find(|operation| operation["id"] == kind)
+        .find(|operation| operation["id"] == kind && operation["available"] != false)
 }
 
 const PARAMETERS: &[(&str, &str)] = &[
     ("feed", "feed_mm_min"),
     ("rpm", "spindle_rpm"),
+    ("stickout", "stickout_mm"),
     ("plunge", "plunge_mm_min"),
     ("stepdown", "stepdown_mm"),
     ("stepover", "stepover_mm"),
@@ -1269,6 +1271,12 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("fullDiameterDepth", "full_diameter_depth_mm"),
     ("depthReference", "depth_reference"),
     ("breakthrough", "breakthrough_mm"),
+    ("leadInType", "lead_in_type"),
+    ("leadInSize", "lead_in_mm"),
+    ("leadOutType", "lead_out_type"),
+    ("leadOutSize", "lead_out_mm"),
+    ("profileStart", "start_point"),
+    ("containment", "containment"),
 ];
 
 pub fn client_param(key: &str) -> &str {
@@ -1283,6 +1291,12 @@ pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
         .iter()
         .find_map(|(client, native)| (*client == key || *native == key).then_some(*native))?;
     supports_parameter(kind, parameter).then_some(parameter)
+}
+
+fn profile_start_xy(point: &str) -> Option<[f64; 2]> {
+    let (x, y) = point.split_once(',')?;
+    let xy = [x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?];
+    xy.iter().all(|axis| axis.is_finite()).then_some(xy)
 }
 
 pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String> {
@@ -1300,11 +1314,13 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         return (!value.is_boolean()).then(|| "Choose whether to leave holding tabs.".into());
     }
     let choices: Option<&[&str]> = match key {
+        "tapMode" => Some(&["rigid", "floating", "floating_holder", "threadMill", "manual"]),
         "finishStrategy" => Some(&["parallel", "waterline", "scallop"]),
         "pattern" => Some(&["parallel", "zigzag", "offset"]),
         "cutDirection" => Some(&["climb", "conventional"]),
         "linking" => Some(&["one-way", "oneWay", "zigzag"]),
         "tabPlacement" => Some(&["auto", "positions", "pick", "typed"]),
+        "leadInType" | "leadOutType" => Some(&["arc", "line", "none"]),
         _ => None,
     };
     if let Some(choices) = choices {
@@ -1329,6 +1345,14 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         return (!matches!(bounds, [Some(a), Some(b), Some(c), Some(d)] if a < b && c < d))
             .then(|| "Containment needs ordered X and Y bounds.".into());
     }
+    if key == "profileStart" {
+        return match value.as_str() {
+            Some("auto") => None,
+            Some(point) if profile_start_xy(point).is_some() => None,
+            _ if array_numbers::<2>(value, "profile start").is_ok() => None,
+            _ => Some("Enter auto or an X,Y start point in setup coordinates.".into()),
+        };
+    }
     let allows_zero = matches!(
         key,
         "peck"
@@ -1341,6 +1365,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             | "leaveFloors"
             | "radial_allowance_mm"
             | "bottom_allowance_mm"
+            | "breakthrough"
     );
     let signed = matches!(
         key,
@@ -1373,6 +1398,8 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 | "radial_passes"
                 | "stickout"
                 | "lead"
+                | "leadInSize"
+                | "leadOutSize"
                 | "ra"
                 | "depth"
                 | "tabCount"

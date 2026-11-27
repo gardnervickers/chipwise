@@ -36,26 +36,29 @@ export function readiness(s) {
   if (s.offline) return ['offline',`<span>${h(s.offline)}. Retrying in 3 seconds.</span>${button('Retry now','retry')}`];
   if (!s.job) return ['empty',''];
   const { blockers = [], notes = [] } = s.job.readiness || {};
-  const noteCount = notes.filter((item) => !item.accepted).length;
+  const activeNotes = notes.filter((item) => !item.accepted);
+  const warningCount = activeNotes.filter((item) => item.severity === 'warning').length;
+  const noteCount = activeNotes.length - warningCount;
+  const reviews = [warningCount && countLabel(warningCount,'warning'), noteCount && countLabel(noteCount,'note')].filter(Boolean).join(' and ');
   const working = s.pending || s.planning || !s.verified;
   const state = working ? 'working' : s.blocked ? 'blocked' : 'ready';
   const blockedLabel = s.verification?.problems?.some((issue) => issue.stockReviewChanged && !issue.accepted) ?
     'Checked stock changed since acceptance' : 'Posting blocked';
   const sentence = working ? verificationStatus(s) :
-    s.blocked ? `${blockedLabel} · ${countLabel(blockers.length,'blocker')}${noteCount ? ' and '+countLabel(noteCount,'note') : ''}` :
-    `Ready to post · ${noteCount ? countLabel(noteCount,'note')+' to review' : countLabel(allOps(s.job).filter((op) => op.enabled !== false).length,'operation')+' verified'}`;
+    s.blocked ? `${blockedLabel} · ${countLabel(blockers.length,'blocker')}${reviews ? ' and '+reviews : ''}` :
+    `Ready to post · ${reviews ? reviews+' to review' : countLabel(allOps(s.job).filter((op) => op.enabled !== false).length,'operation')+' verified'}`;
   return [state,`<span class="readiness-mark" aria-hidden="true"></span><span>${sentence}</span>${button('Readiness details','readiness-details',{style:'text-action'})}`];
 }
 
 export function readinessDetails(s) {
   const { blockers = [], notes = [] } = s.job.readiness || {};
-  const list = (items, action) => items.map((issue,index) => `<li><div>${h(issue.text || issue)}</div><div class="actions">
+  const list = (items, action) => items.map((issue,index) => `<li><div>${issue.severity === 'warning' ? 'Warning · ' : ''}${h(issue.text || issue)}</div><div class="actions">
     ${button('Show','show-readiness-target',{value:`${action}:${index}`,name:`Show ${issue.text || issue}`})}
     ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(issue.fix.label,'fix-blocker',{value:index,disabled:s.pending || !s.verified}) : ''}
     ${action === 'note' && issue.targets?.length === 1 && issue.target?.fix?.patch?.kind ? button(issue.target.fix.label,'fix',{value:issue.target.problem,disabled:s.pending || !s.verified}) : ''}
     </div></li>`).join('');
   const activeNotes = notes.filter((item) => !item.accepted);
-  return `<div class="readiness-list">${[['Blockers',blockers,'blocker'],['Notes',activeNotes,'note']].map(([title,items,action]) =>
+  return `<div class="readiness-list">${[['Blockers',blockers,'blocker'],['Notes and warnings',activeNotes,'note']].map(([title,items,action]) =>
     `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`).join('')}
     ${button('Review post','go-post',{disabled:s.pending || !s.verified})}</div>`;
 }

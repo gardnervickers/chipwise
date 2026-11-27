@@ -36,13 +36,19 @@ impl Job {
         after: Option<&str>,
         mut overrides: Map<String, Value>,
     ) -> Result<String, String> {
-        let canonical =
-            canonical_kind(kind).ok_or_else(|| format!("unknown operation kind {kind}"))?;
+        let canonical = canonical_kind(kind).ok_or_else(|| {
+            crate::unavailable_operation_reason(kind)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("unknown operation kind {kind}"))
+        })?;
         if !self.setups.iter().any(|candidate| candidate.id == setup) {
             return Err(format!("unknown setup {setup}"));
         }
         if kind == "adaptive" {
             overrides.entry("strategy").or_insert(json!("adaptive"));
+        }
+        if kind == "bore" {
+            overrides.entry("hole_method").or_insert(json!("bore"));
         }
         let operation = Operation {
             kind: canonical.into(),

@@ -27,6 +27,10 @@
         "sha256": "238c75020cb328401a660b797967601cef496031f8026d6b1fc55b712c835052"
       },
       {
+        "path": "patches/camlib-hole-retract.patch",
+        "sha256": "5223ea7645a535cb5654956edcfe77d57f307d4066b0473f08d2db0f1745acb2"
+      },
+      {
         "path": "patches/camlib-material-ceiling.patch",
         "sha256": "b1397788c8fab2125baf0b51fda3d38be67a1f329f1186e87017e7ed6f4b75d9"
       },
@@ -65,6 +69,14 @@
       {
         "path": "patches/camlib-bull-finish-clearance.patch",
         "sha256": "285bec6ed5ed3d8964992b879184bbb6be3b4de2b87e83b24f460b0baf22e8b7"
+      },
+      {
+        "path": "patches/camlib-waterline-stay-down.patch",
+        "sha256": "dc46f0a1c2316ea586253f1e6fc6e42bd6cc4c7c5368a136eeb1b31c20648d73"
+      },
+      {
+        "path": "patches/camlib-profile-entry.patch",
+        "sha256": "7dbc0c25806e572e031296f87ded7e78f362dc76f9d16d353d90ca88722dbc34"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

@@ -9,7 +9,7 @@ mod numbers;
 mod options;
 
 pub use linuxcnc::{LinuxCncPrecision, verification_source as linuxcnc_verification_source};
-pub use options::{PostCoolant, PostOptions, ToolChangePolicy, WorkOffset};
+pub use options::{PathMode, PostCoolant, PostOptions, ToolChangePolicy, WorkOffset};
 
 /// Machine limits shared by the planner and post. Travel, when supplied, is
 /// nominal tool-tip span in each axis.
@@ -178,7 +178,7 @@ pub struct PostedProgram {
 pub struct MotionLines {
     pub first: usize,
     pub last: usize,
-    /// One linear block whose formatted coordinates do not change position.
+    /// Every block is linear and its formatted coordinates leave the position unchanged.
     pub stationary: bool,
 }
 

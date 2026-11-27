@@ -1,5 +1,5 @@
 use super::{LinuxCnc, Post, distance};
-use crate::{MotionLines, Postprocessor, TappingMode};
+use crate::{MotionLines, PathMode, Postprocessor, TappingMode};
 use camlib::motion::{Curve, Motion, MoveKind, Plane, SpindleDirection};
 use chipwise_gcode::{
     contract::{MachineConfig, Severity, SpindleDirection as ReadbackSpindle},
@@ -35,6 +35,11 @@ impl Post<'_> {
         }
         let feed = down.feed_mm_min.ok_or("tapping requires a feed")?;
         let (rate_word, expected_feed) = self.precision.tap_rate(feed, rpm)?;
+        let restore_blending = self.options.path_mode == PathMode::Blend;
+        if restore_blending {
+            // Reach the entry point exactly before synchronized axial motion.
+            self.block("G61");
+        }
         let words = match mode {
             TappingMode::Rigid => {
                 let depth = self.precision.coordinate.word('Z', depth[2])?;
@@ -130,6 +135,9 @@ impl Post<'_> {
                 self.block("G80");
                 self.floating_taps += 1;
             }
+        }
+        if restore_blending {
+            self.restore_path_control();
         }
         Ok(())
     }

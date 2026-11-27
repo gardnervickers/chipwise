@@ -323,7 +323,40 @@ impl Default for Setup {
 pub enum SetupFixture {
     Vise,
     Clamp,
+    Plate,
     None,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Workholding {
+    None,
+    #[default]
+    Vise,
+    Clamps,
+    Plate,
+}
+
+impl From<SetupFixture> for Workholding {
+    fn from(fixture: SetupFixture) -> Self {
+        match fixture {
+            SetupFixture::None => Self::None,
+            SetupFixture::Vise => Self::Vise,
+            SetupFixture::Clamp => Self::Clamps,
+            SetupFixture::Plate => Self::Plate,
+        }
+    }
+}
+
+impl From<Workholding> for SetupFixture {
+    fn from(workholding: Workholding) -> Self {
+        match workholding {
+            Workholding::None => Self::None,
+            Workholding::Vise => Self::Vise,
+            Workholding::Clamps => Self::Clamp,
+            Workholding::Plate => Self::Plate,
+        }
+    }
 }
 
 impl Setup {
@@ -455,6 +488,8 @@ pub struct Job {
     pub stock: Stock,
     pub setups: Vec<Setup>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub workholding: Option<Workholding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_setup_fixture: Option<SetupFixture>,
     pub fixtures: Fixtures,
     pub tool_library: ToolLibrary,
@@ -486,6 +521,7 @@ impl Default for Job {
             post_options: PostOptions::default(),
             stock: Stock::default(),
             setups: Vec::new(),
+            workholding: None,
             default_setup_fixture: None,
             fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
@@ -502,6 +538,24 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Job {
+    pub fn effective_workholding(&self, setup: Option<&Setup>) -> Workholding {
+        self.workholding_setting(setup).0
+    }
+
+    pub(crate) fn workholding_setting(&self, setup: Option<&Setup>) -> (Workholding, &'static str) {
+        if let Some(fixture) = setup.and_then(|setup| setup.fixture) {
+            (fixture.into(), "setup")
+        } else if let Some(workholding) = self.workholding {
+            (workholding, "job")
+        } else if let Some(fixture) = self.default_setup_fixture {
+            (fixture.into(), "job")
+        } else if let Some(workholding) = self.fixtures.authored_workholding() {
+            (workholding, "job")
+        } else {
+            (Workholding::default(), "auto")
+        }
+    }
+
     pub(crate) fn rigid_tapping(&self) -> bool {
         self.machine_overrides.rigid_tap.unwrap_or(self.rigid_tap)
     }

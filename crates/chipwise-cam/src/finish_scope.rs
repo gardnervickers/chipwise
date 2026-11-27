@@ -133,6 +133,10 @@ pub(crate) fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value,
         .map(|point| point[2])
         .fold(f64::INFINITY, f64::min);
     let floor = min_z - surface.surface_error_mm;
+    let flat = upward
+        .iter()
+        .flatten()
+        .all(|point| (point[2] - min_z).abs() <= 1e-6);
     let options = ConstructionOptions::default();
     // The shadow union supplies the exact mesh footprint plus a numerical
     // reserve. Keep the STEP-to-mesh error in the containment uncertainty.
@@ -145,6 +149,7 @@ pub(crate) fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value,
     geometry["faces"] = json!(unique);
     geometry["finish_containment"] = json!(projected);
     geometry["selected_floor_z"] = json!(floor);
+    geometry["selected_finish_flat"] = json!(flat);
     Ok(geometry)
 }
 

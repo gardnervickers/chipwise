@@ -494,6 +494,11 @@ pub(crate) fn configure_setup_post(
         format!("Coolant = {coolant}"),
     ]);
     options.tool_comments = tool_comments(tools);
+    for (number, comment) in &setup.program.tool_comments {
+        if tools.get(number).is_some_and(|tool| tool["type"] == "tap") {
+            options.tool_comments.insert(*number, comment.clone());
+        }
+    }
 
     let tool_numbers = setup
         .program

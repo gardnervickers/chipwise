@@ -146,7 +146,7 @@ async fn default_sample_jobs_export_without_acceptance() {
                 .unwrap()
                 .iter()
                 .any(|finding| {
-                    finding["severity"] == "note"
+                    finding["severity"] == "warning"
                         && finding["accepted"] == false
                         && finding["fix"]["label"] == "Add op"
                         && finding["text"]
@@ -166,6 +166,7 @@ async fn assert_program_word_precision(post: &Value, units: &str, feed_places: u
         let mut saw_feed = false;
         for line in code.lines() {
             let block = line.split_once('(').map_or(line, |(words, _)| words);
+            let tapping = block.split_whitespace().any(|word| word == "G84");
             for word in block.split_whitespace() {
                 saw_units |= word == units;
                 let max_places = match word.as_bytes()[0] {
@@ -175,7 +176,7 @@ async fn assert_program_word_precision(post: &Value, units: &str, feed_places: u
                     }
                     b'F' => {
                         saw_feed = true;
-                        feed_places
+                        if tapping { 6 } else { feed_places }
                     }
                     b'X' | b'Y' | b'Z' | b'I' | b'J' | b'K' | b'R' => 4,
                     _ => continue,

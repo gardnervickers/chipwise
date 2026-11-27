@@ -15,7 +15,7 @@ pub(crate) fn plane_axes(plane: Plane) -> [usize; 3] {
 }
 
 // LinuxCNC 2.9 interp_internal.hh, normalized to mm in both unit modes.
-const MIN_RADIUS_MM: f64 = 0.00005 * 25.4;
+pub const MIN_ARC_RADIUS_MM: f64 = 0.00005 * 25.4;
 const RELATIVE_RADIUS_TOLERANCE: f64 = 0.001;
 
 #[derive(Clone, Copy, Debug)]
@@ -155,7 +155,7 @@ impl ArcPath {
         }
 
         let half_chord = chord / 2.0;
-        if half_chord - radius > MIN_RADIUS_MM {
+        if half_chord - radius > MIN_ARC_RADIUS_MM {
             return Err(ArcError::RadiusTooSmall { radius, half_chord });
         }
         // An R rounded just below the half chord denotes a semicircle.
@@ -177,7 +177,7 @@ impl ArcPath {
     }
 
     pub(crate) fn validate_center(&self, inches: bool) -> Result<(), ArcError> {
-        if self.start_radius.min(self.end_radius) < MIN_RADIUS_MM {
+        if self.start_radius.min(self.end_radius) < MIN_ARC_RADIUS_MM {
             return Err(ArcError::InvalidGeometry);
         }
         let tolerance = if inches {

@@ -1,6 +1,7 @@
 use super::*;
 
-const PECK_BACKOFF_MM: f64 = 0.010 * MILLIMETERS_PER_INCH;
+/// Default LinuxCNC peck re-entry distance.
+pub const PECK_BACKOFF_MM: f64 = 0.010 * MILLIMETERS_PER_INCH;
 const MAX_CYCLE_MOVES: f64 = 100_000.0;
 
 #[derive(Clone, Copy)]

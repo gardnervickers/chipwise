@@ -91,14 +91,16 @@ impl<'a> LinuxCncPrecision<'a> {
             return Ok((self.coordinate.word('K', pitch)?, actual));
         }
         let desired = pitch * rounded_rpm;
-        let rounded = self
-            .feed
-            .positive_within(desired, 0., self.machine.max_feed_mm_min)?;
-        if (desired - rounded).abs() > self.feed.quantum() {
+        let feed_format = NumberFormat {
+            decimals: 6,
+            unit: self.feed.unit,
+        };
+        let rounded = feed_format.positive_within(desired, 0., self.machine.max_feed_mm_min)?;
+        if (desired - rounded).abs() > feed_format.quantum() {
             return Err(
                 "tapping feed cannot preserve pitch within the machine's output precision".into(),
             );
         }
-        Ok((self.feed.word('F', rounded)?, rounded))
+        Ok((feed_format.word('F', rounded)?, rounded))
     }
 }

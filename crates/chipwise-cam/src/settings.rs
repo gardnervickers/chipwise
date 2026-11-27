@@ -67,6 +67,7 @@ pub struct ToolSelection {
     pub allowed: Vec<String>,
     /// An omitted preference defaults to shortest reach on titanium.
     pub shortest_stickout: Option<bool>,
+    pub max_stickout: Option<f64>,
 }
 
 pub type JobPreferences = crate::operation_settings::OperationPreferences;

@@ -129,6 +129,11 @@ fn posted(planned: &Planned, part: &str, challenges: &[&str]) -> Vec<String> {
 fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
     let part = analyse_step(BRACKET).unwrap();
     let mut initial = Job::default();
+    initial.workholding = Some(chipwise_cam::Workholding::Plate);
+    initial.stock = chipwise_cam::Stock::Offsets {
+        min: [2., 2., 0.],
+        max: [2., 2., 1.],
+    };
     initial.prefs.auto_chamfer = true;
     let baseline = plan(&part, initial).unwrap();
     let auto: Vec<_> = baseline
@@ -218,6 +223,7 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
     assert!(floating_programs[0].contains("G84 "));
     assert!(!floating_programs[0].contains("G33.1 "));
     let flat = operation(&baseline, "flat_finish", "top").id.clone();
+    let flat_tool = operation(&baseline, "flat_finish", "top").params["tool"].clone();
     let wall = operation(&baseline, "wall_finish", "top").id.clone();
     let profile = operation(&baseline, "outside_profile", "top").id.clone();
     let winding = |planned: &Planned| {
@@ -320,12 +326,17 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
     assert_eq!(flat_op.params["stepover_mm"]["source"], "calc");
     assert_eq!(flat_op.params["surface_finish_ra"]["value"], 0.8);
     let stepover = flat_op.params["stepover_mm"]["value"].as_f64().unwrap();
+    let finish = &flat_op.calculated.as_ref().unwrap()["surface_finish"];
+    assert!(finish["stepover_mm"].is_null());
+    assert_eq!(finish["limited_by"], "feed_marks");
+    assert_eq!(flat_op.params["tool"], flat_tool);
     assert!(
-        stepover
-            <= flat_op.calculated.as_ref().unwrap()["surface_finish"]["stepover_mm"]
-                .as_f64()
-                .unwrap()
+        finish["tool_selection"]
+            .as_str()
+            .unwrap()
+            .starts_with("Kept ")
     );
+    assert!(stepover > 0.);
     assert_eq!(flat_op.params["cut_direction"]["value"], "climb");
     let conventional_winding = winding(&variant);
     assert!(conventional_winding.len() > 1, "{conventional_winding:?}");
@@ -365,7 +376,7 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
     let blank_bottom = variant.plan["setups"][0]["stock"]["min"][2]
         .as_f64()
         .unwrap();
-    assert!((floor - (blank_bottom - 0.2)).abs() < 1e-5);
+    assert!((floor - blank_bottom).abs() < 1e-5);
     assert!(
         cut_profiles
             .iter()
@@ -538,4 +549,71 @@ fn mold_roughing_and_freeform_finish_post() {
         );
         posted(&planned, "mold", &["finish-ra"]);
     }
+}
+
+#[test]
+fn mold_waterline_links_nearby_levels_at_cutting_depth() {
+    let part = analyse_step(MOLD).unwrap();
+    let planned = plan(&part, Job::default()).unwrap();
+    let finish = generated(&planned, "waterline_finish", "top");
+    let setup = &planned.programs[0];
+    let stock_top = planned.plan["setups"][0]["stock"]["max"][2]
+        .as_f64()
+        .unwrap();
+    let mut cut_levels = 0;
+    let mut linked_levels = 0;
+    let mut local_entries = 0;
+    let mut ramp_length = 0.;
+    let mut ramp_time = 0.;
+    let mut first_ramp_z = None;
+    let mut lifted = false;
+    let mut previous_cut_z = None;
+    for motion in setup
+        .motions
+        .iter()
+        .filter(|motion| motion.operation == finish.id)
+    {
+        let start = motion.curve.start();
+        let end = motion.curve.end();
+        match motion.kind {
+            MoveKind::Cut => {
+                if previous_cut_z != Some(end[2]) {
+                    cut_levels += 1;
+                    if previous_cut_z.is_some() && !lifted {
+                        linked_levels += 1;
+                    }
+                }
+                if first_ramp_z.is_some_and(|z| z < stock_top - 1.) {
+                    local_entries += 1;
+                }
+                first_ramp_z = None;
+                lifted = false;
+                previous_cut_z = Some(end[2]);
+            }
+            MoveKind::Lead if start[2] > end[2] => {
+                first_ramp_z.get_or_insert(start[2]);
+                let length = motion.curve.prepare(0.00001).unwrap().length_mm();
+                ramp_length += length;
+                ramp_time += length / motion.feed_mm_min.unwrap();
+            }
+            MoveKind::Rapid | MoveKind::Retract if end[2] > start[2] => lifted = true,
+            _ => {}
+        }
+    }
+    assert!(cut_levels > 3);
+    assert!(
+        linked_levels >= 2,
+        "only {linked_levels} levels linked without retract"
+    );
+    assert!(
+        local_entries > linked_levels,
+        "only {local_entries} contours started their ramps near cutting depth"
+    );
+    // The original mold program traveled over 10,000 mm at ramp feed.
+    // Check both the path and the time estimate from the generated moves.
+    assert!(
+        ramp_length < 7_500. && ramp_time < 25.,
+        "{ramp_length:.0} mm of ramps at {ramp_time:.1} min"
+    );
+    posted(&planned, "mold", &["finish-ra"]);
 }

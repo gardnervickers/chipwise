@@ -132,9 +132,17 @@ impl<'a> Header<'a> {
                 }
                 _ => String::new(),
             };
+            let description = if let (Some(tap), Some(major)) = (
+                values["tap_designation"].as_str(),
+                values["tap_major_diameter_mm"].as_f64(),
+            ) {
+                format!("D{major} mm {tap} tap")
+            } else {
+                format!("D{} mm {}-flute {kind}{angle}", cutter.diameter_mm, cutter.flutes)
+            };
             self.lines.push(format!(
-                "T{number} D{} mm {}-flute {kind}{angle} - stickout {} mm",
-                cutter.diameter_mm, cutter.flutes, tool.stickout_mm,
+                "T{number} {description} - stickout {} mm",
+                tool.stickout_mm,
             ));
         }
         self.lines.push(format!(

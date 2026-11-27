@@ -122,7 +122,10 @@ pub fn verification(
                 "nearestOp":nearest_op,
                 "accepted":issue["accepted"],
             });
-            if kind == "left" && issue["severity"] == "note" {
+            if kind == "left"
+                && issue["blocksPost"] != true
+                && can_accept(issue)
+            {
                 problem["noteReview"] = issue["id"].clone();
             }
             for field in [

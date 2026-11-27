@@ -5,6 +5,9 @@ mod lex;
 #[cfg(test)]
 mod tests;
 
+pub use crate::geometry::MIN_ARC_RADIUS_MM;
+pub use cycle::PECK_BACKOFF_MM;
+
 use crate::contract::*;
 use crate::geometry::{ArcPath, plane_axes};
 use lex::*;

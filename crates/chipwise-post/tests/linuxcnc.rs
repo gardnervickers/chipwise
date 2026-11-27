@@ -97,6 +97,31 @@ fn linuxcnc_facing_snapshot() {
     }
 }
 
+#[test]
+fn linuxcnc_path_mode_accepts_bounded_blending_or_exact_stop() {
+    let post = lookup("linuxcnc").unwrap();
+    let options = serde_json::from_value(json!({
+        "pathMode": "blend", "blendTolerance": 0.005, "naiveCamTolerance": 0.0
+    }))
+    .unwrap();
+    let blended = post.post(&facing(), &options).unwrap();
+    assert!(blended.text.contains("\nG64 P0.005 Q0\n"));
+    assert!(!blended.text.contains("G61"));
+
+    let options = serde_json::from_value(json!({"pathMode": "exact"})).unwrap();
+    let exact = post.post(&facing(), &options).unwrap();
+    assert!(exact.text.contains("\nG61.1\n"));
+    assert!(!exact.text.contains("G64"));
+
+    let options = serde_json::from_value(json!({"blendTolerance": 0})).unwrap();
+    assert!(
+        post.post(&facing(), &options)
+            .unwrap_err()
+            .message
+            .contains("blendTolerance")
+    );
+}
+
 fn append_facing(program: &mut Program, id: &str, number: u32, rpm: f64, mode: Coolant) {
     let Event::Motion { motion } = program.events.last().unwrap() else {
         panic!("expected a motion before the next operation");
@@ -417,6 +442,7 @@ fn floating_tap_posts_an_explicit_feed_and_cancels_the_cycle() {
         .unwrap();
     assert!(lines[cycle - 1].ends_with("G99"));
     assert!(lines[cycle + 1].ends_with("G80"));
+    assert!(lines[cycle + 2].ends_with("G64 P0.01 Q0.01"));
     assert!(
         output
             .warnings
@@ -470,8 +496,8 @@ fn tapping_uses_rounded_rpm_and_the_selected_units() {
     }
     let post = lookup("linuxcnc").unwrap();
     for (rigid, units, cycle) in [
-        (false, "mm", "G84 Z-5 R5 P0 F401"),
-        (false, "inch", "G84 Z-0.1969 R0.1969 P0 F15.8"),
+        (false, "mm", "G84 Z-5 R5 P0 F400.8"),
+        (false, "inch", "G84 Z-0.1969 R0.1969 P0 F15.779528"),
         (true, "mm", "G33.1 Z-5 K0.8"),
         (true, "inch", "G33.1 Z-0.1969 K0.0315"),
     ] {
@@ -739,6 +765,58 @@ fn circular_checks_use_path_interior_and_can_lower_to_checked_chords() {
             .message
             .contains("span on Y")
     );
+}
+
+#[test]
+fn tiny_arcs_lower_when_their_formatted_center_falls_below_linuxcnc_limits() {
+    let post = lookup("linuxcnc").unwrap();
+    for (start, end, center, sweep, stationary) in [
+        (
+            [0., 0., -0.5],
+            [0.002, 0., -0.5],
+            [0.001, 0., -0.5],
+            std::f64::consts::PI,
+            false,
+        ),
+        (
+            [93.44174871546045, 70.05941231878896, -7.],
+            [93.4417097568064, 70.05941352227286, -7.],
+            [93.44078742188043, 70.02892492188049, -7.],
+            0.001277835557215113,
+            true,
+        ),
+    ] {
+        let mut program = facing();
+        let position = program.initial_position_mm;
+        let Event::Motion { motion } = &mut program.events[4] else {
+            unreachable!()
+        };
+        motion.curve = Curve::Line {
+            start: position,
+            end: start,
+        };
+        let Event::Motion { motion } = &mut program.events[5] else {
+            unreachable!()
+        };
+        motion.curve = Curve::Arc {
+            start,
+            end,
+            center,
+            plane: Plane::Xy,
+            sweep_rad: sweep,
+        };
+        let Event::Motion { motion } = &mut program.events[6] else {
+            unreachable!()
+        };
+        motion.curve = Curve::Line {
+            start: end,
+            end: [end[0], end[1], position[2]],
+        };
+        let posted = post.post(&program, &PostOptions::default()).unwrap();
+        assert_eq!(posted.checks.linearized_arcs, 1);
+        assert_eq!(posted.motion_lines[1].stationary, stationary);
+        assert!(posted.text.lines().all(|line| !line.starts_with("G3 ")));
+    }
 }
 
 #[test]

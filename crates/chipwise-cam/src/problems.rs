@@ -123,7 +123,9 @@ pub fn stock_region_message(
 /// Notes and confirmed leftover warnings can be acknowledged by the operator.
 pub fn can_accept(problem: &Value) -> bool {
     problem["severity"] == "note"
-        || problem["severity"] == "warning" && stock_review(problem).is_some()
+        || problem["severity"] == "warning"
+            && problem["kind"] == "left"
+            && (problem["blocksPost"] != true || stock_review(problem).is_some())
 }
 
 pub(crate) fn acceptance_key(problem: &Value, id: &str) -> String {

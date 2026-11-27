@@ -1,7 +1,8 @@
 //! Native calculator inputs for the STEP CAM operation builders.
 use chipwise_feeds::{
-    CalculationOptions, CalculationOutcome, CoolantMode, CutPoint, CutResult, IntentOutcome,
-    IntentRequest, MachineProfile, MaterialProfile, ProfileSnapshot, ProfiledOptions, Range,
+    CalculationOptions, CalculationOutcome, CoolantMode, CutPoint, CutResult, Explanation,
+    IntentOutcome, IntentRequest, LimitKind, MachineProfile, MaterialProfile, ProfileSnapshot,
+    ProfiledOptions, Range,
     RecommendationRequest, StrategyProfile, TappingOptions, TappingResult, ThreadMillOptions,
     ToolFamilyProfile, ToolProfile, calculate_profiled_with_coolant, calculate_tapping,
     calculate_thread_milling, calculate_with_intent, coolant_effect, evaluate_cut,
@@ -225,7 +226,10 @@ impl CutData {
         let Some((request, base, conversion)) = &self.model else {
             return self.holemaking_readouts(op, overrides);
         };
-        if !["spindle_rpm", "feed_mm_min", "stepdown_mm", "stepover_mm"]
+        let changed_feed = op["feed_mm_min"]
+            .as_f64()
+            .is_some_and(|feed| feed != base.feed_mm_min * conversion);
+        if !changed_feed && !["spindle_rpm", "feed_mm_min", "stepdown_mm", "stepover_mm"]
             .iter()
             .any(|field| overrides.get(*field).is_some())
         {
@@ -353,6 +357,9 @@ fn tap_readouts(tap: &TappingResult, machine: &MachineProfile) -> Value {
         "surfaceSpeed": tap.surface_speed_m_min,
         "powerKw": power,
         "powerPct": 100. * power / machine.spindle_power_kw,
+        "torqueNm": tap.torque_nm,
+        "availableTorqueNm": tap.available_torque_nm,
+        "tappingLimits": tap.violations.keys().collect::<Vec<_>>(),
     })
 }
 
@@ -399,7 +406,42 @@ pub(crate) fn calculate_for_job(
     coolant: CoolantMode,
 ) -> Result<CutData, String> {
     validate_material(material)?;
-    let material = profiles().materials[material].clone();
+    let mut profile = profiles().materials[material].clone();
+    if material == "titanium"
+        && tool["tool_material"].as_str().unwrap_or("carbide") == "carbide"
+        && !matches!(operation["kind"].as_str(), Some("drilling" | "tapping"))
+    {
+        let diameter = required_number(tool, "diameter")?;
+        let carbide = profile.tooling.get_mut("carbide").expect("titanium carbide profile");
+        // The grade-5 CAM catalog uses the conservative part of the broader titanium band.
+        // Smaller mills also use a smaller chipload-to-diameter ratio. A constant ratio
+        // cancels out the diameter term in RPM and makes unrelated mills run at one feed.
+        carbide.surface_speed_m_min = Range { minimum: 45., maximum: 66.5 };
+        let scale = (0.6 + 0.4 * (diameter / 12.).sqrt()).clamp(0.7, 1.2);
+        carbide.chipload_ratio = carbide.chipload_ratio.scaled(scale);
+    }
+    let mut cut = calculate_cut(profile, machine, tool, operation, coolant)?;
+    if material == "titanium" {
+        let value = cut.values["spindle_rpm"].as_f64().expect("calculated RPM");
+        cut.values["explanations"].as_array_mut().expect("cut explanations").push(json!(
+            Explanation {
+                field: "rpm".into(), value, unit: "rpm".into(),
+                limited_by: LimitKind::MaterialSpeed,
+                text: "Spindle speed calculated for material Ti-6Al-4V with the selected cutter, coolant and machine limits.".into(),
+                source: "Chipwise CAM material defaults".into(),
+            }
+        ));
+    }
+    Ok(cut)
+}
+
+fn calculate_cut(
+    material: MaterialProfile,
+    machine: MachineProfile,
+    tool: &Value,
+    operation: &Value,
+    coolant: CoolantMode,
+) -> Result<CutData, String> {
     let kind = operation["kind"]
         .as_str()
         .ok_or("operation kind must be a string")?;
@@ -409,6 +451,10 @@ pub(crate) fn calculate_for_job(
     let (family_name, family, tool_profile) = resolve_tool(tool)?;
     let adaptive = matches!(kind, "adaptive" | "adaptive_pocket")
         || operation["clearing"]["kind"] == "adaptive";
+    let floor_finish = kind == "flat"
+        || (kind == "parallel"
+            && operation["selected_finish_flat"] == true
+            && matches!(family_name, "flat_endmill" | "single_flute_endmill" | "bullnose_endmill"));
     let full_width_roughing = kind == "roughing" && !adaptive;
     let (cutting_profile, strategy) = match kind {
         "facing" => ("facing", "facing"),
@@ -417,8 +463,8 @@ pub(crate) fn calculate_for_job(
         "pocket" | "slot" => ("slotting", "slotting"),
         "bore" => ("boring", "slotting"),
         "contour" => ("wall_finishing", "profile_finishing"),
+        "flat" | "parallel" if floor_finish => ("floor_finishing", "pocket_finishing"),
         "parallel" | "waterline" | "scallop" => ("surface_finishing", "profile_finishing"),
-        "flat" => ("floor_finishing", "pocket_finishing"),
         "chamfer" => ("chamfering", "profile_finishing"),
         "drilling" => ("drilling", "standard"),
         "thread_mill" => ("thread_milling", "profile_finishing"),
@@ -528,7 +574,18 @@ pub(crate) fn calculate_for_job(
             None,
             Some(fixed_width.unwrap_or(0.3).min(diameter)),
         ),
-        "parallel" | "flat" | "waterline" | "scallop" => {
+        "flat" | "parallel" if floor_finish => {
+            let allowance = operation["engagement_doc_mm"].as_f64().unwrap_or(0.2);
+            let overlap_width = (diameter - 2. * snapshot.tool.corner_radius_mm.unwrap_or(0.))
+                .min(diameter * 0.99);
+            (
+                allowance,
+                Some(allowance),
+                Some(overlap_width),
+                Some((diameter * 0.6).min(overlap_width)),
+            )
+        }
+        "parallel" | "waterline" | "scallop" => {
             let allowance = operation["engagement_doc_mm"].as_f64().unwrap_or(0.2);
             (
                 allowance,
@@ -557,12 +614,18 @@ pub(crate) fn calculate_for_job(
     let authored_doc = operation["authored_stepdown_mm"].as_f64();
     let fixed_doc = authored_doc.map(|doc| doc.min(depth.unwrap_or(reach))).or(fixed_doc);
     let authored_width = operation["authored_stepover_mm"].as_f64();
+    let min_doc_mm = if operation["profile_entry"].is_object() && fixed_doc.is_none() {
+        // An exterior pass can open into the whole stock allowance. Let the
+        // calculator find a shallow pass that meets the deflection limit.
+        Some(max_doc.min(diameter * 0.025))
+    } else {
+        (adaptive && !long && fixed_doc.is_none()).then_some(max_doc.min(diameter * 1.5))
+    };
     let mut options = ProfiledOptions {
         operation: kind.into(),
         cutting_profile: cutting_profile.into(),
         cut_load_percent: 100.0,
-        min_doc_mm: (adaptive && !long && fixed_doc.is_none())
-            .then_some(max_doc.min(diameter * 1.5)),
+        min_doc_mm,
         max_doc_mm: Some(max_doc.max(authored_doc.unwrap_or(0.))),
         max_woc_mm: max_woc,
         fixed_doc_mm: fixed_doc,
@@ -579,7 +642,7 @@ pub(crate) fn calculate_for_job(
             .map_err(|error| error.to_string())?)
     };
     let cut = recommend(&options);
-    let (result, request, mut notes, mut explanations) = if cut.is_err() && options.min_doc_mm.is_some() {
+    let (result, request, mut notes, mut explanations) = if cut.is_err() && adaptive && options.min_doc_mm.is_some() {
         options.min_doc_mm = None;
         recommend(&options)?
     } else {
@@ -703,15 +766,20 @@ fn tapping(
         nominal_diameter_mm: required_number(tool, "diameter")?,
         pitch_mm: pitch,
         tap_drill_mm: operation["tap_drill_mm"].as_f64(),
+        metric_v_thread: true,
         tap_flutes: tool["flutes"].as_i64().unwrap_or(3) as i32,
         chamfer_threads: 3.0,
-        rpm_cap: None,
-        surface_speed: None,
+        rpm_cap: (material.name == "aluminum").then_some(800.),
+        // The shared table uses commercially pure titanium. The CAM material is grade 5.
+        surface_speed: (material.name == "titanium").then_some(Range {
+            minimum: 10. * 0.3048,
+            maximum: 25. * 0.3048,
+        }),
         speed_fraction: 0.0,
     };
     let baseline =
         calculate_tapping(machine, material, &options).map_err(|error| error.to_string())?;
-    let result = if effect.speed_scale == 1.0 {
+    let mut result = if effect.speed_scale == 1.0 {
         baseline
     } else {
         options.surface_speed = Some(
@@ -721,6 +789,16 @@ fn tapping(
         );
         calculate_tapping(machine, material, &options).map_err(|error| error.to_string())?
     };
+    // LinuxCNC writes spindle speed in whole RPM. Calculate load and pitch feed
+    // for the same speed, respecting the lower limit even at fractional RPM.
+    let rpm = result.rpm.floor().max(machine.min_rpm.ceil());
+    if rpm != result.rpm && rpm <= machine.max_rpm {
+        let fixed_speed = MachineProfile { min_rpm: rpm, max_rpm: rpm, ..machine.clone() };
+        let mut actual = calculate_tapping(&fixed_speed, material, &options)
+            .map_err(|error| error.to_string())?;
+        actual.warnings = result.warnings;
+        result = actual;
+    }
     Ok(CutData {
         values: json!({
             "spindle_rpm": result.rpm,

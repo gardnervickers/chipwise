@@ -1,11 +1,11 @@
 //! Workholding authored in the job, resolved in each setup's work frame.
-use crate::{Bounds, SetupFixture, plan};
+use crate::{Bounds, SetupFixture, Workholding, plan};
 use camlib::motion::WorkFrame;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FixtureKind {
     Clamp,
@@ -38,14 +38,27 @@ impl Default for Fixtures {
 }
 
 impl Fixtures {
+    pub(crate) fn authored_workholding(&self) -> Option<Workholding> {
+        let (boxes, vise, items) = self.parts();
+        if vise.is_some() {
+            Some(Workholding::Vise)
+        } else if boxes.iter().any(|item| item.kind == FixtureKind::Clamp)
+            || items.iter().any(|item| item.kind == FixtureKind::Clamp)
+        {
+            Some(Workholding::Clamps)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn effective_grip(&self, fixture: Option<SetupFixture>, height: f64) -> Option<f64> {
         let (_, vise, _) = self.parts();
         match fixture {
-            Some(SetupFixture::Clamp | SetupFixture::None) => None,
+            Some(SetupFixture::Clamp | SetupFixture::Plate | SetupFixture::None) => None,
             None if vise.is_none() => None,
             _ => Some(
                 vise.and_then(|vise| vise.grip_depth)
-                    .unwrap_or_else(|| (0.15 * height).max(6.)),
+                    .unwrap_or_else(|| (0.15 * height).max(6.).min(height / 2.)),
             ),
         }
     }
@@ -378,6 +391,7 @@ pub(crate) fn resolve(
     part: Bounds,
 ) -> Result<(), String> {
     let (legacy, vise, items) = fixtures.parts();
+    let has_authored_vise = vise.is_some();
     let default_vise = Vise {
         grip_depth: None,
         clearance: vise_clearance(),
@@ -387,13 +401,14 @@ pub(crate) fn resolve(
     };
     let vise = match fixture {
         Some(SetupFixture::Vise) => vise.or(Some(&default_vise)),
-        Some(SetupFixture::Clamp | SetupFixture::None) => None,
+        Some(SetupFixture::Clamp | SetupFixture::Plate | SetupFixture::None) => None,
         None => vise,
     };
     let transform = plan::setup_transform(setup)?;
     let part = transform_bounds(part, &transform);
     setup["part_bounds"] = json!(part);
     if legacy.is_empty() && vise.is_none() && items.is_empty() {
+        setup["fixtures"] = json!([]);
         return Ok(());
     }
     let stock: Bounds =
@@ -434,6 +449,7 @@ pub(crate) fn resolve(
         setup["vise"] = json!({
             "gripDepth":depth, "jawWidth":vise.jaw_width,
             "axis":vise.axis, "jawThickness":vise.jaw_thickness, "clearance":vise.clearance,
+            "gripDepthSource":if vise.grip_depth.is_some() {"job"} else {"auto"},
         });
         if depth == 0. {
             setup["fixtures"] = json!(boxes);
@@ -467,13 +483,15 @@ pub(crate) fn resolve(
             bounds.max[2] = grip;
             let name = format!("Vise jaw {}", index + 1);
             bounds.validate(&name)?;
-            boxes.push(resolved_box(
+            let mut jaw = resolved_box(
                 &format!("jaw-{index}"),
                 &name,
                 FixtureKind::Vise,
                 bounds,
                 &all,
-            ));
+            );
+            jaw["source"] = json!(if has_authored_vise { "job" } else { "auto" });
+            boxes.push(jaw);
         }
         // Keep the closed jaw surface clear even if the job requests zero clearance.
         let limit = grip + vise.clearance.max(0.03);

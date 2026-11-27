@@ -7,10 +7,11 @@ use crate::{
 use camlib::{
     limits::LinkGuard,
     material::{Assessment, Options as MaterialOptions, Report, SurfaceEnclosure, SurfaceTarget},
-    motion::{Event, Motion, MoveKind},
+    motion::{Curve, Event, Motion, MoveKind},
     operation::OperationPlan,
     pocket::Operation,
     stock::{Stock, StockSpec},
+    stock_contact,
     stream::{DEFAULT_FRAME_LIMIT, MillingCheckpoint, StreamManifest, StreamProducer},
     stream_verification::{Binding, Check},
     surface::SurfaceMesh,
@@ -27,6 +28,7 @@ use std::{
 
 mod evidence;
 mod residual;
+mod thread_stock;
 
 pub(crate) use evidence::Evidence;
 pub(crate) use residual::OppositeStock;
@@ -354,21 +356,6 @@ pub(crate) fn run(
                     outcomes.push((operation.id().into(), ("skipped", Some(reason))));
                     continue;
                 }
-                if attempt.problems.is_empty()
-                    && reason.starts_with("the limits block the start or end of a profile loop")
-                    && matches!(operation, Operation::Contour(_))
-                    && design.is_some_and(|op| {
-                        op["kind"] == "outside_profile" && op["user_authored"] != true
-                    })
-                    && avoid_fixtures().next().is_some()
-                    && avoid_fixtures().all(|fixture| fixture["kind"] == "keepout")
-                {
-                    outcomes.push((operation.id().into(), (
-                        "skipped",
-                        Some("A keep-out covers the outside profile entry or exit. Finish the outside profile in another setup.".into()),
-                    )));
-                    continue;
-                }
                 if attempt.problems.is_empty() {
                     let contact = if reason.contains("avoid")
                         || (!scoped.is_empty() && reason.contains("limits"))
@@ -506,6 +493,62 @@ struct Attempt {
     entry_note: Option<String>,
 }
 
+fn profile_floor(operation: &Operation) -> Option<f64> {
+    match operation {
+        Operation::Contour(contour) if contour.profile_entry.is_some() => {
+            Some(contour.floor_z_mm + contour.bottom_allowance_mm)
+        }
+        _ => None,
+    }
+}
+
+fn full_depth_profile_plunge(
+    stock: &Stock,
+    assembly: &PreparedAssembly,
+    motion: &Motion,
+    floor: f64,
+    cancel: &AtomicBool,
+) -> Result<Option<Value>, String> {
+    let options = stock_contact::Options::default();
+    let Curve::Line { start, end } = motion.curve else {
+        return Ok(None);
+    };
+    if motion.kind != MoveKind::Plunge
+        || start[..2] != end[..2]
+        || start[2] < stock.spec().max_mm[2] - options.tolerance_mm
+        || end[2] > floor + options.tolerance_mm
+        || end[2] >= start[2]
+    {
+        return Ok(None);
+    }
+    // Ask the stock verifier to test cutter contact as it would for a rapid,
+    // while preserving the actual feed motion and its operation attribution.
+    let probe = Motion {
+        kind: MoveKind::Rapid,
+        feed_mm_min: None,
+        ..motion.clone()
+    };
+    let report = stock_contact::check(stock, assembly, &probe, options, cancel)?;
+    let witness = report.findings.iter().find(|finding| {
+        finding.finding.part == Some(ToolPart::Cutter)
+            && finding.finding.status == Status::Violation
+    });
+    Ok(witness.map(|witness| {
+        let mut issue = problem(
+            "plunge_into_stock",
+            &motion.operation,
+            Some(motion.id),
+            witness.contact_point_mm.or(Some(end)),
+            None,
+            "Outside profile plunges to full cutting depth through stock. Change the lead-in or start point so the cutter enters from clear stock.",
+        );
+        issue["with"] = json!("stock");
+        issue["what"] = json!("cutter");
+        defer_operation(&mut issue);
+        issue
+    }))
+}
+
 impl Attempt {
     fn generate(
         &mut self,
@@ -541,7 +584,10 @@ impl Attempt {
             OperationPlan::Roughing(plan) => plan.compact_cleared_adaptive_returns(),
             _ => (),
         }
-        let assembly = scene.map(|_| tool.prepare()).transpose()?;
+        let profile_floor = profile_floor(operation);
+        let assembly = (scene.is_some() || profile_floor.is_some())
+            .then(|| tool.prepare())
+            .transpose()?;
         let guard = LinkGuard::new(operation.limits(), tool, manifest.sweep.tolerance_mm)?;
         self.events.extend(operation_plan.prefix_events());
         self.events.extend(operation_plan.take_events());
@@ -557,6 +603,7 @@ impl Attempt {
                 binding,
                 guard.as_ref(),
                 scene.zip(assembly.as_ref()),
+                profile_floor.zip(assembly.as_ref()),
                 cancel,
             )?;
             self.events.extend(operation_plan.take_events());
@@ -566,6 +613,23 @@ impl Attempt {
             camlib::operation::OperationReport::Trace(report) => report.skipped_entries,
             camlib::operation::OperationReport::Parallel(report) => report.skipped_entries,
             camlib::operation::OperationReport::Waterline(report) => report.skipped_entries,
+            camlib::operation::OperationReport::Contour(report) => {
+                if report.open_paths > 0 {
+                    let omitted = if report.omitted_open_paths > 0 {
+                        format!(
+                            " {} segments had no clear entry or exit. Change leads or region to recover their coverage.",
+                            report.omitted_open_paths
+                        )
+                    } else {
+                        String::new()
+                    };
+                    self.entry_note = Some(format!(
+                        "Cut {} open profile segments with clearance from the operation limits. Finish the protected spans in another setup.{omitted}",
+                        report.open_paths,
+                    ));
+                }
+                report.skipped_entries
+            }
             _ => 0,
         };
         if omitted > 0 {
@@ -598,7 +662,10 @@ impl Attempt {
             .find(|tool| tool.id == operation.tool())
             .ok_or("operation tool missing")?;
         let guard = LinkGuard::new(operation.limits(), tool, manifest.sweep.tolerance_mm)?;
-        let assembly = scene.map(|_| tool.prepare()).transpose()?;
+        let profile_floor = profile_floor(operation);
+        let assembly = (scene.is_some() || profile_floor.is_some())
+            .then(|| tool.prepare())
+            .transpose()?;
         for event in events {
             if let Event::Motion { motion } = event {
                 let mut motion = motion.clone();
@@ -611,6 +678,7 @@ impl Attempt {
                     binding,
                     guard.as_ref(),
                     scene.zip(assembly.as_ref()),
+                    profile_floor.zip(assembly.as_ref()),
                     cancel,
                 )?;
             } else {
@@ -620,6 +688,7 @@ impl Attempt {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_motion(
         &mut self,
         motion: Motion,
@@ -627,10 +696,22 @@ impl Attempt {
         binding: &Binding,
         guard: Option<&LinkGuard>,
         fixture_check: Option<(&PreparedScene, &PreparedAssembly)>,
+        profile_entry_check: Option<(f64, &PreparedAssembly)>,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
         if producer.completed() >= MAX_MOTIONS {
             return Err("setup exceeded the maximum checked motion count".into());
+        }
+        if let Some((floor, assembly)) = profile_entry_check
+            && let Some(issue) =
+                full_depth_profile_plunge(producer.stock()?, assembly, &motion, floor, cancel)?
+        {
+            let reason = issue["message"]
+                .as_str()
+                .expect("plunge problem message")
+                .to_owned();
+            self.problems.push(issue);
+            return Err(reason);
         }
         if let Some((scene, assembly)) = fixture_check {
             let report = scene.verify_motion(assembly, &motion, cancel)?;
@@ -992,17 +1073,26 @@ fn stock_summary(
             max_findings: 32,
             ..Default::default()
         })?;
-        let authorized = serde_json::to_vec(allowances).map_err(|error| error.to_string())?;
+        let threads = stock_intent.thread_allowances(stock, cancel)?;
+        let authorized = if threads.is_empty() {
+            serde_json::to_vec(allowances)
+        } else {
+            serde_json::to_vec(&(allowances, &threads))
+        }.map_err(|error| error.to_string())?;
         let ceiling_sha256 = format!("{:x}", Sha256::digest(authorized));
-        let ceiling = |xy, original| {
+        let [nx, _] = stock.dimensions();
+        let ceiling = |xy: [f64; 4], original| {
+            let x = ((xy[0] - spec.min_mm[0]) / dx).round() as usize;
+            let y = ((xy[1] - spec.min_mm[1]) / dy).round() as usize;
             allowances
                 .iter()
                 .filter_map(|allowance| allowance.ceiling(xy, original))
+                .chain(threads.iter().filter_map(|thread| thread.ceiling((y * nx + x) as u32, original)))
                 .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1])])
         };
         target.check_stock_observing_residual(
             stock,
-            (!allowances.is_empty())
+            (!allowances.is_empty() || !threads.is_empty())
                 .then_some((ceiling_sha256.as_str(), &ceiling as &dyn Fn(_, _) -> _)),
             Some(&mut |finding| stock_review.observe(stock_intent, finding)),
             cancel,
@@ -1092,6 +1182,68 @@ mod tests {
         tool::{Cutter, CutterShape, HolderSection, ToolAssembly},
         verification::Witness,
     };
+
+    #[test]
+    fn full_depth_profile_plunge_is_flagged_only_when_the_cutter_hits_stock() {
+        let cancel = AtomicBool::new(false);
+        let mut stock = Stock::new(StockSpec {
+            version: 1,
+            units: "mm".into(),
+            min_mm: [0., 0., 0.],
+            max_mm: [10., 10., 5.],
+            cell_size_mm: 0.25,
+            max_cells: 10_000,
+        })
+        .unwrap();
+        stock.enable_contact_queries(&cancel).unwrap();
+        let tool = ToolAssembly {
+            id: "mill".into(),
+            cutter: Cutter {
+                id: "mill".into(),
+                name: "Test flat mill".into(),
+                shape: CutterShape::Flat,
+                diameter_mm: 2.,
+                cutting_length_mm: 8.,
+                overall_length_mm: 15.,
+                shank_diameter_mm: 2.,
+                flutes: 2,
+                center_cutting: true,
+                material: "carbide".into(),
+                neck: None,
+            },
+            stickout_mm: 10.,
+            gauge_length_mm: 15.,
+            holders: vec![HolderSection {
+                z_min_mm: 10.,
+                z_max_mm: 15.,
+                radius_min_mm: 2.,
+                radius_max_mm: 2.,
+            }],
+        }
+        .prepare()
+        .unwrap();
+        let plunge = |x| Motion {
+            id: 1,
+            operation: "outside-profile".into(),
+            tool: "mill".into(),
+            kind: MoveKind::Plunge,
+            curve: Curve::Line {
+                start: [x, 5., 7.],
+                end: [x, 5., 0.],
+            },
+            feed_mm_min: Some(50.),
+        };
+        let blocked = full_depth_profile_plunge(&stock, &tool, &plunge(5.), 0., &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocked["kind"], "plunge_into_stock");
+        assert_eq!(blocked["severity"], "error");
+        assert!(
+            full_depth_profile_plunge(&stock, &tool, &plunge(-4.), 0., &cancel)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn short_stickout_holder_hit_names_stock_and_keeps_its_witness() {

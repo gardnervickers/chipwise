@@ -136,6 +136,8 @@ fn operation_kinds() -> Vec<Value> {
                 let mut choice =
                     json!({"id":id,"name":name,"nativeKind":kind,"editableParams":fields});
                 for (key, engine) in [
+                    ("available", "available"),
+                    ("reason", "reason"),
                     ("finishStrategies", "finish_strategies"),
                     ("strategies", "strategies"),
                 ] {
@@ -181,7 +183,13 @@ pub fn snapshot(
             let native = planned
                 .and_then(|plan| rows(&plan.plan["setups"]).find(|value| value["id"] == setup.id))
                 .unwrap_or(&empty);
-            let fixture = draft.setup_fixtures.get(&setup.id).map(String::as_str);
+            let effective_workholding = job.effective_workholding(Some(setup));
+            let fixture = match effective_workholding {
+                chipwise_cam::Workholding::None => "none",
+                chipwise_cam::Workholding::Vise => "vise",
+                chipwise_cam::Workholding::Clamps => "clamp",
+                chipwise_cam::Workholding::Plate => "plate",
+            };
             let mut time = 0.;
             let ops: Vec<Value> = draft
                 .ordered_operations(&setup.id)
@@ -230,12 +238,13 @@ pub fn snapshot(
                     view
                 })
                 .collect();
-            let name = match fixture.filter(|fixture| *fixture != "none") {
-                Some(fixture) => format!("{} ({fixture})", title(&setup.side)),
-                None => title(&setup.side),
+            let name = if fixture == "none" {
+                title(&setup.side)
+            } else {
+                format!("{} ({fixture})", title(&setup.side))
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
-                "fixture":fixture, "time":time.round(), "ops":ops});
+                "fixture":fixture, "time":time.round(), "ops":ops, "workholding":native["workholding"]});
             if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
                 context.add_snapshot_fields(&mut view);
             }
@@ -363,7 +372,8 @@ pub fn snapshot(
                 {
                     target.insert("fix".into(), fix.clone());
                 }
-                let finding = issue(kind, message, Value::Object(target));
+                let mut finding = issue(kind, message, Value::Object(target));
+                finding["severity"] = problem["severity"].clone();
                 if crate::output::blocks_post(problem) {
                     blockers.push(finding);
                 } else {
@@ -390,6 +400,7 @@ pub fn snapshot(
     if !working && let Some(plan) = planned {
         settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
         settings["stockResult"] = plan.plan["stock_result"].clone();
+        settings["workholdingStatus"] = plan.plan["job_settings"]["workholding"].clone();
     }
     json!({"jobId":id, "rev":rev,
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
@@ -434,6 +445,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                 })
                 .collect::<Vec<_>>();
             json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
+                "severity":first["severity"],
                 "detail":(same_reason && text != first_text).then_some(first_text)})
         })
         .collect()
@@ -639,8 +651,21 @@ fn operation_view(
         }
         values
     };
+    if kind == "tap"
+        && params.get("tapMode").is_none_or(|tag| tag["value"] != "threadMill")
+        && let Some(rpm) = params.get("rpm").and_then(|tag| tag["value"].as_f64())
+        && let Some(pitch) = params.get("pitch").and_then(|tag| tag["value"].as_f64())
+    {
+        let feed = json!(rpm.round() * pitch);
+        for key in ["feed", "plunge"] {
+            if let Some(param) = params.get_mut(key) {
+                param["value"] = feed.clone();
+            }
+        }
+    }
     for (key, param) in &mut params {
         let scale = match unit(key) {
+            "mm/min" if kind == "tap" && matches!(key.as_str(), "feed" | "plunge") => 10_000.,
             "rpm" | "mm/min" => 1.,
             "%" => 10.,
             "mm" | "°" | "µm" => 100.,

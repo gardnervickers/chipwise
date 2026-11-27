@@ -41,7 +41,10 @@ const strategies = {
   rough3d:rough, restRough:rough,
   contour:[select('side','Side',options('outside','inside','on')),direction,stepdown,num('finishPasses','Finish passes','passes',1),
     select('finishStepdownMode','Finish stepdown',choices(['full','Full depth'],['value','Value'])),num('finishStepdown','Finish stepdown value','mm'),
-    num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,lead],
+    num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,num('breakthrough','Breakthrough','mm'),
+    select('leadInType','Lead in',options('line','arc','none')),num('leadInSize','Lead-in length or radius','mm'),
+    select('leadOutType','Lead out',options('line','arc','none')),num('leadOutSize','Lead-out length or radius','mm'),
+    ['profileStart','Start point (auto or X,Y)',{}]],
   wallFinish:[direction,stepdown,ra],
   flatFinish:[ra,stepover,pattern,passAngle,linking,direction,num('leave','Stock to leave','mm'),
     num('passes','Passes','passes',1),num('springPasses','Spring passes','passes',0)],
@@ -84,9 +87,10 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   const source = p?.source;
   const presetField = ['cycle','dwell','finishPasses','finishStepdownMode','finishStepdown','passes'].includes(key) ||
     key === 'springPasses' && op.kind !== 'threadMill';
-  const readOnly = !editable || attrs.disabled || ['coolant','stickout','totalDepth'].includes(key) || source === 'job' && presetField;
+  const synchronized = op.kind === 'tap' && op.params?.tapMode?.value !== 'threadMill' && ['feed','plunge'].includes(key);
+  const readOnly = synchronized || !editable || attrs.disabled || ['coolant','totalDepth'].includes(key) || source === 'job' && presetField;
   return field(`param-${key}`,label,value,{
-    ...attrs, extra:value == null && attrs.type === 'number' ? `placeholder="${h(placeholder)}"` : undefined, disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
+    ...attrs, type:synchronized ? 'text' : attrs.type, extra:value == null && attrs.type === 'number' ? `placeholder="${h(placeholder)}"` : undefined, disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
     source, invalid:p?.valid === false,
   }) + (source === 'override' ? resetControl(key,label,p.calc,attrs.unit || p.unit) : '') +
     (p?.valid === false ? `<p class="note bad">${h(p.message || 'The server marked this value invalid.')}
@@ -141,6 +145,9 @@ export function opPanel(s) {
   const param = (definition) => parameter(op,definition,canEdit(definition[0]));
   const strategy = (strategies[kind] || knownFields.filter(([key]) => op.params?.[key])).map((definition) => {
     if (definition[0] === 'tapMode' && !op.params?.tapMode && op.params?.mode) return select('mode','Mode',tapModes);
+    if (definition[0] === 'tapMode' && kind === 'tap' && !op.params?.thread_mill_alternative?.value && op.params?.tapMode?.value !== 'threadMill') {
+      return select('tapMode','Mode',tapModes.filter(([value]) => value !== 'threadMill'));
+    }
     if (definition[0] === 'finishStrategy') {
       const effective = op.params?.finishStrategy?.value ?? kind;
       const automatic = effective ? `Automatic (${titleCase(effective)})` : 'Automatic';
@@ -290,8 +297,10 @@ export function fillAddDialog(s, setup) {
     hint(selected ? `Targets: ${selected}` : 'Choose targets in the inspector after adding the operation.') +
     Object.entries(operationGroups).map(([group,entries]) => `<fieldset><legend>${h(group)}</legend><div class="actions">
       ${entries.map(([kind,label]) => {
-        const unavailable = s.operationKinds?.length && !operationKind(s,kind);
-        return button(unavailable ? `${label} (unavailable)` : label,'new-op',{value:kind,disabled:unavailable});
+        const entry = operationKind(s,kind);
+        const unavailable = entry?.available === false || (s.operationKinds?.length && !entry);
+        const control = button(unavailable ? `${label} (unavailable)` : label,'new-op',{value:kind,disabled:unavailable});
+        return unavailable && entry?.reason ? `<span tabindex="0" title="${h(entry.reason)}" aria-label="${h(label + '. ' + entry.reason)}">${control}</span>` : control;
       }).join('')}</div></fieldset>`).join('');
 }
 

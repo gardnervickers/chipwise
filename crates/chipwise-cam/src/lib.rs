@@ -30,6 +30,7 @@ pub use catalogs::job_library as effective_tool_library;
 pub use model::{
     Bounds, Coolant, GeometryFrame, Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY,
     OriginZ, Reference, Setup, SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary,
+    Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -229,6 +230,13 @@ impl Planned {
                 .iter()
                 .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
         ));
+        readiness["warnings"] = json!(self
+            .checked()
+            .reports
+            .iter()
+            .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
+            .filter(|issue| issue["severity"] == "warning" && issue["accepted"] != true)
+            .collect::<Vec<_>>());
         let blockers = readiness["blockers"]
             .as_array_mut()
             .expect("readiness blockers");
@@ -269,7 +277,7 @@ impl Planned {
 }
 
 pub fn operation_catalog() -> Value {
-    let cut = ["spindle_rpm", "feed_mm_min"];
+    let cut = ["spindle_rpm", "feed_mm_min", "stickout_mm"];
     let kinds = [
         (
             "facing",
@@ -280,6 +288,7 @@ pub fn operation_catalog() -> Value {
                 "stepdown_mm",
                 "stepover_mm",
                 "floor_z_mm",
+                "surface_finish_ra",
                 "pattern",
                 "pass_angle_deg",
                 "linking",
@@ -366,10 +375,17 @@ pub fn operation_catalog() -> Value {
                 "cut_direction",
                 "tabs",
                 "surface_finish_ra",
+                "breakthrough_mm",
+                "lead_in_type",
+                "lead_in_mm",
+                "lead_out_type",
+                "lead_out_mm",
+                "start_point",
+                "containment",
             ],
         ),
         ("spot", "Spot drill", &["tool"]),
-        ("tap", "Tap", &["tool"]),
+        ("tap", "Tap", &["tool", "tap_mode"]),
         (
             "holes",
             "Drill or bore holes",
@@ -402,7 +418,7 @@ pub fn operation_catalog() -> Value {
         (
             "thread",
             "Thread mill",
-            &["plunge_mm_min", "radial_passes", "spring_passes"],
+            &["tool", "plunge_mm_min", "radial_passes", "spring_passes"],
         ),
         (
             "wall_finish",
@@ -412,6 +428,8 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "floor_z_mm",
+                "radial_allowance_mm",
+                "bottom_allowance_mm",
                 "cut_direction",
                 "surface_finish_ra",
             ],
@@ -428,7 +446,7 @@ pub fn operation_catalog() -> Value {
             ],
         ),
     ];
-    Value::Array(kinds.into_iter().map(|(kind, name, extras)| {
+    let mut catalog: Vec<_> = kinds.into_iter().map(|(kind, name, extras)| {
         let fields = cut.iter().chain(extras).chain(["clearance_z_mm"].iter()).filter(|key| kind != "tap" || **key != "feed_mm_min");
         let mut result = json!({"id":kind, "display_name":name, "editable_params": fields.collect::<Vec<_>>()});
         if matches!(kind, "parallel_finish" | "waterline_finish" | "scallop_finish") {
@@ -441,7 +459,28 @@ pub fn operation_catalog() -> Value {
             result["strategies"] = strategy::capabilities()["operations"]["roughing"]["choices"].clone();
         }
         result
-    }).collect())
+    }).collect();
+    catalog.extend([
+        ("rest", "Rest pocket"),
+        ("restRough", "Rest rough"),
+        ("pencil", "Pencil"),
+    ].into_iter().map(|(id, name)| json!({
+        "id":id, "display_name":name, "editable_params":[],
+        "available":false, "reason":unavailable_operation_reason(id),
+    })));
+    Value::Array(catalog)
+}
+
+pub fn unavailable_operation_reason(kind: &str) -> Option<&'static str> {
+    match kind {
+        "rest" | "rest_pocket" =>
+            Some("Rest pocket cannot yet limit a pass to stock left by a previous pocket. Select the remaining floor for a flat finish with a smaller cutter."),
+        "restRough" | "rest_rough" | "rest-rough" =>
+            Some("Rest roughing cannot yet generate cuts from verified remaining stock. Limit a roughing operation to the remaining region."),
+        "pencil" =>
+            Some("Pencil finishing cannot yet trace concave intersections. Select the affected faces for a 3D finish with a smaller cutter."),
+        _ => None,
+    }
 }
 
 pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
@@ -459,6 +498,9 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
+    if job.tools.max_stickout.is_some_and(|mm| !mm.is_finite() || mm <= 0.) {
+        return Err("tools.maxStickout must be finite and positive".into());
+    }
     let machine = catalogs::machine_profile(&job.machine)?;
     let coolant = settings::coolant_setting(&job, machine);
     let effective_coolant = coolant.value;
@@ -478,15 +520,11 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         &job.stock,
         &job.setups.first().cloned().unwrap_or_default(),
     )?;
-    let primary_fixture = job
-        .setups
-        .first()
-        .and_then(|setup| setup.fixture)
-        .or(job.default_setup_fixture);
+    let primary_fixture = job.effective_workholding(job.setups.first());
     let flip_grip = job
         .fixtures
         .effective_grip(
-            primary_fixture,
+            Some(primary_fixture.into()),
             primary_frame.stock.max[2] - primary_frame.stock.min[2],
         )
         .filter(|depth| *depth > 0.);
@@ -538,6 +576,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
             .shortest_stickout
             .unwrap_or(job.material == "titanium")
     );
+    library["max_stickout_mm"] = json!(job.tools.max_stickout);
     library["tools_restricted"] = json!(job.tools.restrict || job.tool_library.only_use_these);
     library["machine"]["rigid_tapping"] = json!(rigid_tap);
     library["postprocessor"] = json!(job.postprocessor);
@@ -553,6 +592,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     );
     library["coolant"] = json!(effective_coolant);
     library["coolant_setting"] = json!(coolant);
+    let (workholding, workholding_source) = job.workholding_setting(None);
     geometry["job_settings"] = json!({
         "material":{"value":job.material,"source":"job"},
         "coolant":coolant,
@@ -565,8 +605,10 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
             "rigidTap":library["rigid_tap"],
         },"source":"job"},
         "shortestStickout":{"value":library["shortest_stickout"],"source":if job.tools.shortest_stickout.is_some() {"job"} else {"auto"}},
+        "maxStickout":{"value":library["max_stickout_mm"],"source":if job.tools.max_stickout.is_some() {"job"} else {"auto"}},
         "plasticFinish":{"value":library["plastic_finish"],"source":if job.prefs.plastic_finish.is_some() {"job"} else {"auto"}},
         "stock":{"value":job.stock,"source":"job","result":geometry["stock_result"]},
+        "workholding":{"value":workholding,"source":workholding_source},
         "wcs":{"value":job.post_options.work_offset.or(job.wcs).map(|wcs| wcs.code()),
             "source":if job.wcs.is_some() || job.post_options.work_offset.is_some() {"job"} else {"auto"}},
         "origin":{"value":job.origin,"source":if job.origin.is_some() {"job"} else {"auto"}},
@@ -574,6 +616,10 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     });
     library["retract_mm"] = json!(job.post_options.retract_mm);
     library["safe_z_mm"] = json!(job.post_options.safe_z_mm);
+    {
+        let _timing = timing::stage("floor rest planning");
+        job::split_floor_regions(&mut geometry, &library)?;
+    }
     let (native_jobs, notes, mut calculated) = {
         let _timing = timing::stage("feeds and operation preparation");
         job::jobs(&geometry, &library)?
@@ -690,6 +736,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
                         region.remove("positions");
                         region.remove("indices");
                         region.remove("face_ranges");
+                        region.remove("floor_rest_region");
                     }
                     details.push(detail);
                     region_values.push(values);
@@ -973,7 +1020,7 @@ fn normalize_operations(
                 .ok_or("invalid setup ID")?
                 .clone()
         };
-        setup.fixture = setup.fixture.or(job.default_setup_fixture);
+        let (workholding, source) = job.workholding_setting(Some(&setup));
         let offset_override = settings::setup_offset_override(job, setup_index == 0);
         let offset_source = if offset_override.is_some() || !setup.work_offset.is_empty() {
             "job"
@@ -998,7 +1045,8 @@ fn normalize_operations(
         document["work_offset"] = json!(setup.work_offset);
         document["work_offset_number"] = json!(setup.offset_number()?);
         document["work_offset_source"] = json!(offset_source);
-        fixtures::resolve(document, &job.fixtures, setup.fixture, part)?;
+        document["workholding"] = json!({"value":workholding,"source":source});
+        fixtures::resolve(document, &job.fixtures, Some(workholding.into()), part)?;
         let frame = GeometryFrame {
             side: setup.side.clone(),
             origin_model: serde_json::from_value(document["origin_model"].clone())

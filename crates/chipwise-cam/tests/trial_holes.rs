@@ -1,12 +1,20 @@
 use camlib::motion::{DrillCycle, Event};
-use chipwise_cam::{Job, Planner, analyse_step, cutting, plan};
+use chipwise_cam::{Job, Planned, Planner, analyse_step, cutting, plan};
 use chipwise_gcode::contract::{MachineConfig, Severity};
 use serde_json::json;
+use std::sync::OnceLock;
+
+fn bracket_plan() -> &'static Planned {
+    static PLANNED: OnceLock<Planned> = OnceLock::new();
+    PLANNED.get_or_init(|| {
+        let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
+        plan(&part, Job::default()).unwrap()
+    })
+}
 
 #[test]
 fn bracket_blind_m5_holes_are_drilled_and_tapped_and_deep_drills_retract_rapidly() {
-    let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
-    let planned = plan(&part, Job::default()).unwrap();
+    let planned = bracket_plan();
     let top = planned.plan["setups"]
         .as_array()
         .unwrap()
@@ -58,10 +66,14 @@ fn bracket_blind_m5_holes_are_drilled_and_tapped_and_deep_drills_retract_rapidly
     assert_eq!(m5_params["peck_mm"]["source"], "calc");
     assert_eq!(m5_params["peck_mm"]["value"], 0.0);
     assert_eq!(m5_params["cycle"]["value"], "G81");
+    assert_eq!(m5_params["r_plane_z_mm"]["value"], -9.0);
     let deep_params = &job_op(deep_through).params;
     assert_eq!(deep_params["peck_mm"]["source"], "calc");
     assert_eq!(deep_params["peck_mm"]["value"], 9.0);
     assert_eq!(deep_params["cycle"]["value"], "G83");
+    let deep_r = deep_through["top_z"].as_f64().unwrap() + 2.;
+    assert_eq!(deep_params["r_plane_z_mm"]["value"], deep_r);
+    assert_eq!(job_op(tap).params["r_plane_z_mm"]["value"], -9.0);
     assert!(deep_params["drill_depth_mm"]["value"].as_f64().unwrap() > 27.);
     for geometry in [spot, m5_pilots, deep_through, tap] {
         let outcome = planned
@@ -81,6 +93,24 @@ fn bracket_blind_m5_holes_are_drilled_and_tapped_and_deep_drills_retract_rapidly
         .unwrap()
         .post(&top_program.program, &planned.effective_post_options)
         .unwrap();
+    assert!(
+        posted
+            .text
+            .lines()
+            .any(|line| line.contains("G99 G81") && line.contains(" R-9 "))
+    );
+    assert!(
+        posted
+            .text
+            .lines()
+            .any(|line| line.contains("G99 G83") && line.contains(&format!(" R{deep_r} ")))
+    );
+    assert!(
+        posted
+            .text
+            .lines()
+            .any(|line| line.contains("G84 ") && line.contains(" R-9 "))
+    );
     let program = chipwise_gcode::linuxcnc::interpret(
         &posted.text,
         &MachineConfig {
@@ -129,10 +159,7 @@ fn bracket_blind_m5_holes_are_drilled_and_tapped_and_deep_drills_retract_rapidly
         3
     );
     for segment in tap_feeds {
-        assert_eq!(
-            segment.feed_mm_min,
-            Some((segment.spindle_rpm * 0.8).round())
-        );
+        assert_eq!(segment.feed_mm_min, Some(segment.spindle_rpm * 0.8));
     }
 
     for center in deep_through["centers"].as_array().unwrap() {
@@ -151,10 +178,15 @@ fn bracket_blind_m5_holes_are_drilled_and_tapped_and_deep_drills_retract_rapidly
             .filter(|s| s.start_work[..2] == [x, y] && s.end_work[..2] == [x, y])
             .collect();
         assert!(vertical.iter().filter(|s| s.is_feed()).count() > 1);
+        let first_peck = vertical.iter().find(|segment| segment.is_feed()).unwrap();
+        assert_eq!(
+            (first_peck.start_work[2], first_peck.end_work[2]),
+            (deep_r, deep_r - 9.)
+        );
         assert!(
             vertical
                 .iter()
-                .any(|s| s.start_work[2] < 0. && s.end_work[2] == 2.)
+                .any(|s| s.start_work[2] < 0. && s.end_work[2] == deep_r)
         );
         assert!(
             vertical
@@ -163,6 +195,36 @@ fn bracket_blind_m5_holes_are_drilled_and_tapped_and_deep_drills_retract_rapidly
                 .all(|s| s.is_rapid())
         );
     }
+}
+
+#[test]
+fn bracket_tap_is_labelled_by_thread_size_and_pitch() {
+    let planned = bracket_plan();
+    let tap = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.kind == "tap")
+        .unwrap();
+    assert!(tap.name.contains("Tap M5x0.8"), "{}", tap.name);
+    let top = planned
+        .programs
+        .iter()
+        .find(|setup| setup.setup == "top")
+        .unwrap();
+    let posted = top.posted.as_ref().unwrap();
+    assert!(
+        posted
+            .text
+            .lines()
+            .any(|line| line.contains("D5 mm M5x0.8 tap") && line.contains("stickout"))
+    );
+    assert!(
+        !posted
+            .text
+            .lines()
+            .any(|line| line.contains("D4.2 mm") && line.contains(" tap"))
+    );
 }
 
 #[test]

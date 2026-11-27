@@ -111,6 +111,12 @@ impl ProgramVerification {
                             sweep_rad,
                             ..
                         } => {
+                            // Bounded chordal lowering can round every chord
+                            // to the same position. The controller drops each
+                            // stationary linear block from its motion stream.
+                            if source_line.is_some_and(|line| line.stationary) {
+                                continue;
+                            }
                             let plane = match plane {
                                 CamPlane::Xy => Plane::Xy,
                                 CamPlane::Xz => Plane::Zx,

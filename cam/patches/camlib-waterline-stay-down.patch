@@ -1,0 +1,489 @@
+diff --git a/src/profiles.rs b/src/profiles.rs
+--- a/src/profiles.rs
++++ b/src/profiles.rs
+@@ -55,5 +55,7 @@
+ enum Phase {
+     Lift,
++    Link,
+     Approach,
++    Resume,
+     Entry,
+     EntryRamp,
+@@ -100,4 +102,7 @@
+     pub skipped_entries: usize,
+     entry_ramp: std::vec::IntoIter<crate::motion::Curve>,
++    stay_down_at_end: bool,
++    level_entries: Option<Vec<Option<crate::motion::Vec3>>>,
++    pub cut_starts: Vec<crate::motion::Vec3>,
+ }
+ pub(crate) enum EntryRamp<T> {
+@@ -359,5 +364,19 @@
+             skipped_entries: 0,
+             entry_ramp: Vec::new().into_iter(),
+-        }
++            stay_down_at_end: false,
++            level_entries: None,
++            cut_starts: Vec::new(),
++        }
++    }
++    /// The caller certifies the link to the first loop at the current height.
++    pub fn link_at_current_height(&mut self) {
++        self.phase = Phase::Link;
++    }
++    /// Re-enter at a committed cut start from the preceding level.
++    pub fn set_level_entries(&mut self, entries: Vec<Option<crate::motion::Vec3>>) {
++        self.level_entries = Some(entries);
++    }
++    pub fn stay_down_at_end(&mut self) {
++        self.stay_down_at_end = true;
+     }
+     /// The stretches of a loop at depth z the limits block, as arc-length
+@@ -487,6 +506,13 @@
+         let mut spans = Vec::new();
+         let mut length = 0.;
+-        let max_length = 8. * radius;
+         let tolerance = self.settings.tolerance;
++        let ramp_gradient = 3_f64.to_radians().tan();
++        let mut max_length: f64 = 8. * radius;
++        if self.position[2] < self.settings.heights.feed {
++            // A linked level only needs to descend by the local stepdown.
++            // Use the shortest prefix that allows one out-and-back ramp.
++            let descent = self.position[2] - depth;
++            max_length = max_length.min((descent / (2. * ramp_gradient)).max(2. * tolerance));
++        }
+         let mut min = [x, y];
+         let mut max = min;
+@@ -515,5 +541,5 @@
+             .ok_or("finish ramp has no stock envelope")?;
+         let start_z = (top + tolerance).min(self.position[2]);
+-        let rounds = ((start_z - depth) / (2. * length * 3_f64.to_radians().tan()))
++        let rounds = ((start_z - depth) / (2. * length * ramp_gradient))
+             .ceil()
+             .max(1.) as usize;
+@@ -590,6 +616,18 @@
+             };
+             let first = self.loops[self.ring][0].curve(entry_z).start();
++            let resume = self
++                .level_entries
++                .as_ref()
++                .and_then(|entries| entries[self.ring]);
+             let s = &self.settings;
+             let (curve, kind, next) = match self.phase {
++                Phase::Lift if self.position[2] < s.heights.feed => (
++                    Curve::Line {
++                        start: self.position,
++                        end: [self.position[0], self.position[1], s.heights.feed],
++                    },
++                    MoveKind::Retract,
++                    Phase::Lift,
++                ),
+                 Phase::Lift => (
+                     Curve::Line {
+@@ -600,8 +638,17 @@
+                     Phase::Approach,
+                 ),
++                Phase::Link => (
++                    Curve::Line {
++                        start: self.position,
++                        end: [first[0], first[1], self.position[2]],
++                    },
++                    MoveKind::Lead,
++                    Phase::Entry,
++                ),
+                 Phase::Approach => {
+                     // Travel at the current rapid height (clearance before the
+                     // first pass, the retract height between passes).
+-                    let mut end = lead_point(&self.loops[self.ring], z, s.lead_in, false);
++                    let mut end = resume
++                        .unwrap_or_else(|| lead_point(&self.loops[self.ring], z, s.lead_in, false));
+                     end[2] = self.position[2];
+                     (
+@@ -620,5 +667,17 @@
+                     },
+                     MoveKind::Rapid,
+-                    Phase::Entry,
++                    if resume.is_some() {
++                        Phase::Resume
++                    } else {
++                        Phase::Entry
++                    },
++                ),
++                Phase::Resume => (
++                    Curve::Line {
++                        start: self.position,
++                        end: resume.ok_or("missing prior-level entry")?,
++                    },
++                    MoveKind::Plunge,
++                    Phase::Link,
+                 ),
+                 Phase::Entry => {
+@@ -689,4 +748,12 @@
+                     Phase::Retract,
+                 ),
++                Phase::Retract
++                    if self.stay_down_at_end
++                        && self.ring + 1 == self.loops.len()
++                        && self.pass + 1 == self.passes =>
++                {
++                    self.phase = Phase::Done;
++                    continue;
++                }
+                 Phase::Retract => (
+                     Curve::Line {
+@@ -767,4 +834,7 @@
+             }
+             if phase == Phase::Cut {
++                if self.edge == 0 && self.level_entries.is_some() {
++                    self.cut_starts.push(first);
++                }
+                 self.edge += 1;
+                 self.cuts += 1;
+diff --git a/src/waterline.rs b/src/waterline.rs
+--- a/src/waterline.rs
++++ b/src/waterline.rs
+@@ -4,5 +4,5 @@
+     Point,
+     finishing::{FinishingStockTop, StockCeiling},
+-    motion::{Coolant, Motion, MoveKind, Vec3},
++    motion::{Coolant, Curve, Motion, MoveKind, Vec3},
+     pocket::{ResidualStatus, Stroke},
+     profiles::{ProfileDepths, ProfileMotion, ProfileSettings},
+@@ -577,5 +577,5 @@
+     pub slope_to_deg: f64,
+     /// Rapid travel height between contours of a level (absolute Z).
+-    /// Default: clearance. Each level still ends at clearance.
++    /// Default: clearance. Unlinked contours use this height between passes.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub retract_z_mm: Option<f64>,
+@@ -591,6 +591,6 @@
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub ramp: bool,
+-    /// Ramp along the contour whenever the current stock prevents a clear
+-    /// vertical entry to cutting height.
++    /// Ramp along the contour when stock prevents a clear vertical entry.
++    /// Link from the preceding level when its nearby transition is clear.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub ramp_entry: bool,
+@@ -677,4 +677,6 @@
+     #[serde(skip_serializing_if = "crate::profiles::no_skipped_entries")]
+     pub skipped_entries: usize,
++    pub linked_levels: usize,
++    pub resumed_contours: usize,
+     pub requested_bottom_z_mm: f64,
+     pub last_level_z_mm: Option<f64>,
+@@ -688,4 +690,16 @@
+     pub surface_completion: &'static str,
+ }
++struct FlatLinkClearance {
++    index: crate::flat::Index,
++    seen: Vec<u32>,
++    stamp: u32,
++    corner: f64,
++}
++struct LevelLink {
++    distance: f64,
++    start: Vec3,
++    ring: usize,
++    edge: usize,
++}
+ pub struct WaterlinePlan {
+     /// Flat or bull-nose end mill: its levels are offsets of the part's
+@@ -693,4 +707,6 @@
+     flat_mesh: Option<crate::surface::SurfaceMesh>,
+     flat_corner: f64,
++    flat_link: Option<FlatLinkClearance>,
++    previous_cut_starts: Vec<Vec3>,
+     op: WaterlineOperation,
+     spec: StockSpec,
+@@ -936,4 +952,15 @@
+             return Err("waterline target exceeds initial stock top".into());
+         }
++        let flat_link = if op.ramp_entry && !op.ramp && flat_mesh.is_some() {
++            let index = crate::flat::Index::new(&op.surface, op.floor_z_mm, radius, cancel)?;
++            Some(FlatLinkClearance {
++                seen: vec![0; index.len()],
++                index,
++                stamp: 0,
++                corner: flat_corner,
++            })
++        } else {
++            None
++        };
+         let report = WaterlineReport {
+             stock_top: None,
+@@ -949,4 +976,6 @@
+             loops_completed: 0,
+             skipped_entries: 0,
++            linked_levels: 0,
++            resumed_contours: 0,
+             requested_bottom_z_mm: op.bottom_z_mm,
+             last_level_z_mm: None,
+@@ -989,4 +1018,6 @@
+             flat_mesh,
+             flat_corner,
++            flat_link,
++            previous_cut_starts: Vec::new(),
+         })
+     }
+@@ -1101,4 +1132,5 @@
+                 self.finished_loops += profile.closed_loops;
+                 self.report.skipped_entries += profile.skipped_entries;
++                self.previous_cut_starts = std::mem::take(&mut profile.cut_starts);
+                 self.profile = None;
+                 self.level += 1;
+@@ -1106,4 +1138,39 @@
+             }
+             if self.level == self.report.levels {
++                // Empty trailing levels can leave the tool at the most recent
++                // cut height. Finish with the same two stages as a profile.
++                let settings = self.op.settings();
++                if self.position[2] < settings.heights.clearance {
++                    let start = self.position;
++                    let mut end = start;
++                    let feed_retract = start[2] < settings.heights.feed;
++                    end[2] = if feed_retract {
++                        settings.heights.feed
++                    } else {
++                        settings.heights.clearance
++                    };
++                    let curve = Curve::Line { start, end };
++                    if let Some(limits) = &self.region_limits
++                        && !limits.allows_curve(&curve, false)?
++                    {
++                        return Err("the final waterline retract enters an avoid area".into());
++                    }
++                    let motion = Motion {
++                        id: self.next_id,
++                        operation: self.op.id.clone(),
++                        tool: self.op.tool.clone(),
++                        kind: if feed_retract {
++                            MoveKind::Retract
++                        } else {
++                            MoveKind::Rapid
++                        },
++                        curve,
++                        feed_mm_min: feed_retract.then_some(settings.feed),
++                    };
++                    self.position = end;
++                    self.next_id += 1;
++                    self.expected_generation = Some(stock.generation() + 1);
++                    return Ok(Some(motion));
++                }
+                 self.drained = true;
+                 return Ok(None);
+@@ -1134,24 +1201,5 @@
+                     continue;
+                 }
+-                let (ramp_from, passes) = self.ramp_setup();
+-                let mut profile = ProfileMotion::new(
+-                    self.op.settings(),
+-                    &self.spec,
+-                    self.position,
+-                    loops,
+-                    ProfileDepths::Fixed { z },
+-                    passes,
+-                    self.next_id,
+-                );
+-                profile.ramp_from = ramp_from;
+-                profile.entry_radius = self.op.ramp_entry.then_some(self.radius);
+-                if let Some(limits) = self.op.limits.as_ref().filter(|l| !l.is_empty()) {
+-                    profile.limits = Some(crate::limits::PreparedLimits::new(
+-                        limits,
+-                        self.radius,
+-                        self.op.tolerance_mm,
+-                    )?);
+-                }
+-                self.profile = Some(profile);
++                self.profile = Some(self.level_profile(loops, z, cancel)?);
+                 continue;
+             }
+@@ -1252,19 +1300,174 @@
+                 continue;
+             }
+-            let (ramp_from, passes) = self.ramp_setup();
+-            let mut profile = ProfileMotion::new(
+-                self.op.settings(),
+-                &self.spec,
+-                self.position,
+-                loops,
+-                ProfileDepths::Fixed { z },
+-                passes,
+-                self.next_id,
+-            );
+-            profile.ramp_from = ramp_from;
+-            profile.entry_radius = self.op.ramp_entry.then_some(self.radius);
+-            self.profile = Some(profile);
+-        }
+-    }
++            self.profile = Some(self.level_profile(loops, z, cancel)?);
++        }
++    }
++
++    fn level_profile(
++        &mut self,
++        mut loops: Vec<Vec<Stroke>>,
++        z: f64,
++        cancel: &impl CancelSignal,
++    ) -> Result<ProfileMotion, String> {
++        let (ramp_from, passes) = self.ramp_setup();
++        let link_enabled = self.op.ramp_entry && !self.op.ramp;
++        let stepdown = self.op.stepdown_mm + self.op.tolerance_mm;
++        let adjacent = |point: &Vec3| point[2] > z && point[2] - z <= stepdown;
++        let direct =
++            if link_enabled && self.position[2] <= self.op.top_z_mm && adjacent(&self.position) {
++                self.find_level_link(&[self.position], &loops, cancel)?
++            } else {
++                None
++            };
++        if let Some(link) = &direct {
++            loops[link.ring].rotate_left(link.edge);
++            loops.swap(0, link.ring);
++        }
++        let entries = if link_enabled {
++            let prior: Vec<_> = self
++                .previous_cut_starts
++                .iter()
++                .copied()
++                .filter(adjacent)
++                .collect();
++            let mut entries = Vec::with_capacity(loops.len());
++            for (ring, strokes) in loops.iter_mut().enumerate() {
++                // A disconnected contour needs a retraction and approach, but
++                // can descend over its previous cut instead of ramping from
++                // the overall stock ceiling.
++                let resume = if ring == 0 && direct.is_some() {
++                    None
++                } else {
++                    self.find_level_link(&prior, std::slice::from_ref(strokes), cancel)?
++                };
++                if let Some(link) = resume {
++                    strokes.rotate_left(link.edge);
++                    self.report.resumed_contours += 1;
++                    entries.push(Some(link.start));
++                } else {
++                    entries.push(None);
++                }
++            }
++            Some(entries)
++        } else {
++            None
++        };
++        let mut profile = ProfileMotion::new(
++            self.op.settings(),
++            &self.spec,
++            self.position,
++            loops,
++            ProfileDepths::Fixed { z },
++            passes,
++            self.next_id,
++        );
++        profile.ramp_from = ramp_from;
++        profile.entry_radius = self.op.ramp_entry.then_some(self.radius);
++        if let Some(limits) = self.op.limits.as_ref().filter(|l| !l.is_empty()) {
++            profile.limits = Some(crate::limits::PreparedLimits::new(
++                limits,
++                self.radius,
++                self.op.tolerance_mm,
++            )?);
++        }
++        if let Some(entries) = entries {
++            profile.set_level_entries(entries);
++        }
++        if direct.is_some() {
++            self.report.linked_levels += 1;
++            profile.link_at_current_height();
++        }
++        if link_enabled && self.level + 1 < self.report.levels {
++            profile.stay_down_at_end();
++        }
++        Ok(profile)
++    }
++
++    /// Pick a nearby point on this level at the height of the previous cut.
++    /// A contour is proven at its own Z and remains clear above it. The
++    /// intervening chord needs an independent continuous clearance proof.
++    fn find_level_link(
++        &mut self,
++        starts: &[Vec3],
++        loops: &[Vec<Stroke>],
++        cancel: &impl CancelSignal,
++    ) -> Result<Option<LevelLink>, String> {
++        const MAX_LINK_CANDIDATES: usize = 16;
++        let mut candidates: Vec<LevelLink> = Vec::with_capacity(MAX_LINK_CANDIDATES);
++        for &start in starts {
++            for (ring, strokes) in loops.iter().enumerate() {
++                cancelled(cancel)?;
++                let closed = strokes[0].a == strokes.last().unwrap().b;
++                let entries = if closed { &strokes[..] } else { &strokes[..1] };
++                for (edge, stroke) in entries.iter().enumerate() {
++                    let distance = (stroke.a[0] - start[0]).hypot(stroke.a[1] - start[1]);
++                    if distance > 4. * self.radius || (distance > 0. && distance < 1e-9) {
++                        continue;
++                    }
++                    let insert =
++                        candidates.partition_point(|candidate| candidate.distance <= distance);
++                    if insert < MAX_LINK_CANDIDATES {
++                        if candidates.len() == MAX_LINK_CANDIDATES {
++                            candidates.pop();
++                        }
++                        candidates.insert(
++                            insert,
++                            LevelLink {
++                                distance,
++                                start,
++                                ring,
++                                edge,
++                            },
++                        );
++                    }
++                }
++            }
++        }
++        for link in candidates {
++            cancelled(cancel)?;
++            let start = link.start;
++            let [x, y] = loops[link.ring][link.edge].a;
++            let end = [x, y, start[2]];
++            let curve = Curve::Line { start, end };
++            if let Some(limits) = &self.region_limits
++                && start != end
++                && !limits.allows_curve(&curve, true)?
++            {
++                continue;
++            }
++            let clear = if let Some(flat) = &mut self.flat_link {
++                let lift = self.protected - self.radius;
++                let corner = if flat.corner == 0. {
++                    0.
++                } else {
++                    flat.corner - self.inflated + self.protected
++                };
++                flat.index.bull_chord_clear(
++                    start,
++                    end,
++                    self.protected,
++                    corner,
++                    lift,
++                    &mut flat.seen,
++                    &mut flat.stamp,
++                    &mut self.report.work.distance_tests,
++                )
++            } else {
++                let center = |[x, y, z]: Vec3| [x, y, z + self.radius];
++                self.surface.segment_clear(
++                    center(start),
++                    center(end),
++                    self.protected,
++                    &mut self.report.work,
++                    cancel,
++                )?
++            };
++            if clear {
++                return Ok(Some(link));
++            }
++        }
++        Ok(None)
++    }
++
+     /// Ramp: the current level descends from the one above (none for the
+     /// first level); the lowest level is cut once more flat.

@@ -1,5 +1,7 @@
 //! Operation preferences and effective settings shared by job JSON and lowering.
-use chipwise_feeds::surface_finish::{FinishSurface, RaRequest, RaToolGeometry, stepover_for_ra};
+use chipwise_feeds::surface_finish::{
+    FinishSurface, RaRequest, RaToolGeometry, feed_per_tooth_for_ra, stepover_for_ra,
+};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Map, Value, json};
 
@@ -230,6 +232,14 @@ pub(crate) fn specialized(key: &str) -> bool {
             | "finish_strategy"
             | "floor_z_mm"
             | "tabs"
+            | "breakthrough_mm"
+            | "tap_mode"
+            | "lead_in_type"
+            | "lead_in_mm"
+            | "lead_out_type"
+            | "lead_out_mm"
+            | "start_point"
+            | "containment"
             | "width_mm"
             | "angle_deg"
     )
@@ -319,7 +329,7 @@ pub(crate) fn apply_ra(
         .ok_or("surface_finish_ra must be a number in micrometres")?;
     let diameter_mm = tool["diameter"].as_f64().ok_or("tool needs a diameter")?;
     let flutes = tool["flutes"].as_u64().unwrap_or(3) as i32;
-    let result = stepover_for_ra(&RaRequest {
+    let request = RaRequest {
         target_ra_um,
         tool: RaToolGeometry {
             diameter_mm,
@@ -329,9 +339,26 @@ pub(crate) fn apply_ra(
         },
         surface,
         real_world_factor: None,
-    })
+    };
+    let result = if request.surface == FinishSurface::Freeform {
+        stepover_for_ra(&request)
+    } else {
+        feed_per_tooth_for_ra(&request)
+    }
     .map_err(|error| error.to_string())?;
     settings.set("surface_finish_ra", target.clone(), "override");
+    if let Some(limit) = result.stepover_mm {
+        let key = if calculated["operation_kind"] == "waterline" {
+            "stepdown_mm"
+        } else {
+            "stepover_mm"
+        };
+        if wanted[key].as_f64().is_some_and(|width| width > limit) {
+            return Err(format!(
+                "{key} exceeds the Ra-limited spacing of {limit:.3} mm"
+            ));
+        }
+    }
     if let Some(default) = calculated["stepover_mm"].as_f64() {
         // Flat-tip tools have no predicted transverse scallop. Keep the
         // calculator's finish stepover and cap feed marks independently.
@@ -343,11 +370,35 @@ pub(crate) fn apply_ra(
     }
     if let (Some(feed), Some(rpm)) = (
         calculated["feed_mm_min"].as_f64(),
-        calculated["spindle_rpm"].as_f64(),
+        wanted["spindle_rpm"]
+            .as_f64()
+            .or_else(|| calculated["spindle_rpm"].as_f64()),
     ) {
-        calculated["feed_mm_min"] =
-            json!(feed.min(result.max_feed_per_tooth_mm * rpm * f64::from(flutes)));
+        let limit = result.max_feed_per_tooth_mm * rpm * f64::from(flutes);
+        if wanted["feed_mm_min"]
+            .as_f64()
+            .is_some_and(|feed| feed > limit)
+        {
+            return Err(format!(
+                "feed_mm_min exceeds the Ra-limited feed of {limit:.2} mm/min"
+            ));
+        }
+        calculated["feed_mm_min"] = json!(feed.min(limit));
     }
     calculated["surface_finish"] = json!(result);
+    let tool_id = tool["id"].as_str().unwrap_or("the selected cutter");
+    let explanation = format!(
+        "Kept {tool_id} for the Ra target. Cutter selection follows the geometry and finish strategy."
+    );
+    calculated["surface_finish"]["tool_selection"] = json!(explanation);
+    if let Some(notes) = calculated["notes"].as_array_mut() {
+        notes.push(json!(explanation));
+    }
+    if let Some(explanations) = calculated["explanations"].as_array_mut() {
+        explanations.push(json!({
+            "field":"tool", "value":diameter_mm, "unit":"mm",
+            "limited_by":"ra_target", "text":explanation, "source":"calc"
+        }));
+    }
     Ok(())
 }

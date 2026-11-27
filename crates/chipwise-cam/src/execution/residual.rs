@@ -106,6 +106,7 @@ pub(super) struct Intent {
     held_to: Option<f64>,
     opposite_exterior: Option<(f64, f64)>,
     deferred: Vec<Deferred>,
+    thread_sweeps: Vec<super::thread_stock::Sweep>,
 }
 
 struct Deferred {
@@ -209,6 +210,15 @@ impl Intent {
         let Some(design) = design else { return };
         let id = operation.id();
         let cuts = || motions.iter().filter(|motion| motion.kind == MoveKind::Cut);
+        if let Operation::ThreadMill(thread) = operation
+            && thread.internal
+            && matches!(design["kind"].as_str(), Some("tap" | "thread"))
+            && let Some(tool) = manifest.tools.iter().find(|tool| tool.id == thread.tool)
+        {
+            self.thread_sweeps.push(super::thread_stock::Sweep::new(
+                thread, tool, motions, manifest.sweep,
+            ));
+        }
         if let Some(limit) = calculated
             .get(id)
             .and_then(|details| details.get("reachLimit"))
@@ -286,8 +296,8 @@ impl Intent {
         if let Operation::Drilling(drill) = operation
             && let Some(details) = calculated.get(id)
             && let (Some(tip), Some(open), Some(diameter)) = (
-                details["unreachableFlatBottom"]["tipZ"].as_f64(),
-                details["unreachableFlatBottom"]["openZ"].as_f64(),
+                details["flatBottomCleanup"]["tipZ"].as_f64(),
+                details["flatBottomCleanup"]["openZ"].as_f64(),
                 design["diameter"].as_f64(),
             )
         {
@@ -308,11 +318,28 @@ impl Intent {
                 {
                     continue;
                 }
+                let mut fix = json!({"kind":"bore", "after":id, "targets":{"features":[feature]}});
+                let text = if let Some(tool) = details["flatBottomCleanup"]["tool"].as_str() {
+                    fix["toolId"] = json!(tool);
+                    format!(
+                        "Ø{diameter} mm blind bore floor retains drill-tip stock. Add a helical floor cleanup with {tool}."
+                    )
+                } else {
+                    format!(
+                        "Ø{diameter} mm blind bore floor retains drill-tip stock. Add a longer small flat end mill for helical cleanup."
+                    )
+                };
                 self.deferred.push(Deferred {
-                    owner:id.into(), feature:feature.into(),
-                    text:format!("Ø{diameter} mm blind bore floor needs a longer small end mill. The drill leaves its point allowance."),
-                    fix:json!({"kind":"drill", "targets":{"features":[feature]}}),
-                    area:DeferredArea::DrillTip(Bore { center, radius:diameter / 2., top:open, bottom:tip }),
+                    owner: id.into(),
+                    feature: feature.into(),
+                    text,
+                    fix,
+                    area: DeferredArea::DrillTip(Bore {
+                        center,
+                        radius: diameter / 2.,
+                        top: open,
+                        bottom: tip,
+                    }),
                 });
             }
         }
@@ -417,6 +444,22 @@ impl Intent {
                     })
                 }));
         }
+    }
+
+    pub(super) fn thread_allowances(
+        &self,
+        stock: &Stock,
+        cancel: &impl camlib::stock::CancelSignal,
+    ) -> Result<Vec<super::thread_stock::Allowance>, String> {
+        if self.thread_sweeps.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Sweep on an uncut copy to isolate these intentional cuts from any
+        // material removed by other operations in the same cells.
+        let blank = Stock::new(stock.spec().clone())?;
+        self.thread_sweeps.iter().map(|sweep| {
+            sweep.prepare(&blank, cancel).map_err(|error| format!("Thread sweep allowance could not be certified: {error}"))
+        }).collect()
     }
 
     fn permits(&self, finding: &Finding) -> bool {
@@ -772,7 +815,10 @@ impl Review {
             let area = cell
                 .deferred_area
                 .map(|index| &intent.deferred[index.get() - 1]);
-            let description = area.map_or("Unaddressed stock", |area| area.text.as_str());
+            let description = area.map_or(
+                "Unaddressed stock above tolerance. Add a finishing or rest pass for this region",
+                |area| area.text.as_str(),
+            );
             let owner = area.map_or("", |area| area.owner.as_str());
             let message =
                 crate::problems::stock_region_message(description, None, point, size, region.depth);
@@ -788,13 +834,13 @@ impl Review {
             finding["regionDescription"] = json!(description);
             finding["regionSize"] = json!(size.map(|value| (value * 1000.).round() / 1000.));
             finding["residualCells"] = json!(region.cells);
+            finding["severity"] = json!("warning");
             if let Some(area) = area {
                 let mut patch = area.fix.clone();
                 patch["setup"] = setup.clone();
                 finding["fix"] = json!({"label":"Add op", "patch":patch});
                 finding["feature"] = json!(area.feature);
             } else {
-                finding["severity"] = json!("warning");
                 finding["blocksPost"] = json!(true);
                 finding["stockReview"] = json!(review);
             }
