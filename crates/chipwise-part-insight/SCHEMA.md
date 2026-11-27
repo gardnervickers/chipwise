@@ -1,0 +1,40 @@
+# Chipwise Part Insight v1
+
+[Report JSON Schema](schema/report.v1.json) · [Diff JSON Schema](schema/diff.v1.json)
+
+The Rust library exports `report_file`, `report_bytes`, `report_loaded`, `diff`, and plain-text renderers. The CLI accepts one STEP part per import. A STEP assembly with several distinct definitions requires the caller to choose one using Specify-core and pass it to `report_loaded`. A single definition with multiple solids can be reported, with a finding to confirm the job bodies.
+
+```sh
+chipwise-insight report cam/samples/bracket.step --tools cam/samples/insight/tools.json --json bracket.json --text
+chipwise-insight diff cam/samples/bracket.step cam/samples/insight/bracket-revB.step --json bracket-diff.json --text
+```
+
+Without `--json` and `--text`, JSON goes to stdout. With both flags, JSON goes to the named file and text goes to stdout. Successful generation of a report returns status 0 even when the report has blockers. Unreadable input, bad options, and import errors return a nonzero exit status. Change the wall and floor warning thresholds through `Options` or `--thin-wall-mm` and `--thin-floor-mm`. The defaults are 3 mm and 2 mm.
+
+The pinned geometry engine currently needs a Rust compiler newer than this checkout's Nix shell default. Rust 1.98 was used for the build and workspace tests. When the phase-one vendored geometry source is present on the integration branch, use both of its matching Specify-core and haecceity paths and regenerate the workspace lockfile.
+
+## Common fields
+
+Both objects carry `schema_version: 1`. Coordinates are in the STEP part's own frame and lengths are in mm. Areas, volumes, angles, and ratios are in mm², mm³, degrees, and unitless values respectively. Output measurements are rounded to 0.001 in their stated units. The conversion factor retains its precision. `null` means unavailable or inapplicable. `face_ids` and `edge_id` are zero-based indices from the loaded geometry, local to each import. A location with empty face IDs is part-wide. Positions show the area centroid, opening, or witness point described by the corresponding method. The confidence label indicates direct or recognised B-rep evidence (`high`), a mesh or geometry inference (`medium`), or a shop heuristic (`low`).
+
+## Report
+
+| Section | Contents and interpretation |
+| --- | --- |
+| `summary`, `findings` | A verdict and three to five shop-floor sentences. The structured findings carry a stable code, severity, and evidence. Invalid units or topology, failed face tessellation, failed feature recognition, and missing specified tooling can block planning. Warnings cover thin sections, geometry quality, and incomplete approach or fit evidence. |
+| `health` | Source length declaration and conversion, exact kernel bounds, integrated volume when the solid and scale check pass, solid count, edge-use topology, small face areas, and short edge polylines. The pinned reader uses a single file-level length factor, so separate length declarations require scale review. Two box spans within 0.025 mm of quarter-inch multiples raise a scale check for millimetre STEP files. Planar trim faults and crossings between non-adjacent tessellated faces can reveal self-intersections. Coplanar overlaps, self-crossings within one face, and defects below tessellation resolution may escape that check. |
+| `corners` | Up to five smallest finite concave radii in each list. A vertical corner runs along the relevant approach. A floor fillet is a blend across the cutter axis. Twice the radius is a conservative diameter limit for full cleanup. Recogniser thresholds and unresolved surfaces can hide small blends. |
+| `deepest_pocket` | The greatest measured axial depth of a recognised pocket or floored slot. Width is the smaller principal opening span, and the ratio is depth divided by that span. Island bosses and irregular gaps can restrict the real clearance inside that span. An enclosed-floor check measures pockets the upstream inventory misses. |
+| `thickness` | Two sampled local minima from inward rays to the first opposing mesh face. A floor is a recognised recess or blind-bore floor. Curved sections, shallow angles, coarse tessellation, and tight local minima may bias the readings. |
+| `holes` | Groups match rounded bore diameter, bore depth, directed axis, end, opening details, and thread evidence. Depth is the narrow cylinder below steps. The axis points from the reported gauge into the part. A shallow wide flat-bottom bore can appear as a circular pocket. Recognised steps, seats, and small coaxial edge breaks carry their own size and depth. The pinned recogniser can lose asymmetric mouth detail on interrupted or compound bores. Diameter matches provide metric coarse tap-drill or low-confidence nominal-major guesses. Internal thread PMI can strengthen the classification. Near-nominal holes flag a drawing check for reaming or fit. Thread pitch, class, tapping depth, and final fit require drawing confirmation. |
+| `reachability` | Percent of the tessellated area with a clear outward ray in each of six cardinal directions, plus face IDs with full or partial sampled coverage. A face in `undercut_faces` had no clear sample in any of the six. Faces that failed tessellation appear in `unevaluated_face_ids`. This is line-of-sight at zero cutter radius with tangent side cutting allowed. |
+| `setup` | Ranking combines reach (45%), flat seating area at the opposite box extreme (20%), and accessible primary feature count (35%). The next setup is selected for additional features. `flip_needed` marks an opposite-side setup. The estimates cover part geometry and can guide fixturing and verification. |
+| `features`, `tool_fits` | Measured pockets, slots, corners, floor fillets, holes, chamfers, and curved finish regions, with candidate cutter IDs and a preferred pick. Pocket and slot checks use width and twice the known corner radius. The tool needs published reach, with flute, neck and shank dimensions checked when supplied. A drilled bore needs a matching drill and enough reach through its stack. Counterbores and seats list their own cutter candidates. Ball and bull tools are eligible for curved finishing. Unknown radii, approach or specification can require a check. This is a cutter-envelope estimate. Stock, fixture and holder collisions, toolpaths, feeds, and the machine's usable travel require later verification. |
+
+A tool library may be an array of tools or an object with a `tools` array and optional `drill_tolerance_mm` and `breakthrough_mm`. The compact tool fields are `id`, `type`, `diameter`, `corner_radius`, `flute_length`, `reach`, `stickout`, and `thread` for taps. Dimensions besides diameter are optional and require sufficient evidence for the requested depth. Supported types are `flat`, `ball`, `bull`, `drill`, `tap`, `chamfer`, `spot`, and `face`. Phase-one aliases such as `end_mill`, `ball_mill`, `chamfer_mill`, `pitch_mm`, `angle`, and `point_angle` are recognised. `thread_mill` also parses for compatibility. Face mills and thread mills do not serve as primary candidates for any report feature in v1.
+
+## Revision diff
+
+The comparison assumes the same coordinate frame. `geometry_fingerprint` hashes feature kind, subtype, and rounded dimensions without the feature location. `positioned_fingerprint` also hashes the rounded part-frame location. Both exclude face IDs and feature array positions. Direction and shape changes can change both hashes. `id` is the positioned hash with an ordinal suffix where the same measurement occurs more than once.
+
+The diff first consumes exact positioned matches as a multiset. It then pairs mutually nearest candidates at the same location, equal rounded geometry at a new location, and nearby similar geometry. `changed` gives before and after records, the changed fields, and the matching method. Unresolved ties remain in `added` and `removed`. `unchanged` uses the revised import's face IDs. Bounding-box and volume deltas use after minus before. Different recognition after a topology change can split or merge features even when the underlying change was local.
