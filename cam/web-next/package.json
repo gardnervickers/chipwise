@@ -1,0 +1,12 @@
+{
+  "name": "chipwise-cam-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "mock": "node tests/mock-server.mjs",
+    "smoke": "node tests/smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.51.1"
+  }
+}

@@ -1,0 +1,489 @@
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { features, machines, makeOp, materials, mockMesh, param, posts, sampleSizes, tools } from './fixtures.mjs';
+
+const root = fileURLToPath(new URL('../',import.meta.url));
+const contentTypes = {
+  '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.css':'text/css', '.json':'application/json',
+};
+const libraries = { materials,machines,tools,posts };
+const send = (res, value, status = 200, type = 'application/json') => {
+  res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store'});
+  res.end(type === 'application/json' ? JSON.stringify(value) : value);
+};
+const fail = (res,status,message) => send(res,{message},status);
+const ops = (job) => job.setups.flatMap((setup) => setup.ops);
+const copy = structuredClone;
+
+async function body(req) {
+  const buffers = [];
+  for await (const data of req) buffers.push(data);
+  const payload = Buffer.concat(buffers);
+  const contentType = req.headers['content-type'] || '';
+  if (contentType.includes('multipart/form-data')) {
+    const request = new Request('http://localhost/',{method:'POST',headers:{'Content-Type':contentType},body:payload});
+    return (await request.formData()).get('file');
+  }
+  return payload.length ? JSON.parse(payload.toString()) : {};
+}
+
+function deepPatch(original, patch) {
+  const base = { ...original };
+  for (const [key,value] of Object.entries(patch)) {
+    base[key] = value && !Array.isArray(value) && typeof value === 'object' ? deepPatch(base[key],value) : value;
+  }
+  return base;
+}
+
+async function makeJob(id, data) {
+  const upload = data?.arrayBuffer ? data : null;
+  const sample = data?.sample;
+  if (!upload && !sampleSizes[sample]) throw new Error('Unknown sample. Choose bracket, manifold, or mold.');
+  const filename = upload?.name || sample + '.step';
+  const bytes = upload ? Buffer.from(await upload.arrayBuffer()) :
+    await readFile(resolve(root,'../samples',filename));
+  if (!bytes.subarray(0,64).toString().includes('ISO-10303-21')) throw new Error('This file is not a readable STEP document.');
+  const file = {name:filename,sha256:createHash('sha256').update(bytes).digest('hex'),size:sampleSizes[sample] || sampleSizes.bracket,featureCount:14};
+  const settings = {
+    material:'al-6061-t6',machine:{...machines[0],profileId:machines[0].id},post:'linuxcnc',coolant:'flood',
+    wcs:'G54',origin:{x:'center',y:'center',z:'stockTop'},stock:{mode:'offset',sides:2,top:2,bottom:0},
+    prefs:{pocketRoughing:'adaptive',maxEngagementPct:10,finishAllowance:.2,cutDirection:'climb',autoChamfer:false,plasticFinish:false},
+    tools:{restrict:false,allowed:tools.map(({id}) => id),shortestStickout:true},simulation:{tolerance:.02},
+  };
+  delete settings.machine.id;
+  delete settings.machine.name;
+  const setups = [
+    {id:'setup-1',name:'Top (vise)',side:'top',time:0,ops:Array.from({length:9},(_,i) => makeOp(i+1))},
+    {id:'setup-2',name:'Bottom (vise)',side:'bottom',time:0,ops:[makeOp(10)]},
+  ];
+  return {
+    job:{jobId:id,rev:1,file,settings,fixtures:{vise:{gripDepth:6,jawWidth:150,axis:'X'},items:[]},setups,readiness:{state:'working',blockers:[],notes:[]}},
+    clients:new Set(),undo:[],redo:[],programs:new Map(),postSerial:0,phases:[],accepted:new Set(),sample,
+    verification:{rev:1,current:false,problems:[]}, serial:10,
+  };
+}
+
+const emit = (record, event) => {
+  for (const serverResponse of record.clients) serverResponse.write(`data: ${JSON.stringify(event)}\n\n`);
+};
+
+function calculate(job) {
+  const titanium = job.settings.material === 'ti-6al-4v';
+  const plastics = job.settings.material === 'pom';
+  const active = job.settings.tools;
+  const feed = titanium ? 840 : plastics ? 3200 : 2130;
+  let sequence = 0;
+  for (const setup of job.setups) {
+    for (const op of setup.ops) {
+      op.n = ++sequence;
+      const p = op.params;
+      function calculated(key,value,source = 'calc',unit) {
+        if (p[key]?.source === 'override') {
+          p[key].calc = value;
+          return;
+        }
+        p[key] = param(value,source,unit);
+      }
+      calculated('feed',Math.min(feed,job.settings.machine.maxFeed),'calc','mm/min');
+      calculated('rpm',Math.min(job.settings.machine.rpmMax, Math.max(job.settings.machine.rpmMin,titanium ? 4800 : 10000)),'calc','rpm');
+      calculated('clearance',Math.max(8,...job.fixtures.items.filter((item) => item.kind === 'clamp').map((item) => item.height+5)),'auto','mm');
+      calculated('coolant','job','job');
+      calculated('cutDirection',job.settings.prefs.cutDirection,'job');
+      if(op.kind === 'adaptive' || op.kind === 'pocket') {
+        calculated('strategy',job.settings.prefs.pocketRoughing,'job');
+        calculated('radialEngagementPct',job.settings.prefs.maxEngagementPct,'job');
+        calculated('leaveFloors',job.settings.prefs.finishAllowance,'job');
+      }
+      if (op.kind === 'facing') calculated('totalDepth',setup.side === 'top' ? job.settings.stock.top : job.settings.stock.bottom);
+      if (['drill','peck','spot'].includes(op.kind) && plastics) {
+        calculated('cycle','G81','job');
+        calculated('dwell',0,'job','s');
+      }
+      if (['contour','flatFinish'].includes(op.kind) && job.settings.prefs.plasticFinish) {
+        calculated('finishPasses',1,'job'); calculated('finishStepdownMode','full','job'); calculated('springPasses',0,'job');
+      }
+      if (op.kind === 'flatFinish' && p.ra?.value) calculated('stepover',Math.round(Math.sqrt(p.ra.value)*134)/100);
+      const over = p.feed.value > job.settings.machine.maxFeed || p.feed.value <= 0;
+      Object.assign(p.feed,over ? {
+        valid:false,message:`Feed must be positive and at most ${job.settings.machine.maxFeed} mm/min.`,suggested:p.feed.calc ?? feed,
+      } : {valid:true,message:undefined,suggested:undefined});
+      op.status = active.restrict && !active.allowed.includes(op.toolId) ? 'noTool' : 'generated';
+      op.reason = op.status === 'noTool' ? `${op.toolId} is excluded from the carousel.` : undefined;
+    }
+    const multiplier = titanium ? 2.58 : plastics ? .8 : 1;
+    setup.time = Math.round(setup.ops.filter((op) => op.enabled).reduce((sum,op) => sum + op.time*multiplier,0));
+  }
+}
+
+function samplesFor(job, active = ops(job)) {
+  const rows = [];
+  const [width,height,depth] = job.file.size;
+  let line = 8;
+  for (const op of active.filter((item) => item.enabled && item.status !== 'noTool')) {
+    const out = [];
+    const {n,kind} = op;
+    const add = (from,to,kind) => out.push([from,to,kind]);
+    if (kind === 'facing' || kind === 'flatFinish') {
+      for (let i=0;i<12;i++) {
+        const y = -height/2 + (i+.5)*height/12;
+        const a = [i%2 ? width/2 : -width/2,y,-2*(n===10 ? depth/2 : 1)];
+        const b = [-a[0],y,a[2]];
+        if (i) add(out.at(-1)[1],a,'lead');
+        add(a,b,'cut');
+      }
+    } else if (['adaptive','pocket','rest','slot'].includes(kind)) {
+      const points = Array.from({length:180},(_,i) => {
+        const t = i/179*7.5*Math.PI*2;
+        return [23+Math.cos(t)*(4+i/45),Math.sin(t)*(3+i/95),-12-i/90];
+      });
+      points.slice(1).forEach((point,i) => add(points[i],point,'cut'));
+    } else if (kind === 'contour' || kind === 'chamfer') {
+      const z = kind === 'contour' ? -21 : -2;
+      const points = [[-width/2-2,-height/2-2,z],[width/2+2,-height/2-2,z],[width/2+2,height/2+2,z],[-width/2-2,height/2+2,z],[-width/2-2,-height/2-2,z]];
+      points.slice(1).forEach((point,i) => add(points[i],point,'cut'));
+    } else {
+      for (const y of [-22,0,22]) {
+        const top = [-35,y,4], bottom = [-35,y,-(op.params.depth?.value || 8)];
+        add(top,bottom,'plunge');
+        add(bottom,top,'rapid');
+      }
+    }
+    const origin = job.settings.origin;
+    const offset = origin.custom?.map((v) => -v) || [
+      origin.x === 'min' ? width/2 : origin.x === 'max' ? -width/2 : 0,
+      origin.y === 'min' ? height/2 : origin.y === 'max' ? -height/2 : 0,
+      origin.z === 'bottom' ? depth+job.settings.stock.top : origin.z === 'partTop' ? job.settings.stock.top : 0,
+    ];
+    rows.push({op, moves:out.map(([from,xyz,kind]) => ({
+      from:from.map((v,i) => v+offset[i]),xyz:xyz.map((v,i) => v+offset[i]),kind,line:line++,
+    }))});
+    line++;
+  }
+  return rows;
+}
+
+function recalculate(record, delay = 150) {
+  const {job} = record;
+  const rev = job.rev;
+  record.verification = {...record.verification,rev,current:false};
+  job.readiness = {state:'working',blockers:[],notes:[]};
+  emit(record,{type:'rev', rev,state:'planning'});
+  const tick = (pct) => {
+    if (record.job.rev === rev) emit(record,{type:'verify',rev,pct});
+  };
+  setTimeout(() => tick(45), Math.floor(delay/2));
+  setTimeout(() => {
+    if (record.job.rev !== rev) return;
+    calculate(job);
+    const blockers = [], problems = [];
+    const notes = [];
+    const rows = samplesFor(job);
+    const timeline = rows.flatMap(({op,moves}) => moves.map((move) => ({...move,op:op.id})));
+    function problem(recordInput) {
+      const moveIndex = Math.max(0,timeline.findIndex((move) => move.op === recordInput.op));
+      const move = timeline[moveIndex];
+      problems.push({moveIndex,line:move?.line,xyz:move?.xyz || [0,0,0],...recordInput,accepted:record.accepted.has(recordInput.id)});
+    }
+    for (const op of ops(job).filter((entry) => entry.enabled)) {
+      if (op.params.feed.valid === false) blockers.push({kind:'fix',text:`Op ${op.n} Feed: ${op.params.feed.message}`,target:{op:op.id,field:'feed'}});
+      if (op.status === 'noTool') blockers.push({kind:'check',text:`Op ${op.n}: ${op.reason}`,target:{op:op.id}});
+      if (op.kind === 'tap' && !job.settings.machine.rigidTap) notes.push({kind:'note',text:`Op ${op.n}: floating tap holder assumed.`,target:{op:op.id}});
+    }
+    const contour = ops(job).find((op) => op.kind === 'contour' && op.enabled);
+    const clamp = job.fixtures.items.find((item) => item.kind === 'clamp');
+    if (clamp && contour && contour.params.clearance.value < clamp.height + 5) {
+      problem({id:1,kind:'collision',severity:'error',op:contour.id,what:'holder',with:clamp.id,
+        fix:{label:`Raise clearance to Z ${clamp.height+5}`,patch:{op:contour.id,params:{clearance:clamp.height+5}}}});
+      blockers.push({kind:'collision',text:`Holder hits ${clamp.id} (op ${contour.n}).`,target:{problem:1}});
+    }
+    const slot = ops(job).find((op) => op.kind === 'flatFinish' && op.enabled);
+    if (slot) {
+      problem({id:2,kind:'left',severity:'note',op:slot.id,depth:.08,xyz:[24,3,-12],detail:'Canned simulation: leftover at slot corner.',
+        fix:{label:'Add rest machining',patch:{kind:'rest',setup:job.setups[0].id,targets:{features:['F7']}}}});
+      if (!record.accepted.has(2)) notes.push({kind:'note',text:'Material left at slot corner.',target:{problem:2}});
+    }
+    job.readiness = {state:blockers.length ? 'blocked' : 'ready',blockers,notes};
+    record.verification = {rev,current:true,problems,deviationMesh:`/api/jobs/${job.jobId}/verify/stock`};
+    tick(100);
+    emit(record,{type:'rev',rev,state:'ready'});
+  },delay);
+}
+
+function remember(record,label) {
+  record.undo.push({label,job:copy(record.job),accepted:[...record.accepted]});
+  record.redo.length = 0;
+}
+
+function changed(record) {
+  record.job.rev++;
+  calculate(record.job);
+  recalculate(record);
+  return record.job.rev;
+}
+
+function summary(record) {
+  const {job} = record;
+  const {settings,fixtures} = job;
+  const material = materials.find(({id}) => id === settings.material);
+  const machine = machines.find(({id}) => id === settings.machine.profileId);
+  const post = posts.find(({id}) => id === settings.post);
+  const line = [
+    `JOB ${job.file.name} — ${job.file.size.join(' × ')} mm — ${material?.name} — ${machine?.name} (${settings.machine.powerKw} kW, ${settings.machine.rpmMin}–${settings.machine.rpmMax} rpm) — post ${post?.name} — ${settings.wcs} origin ${JSON.stringify(settings.origin)} — coolant ${settings.coolant}`,
+    `STATUS: ${job.readiness.state === 'ready' ? 'READY TO POST' : job.readiness.state === 'working' ? 'VERIFYING' : 'NOT READY — '+job.readiness.blockers.map((b) => b.text).join(' · ')}`,
+    `FIXTURES: ${[fixtures.vise && `V1 vise grip ${fixtures.vise.gripDepth} jaws ${fixtures.vise.jawWidth} ${fixtures.vise.axis}`,...fixtures.items.map((item) => `${item.id} ${item.kind === 'keepout' ? 'keep-out' : item.kind} ctr(${item.center.join(',')}) ${item.size.join('×')}`)].filter(Boolean).join(' · ')}`,
+    `TOOLS: ${settings.tools.restrict ? 'carousel only: '+settings.tools.allowed.join(' ') : 'Full library'}`,
+  ];
+  for (const [index,setup] of job.setups.entries()) {
+    line.push(`SETUP ${index+1} ${setup.name} · ${setup.time} s`);
+    for (const op of setup.ops) {
+      const p = op.params, feed = p.feed;
+      line.push(`  ${op.n} ${op.name} · ${op.toolId} S${p.rpm.value} F${feed.value}${feed.valid === false ? '!' : feed.source === 'override' ? '*' : ''} ap ${p.stepdown?.value ?? '–'} ae ${p.radialEngagementPct?.value ?? '–'} ${p.pattern?.value ?? '–'}/${p.passAngle?.value ?? '–'}/${p.linking?.value ?? '–'}/${p.cutDirection?.value ?? '–'} allowance ${p.leaveFloors?.value ?? '–'} tabs ${p.holdingTabs?.value ? p.tabCount?.value ?? 4 : 0} ${op.enabled ? op.status : 'disabled'}`);
+    }
+  }
+  return line.join('\n') + '\n';
+}
+
+function postJob(record, input) {
+  const {job} = record;
+  const post = posts.find(({id}) => id === input.post);
+  if (!post) throw new Error('Unknown postprocessor.');
+  const options = input.options || {};
+  const files = [], sections = [];
+  const split = input.split === 'single' ? [{ops:ops(job)}] : job.setups;
+  const programId = ++record.postSerial;
+  const base = String(input.fileName || 'program').replace(/\.[a-z]+$/i,'').replace(/[^a-z0-9_-]/gi,'_');
+  function formatted(value) { return Number(value.toFixed(3)); }
+  for (const [i,setup] of split.entries()) {
+    const name = base + (split.length > 1 ? '_setup'+(i+1) : '') + post.ext;
+    const coolant = {flood:'M8',mist:'M7',air:'M7',off:'M9'}[job.settings.coolant];
+    const lines = ['%',input.programNumber || 'O1001','(Chipwise canned UI fixture; not for machining)','G21 G17 G90 G94','G40 G49 G80',job.settings.wcs,coolant];
+    for (const {op,moves} of samplesFor(job,setup.ops)) {
+      const startLine = lines.length + 1;
+      if (options.comments) lines.push(`(OP ${op.n} ${op.name} — ${op.toolId})`);
+      if (options.g28) lines.push('G28 G91 Z0','G90');
+      lines.push(`${op.toolId} M6`,`S${op.params.rpm.value} M3`);
+      for (const {xyz,kind} of moves) {
+        const [x,y,z] = xyz.map(formatted);
+        lines.push(`${kind === 'rapid' ? 'G0' : 'G1'} X${x} Y${y} Z${z}${kind === 'rapid' ? '' : ' F'+op.params.feed.value}`);
+      }
+      sections.push({op:op.id,file:name,startLine,endLine:lines.length});
+    }
+    lines.push('M9','M5','M30','%');
+    const text = lines.map((line,index) => options.lineNumbers && line !== '%' ? `N${(index+1)*10} ${line}` : line).join('\n')+'\n';
+    const url = `/api/jobs/${job.jobId}/programs/${programId}/${encodeURIComponent(name)}`;
+    record.programs.set(url,text);
+    files.push({name,lines:lines.length,url});
+  }
+  const eligible = record.verification.current && job.readiness.state === 'ready';
+  const checks = [
+    {id:'fixture',status:'info',text:'Canned mock output for UI verification.'},
+    {id:'verify',status:eligible ? 'pass' : 'fail',text:eligible ? 'Simulation current. Verification checks passed.' : 'Current verification has blockers or is pending.'},
+    {id:'resim',status:eligible ? 'pass' : 'fail',text:eligible ? 'Posted code re-simulated: matches toolpaths (canned).' : 'Posted code cannot be approved.'},
+    ...job.readiness.notes.map((notes,i) => ({id:'note-'+i,status:'note',text:notes.text,ack:false})),
+  ];
+  return {rev:job.rev,files,sections,checks,export:{eligible,blockedReasons:job.readiness.blockers.map((b) => b.text),limitations:[]}};
+}
+
+export function mockServer() {
+  const jobs = new Map();
+  let serial = 0;
+  return createServer(async (req,res) => {
+    try {
+      const location = new URL(req.url,'http://localhost');
+      const path = location.pathname;
+      const route = path.split('/').filter(Boolean).map(decodeURIComponent);
+      const method = req.method;
+      if (route[0] !== 'api') {
+        const relative = path.replace(/^\/(cam\/)?web-next\/?/,'/').replace(/^\//,'');
+        const full = resolve(root,relative || 'index.html');
+        if (full !== resolve(root) && !full.startsWith(resolve(root)+sep)) return fail(res,404,'File not found.');
+        try {
+          if (!(await stat(full)).isFile()) return fail(res,404,'File not found.');
+          return send(res,await readFile(full),200,contentTypes[extname(full)] || 'application/octet-stream');
+        } catch { return fail(res,404,'File not found.'); }
+      }
+      if (route.length === 2 && libraries[route[1]]) return send(res,libraries[route[1]]);
+      if (route.length === 2 && ['undo','redo'].includes(route[1]) && method === 'POST') {
+        const action = route[1], data = await body(req), record = jobs.get(data.jobId);
+        const from = record?.[action], to = record?.[action === 'undo' ? 'redo' : 'undo'];
+        const entry = from?.pop();
+        if (!entry) return fail(res,409,`Nothing to ${action}.`);
+        const rev = record.job.rev;
+        to.push({label:entry.label,job:copy(record.job),accepted:[...record.accepted]});
+        record.job = entry.job;
+        record.job.rev = rev;
+        record.accepted = new Set(entry.accepted);
+        return send(res,{rev:changed(record),label:entry.label});
+      }
+      if (route[1] !== 'jobs') return fail(res,404,'Unknown API route.');
+      if (route.length === 2 && method === 'POST') {
+        const id = 'job-'+ ++serial;
+        const record = await makeJob(id,await body(req));
+        jobs.set(id,record);
+        send(res,{jobId:id,rev:1,progress:`/api/jobs/${id}/events`},202);
+        ['reading','features','planning','feeds','verifying'].forEach((phase,index) => setTimeout(() => {
+          record.phases.push({type:'phase',phase,pct:100});
+          emit(record,record.phases.at(-1));
+          if (phase === 'verifying') recalculate(record,120);
+        },42*(index+1)));
+        return;
+      }
+      const [, , id, resource, key, action] = route;
+      const record = jobs.get(id);
+      if (!record) return fail(res,404,'Unknown job.');
+      const {job} = record;
+      if (!resource && method === 'GET') return send(res,job);
+      if (resource === 'events') {
+        res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
+        res.write(': chipwise mock events\n\n');
+        record.clients.add(res);
+        for (const phase of record.phases) res.write(`data: ${JSON.stringify(phase)}\n\n`);
+        if (record.verification.current) res.write(`data: ${JSON.stringify({type:'rev',rev:job.rev,state:'ready'})}\n\n`);
+        res.on('close',() => record.clients.delete(res));
+        return;
+      }
+      if (resource === 'mesh') return send(res,mockMesh(job,location.searchParams.get('what')),200,'model/gltf-binary');
+      if (resource === 'features') return send(res,features);
+      if (resource === 'toolpaths') {
+        const selected = (location.searchParams.get('ops') || '').split(',');
+        const toolpaths = samplesFor(job).filter(({op}) => !selected[0] || selected.includes(String(op.n))).map(({op,moves}) => ({
+          id:op.id,segments:Buffer.from(new Float32Array(moves.flatMap(({from,xyz}) => [...from,...xyz])).buffer).toString('base64'),
+          kinds:moves.map(({kind}) => kind),lineMap:moves.map(({line}) => line),
+        }));
+        return send(res,{ops:toolpaths});
+      }
+      if (resource === 'summary.txt') return send(res,summary(record),200,'text/plain; charset=utf-8');
+      if (resource === 'file' && method === 'GET') return send(res,{...copy(job),accepted:[...record.accepted],sample:record.sample});
+      if (resource === 'file' && method === 'PUT') {
+        const saved = await body(req);
+        if (saved.file.sha256 !== job.file.sha256) return fail(res,400,'STEP hash differs from saved job.');
+        remember(record,'Restore job');
+        Object.assign(job,{settings:saved.settings,fixtures:saved.fixtures,setups:saved.setups});
+        record.accepted = new Set(saved.accepted || []);
+        record.serial = Math.max(record.serial,...ops(job).map(({id}) => Number(id.split('-').at(-1)) || 0));
+        return send(res,{rev:changed(record),job});
+      }
+      if (resource === 'settings' && method === 'PATCH') {
+        const input = await body(req);
+        remember(record,'Edit job settings');
+        const before = job.setups.reduce((a,b) => a+b.time,0);
+        if (input.machine?.profileId) {
+          const machine = machines.find(({id}) => id === input.machine.profileId);
+          if (machine) {
+            const {id,name,...limits} = machine;
+            input.machine = {...limits,...input.machine};
+          }
+        }
+        if (input.material === 'pom') input.prefs = {...input.prefs,plasticFinish:true};
+        if (input.origin?.x || input.origin?.y || input.origin?.z) delete job.settings.origin.custom;
+        if (input.origin?.custom) delete job.settings.origin;
+        job.settings = deepPatch(job.settings,input);
+        const rev = changed(record);
+        const opsNoTool = ops(job).filter((op) => op.status === 'noTool').map(({id}) => id);
+        const after = job.setups.reduce((a,b) => a+b.time,0);
+        return send(res,{rev,changed:{opsRecalculated:ops(job).length,opsNoTool,cycleTime:{before,after}},job});
+      }
+      if (resource === 'fixtures' && method === 'PUT') {
+        const input = await body(req);
+        remember(record,'Edit fixtures');
+        job.fixtures = input;
+        return send(res,{rev:changed(record),job});
+      }
+      if (resource === 'setups' && method === 'POST') {
+        const {side,fixture} = await body(req);
+        remember(record,'Add setup');
+        const setup = {id:'setup-'+(job.setups.length+1),name:`${side[0].toUpperCase()+side.slice(1)} (${fixture})`,side,time:0,ops:[]};
+        job.setups.push(setup);
+        return send(res,{rev:changed(record),setup});
+      }
+      if (resource === 'suggest' && method === 'POST') {
+        const input = await body(req);
+        const setup = job.setups.find(({id}) => id === input.setup);
+        if (!setup) return fail(res,404,'Unknown setup.');
+        remember(record,'Re-suggest operations');
+        const removed = setup.ops.filter((op) => !(input.keepEdited && op.edited)).map(({id}) => id);
+        const added = Array.from({length:3},(_,i) => makeOp(++record.serial,['facing','adaptive','chamfer'][i]));
+        setup.ops = [...setup.ops.filter((op) => input.keepEdited && op.edited),...added];
+        return send(res,{rev:changed(record),diff:{added:added.map(({id}) => id),removed,changed:[]}});
+      }
+      if (resource === 'ops') {
+        const input = await body(req);
+        if (key === 'reorder' && method === 'POST') {
+          const setup = job.setups.find(({id}) => id === input.setup);
+          if (!setup || input.order.length !== setup.ops.length || new Set(input.order).size !== setup.ops.length ||
+            input.order.some((id) => !setup.ops.some((op) => op.id === id))) return fail(res,400,'Invalid operation order.');
+          remember(record,'Reorder operations');
+          setup.ops = input.order.map((id) => setup.ops.find((op) => op.id === id));
+          return send(res,{rev:changed(record)});
+        }
+        if (!key && method === 'POST') {
+          const setup = job.setups.find(({id}) => id === input.setup);
+          if (!setup) return fail(res,404,'Unknown setup.');
+          remember(record,'Add operation');
+          const op = makeOp(++record.serial,input.kind,input.targets,input.params);
+          const offset = input.after ? setup.ops.findIndex(({id}) => id === input.after)+1 :
+            ['chamfer','tap','threadMill'].includes(op.kind) ? setup.ops.length : setup.ops.findIndex((candidate) => ['spot','drill','peck','tap','chamfer'].includes(candidate.kind));
+          setup.ops.splice(offset < 0 ? setup.ops.length : offset,0,op);
+          return send(res,{rev:changed(record),op});
+        }
+        const setup = job.setups.find((setup) => setup.ops.some(({id}) => id === key));
+        if (!setup) return fail(res,404,'Unknown operation.');
+        const index = setup.ops.findIndex(({id}) => id === key);
+        const op = setup.ops[index];
+        if (method === 'PATCH') {
+          remember(record,'Edit operation');
+          for (const field of ['name','enabled','toolId','targets']) if (field in input) op[field] = input[field];
+          const resets = input.reset === 'all' ? Object.keys(op.params).filter((key) => op.params[key].source === 'override') : input.reset || [];
+          const original = makeOp(1,op.kind).params;
+          for (const key of resets) {
+            if (original[key]) op.params[key] = original[key];
+            else delete op.params[key];
+          }
+          for (const [key,value] of Object.entries(input.params || {})) {
+            op.params[key] = {...param(value,'override',op.params[key]?.unit),calc:op.params[key]?.calc ?? op.params[key]?.value};
+          }
+          op.edited = true;
+          return send(res,{rev:changed(record),op});
+        }
+        if (method === 'POST' && action === 'duplicate') {
+          remember(record,'Duplicate operation');
+          const duplicate = {...copy(op),id:'op-'+ ++record.serial,name:op.name+' copy',edited:true};
+          setup.ops.splice(index+1,0,duplicate);
+          return send(res,{rev:changed(record),op:duplicate});
+        }
+        if (method === 'DELETE') {
+          remember(record,'Delete operation');
+          setup.ops.splice(index,1);
+          return send(res,{rev:changed(record)});
+        }
+      }
+      if (resource === 'verify') {
+        if (key === 'stock') return send(res,mockMesh(job,'deviation',record.verification.problems),200,'model/gltf-binary');
+        if (key === 'problems' && route[6] === 'accept' && method === 'POST') {
+          const problem = record.verification.problems.find(({id}) => String(id) === action);
+          if (!problem || problem.severity === 'error') return fail(res,400,'Only verification notes may be accepted.');
+          remember(record,'Accept verification note');
+          record.accepted.add(problem.id);
+          return send(res,{rev:changed(record)});
+        }
+        if (method === 'POST') { recalculate(record); return send(res,undefined,202,'text/plain'); }
+        return send(res,record.verification);
+      }
+      if (resource === 'sim' && key === 'frames') return send(res,{rev:job.rev,frames:[]});
+      if (resource === 'post' && method === 'POST') return send(res,postJob(record,await body(req)));
+      if (resource === 'programs' && record.programs.has(path)) return send(res,record.programs.get(path),200,'text/plain; charset=utf-8');
+      return fail(res,404,'Unknown API route.');
+    } catch (error) {
+      if (!res.headersSent) fail(res,400,error.message);
+      else res.end();
+    }
+  });
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const port = Number(process.env.PORT || 8737);
+  mockServer().listen(port,'127.0.0.1',() => console.log(`Chipwise CAM mock · http://127.0.0.1:${port}`));
+}
