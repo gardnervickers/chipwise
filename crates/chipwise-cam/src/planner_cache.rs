@@ -94,7 +94,7 @@ const SETUP_VARIANTS: usize = 3;
 pub struct Planner {
     part_sha: String,
     triangles: Option<Result<Vec<Triangle>, String>>,
-    geometry: Option<(Value, Value)>,
+    geometry: Option<(Value, Arc<Value>)>,
     setups: HashMap<String, VecDeque<SetupResult>>,
 }
 
@@ -113,14 +113,14 @@ impl Planner {
         &mut self,
         part: &Part,
         options: &plan::Options,
-    ) -> Result<Value, String> {
+    ) -> Result<Arc<Value>, String> {
         let key = json!(options);
         if let Some((prior_key, geometry)) = &self.geometry
             && *prior_key == key
         {
             return Ok(geometry.clone());
         }
-        let geometry = plan::plan(&part.analysis, Some(&part.mesh), options)?;
+        let geometry = Arc::new(plan::plan(&part.analysis, Some(&part.mesh), options)?);
         self.geometry = Some((key, geometry.clone()));
         Ok(geometry)
     }

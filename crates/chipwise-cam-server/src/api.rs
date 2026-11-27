@@ -125,6 +125,10 @@ async fn asset(uri: Uri) -> Response {
         "simulation.js",
         "chipwise.css",
         "workbench.css",
+        "inspector.css",
+        "setup.css",
+        "simulate.css",
+        "post.css",
         "vendor/three.module.min.js",
         "vendor/GLTFLoader.js",
         "vendor/BufferGeometryUtils.js",
@@ -457,7 +461,16 @@ async fn mutate(
                         "Resolve blocking verification problems in the plan",
                     ));
                 }
-                draft.accepted.insert(problem_key(problem));
+                if let Some(review) = output::stock_review(problem) {
+                    let setup = problem["setup"].as_str().expect("verified stock setup");
+                    draft
+                        .stock_reviews
+                        .entry(setup.into())
+                        .or_default()
+                        .insert(review.into());
+                } else {
+                    draft.accepted.insert(problem_key(problem));
+                }
                 json!({})
             }
             "undo" | "redo" => {
@@ -741,6 +754,9 @@ async fn post_program(
     JsonInput(mut body): JsonInput<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let requested_rev = expected(&headers, &mut body)?;
+    let confirmation = body
+        .as_object_mut()
+        .and_then(|options| options.remove("confirmPost"));
     let job = app.find(&id)?;
     let (rev, planned, verification, snapshot, key) = {
         let mut state = job.lock()?;
@@ -752,8 +768,19 @@ async fn post_program(
         // the editing revision and post options are identical.
         let key = format!(
             "{:x}",
-            Sha256::digest(json!([rev, &body, &verification]).to_string())
+            Sha256::digest(json!([&id, rev, &body, &verification]).to_string())
         );
+        let key = if let Some(token) = &confirmation {
+            if token.as_str() != Some(&key) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "The reviewed output changed. Review the current program before posting.",
+                ));
+            }
+            format!("{key}-confirmed")
+        } else {
+            key
+        };
         if let Some(response) = state.saved_post(&key).map(|post| post.response.clone()) {
             state.latest_post = Some(key);
             return Ok(Json(response));
@@ -763,15 +790,15 @@ async fn post_program(
         (rev, planned, verification, snapshot, key)
     };
     let base = format!("/api/jobs/{id}/posted/{key}");
-    let post_snapshot = snapshot.clone();
+    let post_verification = verification.clone();
     let mut posted = tokio::task::spawn_blocking(move || {
         output::post(
             &planned,
-            &post_snapshot,
+            &snapshot,
             &body,
             rev,
             &base,
-            verification.as_ref(),
+            post_verification.as_ref(),
         )
     })
     .await
@@ -779,25 +806,26 @@ async fn post_program(
     .map_err(ApiError::invalid)?;
     let mut state = job.lock()?;
     check_rev(&state, Some(rev))?;
-    if state.verification.is_none() || snapshot["readiness"]["state"] != "ready" {
-        posted.response["export"]["eligible"] = json!(false);
-        let reasons = posted.response["export"]["blockedReasons"]
-            .as_array_mut()
-            .expect("post returns a list of blocked reasons");
-        for blocker in snapshot["readiness"]["blockers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            if !reasons.contains(&blocker["text"]) {
-                reasons.push(blocker["text"].clone());
-            }
-        }
-        if state.verification.is_none() {
-            reasons.push(json!(
-                "Complete verification at this revision before exporting"
+    if state.verification != verification {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Verification changed during posting. Retry with the current report.",
+        ));
+    }
+    let export = &mut posted.response["export"];
+    if confirmation.is_some() {
+        if export["canPostAnyway"] != true {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "This program has no reviewable post override.",
             ));
         }
+        export["reviewedReasons"] = export["blockedReasons"].take();
+        export["blockedReasons"] = json!([]);
+        export["eligible"] = json!(true);
+        export["canPostAnyway"] = json!(false);
+    } else if export["canPostAnyway"] == true {
+        export["confirmationKey"] = json!(key);
     }
     posted.response["changed"] = json!({"opsRecalculated":0, "opsNoTool":[]});
     let response = posted.response.clone();
@@ -862,12 +890,22 @@ async fn setup_sheet(
             chipwise_report::render_text(&sheet),
         )
     };
-    Ok((
+    let mut response = (
         [
             (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "no-store"),
         ],
         body,
     )
-        .into_response())
+        .into_response();
+    if uri.path().ends_with("/setup-sheet.txt") {
+        let stem = chipwise_report::input::encode_segment(&sheet.stem);
+        response.headers_mut().insert(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename*=UTF-8''{stem}-setup-sheet.txt")
+                .parse()
+                .expect("percent-encoded filename is valid header text"),
+        );
+    }
+    Ok(response)
 }

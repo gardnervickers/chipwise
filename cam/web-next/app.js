@@ -2,10 +2,10 @@ import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
 import { atTime, positionAt } from './simulation.js';
-import { activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, problemLocations, targetFilters, time, titleCase } from './ui.js';
+import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, problemLocations, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize } from './setup.js';
 import { featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
-import { canDownload, dock, moveOp, nowAt, postPanel, readiness, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
+import { canDownload, dock, moveOp, nowAt, postPanel, readiness, readinessDetails, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
 const model = new Workbench();
@@ -21,6 +21,7 @@ let openSource;
 let restorePending;
 let lastPlaybackFrame;
 let seekTarget;
+let pendingJumpRevision;
 viewport.onFrame = playbackFrame;
 let closingImport = false;
 let currentSelection;
@@ -35,13 +36,13 @@ function patch(element, markup) {
     `[data-action="${CSS.escape(focused.dataset.action)}"]${focused.dataset.value == null ? '' : `[data-value="${CSS.escape(focused.dataset.value)}"]`}` : null;
   const edit = focused?.dataset.bind && drafts.has(focused.dataset.bind) ?
     { value:focused.value, start:focused.selectionStart, end:focused.selectionEnd } : null;
-  const scroll = new Map([...element.querySelectorAll('.pbody, .dockbody, .preview-scroll, .target-list, .table-scroll, .lanes, .tool-list')]
+  const scroll = new Map([...element.querySelectorAll('.pbody, .dockbody, .preview-scroll, .target-list, .table-scroll, .tool-list')]
     .map((node, index) => [index,[node.scrollTop,node.scrollLeft]]));
   const expanded = new Set([...element.querySelectorAll('details[open][id]')].map(({id}) => id));
   element.innerHTML = markup;
   // Playback text updates independently of the region markup.
   element.querySelectorAll('details[id]').forEach((node) => { if (expanded.has(node.id)) node.open = true; });
-  element.querySelectorAll('.pbody, .dockbody, .preview-scroll, .target-list, .table-scroll, .lanes, .tool-list').forEach((node,i) => {
+  element.querySelectorAll('.pbody, .dockbody, .preview-scroll, .target-list, .table-scroll, .tool-list').forEach((node,i) => {
     if (scroll.has(i)) [node.scrollTop,node.scrollLeft] = scroll.get(i);
   });
   const replacement = focusKey ? element.querySelector(focusKey) : null;
@@ -64,8 +65,8 @@ function drawProgress() {
     }
     return;
   }
-  const phases = [['reading','Reading STEP'],['features','Recognising features'],['planning','Planning operations'],['feeds','Calculating feeds'],['verifying','Verifying']];
-  patch(progress,`<h2 id="progress-title">Import STEP</h2>${phases.map(([id,label]) => `<div class="progress-phase">
+  const phases = model.resumeView ? [] : [['reading','Reading STEP'],['features','Recognising features'],['planning','Planning operations'],['feeds','Calculating feeds'],['verifying','Verifying']];
+  patch(progress,`<h2 id="progress-title">${model.resumeView ? 'Reopening job…' : 'Import STEP'}</h2>${phases.map(([id,label]) => `<div class="progress-phase">
     <label for="phase-${id}">${label}</label><progress id="phase-${id}" value="${s.phase[id] ?? 0}" max="100"></progress>
     <span>${s.phase[id] ?? 0}%</span></div>`).join('')}
     ${s.offline ? note(s.offline,'bad') : ''}<div class="dialog-actions">${button('Cancel','cancel-import',{id:'cancel-import'})}</div>`);
@@ -76,39 +77,52 @@ function render(reason) {
   drawProgress();
   const app = byId('app');
   app.classList.toggle('empty',!s.job);
-  app.classList.toggle('wide-insp',Boolean(s.job && s.step === 'setup'));
-  app.classList.toggle('dock-closed',s.dockClosed);
+  app.dataset.step = s.job ? s.step : 'empty';
+  byId('dock').hidden = !s.job || s.step !== 'sim';
   const [readinessClass, content] = readiness(s);
-  byId('readiness').className = `ready ${readinessClass}`;
+  byId('readiness').dataset.state = readinessClass;
   patch(byId('readiness'),content);
   if (reason === 'phase' && s.loading) return;
-  patch(byId('top'),topBar(s));
+  patch(byId('workbench-header'),topBar(s));
   patch(byId('tree'),tree(s));
   const view = byId('view');
   view.setAttribute('aria-busy',String(Boolean(s.pending || s.planning)));
   byId('scene').hidden = !s.job || s.step === 'post';
   patch(byId('view-controls'),viewMarkup());
-  const panel = !s.job ? '' : s.step === 'setup' ? setupPanel(s) : s.step === 'paths' ? opPanel(s) : s.step === 'sim' ? simPanel(s) : postPanel(s);
-  patch(byId('inspector'),panel);
+  const panel = !s.job ? '' : s.step === 'setup' ? setupPanel(s) : s.step === 'paths' ? opPanel(s) : s.step === 'sim' ? simPanel(s) : postPanel(s,byId('post-preview')?.open);
+  patch(byId('inspector'),panel + (s.step === 'post' && s.message ? workbenchMessage() : ''));
   patch(byId('dock'),dock(s));
   updatePlayButton();
+  if (modal?.kind === 'readiness') patch(byId('dialog-details'), readinessDetails(s));
+  if (modal?.kind === 'summary') byId('job-summary').textContent = s.summary || 'Loading job summary…';
+  if (modal?.kind === 'log') byId('job-log').textContent = s.log.join('\n');
   updatePlaybackText();
   reflectScene(reason);
   model.maybePost();
 }
 
+function workbenchMessage() {
+  return s.message ? `<div class="view-note note warn" id="workbench-message" role="alert">${h(s.message)} ${button('Dismiss','dismiss-message',{style:'link'})}</div>` : '';
+}
+
 function viewMarkup() {
-  const message = s.message ? `<div class="view-note note warn" id="workbench-message" role="alert">${h(s.message)} ${button('Dismiss','dismiss-message',{style:'link'})}</div>` : '';
-  return viewportControls(s) + message;
+  return viewportControls(s) + (s.step === 'post' ? '' : workbenchMessage());
 }
 
 function reflectScene(reason) {
-  if (reason === 'new-job') { viewport.reset(); drafts.clear(); }
+  if (reason === 'new-job') { viewport.reset(); drafts.clear(); pendingJumpRevision = undefined; }
   if (reason === 'new-job' || reason === 'paths') {
     seekTarget = undefined;
     lastPlaybackFrame = undefined;
   }
-  if (reason === 'paths') viewport.toolpaths(s.paths);
+  if (reason === 'paths') {
+    viewport.toolpaths(s.paths);
+    if (pendingJumpRevision != null) {
+      const finding = pendingJumpRevision === s.job.rev && s.verified && problemById(s.problem);
+      pendingJumpRevision = undefined;
+      if (finding) seekFinding(finding);
+    }
+  }
   if (!s.job || s.step === 'post') return;
   if (viewport.cameraMode !== s.camera) viewport.cameraView(s.camera);
   if (currentSelection !== s.selected) {
@@ -152,6 +166,8 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
 });
 render();
 void model.libraries();
+void model.resumeSession();
+window.addEventListener('pagehide',() => model.rememberSession());
 
 function openDialog(title, details, { submit, submitText = 'OK', cancel = 'Cancel', kind } = {}) {
   closeDialog();
@@ -161,6 +177,7 @@ function openDialog(title, details, { submit, submitText = 'OK', cancel = 'Cance
     <div id="dialog-details">${details}</div><div class="dialog-actions">
     ${button(cancel,'cancel-dialog')}
     ${submit ? `<button type="submit" class="btn primary">${h(submitText)}</button>` : ''}</div></form>`;
+  dialog.classList.toggle('drawer',kind === 'readiness');
   dialog.showModal();
 }
 
@@ -185,17 +202,18 @@ function setStep(step) {
   if (!s.job) return;
   if (step === 'setup' && s.step !== 'setup') s.previousStep = s.step;
   if (step !== s.step) {
+    s.selectionFilterByStep[s.step] = s.selectedOnly;
+    s.selectedOnly = s.selectionFilterByStep[step] ?? false;
     s.layersByStep[s.step] = s.layers;
     s.layers = s.layersByStep[step] || {...s.layersByStep.paths};
   }
   s.step = step;
   if (step !== 'sim') {
     s.playing = false;
+    pendingJumpRevision = undefined;
     seekTarget = undefined;
     lastPlaybackFrame = undefined;
   }
-  if (step === 'sim') { s.tab = 'timeline'; s.dockClosed = false; }
-  if (step === 'post') { s.tab = 'summary'; s.dockClosed = false; }
   if (step !== 'setup') s.drawing = false;
   render();
 }
@@ -203,8 +221,12 @@ function setStep(step) {
 function jumpSetting(section, fieldId) {
   setStep('setup');
   const target = byId(`setup-${section}`);
-  target?.scrollIntoView({block:'start'});
-  (fieldId && byId(fieldId) ? byId(fieldId) : target?.querySelector('input, select, button'))?.focus({preventScroll:true});
+  if (!target) return;
+  target.open = true;
+  target.scrollIntoView({block:'start'});
+  const field = typeof fieldId === 'string' && target.querySelector('#' + CSS.escape(fieldId));
+  if (field) field.closest('details').open = true;
+  (field || target.querySelector('summary')).focus({preventScroll:true});
 }
 
 function selectOp(id, focus = false) {
@@ -224,19 +246,64 @@ function next() {
 }
 
 function openPost() {
-  if (!s.job) return;
-  if (s.blocked && !s.ackBlockers && s.verified && !s.pending) {
-    openDialog('Review blockers before posting',`<ul>${(s.job.readiness?.blockers || []).map((blocker) => `<li>${h(blocker.text)}</li>`).join('')}</ul>
-      ${hint('Download depends on the server’s export checks.')}`,{
-      submitText:'Review post',submit:() => { s.ackBlockers = true; setStep('post'); },
-    });
-    return;
-  }
-  setStep('post');
+  if (s.job) setStep('post');
+}
+
+function confirmPost() {
+  const reviewed = s.postResult;
+  const token = reviewed?.export?.confirmationKey;
+  if (!token || !s.verified || s.pending || s.offline) return;
+  const reasons = reviewed.export.blockedReasons.map((reason) => `<li>${h(reason)}</li>`).join('');
+  openDialog('Post with remaining material?',`<p>Allow download of this checked program with the remaining material listed below. These findings stay open on the job.</p><ul>${reasons}</ul>`,{
+    submitText:'Post anyway',submit:() => {
+      if (s.postResult !== reviewed || s.pending || !s.verified || s.offline) {
+        model.report(new Error('The program changed. Review its current export checks.'));
+        return;
+      }
+      model.invalidatePost();
+      s.postConfirmation = token;
+      render();
+    },
+  });
 }
 
 function objectPath(path,value) {
   return path.split('.').reduceRight((tail,key) => ({[key]:tail}),value);
+}
+
+// Enter the write queue immediately to gate verification, save and download.
+// Collect checkbox changes until the operator pauses, then send one settings patch.
+function editToolSelection(update) {
+  const original = s.job.settings.tools || {};
+  const current = s.toolDraft?.jobId === s.job.jobId ? s.toolDraft : original;
+  const next = {
+    allowed:[...(current.allowed ?? s.tools.map(({id}) => id))],
+    restrict:Boolean(current.restrict),
+  };
+  update(next);
+  const existing = current === s.toolDraft && !current.sealed;
+  const batch = existing ? current : {jobId:s.job.jobId};
+  Object.assign(batch,next);
+  s.toolDraft = batch;
+  if (!existing) {
+    const epoch = model.epoch;
+    const quiet = new Promise((resolve) => { batch.finish = resolve; });
+    model.enqueue('Change carousel tools',async (id) => {
+      await quiet;
+      if (epoch !== model.epoch) return;
+      try {
+        return await api.settings(id,{tools:{restrict:batch.restrict,allowed:batch.allowed}});
+      } catch (error) {
+        if (error.status !== 0 && s.toolDraft === batch) s.toolDraft = null;
+        throw error;
+      }
+    },{ after:() => { if (s.toolDraft === batch) s.toolDraft = null; } });
+  } else render();
+  clearTimeout(batch.timer);
+  batch.timer = setTimeout(() => {
+    batch.sealed = true;
+    batch.finish();
+  },450);
 }
 
 function settings(path,value) {
@@ -270,8 +337,8 @@ function settings(path,value) {
   });
 }
 
-function editOp(id, patch, label) {
-  if (id) model.enqueue(label,(jobId) => api.editOp(jobId,id,patch));
+function editOp(id, patch, label, after) {
+  if (id) model.enqueue(label,(jobId) => api.editOp(jobId,id,patch),{after});
 }
 
 function mutateFixtures(label, edit) {
@@ -344,10 +411,9 @@ function openTargets(edit) {
         const chosen = targets[key] || [];
         return chosen.length !== (initial[key]?.size || 0) || chosen.some((id) => !initial[key]?.has(id));
       });
-      if (edit && changed) editOp(op.id,{targets},`Change geometry for op ${op.n}`);
-      s.selected = targets;
-      s.pickPoint = null;
-      render();
+      const select = () => { s.selected = targets; s.pickPoint = null; render(); };
+      if (edit && changed) editOp(op.id,{targets},`Change geometry for op ${op.n}`,select);
+      else select();
     },
   });
   Object.assign(modal,{draft,filter:'',query:''});
@@ -376,8 +442,13 @@ function pick(hit, extend) {
   const feature = key === 'features' ? s.features.find((entry) => featureTargets(entry) === key && entry.faces?.includes(hit.face))?.id : undefined;
   const id = entity ?? feature;
   if (s.pickForOp && id) {
-    editOp(s.pickForOp,{targets:{[key]:[id]}},'Change operation geometry');
+    const targets = {[key]:[id]};
+    editOp(s.pickForOp,{targets},'Change operation geometry',() => {
+      s.selected = targets;
+      s.pickPoint = hit.vertex || hit.xyz;
+    });
     s.pickForOp = null;
+    return;
   }
   setSelection(key,id,extend);
   s.pickPoint = hit.vertex || hit.xyz;
@@ -454,7 +525,7 @@ function updatePlaybackText(moveChanged = true) {
   if (byId('program-position') && !seekTarget) byId('program-position').value = s.playhead.time;
   if (byId('move-number') && document.activeElement !== byId('move-number')) byId('move-number').value = s.cursor+1;
   if (moveChanged) {
-    document.querySelectorAll('.lanes button').forEach((node) => node.setAttribute('aria-current',String(node.dataset.value === move?.op)));
+    document.querySelectorAll('.jump-operations button').forEach((node) => node.setAttribute('aria-current',String(node.dataset.value === move?.op)));
     document.querySelectorAll('.code [data-line]').forEach((node) => node.classList.toggle('hi',Number(node.dataset.line) === move?.line));
   }
 }
@@ -553,6 +624,13 @@ function jumpProblem(id) {
   s.playing = false;
   if (problem.op) s.op = problem.op;
   setStep('sim');
+  // Verification and toolpaths can arrive in either order when a job reopens.
+  pendingJumpRevision = s.verified && !s.timeline.moves.length ? s.job.rev : undefined;
+  if (pendingJumpRevision == null) seekFinding(problem);
+  byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
+}
+
+function seekFinding(problem) {
   if (hasProblemMove(s,problem)) {
     const index = s.timeline.displayToMotion[problem.moveIndex];
     const move = s.timeline.moves[index];
@@ -561,7 +639,6 @@ function jumpProblem(id) {
     if (problem.kind === 'left' || (!problem.op && problem.kind === 'gouge')) cursor(s.timeline.moves.length-1);
     else if (problem.op) lane(problem.op);
   }
-  byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
 }
 
 function nextProblem(delta) {
@@ -610,16 +687,19 @@ function focusIssueTarget(target) {
   }
   if (target.op) {
     selectOp(target.op,true);
-    if (target.field) byId(`param-${target.field.split('.').at(-1)}`)?.focus();
+    if (target.field) {
+      const field = byId(`param-${target.field.split('.').at(-1)}`);
+      const disclosure = field?.closest('details');
+      if (disclosure) disclosure.open = true;
+      field?.focus();
+    }
     return;
   }
   if (target.field) {
     const group = target.field.split('.')[0];
     jumpSetting(({post:'machine',wcs:'origin',origin:'origin',prefs:'prefs'})[group] || group, target.field.split('.').at(-1));
   } else {
-    s.tab = 'problems';
-    s.dockClosed = false;
-    render();
+    setStep('sim');
   }
 }
 
@@ -643,7 +723,7 @@ async function saveJob() {
     if (model.jobId !== id || s.job.rev !== rev || s.pending) return;
     const envelope = {
       format:'chipwise-workbench', version:1, file:s.job.file, job:payload,
-      sample:typeof openSource === 'string' ? openSource : undefined, postOptions:s.postOptions,
+      sample:model.sample, postOptions:s.postOptions,
     };
     download(JSON.stringify(envelope,null,2),name,'application/json');
   } catch (error) { model.report(error); }
@@ -662,13 +742,7 @@ async function openInput(input) {
       const resume = async (source) => {
         restorePending = null;
         openSource = source;
-        const restorePost = ({detail}) => {
-          if (detail === 'new-job' || detail === 'phase') return;
-          if (detail === 'loaded' && envelope.postOptions) s.postOptions = {...s.postOptions,...envelope.postOptions};
-          if (detail === 'loaded' || !s.loading) model.removeEventListener('change',restorePost);
-        };
-        model.addEventListener('change',restorePost);
-        await model.open(source,envelope.job);
+        await model.open(source,envelope.job,envelope.postOptions);
       };
       if (envelope.sample) return resume(envelope.sample);
       if (openSource instanceof File && openSource.name === envelope.file?.name) return resume(openSource);
@@ -734,9 +808,14 @@ function containmentDialog() {
   });
 }
 
+// Build the code view only when requested, including after edits to an open preview.
+byId('inspector').addEventListener('toggle',(event) => {
+  if (event.target.id === 'post-preview' && event.target.open && event.target.isConnected) render();
+},true);
+
 function showCodeLine(line) {
   if (s.codeQuery) { s.codeQuery = ''; render(); }
-  const node = byId('view-controls').querySelector(`[data-line="${Number(line)}"]`);
+  const node = byId('post-preview')?.querySelector(`[data-line="${Number(line)}"]`);
   const details = node?.closest('details');
   if (details) details.open = true;
   node?.scrollIntoView({block:'start'});
@@ -747,16 +826,41 @@ const actions = {
   sample:openInput,
   'cancel-import':() => model.cancel(),
   'cancel-dialog':() => { if (modal?.kind === 'restore') restorePending = null; closeDialog(); },
-  save:saveJob, next, 'go-post':openPost,
+  save:saveJob, next, 'confirm-post':confirmPost, 'go-post':() => { closeDialog(); openPost(); },
+  'readiness-details':() => openDialog('Readiness details',readinessDetails(s),{kind:'readiness',cancel:'Close'}),
+  'show-readiness-target':(value) => {
+    const [kind,index] = value.split(':');
+    closeDialog();
+    actions[kind === 'blocker' ? 'blocker' : 'readiness-note'](index);
+  },
+  'job-summary':() => openDialog('Job summary (text)',`<pre class="summary" id="job-summary" aria-label="Job summary as text">${h(s.summary || 'Loading job summary…')}</pre>`,{kind:'summary',cancel:'Close'}),
+  'job-log':() => openDialog('Log',`<pre class="summary" id="job-log">${h(s.log.join('\n'))}</pre>`,{kind:'log',cancel:'Close'}),
+  'op-actions':() => {
+    const op = activeOp(s);
+    if (!op) return;
+    const setup = setupForOp(s.job,op.id);
+    const index = setup.ops.findIndex((item) => item.id === op.id);
+    openDialog('Operation actions',`<p class="menu-caption">${h(op.name)}</p><div class="dialog-menu">
+      ${button('Move up','move-op',{value:-1,disabled:index === 0})}
+      ${button('Move down','move-op',{value:1,disabled:index === setup.ops.length-1})}
+      ${button('Duplicate','duplicate')}${button(op.enabled === false ? 'Enable' : 'Disable','toggle-op')}
+      ${button('Delete','delete-op',{style:'danger'})}</div>`,{kind:'actions',cancel:'Close'});
+  },
+  'setup-actions':(id) => openDialog('Setup actions',`<div class="dialog-menu">
+    ${button('+ Add operation…','add-op',{value:id})}${button('Re-suggest all','suggest',{value:id})}${button('+ Add setup','add-setup')}</div>`,{kind:'actions',cancel:'Close'}),
   step:setStep,
   undo:() => model.history('undo'),
   redo:() => model.history('redo'),
   settings:jumpSetting,
+  'select-tools':(mode) => editToolSelection((tools) => {
+    tools.allowed = mode === 'all' ? s.tools.map(({id}) => id) : [];
+  }),
   'close-setup':() => setStep(s.previousStep),
   retry:() => model.retry(),
   op:(id,element) => selectOp(id,element?.matches('[role=option]')),
   blocker:(index) => focusIssue(s.job.readiness?.blockers?.[index]),
   'fix-blocker':(index) => {
+    closeDialog();
     const fix = s.job.readiness?.blockers?.[index]?.fix;
     if (fix?.patch?.op && fix.patch.params) editOp(fix.patch.op,{params:fix.patch.params},fix.label);
   },
@@ -895,12 +999,23 @@ const actions = {
   },
   accept:(value) => {
     const problem = problemById(value);
-    model.enqueue(problem?.blocksPost ? 'Accept remaining material' : 'Accept verification note',
-      (id) => api.accept(id,value),{affectsGeometry:false});
+    if (!problem || problem.accepted || !s.verified || s.pending) return;
+    const {jobId,rev} = s.job;
+    const scope = acceptanceScope(s,problem);
+    openDialog(scope.title,`<p>${h(scope.description)}</p>`,{
+      submitText:scope.action,submit:() => {
+        if (!s.verified || s.pending || s.job.jobId !== jobId || s.job.rev !== rev) {
+          s.message = 'The job changed. Review the current verification before accepting.';
+          render();
+          return;
+        }
+        model.enqueue(scope.action,(id,job) => {
+          if (job.rev !== rev) throw new Error('The job changed. Review the current verification before accepting.');
+          return api.accept(id,value);
+        },{affectsGeometry:false});
+      },
+    });
   },
-  dock:() => { s.dockClosed = !s.dockClosed; render(); },
-  tab:(tab) => { s.tab = tab; s.dockClosed = false; render(); },
-  'dismiss-note':() => { s.viewportNote = ''; render(); },
   'dismiss-message':() => { s.message = null; render(); },
   download:downloadProgram,
   'download-file':(i) => {
@@ -922,9 +1037,18 @@ const actions = {
 function countDiff(value) { return Array.isArray(value) ? value.length : Number(value) || 0; }
 
 document.addEventListener('click',(event) => {
+  const popover = event.target.closest('.popover');
+  document.querySelectorAll('.popover[open]').forEach((panel) => {
+    if (panel !== popover) panel.open = false;
+  });
   const control = event.target.closest('[data-action]');
   if (!control || control.disabled) return;
   const action = control.dataset.action;
+  if (popover && !control.hasAttribute('aria-pressed')) {
+    popover.open = false;
+    popover.querySelector('summary').focus();
+  }
+  if (modal?.kind === 'actions' || (modal?.kind === 'readiness' && action === 'fix')) closeDialog();
   if (action === 'settings' && control.dataset.value === 'machine' && control.getAttribute('aria-label') === 'Change post') {
     jumpSetting('machine','post-processor');
     return;
@@ -955,7 +1079,8 @@ function handleBinding(el, typing = false) {
     else ids.delete(targetId);
     modal.draft[category] = [...ids];
     patch(byId('dialog-details'),targetTemplate());
-  } else if (type === 'settings') settings(first,value);
+  } else if (type === 'settings' && first === 'tools.restrict') editToolSelection((tools) => { tools.restrict = value; });
+  else if (type === 'settings') settings(first,value);
   else if (type === 'machine-profile') settings('machine.profileId',value);
   else if (type === 'origin') settings(`origin.${first}`,value);
   else if (type === 'custom-origin') {
@@ -1017,15 +1142,15 @@ function handleBinding(el, typing = false) {
       else { item.zMin = partBounds()[0][2]; item.zMax = partBounds()[1][2]; }
     }
   });
-  else if (type === 'allow-tool') model.enqueue(`${value ? 'Allow' : 'Remove'} ${first}`,(id,job) => {
-    const ids = new Set(job.settings.tools?.allowed || s.tools.map(({id}) => id));
+  else if (type === 'allow-tool') editToolSelection((tools) => {
+    const ids = new Set(tools.allowed);
     if (value) ids.add(first);
     else {
       ids.delete(first);
       const number = s.tools.find(({id}) => id === first)?.number;
       if (number != null) ids.delete(`T${number}`);
     }
-    return api.settings(id,{tools:{allowed:[...ids]}});
+    tools.allowed = [...ids];
   });
   else if (type === 'chamfer') {
     const opId = s.op;
@@ -1126,6 +1251,8 @@ document.addEventListener('keydown',(event) => {
     });
   }
   if (key === 'Escape') return handled(() => {
+    const open = document.querySelector('.popover[open]');
+    if (open) { open.open = false; open.querySelector('summary').focus(); return; }
     if (s.drawing) { s.drawing = false; render(); }
     else if (Object.values(s.selected).flat().length || s.pickPoint) actions['clear-selection']();
     else if (s.step === 'setup') actions['close-setup']();

@@ -1,10 +1,12 @@
 import { api } from './api.js';
-import { allOps, blocksPosting, nameFor } from './ui.js';
+import { allOps } from './ui.js';
 import { defaultPostOptions } from './views.js';
 import { buildTimeline } from './simulation.js';
 
+const sessionKey = 'chipwise.cam.open-job.v1';
+
 const initialLayers = () => ({
-  paths:{ Part:true, Stock:true, Fixtures:false, Toolpaths:true, Rapids:true, Origin:true },
+  paths:{ Part:true, Stock:false, Fixtures:false, Toolpaths:true, Rapids:false, Origin:true },
   setup:{ Part:true, Stock:true, Fixtures:true, Toolpaths:false, Rapids:false, Origin:true },
   sim:{ Part:true, Stock:true, Fixtures:true, Toolpaths:false, Rapids:false, Origin:false },
 });
@@ -13,12 +15,12 @@ export class Workbench extends EventTarget {
   constructor() {
     super();
     this.s = {
-      job:null, step:'setup', previousStep:'paths', tab:'timeline', dockClosed:false,
+      job:null, step:'setup', previousStep:'paths',
       materials:[], machines:[], tools:[], posts:[], operationKinds:[], features:[], paths:[], moves:[], cursor:0,
       timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0},
       speed:1, playing:false, problem:null, selectionMode:'Faces', selected:{}, pickPoint:null,
       layers:initialLayers().setup, layersByStep:initialLayers(),
-      simulation:{ stock:true, tool:true, trail:false }, selectedOnly:false, camera:'Iso', colour:'Deviation',
+      simulation:{ stock:true, tool:true, trail:false }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Deviation',
       postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{...defaultPostOptions} },
       postFiles:[], postBusy:false, fileIndex:0, ackChecks:new Set(), codeQuery:'',
       materialSearch:'', toolSearch:'', log:[],
@@ -58,6 +60,7 @@ export class Workbench extends EventTarget {
   abandon() {
     this.epoch++;
     this.stream?.close();
+    this.stream = undefined;
     this.controller?.abort();
     this.controller = undefined;
     clearTimeout(this.syncTimer);
@@ -71,24 +74,51 @@ export class Workbench extends EventTarget {
     this.invalidatePost();
   }
 
-  async open(input, saved) {
+  beginLoad(resumeView = null) {
     this.abandon();
-    const epoch = this.epoch;
     this.undo.length = this.redo.length = 0;
     this.revFloor = 0;
     this.auxToken++;
+    this.resumeView = resumeView;
+    this.restoreData = null;
     Object.assign(this.s, {
       job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
       importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], cursor:0, features:[],
       timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0}, toolPosition:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
-      viewportNote:'', drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null, pickForOp:null,
-      tab:'timeline', camera:'Iso', verifyPct:null, ackBlockers:false,
+      drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null, pickForOp:null,
+      camera:'Iso', selectionFilterByStep:{paths:true}, selectedOnly:true, verifyPct:null, verifyProgressRev:null, layersByStep:initialLayers(),
       postOptions:{ programNumber:'O1001',fileName:'',split:'perSetup',options:{...defaultPostOptions} },
     });
+    this.s.layers = this.s.layersByStep.setup;
     this.controller = new AbortController();
-    this.restoreData = saved;
     this.emit('new-job');
+  }
+
+  rememberSession() {
+    if (this.s.loading || !this.jobId || !this.s.job) return;
+    const { step, op, postOptions } = this.s;
+    try {
+      sessionStorage.setItem(sessionKey,JSON.stringify({ jobId:this.jobId, sample:this.sample, step, op, postOptions }));
+    } catch { /* Storage is optional in restricted browser contexts. */ }
+  }
+
+  async resumeSession() {
+    let view;
+    try { view = JSON.parse(sessionStorage.getItem(sessionKey)); } catch { return; }
+    if (typeof view?.jobId !== 'string' || !view.jobId) return;
+    this.beginLoad(view);
+    this.sample = view.sample;
+    this.jobId = view.jobId;
+    await this.sync();
+  }
+
+  async open(input, saved, postOptions) {
+    this.beginLoad();
+    const epoch = this.epoch;
+    this.restoreData = saved;
+    this.sample = typeof input === 'string' ? input : undefined;
+    if (postOptions) Object.assign(this.s.postOptions,postOptions);
     try {
       const created = await api.create(input,this.controller.signal);
       if (epoch !== this.epoch) return;
@@ -125,22 +155,23 @@ export class Workbench extends EventTarget {
       if (event.rev != null && event.rev < this.revFloor) return;
       const newer = event.rev != null && event.rev > this.revFloor;
       const planning = event.type === 'rev' && event.state === 'planning';
-      const verifying = event.type === 'verify' && event.pct < 100;
+      const progressEvent = event.type === 'verify' || (event.type === 'phase' && event.phase === 'verifying');
+      const verifying = progressEvent && Number.isFinite(event.pct) && event.pct < 100;
       if (newer || planning || (verifying && this.s.verified)) {
         this.markStale(event.rev,planning);
         this.emit();
       }
       if (event.type === 'phase') {
         this.s.phase[event.phase] = event.pct;
-        if (event.phase === 'verifying') this.s.verifyPct = event.pct;
-        this.emit('phase');
-        if (event.phase === 'verifying' || (event.phase === 'planning' && event.pct >= 100)) this.scheduleSync(15);
+        if (event.phase === 'planning' && event.pct >= 100) this.scheduleSync(15);
       }
-      if (event.type === 'verify') {
+      if (progressEvent && Number.isFinite(event.pct) && event.pct >= 0 && event.pct <= 100) {
+        this.s.verifyProgressRev = event.rev;
         this.s.verifyPct = event.pct;
-        this.emit('phase');
-        if (event.pct >= 100) this.scheduleSync(15);
+        this.s.planning = false;
+        if (event.pct === 100) this.scheduleSync(15);
       }
+      if (event.type === 'phase' || progressEvent) this.emit('phase');
       if (event.type === 'rev') {
         if (event.state === 'error' && this.s.loading && event.message) return this.failImport(event.message);
         this.scheduleSync(15);
@@ -151,11 +182,11 @@ export class Workbench extends EventTarget {
   }
 
   markStale(rev, planning = false) {
+    if (planning || rev !== this.s.verifyProgressRev) this.s.verifyPct = null;
     this.revFloor = Math.max(this.revFloor,rev ?? 0);
     this.s.verified = false;
     this.s.planning = planning;
     this.s.playing = false;
-    this.s.ackBlockers = false;
     this.auxToken++;
     this.invalidatePost();
   }
@@ -178,6 +209,7 @@ export class Workbench extends EventTarget {
       if (this.editing) { this.syncNeeded = true; return; }
       if (!this.apply(job)) { this.scheduleSync(); return; }
       if (this.s.loading) {
+        if (this.resumeView && !this.stream) this.listen(undefined,epoch);
         const planned = job.readiness?.state !== 'working' || this.s.phase.planning >= 100 ||
           this.s.phase.verifying != null || (allOps(job).length > 0 && allOps(job).every((op) => op.status !== 'planning'));
         if (planned && this.restoreData) {
@@ -193,19 +225,34 @@ export class Workbench extends EventTarget {
       await this.loadAux(epoch,job.rev,forceAux);
     } catch (error) {
       if (epoch !== this.epoch || sequence !== this.syncSequence) return;
-      if (error.status === 0) this.connectionIssue(error);
+      if (this.resumeView && error.status === 404) this.missingSession();
+      else if (error.status === 0) this.connectionIssue(error);
       else if (this.s.loading && (error.status === 404 || error.status === 409 || error.status === 425)) this.scheduleSync();
       else if (this.s.loading) this.failImport(error.message);
       else this.report(error);
     }
   }
 
+  missingSession() {
+    try { sessionStorage.removeItem(sessionKey); } catch { /* Storage may be unavailable. */ }
+    this.resumeView = null;
+    this.abandon();
+    Object.assign(this.s,{ job:null, loading:false, offline:null, message:'The previous job is no longer available in this workspace. Open a STEP file to continue.' });
+    this.emit();
+  }
+
   finishLoad() {
     const s = this.s;
+    const view = this.resumeView;
+    this.resumeView = null;
     s.loading = false;
-    s.step = 'paths';
-    s.op = allOps(s.job)[1]?.id || allOps(s.job)[0]?.id || null;
-    s.viewportNote = `Imported ${s.job?.file.name}. Suggested ${allOps(s.job).length} operations for ${nameFor(s.materials,s.job?.settings.material)}.`;
+    s.step = ['paths','setup','sim','post'].includes(view?.step) ? view.step : 'paths';
+    s.layers = s.layersByStep[s.step] || {...s.layersByStep.paths};
+    s.selectedOnly = s.selectionFilterByStep[s.step] ?? false;
+    const ops = allOps(s.job);
+    s.op = ops.find((op) => op.id === view?.op)?.id || ops[1]?.id || ops[0]?.id || null;
+    if (view?.postOptions) Object.assign(s.postOptions,view.postOptions);
+    this.rememberSession();
     this.emit('loaded');
   }
 
@@ -214,7 +261,7 @@ export class Workbench extends EventTarget {
     this.revFloor = job.rev;
     if (job.rev !== this.s.job?.rev) {
       this.markStale(job.rev);
-      this.s.verifyPct = null;
+      if (this.s.verifyProgressRev !== job.rev) this.s.verifyPct = null;
     }
     this.s.job = job;
     this.s.blocked = job.readiness?.state === 'blocked';
@@ -256,10 +303,6 @@ export class Workbench extends EventTarget {
       s.verification = result;
       s.verified = result.current === true && s.job.readiness?.state !== 'working';
       if (s.verified) {
-        if (s.viewportNote.startsWith('Imported ') && !s.viewportNote.includes('Verification')) {
-          const blockers = (result.problems || []).filter(blocksPosting).length;
-          s.viewportNote += ` Verification complete · ${blockers} blocking problem${blockers === 1 ? '' : 's'}.`;
-        }
         if (result.deviationMesh && this.deviationRev !== `${epoch}:${rev}`) {
           this.deviationRev = `${epoch}:${rev}`;
           this.dispatchEvent(new CustomEvent('mesh',{detail:{layer:'Deviation',bytes:api.deviation(result.deviationMesh),guard:() => this.epoch === epoch && s.job?.rev === rev && s.verified}}));
@@ -423,7 +466,11 @@ export class Workbench extends EventTarget {
       if (this.queue.length) await this.drain();
       else if (this.jobId) await this.sync();
       else await this.libraries();
-    } catch (error) { if (epoch === this.epoch) this.connectionIssue(error); }
+    } catch (error) {
+      if (epoch !== this.epoch) return;
+      if (this.resumeView && error.status === 404) this.missingSession();
+      else this.connectionIssue(error);
+    }
   }
 
   report(error) {
@@ -435,7 +482,7 @@ export class Workbench extends EventTarget {
   invalidatePost() {
     clearTimeout(this.postTimer);
     this.postToken++;
-    Object.assign(this.s,{postResult:null,postFiles:[],postError:null,postBusy:false,ackChecks:new Set()});
+    Object.assign(this.s,{postResult:null,postFiles:[],postError:null,postBusy:false,postConfirmation:null,ackChecks:new Set()});
   }
 
   maybePost() {
@@ -456,7 +503,7 @@ export class Workbench extends EventTarget {
         const schema = entry?.optionsSchema?.properties || {};
         const defaults = Object.fromEntries(Object.entries(schema).filter(([,property]) => property.default !== undefined).map(([key,property]) => [key,property.default]));
         const body = {
-          ...s.postOptions, fileName:s.postOptions.fileName || s.job.file.name.replace(/\.(step|stp)$/i,''),
+          ...s.postOptions, confirmPost:s.postConfirmation || undefined, fileName:s.postOptions.fileName || s.job.file.name.replace(/\.(step|stp)$/i,''),
           post:s.job.settings.post, options:{...defaults,...s.postOptions.options},
         };
         api.setRevision(this.jobId,rev);

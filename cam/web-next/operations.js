@@ -1,4 +1,4 @@
-import { activeOp, allOps, button, check, choices, coolantModes, directions, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, tag, targetFilters, titleCase, toolAllowed, toolName } from './ui.js';
+import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, titleCase, toolAllowed, toolName } from './ui.js';
 
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
@@ -67,6 +67,10 @@ function operationKind(s, kind) {
   return s.operationKinds?.find((entry) => entry.id === kind);
 }
 
+function resetControl(key, label, calculated, unit) {
+  return `<div class="param-reset">${calculated == null ? '' : `Calculated ${h(fmt(calculated,unit ? ' '+unit : ''))} · `}${link('Reset','reset-param',{value:key,name:`Reset ${label} to calculated`})}</div>`;
+}
+
 function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   const p = op.params?.[key];
   if (!editable && p?.value == null) return '';
@@ -74,18 +78,25 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   if (key === 'finishStrategy' && editable && p?.source !== 'override') value = '';
   if (['tapMode','mode'].includes(key) && value === 'floating_holder') value = 'floating';
   if (key === 'linking' && value === 'one-way') value = 'oneWay';
+  const regionValues = value == null ? (op.regions || []).map((region) => region[key]).filter(Number.isFinite) : [];
+  const regionRange = regionValues.length ? [...new Set([Math.min(...regionValues),Math.max(...regionValues)].map(Math.round))].join('–') : '';
+  const placeholder = regionRange ? `${regionRange} by region` : 'Unset';
   const source = p?.source;
   const presetField = ['cycle','dwell','finishPasses','finishStepdownMode','finishStepdown','passes'].includes(key) ||
     key === 'springPasses' && op.kind !== 'threadMill';
   const readOnly = !editable || attrs.disabled || ['coolant','stickout','totalDepth'].includes(key) || source === 'job' && presetField;
   return field(`param-${key}`,label,value,{
-    ...attrs, disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
+    ...attrs, extra:value == null && attrs.type === 'number' ? `placeholder="${h(placeholder)}"` : undefined, disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
     source, invalid:p?.valid === false,
-  }) + (p?.reason ? hint(p.reason) : '') +
-    (p?.explanations || []).filter(({text}) => text).slice(0,1).map(({text}) => hint(text)).join('') +
-    (source === 'override' ? `<div class="hint">${p.calc == null ? '' : `Calculated: ${h(p.calc)} ${h(attrs.unit || p.unit)} · `}${link('Reset to calculated','reset-param',{value:key,name:`Reset ${label} to calculated`})}</div>` : '') +
+  }) + (source === 'override' ? resetControl(key,label,p.calc,attrs.unit || p.unit) : '') +
     (p?.valid === false ? `<p class="note bad">${h(p.message || 'The server marked this value invalid.')}
-      ${p.suggested == null ? '' : link(`Use ${p.suggested} (calculated)`,'fix-param',{value:key})}</p>` : '');
+      ${p.suggested == null ? '' : link(`Use ${fmt(p.suggested,attrs.unit ? ' '+attrs.unit : '')} (calculated)`,'fix-param',{value:key})}</p>` : '');
+}
+
+function booleanParameter(op, key, label, id = `param-${key}`) {
+  const p = op.params?.[key];
+  return check(id,label,Boolean(p?.value),`param:${op.id}:${key}`) +
+    (p?.source === 'override' ? resetControl(key,label,p.calc) : '');
 }
 
 const hasTargets = (targets) => targets?.filter || ['faces','edges','features'].some((type) => targets?.[type]?.length);
@@ -94,7 +105,7 @@ function tabs(op) {
   const enabled = Boolean(op.params?.holdingTabs?.value);
   const placement = op.params?.tabPlacement?.value || 'auto';
   const positions = op.params?.tabPositions?.value || [];
-  return `<fieldset><legend>Tabs</legend>${check('holding-tabs','Holding tabs',enabled,`param:${op.id}:holdingTabs`)}
+  return `<fieldset><legend>Tabs</legend>${booleanParameter(op,'holdingTabs','Holding tabs','holding-tabs')}
     ${enabled ? [
       placement === 'auto' ? parameter(op,num('tabCount','Count','tabs',4)) : field('param-tabCount','Count',positions.length,{type:'number',unit:'tabs',disabled:true}),
       ...[num('tabWidth','Width','mm',3),num('tabHeight','Height','mm',1),
@@ -103,9 +114,10 @@ function tabs(op) {
     ].join('') : ''}
     ${enabled && placement !== 'auto' ? `<table class="t"><thead><tr><th>Tab</th><th>X (mm)</th><th>Y (mm)</th><th>Delete</th></tr></thead><tbody>
       ${positions.map((xy, i) => `<tr><th>${i+1}</th>${['X','Y'].map((axis,j) =>
-        `<td><input type="number" step="any" id="tab-${i}-${j}" aria-label="Tab ${i+1} ${axis} (mm)" value="${h(xy[j])}" data-bind="tab:${i}:${j}"></td>`).join('')}
+        `<td><input type="number" step="any" id="tab-${i}-${j}" aria-label="Tab ${i+1} ${axis} (mm)" value="${h(displayNumber(xy[j],2))}" data-bind="tab:${i}:${j}"></td>`).join('')}
         <td>${button('Delete','tab-delete',{name:`Delete tab ${i+1}`,value:i})}</td></tr>`).join('')}
-      </tbody></table><p>${button('+ Typed position','tab-add')}</p>${placement === 'pick' ? hint('Click a location on the part, or type a position above.') : ''}` : ''}
+      </tbody></table><p>${button('+ Typed position','tab-add')}</p>
+      ${op.params?.tabPositions?.source === 'override' ? resetControl('tabPositions','Tab positions') : ''}${placement === 'pick' ? hint('Click a location on the part, or type a position above.') : ''}` : ''}
     </fieldset>`;
 }
 
@@ -151,61 +163,98 @@ export function opPanel(s) {
     const reason = op.toolReasons?.[tool.id] || (!allowed(tool) ? 'Outside carousel' : kind === 'chamfer' && tool.kind && !/chamfer|spot/i.test(tool.kind) ? 'Needs a chamfer mill or spot drill' : '');
     return [tool.id,toolName(tool) + (reason ? ` — ${reason}` : ''), Boolean(reason)];
   });
+  const regionalTools = new Set((op.regions || []).map((region) => region.toolId).filter(Boolean));
+  if (!op.toolId && regionalTools.size) toolOptions.unshift(['',`Automatic · ${regionalTools.size} regional tool${regionalTools.size === 1 ? '' : 's'}`,true]);
   const readouts = op.readouts || {};
   const power = s.job.settings.machine?.powerKw ?? s.machines.find((m) => m.id === s.job.settings.machine?.profileId)?.powerKw;
   const pct = readouts.powerPct;
   const selectedFilters = targetFilters(op.targets?.filter);
-  const geometry = hasTargets(op.targets)
-    ? Object.entries(op.targets).map(([key,values]) => {
-      if (key === 'filter') return `<div><span class="muted">Filter</span> ${h(selectedFilters.map((id) => filters.find(([key]) => key === id)?.[1] || id).join(' · '))}</div>`;
-      if (!values.length) return '';
-      const list = h(values.join(' · '));
-      return values.length > 4
-        ? `<details><summary>${values.length} ${h(key)}</summary><p>${list}</p></details>`
-        : `<div><span class="muted">${h(titleCase(key))}</span> ${list}</div>`;
-    }).join('')
-    : hint('Nothing selected.');
+  const geometry = [
+    ...selectedFilters.map((id) => filters.find(([key]) => key === id)?.[1] || id),
+    ...['faces','edges','features'].flatMap((key) => {
+      const count = op.targets?.[key]?.length || 0;
+      return count ? [`${count} ${count === 1 ? key.slice(0,-1) : key}`] : [];
+    }),
+  ].join(' · ');
   const limit = op.params?.containment?.value;
   const allowance = finishAllowances(s.job.settings.prefs?.finishAllowance);
-  return `<header class="phead"><span class="sub mono">Op ${h(op.n)}</span><label for="op-name">Operation name</label>
-    <input type="text" id="op-name" data-bind="op:${h(op.id)}:name" value="${h(op.name)}" aria-label="Operation name" style="flex:1;width:0"> ${tag(status,color)}</header>
-    <div class="pbody">
-      ${op.skippedFeatures?.length ? `<div class="sect">${op.skippedFeatures.map(({feature,reason}) =>
-        note(feature ? `${feature} · ${reason}` : reason,'warn')).join('')}</div>` : ''}
-      ${op.reason && color === 'bad' ? `<div class="sect">${note(op.reason,'bad')}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
-      ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note info">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
-      ${section('What it machines',`<div class="actions">${geometry}<span class="spacer"></span>
-        ${button('Edit…','edit-targets',{name:'Edit what it machines'})}</div>
-        ${!hasTargets(op.targets) ? `<p class="actions">${button('Pick in view','pick-in-view')}${button('Choose from list…','edit-targets')}</p>` : ''}
-        <p><span class="muted">Avoid</span> · Job fixtures + keep-outs (${s.job.fixtures?.items?.length || 0}) ${tag('Job','info')}</p>
-        <p class="actions"><span class="muted">Limit to region</span> ${h(limit ? Object.values(limit).join(', ') : 'Whole part')} <span class="spacer"></span>
-        ${button(limit ? 'Edit region…' : 'Add…','containment',{name:'Edit containment region'})}${limit ? button('Clear region','clear-containment') : ''}</p>`)}
-      ${section('Tool',field('op-tool','Tool',op.toolId,{options:toolOptions,bind:`op:${op.id}:toolId`,disabled:catalog && !canEdit('toolId'),
-        source:op.toolSource || (op.edited ? undefined : 'auto')}) +
-        param(common[3]))}
-      ${regions(s,op)}
-      ${section(kind === 'flatFinish' || kind === 'wallFinish' ? 'Finish' : 'Strategy',
-        (kind === 'chamfer' ? `<fieldset><legend>Edges</legend>
-          ${filters.slice(1).reverse().map(([filter,label]) => {
-            const count = s.features.filter((feature) => matchesFilter(feature,filter)).length;
-            return check(`chamfer-${filter}`,`${filter === 'allOuterTopEdges' ? 'All top outer profile edges' : label} (${count})`,selectedFilters.includes(filter) || (count > 0 && s.features.filter((f) => matchesFilter(f,filter)).every((f) => op.targets?.edges?.includes(f.id))),`chamfer:${filter}`);
-          }).join('')}${button('Selected edges…','edit-targets')} </fieldset>` : '') +
-        strategy.filter(([key]) => key !== 'finishStepdown' || op.params?.finishStepdownMode?.value === 'value').map(param).join('') +
-        extra.map(([key, p]) => typeof p.value === 'boolean' && canEdit(key) ? check(`param-${key}`,titleCase(key),p.value,`param:${op.id}:${key}`) :
-          param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('') +
-        (['flatFinish','facing'].includes(kind) && ['oneWay','one-way'].includes(op.params?.linking?.value)
-          ? hint(op.params?.passAngle?.value === 0 ? 'Every pass runs in +X, with retracts between passes.' : 'Every pass runs in the same direction, with retracts between passes.') : '') +
-        (['flatFinish','wallFinish'].includes(kind) ? `<div class="note">Job finish allowance ${h(fmt(kind === 'wallFinish' ? allowance.walls : allowance.floors,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</div>` : '') +
-        (kind === 'contour' ? tabs(op) : ''))}
-      ${section('Feeds & speeds',`<p class="muted">${h(source)}</p>` + common.slice(0,3).map(param).join('') +
-        `<div class="calcrow"><div>Chip load<b>${h(fmt(readouts.chipLoad,' mm'))}</b></div>
-        <div>Surface speed<b>${h(fmt(readouts.surfaceSpeed,' m/min'))}</b></div>
-        <div>MRR<b>${h(fmt(readouts.mrr,' cm³/min'))}</b></div></div>` +
-        (readouts.powerKw == null ? '' : `<p>Spindle power · ${h(readouts.powerKw)} / ${h(fmt(power))} kW ${pct == null ? '' : `(${h(pct)}% · ${pct > 100 ? 'Limit' : 'OK'})`}</p>
-          ${pct == null ? '' : `<meter min="0" max="100" value="${Math.min(100,Number(pct))}" aria-label="Spindle power usage"></meter>`}`),
-        { extra:link('Reset all to calculated','reset-op') })}
-      ${section('Heights & linking',common.slice(4).filter(([key]) => key !== 'lead' || kind !== 'contour').map(param).join('') +
-        hint('Auto clearance is above the highest fixture.'))}
+  const visibleStrategy = strategy.filter(([key]) => key !== 'finishStepdown' || op.params?.finishStepdownMode?.value === 'value');
+  const essentialKeys = {
+    facing:['totalDepth','stepoverPct','stepover','stepdown'],
+    contour:['side','stepdown','finishPasses'],
+    flatFinish:['ra','pattern','stepover'],
+    wallFinish:['ra','stepdown','cutDirection'],
+    drill:['cycle','depth','drillDepth'], peck:['cycle','peck','depth'], spot:['cycle','depth','dwell'],
+    tap:['thread','tapMode','mode','depth'], threadMill:['thread','pitch','depth'],
+    chamfer:['chamferWidth','angle','tipOffset'],
+    bore:['depth','stepdown','stepover'], counterbore:['depth','stepdown','stepover'],
+  };
+  const preferred = essentialKeys[kind] || (visibleStrategy.some(([key]) => key === 'finishStrategy')
+    ? ['finishStrategy','stepover','floorZ'] : ['strategy','radialEngagementPct','stepdown','stepover']);
+  const available = visibleStrategy.map(([key]) => key).filter((key) => canEdit(key) || op.params?.[key]?.value != null);
+  const ranked = [...new Set([...preferred.filter((key) => available.includes(key)),...available])];
+  const keyFields = new Set(ranked.slice(0,3));
+  const strategyFields = (primary) => visibleStrategy.filter(([key]) => keyFields.has(key) === primary).map(param).join('');
+  const advancedStrategy = strategyFields(false) +
+    extra.map(([key,p]) => typeof p.value === 'boolean' && canEdit(key) ?
+      booleanParameter(op,key,titleCase(key)) :
+      param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('');
+  const finishNote = (['flatFinish','facing'].includes(kind) && ['oneWay','one-way'].includes(op.params?.linking?.value)
+    ? hint(op.params?.passAngle?.value === 0 ? 'Every pass runs in +X, with retracts between passes.' : 'Every pass runs in the same direction, with retracts between passes.') : '') +
+    (['flatFinish','wallFinish'].includes(kind) ? `<p>Job finish allowance ${h(fmt(kind === 'wallFinish' ? allowance.walls : allowance.floors,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
+  const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
+  const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>
+    p?.valid === false && !keyFields.has(key) && !['rpm','feed'].includes(key));
+  const explanations = Object.entries(op.params || {}).flatMap(([key,p]) => {
+    const lines = [p?.reason,...(p?.explanations || []).map(({text}) => text)].filter(Boolean);
+    if (!lines.length) return [];
+    const label = [...common,...strategy].find(([id]) => id === key)?.[1] || titleCase(key);
+    return [`<li><strong>${h(label)}</strong> · ${h([...new Set(lines)].join(' '))}</li>`];
+  });
+  const toolField = field('op-tool','Tool',op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:toolId`,
+    disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
+    (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
+  const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
+  return `<header class="op-heading">
+      <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status ${color}">${h(statusText)}</span></div>
+      <h2>${h(op.name)}</h2>
+    </header>
+    <div class="pbody op-inspector">
+      ${op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
+      ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
+      <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
+        ${button('Edit geometry…','edit-targets',{name:'Edit geometry…'})}
+        ${!hasTargets(op.targets) ? button('Pick in view','pick-in-view') : ''}</section>
+      ${section('Cutting parameters',toolField + strategyFields(true))}
+      ${section('Feeds & speeds',common.slice(0,2).map(param).join(''))}
+      <details class="op-more" id="more-${h(op.id)}" ${invalidAdvanced ? 'open' : ''}>
+        <summary>More parameters</summary>
+        ${section('Operation',field('op-name','Operation name',op.name,{bind:`op:${op.id}:name`}) +
+          (op.skippedFeatures || []).map(({feature,reason}) => note(feature ? `${feature} · ${reason}` : reason,'warn')).join(''))}
+        ${section('Geometry & containment',`
+          <p>Job fixtures &amp; keep-outs · ${s.job.fixtures?.items?.length || 0}</p>
+          <p class="actions">${h(limit ? Object.values(limit).map((v) => fmt(v,' mm')).join(' · ') : 'Whole part')}
+          ${button(limit ? 'Edit region…' : 'Limit to region…','containment',{name:'Edit containment region'})}${limit ? button('Clear region','clear-containment') : ''}</p>` +
+          (kind === 'chamfer' ? `<fieldset><legend>Edges</legend>
+            ${filters.slice(1).reverse().map(([filter,label]) => {
+              const edges = s.features.filter((feature) => matchesFilter(feature,filter));
+              return check(`chamfer-${filter}`,`${filter === 'allOuterTopEdges' ? 'All top outer profile edges' : label} (${edges.length})`,
+                selectedFilters.includes(filter) || (edges.length > 0 && edges.every((f) => op.targets?.edges?.includes(f.id))),`chamfer:${filter}`);
+            }).join('')}${button('Selected edges…','edit-targets')}</fieldset>` : ''))}
+        ${regions(s,op)}
+        ${kind === 'contour' ? section('Workholding',tabs(op)) : ''}
+        ${advancedStrategy || finishNote ? section('Strategy',advancedStrategy + finishNote) : ''}
+        ${section('Cutting data',`<p class="muted">${h(source)}</p>` + param(common[2]) + param(common[3]) +
+          `<div class="calcrow"><div>Chip load<b>${h(fmt(readouts.chipLoad,' mm'))}</b></div>
+          <div>Surface speed<b>${h(fmt(readouts.surfaceSpeed,' m/min'))}</b></div>
+          <div>MRR<b>${h(fmt(readouts.mrr,' cm³/min'))}</b></div></div>` +
+          (readouts.powerKw == null ? '' : `<p>Spindle power · ${h(fmt(readouts.powerKw,' kW'))} / ${h(fmt(power,' kW'))} ${pct == null ? '' : `(${h(fmt(pct,'%'))} · ${pct > 100 ? 'Over power limit' : 'OK'})`}</p>
+            ${pct == null ? '' : `<meter min="0" max="100" value="${Math.min(100,Number(pct))}" aria-label="Spindle power usage"></meter>`}`))}
+        ${section('Heights & linking',common.slice(4).filter(([key]) => key !== 'lead' || kind !== 'contour').map(param).join('') +
+          hint('Auto clearance is above the highest fixture.'))}
+        ${explanations.length ? section('Calculation notes',`<ul>${explanations.join('')}</ul>`) : ''}
+        ${overridden ? `<p class="op-reset-all">${link('Reset all to calculated','reset-op')}</p>` : ''}
+      </details>
     </div>`;
 }
 
@@ -227,8 +276,8 @@ export function featuresPanel(s, draft, filter, query) {
     field('target-search','Find by ID, size, or hole diameter',query,{bind:'target-search'}) +
     `<p class="actions">${button('Select all shown','all-targets')}${button('Clear checked','clear-targets')} <span>${count} selected</span></p>
     <div class="target-list">${list.map((feature) => check(`geometry-${feature.id}`,
-      [feature.id,feature.name || titleCase(feature.kind),feature.z == null ? '' : `Z ${feature.z} mm`,feature.size ? `${[].concat(feature.size).join(' × ')} mm` : '',
-        feature.dia ? `Ø${feature.dia} mm` : ''].filter(Boolean).join(' · '), draft[featureTargets(feature)]?.includes(feature.id),`target-row:${feature.id}`)).join('') || hint('No matching geometry.')}</div>`;
+      [feature.id,feature.name || titleCase(feature.kind),feature.z == null ? '' : `Z ${fmt(feature.z,' mm')}`,feature.size ? `${[].concat(feature.size).map((v) => displayNumber(v,2)).join(' × ')} mm` : '',
+        feature.dia ? `Ø${fmt(feature.dia,' mm')}` : ''].filter(Boolean).join(' · '), draft[featureTargets(feature)]?.includes(feature.id),`target-row:${feature.id}`)).join('') || hint('No matching geometry.')}</div>`;
 }
 
 export function setupForOp(job, id) {

@@ -1098,7 +1098,7 @@ pub(crate) fn operation_display_name(
     operation_name(kind, geometry)
 }
 
-fn operation_name(kind: &str, geometry: &Value) -> String {
+pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
     match kind {
         "facing" => "Face stock".into(),
         "rough3d" => "3D roughing".into(),

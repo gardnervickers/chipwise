@@ -44,11 +44,12 @@ try {
   await control('Try a sample: Manifold').click();
   await page.locator('#step-paths[aria-current="step"]').waitFor();
   await page.locator('#step-sim').click();
-  await page.getByText('Current · checked the latest program',{exact:true}).waitFor();
+  await page.locator('#readiness[data-state=ready]').waitFor();
   await page.waitForFunction(() => {
     const { s, viewport } = window.playbackWorkbench;
     return s.timeline.moves.length && viewport.playback && viewport.fitted;
   });
+  await page.locator('#view-camera > summary').click();
   await control('Top').click();
   await page.waitForFunction(() => window.playbackWorkbench.viewport.camera.up.y === 1);
 
@@ -206,6 +207,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.playbackCamera()),program.camera);
   if (!real) {
     await page.locator('#step-setup').click();
+    await page.locator('#setup-origin > summary').click();
     await page.locator('#origin-x').selectOption('min');
     await page.waitForFunction(() => {
       const { s, viewport } = window.playbackWorkbench;

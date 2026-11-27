@@ -759,6 +759,7 @@ async fn sample_plan_verify_post_and_download() {
         None,
     )
     .await;
+    assert!(!response.headers().contains_key(header::CONTENT_DISPOSITION));
     let summary = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
     assert!(summary.contains("bracket"));
     for (ext, content_type) in [
@@ -777,6 +778,14 @@ async fn sample_plan_verify_post_and_download() {
         assert_eq!(response.status(), StatusCode::OK, "{ext}");
         assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .map(|v| v.to_str().unwrap()),
+            (ext == "txt").then_some("attachment; filename*=UTF-8''bracket-setup-sheet.txt"),
+            "{ext}"
+        );
         let sheet = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
         match ext {
             "html" => {
@@ -965,6 +974,51 @@ async fn finishing_library_and_selected_faces_reach_the_native_engine() {
     assert_eq!(finish["toolId"], "em6");
     assert_eq!(finish["params"]["floorZ"]["value"], -1.07);
     assert_eq!(finish["params"]["floorZ"]["source"], "override");
+}
+
+#[tokio::test]
+async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_faces() {
+    let job = Job::cube().await;
+    let mut current = job.plan(1).await;
+    let flat = ops(&current).find(|op| op["kind"] == "flatFinish").unwrap();
+    let targets = flat["targets"].clone();
+    let body = json!({"kind":"flatFinish", "setup":current["setups"][0]["id"],
+        "toolId":"em4", "params":{"feed":1111}});
+    let mut names = Vec::new();
+    let mut id = String::new();
+    for _ in 0..2 {
+        let added = job.edit("POST", "/ops", body.clone(), rev(&current)).await;
+        id = added["op"]["id"].as_str().unwrap().to_owned();
+        current = job.plan(rev(&added)).await;
+        names.push(op_by_id(&current, &id)["name"].clone());
+    }
+    assert_ne!(names[0], names[1]);
+    let path = format!("/ops/{id}");
+    let selected = job
+        .edit("PATCH", &path, json!({"targets":targets}), rev(&current))
+        .await;
+    current = job.plan(rev(&selected)).await;
+    let before = op_by_id(&current, &id);
+    assert_eq!(before["name"], names[1]);
+    assert_eq!(before["status"], "generated", "{before}");
+    assert_eq!(before["toolId"], "em4");
+    assert_eq!(before["params"]["feed"]["value"], 1111);
+    assert_eq!(before["params"]["feed"]["source"], "override");
+    let failed = json_request(
+        "PATCH",
+        &job.path(&path),
+        json!({"targets":{"faces":["face-9999"]}}),
+        Some(rev(&current)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(
+        failed["error"].as_str().unwrap().contains("geometry"),
+        "{failed}"
+    );
+    let after = get(&job.route).await;
+    assert_eq!(rev(&after), rev(&current));
+    assert_eq!(op_by_id(&after, &id), before);
 }
 
 #[tokio::test]
@@ -1157,8 +1211,47 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
     let finding = findings.first().expect("unaddressed stock region");
     let unaccepted = job.plan(revision).await;
     assert_eq!(unaccepted["readiness"]["state"], "blocked");
-    let post = job.post(revision).await;
-    assert_eq!(post["export"]["eligible"], false);
+    let route = job.path("/post");
+    let preview = json_request("POST", &route, json!({}), Some(revision), StatusCode::OK).await;
+    assert_eq!(preview["export"]["eligible"], false);
+    let token = preview["export"]["confirmationKey"]
+        .as_str()
+        .expect("reviewable output");
+    json_request(
+        "POST",
+        &route,
+        json!({"confirmPost":token, "fileName":"different"}),
+        Some(revision),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let refused = json_request(
+        "POST",
+        &route,
+        json!({"options":{"g28":true}}),
+        Some(revision),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(refused["export"]["eligible"], false);
+    assert!(refused["export"]["confirmationKey"].is_null());
+    let posted = json_request(
+        "POST",
+        &route,
+        json!({"confirmPost":token}),
+        Some(revision),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["export"]["eligible"], true);
+    assert_eq!(
+        posted["export"]["reviewedReasons"],
+        preview["export"]["blockedReasons"]
+    );
+    assert!(posted["files"][0]["url"].is_string());
+    assert_eq!(job.plan(revision).await["readiness"]["state"], "blocked");
+    let unconfirmed = json_request("POST", &route, json!({}), Some(revision), StatusCode::OK).await;
+    assert_eq!(unconfirmed["export"]["eligible"], false);
     assert!(
         findings
             .iter()
@@ -1189,7 +1282,7 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
             .expect("each stock region has its own blocker");
         assert_eq!(blocker["text"], region["text"]);
         assert!(
-            post["export"]["blockedReasons"]
+            preview["export"]["blockedReasons"]
                 .as_array()
                 .unwrap()
                 .contains(&region["text"])
@@ -1209,6 +1302,13 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
     assert!(accepted.iter().all(|region| region["accepted"] == true));
     assert_eq!(job.plan(rev(&updated)).await["readiness"]["state"], "ready");
     assert_eq!(job.post(rev(&updated)).await["export"]["eligible"], true);
+    let saved = get(&job.path("/file")).await;
+    assert!(
+        saved["stock_reviews"][finding["setup"].as_str().unwrap()]
+            .as_array()
+            .unwrap()
+            .contains(&finding["stockReview"])
+    );
     let result = json_request(
         "POST",
         &job.path(&path),
@@ -1231,11 +1331,23 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
         issue["kind"] == "left"
             && issue["stockReview"] != finding["stockReview"]
             && issue["accepted"] != true
+            && issue["stockReviewChanged"] == true
     }));
     assert_eq!(
         job.plan(rev(&changed)).await["readiness"]["state"],
         "blocked"
     );
+    // Restoring the accepted geometry and evidence reconnects its decision.
+    let restored = job.edit("PUT", "/file", saved, rev(&changed)).await;
+    let report = job.verify(rev(&restored)).await;
+    let again: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["stockReview"] == finding["stockReview"])
+        .collect();
+    assert_eq!(again.len(), findings.len());
+    assert!(again.iter().all(|region| region["accepted"] == true));
 }
 
 fn assert_stock_region_message(region: &Value) {

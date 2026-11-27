@@ -31,6 +31,10 @@ pub struct Draft {
     deleted: BTreeSet<String>,
     #[serde(default)]
     pub accepted: BTreeSet<String>,
+    /// Checked stock evidence accepted for each setup. Older files store an unscoped
+    /// stock hash (which already includes the setup identity) in `accepted`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stock_reviews: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     plastic_finish_edited: bool,
 }
@@ -77,6 +81,7 @@ impl Draft {
             setup_fixtures: BTreeMap::new(),
             deleted: BTreeSet::new(),
             accepted: BTreeSet::new(),
+            stock_reviews: BTreeMap::new(),
             plastic_finish_edited: false,
         }
     }
@@ -240,7 +245,7 @@ impl Draft {
         action: &str,
         op_id: Option<&str>,
         body: &Value,
-        _prior: Option<&Planned>,
+        prior: Option<&Planned>,
         part: &Part,
     ) -> Result<Value, String> {
         object(body, "request")?;
@@ -295,6 +300,24 @@ impl Draft {
                 let setup = self.setup(string(&body["setup"], "setup")?)?.id.clone();
                 let after = optional_text(body, "after")?;
                 let id = Uuid::new_v4().to_string();
+                let base = crate::presentation::operation_name(kind, &Value::Null);
+                let existing: BTreeSet<_> = self
+                    .engine
+                    .operations
+                    .iter()
+                    .filter(|op| !self.is_deleted(&op.id))
+                    .map(|op| {
+                        crate::presentation::operation_display_name(Some(self), op, &Value::Null)
+                    })
+                    .collect();
+                let name = if existing.contains(&base) {
+                    (2..)
+                        .map(|n| format!("{base} {n}"))
+                        .find(|candidate| !existing.contains(candidate))
+                        .unwrap()
+                } else {
+                    base
+                };
                 let edit = OpEdit {
                     kind: Some(kind.into()),
                     targets: Some(validate_targets(body.get("targets").unwrap_or(&json!({})))?),
@@ -306,6 +329,7 @@ impl Draft {
                 self.insert(
                     Operation {
                         id: id.clone(),
+                        name,
                         setup,
                         kind: native_kind.into(),
                         targets: supported.then_some(targets),
@@ -331,6 +355,14 @@ impl Draft {
             "edit" => {
                 let id = op_id.ok_or("missing operation ID")?;
                 self.edit_op(id, body)?;
+                let targets = &body["targets"];
+                let picking = !targets["filter"].is_null()
+                    || ["faces", "edges", "features"]
+                        .iter()
+                        .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()));
+                if picking && let Some(plan) = prior {
+                    plan.validate_target_edit(self.prepare(part)?, id, part.bbox)?;
+                }
                 json!({"opId":id})
             }
             "delete" => {

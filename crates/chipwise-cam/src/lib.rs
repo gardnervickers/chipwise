@@ -131,6 +131,8 @@ pub struct ExportEligibility {
 pub struct Planned {
     pub job: Job,
     pub plan: Value,
+    #[serde(skip)]
+    setup_geometry: Arc<Value>,
     pub programs: Vec<SetupProgram>,
     pub operation_outcomes: Vec<Value>,
     pub warnings: Vec<String>,
@@ -161,6 +163,28 @@ pub fn simulate(planned: &Planned) -> Value {
 }
 
 impl Planned {
+    /// Resolve an edited target selection against the same setup geometry as this plan.
+    /// Only a geometry refusal blocks the edit. Tool or cutting-data issues remain editable.
+    pub fn validate_target_edit(
+        &self,
+        mut job: Job,
+        id: &str,
+        bounds: Bounds,
+    ) -> Result<(), String> {
+        let mut geometry = (*self.setup_geometry).clone();
+        normalize_operations(&mut geometry, &mut job, bounds)?;
+        let target = geometry["setups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|setup| setup["operations"].as_array().into_iter().flatten())
+            .find(|op| op["id"] == id);
+        if let Some(reason) = target.and_then(|op| op["refusal"].as_str()) {
+            return Err(format!("Geometry selection was not applied. {reason}"));
+        }
+        Ok(())
+    }
+
     fn checked(&self) -> &verification::CheckedPlan {
         self.verification
             .get_or_init(|| verification::check_plan(self))
@@ -461,10 +485,11 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         }),
         ..plan::Options::default()
     };
-    let mut geometry = {
+    let setup_geometry = {
         let _timing = timing::stage("setup geometry");
         cache.geometry(part, &options)?
     };
+    let mut geometry = (*setup_geometry).clone();
     cache.retain_setups(&geometry);
     let stock_result = settings::stock_result(part.bbox, stock, &rough_from);
     geometry["stock_result"] = json!(stock_result);
@@ -834,6 +859,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     Ok(Planned {
         job,
         plan: geometry,
+        setup_geometry,
         programs,
         operation_outcomes,
         readiness: json!({"state":if export.eligible {"ready"} else {"blocked"},"blockers":blockers,"notes":warnings}),

@@ -121,6 +121,9 @@ pub fn verification(
                 "nearestOp":nearest_op,
                 "accepted":issue["accepted"],
             });
+            if kind == "left" && issue["severity"] == "note" {
+                problem["noteReview"] = issue["id"].clone();
+            }
             for field in [
                 "fix",
                 "attemptedMoveIndex",

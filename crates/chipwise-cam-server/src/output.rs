@@ -105,19 +105,35 @@ pub fn post(
         .map(|reason| labels.text(reason))
         .collect::<Vec<_>>();
 
-    if !verification.is_some_and(|report| report["current"] == true && report["rev"] == rev) {
+    if snapshot["readiness"]["state"] == "working"
+        || !verification.is_some_and(|report| report["current"] == true && report["rev"] == rev)
+    {
         blockers.push("Run verification for the current job revision".into());
     }
-    for problem in verification
+    // Readiness includes planner, draft and verification issues. Only findings the
+    // operator can review may be acknowledged for a single checked output.
+    let problems = verification.and_then(|report| report["problems"].as_array());
+    let mut review = Vec::new();
+    for blocker in snapshot["readiness"]["blockers"]
+        .as_array()
         .into_iter()
-        .flat_map(|report| report["problems"].as_array())
         .flatten()
-        .filter(|problem| blocks_post(problem))
     {
-        if let Some(text) = problem["text"].as_str() {
-            if !blockers.iter().any(|reason| reason.contains(text)) {
-                blockers.push(text.into());
-            }
+        let reason = blocker["text"]
+            .as_str()
+            .unwrap_or("Unresolved job blocker")
+            .to_owned();
+        let problem_id = &blocker["target"]["problem"];
+        let reviewable = !problem_id.is_null()
+            && problems.is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|p| p["id"] == *problem_id && blocks_post(p) && can_accept(p))
+            });
+        if reviewable {
+            review.push(reason);
+        } else {
+            blockers.push(reason);
         }
     }
     if g28 {
@@ -266,12 +282,15 @@ pub fn post(
             check["text"] = json!(labels.text(text));
         }
     }
+    let can_review = blockers.is_empty() && !review.is_empty() && !files.is_empty();
+    blockers.extend(review);
     blockers.sort();
     blockers.dedup();
     Ok(Posted {
         response: json!({
             "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
-            "export":{"eligible":blockers.is_empty() && !files.is_empty(), "blockedReasons":blockers, "limitations":limitations},
+            "export":{"eligible":blockers.is_empty() && !files.is_empty(), "canPostAnyway":can_review,
+                "blockedReasons":blockers, "limitations":limitations},
         }),
         files,
         line_maps,

@@ -394,9 +394,23 @@ impl JobState {
             .into_iter()
             .flatten()
         {
-            // Acceptance is scoped to the full finding text and location. Reusing an integer
-            // display ID after a new finding arrives cannot acknowledge a different problem.
-            if output::can_accept(problem) && self.draft.accepted.contains(&problem_key(problem)) {
+            if !output::can_accept(problem) {
+                continue;
+            }
+            if let Some(review) = output::stock_review(problem) {
+                let reviews = problem["setup"]
+                    .as_str()
+                    .and_then(|setup| self.draft.stock_reviews.get(setup));
+                if reviews.is_some_and(|known| known.contains(review))
+                    || self.draft.accepted.contains(&format!("stock:{review}"))
+                {
+                    problem["accepted"] = json!(true);
+                } else if reviews.is_some_and(|known| !known.is_empty()) {
+                    problem["stockReviewChanged"] = json!(true);
+                }
+            } else if self.draft.accepted.contains(&problem_key(problem))
+                || self.draft.accepted.contains(&legacy_note_key(problem))
+            {
                 problem["accepted"] = json!(true);
             }
         }
@@ -404,14 +418,20 @@ impl JobState {
 }
 
 pub(crate) fn problem_key(problem: &Value) -> String {
-    if let Some(review) = output::stock_review(problem) {
-        return format!("stock:{review}");
-    }
+    // The native region identity is independent of presentation labels.
+    problem["noteReview"].as_str().map_or_else(
+        || legacy_note_key(problem),
+        |review| format!("note:{review}"),
+    )
+}
+
+fn legacy_note_key(problem: &Value) -> String {
     let mut value = problem.clone();
     if let Some(fields) = value.as_object_mut() {
         // Keep locators and clearer contact labels out of the persisted identity.
         // Remove these first so the original note encoding remains compatible.
         for field in [
+            "noteReview",
             "nearestFeature",
             "nearestOp",
             "contactBody",
@@ -529,5 +549,10 @@ mod tests {
         after["nearestOp"] = json!({"id":"top-roughing","name":"Roughing"});
         after["accepted"] = json!(false);
         assert_eq!(problem_key(&before), problem_key(&after));
+        after["noteReview"] = json!("native-region");
+        assert_eq!(problem_key(&before), legacy_note_key(&after));
+        let key = problem_key(&after);
+        after["text"] = json!("Updated feature label");
+        assert_eq!(key, problem_key(&after));
     }
 }

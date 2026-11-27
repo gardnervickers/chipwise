@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { blocksPosting, hasProblemMove, problemList } from '../ui.js';
+import { acceptanceScope, blocksPosting, hasProblemMove, problemList } from '../ui.js';
 
 test('matching findings share one summary and keep individually actionable locations', () => {
   const summary = {id:1, kind:'left', severity:'note', text:'Stock remains above the target', count:2, accepted:false};
@@ -15,14 +15,14 @@ test('matching findings share one summary and keep individually actionable locat
     verified:true, problem:1,
   };
   const inspector = problemList(state);
-  assert.match(inspector, /Material left · 2 locations/);
-  assert.match(inspector, /id="inspector-problem-group-1" open/);
+  assert.match(inspector, /Material left<\/strong><small>2 locations/);
+  assert.match(inspector, /id="inspector-problem-group-left" open/);
   assert.equal(inspector.match(/Stock remains above the target/g)?.length,1);
   assert.match(inspector, /XYZ 2\.1, 3, -4/);
   assert.match(inspector, /Near Ø6 mm hole · Op 3 Drill Ø6 mm/);
   assert.match(inspector, /data-action="problem" [^>]*data-value="2"[^>]*>Show location/);
-  assert.equal(inspector.match(/Accept \(mark OK\)/g)?.length,1);
-  assert.match(problemList(state,'dock'), /id="dock-problem-group-1"/);
+  assert.equal(inspector.match(/Accept this note…/g)?.length,1);
+  assert.match(problemList(state,'dock'), /id="dock-problem-group-left"/);
 });
 
 test('shows a possible shank strike as uncertain with the named contact body', () => {
@@ -33,11 +33,11 @@ test('shows a possible shank strike as uncertain with the named contact body', (
   const text = problemList(state);
   assert.match(text,/Shank may hit stock/);
   assert.match(text,/Jump to move/);
-  assert.doesNotMatch(text,/Accept \(mark OK\)/);
+  assert.doesNotMatch(text,/Accept this note…/);
 });
 
 test('a material-left blocker remains actionable until accepted', () => {
-  const leftover = { id:2, kind:'left', severity:'warning', blocksPost:true, xyz:[2,3,-4] };
+  const leftover = { id:2, kind:'left', severity:'warning', blocksPost:true, stockReview:'setup-1-rev-2', xyz:[2,3,-4] };
   const observed = { id:1, kind:'left', severity:'note', xyz:[1,3,-4] };
   const state = { verified:true, verification:{
     problems:[observed,leftover],
@@ -46,8 +46,8 @@ test('a material-left blocker remains actionable until accepted', () => {
   assert.equal(blocksPosting(observed),false);
   assert.equal(blocksPosting(leftover),true);
   const open = problemList(state);
-  assert.match(open, /<summary>.*Blocks posting.*Material left/);
-  assert.match(open, /data-action="accept" [^>]*data-value="2"[^>]*>Accept remaining material/);
+  assert.match(open, /<summary>.*Material left.*Blocks posting/);
+  assert.match(open, /data-action="accept" [^>]*data-value="2"[^>]*>Accept stock for this setup…/);
   leftover.accepted = true;
   assert.equal(blocksPosting(leftover),false);
   const accepted = problemList(state);
@@ -62,4 +62,28 @@ test('a problem uses a timeline move only when it belongs to the current committ
   assert.equal(hasProblemMove(state,{op:'drill',moveIndex:2}),false);
   assert.equal(hasProblemMove(state,{op:'drill',moveIndex:null,attemptedMoveIndex:1}),false);
   assert.equal(hasProblemMove({...state,verified:false},{op:'drill',moveIndex:1}),false);
+});
+
+
+test('stock acceptance describes the complete reviewed area and note acceptance names one location', () => {
+  const stock = {id:1, kind:'left', severity:'warning', blocksPost:true, stockReview:'stock-a', setup:'setup-1', residualCells:2000};
+  const observations = [stock,{...stock,id:2},{...stock,stockReview:'stock-b',id:3}];
+  const state = {job:{setups:[{id:'setup-1',name:'Top',ops:[]}]},verification:{problems:observations}};
+  const review = acceptanceScope(state,stock);
+  assert.match(review.title,/Top/);
+  assert.match(review.description,/2,000 checked cells across 2 locations/);
+  assert.match(review.action,/Accept stock for this setup/);
+  const individual = acceptanceScope(state,{id:4,kind:'left',severity:'note',setup:'setup-1',xyz:[1,2,3]});
+  assert.match(individual.action,/Accept note #4/);
+  assert.match(individual.description,/one location.*Top.*XYZ 1, 2, 3/);
+});
+
+test('native stock review counts cells across all regions with the same setup and evidence', () => {
+  const region = {id:1,kind:'left',severity:'warning',blocksPost:true,setup:'top',stockReview:'A',residualCells:3,regionSize:[1,2,3]};
+  const state = {verified:true,verification:{problems:[
+    region,{...region,id:2,residualCells:2},{...region,id:3,setup:'bottom',residualCells:40},
+  ]}};
+  assert.match(acceptanceScope(state,region).description,/5 checked cells across 2 regions for top/);
+  region.stockReviewChanged = true;
+  assert.match(problemList(state),/Stock changed since acceptance/);
 });
