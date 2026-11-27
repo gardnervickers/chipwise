@@ -250,12 +250,17 @@ pub fn plan(part: &Part, mut job: Job) -> Result<Planned, String> {
     warnings.extend(notes);
     let mut programs = Vec::new();
     let mut simulations = Vec::new();
+    let part_triangles = plan::part_triangles(&part.mesh);
     for setup in geometry["setups"]
         .as_array_mut()
         .ok_or("invalid setup geometry")?
     {
         let setup_id = setup["id"].as_str().ok_or("setup has no id")?.to_owned();
         let offset = setup["work_offset"].as_str().unwrap_or("G54").to_owned();
+        let surface = part_triangles
+            .as_deref()
+            .map_err(String::clone)
+            .and_then(|triangles| plan::setup_surface(triangles, setup));
         if let Some(native) = native_jobs.iter().find(|native| native.setup == setup_id) {
             for operation in native.manifest["operations"]
                 .as_array()
@@ -267,7 +272,7 @@ pub fn plan(part: &Part, mut job: Job) -> Result<Planned, String> {
                 }
             }
             warnings.extend(native.notes.iter().cloned());
-            let result = execution::run(native, setup, offset)?;
+            let result = execution::run(native, setup, offset, surface)?;
             for (id, (status, reason)) in result.outcomes {
                 let outcome = operations.get_mut(&id).expect("known operation");
                 outcome["status"] = json!(status);
@@ -278,7 +283,7 @@ pub fn plan(part: &Part, mut job: Job) -> Result<Planned, String> {
             }
             simulations.push(result.simulation);
         } else {
-            simulations.push(execution::uncut(setup)?);
+            simulations.push(execution::uncut(setup, surface)?);
         }
         setup.as_object_mut().expect("setup object").remove("avoid");
         setup.as_object_mut().expect("setup object").remove("scene");
@@ -566,18 +571,7 @@ fn add_fixtures(setup: &mut Value, fixtures: &[Fixture]) -> Result<(), String> {
     if fixtures.is_empty() {
         return Ok(());
     }
-    let origin: [f64; 3] =
-        serde_json::from_value(setup["origin_model"].clone()).map_err(|e| e.to_string())?;
-    let rotation: [[f64; 3]; 3] =
-        serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
-    let transform = |point: [f64; 3]| {
-        rotation.map(|row| {
-            row.iter()
-                .enumerate()
-                .map(|(axis, cos)| cos * (point[axis] - origin[axis]))
-                .sum::<f64>()
-        })
-    };
+    let transform = plan::setup_transform(setup)?;
     let mut avoid = Vec::with_capacity(fixtures.len());
     let mut bodies = Vec::with_capacity(fixtures.len());
     let mut fixture_ids = BTreeMap::new();

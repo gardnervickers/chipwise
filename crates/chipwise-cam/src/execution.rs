@@ -8,6 +8,7 @@ use camlib::{
     stock::{Stock, StockSpec},
     stream::{DEFAULT_FRAME_LIMIT, StreamManifest, StreamProducer},
     stream_verification::{Binding, Check},
+    surface::SurfaceMesh,
     verification::{Finding, FindingKind, Status, ToolPart},
 };
 use chipwise_post::{OperationRange, Program};
@@ -22,7 +23,12 @@ pub(crate) struct RunResult {
     pub simulation: Value,
 }
 
-pub(crate) fn run(job: &job::Job, setup: &Value, work_offset: String) -> Result<RunResult, String> {
+pub(crate) fn run(
+    job: &job::Job,
+    setup: &Value,
+    work_offset: String,
+    surface: Result<SurfaceMesh, String>,
+) -> Result<RunResult, String> {
     let manifest: StreamManifest = serde_json::from_value(job.manifest.clone())
         .map_err(|error| format!("setup {}: invalid CAM manifest: {error}", job.setup))?;
     let initial_position = manifest.initial_position_mm;
@@ -112,7 +118,14 @@ pub(crate) fn run(job: &job::Job, setup: &Value, work_offset: String) -> Result<
             ));
         }
     }
-    let simulation = stock_summary(setup, producer.stock()?, timeline, problems, &cancel);
+    let simulation = stock_summary(
+        setup,
+        producer.stock()?,
+        surface,
+        timeline,
+        problems,
+        &cancel,
+    );
     let program = (!motions.is_empty()).then(|| SetupProgram {
         setup: job.setup.clone(),
         work_offset,
@@ -309,7 +322,7 @@ fn problem(
     json!({"kind":kind, "op_id":id, "move_index":motion, "xyz":xyz, "depth_mm":depth, "message":reason})
 }
 
-pub(crate) fn uncut(setup: &Value) -> Result<Value, String> {
+pub(crate) fn uncut(setup: &Value, surface: Result<SurfaceMesh, String>) -> Result<Value, String> {
     let mut spec: StockSpec = serde_json::from_value(json!({
         "version":1, "units":"mm", "min_mm":setup["stock"]["min"], "max_mm":setup["stock"]["max"],
         "cell_size_mm":1., "max_cells":160000,
@@ -323,6 +336,7 @@ pub(crate) fn uncut(setup: &Value) -> Result<Value, String> {
     Ok(stock_summary(
         setup,
         &stock,
+        surface,
         Vec::new(),
         Vec::new(),
         &AtomicBool::new(false),
@@ -332,6 +346,7 @@ pub(crate) fn uncut(setup: &Value) -> Result<Value, String> {
 fn stock_summary(
     setup: &Value,
     stock: &Stock,
+    surface: Result<SurfaceMesh, String>,
     timeline: Vec<u64>,
     mut problems: Vec<Value>,
     cancel: &AtomicBool,
@@ -354,71 +369,87 @@ fn stock_summary(
         removed[0] += (spec.max_mm[2] - cell.upper_mm) * dx * dy;
         removed[1] += (spec.max_mm[2] - cell.lower_mm) * dx * dy;
     }
-    let mut leftover = json!({"status":"unavailable", "removed_mm3": removed, "reason":"no qualified setup target"});
-    if let Some(op) = setup["operations"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|op| op["kind"] == "roughing" && op.get("positions").is_some())
-    {
-        let target = (|| -> Result<_, String> {
-            let surface =
-                serde_json::from_value(job::surface(op)?).map_err(|error| error.to_string())?;
-            SurfaceTarget {
-                version: 1,
-                units: "mm".into(),
-                id: "part-target".into(),
-                revision: "1".into(),
-                surface,
-                base_z_mm: spec.min_mm[2],
-                source_enclosure: SurfaceEnclosure::Bounded,
-                contact_witnesses: None,
-                inner_patches: Vec::new(),
-                finishing: None,
-            }
-            .prepare(MaterialOptions {
-                comparison_tolerance_mm: 0.1,
-                max_findings: 32,
-                ..Default::default()
-            })?
-            .check_stock(stock, cancel)
-        })();
-        match target {
-            Ok(report) => {
-                let id = op["id"].as_str().unwrap_or("");
-                for finding in report.findings {
-                    let [x0, y0, x1, y1] = finding.xy_mm;
-                    let xyz = [(x0 + x1) / 2., (y0 + y1) / 2., finding.actual_height_mm[1]];
-                    if matches!(finding.gouge, Assessment::DefiniteExcess) {
-                        problems.push(problem(
-                            "gouge",
-                            id,
-                            None,
-                            Some(xyz),
-                            Some(finding.gouge_height_mm[0]),
-                            "stock is below the bounded target surface",
-                        ));
-                    }
-                    if matches!(finding.residual, Assessment::DefiniteExcess) {
-                        problems.push(problem(
-                            "leftover",
-                            id,
-                            None,
-                            Some(xyz),
-                            Some(finding.residual_height_mm[0]),
-                            "stock remains above the bounded target surface",
-                        ));
-                    }
-                }
-                leftover = json!({
-                    "status":if report.complete {"compared"} else {"partial"}, "removed_mm3":removed,
-                    "residual":report.residual,"gouge":report.gouge,
-                    "tolerance_mm":report.comparison_tolerance_mm,
-                });
-            }
-            Err(reason) => leftover["reason"] = json!(reason),
+    let target = surface.and_then(|surface| {
+        let base_z_mm = surface
+            .triangles
+            .iter()
+            .flatten()
+            .fold(spec.min_mm[2], |base, point| base.min(point[2]));
+        SurfaceTarget {
+            version: 1,
+            units: "mm".into(),
+            id: "part-target".into(),
+            revision: "1".into(),
+            surface,
+            base_z_mm,
+            source_enclosure: SurfaceEnclosure::Bounded,
+            contact_witnesses: None,
+            inner_patches: Vec::new(),
+            finishing: None,
         }
-    }
+        .prepare(MaterialOptions {
+            comparison_tolerance_mm: 0.1,
+            max_findings: 32,
+            ..Default::default()
+        })?
+        .check_stock(stock, cancel)
+    });
+    let leftover = match target {
+        Ok(report) => {
+            let summary_start = problems.len();
+            for finding in report.findings {
+                let [x0, y0, x1, y1] = finding.xy_mm;
+                let xyz = [(x0 + x1) / 2., (y0 + y1) / 2., finding.actual_height_mm[1]];
+                if matches!(finding.gouge, Assessment::DefiniteExcess) {
+                    problems.push(problem(
+                        "gouge",
+                        "",
+                        None,
+                        Some(xyz),
+                        Some(finding.gouge_height_mm[0]),
+                        "stock is below the part mesh target surface",
+                    ));
+                }
+                if matches!(finding.residual, Assessment::DefiniteExcess) {
+                    problems.push(problem(
+                        "leftover",
+                        "",
+                        None,
+                        Some(xyz),
+                        Some(finding.residual_height_mm[0]),
+                        "stock remains above the part mesh target surface",
+                    ));
+                }
+            }
+            // The detailed list can fill with earlier or uncertain cells of either kind.
+            for (kind, cells, message) in [
+                (
+                    "gouge",
+                    report.gouge.definite_cells,
+                    "stock is below the part mesh target surface",
+                ),
+                (
+                    "leftover",
+                    report.residual.definite_cells,
+                    "stock remains above the part mesh target surface",
+                ),
+            ] {
+                if cells > 0
+                    && !problems[summary_start..]
+                        .iter()
+                        .any(|issue| issue["kind"] == kind)
+                {
+                    problems.push(problem(kind, "", None, None, None, message));
+                }
+            }
+            json!({
+                "status":if report.complete {"compared"} else {"partial"}, "removed_mm3":removed,
+                "residual":report.residual,"gouge":report.gouge,
+                "tolerance_mm":report.comparison_tolerance_mm,
+            })
+        }
+        Err(reason) => json!({"status":"unavailable", "removed_mm3": removed, "reason":reason}),
+    };
     json!({
         "setup":setup["id"], "stock":{"min":spec.min_mm, "max":spec.max_mm,
             "width":width, "height":height, "heights_mm":heights},

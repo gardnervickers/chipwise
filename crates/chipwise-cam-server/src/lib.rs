@@ -312,6 +312,7 @@ async fn catalog() -> Json<Value> {
 #[derive(Deserialize)]
 struct PlanRequest {
     part_id: String,
+    #[serde(default)]
     job: Job,
 }
 
@@ -399,6 +400,7 @@ async fn simulate_route(
 #[derive(Deserialize)]
 struct PostRequest {
     part_id: String,
+    #[serde(default)]
     job: Job,
     #[serde(default)]
     postprocessor: Option<String>,

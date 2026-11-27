@@ -18,3 +18,13 @@ sha2 = "=0.10.9"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# The CAM integration tests tessellate STEP and verify production toolpaths.
+[profile.test]
+opt-level = 2
+
+[profile.test.package.camlib]
+opt-level = 3
+
+[profile.test.package.chipwise-cam]
+opt-level = 3

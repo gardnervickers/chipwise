@@ -26,12 +26,11 @@ target/release/chipwise-cam serve --port 8790 --workspace ./jobs
 Open `http://127.0.0.1:8790`, or add `--open` on a desktop. Upload a STEP and review the job's stock, tools, calculated cutting data, operation outcomes and simulation before exporting. The CLI uses the same job file.
 
 ```sh
-echo '{}' > bracket.job.json
-target/release/chipwise-cam plan cam/samples/bracket.step --job bracket.job.json --out bracket-plan.json
-target/release/chipwise-cam post cam/samples/bracket.step --job bracket.job.json --post linuxcnc --out bracket.ngc
+target/release/chipwise-cam plan cam/samples/bracket.step --out bracket-plan.json
+target/release/chipwise-cam post cam/samples/bracket.step --out bracket.ngc
 ```
 
-The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Posting multiple setups requires an existing output directory. See the [API and job model](cam/API.md) and the [postprocessor extension guide](crates/chipwise-post/README.md).
+The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Pass `--job FILE` to use a saved job JSON file. Posting multiple setups requires an existing output directory. See the [API and job model](cam/API.md) and the [postprocessor extension guide](crates/chipwise-post/README.md).
 
 The pinned `specify-core` runs in process with its CLI disabled. Its upstream geometry kernel scales lengths to millimetres. The carried unit qualification patches require explicit supported, uniform STEP units before geometry import so omitted or conflicting units cannot silently be interpreted as millimetres.
 

@@ -6,9 +6,9 @@ The server binds to `127.0.0.1`. It serves the workbench at `/` and the followin
 | --- | --- | --- |
 | `POST /api/parts` | Raw STEP with `Content-Type: application/step` and optional `X-Filename` header or `filename` query parameter. Also accepts multipart form data with a `file` field. | `part_id`, `sha256`, `filename`, bounding box, feature summary, and mesh positions, indices and face ranges. |
 | `GET /api/catalog` | None | `materials`, `machines`, `postprocessors` with their option schemas, `tool_library` and `operation_kinds`. |
-| `POST /api/plan` | `{part_id, job}` | Updated `job`, `plan`, setup `programs` with display motions, `operation_outcomes`, `warnings`, and `export` with `eligible` and `blocking_reasons`. |
-| `POST /api/simulate` | `{part_id, job}` | Per-setup stock summary, removal timeline, problems and leftover information. |
-| `POST /api/post` | `{part_id, job, postprocessor?, options?}` | `files` with `name` and `text` for each setup, plus `warnings` and per-setup `checks`. Explicit options take precedence over the job options and are applied before recalculating and checking. |
+| `POST /api/plan` | `{part_id, job?}` | Updated `job`, `plan`, setup `programs` with display motions, `operation_outcomes`, `warnings`, and `export` with `eligible` and `blocking_reasons`. |
+| `POST /api/simulate` | `{part_id, job?}` | Per-setup stock summary, removal timeline, problems and leftover information. |
+| `POST /api/post` | `{part_id, job?, postprocessor?, options?}` | `files` with `name` and `text` for each setup, plus `warnings` and per-setup `checks`. Explicit options take precedence over the job options and are applied before recalculating and checking. |
 | `GET /api/jobs/{part_id}` | None | Saved job or HTTP 404. |
 | `PUT /api/jobs/{part_id}` | Job object | The saved job, with its STEP fingerprint filled in. |
 
@@ -18,7 +18,7 @@ With `serve --workspace DIR`, jobs are saved atomically as `DIR/<part_id>.job.js
 
 ## Job JSON
 
-An empty object selects the default job. A saved job can be used by both the HTTP API and the CLI. Supplying its STEP hash checks the association before planning.
+Omit `job` or pass an empty object to use the default job. It uses 6061 aluminum, the generic LinuxCNC mill and LinuxCNC post, stock extending 2 mm on each X/Y side and 1 mm on each Z side of the part, and automatic setups starting from the top. A saved job can be used by both the HTTP API and the CLI. Supplying its STEP hash checks the association before planning.
 
 ```json
 {
@@ -50,6 +50,8 @@ An empty object selects the default job. A saved job can be used by both the HTT
 
 Each simulation setup contains its `setup` ID, the final `stock` heightfield, `removed_material_timeline` motion IDs, `leftover` statistics and `problems`. Each problem carries `kind`, `op_id`, `move_index`, `xyz`, `depth_mm`, and `message`. The move, position, and depth can be null for a finding that spans a region or refers to an operation refusal. Positions are in the setup's work frame. The stock summary reports a height range where the sweep and target geometry cannot determine a single exact height.
 
+Gouge and leftover summaries compare final stock against the part mesh's height envelope in each setup, including setups with no generated operations. These setup-level findings have an empty `op_id`. A comparison that exhausts its work budget reports `partial`.
+
 Refused operations retain their stable ID and reason. The planner continues with the other operations and blocks export until active refusals and any other blockers are resolved. A LinuxCNC file gets a separate readback check for its rounded motion blocks. Machine-specific work offsets, tool lengths, workholding and changer travel still require controller-side verification.
 
 ## Local example
@@ -57,7 +59,7 @@ Refused operations retain their stable ID and reason. The planner continues with
 ```sh
 base=http://127.0.0.1:8790
 curl -fsS -F file=@cam/samples/bracket.step "$base/api/parts" > part.json
-python3 -c 'import json; print(json.dumps({"part_id": json.load(open("part.json"))["part_id"], "job": {}}))' > request.json
+python3 -c 'import json; print(json.dumps({"part_id": json.load(open("part.json"))["part_id"]}))' > request.json
 curl -fsS -H 'Content-Type: application/json' --data-binary @request.json "$base/api/plan" > result.json
 curl -fsS -H 'Content-Type: application/json' --data-binary @request.json "$base/api/post" > posted.json
 ```

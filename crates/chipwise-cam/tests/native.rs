@@ -153,3 +153,76 @@ fn parameterized_user_operation_gets_a_uuid() {
     let rerun = plan(&part, serde_json::from_value(saved).unwrap()).unwrap();
     assert!(rerun.job.operations.iter().any(|op| op.id == operation.id));
 }
+
+#[test]
+fn deep_user_facing_reports_gouge_in_setup_without_roughing() {
+    let part = analyse_step(MM).unwrap();
+    let operation_id = "4a3ba338-04d7-4c5f-b158-2058de9fa410";
+    let job = serde_json::from_value(json!({
+        "setups": [
+            {"id":"top", "side":"top"},
+            {"id":"flip", "side":"bottom", "work_offset":"G55",
+             "origin":{"reference":"part", "xy":"center"}},
+            {"id":"front", "side":"front", "work_offset":"G56"},
+        ],
+        "operations": [
+            {"id": operation_id, "setup":"flip", "kind":"facing", "geometry":{"floor_z":-2.}}
+        ],
+    }))
+    .unwrap();
+    let planned = plan(&part, job).unwrap();
+    let operation = planned
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == operation_id)
+        .unwrap();
+    assert_eq!(operation["status"], "generated", "{operation}");
+    assert_eq!(
+        planned.plan["setups"][1]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let simulation = simulate(&planned);
+    let flip = &simulation["setups"][1];
+    assert_eq!(flip["setup"], "flip");
+    assert_eq!(
+        flip["leftover"]["status"], "compared",
+        "{}",
+        flip["leftover"]
+    );
+    assert!(
+        flip["leftover"]["gouge"]["definite_cells"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(
+        flip["problems"].as_array().unwrap().iter().any(|problem| {
+            problem["kind"] == "gouge"
+                && problem["depth_mm"].as_f64().is_some_and(|depth| depth > 1.)
+                && problem["xyz"][0].as_f64().is_some_and(|x| x < 0.)
+                && problem["xyz"][1].as_f64().is_some_and(|y| y < 0.)
+        }),
+        "expected a localized gouge in the centered setup frame"
+    );
+    assert!(
+        planned
+            .export
+            .blocking_reasons
+            .iter()
+            .any(|reason| reason.contains("setup flip:") && reason.contains("gouging"))
+    );
+
+    let uncut = &simulation["setups"][2];
+    assert_eq!(uncut["setup"], "front");
+    assert_eq!(uncut["removed_material_timeline"], json!([]));
+    assert_eq!(
+        uncut["leftover"]["status"], "compared",
+        "{}",
+        uncut["leftover"]
+    );
+    assert_eq!(uncut["leftover"]["gouge"]["definite_cells"], 0);
+}

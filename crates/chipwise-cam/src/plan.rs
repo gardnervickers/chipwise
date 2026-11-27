@@ -2,6 +2,7 @@
 //! machine. Each setup is the part turned so its tool comes down -Z, with X0 Y0 on the minimum
 //! corner and Z0 on the top of the stock (the roughing setup) or of the part's box (later ones).
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup};
+use camlib::surface::SurfaceMesh;
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -297,6 +298,44 @@ fn mesh_triangles(mesh: &Value) -> Result<Vec<Tri>, String> {
         out.push([point(i(0)?)?, point(i(1)?)?, point(i(2)?)?]);
     }
     Ok(out)
+}
+
+pub(crate) fn part_triangles(mesh: &Value) -> Result<Vec<Tri>, String> {
+    if truthy(mesh.get("missing")) {
+        return Err("part mesh has faces that did not triangulate".into());
+    }
+    mesh_triangles(mesh)
+}
+
+pub(crate) fn setup_transform(setup: &Value) -> Result<impl Fn(V3) -> V3 + use<>, String> {
+    let origin = v3(&setup["origin_model"])?;
+    let rotation: Rows =
+        serde_json::from_value(setup["rotation"].clone()).map_err(|error| error.to_string())?;
+    Ok(move |point| rotate(&rotation, add(point, scale(origin, -1.))))
+}
+
+pub(crate) fn setup_surface(part: &[Tri], setup: &Value) -> Result<SurfaceMesh, String> {
+    let transform = setup_transform(setup)?;
+    let triangles = part
+        .iter()
+        .map(|triangle| triangle.map(&transform))
+        .filter(|[a, b, c]| {
+            let normal = cross(add(*b, scale(*a, -1.)), add(*c, scale(*a, -1.)));
+            dot(normal, normal) > 1e-20
+        })
+        .collect::<Vec<_>>();
+    if triangles.is_empty() {
+        return Err("part mesh has no usable triangles".into());
+    }
+    Ok(SurfaceMesh {
+        version: 1,
+        units: "mm".into(),
+        triangles: triangles.into(),
+        // The stock report compares against the mesh itself, within its comparison tolerance.
+        // Roughing still uses the separately bounded mesh for cutter clearance.
+        surface_error_mm: 0.,
+        source: json!({"plan": PLAN_FORMAT, "target": "part_mesh"}),
+    })
 }
 
 fn side(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {

@@ -59,11 +59,24 @@ async fn bracket_upload_plan_save_simulate_and_post() {
         "POST",
         "/api/plan",
         "application/json",
-        json!({"part_id": id, "job": {}}).to_string(),
+        json!({"part_id": id}).to_string(),
         StatusCode::OK,
     )
     .await;
     assert_eq!(plan["job"]["step"]["sha256"], id);
+    assert_eq!(plan["job"]["step"]["filename"], "bracket.step");
+    assert_eq!(plan["job"]["material"], "aluminum");
+    assert_eq!(plan["job"]["machine"], "generic-vmc-linuxcnc");
+    assert_eq!(
+        plan["job"]["stock"],
+        json!({
+            "kind": "offsets",
+            "min": [2.0, 2.0, 1.0],
+            "max": [2.0, 2.0, 1.0],
+        })
+    );
+    assert_eq!(plan["job"]["setups"][0]["side"], "top");
+    assert_eq!(plan["job"]["postprocessor"], "linuxcnc");
     assert!(!plan["job"]["operations"].as_array().unwrap().is_empty());
     assert_eq!(plan["export"]["eligible"], true, "{}", plan["export"]);
     let job_route = format!("/api/jobs/{id}");
@@ -88,14 +101,12 @@ async fn bracket_upload_plan_save_simulate_and_post() {
     .await;
     assert_eq!(saved, plan["job"]);
 
-    let request = json!({"part_id": id, "job": saved, "postprocessor": "linuxcnc",
-                        "options": {"line_numbers": true, "work_offset": "G55"}});
     let simulation = json_request(
         &app,
         "POST",
         "/api/simulate",
         "application/json",
-        request.to_string(),
+        json!({"part_id": id, "job": saved}).to_string(),
         StatusCode::OK,
     )
     .await;
@@ -106,7 +117,7 @@ async fn bracket_upload_plan_save_simulate_and_post() {
         "POST",
         "/api/post",
         "application/json",
-        request.to_string(),
+        json!({"part_id": id, "options": {"line_numbers": true, "work_offset": "G55"}}).to_string(),
         StatusCode::OK,
     )
     .await;

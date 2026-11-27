@@ -9,10 +9,18 @@ use chipwise_cam::{Job, Part, analyse_step};
 use chipwise_cam_server::{plan_for_part, post_for_part, router, write_atomic};
 use clap::{Parser, Subcommand};
 
+const DEFAULT_JOB_HELP: &str = "Path to a Chipwise job JSON file. If omitted, use 6061 aluminum, \
+    the generic LinuxCNC mill profile, stock extending 2 mm on each X/Y side and 1 mm on each \
+    Z side of the part, automatic setups starting from the top, and the LinuxCNC post.";
+
 #[derive(Parser)]
 #[command(
     name = "chipwise-cam",
-    about = "Plan and check local STEP machining jobs"
+    about = "Plan and check local STEP machining jobs",
+    long_about = "Plan and check local machining jobs from STEP models. Use a saved job JSON \
+        file to configure the job, or omit --job to use the built-in defaults.",
+    after_long_help = "Examples:\n  chipwise-cam plan bracket.step --out bracket-plan.json\n  \
+        chipwise-cam post bracket.step --out bracket.ngc"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -32,31 +40,53 @@ enum Action {
         workspace: Option<PathBuf>,
     },
     /// Write the plan, operation outcomes and export eligibility as JSON.
+    #[command(
+        long_about = "Plan machining operations for a STEP part and write the job, operation \
+            outcomes, and export eligibility as JSON.",
+        after_long_help = "Examples:\n  chipwise-cam plan bracket.step --out bracket-plan.json\n  \
+            chipwise-cam plan bracket.step --job bracket.job.json --out bracket-plan.json"
+    )]
     Plan {
+        /// Input part model in .step or .stp format.
         step: PathBuf,
-        #[arg(long)]
-        job: PathBuf,
-        #[arg(long)]
+        /// Job JSON file. Omit to use the default job.
+        #[arg(long, value_name = "JOB_JSON", long_help = DEFAULT_JOB_HELP)]
+        job: Option<PathBuf>,
+        /// Destination file for the plan JSON.
+        #[arg(long, value_name = "FILE")]
         out: PathBuf,
     },
     /// Export a checked file or one file per setup to a directory.
+    #[command(
+        long_about = "Plan and check a STEP machining job, then export controller programs \
+            using the selected postprocessor.",
+        after_long_help = "Examples:\n  chipwise-cam post bracket.step --out bracket.ngc\n  \
+            chipwise-cam post bracket.step --job bracket.job.json --post linuxcnc --out ./programs/"
+    )]
     Post {
+        /// Input part model in .step or .stp format.
         step: PathBuf,
-        #[arg(long)]
-        job: PathBuf,
-        #[arg(long)]
+        /// Job JSON file. Omit to use the default job.
+        #[arg(long, value_name = "JOB_JSON", long_help = DEFAULT_JOB_HELP)]
+        job: Option<PathBuf>,
+        /// Override the job's postprocessor ID (linuxcnc for a default job).
+        #[arg(long, value_name = "ID")]
         post: Option<String>,
-        #[arg(long)]
+        /// Destination file for one program or an existing directory for setup programs.
+        #[arg(long, value_name = "FILE_OR_DIR")]
         out: PathBuf,
     },
 }
 
-fn read_job(step: &Path, job: &Path) -> Result<(Part, String, Job), Box<dyn Error>> {
+fn read_job(step: &Path, job: Option<&Path>) -> Result<(Part, String, Job), Box<dyn Error>> {
     let filename = step
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("Expected a UTF-8 STEP filename")?;
-    let job = serde_json::from_slice(&fs::read(job)?)?;
+    let job = match job {
+        Some(path) => serde_json::from_slice(&fs::read(path)?)?,
+        None => Job::default(),
+    };
     let part = analyse_step(&fs::read(step)?)?;
     Ok((part, filename.into(), job))
 }
@@ -90,7 +120,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             axum::serve(listener, routes).await?;
         }
         Action::Plan { step, job, out } => {
-            let (part, filename, job) = read_job(&step, &job)?;
+            let (part, filename, job) = read_job(&step, job.as_deref())?;
             let planned = plan_for_part(&part, &filename, job)?;
             write_atomic(&out, &serde_json::to_vec_pretty(&planned)?)?;
         }
@@ -100,7 +130,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             post,
             out,
         } => {
-            let (part, filename, mut job) = read_job(&step, &job)?;
+            let (part, filename, mut job) = read_job(&step, job.as_deref())?;
             if let Some(post) = post {
                 job.postprocessor = post;
             }
@@ -119,4 +149,39 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_and_post_accept_an_omitted_job() {
+        let plan = Cli::try_parse_from([
+            "chipwise-cam",
+            "plan",
+            "bracket.step",
+            "--out",
+            "bracket-plan.json",
+        ])
+        .unwrap();
+        assert!(matches!(plan.action, Action::Plan { job: None, .. }));
+
+        let post = Cli::try_parse_from([
+            "chipwise-cam",
+            "post",
+            "bracket.step",
+            "--out",
+            "bracket.ngc",
+        ])
+        .unwrap();
+        assert!(matches!(
+            post.action,
+            Action::Post {
+                job: None,
+                post: None,
+                ..
+            }
+        ));
+    }
 }
