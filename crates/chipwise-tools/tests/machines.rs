@@ -179,3 +179,26 @@ fn machine_fit_keeps_estimated_length_provisional() {
     tool.gauge_length = Some(55.0);
     assert!(tool_fits_machine(&tool, &machine).is_empty());
 }
+
+#[test]
+fn machine_fit_uses_mounted_lengths() {
+    let mut machine = find_machine("bt30-carousel-vmc", &profiles_dir()).unwrap();
+    machine.max_tool_length = Some(60.0);
+    let (mut tool, mut holder) = test_tool();
+    holder.gauge_length = None;
+    tool.holder = Some(HolderRef::Inline(holder));
+    tool.geometry.overall_length = Some(85.0);
+
+    let unknown_gauge = tool_fits_machine(&tool, &machine);
+    assert_eq!(unknown_gauge.len(), 1);
+    assert_eq!(unknown_gauge[0].field, "max_tool_length");
+    assert_eq!(unknown_gauge[0].severity, Severity::Warning);
+
+    tool.stickout = Some(70.0);
+    tool.gauge_length = Some(55.0);
+    let overlong = tool_fits_machine(&tool, &machine);
+    assert_eq!(overlong.len(), 1);
+    assert_eq!(overlong[0].field, "max_tool_length");
+    assert_eq!(overlong[0].severity, Severity::Error);
+    assert!(overlong[0].message.contains("measured stickout"));
+}

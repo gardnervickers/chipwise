@@ -325,27 +325,17 @@ pub fn tool_fits_machine_with_holder(
     }
 
     if let Some(limit) = machine.max_tool_length {
-        let assembly = if tool.stickout_is_estimate {
-            tool.gauge_length
-        } else {
-            tool.assembly_gauge_length(holder)
-        };
+        let assembly = tool.assembly_gauge_length(holder);
         let length = assembly
+            .filter(|length| *length > limit)
             .map(|length| (length, "assembled gauge length"))
             .or_else(|| {
-                tool.geometry
-                    .overall_length
-                    .map(|length| (length, "tool overall length"))
-            })
-            .or_else(|| {
-                if tool.stickout_is_estimate {
-                    None
-                } else {
-                    tool.stickout.map(|length| (length, "tool stickout"))
-                }
+                tool.measured_stickout()
+                    .filter(|length| *length > limit)
+                    .map(|length| (length, "measured stickout"))
             });
         match length {
-            Some((length, basis)) if length > limit => issues.push(Issue::error(
+            Some((length, basis)) => issues.push(Issue::error(
                 id,
                 "max_tool_length",
                 format!("The {basis} is {length:.3} mm and the machine allows up to {limit:.3} mm."),
