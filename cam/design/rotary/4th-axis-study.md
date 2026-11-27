@@ -251,4 +251,6 @@ Proceed with the synthetic indexed shaft while hardware details are open. The de
 
 **Axis orientation (Gardner, 2026-11-27):** the table's axis is parallel to machine X, which matches the `trivkins` A convention and the horizontal, X-parallel mount the estimates assume.
 
+**First test part (Gardner, 2026-11-27):** "something small". That suits the small harmonic-drive table and the vise: for example, a short aluminium bar of about 20 mm square, held in the vise with a little stick-out, with a flat and a cross-hole at each of four 90° indexes. Small radius keeps the cutting moment on the drive low and the swept vise envelope easy to clear.
+
 **Still open:** which way the part turns for positive A, given the negative `STEP_SCALE`; how the centreline is located after remounting; the table's model, swing and rated torque; vise dimensions; and the first test part and its tolerances.
