@@ -1,0 +1,1957 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::diagram::{self, Bounds, DiagramInput, FeatureGeometry};
+use crate::format::{
+    compact, dimensions, integer, length, opt, sentence, shown, signed, time, MISSING,
+};
+use crate::input::ProgramParam as P;
+use crate::input::{
+    self, Job, Note, Op, Origin, Param, PostResult, Problem, ReportInput, Setup, Stock, Tool,
+};
+
+#[derive(Debug, Serialize)]
+pub struct SheetModel {
+    pub stem: String,
+    pub file: String,
+    pub part_size: String,
+    pub programs: String,
+    pub rev: String,
+    pub sha: String,
+    pub generated_at: String,
+    pub status: Status,
+    pub facts: Vec<Fact>,
+    pub tools: Vec<ToolRow>,
+    pub checks: Vec<Tagged>,
+    pub setups: Vec<SetupPage>,
+    pub total_time: String,
+    pub total_changes: usize,
+    pub total_ops: usize,
+    pub footer: String,
+    pub pages: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Status {
+    pub class: &'static str,
+    pub label: &'static str,
+    pub sentences: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Fact {
+    pub label: &'static str,
+    pub value: String,
+    pub detail: String,
+}
+
+impl Fact {
+    fn new(label: &'static str, value: impl AsRef<str>, detail: impl Into<String>) -> Self {
+        Self {
+            label,
+            value: shown(value.as_ref()).into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Tagged {
+    pub class: &'static str,
+    pub tag: &'static str,
+    pub text: String,
+}
+
+impl Tagged {
+    fn new(tag: &'static str, text: impl AsRef<str>) -> Self {
+        let class = match tag {
+            "Pass" => "ok",
+            "Fail" | "Invalid" => "bad",
+            "Note" => "note",
+            "Override" => "ovr",
+            _ => "info",
+        };
+        Self {
+            class,
+            tag,
+            text: sentence(text.as_ref()),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ToolRow {
+    pub tool: String,
+    pub description: String,
+    pub diameter: String,
+    pub flute_length: String,
+    pub stickout: String,
+    pub holder: String,
+    pub used_in: String,
+    pub note: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SetupPage {
+    pub n: usize,
+    pub name: String,
+    pub side: String,
+    pub holding: String,
+    pub wcs: String,
+    pub origin: String,
+    pub file: String,
+    pub program: String,
+    pub lines: String,
+    pub bytes: String,
+    pub time: String,
+    pub changes: usize,
+    pub steps_title: String,
+    pub steps: Vec<String>,
+    pub hold: Vec<Fact>,
+    pub top_svg: String,
+    pub front_svg: String,
+    pub caption: String,
+    pub ops: Vec<OpRow>,
+    pub disabled: Vec<String>,
+    pub has_overrides: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpRow {
+    pub n: u32,
+    pub name: String,
+    pub hint: String,
+    pub tool: String,
+    pub rpm: Cell,
+    pub feed: Cell,
+    pub ap: Cell,
+    pub ae: Cell,
+    pub z: Cell,
+    pub lines: String,
+    pub time: String,
+    pub notes: Vec<Tagged>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Cell {
+    pub text: String,
+    pub overridden: bool,
+    pub invalid: bool,
+}
+
+fn cell(param: Option<&Param>, fallback: Option<f64>, format: fn(f64) -> String) -> Cell {
+    Cell {
+        text: opt(
+            param.and_then(|p| input::number(p.value())).or(fallback),
+            format,
+        ),
+        overridden: param.is_some_and(Param::overridden),
+        invalid: param.is_some_and(|p| !p.valid()),
+    }
+}
+
+fn value_text(value: &Value, format: fn(f64) -> String) -> String {
+    if let Some(number) = input::number(value) {
+        format(number)
+    } else if let Some(text) = value.as_str() {
+        shown(text).into()
+    } else if value.is_null() {
+        MISSING.into()
+    } else {
+        value.to_string()
+    }
+}
+
+fn op_name(op: &Op) -> &str {
+    first(&op.name, &op.kind)
+}
+
+fn first<'a>(value: &'a str, fallback: &'a str) -> &'a str {
+    if value.trim().is_empty() {
+        fallback
+    } else {
+        value
+    }
+}
+
+fn join(parts: impl IntoIterator<Item = String>, separator: &str) -> String {
+    parts
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
+fn listing(notes: &[Note]) -> impl Iterator<Item = &str> {
+    notes
+        .iter()
+        .map(Note::text)
+        .filter(|text| !text.trim().is_empty())
+}
+
+fn matching(id: &str, setup: &Setup, index: usize) -> bool {
+    !id.is_empty() && (id == setup.id || id.parse::<usize>().ok() == Some(index + 1))
+}
+
+fn problem_text(problem: &Problem) -> String {
+    if !problem.text.is_empty() {
+        return problem.text.clone();
+    }
+    let mut text: String = match problem.kind.as_str() {
+        "left" => "Material left".into(),
+        "collision" => "Collision".into(),
+        "gouge" => "Gouge".into(),
+        "limit" => "Limit exceeded".into(),
+        other => first(other, "Verification problem").into(),
+    };
+    if !problem.what.is_empty() {
+        text.push_str(&format!(" involving {}", problem.what));
+    }
+    if !problem.with.is_empty() {
+        let connector = if problem.what.is_empty() {
+            "with"
+        } else {
+            "and"
+        };
+        text.push_str(&format!(" {connector} {}", problem.with));
+    }
+    if let Some(depth) = problem.depth {
+        text.push_str(&format!(" ({:.2} mm)", depth));
+    }
+    if let Some(line) = problem.line {
+        text.push_str(&format!(" at line {line}"));
+    }
+    if let Some([x, y, z]) = problem.xyz {
+        text.push_str(&format!(
+            " at X {} Y {} Z {}",
+            length(x),
+            length(y),
+            length(z)
+        ));
+    }
+    text
+}
+
+fn for_op(problem: &Problem, setup: &Setup, index: usize, op: &Op) -> bool {
+    !op.id.is_empty()
+        && problem.op == op.id
+        && (problem.setup.is_empty() || matching(&problem.setup, setup, index))
+}
+
+fn problem_on_sheet(job: &Job, problem: &Problem, accepted: bool) -> String {
+    let mut text = problem_text(problem);
+    for (i, setup) in job.setups.iter().enumerate() {
+        if let Some((j, op)) = setup
+            .ops
+            .iter()
+            .enumerate()
+            .find(|(_, op)| for_op(problem, setup, i, op))
+        {
+            text = format!(
+                "{} (setup {}, op {})",
+                text.trim_end_matches('.'),
+                i + 1,
+                op_number(op, j)
+            );
+            break;
+        }
+    }
+    accepted_text(text, problem, accepted)
+}
+
+fn accepted_text(text: String, problem: &Problem, accepted: bool) -> String {
+    let mut text = sentence(&text);
+    if accepted && !problem.acceptance_note.is_empty() {
+        text.push_str(&format!(
+            " Accepted by the programmer: {}",
+            sentence(&problem.acceptance_note)
+        ));
+    }
+    text
+}
+
+fn op_number(op: &Op, index: usize) -> u32 {
+    op.n.unwrap_or(index as u32 + 1)
+}
+
+fn current_post(input: &ReportInput) -> Option<&PostResult> {
+    input
+        .post
+        .as_ref()
+        .filter(|post| post.rev.is_some() && post.rev == input.job.rev)
+}
+
+fn status(input: &ReportInput, checks: &[Tagged]) -> Status {
+    let job = &input.job;
+    let verify = input.verify.as_ref();
+    let post = current_post(input);
+    let mut blockers: Vec<_> = listing(&job.readiness.blockers).map(sentence).collect();
+    if job.readiness.state == "blocked" && blockers.is_empty() {
+        blockers.push("The job reports that it is blocked.".into());
+    }
+    if let Some(post) = post {
+        blockers.extend(listing(&post.export.blocked_reasons).map(sentence));
+        if post.export.eligible == Some(false) && post.export.blocked_reasons.is_empty() {
+            blockers.push("The post result is ineligible for export.".into());
+        }
+        blockers.extend(
+            post.checks
+                .iter()
+                .filter(|check| check.status == "fail")
+                .map(|check| sentence(first(&check.text, "A post check failed"))),
+        );
+    }
+    if let Some(verify) = verify {
+        blockers.extend(
+            verify
+                .problems
+                .iter()
+                .filter(|p| !p.accepted && p.severity == "error")
+                .map(|p| problem_on_sheet(job, p, false)),
+        );
+    }
+    for (i, setup) in job.setups.iter().enumerate() {
+        for (j, op) in setup.ops.iter().enumerate().filter(|(_, op)| op.enabled) {
+            let context = format!("Setup {}, op {}", i + 1, op_number(op, j));
+            if matches!(op.status.as_str(), "noTool" | "blocked" | "refused") {
+                blockers.push(sentence(&format!(
+                    "{context}: {}",
+                    first(&op.reason, op_status(&op.status))
+                )));
+            }
+            for (key, param) in op.params.entries() {
+                if !param.valid() {
+                    blockers.push(sentence(&format!(
+                        "{context}: invalid {}. {}",
+                        field(key).0,
+                        param.message()
+                    )));
+                }
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    blockers.retain(|blocker| seen.insert(blocker.clone()));
+    let older_post = matches!(
+        (input.post.as_ref().and_then(|post| post.rev), job.rev),
+        (Some(post), Some(job)) if post < job
+    );
+    if blockers.is_empty() && (input.post.is_none() || older_post) {
+        let text = if input.post.is_some() {
+            "The post result is older than the job revision."
+        } else {
+            "No posted program is available."
+        };
+        return Status {
+            class: "draft",
+            label: "DRAFT — NOT POSTED",
+            sentences: vec![text.into()],
+        };
+    }
+    let verify_current = verify.is_none_or(|verify| {
+        verify.current == Some(true) && verify.rev.is_none_or(|rev| job.rev == Some(rev))
+    });
+    if blockers.is_empty() {
+        if job.readiness.state != "ready" {
+            blockers.push("The job has no current ready state.".into());
+        }
+        if post.is_none() {
+            blockers.push("The post revision could not be matched to the job revision.".into());
+        } else if post.is_some_and(|p| p.export.eligible != Some(true)) {
+            blockers.push("The post result has no eligible export.".into());
+        }
+        if !verify_current {
+            blockers.push("Verification is out of date or its revision is unknown.".into());
+        }
+    }
+    if !blockers.is_empty() {
+        return Status {
+            class: "bad",
+            label: "NOT READY — DO NOT RUN",
+            sentences: blockers,
+        };
+    }
+    let summary = verify.map_or("", |v| &v.summary);
+    let summary = first(summary, post.map_or("", |p| &p.summary));
+    let summary = first(
+        summary,
+        post.and_then(|p| p.checks.iter().find(|c| c.status == "pass"))
+            .map_or("", |c| &c.text),
+    );
+    let notes = checks.iter().filter(|check| check.tag == "Note").count();
+    let accepted = checks
+        .iter()
+        .filter(|check| check.tag == "Accepted")
+        .count();
+    Status {
+        class: "ok",
+        label: "READY TO RUN",
+        sentences: vec![
+            sentence(first(
+                summary,
+                "Current posted program is eligible for export",
+            )),
+            format!(
+                "{notes} {} and {accepted} accepted {} below.",
+                if notes == 1 { "note" } else { "notes" },
+                if accepted == 1 { "item" } else { "items" }
+            ),
+        ],
+    }
+}
+
+fn check_tag(status: &str, default: &'static str) -> &'static str {
+    match status {
+        "pass" => "Pass",
+        "note" => "Note",
+        "fail" => "Fail",
+        "info" => "Info",
+        _ => default,
+    }
+}
+
+fn checks(input: &ReportInput) -> Vec<Tagged> {
+    let mut checks = Vec::new();
+    if let Some(post) = current_post(input) {
+        checks.extend(
+            post.checks
+                .iter()
+                .filter(|check| !check.text.is_empty())
+                .map(|check| Tagged::new(check_tag(&check.status, "Info"), &check.text)),
+        );
+    }
+    checks.extend(
+        input
+            .job
+            .readiness
+            .notes
+            .iter()
+            .filter(|note| !note.text().is_empty())
+            .map(|note| Tagged::new(check_tag(note.status(), "Note"), note.text())),
+    );
+    if let Some(verify) = &input.verify {
+        for accepted in [true, false] {
+            checks.extend(
+                verify
+                    .problems
+                    .iter()
+                    .filter(|p| p.accepted == accepted && (accepted || p.severity == "note"))
+                    .map(|p| {
+                        Tagged::new(
+                            if accepted { "Accepted" } else { "Note" },
+                            problem_on_sheet(&input.job, p, accepted),
+                        )
+                    }),
+            );
+        }
+    }
+    checks
+}
+
+fn tool_for<'a>(input: &'a ReportInput, op: &Op) -> Option<&'a Tool> {
+    input.tools.find(&op.tool_id, |t| &t.id).or_else(|| {
+        let number = input::tool_number(&op.tool_id)?;
+        input
+            .tools
+            .values()
+            .find(|t| t.number.or_else(|| input::tool_number(&t.id)) == Some(number))
+    })
+}
+
+fn tool_key(input: &ReportInput, op: &Op) -> Option<ToolKey> {
+    if op.tool_id.is_empty() {
+        return None;
+    }
+    let tool = tool_for(input, op);
+    let number = tool
+        .and_then(|t| t.number.or_else(|| input::tool_number(&t.id)))
+        .or_else(|| input::tool_number(&op.tool_id));
+    Some(match number {
+        Some(number) => ToolKey::Number(number),
+        None => ToolKey::Id(op.tool_id.clone()),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ToolKey {
+    Number(u32),
+    Id(String),
+}
+
+impl ToolKey {
+    fn label(&self) -> String {
+        match self {
+            Self::Number(number) => format!("T{number}"),
+            Self::Id(id) => id.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ToolUse<'a> {
+    item: Option<&'a Tool>,
+    stickout: Option<f64>,
+    reduction: Option<f64>,
+    used_in: BTreeMap<usize, Vec<u32>>,
+}
+
+fn max(a: &mut Option<f64>, b: Option<f64>) {
+    if let Some(b) = b {
+        *a = Some(a.map_or(b, |a| a.max(b)));
+    }
+}
+
+fn stickout(op: &Op, tool: Option<&Tool>) -> Option<f64> {
+    op.params
+        .number(P::Stickout)
+        .or_else(|| tool.and_then(|t| t.stickout))
+}
+
+fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
+    let mut tools = BTreeMap::<ToolKey, ToolUse>::new();
+    for (i, setup) in input.job.setups.iter().enumerate() {
+        for (j, op) in setup.ops.iter().enumerate().filter(|(_, op)| op.enabled) {
+            let Some(key) = tool_key(input, op) else {
+                continue;
+            };
+            let entry = tools.entry(key).or_default();
+            entry.item = entry.item.or_else(|| tool_for(input, op));
+            max(&mut entry.stickout, stickout(op, entry.item));
+            if let Some(dia) = entry.item.and_then(|t| t.dia).filter(|d| *d > 0.0) {
+                if stickout(op, entry.item).is_some_and(|s| s / dia > 4.0) {
+                    max(&mut entry.reduction, op.readouts.feed_reduction_pct);
+                }
+            }
+            entry
+                .used_in
+                .entry(i + 1)
+                .or_default()
+                .push(op_number(op, j));
+        }
+    }
+    tools
+        .into_iter()
+        .map(|(key, usage)| {
+            let dia = usage.item.and_then(|t| t.dia);
+            let ratio = usage
+                .stickout
+                .zip(dia.filter(|d| *d > 0.0))
+                .map(|(s, d)| s / d);
+            ToolRow {
+                tool: key.label(),
+                description: shown(usage.item.map_or("", |t| &t.description)).into(),
+                diameter: opt(dia, length),
+                flute_length: opt(usage.item.and_then(|t| t.flute_len), length),
+                stickout: opt(usage.stickout, length),
+                holder: shown(usage.item.map_or("", |t| &t.holder)).into(),
+                used_in: usage
+                    .used_in
+                    .into_iter()
+                    .map(|(i, ops)| {
+                        format!(
+                            "{i}: {}",
+                            ops.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                note: ratio.filter(|r| *r > 4.0).map_or_else(String::new, |r| {
+                    let mut note = format!("Long reach, L/D {}.", length(r));
+                    if let Some(reduction) = usage.reduction {
+                        note.push_str(&format!(" Feeds reduced {} %.", compact(reduction)));
+                    }
+                    note
+                }),
+            }
+        })
+        .collect()
+}
+
+fn op_status(value: &str) -> &str {
+    match value {
+        "noTool" => "No tool selected",
+        "refused" => "Operation refused",
+        "uncertain" => "Operation uncertain",
+        "blocked" => "Operation blocked",
+        _ => value,
+    }
+}
+
+fn field(key: &str) -> (&str, fn(f64) -> String) {
+    let (label, style) = input::parameter_display(key);
+    let format = match style {
+        input::NumberStyle::Integer => integer,
+        input::NumberStyle::Length => length,
+        input::NumberStyle::Compact => compact,
+    };
+    (label, format)
+}
+
+fn op_time(op: &Op) -> Option<f64> {
+    op.time.filter(|time| *time >= 0.0)
+}
+
+fn z_bottom(op: &Op) -> Option<f64> {
+    if op.params.get(P::ZBottom).is_some() {
+        op.params.number(P::ZBottom)
+    } else {
+        op.readouts.z_bottom
+    }
+}
+
+fn strategy(op: &Op) -> String {
+    let p = &op.params;
+    let mut items = Vec::new();
+    if p.text(P::Pattern).is_some() || p.number(P::Angle).is_some() {
+        items.push(join(
+            [
+                p.text(P::Pattern).unwrap_or("").into(),
+                p.number(P::Angle)
+                    .map_or_else(String::new, |v| format!("{}°", compact(v))),
+            ],
+            " ",
+        ));
+    }
+    for name in [P::Linking, P::Direction] {
+        if let Some(value) = p.text(name) {
+            items.push(value.into());
+        }
+    }
+    if let Some(value) = p.number(P::Engagement) {
+        items.push(format!("{} % engagement", compact(value)));
+    }
+    if let Some(value) = p.number(P::Ra) {
+        items.push(format!("Ra {} µm", compact(value)));
+    }
+    if let Some(cycle) = p.text(P::Cycle) {
+        items.push(match cycle {
+            "peck" | "G83" => format!(
+                "peck{} (G83)",
+                p.number(P::Peck)
+                    .map_or_else(String::new, |v| format!(" Q{}", compact(v)))
+            ),
+            "rigid" | "G33.1" => "rigid (G33.1)".into(),
+            other => other.into(),
+        });
+    }
+    if p.flag(P::GripLimit) {
+        items.push("to grip limit".into());
+    }
+    if let Some(passes) = p.number(P::Passes) {
+        items.push(format!(
+            "{} {}",
+            integer(passes),
+            if passes == 1.0 { "pass" } else { "passes" }
+        ));
+    }
+    if let Some(tabs) = p.detail::<input::Tabs>(P::Tabs) {
+        let mut text = tabs
+            .count
+            .map_or_else(|| "tabs".into(), |n| format!("{n} tabs"));
+        if let (Some(width), Some(height)) = (tabs.width, tabs.height) {
+            text.push_str(&format!(" {} × {} mm", length(width), length(height)));
+        }
+        if !tabs.placement.is_empty() {
+            text.push_str(&format!(", {}", tabs.placement));
+        }
+        items.push(text);
+    }
+    items.join(", ")
+}
+
+fn op_row(input: &ReportInput, setup: &Setup, i: usize, op: &Op, j: usize) -> OpRow {
+    let p = &op.params;
+    let mut notes = Vec::new();
+    let mut has_reach_note = false;
+    for (key, param) in p.entries() {
+        let (label, format) = field(key);
+        if !param.valid() {
+            notes.push(Tagged::new(
+                "Invalid",
+                format!(
+                    "{label} = {}{}: {}",
+                    value_text(param.value(), format),
+                    if param.unit().is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", param.unit())
+                    },
+                    first(param.message(), "Value is invalid")
+                ),
+            ));
+        } else if param.overridden() {
+            notes.push(Tagged::new(
+                "Override",
+                format!(
+                    "{label} set to {}, calculated {}. {}",
+                    value_text(param.value(), format),
+                    value_text(param.calc(), format),
+                    param.message()
+                ),
+            ));
+        }
+    }
+    if matches!(
+        op.status.as_str(),
+        "uncertain" | "noTool" | "refused" | "blocked"
+    ) {
+        notes.push(Tagged::new(
+            if op.status == "uncertain" {
+                "Note"
+            } else {
+                "Fail"
+            },
+            if op.reason.is_empty() {
+                op_status(&op.status).into()
+            } else {
+                format!("{}: {}", op_status(&op.status), op.reason)
+            },
+        ));
+    }
+    for note in &op.readouts.notes {
+        if !note.text().is_empty() {
+            has_reach_note |= note.text().to_ascii_lowercase().contains("long reach");
+            notes.push(Tagged::new(check_tag(note.status(), "Note"), note.text()));
+        }
+    }
+    let tool = tool_key(input, op).map_or_else(|| MISSING.into(), |key| key.label());
+    if let Some(reduction) = op.readouts.feed_reduction_pct.filter(|_| !has_reach_note) {
+        let item = tool_for(input, op);
+        let ratio = item
+            .and_then(|t| t.dia)
+            .filter(|d| *d > 0.0)
+            .zip(stickout(op, item))
+            .map(|(d, s)| s / d);
+        let prefix = ratio.filter(|r| *r > 4.0).map_or_else(String::new, |r| {
+            format!("Long reach {tool} (L/D {}), ", length(r))
+        });
+        notes.push(Tagged::new(
+            "Note",
+            format!("{prefix}feeds reduced {} %", compact(reduction)),
+        ));
+    }
+    if let Some(percent) = op.readouts.power_pct.filter(|p| *p > 85.0) {
+        notes.push(Tagged::new(
+            "Note",
+            format!(
+                "Estimated power is {} % of the machine limit",
+                compact(percent)
+            ),
+        ));
+    }
+    if let Some(verify) = &input.verify {
+        notes.extend(
+            verify
+                .problems
+                .iter()
+                .filter(|p| p.accepted && for_op(p, setup, i, op))
+                .map(|p| Tagged::new("Accepted", accepted_text(problem_text(p), p, true))),
+        );
+    }
+    let lines = current_post(input)
+        .and_then(|post| {
+            post.sections.iter().find(|section| {
+                !op.id.is_empty()
+                    && section.op == op.id
+                    && (section.setup.is_empty() || matching(&section.setup, setup, i))
+            })
+        })
+        .and_then(|s| s.start_line.zip(s.end_line));
+    OpRow {
+        n: op_number(op, j),
+        name: shown(op_name(op)).into(),
+        hint: strategy(op),
+        tool,
+        rpm: cell(p.get(P::Rpm), None, integer),
+        feed: cell(p.get(P::Feed), None, integer),
+        ap: cell(p.get(P::Ap), None, length),
+        ae: cell(p.get(P::Ae), None, length),
+        z: cell(p.get(P::ZBottom), op.readouts.z_bottom, length),
+        lines: opt(lines, |(start, end)| format!("{start}–{end}")),
+        time: opt(op_time(op), time),
+        notes,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Front,
+    Back,
+}
+
+impl Side {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "front" => Some(Self::Front),
+            "back" => Some(Self::Back),
+            _ => None,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Front => "front",
+            Self::Back => "back",
+        }
+    }
+    fn normal(self) -> [i8; 3] {
+        match self {
+            Self::Top => [0, 0, 1],
+            Self::Bottom => [0, 0, -1],
+            Self::Left => [-1, 0, 0],
+            Self::Right => [1, 0, 0],
+            Self::Front => [0, -1, 0],
+            Self::Back => [0, 1, 0],
+        }
+    }
+    fn orient(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        match self {
+            Self::Top | Self::Bottom => [x, y, z],
+            Self::Left | Self::Right => [z, y, x],
+            Self::Front | Self::Back => [x, z, y],
+        }
+    }
+}
+
+fn capital(value: &str) -> String {
+    let mut chars = value.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |ch| ch.to_uppercase().chain(chars).collect())
+}
+
+fn dot(a: [i8; 3], b: [i8; 3]) -> i8 {
+    a.into_iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn cross([a, b, c]: [i8; 3], [x, y, z]: [i8; 3]) -> [i8; 3] {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+fn flip(previous: Side, next: Side, jaw_axis: Option<char>) -> (String, String, String) {
+    let (from, to) = (previous.normal(), next.normal());
+    let x = match previous {
+        Side::Left => [0, 0, 1],
+        Side::Right => [0, 0, -1],
+        Side::Bottom if jaw_axis == Some('Y') => [-1, 0, 0],
+        _ => [1, 0, 0],
+    };
+    let y = cross(from, x);
+    if dot(from, to) == -1 {
+        return match jaw_axis {
+            Some('X') => (
+                "flip about X".into(),
+                "down".into(),
+                "Flip about X: left end stays left, back edge comes to the front.".into(),
+            ),
+            Some('Y') => (
+                "flip about Y".into(),
+                "down".into(),
+                "Flip about Y: front stays front, left end goes right.".into(),
+            ),
+            _ => (
+                "flip 180°".into(),
+                "down".into(),
+                format!(
+                    "Flip 180° to bring the {} face up. Confirm the axis from the fixture.",
+                    next.name()
+                ),
+            ),
+        };
+    }
+
+    let (axis, toward) = match (dot(to, x), dot(to, y)) {
+        (1, _) => ('Y', "the left"),
+        (-1, _) => ('Y', "the right"),
+        (_, 1) => ('X', "the front"),
+        _ => ('X', "the back"),
+    };
+    (
+        format!("rotate 90° about {axis}"),
+        format!("toward {toward}"),
+        format!(
+            "Rotate 90° about {axis} to bring the {} face up.",
+            next.name()
+        ),
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+struct Piece {
+    part: Option<Bounds>,
+    stock: Option<Bounds>,
+}
+
+fn size(bounds: Bounds) -> [f64; 3] {
+    std::array::from_fn(|i| bounds.max[i] - bounds.min[i])
+}
+
+fn bbox(size: [f64; 3]) -> Option<Bounds> {
+    size.into_iter()
+        .all(|v| v.is_finite() && v > 0.0)
+        .then_some(Bounds {
+            min: [0.0; 3],
+            max: size,
+        })
+}
+
+fn stock_piece(stock: &Stock, part_size: Option<[f64; 3]>) -> Piece {
+    let part = part_size.and_then(bbox);
+    let side = stock.sides.unwrap_or_default();
+    let left = stock.per_side.left.unwrap_or(side);
+    let right = stock.per_side.right.unwrap_or(side);
+    let front = stock.per_side.front.unwrap_or(side);
+    let back = stock.per_side.back.unwrap_or(side);
+    let top = stock.top.unwrap_or_default();
+    let bottom = stock.bottom.unwrap_or_default();
+    let stock_box = match stock.mode.as_str() {
+        "cylinder" => stock
+            .diameter
+            .zip(stock.height)
+            .map(|(d, h)| [d, d, h])
+            .and_then(bbox),
+        "box" => stock.size.and_then(bbox),
+        "offset" => part.and_then(|part| {
+            let size = [
+                part.max[0] + left + right,
+                part.max[1] + front + back,
+                part.max[2] + top + bottom,
+            ];
+            bbox(size).map(|_| Bounds {
+                min: [-left, -front, -bottom],
+                max: [part.max[0] + right, part.max[1] + back, part.max[2] + top],
+            })
+        }),
+        _ => stock.size.and_then(bbox),
+    };
+    let part = if matches!(stock.mode.as_str(), "cylinder" | "box")
+        || (stock.mode.is_empty() && stock.size.is_some())
+    {
+        part.zip(stock_box)
+            .map(|(part, stock_box)| {
+                let p = size(part);
+                let s = size(stock_box);
+                let min = [
+                    (s[0] - p[0]) / 2.0,
+                    (s[1] - p[1]) / 2.0,
+                    stock.bottom.unwrap_or_default(),
+                ];
+                Bounds {
+                    min,
+                    max: std::array::from_fn(|i| min[i] + p[i]),
+                }
+            })
+            .or(part)
+    } else {
+        part
+    };
+    Piece {
+        part,
+        stock: stock_box,
+    }
+}
+
+fn setup_piece(job: &Job, setup: &Setup, index: usize, axis: Option<char>) -> Piece {
+    let side = Side::parse(&setup.side);
+    if index == 0 {
+        let piece = stock_piece(&job.settings.stock, job.file.size);
+        let Some(side) = side else { return piece };
+        let transform = |bounds: Bounds| {
+            let (a, b) = (bounds.min, bounds.max);
+            let (min, max) = match side {
+                Side::Top => (a, b),
+                Side::Bottom if axis == Some('Y') => ([-b[0], a[1], -b[2]], [-a[0], b[1], -a[2]]),
+                Side::Bottom => ([a[0], -b[1], -b[2]], [b[0], -a[1], -a[2]]),
+                Side::Left => ([a[2], a[1], -b[0]], [b[2], b[1], -a[0]]),
+                Side::Right => ([-b[2], a[1], a[0]], [-a[2], b[1], b[0]]),
+                Side::Front => ([a[0], -b[2], -b[1]], [b[0], -a[2], -a[1]]),
+                Side::Back => ([a[0], a[2], a[1]], [b[0], b[2], b[1]]),
+            };
+            Bounds { min, max }
+        };
+        return Piece {
+            part: piece.part.map(transform),
+            stock: piece.stock.map(transform),
+        };
+    }
+
+    let part = job
+        .file
+        .size
+        .map(|size| side.map_or(size, |side| side.orient(size)))
+        .and_then(bbox);
+    let stock = part.zip(setup.remaining_stock).and_then(|(part, extra)| {
+        let [x, y, z] = size(part);
+        let [ex, ey, ez] = extra;
+        bbox([x + ex, y + ey, z + ez]).map(|_| Bounds {
+            min: [-ex / 2.0, -ey / 2.0, 0.0],
+            max: [x + ex / 2.0, y + ey / 2.0, z + ez],
+        })
+    });
+    Piece { part, stock }
+}
+
+struct OriginWords {
+    x: String,
+    y: String,
+    z: String,
+    xy: String,
+    short: String,
+    stock_top: String,
+    custom: String,
+    zero: [Option<f64>; 3],
+}
+
+fn axis_position(bounds: Option<Bounds>, i: usize, selector: &str) -> Option<f64> {
+    let bounds = bounds?;
+    match selector {
+        "min" => Some(bounds.min[i]),
+        "max" => Some(bounds.max[i]),
+        "center" => Some((bounds.min[i] + bounds.max[i]) / 2.0),
+        _ => None,
+    }
+}
+
+fn origin_words(origin: &Origin, piece: Piece, finished: bool, later: bool) -> OriginWords {
+    let reference = match origin.reference.as_str() {
+        "part" => "part",
+        "stock" | "" => "stock",
+        _ => MISSING,
+    };
+    let bounds = match reference {
+        "part" => piece.part,
+        "stock" => piece.stock,
+        _ => None,
+    };
+    let suffix = if finished && reference == "part" {
+        "(finished)".into()
+    } else {
+        format!("of {reference}")
+    };
+    let axis_words = |value: &str, min: &str, max: &str| match value {
+        "min" => format!("{min} face {suffix}"),
+        "max" => format!("{max} face {suffix}"),
+        "center" => format!("centre {suffix}"),
+        _ => MISSING.into(),
+    };
+    let x = axis_words(&origin.x, "left", "right");
+    let y = axis_words(&origin.y, "front", "back");
+    let (z, z_short, z_coordinate) = match origin.z.as_str() {
+        "stockTop" if later => (
+            "top of remaining stock",
+            "remaining stock top",
+            piece.stock.map(|b| b.max[2]),
+        ),
+        "stockTop" => ("top of stock", "stock top", piece.stock.map(|b| b.max[2])),
+        "partTop" => ("top of part", "part top", piece.part.map(|b| b.max[2])),
+        "bottom" => (
+            "bottom of stock",
+            "stock bottom",
+            piece.stock.map(|b| b.min[2]),
+        ),
+        _ => (MISSING, MISSING, None),
+    };
+    let stock_top = if origin.z == "partTop" {
+        format!(
+            "Stock top is Z {} mm.",
+            opt(
+                piece
+                    .stock
+                    .map(|b| b.max[2])
+                    .zip(z_coordinate)
+                    .map(|(s, p)| s - p),
+                signed
+            )
+        )
+    } else {
+        String::new()
+    };
+    if let Some([x, y, z]) = origin.custom {
+        let custom = format!(
+            "X{} Y{} Z{} from {reference}",
+            signed(x),
+            signed(y),
+            signed(z)
+        );
+        let zero = std::array::from_fn(|i| bounds.map(|b| b.min[i] + [x, y, z][i]));
+        return OriginWords {
+            x: MISSING.into(),
+            y: MISSING.into(),
+            z: MISSING.into(),
+            xy: custom.clone(),
+            short: custom.clone(),
+            stock_top: String::new(),
+            custom,
+            zero,
+        };
+    }
+
+    let x_short = match origin.x.as_str() {
+        "min" => "left",
+        "max" => "right",
+        "center" => "centre",
+        _ => "",
+    };
+    let y_short = match origin.y.as_str() {
+        "min" => "front",
+        "max" => "back",
+        "center" => "centre",
+        _ => "",
+    };
+    let xy = match (x_short, y_short) {
+        ("centre", "centre") => format!("{reference} centre"),
+        ("", "") => MISSING.into(),
+        ("", _) | (_, "") => format!("X0 {x}, Y0 {y}"),
+        (a, b) => format!("{reference} {b}-{a}"),
+    };
+    let short = if xy == MISSING && z == MISSING {
+        MISSING.into()
+    } else {
+        format!("{xy}, Z0 {z_short}")
+    };
+    OriginWords {
+        x,
+        y,
+        z: z.into(),
+        xy,
+        short,
+        stock_top,
+        custom: String::new(),
+        zero: [
+            axis_position(bounds, 0, &origin.x),
+            axis_position(bounds, 1, &origin.y),
+            z_coordinate,
+        ],
+    }
+}
+
+fn stock_detail(stock: &Stock) -> String {
+    let sign = |value: f64| {
+        if value >= 0.0 {
+            format!("+{}", compact(value))
+        } else {
+            compact(value)
+        }
+    };
+    match stock.mode.as_str() {
+        "offset" => {
+            let axes = [
+                ("sides", stock.sides),
+                ("left", stock.per_side.left),
+                ("right", stock.per_side.right),
+                ("front", stock.per_side.front),
+                ("back", stock.per_side.back),
+                ("top", stock.top),
+                ("bottom", stock.bottom),
+            ];
+            let parts = join(
+                axes.into_iter()
+                    .filter_map(|(axis, value)| value.map(|v| format!("{} {axis}", sign(v)))),
+                ", ",
+            );
+            if parts.is_empty() {
+                String::new()
+            } else {
+                format!("part {parts} mm")
+            }
+        }
+        "cylinder" => format!(
+            "Ø {} × {} mm",
+            opt(stock.diameter, length),
+            opt(stock.height, length)
+        ),
+        "box" => "Box stock".into(),
+        _ => String::new(),
+    }
+}
+
+fn coolant(value: &str) -> (&str, &str) {
+    match value {
+        "flood" => ("Flood (M8)", "Flood coolant on."),
+        "mist" => ("Mist (M7)", "Mist coolant on."),
+        "air" => ("Air", "Air blast on."),
+        "off" => ("Off (M9)", "Coolant off."),
+        _ => (value, ""),
+    }
+}
+
+fn tool_change_seconds(input: &ReportInput) -> f64 {
+    let selection = &input.job.settings.machine;
+    let entry = input.machines.find(selection.id(|m| &m.id), |m| &m.id);
+    selection
+        .details()
+        .and_then(|m| m.tool_change_time)
+        .or_else(|| entry.and_then(|m| m.tool_change_time))
+        .filter(|v| *v >= 0.0)
+        .unwrap_or(8.0)
+}
+
+fn post_files(input: &ReportInput) -> &[input::ProgramFile] {
+    current_post(input).map_or(&[], |post| &post.files)
+}
+
+fn post_split(input: &ReportInput) -> &str {
+    let config = input
+        .job
+        .settings
+        .post
+        .details()
+        .map_or("", |post| post.split.as_str());
+    if !config.is_empty() {
+        return config;
+    }
+    let files = post_files(input);
+    if files.len() == 1 && files[0].setup.is_empty() && input.job.setups.len() > 1 {
+        "single"
+    } else if files.len() > 1 && files.len() == input.job.setups.len() {
+        "perSetup"
+    } else {
+        ""
+    }
+}
+
+fn post_ext(input: &ReportInput) -> String {
+    let config = &input.job.settings.post;
+    let explicit = config.details().map_or("", |post| post.ext.as_str());
+    if !explicit.is_empty() {
+        return if explicit.starts_with('.') {
+            explicit.into()
+        } else {
+            format!(".{explicit}")
+        };
+    }
+    if let Some(ext) = post_files(input)
+        .iter()
+        .find_map(|file| Path::new(&file.name).extension()?.to_str())
+    {
+        return format!(".{ext}");
+    }
+    if config.id(|post| &post.id) == "linuxcnc" {
+        ".ngc".into()
+    } else {
+        String::new()
+    }
+}
+
+fn setup_program(
+    input: &ReportInput,
+    setup: &Setup,
+    index: usize,
+    stem: &str,
+) -> (String, String, String, String) {
+    let config = input.job.settings.post.details();
+    let single = post_split(input) == "single";
+    let files = post_files(input);
+    let file = if single {
+        files.first()
+    } else {
+        files
+            .iter()
+            .find(|file| matching(&file.setup, setup, index))
+            .or_else(|| files.get(index).filter(|file| file.setup.is_empty()))
+    };
+    let extension = post_ext(input);
+    let name = file
+        .map(|f| f.name.as_str())
+        .filter(|name| !name.is_empty())
+        .map_or_else(
+            || {
+                if !stem.is_empty() {
+                    format!("{stem}_setup{}{extension}", index + 1)
+                } else {
+                    MISSING.into()
+                }
+            },
+            str::to_owned,
+        );
+    let program = file
+        .map(|f| f.program.as_str())
+        .filter(|program| !program.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            config.and_then(|p| {
+                let first = shown(&p.program_number);
+                if single || index == 0 {
+                    return Some(first.into());
+                }
+                let digits = first.strip_prefix('O')?;
+                let number = digits.parse::<u64>().ok()?.checked_add(index as u64)?;
+                Some(format!("O{:0width$}", number, width = digits.len()))
+            })
+        })
+        .unwrap_or_else(|| MISSING.into());
+    (
+        name,
+        program,
+        opt(file.and_then(|f| f.lines), |x| x.to_string()),
+        opt(file.and_then(|f| f.bytes), |x| x.to_string()),
+    )
+}
+
+fn fixture_list(items: &[input::Fixture], keepouts: bool) -> String {
+    let list = items
+        .iter()
+        .filter(|item| (item.kind == "keepout") == keepouts)
+        .map(|item| {
+            let id = shown(&item.id);
+            let name = if item.name.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", item.name)
+            };
+            let geometry = match (item.center, item.size, keepouts) {
+                (Some([x, y]), Some([w, d]), true) => format!(
+                    "X {}–{} Y {}–{} mm",
+                    compact(x - w / 2.0),
+                    compact(x + w / 2.0),
+                    compact(y - d / 2.0),
+                    compact(y + d / 2.0)
+                ),
+                (Some([x, y]), Some([w, d]), false) => format!(
+                    "ctr({},{}) {}×{} h{} mm",
+                    compact(x),
+                    compact(y),
+                    compact(w),
+                    compact(d),
+                    opt(fixture_height(item), compact)
+                ),
+                _ => MISSING.into(),
+            };
+            format!("{id}{name} {geometry}")
+        })
+        .collect::<Vec<_>>();
+    if list.is_empty() {
+        "None".into()
+    } else {
+        list.join(" · ")
+    }
+}
+
+fn fixture_height(item: &input::Fixture) -> Option<f64> {
+    item.height
+        .or_else(|| item.z_max.zip(item.z_min).map(|(max, min)| max - min))
+}
+
+fn feature_geometry(feature: &input::Feature) -> Option<diagram::Feature> {
+    let center = feature.center?;
+    let geometry = match feature.kind.as_str() {
+        "hole" => FeatureGeometry::Hole {
+            center,
+            diameter: feature.dia?,
+        },
+        "pocket" | "slot" => FeatureGeometry::Pocket {
+            center,
+            size: feature.size?,
+        },
+        "boss" | "island" => FeatureGeometry::Island {
+            center,
+            diameter: feature.dia?,
+        },
+        _ => return None,
+    };
+    Some(diagram::Feature {
+        geometry,
+        hidden: feature.hidden,
+    })
+}
+
+fn sentence_run(program: &str, coolant_step: &str, safe: bool) -> String {
+    if !safe {
+        return "Hold this setup until the job is ready to run.".into();
+    }
+    let program = if program == MISSING {
+        "the program"
+    } else {
+        program
+    };
+    join(
+        [
+            coolant_step.into(),
+            format!("Run {program} with single block for the first tool."),
+        ],
+        " ",
+    )
+}
+
+fn setup_page(
+    input: &ReportInput,
+    index: usize,
+    stem: &str,
+    safe: bool,
+) -> (SetupPage, Option<f64>) {
+    let job = &input.job;
+    let setup = &job.setups[index];
+    let n = index + 1;
+    let previous = index
+        .checked_sub(1)
+        .and_then(|i| Side::parse(&job.setups[i].side));
+    let side = Side::parse(&setup.side);
+    let fixtures = setup.fixtures.as_ref().unwrap_or(&job.fixtures);
+    let vise = fixtures.vise.as_ref();
+    let axis = vise.and_then(|v| match v.axis.as_str() {
+        "X" | "x" => Some('X'),
+        "Y" | "y" => Some('Y'),
+        _ => None,
+    });
+    let change = previous
+        .zip(side)
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| flip(a, b, axis));
+    let finished = setup
+        .finished_faces
+        .unwrap_or(index > 0 && change.is_some());
+    let parallels = setup.parallels.unwrap_or(vise.is_some());
+    let grip = vise.and_then(|v| v.grip_depth);
+    let clamps = fixtures
+        .items
+        .iter()
+        .filter(|item| item.kind == "clamp")
+        .count();
+    let wcs = shown(first(&setup.wcs, &job.settings.wcs)).to_owned();
+    let piece = setup_piece(job, setup, index, axis);
+    let stock_size = piece.stock.map(size);
+    let proud = stock_size.zip(grip).map(|(size, grip)| size[2] - grip);
+    let origin = origin_words(
+        setup.origin.as_ref().unwrap_or(&job.settings.origin),
+        piece,
+        finished,
+        index > 0,
+    );
+    let (file, program, lines, bytes) = setup_program(input, setup, index, stem);
+    let mut cut = None::<(f64, u32, &Op)>;
+    let mut side_cut = None::<f64>;
+    let mut changes = 0;
+    let mut last = None;
+    let mut tools = BTreeSet::new();
+    let mut total = 0.0;
+    let mut all_timed = true;
+    let mut ops = Vec::new();
+    let mut disabled = Vec::new();
+    let mut clearance = None;
+    let mut retract = None;
+    for (j, op) in setup.ops.iter().enumerate() {
+        if !op.enabled {
+            disabled.push(format!("{} {}", op_number(op, j), shown(op_name(op))));
+            continue;
+        }
+        if let Some(key) = tool_key(input, op) {
+            changes += usize::from(last.as_ref() != Some(&key));
+            tools.insert(key.clone());
+            last = Some(key);
+        }
+        if let Some(seconds) = op_time(op) {
+            total += seconds;
+        } else {
+            all_timed = false;
+        }
+        if let Some(z) = z_bottom(op) {
+            if cut.is_none_or(|(lowest, _, _)| lowest > z) {
+                cut = Some((z, op_number(op, j), op));
+            }
+            if op.kind == "contour" || op.params.flag(P::GripLimit) {
+                side_cut = Some(side_cut.map_or(z, |lowest| lowest.min(z)));
+            }
+        }
+        max(&mut clearance, op.params.number(P::Clearance));
+        max(&mut retract, op.params.number(P::Retract));
+        ops.push(op_row(input, setup, index, op, j));
+    }
+    let total = all_timed.then_some(total + changes as f64 * tool_change_seconds(input));
+
+    let mut holding = if vise.is_some() {
+        let mut text = format!("Vise, grip {} mm", opt(grip, compact));
+        if finished {
+            text.push_str(", soft jaws");
+        }
+        text
+    } else if setup.fixture == "clamps" && clamps > 0 {
+        String::new()
+    } else {
+        capital(&setup.fixture)
+    };
+    if clamps > 0 {
+        if !holding.is_empty() {
+            holding.push_str(", ");
+        }
+        holding.push_str(&format!(
+            "{clamps} {}",
+            if clamps == 1 { "clamp" } else { "clamps" }
+        ));
+    }
+    let name = if setup.name.is_empty() {
+        let side = capital(&setup.side);
+        let fixture = if vise.is_some() {
+            "vise"
+        } else {
+            &setup.fixture
+        };
+        join([side, fixture.into()], " · ")
+    } else {
+        setup.name.clone()
+    };
+    let side_up = shown(&capital(&setup.side)).to_owned();
+    let side_with_flip = change.as_ref().map_or_else(
+        || side_up.clone(),
+        |(short, _, _)| format!("{side_up} ({short})"),
+    );
+    let axis = axis.map(|c| c.to_string());
+    let mut vise_detail = if vise.is_some() {
+        format!(
+            "{} along {}, {} mm wide. Grip bottom {} mm.",
+            if finished { "Soft jaws" } else { "Jaws" },
+            opt(axis.as_deref(), str::to_owned),
+            opt(vise.and_then(|v| v.jaw_width), compact),
+            opt(grip, length)
+        )
+    } else {
+        MISSING.into()
+    };
+    if let Some(proud) = proud {
+        vise_detail.push_str(&format!(" Stock stands {} mm proud.", length(proud)));
+    }
+    let mut deepest = opt(cut, |(z, n, op)| {
+        format!(
+            "Z {} mm (op {n}, {})",
+            length(z),
+            shown(first(&op.kind, op_name(op)))
+        )
+    });
+    for (j, op) in setup
+        .ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| op.enabled && op.params.flag(P::Through) && vise.is_some())
+    {
+        let range = op.params.detail::<[f64; 2]>(P::ParallelsClearX);
+        let warning = opt(range, |[a, b]| {
+            format!("X {}–{} mm", compact(a), compact(b))
+        });
+        deepest.push_str(&if range.is_some() {
+            format!(
+                " Keep parallels clear of {warning} for op {}.",
+                op_number(op, j)
+            )
+        } else {
+            format!(
+                " Check parallel clearance for through-drilling in op {}.",
+                op_number(op, j)
+            )
+        });
+    }
+    let hold = vec![
+        Fact::new("Work offset", &wcs, ""),
+        Fact::new(
+            "Touch off",
+            if origin.custom.is_empty() {
+                format!("X0 {}\nY0 {}\nZ0 {}", origin.x, origin.y, origin.z)
+            } else {
+                origin.custom.clone()
+            },
+            &origin.stock_top,
+        ),
+        Fact::new(
+            if index == 0 { "Stock" } else { "Size now" },
+            opt(stock_size, |v| format!("{} mm", dimensions(v, compact))),
+            "",
+        ),
+        Fact::new("Vise", vise_detail, ""),
+        Fact::new("Clamps", fixture_list(&fixtures.items, false), ""),
+        Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
+        Fact::new(
+            "Clearance",
+            if clearance.is_none() && retract.is_none() {
+                MISSING.into()
+            } else {
+                format!(
+                    "Z {} mm · retract Z {} mm",
+                    opt(clearance, length),
+                    opt(retract, length)
+                )
+            },
+            "",
+        ),
+        Fact::new("Deepest cut", deepest, ""),
+    ];
+
+    let mut steps = Vec::new();
+    let side_word = side.map_or_else(|| shown(&setup.side), |side| side.name());
+    let parallels_words = if parallels { ", on parallels" } else { "" };
+    let steps_title;
+    if index == 0 {
+        steps_title = "Before you start".into();
+        if !tools.is_empty() {
+            steps.push(format!(
+                "Load {} at the stickouts on page 1.",
+                tools
+                    .iter()
+                    .map(ToolKey::label)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
+        }
+        if vise.is_some() {
+            steps.push(format!(
+                "Clamp the blank {side_word} up, bottom {} mm in the jaws{parallels_words}.",
+                opt(grip, compact)
+            ));
+        } else if clamps > 0 {
+            steps.push(format!(
+                "Clamp the blank {side_word} up with the {clamps} {} shown.",
+                if clamps == 1 { "clamp" } else { "clamps" }
+            ));
+        }
+    } else {
+        if let Some((_, toward, turn)) = &change {
+            steps_title = format!("Flip from setup {index}");
+            if let Some(previous) = previous {
+                steps.push(format!(
+                    "Remove the part and deburr. The finished {} face goes {toward}.",
+                    previous.name()
+                ));
+            }
+            steps.push(turn.clone());
+        } else {
+            steps_title = format!("Re-fixture from setup {index}");
+            steps.push(if previous.zip(side).is_some() {
+                "Remove the part and deburr. Re-fixture with the same side up.".into()
+            } else {
+                "Remove the part and deburr. Confirm which side is up before re-fixturing.".into()
+            });
+        }
+        if vise.is_some() {
+            steps.push(format!(
+                "Use {}{parallels_words}. Grip the bottom {} mm{}.",
+                if finished { "soft jaws" } else { "the vise" },
+                opt(grip, length),
+                if finished {
+                    " of the finished walls"
+                } else {
+                    ""
+                }
+            ));
+        } else if clamps > 0 {
+            steps.push(format!(
+                "Secure the part {side_word} up using the clamps shown."
+            ));
+        }
+    }
+    if origin.short != MISSING || wcs != MISSING {
+        let reference = if origin.custom.is_empty() {
+            format!("X0 {}, Y0 {}, Z0 {}", origin.x, origin.y, origin.z)
+        } else {
+            origin.custom.clone()
+        };
+        steps.push(format!("Set {wcs}: {reference}."));
+        if !origin.stock_top.is_empty() {
+            steps.push(origin.stock_top.clone());
+        }
+    }
+    if index == 0 {
+        steps.push(sentence_run(
+            &program,
+            coolant(&job.settings.coolant).1,
+            safe,
+        ));
+    } else {
+        let z_above_jaw = piece
+            .stock
+            .zip(grip)
+            .zip(origin.zero[2])
+            .map(|((stock, grip), z0)| z0 - (stock.min[2] + grip));
+        if z_above_jaw.is_some() || piece.part.is_some() {
+            steps.push(join(
+                [
+                    z_above_jaw.map_or_else(String::new, |h| {
+                        format!(
+                            "Check: Z0 is {} mm {} the jaw tops.",
+                            length(h.abs()),
+                            if h < 0.0 { "below" } else { "above" }
+                        )
+                    }),
+                    piece.part.map_or_else(String::new, |p| {
+                        format!("Final thickness {} mm.", length(size(p)[2]))
+                    }),
+                ],
+                " ",
+            ));
+        }
+    }
+
+    let to_wcs = |bounds: Bounds| {
+        let zero = origin.zero.map(|coord| coord.unwrap_or(0.0));
+        Bounds {
+            min: std::array::from_fn(|i| bounds.min[i] - zero[i]),
+            max: std::array::from_fn(|i| bounds.max[i] - zero[i]),
+        }
+    };
+    let geom_fixtures = fixtures
+        .items
+        .iter()
+        .filter_map(|item| {
+            Some(diagram::Fixture {
+                id: &item.id,
+                center: item.center?,
+                size: item.size?,
+                height: fixture_height(item),
+                keep_out: item.kind == "keepout",
+            })
+        })
+        .collect();
+    let geom_features = setup
+        .features
+        .iter()
+        .chain(job.features.iter().filter(|feature| {
+            matching(&feature.setup, setup, index) || (feature.setup.is_empty() && index == 0)
+        }))
+        .filter_map(feature_geometry)
+        .collect();
+    let drawing = diagram::draw(&DiagramInput {
+        setup: n,
+        stock: piece.stock.map(to_wcs),
+        part: piece.part.map(to_wcs),
+        vise: axis.as_deref().and_then(|axis| {
+            Some(diagram::Vise {
+                axis: axis.chars().next()?,
+                jaw_width: vise?.jaw_width?,
+                grip,
+                soft_jaws: finished,
+            })
+        }),
+        parallels,
+        origin_known: origin.zero.iter().all(Option::is_some),
+        wcs: &wcs,
+        origin_xy: &origin.xy,
+        origin_z: if origin.custom.is_empty() {
+            &origin.z
+        } else {
+            &origin.custom
+        },
+        fixtures: geom_fixtures,
+        features: geom_features,
+        lowest_side_cut: side_cut,
+    });
+    let has_overrides = ops
+        .iter()
+        .any(|op| op.notes.iter().any(|note| note.tag == "Override"));
+    (
+        SetupPage {
+            n,
+            name: shown(&name).into(),
+            side: side_with_flip,
+            holding: shown(&holding).into(),
+            wcs,
+            origin: origin.short,
+            file,
+            program,
+            lines,
+            bytes,
+            time: opt(total, time),
+            changes,
+            steps_title,
+            steps,
+            hold,
+            top_svg: drawing.top,
+            front_svg: drawing.front,
+            caption: drawing.caption,
+            ops,
+            disabled,
+            has_overrides,
+        },
+        total,
+    )
+}
+
+fn facts(input: &ReportInput, tools: &[ToolRow], total: &str, changes: usize) -> Vec<Fact> {
+    let job = &input.job;
+    let material = &job.settings.material;
+    let material_id = material.id(|m| &m.id);
+    let material_name = material.details().map_or("", |m| &m.name);
+    let material_catalog = input
+        .materials
+        .find(material_id, |m| &m.id)
+        .map_or("", |m| &m.name);
+    let machine = &job.settings.machine;
+    let machine_id = machine.id(|m| &m.id);
+    let machine_explicit = machine.details();
+    let machine_catalog = input.machines.find(machine_id, |m| &m.id);
+    let machine_name = first(
+        machine_explicit.map_or("", |m| &m.name),
+        first(machine_catalog.map_or("", |m| &m.name), machine_id),
+    );
+    let power = machine_explicit
+        .and_then(|m| m.power_kw)
+        .or_else(|| machine_catalog.and_then(|m| m.power_kw));
+    let rpm_min = machine_explicit
+        .and_then(|m| m.rpm_min)
+        .or_else(|| machine_catalog.and_then(|m| m.rpm_min));
+    let rpm_max = machine_explicit
+        .and_then(|m| m.rpm_max)
+        .or_else(|| machine_catalog.and_then(|m| m.rpm_max));
+    let post = &job.settings.post;
+    let post_id = post.id(|p| &p.id);
+    let post_name = first(
+        post.details().map_or("", |p| &p.name),
+        if post_id == "linuxcnc" {
+            "LinuxCNC"
+        } else {
+            post_id
+        },
+    );
+    let split = match post_split(input) {
+        "perSetup" => "one file per setup",
+        "single" => "one file for the job",
+        mode => mode,
+    };
+    let piece = stock_piece(&job.settings.stock, job.file.size);
+    let stock_size = piece.stock.map(|b| dimensions(size(b), compact));
+    vec![
+        Fact::new(
+            "Material",
+            first(material_name, first(material_catalog, material_id)),
+            "",
+        ),
+        Fact::new(
+            "Machine",
+            machine_name,
+            join(
+                [
+                    power.map_or_else(String::new, |v| format!("{} kW", length(v))),
+                    if rpm_min.is_some() || rpm_max.is_some() {
+                        format!("{}–{} rpm", opt(rpm_min, integer), opt(rpm_max, integer))
+                    } else {
+                        String::new()
+                    },
+                ],
+                " · ",
+            ),
+        ),
+        Fact::new(
+            "Post",
+            post_name,
+            join([post_ext(input), split.into()], " · "),
+        ),
+        Fact::new("Coolant", coolant(&job.settings.coolant).0, ""),
+        Fact::new(
+            "Stock",
+            stock_size
+                .as_ref()
+                .map_or_else(|| MISSING.into(), |s| format!("{s} mm")),
+            stock_detail(&job.settings.stock),
+        ),
+        Fact::new(
+            "Stock blank",
+            &job.settings.stock.blank,
+            stock_size.map_or_else(String::new, |s| format!("check: ≥ {s} mm")),
+        ),
+        Fact::new(
+            "Cycle time",
+            total,
+            format!(
+                "incl. {changes} tool {} × {} s",
+                if changes == 1 { "change" } else { "changes" },
+                compact(tool_change_seconds(input))
+            ),
+        ),
+        Fact::new(
+            "Tools",
+            format!(
+                "{} {}",
+                tools.len(),
+                if tools.len() == 1 { "tool" } else { "tools" }
+            ),
+            tools
+                .iter()
+                .map(|t| t.tool.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+    ]
+}
+
+/// Derive all report values from the snapshots in program order.
+pub fn build_model(input: &ReportInput) -> SheetModel {
+    let job = &input.job;
+    let file = &job.file.name;
+    let basename = file.rsplit(['/', '\\']).next().unwrap_or("");
+    let stem = Path::new(basename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    let checks = checks(input);
+    let status = status(input, &checks);
+    let (setups, times): (Vec<_>, Vec<_>) = (0..job.setups.len())
+        .map(|i| setup_page(input, i, stem, status.class == "ok"))
+        .unzip();
+    let total_time = opt(
+        (!times.is_empty())
+            .then(|| times.into_iter().sum::<Option<f64>>())
+            .flatten(),
+        time,
+    );
+    let total_changes = setups.iter().map(|s| s.changes).sum();
+    let total_ops = setups.iter().map(|s| s.ops.len()).sum();
+    let tools = tool_rows(input);
+    let mut program_list = Vec::new();
+    for program in setups.iter().map(|s| &s.program).filter(|p| *p != MISSING) {
+        if !program_list.contains(&program) {
+            program_list.push(program);
+        }
+    }
+    let short_program = program_list.first().map_or(MISSING, |p| p.as_str());
+    let rev = opt(job.rev, |r| r.to_string());
+    let footer = format!(
+        "{} · {short_program} · rev {rev}{}",
+        shown(stem),
+        if status.class == "ok" {
+            String::new()
+        } else {
+            format!(" · {}", status.label)
+        }
+    );
+    let programs = program_list
+        .into_iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut sha = job.file.sha256.chars().collect::<Vec<_>>();
+    if sha.len() > 8 {
+        sha = [sha[..4].to_vec(), vec!['…'], sha[sha.len() - 4..].to_vec()].concat();
+    }
+    let facts = facts(input, &tools, &total_time, total_changes);
+    SheetModel {
+        stem: stem.into(),
+        file: shown(file).into(),
+        part_size: opt(job.file.size, |s| format!("{} mm", dimensions(s, length))),
+        programs: shown(&programs).into(),
+        rev,
+        sha: shown(&sha.into_iter().collect::<String>()).into(),
+        generated_at: shown(&input.generated_at).into(),
+        status,
+        facts,
+        tools,
+        checks,
+        pages: setups.len() + 1,
+        setups,
+        total_time,
+        total_changes,
+        total_ops,
+        footer,
+    }
+}
+
+#[cfg(test)]
+mod tests;

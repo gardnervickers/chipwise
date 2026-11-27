@@ -1,0 +1,163 @@
+{%- macro checkbox() -%}
+<span class="chk" role="img" aria-label="not ticked"></span>
+{%- endmacro -%}
+{%- macro tag(item) -%}
+<span class="tag {{ item.class }}">{{ item.tag }}</span>
+{%- endmacro -%}
+{%- macro cell(value) -%}
+<span{% if value.invalid %} class="invalid"{% elif value.overridden %} class="ovr"{% endif %}>{{ value.text }}{% if value.overridden %}<sup class="m">*</sup>{% endif %}</span>
+{%- endmacro -%}
+{%- macro footer(n) -%}
+<footer class="foot screen-only"><span>{{ sheet.footer }}</span><span>Page {{ n }} of {{ sheet.pages }}</span></footer>
+{%- endmacro -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup sheet · {{ sheet.stem or "—" }}</title>
+<style>
+@page {
+  @bottom-left { content:"{{ print_footer|safe }}"; font:7.5pt var(--mono); color:#6b737d; }
+  @bottom-right { content:"Page " counter(page) " of " counter(pages); font:7.5pt var(--mono); color:#6b737d; }
+}
+{{ css|safe }}</style>
+</head>
+<body>
+<nav class="toolbar screen-only" aria-label="Setup sheet actions">
+  <span>Setup sheet · {{ sheet.stem or "—" }} · rev {{ sheet.rev }} · {{ sheet.pages }} {{ 'page' if sheet.pages == 1 else 'pages' }}</span>
+  <button type="button" onclick="print()">Print</button>
+  <a href="{{ text_link }}" download>Download as text</a>
+</nav>
+<main>
+<article class="page" id="overview" aria-labelledby="t-job">
+  <header class="head">
+    <div>
+      <div class="kicker">Setup sheet</div>
+      <h1 id="t-job">{{ sheet.stem or "—" }}</h1>
+      <div class="sub">{{ sheet.file }} · part {{ sheet.part_size }} · {{ sheet.setups|length }} {{ 'setup' if sheet.setups|length == 1 else 'setups' }} · {{ sheet.total_time }} total</div>
+    </div>
+    <dl class="ids">
+      <dt>Programs</dt><dd>{{ sheet.programs }}</dd>
+      <dt>Job rev</dt><dd>{{ sheet.rev }}</dd>
+      <dt>Model</dt><dd>sha256 {{ sheet.sha }}</dd>
+      <dt>Generated</dt><dd>{{ sheet.generated_at }}</dd>
+    </dl>
+  </header>
+
+  <div class="status {{ sheet.status.class }}" role="status" id="sheet-status">
+    <b>{{ sheet.status.label }}</b>
+    {% if sheet.status.class == "bad" and sheet.status.sentences|length > 1 %}
+    <ul>{% for sentence in sheet.status.sentences %}<li>{{ sentence }}</li>{% endfor %}</ul>
+    {% else %}<span>{{ sheet.status.sentences|join(" ") }}</span>{% endif %}
+  </div>
+
+  <dl class="facts" aria-label="Job facts">
+    {% for fact in sheet.facts %}
+    <div><dt>{{ fact.label }}</dt><dd{% if fact.label in ["Stock", "Cycle time"] %} class="num"{% endif %}>{{ fact.value }}{% if fact.detail %}<small>{{ fact.detail }}</small>{% endif %}</dd></div>
+    {% endfor %}
+  </dl>
+
+  <section aria-labelledby="t-run">
+    <h2 class="sec" id="t-run">Run order <small>Run setups in this order. Each setup has its own page.</small></h2>
+    <table class="run">
+      <thead><tr><th>Setup</th><th>Side up</th><th>Holding</th><th>Work offset · origin</th><th>File · program</th><th class="r">Ops</th><th class="r">Time</th></tr></thead>
+      <tbody>
+        {% for setup in sheet.setups %}
+        <tr><td class="n">{{ setup.n }}</td><td>{{ setup.side }}</td><td>{{ setup.holding }}</td>
+          <td><b class="mono">{{ setup.wcs }}</b> · <span class="muted">{{ setup.origin }}</span></td>
+          <td><span class="mono">{{ setup.file }}</span><br><span class="muted">{{ setup.program }} · {{ setup.lines }} lines{% if setup.bytes != "—" %} · {{ setup.bytes }} bytes{% endif %}</span></td>
+          <td class="r n">{{ setup.ops|length }}</td><td class="r n">{{ setup.time }}</td></tr>
+        {% else %}<tr><td colspan="7">—</td></tr>{% endfor %}
+      </tbody>
+      <tfoot><tr><td colspan="5">Total</td><td class="r n">{{ sheet.total_ops }}</td><td class="r n">{{ sheet.total_time }}</td></tr></tfoot>
+    </table>
+  </section>
+
+  <section id="tools" aria-labelledby="t-tools">
+    <h2 class="sec" id="t-tools">Tools to load <small>Tick each tool as you load it. Dimensions in mm.</small></h2>
+    <table>
+      <thead><tr><th class="box-cell" aria-label="Loaded"></th><th>Tool</th><th>Description</th><th class="r">Ø</th><th class="r">Flute len</th><th class="r">Min stickout</th><th>Holder</th><th>Used in</th></tr></thead>
+      <tbody>
+        {% for tool in sheet.tools %}
+        <tr{% if tool.note %} class="has-note"{% endif %}><td>{{ checkbox() }}</td><td class="tn">{{ tool.tool }}</td><td>{{ tool.description }}</td><td class="r n">{{ tool.diameter }}</td><td class="r n">{{ tool.flute_length }}</td><td class="r n">{{ tool.stickout }}</td><td>{{ tool.holder }}</td><td class="mono">{{ tool.used_in }}</td></tr>
+        {% if tool.note %}<tr class="note"><td></td><td colspan="7"><span class="tag note">Note</span> {{ tool.note }}</td></tr>{% endif %}
+        {% else %}<tr><td colspan="8">—</td></tr>{% endfor %}
+      </tbody>
+      <tfoot></tfoot>
+    </table>
+    <p class="table-footnote">"Used in" lists setup: operation numbers. Tool length offsets are read from the tool table (G43 H = tool number). Stickout is the minimum length out of the holder.</p>
+  </section>
+
+  <section id="checks" aria-labelledby="t-checks">
+    <h2 class="sec" id="t-checks">Checks and notes</h2>
+    <ul class="checks">
+      {% for check in sheet.checks %}<li>{{ tag(check) }}<span>{{ check.text }}</span></li>
+      {% else %}<li>—</li>{% endfor %}
+    </ul>
+  </section>
+  {{ footer(1) }}
+</article>
+
+{% for setup in sheet.setups %}
+<article class="page" id="setup-{{ setup.n }}" aria-labelledby="t-s{{ setup.n }}">
+  <header class="setup-bar">
+    <div class="no"><small>Setup</small>{{ setup.n }}/{{ sheet.setups|length }}</div>
+    <h1 id="t-s{{ setup.n }}">{{ setup.name }}</h1>
+    <div class="meta"><b>{{ setup.file }}</b> · {{ setup.program }}<br>{{ setup.wcs }} · {{ setup.ops|length }} ops · <b>{{ setup.time }}</b></div>
+  </header>
+  <div class="twocol">
+    <figure aria-labelledby="cap-s{{ setup.n }}">
+      <div class="view-label">Top view · looking down −Z</div>
+      {{ setup.top_svg|safe }}
+      <div class="view-label front-view">Front view · looking +Y</div>
+      {{ setup.front_svg|safe }}
+      <figcaption id="cap-s{{ setup.n }}">{{ setup.caption }}</figcaption>
+    </figure>
+    <div class="stack">
+      <section class="box{% if not loop.first %} flip{% endif %}" aria-labelledby="t-s{{ setup.n }}-pre">
+        <h2 id="t-s{{ setup.n }}-pre">{{ setup.steps_title }}</h2>
+        <ol class="steps">
+          {% for step in setup.steps %}<li>{{ checkbox() }}<span>{{ step }}</span></li>{% endfor %}
+        </ol>
+      </section>
+      <section class="box" aria-labelledby="t-s{{ setup.n }}-hold">
+        <h2 id="t-s{{ setup.n }}-hold">Holding and origin</h2>
+        <dl class="kv">
+          {% for fact in setup.hold %}
+          <dt>{{ fact.label }}</dt><dd{% if fact.label == "Touch off" %} class="touch"{% elif fact.value in ["None", "—"] %} class="faint"{% endif %}>{% if fact.label == "Work offset" %}<span class="big">{{ fact.value }}</span>{% else %}{{ fact.value }}{% endif %}{% if fact.detail %}<br>{{ fact.detail }}{% endif %}</dd>
+          {% endfor %}
+        </dl>
+      </section>
+    </div>
+  </div>
+
+  <section aria-labelledby="t-s{{ setup.n }}-ops">
+    <h2 class="sec" id="t-s{{ setup.n }}-ops">Operations <small>F mm/min · ap/ae mm · Z bottom mm</small></h2>
+    <table class="operations">
+      <thead><tr><th>#</th><th>Operation</th><th>Tool</th><th class="r">S rpm</th><th class="r">F</th><th class="r">ap / ae</th><th class="r">Z bottom</th><th>Lines</th><th class="r">Time</th></tr></thead>
+      <tbody>
+        {% for op in setup.ops %}
+        <tr{% if op.notes %} class="has-note"{% endif %}><td class="n">{{ op.n }}</td><td>{{ op.name }}{% if op.hint %} <span class="faint">· {{ op.hint }}</span>{% endif %}</td><td class="tn">{{ op.tool }}</td><td class="r n">{{ cell(op.rpm) }}</td><td class="r n">{{ cell(op.feed) }}</td><td class="r n">{% if op.ap.text == "—" and op.ae.text == "—" and not op.ap.invalid and not op.ae.invalid %}—{% else %}{{ cell(op.ap) }} / {{ cell(op.ae) }}{% endif %}</td><td class="r n">{{ cell(op.z) }}</td><td class="n">{{ op.lines }}</td><td class="r n">{{ op.time }}</td></tr>
+        {% for note in op.notes %}
+        <tr class="note"><td></td><td colspan="8">{{ tag(note) }} {{ note.text }}</td></tr>
+        {% endfor %}
+        {% else %}<tr><td colspan="9">—</td></tr>{% endfor %}
+      </tbody>
+      <tfoot><tr><td colspan="8">Setup {{ setup.n }} total · {{ setup.changes }} tool {{ 'change' if setup.changes == 1 else 'changes' }}</td><td class="r n">{{ setup.time }}</td></tr></tfoot>
+    </table>
+    {% if setup.has_overrides %}<p class="table-footnote"><span class="ovr">*</span> Override: a value the programmer changed from the calculated one.</p>{% endif %}
+    {% if setup.disabled %}<p class="table-footnote">Not run (disabled): {{ setup.disabled|join("; ") }}.</p>{% endif %}
+  </section>
+
+  {% if loop.last %}
+  <section class="signoff" aria-label="Sign-off">
+    <div>Programmed by</div><div>Set up by</div><div>First part checked</div><div>Date</div>
+  </section>
+  {% endif %}
+  {{ footer(setup.n + 1) }}
+</article>
+{% endfor %}
+</main>
+</body>
+</html>

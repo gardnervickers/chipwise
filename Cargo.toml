@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/chipwise-feeds", "crates/chipwise-gcode"]
+# The Python source distribution ships a subset of these crates.
+members = ["crates/chipwise-*"]
 resolver = "3"
 
 [workspace.dependencies]

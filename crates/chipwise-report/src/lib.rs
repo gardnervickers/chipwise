@@ -1,0 +1,13 @@
+//! Build a shop setup sheet from a saved or live Chipwise job snapshot.
+
+mod diagram;
+mod format;
+pub mod input;
+mod model;
+mod render;
+mod text;
+
+pub use input::ReportInput;
+pub use model::{build_model, SheetModel};
+pub use render::{render_html, render_html_with_text_link, render_json};
+pub use text::render_text;

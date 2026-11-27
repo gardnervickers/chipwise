@@ -1,0 +1,99 @@
+{% macro cell(value) -%}
+{{ value.text }}{{ "*" if value.overridden else "" }}
+{%- endmacro %}
+{% macro detail(value, suffix) -%}
+{{ value ~ suffix if value != "—" else value }}
+{%- endmacro %}
+{% set run_widths = [5, 17, 16, 5, 22, 20, -3, -6] %}
+{% set tool_widths = [3, 4, 27, -6, -6, -10, 16, 20] %}
+{% set op_widths = [-3, 35, 5, -6, -6, -11, -8, 9, -7] %}
+{{ (sheet.stem|default("—", true) ~ " (" ~ sheet.file ~ ", part " ~ sheet.part_size ~ ")")|paragraph("SETUP SHEET  ") }}
+{{ ("Programs " ~ sheet.programs ~ " | job rev " ~ sheet.rev ~ " | model sha256 " ~ sheet.sha ~ " | generated " ~ sheet.generated_at)|paragraph }}
+{% if sheet.status.class == "ok" %}
+{{ (sheet.status.label ~ " (" ~ sheet.status.sentences|join(" ") ~ ")")|paragraph("STATUS: ") }}
+{% else %}
+{{ sheet.status.label|paragraph("STATUS: ") }}
+{% for reason in sheet.status.sentences %}
+{{ reason|paragraph("  - ") }}
+{% endfor %}
+{% endif %}
+
+{% for fact in sheet.facts %}
+{{ (fact.value ~ (" (" ~ fact.detail ~ ")" if fact.detail else ""))|paragraph(fact.label|label(12)) }}
+{% endfor %}
+
+RUN ORDER
+{{ ["Setup", "Side up", "Holding", "WCS", "Origin", "File", "Ops", "Time"]|columns(run_widths) }}
+{% for setup in sheet.setups %}
+{% set line_count = detail(setup.lines, " lines") %}
+{% set file_size = " | " ~ setup.bytes ~ " bytes" if setup.bytes != "—" else "" %}
+{% set file = setup.file ~ " " ~ setup.program ~ " | " ~ line_count ~ file_size %}
+{{ [setup.n|string, setup.side, setup.holding, setup.wcs, setup.origin, file, setup.ops|length|string, setup.time]|columns(run_widths) }}
+{% endfor %}
+{{ ["Total", "", "", "", "", "", sheet.total_ops|string, sheet.total_time]|columns(run_widths) }}
+
+TOOLS TO LOAD  (diameter, flute length and stickout in mm)
+{{ ["", "Tool", "Description", "D", "Flute", "Stickout", "Holder", "Used in"]|columns(tool_widths) }}
+{% for tool in sheet.tools %}
+{% set diameter = "D" ~ tool.diameter if tool.diameter != "—" else tool.diameter %}
+{% set stickout = ">= " ~ tool.stickout if tool.stickout != "—" else tool.stickout %}
+{{ ["[ ]", tool.tool, tool.description, diameter, tool.flute_length, stickout, tool.holder, tool.used_in]|columns(tool_widths) }}
+{% if tool.note %}
+{{ tool.note|paragraph("          NOTE ") }}
+{% endif %}
+{% else %}
+  -
+{% endfor %}
+  "Used in" lists setup: operation numbers. G43 H = tool number.
+
+CHECKS AND NOTES
+{% for check in sheet.checks %}
+{{ check.text|paragraph("  " ~ check.tag|upper|label(10)) }}
+{% else %}
+  -
+{% endfor %}
+
+{{ (sheet.footer ~ " | Page 1 of " ~ sheet.pages)|paragraph }}
+{% for setup in sheet.setups %}
+
+==============================================================================================================
+{{ (setup.n ~ "/" ~ sheet.setups|length ~ "  " ~ setup.name)|paragraph("SETUP ") }}
+{{ (setup.file ~ " | " ~ setup.program ~ " | " ~ setup.wcs ~ " | " ~ setup.ops|length ~ " ops | " ~ setup.time)|paragraph("  ") }}
+------------------------------------------------------------------------------------------------------
+{{ setup.steps_title|upper|paragraph }}
+{% for step in setup.steps %}
+{{ step|paragraph("  " ~ loop.index ~ " [ ] ") }}
+{% endfor %}
+HOLDING AND ORIGIN
+{% for fact in setup.hold %}
+{{ fact.value|replace("\n", ", ")|paragraph("  " ~ fact.label|label(13)) }}
+{% if fact.detail %}
+{{ fact.detail|paragraph("               ") }}
+{% endif %}
+{% endfor %}
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+{{ ["#", "Operation", "Tool", "S rpm", "F", "ap / ae", "Z bottom", "Lines", "Time"]|columns(op_widths) }}
+{% for op in setup.ops %}
+{% set name = op.name ~ (" | " ~ op.hint if op.hint else "") %}
+{% set depth = cell(op.ap) ~ " / " ~ cell(op.ae) if op.ap.text != "—" or op.ae.text != "—" else "—" %}
+{{ [op.n|string, name, op.tool, cell(op.rpm), cell(op.feed), depth, cell(op.z), op.lines, op.time]|columns(op_widths) }}
+{% for note in op.notes %}
+{{ note.text|paragraph("         " ~ note.tag|upper|label(10)) }}
+{% endfor %}
+{% endfor %}
+{{ ["", "Setup " ~ setup.n ~ " total, " ~ setup.changes ~ (" tool change" if setup.changes == 1 else " tool changes"), "", "", "", "", "", "", setup.time]|columns(op_widths) }}
+{% if setup.disabled %}
+{{ (setup.disabled|join("; ") ~ ".")|paragraph("  Not run (disabled): ") }}
+{% endif %}
+{% if setup.has_overrides %}
+  * Override marks a value changed from the calculated one.
+{% endif %}
+{% if loop.last %}
+
+SIGN-OFF
+  Programmed by __________  Set up by __________  First part checked __________  Date __________
+{% endif %}
+
+{{ (sheet.footer ~ " | Page " ~ (setup.n + 1) ~ " of " ~ sheet.pages)|paragraph }}
+{% endfor %}
