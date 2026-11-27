@@ -13,17 +13,15 @@ Cycle time  29:44 (incl. 2 tool changes x 12 s)
 Tools       2 tools (T3 T11)
 
 RUN ORDER
-  Setup  Side up            Holding           WCS    Origin                  File                  Ops    Time
-  1      Top                2 clamps          G54    part centre, Z0 part    bracket.ngc O1401 |     4   29:44
-                                                     top                     1108 lines | 21886
-                                                                             bytes
-  Total                                                                                              4   29:44
+  Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
+  1      Top            2 clamps       G54 part ctr, Z0 part...  bracket.ngc 1108 lines             4    29:44
+  Total                                                                                             4    29:44
 
 TOOLS TO LOAD  (diameter, flute length and stickout in mm)
-       Tool  Description                       D   Flute    Stickout  Holder            Used in
-  [ ]  T3    3FL variable-helix endmill     D6.0    27.0     >= 31.0  ER16 collet       1: 1 2 3
+       Tool  Description                        D   Flute   Stickout  Holder              Used in
+  [ ]  T3    3FL variable-helix endmill      D6.0    27.0    >= 31.0  ER16 collet         1:1 2 3
           NOTE Long reach, L/D 5.2.
-  [ ]  T11   4FL carbide endmill           D10.0    26.0     >= 31.0  ER16 collet       1: 4
+  [ ]  T11   4FL carbide endmill            D10.0    26.0    >= 31.0  ER16 collet         1:4
   "Used in" lists setup: operation numbers. G43 H = tool number.
 
 CHECKS AND NOTES
@@ -31,7 +29,7 @@ CHECKS AND NOTES
   PASS      No collisions with either toe clamp or the datum pad.
   NOTE      The two clamp lands remain for a second fixture. Remove the four tabs after the bracket is off the
             fixture.
-  NOTE      The four holding tabs remain 1 mm tall as programmed (setup 1, op 4).
+  NOTE      Material left at 1 location, op 4 Contour: accessible outside profile.
 
 bracket | O1401 | rev 8 | Page 1 of 2
 
@@ -57,16 +55,16 @@ HOLDING AND ORIGIN
   Deepest cut  Z -25.3 mm (op 3, bore)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
-    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines         Time
-    1  Face inboard of clamps | parallel 0  T3       6000     216    0.5 / 2.4       0.0  7-180         5:07
-       deg, one-way, climb
-    2  Rough round pocket and slot | 10 %   T3       6000     180    3.0 / 0.6      -6.0  181-606       6:54
-       engagement
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
+    1  Face inboard of clamps               T3       6000     216    0.5 / 2.4       0.0  7-180           5:07
+         DETAIL    parallel 0 deg, one-way, climb
+    2  Rough round pocket and slot          T3       6000     180    3.0 / 0.6      -6.0  181-606         6:54
+         DETAIL    10 % engagement
          NOTE      Estimated power is 89 % of the machine limit.
-    3  Helical bore D9 x 2                  T3       6000     138      0.3 / -     -25.3  607-799       4:35
-    4  Contour: accessible outside profile  T11      6000     190    2.0 / 1.0     -25.2  800-1103     12:44
-       | 4 tabs 3.0 x 1.0 mm, auto evenly
-       Setup 1 total, 2 tool changes                                                                   29:44
+    3  Helical bore D9 x 2                  T3       6000     138      0.3 / -     -25.3  607-799         4:35
+    4  Contour: accessible outside profile  T11      6000     190    2.0 / 1.0     -25.2  800-1103       12:44
+         DETAIL    4 tabs 3.0 x 1.0 mm, auto evenly
+       Setup 1 total, 2 tool changes                                                                     29:44
 
 SIGN-OFF
   Programmed by __________  Set up by __________  First part checked __________  Date __________

@@ -15,6 +15,7 @@ Usage: chipwise-report setup-sheet --job FILE --out DIR [OPTIONS]
        chipwise-report setup-sheet --server URL --job-id ID --out DIR [OPTIONS]
 
   --post FILE           Saved post result (local mode)
+  --program FILE        Posted NC file for section Z values (repeatable)
   --verify FILE         Saved verification result (local mode)
   --tools FILE          Saved tool library (local mode)
   --machines FILE       Machine library
@@ -30,6 +31,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Args {
     job: Option<PathBuf>,
     post: Option<PathBuf>,
+    programs: Vec<PathBuf>,
     verify: Option<PathBuf>,
     tools: Option<PathBuf>,
     machines: Option<PathBuf>,
@@ -100,6 +102,7 @@ fn parse_args() -> Result<Option<Args>> {
         match argument {
             Long("job") => args.job = Some(parser.value()?.into()),
             Long("post") => args.post = Some(parser.value()?.into()),
+            Long("program") => args.programs.push(parser.value()?.into()),
             Long("verify") => args.verify = Some(parser.value()?.into()),
             Long("tools") => args.tools = Some(parser.value()?.into()),
             Long("machines") => args.machines = Some(parser.value()?.into()),
@@ -225,6 +228,17 @@ fn run() -> Result<()> {
     input.machines = machines;
     input.materials = materials;
     input.generated_at = args.generated_at;
+    for path in &args.programs {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("{}: expected a UTF-8 program filename", path.display()))?;
+        let text =
+            fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if input.programs.insert(name.into(), text).is_some() {
+            return Err(format!("duplicate --program filename {name:?}").into());
+        }
+    }
     let model = build_model(&input);
     let stem = if model.stem.is_empty() {
         "job"

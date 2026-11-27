@@ -1,0 +1,119 @@
+{
+  "rev": 1,
+  "files": [
+    {
+      "name": "bracket.ngc",
+      "lines": 3004,
+      "bytes": 124171,
+      "setup": "top",
+      "program": "",
+      "url": "/api/jobs/3773d83e-e30c-4a8d-9541-dca4cbba777e/posted/0b0b10d858324ee6102b00d53cd8538a04a07ca4ca73185e6b6b13ced3ca3b9a/bracket.ngc"
+    }
+  ],
+  "sections": [
+    {
+      "op": "top-facing-94b94e787248beee",
+      "setup": "top",
+      "file": "bracket.ngc",
+      "startLine": 25,
+      "endLine": 42
+    },
+    {
+      "op": "top-roughing-94b94e787248beee",
+      "setup": "top",
+      "file": "bracket.ngc",
+      "startLine": 49,
+      "endLine": 2850
+    },
+    {
+      "op": "top-holes-f0fad318c0566cea",
+      "setup": "top",
+      "file": "bracket.ngc",
+      "startLine": 2857,
+      "endLine": 2870
+    },
+    {
+      "op": "top-holes-c09dec7209e14905",
+      "setup": "top",
+      "file": "bracket.ngc",
+      "startLine": 2877,
+      "endLine": 2885
+    },
+    {
+      "op": "top-holes-33937eacb67c3637",
+      "setup": "top",
+      "file": "bracket.ngc",
+      "startLine": 2892,
+      "endLine": 2901
+    },
+    {
+      "op": "top-holes-25b144d8ea8f5041",
+      "setup": "top",
+      "file": "bracket.ngc",
+      "startLine": 2908,
+      "endLine": 2934
+    },
+    {
+      "op": "top-counterbore-8f954bb3fcbebfb7",
+      "setup": "top",
+      "file": "bracket.ngc",
+      "startLine": 2937,
+      "endLine": 3001
+    }
+  ],
+  "checks": [
+    {
+      "id": "top-readback",
+      "status": "pass",
+      "setup": "top",
+      "file": "bracket.ngc",
+      "text": "Native post checked 2938 motion blocks",
+      "evidence": {
+        "motions": 2938,
+        "readback_blocks": 2938,
+        "linearized_arcs": 0,
+        "tolerance_mm": 0.01,
+        "nominal_span_mm": [
+          151.00032,
+          96.00092005954214,
+          69.70387278562401
+        ]
+      }
+    },
+    {
+      "id": "top-comparison",
+      "source": "chipwise-gcode",
+      "status": "pass",
+      "text": "LinuxCNC readback matches the planned motion, feeds, spindle and tools",
+      "file": "bracket.ngc",
+      "line": null,
+      "setup": "top",
+      "evidence": {
+        "matches": true,
+        "max_deviation_mm": 0.000255536492422345,
+        "unmatched_planned": 0,
+        "unmatched_interpreted": 0,
+        "operations": {
+          "top-counterbore-8f954bb3fcbebfb7": "matched",
+          "top-facing-94b94e787248beee": "matched",
+          "top-holes-25b144d8ea8f5041": "matched",
+          "top-holes-33937eacb67c3637": "matched",
+          "top-holes-c09dec7209e14905": "matched",
+          "top-holes-f0fad318c0566cea": "matched",
+          "top-roughing-94b94e787248beee": "matched"
+        }
+      }
+    }
+  ],
+  "export": {
+    "eligible": true,
+    "blockedReasons": [],
+    "limitations": [
+      "Verify the physical work offset, tool table, tool change route and starting pose at the controller."
+    ]
+  },
+  "changed": {
+    "opsRecalculated": 0,
+    "opsNoTool": []
+  }
+}

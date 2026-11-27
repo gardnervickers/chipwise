@@ -2,8 +2,17 @@ use serde_json::{json, Value};
 
 use super::*;
 
-fn build(value: Value) -> SheetModel {
+fn build(mut value: Value) -> SheetModel {
+    value["generatedAt"] = "2026-11-27 14:02".into();
     build_model(&serde_json::from_value(value).unwrap())
+}
+
+#[test]
+fn missing_timestamp_uses_the_local_minute() {
+    let minute = || chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let before = minute();
+    let sheet = build_model(&ReportInput::default());
+    assert!(sheet.generated_at == before || sheet.generated_at == minute());
 }
 
 fn ready() -> Value {
@@ -18,6 +27,107 @@ fn manifold() -> Value {
         "job": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/manifold/job.json")).unwrap(),
         "tools": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/manifold/tools.json")).unwrap(),
     })
+}
+
+#[test]
+fn real_operation_fields_fill_the_cutting_and_tool_rows() {
+    let sheet = build(json!({"job":{"setups":[{"ops":[{
+        "toolId":"endmill", "toolNumber":24, "toolDescription":"10 mm flat end mill",
+        "params":{
+            "stepdown":{"value":1.2}, "stepover":0.6, "leaveFloors":0.2,
+            "leaveWalls":0.3, "strategy":"adaptive", "plunge":321, "stickout":29
+        }
+    }]}]}}));
+    let row = &sheet.setups[0].ops[0];
+    assert_eq!(row.ap.text, "1.2");
+    assert_eq!(row.ae.text, "0.6");
+    assert_eq!(
+        row.hint,
+        "adaptive, leaves 0.2 floor / 0.3 wall, plunge 321 mm/min"
+    );
+    assert_eq!(row.tool, "T24");
+    assert_eq!(sheet.tools[0].description, "10 mm flat end mill");
+    assert_eq!(sheet.tools[0].stickout, "29.0");
+}
+
+#[test]
+fn explicit_z_aliases_work_in_params_readouts_and_on_the_operation() {
+    for key in ["zMin", "zBottom", "bottomZ", "bottom", "depth"] {
+        for op in [
+            json!({"params":{key:{"value":-1.5}}}),
+            json!({"readouts":{key:-1.5}}),
+            json!({key:-1.5}),
+        ] {
+            let sheet = build(json!({"job":{"setups":[{"ops":[op]}]}}));
+            assert_eq!(sheet.setups[0].ops[0].z.text, "−1.5", "{key}");
+        }
+    }
+}
+
+#[test]
+fn current_post_sections_supply_absolute_z_in_their_own_files() {
+    let mut value = ready();
+    value["job"]["setups"] = json!([
+        {"id":"top","ops":[{"id":"rough","kind":"drill","params":{"depth":12}}, {"id":"finish","params":{"zMin":-2}}]},
+        {"id":"bottom","ops":[{"id":"rough"}]}
+    ]);
+    value["post"]["files"] = json!([
+        {"name":"top.ngc","setup":"top"}, {"name":"bottom.ngc","setup":"bottom"}
+    ]);
+    value["post"]["sections"] = json!([
+        {"op":"rough","setup":"top","file":"top.ngc","startLine":3,"endLine":12},
+        {"op":"finish","setup":"top","file":"top.ngc","startLine":13,"endLine":13},
+        {"op":"rough","setup":"bottom","startLine":2,"endLine":2}
+    ]);
+    value["programs"] = json!({
+        "top.ngc": concat!(
+            "G90 G0\n", "Z999\n", "n40g00z5 (Z999) ; Z998\n", "Z7\n",
+            "G43 H2 Z100\n", "G28 Z-100\n", "G53 G0 Z-200\n", "G91 Z200\n",
+            "G90 G1 Z-1.5\n", "Z-3.5\n", "G92 Z-999\n", "G90.1 (Z-999)\n", "Z-8\n"
+        ),
+        "bottom.ngc":"G90 G1\nZ-6\n"
+    });
+    let sheet = build(value.clone());
+    assert_eq!(sheet.setups[0].ops[0].z.text, "−3.5");
+    assert_eq!(sheet.setups[0].ops[1].z.text, "−2.0");
+    assert_eq!(sheet.setups[1].ops[0].z.text, "−6.0");
+    assert_eq!(
+        sheet.setups[0]
+            .hold
+            .iter()
+            .find(|fact| fact.label == "Clearance")
+            .unwrap()
+            .value,
+        "Z 7.0 mm"
+    );
+    value["post"]["rev"] = 13.into();
+    assert_eq!(build(value).setups[0].ops[0].z.text, MISSING);
+}
+
+#[test]
+fn missing_stock_and_vise_dimensions_do_not_produce_incomplete_instructions() {
+    let sheet = build(json!({"job":{
+        "file":{"name":"test.step","size":[20,20,40]},
+        "settings":{"wcs":"G54","origin":{"reference":"part","z":"partTop"}},
+        "setups":[{"side":"top","fixture":"vise"},{"side":"bottom","fixture":"vise"}]
+    }}));
+    for setup in &sheet.setups {
+        let vise = setup.hold.iter().find(|fact| fact.label == "Vise").unwrap();
+        assert_eq!(
+            vise.value,
+            "Vise (grip depth and jaw width not set in the job)"
+        );
+        for fact in &setup.hold {
+            assert!(!fact.value.contains("proud"));
+            assert!(!fact.detail.contains("Stock top is"));
+        }
+        for step in &setup.steps {
+            assert!(!step.contains("Final thickness"));
+            assert!(!step.contains("Stock top is"));
+            assert!(!step.contains("jaw tops"));
+            assert!(!step.contains(MISSING));
+        }
+    }
 }
 
 #[test]

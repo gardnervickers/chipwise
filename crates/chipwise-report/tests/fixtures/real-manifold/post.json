@@ -1,0 +1,162 @@
+{
+  "rev": 1,
+  "files": [
+    {
+      "name": "manifold.ngc",
+      "lines": 2598,
+      "bytes": 108571,
+      "setup": "top",
+      "program": "",
+      "url": "/api/jobs/b6a8f10a-9f4d-4e60-80b2-220a892b2f72/posted/d625f4e1772c6965eb2a558b2188f2c86db0e59263722bcfca0bdab99e7b7ac5/manifold.ngc"
+    },
+    {
+      "name": "manifold_setup2.ngc",
+      "lines": 382,
+      "bytes": 13365,
+      "setup": "bottom",
+      "program": "",
+      "url": "/api/jobs/b6a8f10a-9f4d-4e60-80b2-220a892b2f72/posted/d625f4e1772c6965eb2a558b2188f2c86db0e59263722bcfca0bdab99e7b7ac5/manifold_setup2.ngc"
+    }
+  ],
+  "sections": [
+    {
+      "op": "top-facing-94b94e787248beee",
+      "setup": "top",
+      "file": "manifold.ngc",
+      "startLine": 25,
+      "endLine": 40
+    },
+    {
+      "op": "top-roughing-94b94e787248beee",
+      "setup": "top",
+      "file": "manifold.ngc",
+      "startLine": 47,
+      "endLine": 2560
+    },
+    {
+      "op": "top-holes-07efe86e1bec07ec",
+      "setup": "top",
+      "file": "manifold.ngc",
+      "startLine": 2567,
+      "endLine": 2571
+    },
+    {
+      "op": "top-holes-d1a0092190b0e66c",
+      "setup": "top",
+      "file": "manifold.ngc",
+      "startLine": 2578,
+      "endLine": 2595
+    },
+    {
+      "op": "bottom-facing-94b94e787248beee",
+      "setup": "bottom",
+      "file": "manifold_setup2.ngc",
+      "startLine": 25,
+      "endLine": 40
+    },
+    {
+      "op": "bottom-roughing-94b94e787248beee",
+      "setup": "bottom",
+      "file": "manifold_setup2.ngc",
+      "startLine": 47,
+      "endLine": 355
+    },
+    {
+      "op": "bottom-holes-e1b3be00e2997f84",
+      "setup": "bottom",
+      "file": "manifold_setup2.ngc",
+      "startLine": 362,
+      "endLine": 379
+    }
+  ],
+  "checks": [
+    {
+      "id": "top-readback",
+      "status": "pass",
+      "setup": "top",
+      "file": "manifold.ngc",
+      "text": "Native post checked 2549 motion blocks",
+      "evidence": {
+        "motions": 2549,
+        "readback_blocks": 2549,
+        "linearized_arcs": 0,
+        "tolerance_mm": 0.01,
+        "nominal_span_mm": [
+          131.00032,
+          86.0009200595467,
+          80.24795999997659
+        ]
+      }
+    },
+    {
+      "id": "top-comparison",
+      "source": "chipwise-gcode",
+      "status": "pass",
+      "text": "LinuxCNC readback matches the planned motion, feeds, spindle and tools",
+      "file": "manifold.ngc",
+      "line": null,
+      "setup": "top",
+      "evidence": {
+        "matches": true,
+        "max_deviation_mm": 0.0002273972308399585,
+        "unmatched_planned": 0,
+        "unmatched_interpreted": 0,
+        "operations": {
+          "top-facing-94b94e787248beee": "matched",
+          "top-holes-07efe86e1bec07ec": "matched",
+          "top-holes-d1a0092190b0e66c": "matched",
+          "top-roughing-94b94e787248beee": "matched"
+        }
+      }
+    },
+    {
+      "id": "bottom-readback",
+      "status": "pass",
+      "setup": "bottom",
+      "file": "manifold_setup2.ngc",
+      "text": "Native post checked 340 motion blocks",
+      "evidence": {
+        "motions": 340,
+        "readback_blocks": 340,
+        "linearized_arcs": 0,
+        "tolerance_mm": 0.01,
+        "nominal_span_mm": [
+          131.00032,
+          86.00092005954716,
+          43.0
+        ]
+      }
+    },
+    {
+      "id": "bottom-comparison",
+      "source": "chipwise-gcode",
+      "status": "pass",
+      "text": "LinuxCNC readback matches the planned motion, feeds, spindle and tools",
+      "file": "manifold_setup2.ngc",
+      "line": null,
+      "setup": "bottom",
+      "evidence": {
+        "matches": true,
+        "max_deviation_mm": 6.973264745892152e-05,
+        "unmatched_planned": 0,
+        "unmatched_interpreted": 0,
+        "operations": {
+          "bottom-facing-94b94e787248beee": "matched",
+          "bottom-holes-e1b3be00e2997f84": "matched",
+          "bottom-roughing-94b94e787248beee": "matched"
+        }
+      }
+    }
+  ],
+  "export": {
+    "eligible": true,
+    "blockedReasons": [],
+    "limitations": [
+      "Verify the physical work offset, tool table, tool change route and starting pose at the controller."
+    ]
+  },
+  "changed": {
+    "opsRecalculated": 0,
+    "opsNoTool": []
+  }
+}

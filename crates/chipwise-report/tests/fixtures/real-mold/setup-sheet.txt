@@ -1,0 +1,75 @@
+SETUP SHEET  mold (mold.step, part 110.0 x 80.0 x 35.0 mm)
+Programs - | job rev 1 | model sha256 55aa...b96c | generated 2026-11-27 14:02
+STATUS: READY TO RUN (Native post checked 10073 motion blocks. 1 note and 0 accepted items below.)
+
+Material    aluminum
+Machine     generic-vmc-linuxcnc
+Post        LinuxCNC (.ngc)
+Coolant     Off (M9)
+Stock       114 x 84 x 37 mm (part +2 sides, +1 top, +1 bottom mm)
+Stock blank - (check: >= 114 x 84 x 37 mm)
+Cycle time  21:10 (incl. 3 tool changes x 8 s)
+Tools       3 tools (T7 T9 T31)
+
+RUN ORDER
+  Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
+  1      Top            Vise           G54 stock FL, Z0 top      mold.ngc 10115 lines               3    21:10
+  Total                                                                                             3    21:10
+
+TOOLS TO LOAD  (diameter, flute length and stickout in mm)
+       Tool  Description                        D   Flute   Stickout  Holder              Used in
+  [ ]  T7    12 mm 3-flute flat end mill        -       -    >= 47.0  -                   1:2
+  [ ]  T9    6 mm 2-flute ball end mill         -       -    >= 25.0  -                   1:3
+  [ ]  T31   25 mm aluminum face mill           -       -    >= 25.0  -                   1:1
+  "Used in" lists setup: operation numbers. G43 H = tool number.
+
+CHECKS AND NOTES
+  PASS      Native post checked 10073 motion blocks.
+  PASS      LinuxCNC readback matches the planned motion, feeds, spindle and tools.
+  NOTE      Material left at 32 locations, op 2 3D roughing.
+
+mold | - | rev 1 | Page 1 of 2
+
+==============================================================================================================
+SETUP 1/1 Top (vise)
+  mold.ngc | G54 | 3 ops | 21:10
+------------------------------------------------------------------------------------------------------
+BEFORE YOU START
+  1 [ ] Load T7 T9 T31 at the stickouts on page 1.
+  2 [ ] Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.
+  3 [ ] Coolant off. Run the program with single block for the first tool.
+HOLDING AND ORIGIN
+  Work offset  G54
+  Touch off    X0 left face of stock, Y0 front face of stock, Z0 top of stock
+  Stock        114 x 84 x 37 mm
+  Vise         Vise (grip depth and jaw width not set in the job)
+  Clamps       None
+  Keep-outs    None
+  Clearance    Z 10.0 mm
+  Deepest cut  Z -35.2 mm (op 2, rough3d)
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
+    1  Face stock                           T31      5093    1528   1.0 / 12.5      -1.0  25-42           0:44
+         DETAIL    parallel 0 deg, zigzag, plunge 255 mm/min
+         NOTE      Calculator limits: feed, rpm, torque.
+    2  3D roughing                          T7       8092    2549    4.1 / 6.0     -35.2  49-1877        10:47
+         DETAIL    zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min
+         NOTE      The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm).
+                   Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool
+                   chatters.
+         NOTE      Calculator limits: torque, power, deflection.
+         NOTE      Roughing feed models full-width engagement when the first pass opens material.
+         NOTE      clears 0.3 mm from the walls and leaves a 0.5 mm web around the part; it cuts the margin
+                   where vise jaws on the stock would be, so hold the stock from below or by the web.
+         NOTE      Estimated power is 100 % of the machine limit.
+    3  Parallel finish | plunge 297 mm/min  T9      24000    3407    0.3 / 0.7     -13.0  1884-10112      9:15
+         NOTE      Spindle maximum 24000 rpm limits cutting speed to 197.2 m/min, below the profile range
+                   340.0-680.1 m/min; chipload is kept within its profile range.
+         NOTE      Calculator limits: rpm, feed, deflection.
+       Setup 1 total, 3 tool changes                                                                     21:10
+
+SIGN-OFF
+  Programmed by __________  Set up by __________  First part checked __________  Date __________
+
+mold | - | rev 1 | Page 2 of 2

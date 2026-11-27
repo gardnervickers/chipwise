@@ -1,0 +1,2909 @@
+{
+  "rev": 1,
+  "current": true,
+  "problemGroups": [
+    {
+      "id": 1,
+      "setup": "top",
+      "kind": "left",
+      "severity": "note",
+      "text": "stock remains above the part mesh target surface",
+      "count": 32,
+      "locations": [
+        {
+          "problem": 1,
+          "xyz": [
+            0.13000000000000256,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 2,
+          "xyz": [
+            0.39000000000000057,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 3,
+          "xyz": [
+            0.6499999999999986,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 4,
+          "xyz": [
+            0.13000000000000256,
+            0.38947368421052886,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 5,
+          "xyz": [
+            0.39000000000000057,
+            0.38947368421052886,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 6,
+          "xyz": [
+            0.6499999999999986,
+            0.38947368421052886,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 7,
+          "xyz": [
+            0.9099999999999966,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 8,
+          "xyz": [
+            1.1700000000000017,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 9,
+          "xyz": [
+            1.4299999999999997,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 10,
+          "xyz": [
+            0.9099999999999966,
+            0.38947368421052886,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 11,
+          "xyz": [
+            1.1700000000000017,
+            0.38947368421052886,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 12,
+          "xyz": [
+            1.4299999999999997,
+            0.38947368421052886,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 13,
+          "xyz": [
+            0.13000000000000256,
+            0.649122807017541,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 14,
+          "xyz": [
+            0.39000000000000057,
+            0.649122807017541,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 15,
+          "xyz": [
+            0.6499999999999986,
+            0.649122807017541,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 16,
+          "xyz": [
+            0.13000000000000256,
+            0.9087719298245602,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 17,
+          "xyz": [
+            0.39000000000000057,
+            0.9087719298245602,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 18,
+          "xyz": [
+            0.6499999999999986,
+            0.9087719298245602,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 19,
+          "xyz": [
+            0.9099999999999966,
+            0.649122807017541,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 20,
+          "xyz": [
+            1.1700000000000017,
+            0.649122807017541,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 21,
+          "xyz": [
+            1.4299999999999997,
+            0.649122807017541,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 22,
+          "xyz": [
+            0.9099999999999966,
+            0.9087719298245602,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 23,
+          "xyz": [
+            1.1700000000000017,
+            0.9087719298245602,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 24,
+          "xyz": [
+            1.4299999999999997,
+            0.9087719298245602,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 25,
+          "xyz": [
+            1.6899999999999977,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 26,
+          "xyz": [
+            1.9500000000000028,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 27,
+          "xyz": [
+            2.210000000000001,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 28,
+          "xyz": [
+            1.6899999999999977,
+            0.38947368421052886,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 29,
+          "xyz": [
+            1.9500000000000028,
+            0.38947368421052886,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 30,
+          "xyz": [
+            2.210000000000001,
+            0.38947368421052886,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 31,
+          "xyz": [
+            2.469999999999999,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 32,
+          "xyz": [
+            2.730000000000004,
+            0.12982456140350962,
+            -40.247949999976576
+          ],
+          "nearestFeature": {
+            "id": "holes:30",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "setup": "bottom",
+      "kind": "left",
+      "severity": "note",
+      "text": "stock remains above the part mesh target surface",
+      "count": 32,
+      "locations": [
+        {
+          "problem": 33,
+          "xyz": [
+            0.13000000000000256,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 34,
+          "xyz": [
+            0.39000000000000057,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 35,
+          "xyz": [
+            0.6499999999999986,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 36,
+          "xyz": [
+            0.13000000000000256,
+            73.61052631578947,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 37,
+          "xyz": [
+            0.39000000000000057,
+            73.61052631578947,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 38,
+          "xyz": [
+            0.6499999999999986,
+            73.61052631578947,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 39,
+          "xyz": [
+            0.9099999999999966,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 40,
+          "xyz": [
+            1.1700000000000017,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 41,
+          "xyz": [
+            1.4299999999999997,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 42,
+          "xyz": [
+            0.9099999999999966,
+            73.61052631578947,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 43,
+          "xyz": [
+            1.1700000000000017,
+            73.61052631578947,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 44,
+          "xyz": [
+            1.4299999999999997,
+            73.61052631578947,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 45,
+          "xyz": [
+            0.13000000000000256,
+            73.35087719298247,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 46,
+          "xyz": [
+            0.39000000000000057,
+            73.35087719298247,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 47,
+          "xyz": [
+            0.6499999999999986,
+            73.35087719298247,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 48,
+          "xyz": [
+            0.13000000000000256,
+            73.09122807017545,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 49,
+          "xyz": [
+            0.39000000000000057,
+            73.09122807017545,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 50,
+          "xyz": [
+            0.6499999999999986,
+            73.09122807017545,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 51,
+          "xyz": [
+            0.9099999999999966,
+            73.35087719298247,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 52,
+          "xyz": [
+            1.1700000000000017,
+            73.35087719298247,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 53,
+          "xyz": [
+            1.4299999999999997,
+            73.35087719298247,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 54,
+          "xyz": [
+            0.9099999999999966,
+            73.09122807017545,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 55,
+          "xyz": [
+            1.1700000000000017,
+            73.09122807017545,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 56,
+          "xyz": [
+            1.4299999999999997,
+            73.09122807017545,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 57,
+          "xyz": [
+            1.6899999999999977,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 58,
+          "xyz": [
+            1.9500000000000028,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 59,
+          "xyz": [
+            2.210000000000001,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 60,
+          "xyz": [
+            1.6899999999999977,
+            73.61052631578947,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 61,
+          "xyz": [
+            1.9500000000000028,
+            73.61052631578947,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 62,
+          "xyz": [
+            2.210000000000001,
+            73.61052631578947,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 63,
+          "xyz": [
+            2.469999999999999,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 64,
+          "xyz": [
+            2.729999999999997,
+            73.87017543859649,
+            -31.25205000002296
+          ],
+          "nearestFeature": {
+            "id": "holes:32",
+            "name": "hole"
+          },
+          "nearestOp": {
+            "id": "bottom-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        }
+      ]
+    }
+  ],
+  "problems": [
+    {
+      "id": 1,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.13000000000000256,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 2,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.39000000000000057,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 3,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.6499999999999986,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 4,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.13000000000000256,
+        0.38947368421052886,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 5,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.39000000000000057,
+        0.38947368421052886,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 6,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.6499999999999986,
+        0.38947368421052886,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 7,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.9099999999999966,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 8,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.1700000000000017,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 9,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.4299999999999997,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 10,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.9099999999999966,
+        0.38947368421052886,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 11,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.1700000000000017,
+        0.38947368421052886,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 12,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.4299999999999997,
+        0.38947368421052886,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 13,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.13000000000000256,
+        0.649122807017541,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 14,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.39000000000000057,
+        0.649122807017541,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 15,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.6499999999999986,
+        0.649122807017541,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 16,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.13000000000000256,
+        0.9087719298245602,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 17,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.39000000000000057,
+        0.9087719298245602,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 18,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.6499999999999986,
+        0.9087719298245602,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 19,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.9099999999999966,
+        0.649122807017541,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 20,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.1700000000000017,
+        0.649122807017541,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 21,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.4299999999999997,
+        0.649122807017541,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 22,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.9099999999999966,
+        0.9087719298245602,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 23,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.1700000000000017,
+        0.9087719298245602,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 24,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.4299999999999997,
+        0.9087719298245602,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 25,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.6899999999999977,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 26,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.9500000000000028,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 27,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.210000000000001,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 28,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.6899999999999977,
+        0.38947368421052886,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 29,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.9500000000000028,
+        0.38947368421052886,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 30,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.210000000000001,
+        0.38947368421052886,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 31,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.469999999999999,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 32,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.730000000000004,
+        0.12982456140350962,
+        -40.247949999976576
+      ],
+      "depth": 1.7520300000175055,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:30",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 33,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.13000000000000256,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 34,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.39000000000000057,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 35,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.6499999999999986,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 36,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.13000000000000256,
+        73.61052631578947,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 37,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.39000000000000057,
+        73.61052631578947,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 38,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.6499999999999986,
+        73.61052631578947,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 39,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.9099999999999966,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 40,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.1700000000000017,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 41,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.4299999999999997,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 42,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.9099999999999966,
+        73.61052631578947,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 43,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.1700000000000017,
+        73.61052631578947,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 44,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.4299999999999997,
+        73.61052631578947,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 45,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.13000000000000256,
+        73.35087719298247,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 46,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.39000000000000057,
+        73.35087719298247,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 47,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.6499999999999986,
+        73.35087719298247,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 48,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.13000000000000256,
+        73.09122807017545,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 49,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.39000000000000057,
+        73.09122807017545,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 50,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.6499999999999986,
+        73.09122807017545,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 51,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.9099999999999966,
+        73.35087719298247,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 52,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.1700000000000017,
+        73.35087719298247,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 53,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.4299999999999997,
+        73.35087719298247,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 54,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.9099999999999966,
+        73.09122807017545,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 55,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.1700000000000017,
+        73.09122807017545,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 56,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.4299999999999997,
+        73.09122807017545,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 57,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.6899999999999977,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 58,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.9500000000000028,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 59,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.210000000000001,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 60,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.6899999999999977,
+        73.61052631578947,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 61,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.9500000000000028,
+        73.61052631578947,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 62,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.210000000000001,
+        73.61052631578947,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 63,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.469999999999999,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 64,
+      "kind": "left",
+      "severity": "note",
+      "setup": "bottom",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.729999999999997,
+        73.87017543859649,
+        -31.25205000002296
+      ],
+      "depth": 31.252030000017164,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "holes:32",
+        "name": "hole"
+      },
+      "nearestOp": {
+        "id": "bottom-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    }
+  ],
+  "deviationMesh": "/api/jobs/b6a8f10a-9f4d-4e60-80b2-220a892b2f72/verify/stock?rev=1"
+}

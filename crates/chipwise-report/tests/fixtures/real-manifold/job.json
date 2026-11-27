@@ -1,0 +1,1071 @@
+{
+  "jobId": "b6a8f10a-9f4d-4e60-80b2-220a892b2f72",
+  "rev": 1,
+  "file": {
+    "name": "manifold.step",
+    "sha256": "00076182e0a5488ab1c2200235d182e58a6e028860585df1d63a591cf0ad5028",
+    "size": [
+      100.0,
+      70.0,
+      40.0
+    ],
+    "bounds": {
+      "min": [
+        2.0,
+        2.0,
+        -41.0
+      ],
+      "max": [
+        102.0,
+        72.0,
+        -1.0
+      ]
+    },
+    "featureCount": 31
+  },
+  "settings": {
+    "material": "aluminum",
+    "machine": {
+      "profileId": "generic-vmc-linuxcnc"
+    },
+    "post": "linuxcnc",
+    "coolant": "off",
+    "wcs": "G54",
+    "origin": {
+      "x": "min",
+      "y": "min",
+      "z": "stockTop"
+    },
+    "stock": {
+      "mode": "offset",
+      "sides": 2.0,
+      "top": 1.0,
+      "bottom": 1.0
+    },
+    "prefs": {
+      "cutDirection": "climb",
+      "autoChamfer": false,
+      "plasticFinish": false
+    },
+    "tools": {
+      "restrict": false,
+      "shortestStickout": true,
+      "allowed": [
+        "em2",
+        "em3",
+        "em4",
+        "em6",
+        "em8",
+        "em10",
+        "em12",
+        "bm3",
+        "bm6",
+        "bull6r1",
+        "cm6",
+        "cm10",
+        "spot1",
+        "drill2.5",
+        "drill3.3",
+        "drill4.2",
+        "drill5",
+        "drill5.5",
+        "drill6",
+        "drill6.8",
+        "drill8.5",
+        "drill9",
+        "drill10",
+        "tap-m4",
+        "tap-m5",
+        "tap-m6",
+        "tap-m7",
+        "tap-m8",
+        "tap-m9",
+        "tap-m10",
+        "fm25",
+        "tm3",
+        "tm6"
+      ]
+    },
+    "simulation": {
+      "tolerance": 0.02
+    }
+  },
+  "fixtures": {
+    "items": []
+  },
+  "setups": [
+    {
+      "id": "top",
+      "name": "Top (vise)",
+      "side": "top",
+      "wcs": "G54",
+      "fixture": "vise",
+      "time": 894.0,
+      "ops": [
+        {
+          "id": "top-facing-94b94e787248beee",
+          "n": 1,
+          "kind": "facing",
+          "name": "Face stock",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "fm25",
+          "toolDescription": "25 mm aluminum face mill",
+          "toolNumber": 31,
+          "toolSource": "auto",
+          "time": 36.0,
+          "targets": {
+            "faces": [
+              "face-1"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 5093,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 1528,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 255,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 12.5,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 1.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 25,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "totalDepth": {
+              "value": 1.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "pattern": {
+              "value": "parallel",
+              "source": "auto",
+              "valid": true,
+              "unit": ""
+            },
+            "passAngle": {
+              "value": 0,
+              "source": "auto",
+              "valid": true,
+              "unit": "°"
+            },
+            "linking": {
+              "value": "zigzag",
+              "source": "auto",
+              "valid": true,
+              "unit": ""
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.1,
+            "surfaceSpeed": 400.0,
+            "mrr": 19.1,
+            "powerKw": 0.34,
+            "powerPct": 15.3
+          },
+          "calculationNotes": [
+            "Calculator limits: feed, rpm, torque"
+          ]
+        },
+        {
+          "id": "top-roughing-94b94e787248beee",
+          "n": 2,
+          "kind": "rough3d",
+          "name": "3D roughing",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "em12",
+          "toolDescription": "12 mm 3-flute flat end mill",
+          "toolNumber": 7,
+          "toolSource": "auto",
+          "time": 835.0,
+          "targets": {
+            "features": [
+              "fillets:20",
+              "fillets:16",
+              "fillets:19",
+              "fillets:15",
+              "bosses:53",
+              "blends:39",
+              "blends:35",
+              "blends:38",
+              "blends:34",
+              "blends:28",
+              "blends:24",
+              "blends:27",
+              "blends:23",
+              "pockets:22.25.26.29",
+              "pockets:33.36.37.40",
+              "step_levels:29",
+              "step_levels:22.40",
+              "step_levels:21",
+              "step_levels:33",
+              "step_levels:14",
+              "section_recesses:22.23.24.25.26.27.28.29",
+              "section_recesses:33.34.35.36.37.38.39.40"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 8092,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 2549,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 382,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 6.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 4.12,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "leaveWalls": {
+              "value": 0.3,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "leaveFloors": {
+              "value": 0.2,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 47,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "strategy": {
+              "value": "zigzag",
+              "source": "auto",
+              "valid": true,
+              "unit": ""
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.105,
+            "surfaceSpeed": 305.05,
+            "mrr": 126.16,
+            "powerKw": 2.2,
+            "powerPct": 100.0
+          },
+          "calculationNotes": [
+            "The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.",
+            "Calculator limits: torque, power, deflection",
+            "Roughing feed models full-width engagement when the first pass opens material."
+          ]
+        },
+        {
+          "id": "top-holes-07efe86e1bec07ec",
+          "n": 3,
+          "kind": "drill",
+          "name": "Drill Ø6 mm",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "drill6",
+          "toolDescription": "6 mm twist drill",
+          "toolNumber": 19,
+          "toolSource": "auto",
+          "time": 5.0,
+          "targets": {
+            "features": [
+              "holes:55"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 4851,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 863,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 863,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 6.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 16.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 55,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "depth": {
+              "value": 16.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.1778,
+            "surfaceSpeed": 91.44,
+            "mrr": 24.39,
+            "powerKw": 0.49,
+            "powerPct": 22.3
+          },
+          "calculationNotes": [
+            "Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.",
+            "Drill feed from 0.076-0.178 mm/rev (RedLine's HSS drill feeds for a 6 mm drill in aluminum, 1/8-1/4 in band, medium to heavy).",
+            "Calculator limits: torque, power, rpm"
+          ]
+        },
+        {
+          "id": "top-holes-d1a0092190b0e66c",
+          "n": 4,
+          "kind": "drill",
+          "name": "Drill Ø6.8 mm",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "drill6.8",
+          "toolDescription": "6.8 mm twist drill",
+          "toolNumber": 20,
+          "toolSource": "auto",
+          "time": 18.0,
+          "targets": {
+            "features": [
+              "holes:7",
+              "holes:9",
+              "holes:12",
+              "holes:13"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 4280,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 978,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 978,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 6.8,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 20.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 49,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "depth": {
+              "value": 20.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.2286,
+            "surfaceSpeed": 91.44,
+            "mrr": 35.54,
+            "powerKw": 0.67,
+            "powerPct": 30.5
+          },
+          "calculationNotes": [
+            "Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.",
+            "Drill feed from 0.127-0.229 mm/rev (RedLine's HSS drill feeds for a 6.8 mm drill in aluminum, 1/4-1/2 in band, medium to heavy).",
+            "Calculator limits: torque, power, feed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bottom",
+      "name": "Bottom (vise)",
+      "side": "bottom",
+      "wcs": "G54",
+      "fixture": "vise",
+      "time": 247.0,
+      "ops": [
+        {
+          "id": "bottom-facing-94b94e787248beee",
+          "n": 5,
+          "kind": "facing",
+          "name": "Face stock",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "fm25",
+          "toolDescription": "25 mm aluminum face mill",
+          "toolNumber": 31,
+          "toolSource": "auto",
+          "time": 36.0,
+          "targets": {
+            "faces": [
+              "face-5"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 5093,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 1528,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 255,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 12.5,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 1.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 25,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "totalDepth": {
+              "value": 1.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "pattern": {
+              "value": "parallel",
+              "source": "auto",
+              "valid": true,
+              "unit": ""
+            },
+            "passAngle": {
+              "value": 0,
+              "source": "auto",
+              "valid": true,
+              "unit": "°"
+            },
+            "linking": {
+              "value": "zigzag",
+              "source": "auto",
+              "valid": true,
+              "unit": ""
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.1,
+            "surfaceSpeed": 400.0,
+            "mrr": 19.1,
+            "powerKw": 0.34,
+            "powerPct": 15.3
+          },
+          "calculationNotes": [
+            "Calculator limits: feed, rpm, torque"
+          ]
+        },
+        {
+          "id": "bottom-roughing-94b94e787248beee",
+          "n": 6,
+          "kind": "rough3d",
+          "name": "3D roughing",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "em12",
+          "toolDescription": "12 mm 3-flute flat end mill",
+          "toolNumber": 7,
+          "toolSource": "auto",
+          "time": 199.0,
+          "targets": {
+            "faces": [
+              "face-0",
+              "face-1",
+              "face-2",
+              "face-3",
+              "face-4",
+              "face-5",
+              "face-6",
+              "face-7",
+              "face-8",
+              "face-9",
+              "face-10",
+              "face-11",
+              "face-12",
+              "face-13",
+              "face-14",
+              "face-15",
+              "face-16",
+              "face-17",
+              "face-18",
+              "face-19",
+              "face-20",
+              "face-21",
+              "face-22",
+              "face-23",
+              "face-24",
+              "face-25",
+              "face-26",
+              "face-27",
+              "face-28",
+              "face-29",
+              "face-30",
+              "face-31",
+              "face-32",
+              "face-33",
+              "face-34",
+              "face-35",
+              "face-36",
+              "face-37",
+              "face-38",
+              "face-39",
+              "face-40",
+              "face-41",
+              "face-42",
+              "face-43",
+              "face-44",
+              "face-45",
+              "face-46",
+              "face-47",
+              "face-48",
+              "face-49",
+              "face-50",
+              "face-51",
+              "face-52",
+              "face-53",
+              "face-54",
+              "face-55",
+              "face-56"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 8092,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 2549,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 382,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 6.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 4.12,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "leaveWalls": {
+              "value": 0.3,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "leaveFloors": {
+              "value": 0.2,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 47,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "strategy": {
+              "value": "zigzag",
+              "source": "auto",
+              "valid": true,
+              "unit": ""
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.105,
+            "surfaceSpeed": 305.05,
+            "mrr": 126.16,
+            "powerKw": 2.2,
+            "powerPct": 100.0
+          },
+          "calculationNotes": [
+            "The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.",
+            "Calculator limits: torque, power, deflection",
+            "Roughing feed models full-width engagement when the first pass opens material."
+          ]
+        },
+        {
+          "id": "bottom-holes-e1b3be00e2997f84",
+          "n": 7,
+          "kind": "drill",
+          "name": "Drill Ø5 mm",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "drill5",
+          "toolDescription": "5 mm twist drill",
+          "toolNumber": 17,
+          "toolSource": "auto",
+          "time": 12.0,
+          "targets": {
+            "features": [
+              "holes:30",
+              "holes:31",
+              "holes:32",
+              "holes:41"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 5821,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 1035,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 1035,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 5.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 10.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 40,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "depth": {
+              "value": 10.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.1778,
+            "surfaceSpeed": 91.44,
+            "mrr": 20.32,
+            "powerKw": 0.41,
+            "powerPct": 18.6
+          },
+          "calculationNotes": [
+            "Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.",
+            "Drill feed from 0.076-0.178 mm/rev (RedLine's HSS drill feeds for a 5 mm drill in aluminum, 1/8-1/4 in band, medium to heavy).",
+            "Calculator limits: rpm, feed, torque"
+          ]
+        }
+      ]
+    }
+  ],
+  "readiness": {
+    "state": "ready",
+    "blockers": [],
+    "notes": [
+      {
+        "kind": "left",
+        "text": "Material left at 64 stock locations",
+        "target": {
+          "problem": 1
+        },
+        "count": 64,
+        "targets": [
+          {
+            "problem": 1
+          },
+          {
+            "problem": 2
+          },
+          {
+            "problem": 3
+          },
+          {
+            "problem": 4
+          },
+          {
+            "problem": 5
+          },
+          {
+            "problem": 6
+          },
+          {
+            "problem": 7
+          },
+          {
+            "problem": 8
+          },
+          {
+            "problem": 9
+          },
+          {
+            "problem": 10
+          },
+          {
+            "problem": 11
+          },
+          {
+            "problem": 12
+          },
+          {
+            "problem": 13
+          },
+          {
+            "problem": 14
+          },
+          {
+            "problem": 15
+          },
+          {
+            "problem": 16
+          },
+          {
+            "problem": 17
+          },
+          {
+            "problem": 18
+          },
+          {
+            "problem": 19
+          },
+          {
+            "problem": 20
+          },
+          {
+            "problem": 21
+          },
+          {
+            "problem": 22
+          },
+          {
+            "problem": 23
+          },
+          {
+            "problem": 24
+          },
+          {
+            "problem": 25
+          },
+          {
+            "problem": 26
+          },
+          {
+            "problem": 27
+          },
+          {
+            "problem": 28
+          },
+          {
+            "problem": 29
+          },
+          {
+            "problem": 30
+          },
+          {
+            "problem": 31
+          },
+          {
+            "problem": 32
+          },
+          {
+            "problem": 33
+          },
+          {
+            "problem": 34
+          },
+          {
+            "problem": 35
+          },
+          {
+            "problem": 36
+          },
+          {
+            "problem": 37
+          },
+          {
+            "problem": 38
+          },
+          {
+            "problem": 39
+          },
+          {
+            "problem": 40
+          },
+          {
+            "problem": 41
+          },
+          {
+            "problem": 42
+          },
+          {
+            "problem": 43
+          },
+          {
+            "problem": 44
+          },
+          {
+            "problem": 45
+          },
+          {
+            "problem": 46
+          },
+          {
+            "problem": 47
+          },
+          {
+            "problem": 48
+          },
+          {
+            "problem": 49
+          },
+          {
+            "problem": 50
+          },
+          {
+            "problem": 51
+          },
+          {
+            "problem": 52
+          },
+          {
+            "problem": 53
+          },
+          {
+            "problem": 54
+          },
+          {
+            "problem": 55
+          },
+          {
+            "problem": 56
+          },
+          {
+            "problem": 57
+          },
+          {
+            "problem": 58
+          },
+          {
+            "problem": 59
+          },
+          {
+            "problem": 60
+          },
+          {
+            "problem": 61
+          },
+          {
+            "problem": 62
+          },
+          {
+            "problem": 63
+          },
+          {
+            "problem": 64
+          }
+        ],
+        "detail": "stock remains above the part mesh target surface"
+      },
+      {
+        "kind": "operation",
+        "text": "5 operation notes",
+        "target": {
+          "op": "top-roughing-94b94e787248beee"
+        },
+        "count": 5,
+        "targets": [
+          {
+            "op": "top-roughing-94b94e787248beee",
+            "text": "3D roughing: clears 0.3 mm from the walls and leaves a 0.5 mm web around the part; it cuts the margin where vise jaws on the stock would be, so hold the stock from below or by the web"
+          },
+          {
+            "op": "top-holes-07efe86e1bec07ec",
+            "text": "Drill Ø6 mm: ⌀6.0 flat-bottomed holes: the drill's tip stops at the bottom, so full diameter ends 1.8026 mm short of it and a point is left"
+          },
+          {
+            "op": "top-holes-d1a0092190b0e66c",
+            "text": "Drill Ø6.8 mm: ⌀6.8 flat-bottomed holes: the drill's tip stops at the bottom, so full diameter ends 2.0429 mm short of it and a point is left"
+          },
+          {
+            "op": "bottom-roughing-94b94e787248beee",
+            "text": "3D roughing: clears 0.3 mm from the walls and leaves a 30.0 mm web around the part; it cuts the margin where vise jaws on the stock would be, so hold the stock from below or by the web"
+          },
+          {
+            "op": "bottom-holes-e1b3be00e2997f84",
+            "text": "Drill Ø5 mm: ⌀5.0 flat-bottomed holes: the drill's tip stops at the bottom, so full diameter ends 1.5022 mm short of it and a point is left"
+          }
+        ],
+        "detail": null
+      }
+    ]
+  }
+}

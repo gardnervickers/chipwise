@@ -3,7 +3,7 @@ use std::fmt::Write;
 use minijinja::{context, Environment, Error, ErrorKind};
 
 use crate::{
-    format::{ascii, wrap},
+    format::{ascii, wrap, MISSING},
     model::SheetModel,
 };
 
@@ -14,6 +14,82 @@ const COLUMN_GAP: &str = "  ";
 
 fn shop_text(text: &str) -> String {
     ascii(&text.replace("–−", " to −"))
+}
+
+fn cell_text(text: &str) -> String {
+    shop_text(text)
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn cell_width(text: &str) -> usize {
+    cell_text(text).len()
+}
+
+fn shorten(text: &str, width: usize) -> String {
+    if text.len() <= width {
+        return text.to_owned();
+    }
+    if width <= 3 {
+        return ".".repeat(width);
+    }
+    format!("{}...", text[..width - 3].trim_end())
+}
+
+fn run_file(name: &str, lines: &str, width: usize) -> String {
+    let name = cell_text(name);
+    if lines == MISSING {
+        return shorten(&name, width);
+    }
+    let count = format!("{lines} lines");
+    let name_width = width.saturating_sub(count.len() + 1);
+    if name_width == 0 {
+        count
+    } else {
+        format!("{} {count}", shorten(&name, name_width))
+    }
+}
+
+fn run_origin(origin: &str) -> String {
+    origin
+        .replace("front-left", "FL")
+        .replace("front-right", "FR")
+        .replace("back-left", "BL")
+        .replace("back-right", "BR")
+        .replace(" centre", " ctr")
+        .replace("Z0 remaining stock top", "Z0 rem top")
+        .replace("Z0 stock top", "Z0 top")
+        .replace(" bottom", " btm")
+}
+
+fn run_side(side: &str) -> String {
+    let Some((orientation, change)) = side.split_once(" (") else {
+        return side.into();
+    };
+    match change.trim_end_matches(')') {
+        "flip about X" => format!("{orientation} flip X"),
+        "flip about Y" => format!("{orientation} flip Y"),
+        "flip 180°" => format!("{orientation} flip"),
+        "rotate 90° about X" => format!("{orientation} 90 X"),
+        "rotate 90° about Y" => format!("{orientation} 90 Y"),
+        _ => side.into(),
+    }
+}
+
+fn run_holding(holding: &str) -> String {
+    if holding == "Vise, soft jaws" {
+        "Soft jaws".into()
+    } else if let Some(grip) = holding
+        .strip_prefix("Vise, grip ")
+        .and_then(|text| text.strip_suffix(" mm, soft jaws"))
+    {
+        format!("Soft jaws {grip}mm")
+    } else {
+        holding
+            .replace("Vise, grip ", "Vise grip ")
+            .replace(" mm", "mm")
+    }
 }
 
 fn paragraph(text: &str, prefix: Option<&str>) -> String {
@@ -45,33 +121,20 @@ fn columns(cells: Vec<String>, widths: Vec<i32>) -> Result<String, Error> {
             "Invalid setup-sheet table widths",
         ));
     }
-    let wrapped: Vec<_> = cells
-        .iter()
-        .zip(&sizes)
-        .map(|(cell, &width)| wrap(&shop_text(cell), width))
-        .collect();
-    let height = wrapped.iter().map(Vec::len).max().unwrap_or(0);
-    let mut row = String::new();
-    for level in 0..height {
-        if level > 0 {
-            row.push('\n');
+    let mut row = TABLE_INDENT.to_owned();
+    for (i, cell) in cells.iter().enumerate() {
+        if i > 0 {
+            row.push_str(COLUMN_GAP);
         }
-        let mut line = TABLE_INDENT.to_owned();
-        for (i, cell) in wrapped.iter().enumerate() {
-            if i > 0 {
-                line.push_str(COLUMN_GAP);
-            }
-            let item = cell.get(level).map_or("", String::as_str);
-            let width = sizes[i];
-            if widths[i] < 0 {
-                write!(line, "{item:>width$}").unwrap();
-            } else {
-                write!(line, "{item:<width$}").unwrap();
-            }
+        let width = sizes[i];
+        let item = shorten(&cell_text(cell), width);
+        if widths[i] < 0 {
+            write!(row, "{item:>width$}").unwrap();
+        } else {
+            write!(row, "{item:<width$}").unwrap();
         }
-        row.push_str(line.trim_end());
     }
-    Ok(row)
+    Ok(row.trim_end().to_owned())
 }
 
 fn label(text: &str, width: usize) -> String {
@@ -86,6 +149,11 @@ pub fn render_text(sheet: &SheetModel) -> String {
     env.set_keep_trailing_newline(true);
     env.add_filter("paragraph", paragraph);
     env.add_filter("columns", columns);
+    env.add_filter("cell_width", cell_width);
+    env.add_filter("run_file", run_file);
+    env.add_filter("run_origin", run_origin);
+    env.add_filter("run_side", run_side);
+    env.add_filter("run_holding", run_holding);
     env.add_filter("label", label);
     env.add_template("setup-sheet.txt", TEMPLATE)
         .expect("the embedded setup-sheet text template must parse");
@@ -118,5 +186,39 @@ mod tests {
         assert!(text.lines().all(|line| line.len() <= PAGE_WIDTH));
         assert!(text.contains("Drill D6 x 2"));
         assert!(text.contains("-2.0"));
+    }
+
+    #[test]
+    fn posts_line_counts_and_full_five_digit_section_ranges_on_one_row() {
+        let input: ReportInput = serde_json::from_value(json!({
+            "job": {
+                "rev": 1,
+                "setups": [{
+                    "id": "top",
+                    "wcs": "G54",
+                    "origin": { "reference": "stock", "x": "min", "y": "min", "z": "stockTop" },
+                    "ops": [{ "id": "rough", "name": "3D roughing" }]
+                }]
+            },
+            "post": {
+                "rev": 1,
+                "files": [{ "setup": "top", "name": "manifold_setup1.ngc", "lines": 10112, "bytes": 312991 }],
+                "sections": [{ "setup": "top", "op": "rough", "startLine": 1884, "endLine": 10110 }],
+                "export": { "eligible": true }
+            }
+        }))
+        .unwrap();
+        let text = render_text(&build_model(&input));
+        let run_row = text
+            .lines()
+            .find(|line| line.contains("10112 lines"))
+            .unwrap();
+        assert!(run_row.contains("G54 stock FL, Z0 top"));
+        assert!(run_row.contains("manifold_setup1.ngc 10112 lines"));
+        assert!(!run_row.contains("bytes"));
+        assert!(text
+            .lines()
+            .any(|line| line.contains("3D roughing") && line.contains("1884-10110")));
+        assert!(text.lines().all(|line| line.len() <= PAGE_WIDTH));
     }
 }

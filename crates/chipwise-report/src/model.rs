@@ -1,19 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use chrono::Local;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::diagram::{self, Bounds, DiagramInput, FeatureGeometry};
 use crate::format::{
-    MISSING, compact, dimensions, integer, length, opt, sentence, shown, signed, time,
+    compact, dimensions, integer, length, opt, sentence, shown, signed, time, MISSING,
 };
 use crate::input::ProgramParam as P;
 use crate::input::{
     self, Job, Op, Origin, Param, PostResult, Problem, ReportInput, Setup, Stock, Tool,
 };
 
+mod program;
 mod readiness;
+
+use program::ProgramZ;
 
 #[derive(Debug, Serialize)]
 pub struct SheetModel {
@@ -380,9 +384,14 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
                 "Current posted program is eligible for export",
             )),
             format!(
-                "{notes} {} and {accepted} accepted {} below.",
+                "{notes} {} and {accepted} accepted {} {}.",
                 if notes == 1 { "note" } else { "notes" },
-                if accepted == 1 { "item" } else { "items" }
+                if accepted == 1 { "item" } else { "items" },
+                if checks.len() > readiness::MAX_CHECKS {
+                    "for this job"
+                } else {
+                    "below"
+                }
             ),
         ],
     }
@@ -398,47 +407,9 @@ fn check_tag(status: &str, default: &'static str) -> &'static str {
     }
 }
 
-fn checks(input: &ReportInput) -> Vec<Tagged> {
-    let mut checks = Vec::new();
-    if let Some(post) = current_post(input) {
-        checks.extend(
-            post.checks
-                .iter()
-                .filter(|check| !check.text.is_empty())
-                .map(|check| Tagged::new(check_tag(&check.status, "Info"), &check.text)),
-        );
-    }
-    checks.extend(
-        input
-            .job
-            .readiness
-            .notes
-            .iter()
-            .filter(|note| !note.text().is_empty())
-            .map(|note| Tagged::new(check_tag(note.status(), "Note"), note.text())),
-    );
-    if let Some(verify) = &input.verify {
-        for accepted in [true, false] {
-            checks.extend(
-                verify
-                    .problems
-                    .iter()
-                    .filter(|p| p.accepted == accepted && (accepted || p.severity == "note"))
-                    .map(|p| {
-                        Tagged::new(
-                            if accepted { "Accepted" } else { "Note" },
-                            problem_on_sheet(&input.job, p, accepted),
-                        )
-                    }),
-            );
-        }
-    }
-    checks
-}
-
 fn tool_for<'a>(input: &'a ReportInput, op: &Op) -> Option<&'a Tool> {
     input.tools.find(&op.tool_id, |t| &t.id).or_else(|| {
-        let number = input::tool_number(&op.tool_id)?;
+        let number = op.tool_number.or_else(|| input::tool_number(&op.tool_id))?;
         input
             .tools
             .values()
@@ -447,17 +418,14 @@ fn tool_for<'a>(input: &'a ReportInput, op: &Op) -> Option<&'a Tool> {
 }
 
 fn tool_key(input: &ReportInput, op: &Op) -> Option<ToolKey> {
-    if op.tool_id.is_empty() {
-        return None;
-    }
     let tool = tool_for(input, op);
-    let number = tool
-        .and_then(|t| t.number.or_else(|| input::tool_number(&t.id)))
+    let number = op
+        .tool_number
+        .or_else(|| tool.and_then(|t| t.number.or_else(|| input::tool_number(&t.id))))
         .or_else(|| input::tool_number(&op.tool_id));
-    Some(match number {
-        Some(number) => ToolKey::Number(number),
-        None => ToolKey::Id(op.tool_id.clone()),
-    })
+    number
+        .map(ToolKey::Number)
+        .or_else(|| (!op.tool_id.is_empty()).then(|| ToolKey::Id(op.tool_id.clone())))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -478,6 +446,7 @@ impl ToolKey {
 #[derive(Default)]
 struct ToolUse<'a> {
     item: Option<&'a Tool>,
+    description: &'a str,
     stickout: Option<f64>,
     reduction: Option<f64>,
     used_in: BTreeMap<usize, Vec<u32>>,
@@ -539,6 +508,7 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
             };
             let entry = tools.entry(key).or_default();
             entry.item = entry.item.or_else(|| tool_for(input, op));
+            entry.description = first(entry.description, &op.tool_description);
             let stickout = stickout(op, entry.item);
             max(&mut entry.stickout, stickout);
             if long_reach_ratio(entry.item, stickout).is_some() {
@@ -557,7 +527,11 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
             let dia = usage.item.and_then(|t| t.dia);
             ToolRow {
                 tool: key.label(),
-                description: shown(usage.item.map_or("", |t| &t.description)).into(),
+                description: shown(first(
+                    usage.description,
+                    usage.item.map_or("", |t| &t.description),
+                ))
+                .into(),
                 diameter: opt(dia, length),
                 flute_length: opt(usage.item.and_then(|t| t.flute_len), length),
                 stickout: opt(usage.stickout, length),
@@ -609,17 +583,15 @@ fn op_time(op: &Op) -> Option<f64> {
     op.time.filter(|time| *time >= 0.0)
 }
 
-fn z_bottom(op: &Op) -> Option<f64> {
-    if op.params.get(P::ZBottom).is_some() {
-        op.params.number(P::ZBottom)
-    } else {
-        op.readouts.z_bottom
-    }
-}
-
 fn strategy(op: &Op) -> String {
     let p = &op.params;
     let mut items = Vec::new();
+    if let Some(strategy) = p
+        .text(P::Strategy)
+        .filter(|s| Some(*s) != p.text(P::Pattern))
+    {
+        items.push(strategy.into());
+    }
     if p.text(P::Pattern).is_some() || p.number(P::Angle).is_some() {
         items.push(join(
             [
@@ -634,6 +606,16 @@ fn strategy(op: &Op) -> String {
         if let Some(value) = p.text(name) {
             items.push(value.into());
         }
+    }
+    let allowances: Vec<_> = [(P::LeaveFloors, "floor"), (P::LeaveWalls, "wall")]
+        .into_iter()
+        .filter_map(|(key, face)| Some(format!("{} {face}", compact(p.number(key)?))))
+        .collect();
+    if !allowances.is_empty() {
+        items.push(format!("leaves {}", allowances.join(" / ")));
+    }
+    if let Some(plunge) = p.number(P::Plunge) {
+        items.push(format!("plunge {} mm/min", integer(plunge)));
     }
     if let Some(value) = p.number(P::Engagement) {
         items.push(format!("{} % engagement", compact(value)));
@@ -677,59 +659,93 @@ fn strategy(op: &Op) -> String {
     items.join(", ")
 }
 
-fn op_row(input: &ReportInput, setup: &Setup, i: usize, op: &Op, j: usize) -> OpRow {
+fn op_row(
+    input: &ReportInput,
+    setup: &Setup,
+    i: usize,
+    op: &Op,
+    j: usize,
+    lines: Option<(u64, u64)>,
+    z_fallback: Option<f64>,
+) -> OpRow {
     let p = &op.params;
     let mut notes = Vec::new();
-    let mut has_reach_note = false;
     for (key, param) in p.entries() {
         let (label, format) = field(key);
         if !param.valid() {
+            let value = param.value();
+            let setting = if value.is_null() {
+                label.to_owned()
+            } else {
+                let unit = if param.unit().is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", param.unit())
+                };
+                format!("{label} = {}{unit}", value_text(value, format))
+            };
             notes.push(Tagged::new(
                 "Invalid",
-                format!(
-                    "{label} = {}{}: {}",
-                    value_text(param.value(), format),
-                    if param.unit().is_empty() {
-                        String::new()
-                    } else {
-                        format!(" {}", param.unit())
-                    },
-                    first(param.message(), "Value is invalid")
-                ),
+                format!("{setting}: {}", first(param.message(), "Value is invalid")),
             ));
         } else if param.overridden() {
+            let mut setting = format!("{label} overridden");
+            if !param.value().is_null() {
+                setting = format!("{label} set to {}", value_text(param.value(), format));
+            }
+            if !param.calc().is_null() {
+                setting.push_str(&format!(
+                    ", calculated {}",
+                    value_text(param.calc(), format)
+                ));
+            }
             notes.push(Tagged::new(
                 "Override",
-                format!(
-                    "{label} set to {}, calculated {}. {}",
-                    value_text(param.value(), format),
-                    value_text(param.calc(), format),
-                    param.message()
-                ),
+                join([sentence(&setting), param.message().into()], " "),
             ));
         }
     }
-    if matches!(
+    let reason = readiness::op_note_text(op, &op.reason);
+    let mut has_reach_note = reason.to_ascii_lowercase().contains("long reach");
+    let status_note = matches!(
         op.status.as_str(),
         "uncertain" | "noTool" | "refused" | "blocked"
-    ) {
+    );
+    if status_note {
         notes.push(Tagged::new(
             if op.status == "uncertain" {
                 "Note"
             } else {
                 "Fail"
             },
-            if op.reason.is_empty() {
+            if reason.is_empty() {
                 op_status(&op.status).into()
             } else {
-                format!("{}: {}", op_status(&op.status), op.reason)
+                format!("{}: {reason}", op_status(&op.status))
             },
         ));
+    } else if !reason.is_empty() {
+        notes.push(Tagged::new("Note", reason));
     }
-    for note in &op.readouts.notes {
-        if !note.text().is_empty() {
-            has_reach_note |= note.text().to_ascii_lowercase().contains("long reach");
-            notes.push(Tagged::new(check_tag(note.status(), "Note"), note.text()));
+    let calculator_notes = op
+        .readouts
+        .notes
+        .iter()
+        .chain(&op.calculation_notes)
+        .map(|note| (check_tag(note.status(), "Note"), note.text()));
+    let readiness_notes =
+        readiness::targeted_operation_notes(&input.job, i, j).map(|text| ("Note", text));
+    for (tag, text) in calculator_notes.chain(readiness_notes) {
+        let text = readiness::op_note_text(op, text);
+        if !text.is_empty() && !(tag == "Note" && sentence(text) == sentence(reason)) {
+            has_reach_note |= text.to_ascii_lowercase().contains("long reach");
+            let row = Tagged::new(tag, text);
+            if !notes
+                .iter()
+                .any(|note| note.tag == row.tag && note.text == row.text)
+            {
+                notes.push(row);
+            }
         }
     }
     let tool = tool_key(input, op).map_or_else(|| MISSING.into(), |key| key.label());
@@ -761,15 +777,6 @@ fn op_row(input: &ReportInput, setup: &Setup, i: usize, op: &Op, j: usize) -> Op
                 .map(|p| Tagged::new("Accepted", accepted_text(problem_text(p), p, true))),
         );
     }
-    let lines = current_post(input)
-        .and_then(|post| {
-            post.sections.iter().find(|section| {
-                !op.id.is_empty()
-                    && section.op == op.id
-                    && (section.setup.is_empty() || matching(&section.setup, setup, i))
-            })
-        })
-        .and_then(|s| s.start_line.zip(s.end_line));
     OpRow {
         n: op_number(op, j),
         name: shown(op_name(op)).into(),
@@ -779,7 +786,7 @@ fn op_row(input: &ReportInput, setup: &Setup, i: usize, op: &Op, j: usize) -> Op
         feed: cell(p.get(P::Feed), None, integer),
         ap: cell(p.get(P::Ap), None, length),
         ae: cell(p.get(P::Ae), None, length),
-        z: cell(p.get(P::ZBottom), op.readouts.z_bottom, length),
+        z: cell(op.z_bottom_param(), z_fallback, length),
         lines: opt(lines, |(start, end)| format!("{start}–{end}")),
         time: opt(op_time(op), time),
         notes,
@@ -1080,21 +1087,13 @@ fn origin_words(origin: &Origin, piece: Piece, finished: bool, later: bool) -> O
         ),
         _ => (MISSING, MISSING, None),
     };
-    let stock_top = if origin.z == "partTop" {
-        format!(
-            "Stock top is Z {} mm.",
-            opt(
-                piece
-                    .stock
-                    .map(|b| b.max[2])
-                    .zip(z_coordinate)
-                    .map(|(s, p)| s - p),
-                signed
-            )
-        )
-    } else {
-        String::new()
-    };
+    let stock_top = piece
+        .stock
+        .zip(z_coordinate)
+        .filter(|_| origin.z == "partTop")
+        .map_or_else(String::new, |(stock, zero)| {
+            format!("Stock top is Z {} mm.", signed(stock.max[2] - zero))
+        });
     if let Some([x, y, z]) = origin.custom {
         let custom = format!(
             "X{} Y{} Z{} from {reference}",
@@ -1404,6 +1403,7 @@ fn sentence_run(program: &str, coolant_step: &str, safe: bool) -> String {
 
 fn setup_page(
     input: &ReportInput,
+    programs: &BTreeMap<&str, ProgramZ>,
     index: usize,
     stem: &str,
     safe: bool,
@@ -1417,6 +1417,7 @@ fn setup_page(
     let side = Side::parse(&setup.side);
     let fixtures = setup.fixtures.as_ref().unwrap_or(&job.fixtures);
     let vise = fixtures.vise.as_ref();
+    let has_vise = vise.is_some() || setup.fixture == "vise";
     let axis = vise.and_then(|v| match v.axis.as_str() {
         "X" | "x" => Some('X'),
         "Y" | "y" => Some('Y'),
@@ -1431,6 +1432,7 @@ fn setup_page(
         .unwrap_or(index > 0 && change.is_some());
     let parallels = setup.parallels.unwrap_or(vise.is_some());
     let grip = vise.and_then(|v| v.grip_depth);
+    let jaw_width = vise.and_then(|v| v.jaw_width);
     let clamps = fixtures
         .items
         .iter()
@@ -1479,8 +1481,28 @@ fn setup_page(
         } else {
             all_timed = false;
         }
-        let mut row = op_row(input, setup, index, op, j);
-        if let Some(z) = z_bottom(op) {
+        let section = current_post(input).and_then(|post| {
+            post.sections.iter().find(|section| {
+                !op.id.is_empty()
+                    && section.op == op.id
+                    && (section.setup.is_empty() || matching(&section.setup, setup, index))
+            })
+        });
+        let lines = section.and_then(|s| s.start_line.zip(s.end_line));
+        let posted_z = section
+            .zip(lines)
+            .and_then(|(section, (start, end))| {
+                let program = programs.get(first(&section.file, &file))?;
+                Some(program.section(start, end))
+            })
+            .unwrap_or_default();
+        let z_fallback = op.snapshot_z_bottom().or(posted_z.bottom);
+        let mut row = op_row(input, setup, index, op, j, lines, z_fallback);
+        let z = op
+            .z_bottom_param()
+            .and_then(|p| input::number(p.value()))
+            .or(z_fallback);
+        if let Some(z) = z.filter(|_| !row.z.invalid) {
             if cut.is_none_or(|(lowest, _, _)| lowest > z) {
                 cut = Some((z, op_number(op, j), op));
             }
@@ -1493,15 +1515,21 @@ fn setup_page(
                 ));
             }
         }
-        max(&mut clearance, op.params.number(P::Clearance));
+        max(
+            &mut clearance,
+            op.params.number(P::Clearance).or(posted_z.clearance),
+        );
         max(&mut retract, op.params.number(P::Retract));
         ops.push(row);
     }
     let total = all_timed.then_some(total + changes as f64 * tool_change_seconds(input));
 
-    let mut holding = if vise.is_some() {
-        let mut text = format!("Vise, grip {} mm", opt(grip, compact));
-        if finished {
+    let mut holding = if has_vise {
+        let mut text = grip.map_or_else(
+            || "Vise".into(),
+            |grip| format!("Vise, grip {} mm", compact(grip)),
+        );
+        if finished && vise.is_some() {
             text.push_str(", soft jaws");
         }
         text
@@ -1536,21 +1564,26 @@ fn setup_page(
         |(short, _, _)| format!("{side_up} ({short})"),
     );
     let axis = axis.map(|c| c.to_string());
-    let mut vise_detail = if vise.is_some() {
-        format!(
-            "{} along {}, {} mm wide. Grip bottom {} mm.",
-            if finished { "Soft jaws" } else { "Jaws" },
-            opt(axis.as_deref(), str::to_owned),
-            opt(vise.and_then(|v| v.jaw_width), compact),
-            opt(grip, length)
-        )
+    let mut vise_detail = if has_vise && grip.is_none() && jaw_width.is_none() {
+        "Vise (grip depth and jaw width not set in the job)".into()
+    } else if has_vise {
+        let jaws = if finished { "Soft jaws" } else { "Jaws" };
+        let direction = axis
+            .as_ref()
+            .map_or_else(String::new, |axis| format!(" along {axis}"));
+        let width =
+            jaw_width.map_or_else(String::new, |width| format!(", {} mm wide", compact(width)));
+        let grip = grip.map_or_else(String::new, |grip| {
+            format!(" Grip bottom {} mm.", length(grip))
+        });
+        format!("{jaws}{direction}{width}.{grip}")
     } else {
         MISSING.into()
     };
     if let Some(proud) = proud {
         vise_detail.push_str(&format!(" Stock stands {} mm proud.", length(proud)));
     }
-    let mut deepest = opt(cut, |(z, n, op)| {
+    let mut deepest = cut.map_or_else(String::new, |(z, n, op)| {
         format!(
             "Z {} mm (op {n}, {})",
             length(z),
@@ -1564,17 +1597,19 @@ fn setup_page(
         .filter(|(_, op)| op.enabled && op.params.flag(P::Through) && vise.is_some())
     {
         let range = op.params.detail::<[f64; 2]>(P::ParallelsClearX);
-        let warning = opt(range, |[a, b]| {
-            format!("X {}–{} mm", compact(a), compact(b))
-        });
-        deepest.push_str(&if range.is_some() {
+        if !deepest.is_empty() {
+            deepest.push(' ');
+        }
+        deepest.push_str(&if let Some([a, b]) = range {
             format!(
-                " Keep parallels clear of {warning} for op {}.",
+                "Keep parallels clear of X {}–{} mm for op {}.",
+                compact(a),
+                compact(b),
                 op_number(op, j)
             )
         } else {
             format!(
-                " Check parallel clearance for through-drilling in op {}.",
+                "Check parallel clearance for through-drilling in op {}.",
                 op_number(op, j)
             )
         });
@@ -1602,15 +1637,13 @@ fn setup_page(
         Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
         Fact::new(
             "Clearance",
-            if clearance.is_none() && retract.is_none() {
-                MISSING.into()
-            } else {
-                format!(
-                    "Z {} mm · retract Z {} mm",
-                    opt(clearance, length),
-                    opt(retract, length)
-                )
-            },
+            join(
+                [
+                    clearance.map_or_else(String::new, |z| format!("Z {} mm", length(z))),
+                    retract.map_or_else(String::new, |z| format!("retract Z {} mm", length(z))),
+                ],
+                " · ",
+            ),
             "",
         ),
         Fact::new("Deepest cut", deepest, ""),
@@ -1632,12 +1665,12 @@ fn setup_page(
                     .join(" ")
             ));
         }
-        if vise.is_some() {
+        if let Some(grip) = grip.filter(|_| side.is_some()) {
             steps.push(format!(
                 "Clamp the blank {side_word} up, bottom {} mm in the jaws{parallels_words}.",
-                opt(grip, compact)
+                compact(grip)
             ));
-        } else if clamps > 0 {
+        } else if clamps > 0 && side.is_some() {
             steps.push(format!(
                 "Clamp the blank {side_word} up with the {clamps} {} shown.",
                 if clamps == 1 { "clamp" } else { "clamps" }
@@ -1661,29 +1694,34 @@ fn setup_page(
                 "Remove the part and deburr. Confirm which side is up before re-fixturing.".into()
             });
         }
-        if vise.is_some() {
+        if let Some(grip) = grip {
             steps.push(format!(
                 "Use {}{parallels_words}. Grip the bottom {} mm{}.",
                 if finished { "soft jaws" } else { "the vise" },
-                opt(grip, length),
+                length(grip),
                 if finished {
                     " of the finished walls"
                 } else {
                     ""
                 }
             ));
-        } else if clamps > 0 {
+        } else if clamps > 0 && side.is_some() {
             steps.push(format!(
                 "Secure the part {side_word} up using the clamps shown."
             ));
         }
     }
-    if !setup.touch_off.is_empty() {
+    if !setup.touch_off.is_empty() && wcs != MISSING {
         steps.push(format!("Set {wcs}. {}.", setup.touch_off));
         if !origin.stock_top.is_empty() {
             steps.push(origin.stock_top.clone());
         }
-    } else if origin.short != MISSING || wcs != MISSING {
+    } else if wcs != MISSING
+        && (!origin.custom.is_empty()
+            || [&origin.x, &origin.y, &origin.z]
+                .into_iter()
+                .all(|v| v != MISSING))
+    {
         let reference = if origin.custom.is_empty() {
             format!("X0 {}, Y0 {}, Z0 {}", origin.x, origin.y, origin.z)
         } else {
@@ -1701,17 +1739,14 @@ fn setup_page(
             safe,
         ));
     } else {
-        let z_above_jaw = grip_limit.map(|limit| -limit);
-        if z_above_jaw.is_some() || piece.part.is_some() {
+        if let Some(h) = grip_limit.map(|limit| -limit) {
             steps.push(join(
                 [
-                    z_above_jaw.map_or_else(String::new, |h| {
-                        format!(
-                            "Check: Z0 is {} mm {} the jaw tops.",
-                            length(h.abs()),
-                            if h < 0.0 { "below" } else { "above" }
-                        )
-                    }),
+                    format!(
+                        "Check: Z0 is {} mm {} the jaw tops.",
+                        length(h.abs()),
+                        if h < 0.0 { "below" } else { "above" }
+                    ),
                     piece.part.map_or_else(String::new, |p| {
                         format!("Final thickness {} mm.", length(size(p)[2]))
                     }),
@@ -1921,10 +1956,16 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("");
-    let mut checks = checks(input);
+    let mut checks = readiness::checks(input);
     let status = status(input, &mut checks);
+    readiness::cap_checks(&mut checks);
+    let programs = input
+        .programs
+        .iter()
+        .map(|(name, text)| (name.as_str(), ProgramZ::scan(text)))
+        .collect();
     let (setups, times): (Vec<_>, Vec<_>) = (0..job.setups.len())
-        .map(|i| setup_page(input, i, stem, status.class == "ok"))
+        .map(|i| setup_page(input, &programs, i, stem, status.class == "ok"))
         .unzip();
     let total_time = opt(
         (!times.is_empty())
@@ -1969,7 +2010,11 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         programs: shown(&programs).into(),
         rev,
         sha: shown(&sha.into_iter().collect::<String>()).into(),
-        generated_at: shown(&input.generated_at).into(),
+        generated_at: if input.generated_at.is_empty() {
+            Local::now().format("%Y-%m-%d %H:%M").to_string()
+        } else {
+            input.generated_at.clone()
+        },
         status,
         facts,
         tools,

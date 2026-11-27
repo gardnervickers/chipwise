@@ -1,0 +1,1459 @@
+{
+  "rev": 1,
+  "current": true,
+  "problemGroups": [
+    {
+      "id": 1,
+      "setup": "top",
+      "kind": "left",
+      "severity": "note",
+      "text": "stock remains above the part mesh target surface",
+      "count": 32,
+      "locations": [
+        {
+          "problem": 1,
+          "xyz": [
+            0.15500000000000114,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 2,
+          "xyz": [
+            0.4650000000000034,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 3,
+          "xyz": [
+            0.7749999999999986,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 4,
+          "xyz": [
+            0.15500000000000114,
+            0.46494464944649394,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 5,
+          "xyz": [
+            0.4650000000000034,
+            0.46494464944649394,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 6,
+          "xyz": [
+            0.7749999999999986,
+            0.46494464944649394,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 7,
+          "xyz": [
+            1.0850000000000009,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 8,
+          "xyz": [
+            1.3950000000000031,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 9,
+          "xyz": [
+            1.7049999999999983,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 10,
+          "xyz": [
+            1.0850000000000009,
+            0.46494464944649394,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 11,
+          "xyz": [
+            1.3950000000000031,
+            0.46494464944649394,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 12,
+          "xyz": [
+            1.7049999999999983,
+            0.46494464944649394,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 13,
+          "xyz": [
+            0.15500000000000114,
+            0.7749077490774923,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 14,
+          "xyz": [
+            0.4650000000000034,
+            0.7749077490774923,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 15,
+          "xyz": [
+            0.7749999999999986,
+            0.7749077490774923,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 16,
+          "xyz": [
+            0.15500000000000114,
+            1.0848708487084906,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 17,
+          "xyz": [
+            0.4650000000000034,
+            1.0848708487084906,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 18,
+          "xyz": [
+            0.7749999999999986,
+            1.0848708487084906,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 19,
+          "xyz": [
+            1.0850000000000009,
+            0.7749077490774923,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 20,
+          "xyz": [
+            1.3950000000000031,
+            0.7749077490774923,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 21,
+          "xyz": [
+            1.7049999999999983,
+            0.7749077490774923,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 22,
+          "xyz": [
+            1.0850000000000009,
+            1.0848708487084906,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 23,
+          "xyz": [
+            1.3950000000000031,
+            1.0848708487084906,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 24,
+          "xyz": [
+            1.7049999999999983,
+            1.0848708487084906,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 25,
+          "xyz": [
+            2.0150000000000006,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 26,
+          "xyz": [
+            2.325000000000003,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 27,
+          "xyz": [
+            2.634999999999998,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 28,
+          "xyz": [
+            2.0150000000000006,
+            0.46494464944649394,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 29,
+          "xyz": [
+            2.325000000000003,
+            0.46494464944649394,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 30,
+          "xyz": [
+            2.634999999999998,
+            0.46494464944649394,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 31,
+          "xyz": [
+            2.9450000000000003,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        },
+        {
+          "problem": 32,
+          "xyz": [
+            3.2550000000000026,
+            0.1549815498154956,
+            -25.235949999972036
+          ],
+          "nearestFeature": {
+            "id": "fillets:5",
+            "name": "fillet"
+          },
+          "nearestOp": {
+            "id": "top-roughing-94b94e787248beee",
+            "name": "3D roughing"
+          }
+        }
+      ]
+    }
+  ],
+  "problems": [
+    {
+      "id": 1,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.15500000000000114,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 2,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.4650000000000034,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 3,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.7749999999999986,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 4,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.15500000000000114,
+        0.46494464944649394,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 5,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.4650000000000034,
+        0.46494464944649394,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 6,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.7749999999999986,
+        0.46494464944649394,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 7,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.0850000000000009,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 8,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.3950000000000031,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 9,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.7049999999999983,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 10,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.0850000000000009,
+        0.46494464944649394,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 11,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.3950000000000031,
+        0.46494464944649394,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 12,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.7049999999999983,
+        0.46494464944649394,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 13,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.15500000000000114,
+        0.7749077490774923,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 14,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.4650000000000034,
+        0.7749077490774923,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 15,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.7749999999999986,
+        0.7749077490774923,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 16,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.15500000000000114,
+        1.0848708487084906,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 17,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.4650000000000034,
+        1.0848708487084906,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 18,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        0.7749999999999986,
+        1.0848708487084906,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 19,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.0850000000000009,
+        0.7749077490774923,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 20,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.3950000000000031,
+        0.7749077490774923,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 21,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.7049999999999983,
+        0.7749077490774923,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 22,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.0850000000000009,
+        1.0848708487084906,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 23,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.3950000000000031,
+        1.0848708487084906,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 24,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        1.7049999999999983,
+        1.0848708487084906,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 25,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.0150000000000006,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 26,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.325000000000003,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 27,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.634999999999998,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 28,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.0150000000000006,
+        0.46494464944649394,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 29,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.325000000000003,
+        0.46494464944649394,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 30,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.634999999999998,
+        0.46494464944649394,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 31,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        2.9450000000000003,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    },
+    {
+      "id": 32,
+      "kind": "left",
+      "severity": "note",
+      "setup": "top",
+      "op": "",
+      "line": null,
+      "moveIndex": null,
+      "xyz": [
+        3.2550000000000026,
+        0.1549815498154956,
+        -25.235949999972036
+      ],
+      "depth": 1.7640300000209166,
+      "text": "stock remains above the part mesh target surface",
+      "what": "tool",
+      "with": "stock",
+      "contactBody": null,
+      "contactStatus": null,
+      "nearestFeature": {
+        "id": "fillets:5",
+        "name": "fillet"
+      },
+      "nearestOp": {
+        "id": "top-roughing-94b94e787248beee",
+        "name": "3D roughing"
+      },
+      "accepted": false
+    }
+  ],
+  "deviationMesh": "/api/jobs/3773d83e-e30c-4a8d-9541-dca4cbba777e/verify/stock?rev=1"
+}

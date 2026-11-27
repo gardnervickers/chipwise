@@ -10,3 +10,5 @@ serde_json.workspace = true
 minijinja = "2"
 lexopt = "0.3"
 ureq = { version = "3", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+regex = "1"

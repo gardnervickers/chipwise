@@ -1,0 +1,520 @@
+{
+  "jobId": "ce0103c0-f06e-49b5-a9c7-8c9a802fc628",
+  "rev": 1,
+  "file": {
+    "name": "mold.step",
+    "sha256": "55aab00396bdb3ae5b85a54895688425cc493879638a29affc00f8324535b96c",
+    "size": [
+      110.0,
+      80.0,
+      35.0
+    ],
+    "bounds": {
+      "min": [
+        2.0,
+        2.0,
+        -36.0
+      ],
+      "max": [
+        112.0,
+        82.0,
+        -1.0
+      ]
+    },
+    "featureCount": 9
+  },
+  "settings": {
+    "material": "aluminum",
+    "machine": {
+      "profileId": "generic-vmc-linuxcnc"
+    },
+    "post": "linuxcnc",
+    "coolant": "off",
+    "wcs": "G54",
+    "origin": {
+      "x": "min",
+      "y": "min",
+      "z": "stockTop"
+    },
+    "stock": {
+      "mode": "offset",
+      "sides": 2.0,
+      "top": 1.0,
+      "bottom": 1.0
+    },
+    "prefs": {
+      "cutDirection": "climb",
+      "autoChamfer": false,
+      "plasticFinish": false
+    },
+    "tools": {
+      "restrict": false,
+      "shortestStickout": true,
+      "allowed": [
+        "em2",
+        "em3",
+        "em4",
+        "em6",
+        "em8",
+        "em10",
+        "em12",
+        "bm3",
+        "bm6",
+        "bull6r1",
+        "cm6",
+        "cm10",
+        "spot1",
+        "drill2.5",
+        "drill3.3",
+        "drill4.2",
+        "drill5",
+        "drill5.5",
+        "drill6",
+        "drill6.8",
+        "drill8.5",
+        "drill9",
+        "drill10",
+        "tap-m4",
+        "tap-m5",
+        "tap-m6",
+        "tap-m7",
+        "tap-m8",
+        "tap-m9",
+        "tap-m10",
+        "fm25",
+        "tm3",
+        "tm6"
+      ]
+    },
+    "simulation": {
+      "tolerance": 0.02
+    }
+  },
+  "fixtures": {
+    "items": []
+  },
+  "setups": [
+    {
+      "id": "top",
+      "name": "Top (vise)",
+      "side": "top",
+      "wcs": "G54",
+      "fixture": "vise",
+      "time": 1246.0,
+      "ops": [
+        {
+          "id": "top-facing-94b94e787248beee",
+          "n": 1,
+          "kind": "facing",
+          "name": "Face stock",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "fm25",
+          "toolDescription": "25 mm aluminum face mill",
+          "toolNumber": 31,
+          "toolSource": "auto",
+          "time": 44.0,
+          "targets": {
+            "faces": [
+              "face-3"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 5093,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 1528,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 255,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 12.5,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 1.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 25,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "totalDepth": {
+              "value": 1.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "pattern": {
+              "value": "parallel",
+              "source": "auto",
+              "valid": true,
+              "unit": ""
+            },
+            "passAngle": {
+              "value": 0,
+              "source": "auto",
+              "valid": true,
+              "unit": "°"
+            },
+            "linking": {
+              "value": "zigzag",
+              "source": "auto",
+              "valid": true,
+              "unit": ""
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.1,
+            "surfaceSpeed": 400.0,
+            "mrr": 19.1,
+            "powerKw": 0.34,
+            "powerPct": 15.3
+          },
+          "calculationNotes": [
+            "Calculator limits: feed, rpm, torque"
+          ]
+        },
+        {
+          "id": "top-roughing-94b94e787248beee",
+          "n": 2,
+          "kind": "rough3d",
+          "name": "3D roughing",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "em12",
+          "toolDescription": "12 mm 3-flute flat end mill",
+          "toolNumber": 7,
+          "toolSource": "auto",
+          "time": 647.0,
+          "targets": {
+            "features": [
+              "fillets:7",
+              "fillets:21",
+              "fillets:20",
+              "fillets:6",
+              "freeform_surfaces:26",
+              "step_levels:10",
+              "step_levels:4",
+              "step_levels:13",
+              "risers:23"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 8092,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 2549,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 382,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 6.0,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 4.12,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "leaveWalls": {
+              "value": 0.3,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "leaveFloors": {
+              "value": 0.2,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 47,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "strategy": {
+              "value": "zigzag",
+              "source": "auto",
+              "valid": true,
+              "unit": ""
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.105,
+            "surfaceSpeed": 305.05,
+            "mrr": 126.16,
+            "powerKw": 2.2,
+            "powerPct": 100.0
+          },
+          "calculationNotes": [
+            "The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.",
+            "Calculator limits: torque, power, deflection",
+            "Roughing feed models full-width engagement when the first pass opens material."
+          ]
+        },
+        {
+          "id": "top-parallel_finish-94b94e787248beee",
+          "n": 3,
+          "kind": "parallel",
+          "name": "Parallel finish",
+          "enabled": true,
+          "edited": false,
+          "status": "generated",
+          "reason": null,
+          "toolId": "bm6",
+          "toolDescription": "6 mm 2-flute ball end mill",
+          "toolNumber": 9,
+          "toolSource": "auto",
+          "time": 555.0,
+          "targets": {
+            "faces": [
+              "face-0",
+              "face-2",
+              "face-5",
+              "face-14",
+              "face-16",
+              "face-17",
+              "face-18",
+              "face-19",
+              "face-22",
+              "face-26",
+              "face-27"
+            ]
+          },
+          "params": {
+            "rpm": {
+              "value": 24000,
+              "source": "calc",
+              "valid": true,
+              "unit": "rpm"
+            },
+            "feed": {
+              "value": 3407,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "plunge": {
+              "value": 297,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm/min"
+            },
+            "stepover": {
+              "value": 0.72,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stepdown": {
+              "value": 0.3,
+              "source": "calc",
+              "valid": true,
+              "unit": "mm"
+            },
+            "stickout": {
+              "value": 25,
+              "source": "auto",
+              "valid": true,
+              "unit": "mm"
+            },
+            "coolant": {
+              "value": "off",
+              "source": "job",
+              "valid": true,
+              "unit": ""
+            }
+          },
+          "readouts": {
+            "chipLoad": 0.0309,
+            "surfaceSpeed": 197.19,
+            "mrr": 0.74,
+            "powerKw": 0.02,
+            "powerPct": 0.8
+          },
+          "calculationNotes": [
+            "Spindle maximum 24000 rpm limits cutting speed to 197.2 m/min, below the profile range 340.0-680.1 m/min; chipload is kept within its profile range.",
+            "Calculator limits: rpm, feed, deflection"
+          ]
+        }
+      ]
+    }
+  ],
+  "readiness": {
+    "state": "ready",
+    "blockers": [],
+    "notes": [
+      {
+        "kind": "left",
+        "text": "Material left at 32 stock locations",
+        "target": {
+          "problem": 1
+        },
+        "count": 32,
+        "targets": [
+          {
+            "problem": 1
+          },
+          {
+            "problem": 2
+          },
+          {
+            "problem": 3
+          },
+          {
+            "problem": 4
+          },
+          {
+            "problem": 5
+          },
+          {
+            "problem": 6
+          },
+          {
+            "problem": 7
+          },
+          {
+            "problem": 8
+          },
+          {
+            "problem": 9
+          },
+          {
+            "problem": 10
+          },
+          {
+            "problem": 11
+          },
+          {
+            "problem": 12
+          },
+          {
+            "problem": 13
+          },
+          {
+            "problem": 14
+          },
+          {
+            "problem": 15
+          },
+          {
+            "problem": 16
+          },
+          {
+            "problem": 17
+          },
+          {
+            "problem": 18
+          },
+          {
+            "problem": 19
+          },
+          {
+            "problem": 20
+          },
+          {
+            "problem": 21
+          },
+          {
+            "problem": 22
+          },
+          {
+            "problem": 23
+          },
+          {
+            "problem": 24
+          },
+          {
+            "problem": 25
+          },
+          {
+            "problem": 26
+          },
+          {
+            "problem": 27
+          },
+          {
+            "problem": 28
+          },
+          {
+            "problem": 29
+          },
+          {
+            "problem": 30
+          },
+          {
+            "problem": 31
+          },
+          {
+            "problem": 32
+          }
+        ],
+        "detail": "stock remains above the part mesh target surface"
+      },
+      {
+        "kind": "operation",
+        "text": "3D roughing: clears 0.3 mm from the walls and leaves a 0.5 mm web around the part; it cuts the margin where vise jaws on the stock would be, so hold the stock from below or by the web",
+        "target": {
+          "op": "top-roughing-94b94e787248beee"
+        },
+        "count": 1,
+        "targets": [
+          {
+            "op": "top-roughing-94b94e787248beee"
+          }
+        ],
+        "detail": null
+      }
+    ]
+  }
+}
