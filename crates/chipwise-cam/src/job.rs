@@ -613,12 +613,20 @@ pub fn jobs(
         let bound = |v: &Value, i: usize| v[i].as_f64().ok_or("bad stock");
         let top = bound(hi, 2)?;
         let stock_bottom = bound(lo, 2)?;
-        let fixture_high = avoid
+        let fixture_clearance = setup["fixtures"]
+            .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|area| area["top_z_mm"].as_f64())
-            .fold(top, f64::max);
-        let retract = (top + retract_above).max(fixture_high + 0.02);
+            .filter_map(|item| item["max"][2].as_f64())
+            .chain(
+                avoid
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|area| area["top_z_mm"].as_f64()),
+            )
+            .reduce(f64::max)
+            .map_or(f64::MIN, |z| z + 5.);
+        let retract = (top + retract_above).max(fixture_clearance);
         let clearance = (top + 10.)
             .max(retract)
             .max(selected["safe_z_mm"].as_f64().unwrap_or(f64::MIN));
@@ -627,6 +635,7 @@ pub fn jobs(
             (vec![], vec![], vec![]);
         // How deep each hole is open at its full diameter, once cut: a thread must not go lower.
         let mut full_diameter_z: HashMap<String, f64> = HashMap::new();
+        let mut deferred_pilots = HashMap::new();
         // The coarsest stock grid the operations can be checked on, if one needs a finer one.
         let mut needs_cell: Option<f64> = None;
         let features_of = |op: &Value| -> Vec<String> {
@@ -846,22 +855,7 @@ pub fn jobs(
                             op["spec"].as_str().unwrap_or(""),
                             features_of(op).join(", ")
                         );
-                        let features = features_of(op);
-                        if features.iter().any(|f| !full_diameter_z.contains_key(f)) {
-                            notes.push(format!(
-                                "{op_id}: {thread}: the hole is not cut, so it is not threaded"
-                            ));
-                            return Ok(None);
-                        }
-                        let open_z = features
-                            .iter()
-                            .map(|f| full_diameter_z[f])
-                            .fold(f64::MIN, f64::max);
                         let bottom_z = num(op, "bottom_z")?;
-                        if bottom_z < open_z - 1e-6 {
-                            notes.push(format!("{op_id}: {thread}: the thread would end {} mm below where the hole reaches full diameter; not threaded", show(r(open_z - bottom_z))));
-                            return Ok(None);
-                        }
                         let (mill, why) = library.thread_mill(op, top)?;
                         let Some(mill) = mill else {
                             let reasons = if why.is_empty() {
@@ -1009,8 +1003,12 @@ pub fn jobs(
                 }
                 built["work_offset"] = json!(work_offset);
                 built["coolant"] = selected["coolant"].clone();
-                if let Some(avoid) = avoid {
-                    built["limits"] = json!({"avoid": avoid});
+                let vise_floor = crate::fixtures::limit_side_depth(setup, op, &mut built);
+                if let Some(floor) = vise_floor {
+                    notes.push(format!(
+                        "{op_id}: depth limited by vise to Z {}; finish in setup 2",
+                        show(r(floor))
+                    ));
                 }
                 let mut engagement = built.clone();
                 if engagement["top_z_mm"].is_null() {
@@ -1028,8 +1026,99 @@ pub fn jobs(
                         values[key] = value.clone();
                     }
                 }
-                calculated.insert(op_id.clone(), values);
+                calculated.insert(op_id.clone(), values.clone());
                 apply_changes(&mut built, wanted, &op_id)?;
+                let limited =
+                    crate::fixtures::limit_side_depth(setup, op, &mut built).or(vise_floor);
+                if limited.is_some() && vise_floor.is_none() {
+                    notes.push(format!("{op_id}: depth limited by vise; finish in setup 2"));
+                }
+                built["clearance_z_mm"] = json!(num(&built, "clearance_z_mm")?.max(clearance));
+                let scoped: Vec<_> = crate::fixtures::applicable(setup, &op_id).collect();
+                let sweep_tool = if !scoped.is_empty() && matches!(kind, "roughing" | "facing") {
+                    Some(serde_json::from_value(assembly(spec)?).map_err(|err| err.to_string())?)
+                } else {
+                    None
+                };
+                let floor = built["floor_z_mm"].as_f64().unwrap_or(top);
+                let areas: Vec<_> = avoid
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .chain(scoped.iter().map(|fixture| {
+                        crate::fixture_planning::avoid_area(fixture, sweep_tool.as_ref(), floor)
+                    }))
+                    .collect();
+                if !areas.is_empty() {
+                    built["limits"] = json!({"avoid": areas});
+                }
+                let drill_tip = if built["kind"] == "drilling" {
+                    drill_tip_length(spec)?
+                } else {
+                    0.
+                };
+                let skipped = crate::fixture_planning::filter_holes(
+                    setup,
+                    op,
+                    &mut built,
+                    num(spec, "diameter")?,
+                    drill_tip,
+                    &deferred_pilots,
+                )?;
+                if !skipped.is_empty() {
+                    let skipped_features = crate::fixture_planning::skipped_json(&skipped);
+                    for skip in skipped {
+                        let feature = skip.feature.as_deref().unwrap_or("authored hole");
+                        notes.push(format!("{op_id}: skipped {feature}. {}", skip.reason));
+                        if kind == "holes"
+                            && let Some(feature) = skip.feature
+                        {
+                            opened_holes.retain(|(id, _)| *id != feature);
+                            deferred_pilots.insert(feature, skip.reason);
+                        }
+                    }
+                    values["skippedFeatures"] = skipped_features;
+                    if built["centers_mm"].as_array().is_some_and(Vec::is_empty) {
+                        values["status"] = json!("skipped");
+                        calculated.insert(op_id.clone(), values);
+                        return Ok(None);
+                    }
+                }
+                if kind == "thread" {
+                    let omitted = values["skippedFeatures"].as_array().into_iter().flatten();
+                    let available = features_of(op)
+                        .into_iter()
+                        .filter(|feature| !omitted.clone().any(|skip| skip["feature"] == *feature));
+                    for feature in available {
+                        let open_z = full_diameter_z
+                            .get(&feature)
+                            .ok_or_else(|| format!("{feature}: the pilot hole was not cut"))?;
+                        let bottom_z = num(&built, "bottom_z_mm")?;
+                        if bottom_z < open_z - 1e-6 {
+                            return Err(format!(
+                                "{feature}: thread ends {} mm below the full-diameter pilot",
+                                show(r(open_z - bottom_z))
+                            ));
+                        }
+                    }
+                }
+                values["fixtureParams"] = crate::fixtures::operation_params(
+                    &built,
+                    wanted,
+                    fixture_clearance,
+                    limited.is_some(),
+                );
+                if kind == "facing"
+                    && let Some(safe) = setup["part_bounds"]["max"][2].as_f64()
+                {
+                    let floor = num(&built, "floor_z_mm")?;
+                    values["floor_z_mm"] = json!(r(safe));
+                    if floor < safe - 0.001 {
+                        values["verificationProblem"] =
+                            crate::problems::facing_gouge(&op_id, top, floor, safe);
+                    }
+                }
+                calculated.insert(op_id.clone(), values);
                 for key in [
                     "feed_mm_min",
                     "plunge_mm_min",
@@ -1104,6 +1193,10 @@ pub fn jobs(
             .iter()
             .map(|t| Ok(num(t, "stickout")? + num(t, "holder_length")?))
             .collect::<Result<Vec<f64>, String>>()?;
+        let clearance = operations
+            .iter()
+            .filter_map(|op| op["clearance_z_mm"].as_f64())
+            .fold(clearance, f64::max);
         let lowest = clearance + gauges.iter().copied().fold(f64::MIN, f64::max);
         let gauge_z = match selected
             .get("tool_change_gauge_z_mm")
@@ -1257,17 +1350,33 @@ fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str) -> Result<(), Str
         if key == "tool" || key == "strategy" {
             continue;
         }
+        let signed = matches!(key.as_str(), "floor_z_mm" | "clearance_z_mm");
         let zero = matches!(
             key.as_str(),
             "radial_allowance_mm" | "bottom_allowance_mm" | "peck_mm" | "spring_passes"
         );
         let number = value
             .as_f64()
-            .filter(|n| n.is_finite() && if zero { *n >= 0. } else { *n > 0. })
+            .filter(|n| {
+                n.is_finite()
+                    && if signed {
+                        n.abs() <= 1e6
+                    } else if zero {
+                        *n >= 0.
+                    } else {
+                        *n > 0.
+                    }
+            })
             .ok_or_else(|| {
                 format!(
                     "{op_id}: {key} must be a finite {} number",
-                    if zero { "nonnegative" } else { "positive" }
+                    if signed {
+                        "setup Z"
+                    } else if zero {
+                        "nonnegative"
+                    } else {
+                        "positive"
+                    }
                 )
             })?;
         if key == "spindle_rpm" && number.round() < 1. {
@@ -1288,6 +1397,8 @@ fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str) -> Result<(), Str
             {
                 "/entry_feed_mm_min".to_string()
             }
+            "floor_z_mm" if out["kind"] == "facing" => "/floor_z_mm".into(),
+            "clearance_z_mm" => "/clearance_z_mm".into(),
             "radial_passes"
             | "spring_passes"
             | "spindle_rpm"

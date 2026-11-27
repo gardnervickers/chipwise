@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { problemList } from '../ui.js';
+import { hasProblemMove, problemList } from '../ui.js';
 
 test('matching findings share one summary and keep individually actionable locations', () => {
   const problems = [
@@ -29,9 +29,18 @@ test('shows a possible shank strike as uncertain with the named contact body', (
   const state = {verification:{problems:[{
     id:1,kind:'collision',severity:'error',what:'shank',with:'stock',contactStatus:'uncertain',
     moveIndex:7,xyz:[1,2,3],
-  }]},verified:true};
+  }]},verified:true,moves:Array.from({length:8},() => ({op:'op-1'}))};
   const text = problemList(state);
   assert.match(text,/Shank may hit stock/);
   assert.match(text,/Jump to move/);
   assert.doesNotMatch(text,/Accept \(mark OK\)/);
+});
+
+test('a problem uses a timeline move only when it belongs to the current committed operation', () => {
+  const state = {verified:true,moves:[{op:'face'},{op:'drill'}]};
+  assert.equal(hasProblemMove(state,{op:'drill',moveIndex:1}),true);
+  assert.equal(hasProblemMove(state,{op:'drill',moveIndex:0}),false);
+  assert.equal(hasProblemMove(state,{op:'drill',moveIndex:2}),false);
+  assert.equal(hasProblemMove(state,{op:'drill',moveIndex:null,attemptedMoveIndex:1}),false);
+  assert.equal(hasProblemMove({...state,verified:false},{op:'drill',moveIndex:1}),false);
 });

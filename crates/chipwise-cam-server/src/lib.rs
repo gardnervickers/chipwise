@@ -11,7 +11,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chipwise_cam::{Job, Part, Planned, plan};
+use chipwise_cam::{Job, Part, Planned, plan, verification::ProgramVerification};
 use chipwise_post::lookup;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -128,14 +128,7 @@ pub fn read_job_file(part: &Part, bytes: &[u8]) -> Result<Job, String> {
 }
 
 pub fn plan_for_part(part: &Part, filename: &str, job: Job) -> Result<Planned, String> {
-    let mut planned = prepare_plan(part, filename, job)?;
-    if planned.export.eligible
-        && let Err(reason) = write_posts(&planned)
-    {
-        planned.export.eligible = false;
-        planned.export.blocking_reasons.push(reason);
-    }
-    Ok(planned)
+    prepare_plan(part, filename, job)
 }
 
 #[derive(Serialize)]
@@ -218,6 +211,31 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
             &setup.setup,
             post.file_extension(),
         );
+        let mut readback = Vec::new();
+        if post.id() == "linuxcnc" {
+            let verification = ProgramVerification::new(
+                setup,
+                &posted,
+                &options,
+                planned
+                    .job
+                    .tool_library
+                    .only_use_these
+                    .then(|| tools.keys().copied().collect()),
+            );
+            let mut blockers = Vec::new();
+            output::collect_post_checks(
+                &verification,
+                &posted.text,
+                &name,
+                &setup.setup,
+                &mut readback,
+                &mut blockers,
+            );
+            if !blockers.is_empty() {
+                return Err(labels.text(&blockers.join("\n")));
+            }
+        }
         results.files.push(File {
             name,
             text: posted.text,
@@ -227,7 +245,7 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
             .extend(posted.warnings.iter().map(|warning| labels.text(warning)));
         results
             .checks
-            .push(json!({"setup": setup.setup, "checks": posted.checks}));
+            .push(json!({"setup": setup.setup, "checks": posted.checks, "readback":readback}));
     }
     Ok(results)
 }

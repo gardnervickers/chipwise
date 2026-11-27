@@ -334,7 +334,7 @@
         30.0,
         18.0
       ],
-      "message": "Machine X reaches 60.000000 mm above the travel maximum of 55.000000 mm."
+      "message": "Machine X reaches 60.000 mm above the travel maximum of 55.000 mm."
     }
   ]
 }

@@ -13,7 +13,7 @@ fn example_part() -> Part {
 }
 
 #[test]
-fn stock_frame_keepout_is_converted_once_before_planning() {
+fn stock_frame_keepout_stays_in_work_coordinates() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);
     draft
@@ -39,8 +39,8 @@ fn stock_frame_keepout_is_converted_once_before_planning() {
     let native = draft.prepare(&part).unwrap();
     assert_eq!(native.setups[0].work_offset, "G55");
     let fixtures = serde_json::to_value(&native.fixtures).unwrap();
-    assert_eq!(fixtures[0]["min"], json!([-60., -40., -1.]));
-    assert_eq!(fixtures[0]["max"], json!([-42., -24., 28.]));
+    assert_eq!(fixtures["items"][0]["center"], json!([11., 10.]));
+    assert_eq!(fixtures["items"][0]["size"], json!([18., 16.]));
 }
 
 #[test]
@@ -57,7 +57,7 @@ fn invalid_overrides_are_preserved_without_reaching_native_cutting() {
             "edit",
             Some("facing"),
             &json!({"params":{
-                "feed":{"value":2500,"source":"override"},"rpm":-5
+                "feed":{"value":2500,"source":"override"},"rpm":-5,"floor_z_mm":-1.
             }}),
             None,
             &part,
@@ -66,6 +66,7 @@ fn invalid_overrides_are_preserved_without_reaching_native_cutting() {
     assert_eq!(draft.ops["facing"].params["rpm"], -5);
     let native = draft.prepare(&part).unwrap();
     assert_eq!(native.operations[0].overrides["feed_mm_min"], 2500);
+    assert_eq!(native.operations[0].overrides["floor_z_mm"], -1.);
     assert!(!native.operations[0].overrides.contains_key("spindle_rpm"));
     draft
         .edit(
@@ -107,4 +108,32 @@ fn spindle_override_round_trips_and_readiness_reflects_engine_support() {
         .iter()
         .any(|issue| issue.field == "machine.powerKw");
     assert_eq!(blocked, projected["machine_overrides"]["powerKw"] != 0.8);
+}
+
+#[test]
+fn fixture_edits_preserve_scope_labels_and_corner_geometry() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let fixture_edit = json!({
+        "vise":{"gripDepth":6,"jawWidth":140},
+        "items":[
+            {"id":"jaw-stop","name":"Jaw stop","kind":"box","min":[3,4,1],"max":[6,7,5],"appliesTo":["operation-1"]},
+            {"id":"datum","kind":"keepout","corner":"-X-Y","size":[8,9],"depth":2}
+        ]
+    });
+    draft
+        .edit("fixtures", None, &fixture_edit, None, &part)
+        .unwrap();
+    let native = serde_json::to_value(draft.prepare(&part).unwrap().fixtures).unwrap();
+    assert_eq!(native["vise"]["axis"], "X");
+    assert_eq!(native["vise"]["jawThickness"], 15.);
+    assert_eq!(native["items"][0]["name"], "Jaw stop");
+    assert_eq!(native["items"][0]["appliesTo"], json!(["operation-1"]));
+    assert_eq!(native["items"][1]["corner"], "-X-Y");
+    assert_eq!(native["items"][1]["depth"], 2.);
+
+    let mut invalid = fixture_edit.clone();
+    invalid["items"][0]["max"] = json!([2, 3, 0]);
+    assert!(draft.edit("fixtures", None, &invalid, None, &part).is_err());
+    assert_eq!(draft.fixtures, fixture_edit);
 }

@@ -1,4 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
+import { fixtureXY } from '../setup.js';
 
 export const materials = [
   { id:'al-6061-t6',name:'Al 6061-T6',group:'Aluminium',recommendedCoolant:'flood' },
@@ -157,11 +158,13 @@ export function mockMesh(job, what, problems = []) {
         box([10,vise.jawWidth,vise.gripDepth+4],[dx+side*(x/2+4),dy,dz-z+vise.gripDepth/2-2]),color:0x626f87,
     })) : [];
     for (const item of job.fixtures.items) {
-      const [sx,sy] = item.size.map((dimension) => Math.max(.1,dimension));
+      const partBounds = {min:[dx-x/2,dy-y/2,dz-z],max:[dx+x/2,dy+y/2,dz]};
+      const {center,size} = fixtureXY(item,partBounds);
+      const [sx,sy] = size.map((dimension) => Math.max(.1,dimension));
       const clamp = item.kind === 'clamp';
-      const z0 = item.zMin ?? (clamp ? dz : dz-z);
-      const z1 = item.zMax ?? (clamp ? z0+(item.height || 20) : dz+stock.top);
-      parts.push({geometry:box([sx,sy,Math.max(.1,z1-z0)],[...item.center,(z0+z1)/2]),color:clamp ? 0x9473fd : 0xb09b50,alpha:clamp ? 1 : .4});
+      const z0 = item.min?.[2] ?? item.zMin ?? (item.height != null ? dz + stock.top : dz-(Number(item.depth) || z));
+      const z1 = item.max?.[2] ?? item.zMax ?? (item.height != null ? z0+item.height : typeof item.depth === 'number' ? dz : dz+stock.top);
+      parts.push({geometry:box([sx,sy,Math.max(.1,z1-z0)],[...center,(z0+z1)/2]),color:clamp ? 0x9473fd : 0xb09b50,alpha:clamp ? 1 : .4});
     }
     return glb(parts);
   }

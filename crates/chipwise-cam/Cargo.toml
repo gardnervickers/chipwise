@@ -11,6 +11,7 @@ profile-planning = ["camlib/profile-planning"]
 
 [dependencies]
 camlib = { path = "../../cam/vendor/camlib" }
+chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-post = { path = "../chipwise-post" }
 serde.workspace = true

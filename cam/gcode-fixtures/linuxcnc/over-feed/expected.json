@@ -319,7 +319,7 @@
         8.0,
         18.0
       ],
-      "message": "Feed 3800.000000 mm/min exceeds the maximum of 2600.000000 mm/min."
+      "message": "Feed 3800.000 mm/min exceeds the maximum of 2600.000 mm/min."
     }
   ]
 }

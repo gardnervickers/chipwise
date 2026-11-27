@@ -47,11 +47,11 @@ impl fmt::Display for ArcError {
                 end_radius,
             } => write!(
                 formatter,
-                "Arc start radius {start_radius:.6} mm differs from end radius {end_radius:.6} mm."
+                "Arc start radius {start_radius:.3} mm differs from end radius {end_radius:.3} mm."
             ),
             Self::RadiusTooSmall { radius, half_chord } => write!(
                 formatter,
-                "Arc radius {radius:.6} mm is smaller than half the endpoint separation ({half_chord:.6} mm)."
+                "Arc radius {radius:.3} mm is smaller than half the endpoint separation ({half_chord:.3} mm)."
             ),
             Self::CoincidentRadiusEndpoints => write!(
                 formatter,

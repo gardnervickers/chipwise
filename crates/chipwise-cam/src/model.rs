@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 use crate::cutting::{DEFAULT_MACHINE, DEFAULT_MATERIAL};
+use crate::fixtures::Fixtures;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -149,23 +150,6 @@ impl Setup {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FixtureKind {
-    Clamp,
-    Vise,
-    Keepout,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Fixture {
-    pub min: [f64; 3],
-    pub max: [f64; 3],
-    pub label: String,
-    pub kind: FixtureKind,
-}
-
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ToolLibrary {
@@ -224,9 +208,11 @@ pub struct Job {
     pub post_options: PostOptions,
     pub stock: Stock,
     pub setups: Vec<Setup>,
-    pub fixtures: Vec<Fixture>,
+    pub fixtures: Fixtures,
     pub tool_library: ToolLibrary,
     pub operations: Vec<Operation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_problems: Vec<String>,
     pub coolant: Coolant,
 }
 
@@ -241,9 +227,10 @@ impl Default for Job {
             post_options: PostOptions::default(),
             stock: Stock::default(),
             setups: Vec::new(),
-            fixtures: Vec::new(),
+            fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),
+            accepted_problems: Vec::new(),
             coolant: Coolant::default(),
         }
     }
@@ -257,16 +244,7 @@ impl Job {
         if !self.step.sha256.is_empty() && self.step.sha256 != sha256 {
             return Err("job STEP SHA-256 does not match the uploaded part".into());
         }
-        if self.fixtures.len() > 256 {
-            return Err("at most 256 fixture boxes are supported".into());
-        }
-        for fixture in &self.fixtures {
-            Bounds {
-                min: fixture.min,
-                max: fixture.max,
-            }
-            .validate(&fixture.label)?;
-        }
+        self.fixtures.validate()?;
         let mut sides = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for setup in &self.setups {

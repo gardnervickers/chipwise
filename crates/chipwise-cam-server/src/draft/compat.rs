@@ -6,8 +6,7 @@
 
 use std::sync::OnceLock;
 
-use chipwise_cam::{Fixture, Job, Operation, Origin};
-use serde::de::DeserializeOwned;
+use chipwise_cam::{Job, Operation, Origin};
 use serde_json::{Value, json};
 
 fn job_shape() -> &'static Value {
@@ -47,63 +46,6 @@ pub(super) fn configure_origin(origin: Origin, raw: &Value) -> Result<Origin, St
         }
     }
     serde_json::from_value(native).map_err(|error| format!("origin: {error}"))
-}
-
-pub(super) fn scoped_fixtures() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED
-        .get_or_init(|| serde_json::from_value::<Job>(json!({"fixtures":{"items":[]}})).is_ok())
-}
-
-pub(super) fn vise_complete(vise: &Value) -> bool {
-    vise["gripDepth"].is_number() && vise["jawWidth"].is_number()
-}
-
-pub(super) fn fixtures<T: DeserializeOwned>(
-    authored: &Value,
-    model_boxes: Vec<Fixture>,
-) -> Result<T, String> {
-    let records = super::items(authored)?;
-    let vise = &authored["vise"];
-    let scoped = records.iter().any(|record| record["appliesTo"].is_array());
-    let value = if scoped_fixtures() && (scoped || vise_complete(vise)) {
-        let items = records
-            .iter()
-            .map(|record| {
-                let mut item = json!({});
-                for field in [
-                    "id",
-                    "kind",
-                    "center",
-                    "size",
-                    "height",
-                    "zMin",
-                    "zMax",
-                    "appliesTo",
-                ] {
-                    if let Some(value) = record.get(field).filter(|value| !value.is_null()) {
-                        item[field] = value.clone();
-                    }
-                }
-                item
-            })
-            .collect::<Vec<_>>();
-        let vise = vise_complete(vise).then(|| {
-            let mut native = json!({
-                "gripDepth":vise["gripDepth"],
-                "jawWidth":vise["jawWidth"],
-                "axis":vise["axis"].as_str().unwrap_or("X"),
-            });
-            if let Some(thickness) = vise.get("jawThickness") {
-                native["jawThickness"] = thickness.clone();
-            }
-            native
-        });
-        json!({"vise":vise,"items":items})
-    } else {
-        json!(model_boxes)
-    };
-    serde_json::from_value(value).map_err(|error| format!("fixtures: {error}"))
 }
 
 pub(super) fn operation_targets() -> bool {

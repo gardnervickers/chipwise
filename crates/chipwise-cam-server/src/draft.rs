@@ -10,8 +10,8 @@ mod compat;
 mod tests;
 
 use chipwise_cam::{
-    Bounds, Coolant, Fixture, FixtureKind, Job, Operation, Origin, OriginXY, OriginZ, Part,
-    Planned, Reference, Setup, Stock, cutting,
+    Bounds, Coolant, Fixtures, Job, Operation, Origin, OriginXY, OriginZ, Part, Planned, Reference,
+    Setup, Stock, cutting,
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -124,27 +124,8 @@ impl Draft {
         }
         let primary = job.setups.first().cloned().unwrap_or_default();
         let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &primary)?;
-        let model_fixtures = native_fixtures(&self.fixtures, &frame)?;
-        job.fixtures = compat::fixtures(&self.fixtures, model_fixtures)?;
-        if !compat::scoped_fixtures()
-            && let Some(clamp_top) = items(&self.fixtures)?.iter().try_fold(
-                None::<f64>,
-                |top, fixture| -> Result<Option<f64>, String> {
-                    if fixture["kind"] != "clamp" && fixture["kind"] != "box" {
-                        return Ok(top);
-                    }
-                    let (_, z_max) = fixture_height(fixture, &frame)?;
-                    Ok(Some(top.map_or(z_max, |top| top.max(z_max))))
-                },
-            )?
-        {
-            job.post_options.safe_z_mm = Some(
-                job.post_options
-                    .safe_z_mm
-                    .unwrap_or(f64::NEG_INFINITY)
-                    .max(clamp_top + 5.),
-            );
-        }
+        job.fixtures = native_fixtures(&self.fixtures)?;
+        job.fixtures.validate_for_setup(part.bbox, &frame)?;
 
         if settings["tools"]["restrict"] == true {
             let available = cutting::default_library();
@@ -280,8 +261,11 @@ impl Draft {
                 json!({})
             }
             "fixtures" => {
-                self.fixtures = body.clone();
-                self.prepare(part)?;
+                let previous = std::mem::replace(&mut self.fixtures, body.clone());
+                if let Err(reason) = self.prepare(part) {
+                    self.fixtures = previous;
+                    return Err(reason);
+                }
                 json!({})
             }
             "add" => {
@@ -628,18 +612,6 @@ impl Draft {
                 "simulation.tolerance",
                 "Configurable simulation tolerance",
             ),
-            (
-                !self.fixtures["vise"].is_null() && !compat::scoped_fixtures(),
-                "fixtures.vise",
-                "Vise grip depth and jaw geometry",
-            ),
-            (
-                items(&self.fixtures)
-                    .is_ok_and(|items| items.iter().any(|fixture| fixture["appliesTo"].is_array()))
-                    && !compat::scoped_fixtures(),
-                "fixtures",
-                "Operation-specific fixture scopes",
-            ),
         ];
         for (active, field, label) in rules {
             if active {
@@ -650,10 +622,7 @@ impl Draft {
                 });
             }
         }
-        if compat::scoped_fixtures()
-            && !self.fixtures["vise"].is_null()
-            && !compat::vise_complete(&self.fixtures["vise"])
-        {
+        if !self.fixtures["vise"].is_null() && !vise_complete(&self.fixtures["vise"]) {
             limitations.push(Limitation {
                 text: "Enter both the vise grip depth and the jaw width.".into(),
                 field: "fixtures.vise".into(),
@@ -926,101 +895,57 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
     })
 }
 
-fn items(fixtures: &Value) -> Result<&[Value], String> {
-    fixtures["items"]
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or_else(|| "fixtures.items must be an array".into())
+fn vise_complete(vise: &Value) -> bool {
+    vise["gripDepth"].is_number() && vise["jawWidth"].is_number()
 }
 
-fn fixture_height(
-    fixture: &Value,
-    frame: &chipwise_cam::plan::SetupCoordinates,
-) -> Result<(f64, f64), String> {
-    let z_min = optional_number(fixture, "zMin")?;
-    let z_max = optional_number(fixture, "zMax")?;
-    let height = optional_number(fixture, "height")?;
-    match (z_min, z_max, height) {
-        (Some(min), Some(max), _) if min < max => Ok((min, max)),
-        (None, None, Some(height)) if height > 0. => {
-            let base = frame.stock.max[2];
-            Ok((base, base + height))
+fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
+    let mut native = authored.clone();
+    object(&native, "fixtures")?;
+    let records = native["items"]
+        .as_array_mut()
+        .ok_or("fixtures.items must be an array")?;
+    for record in records {
+        object(record, "fixture")?;
+        if !["clamp", "keepout", "box"].contains(&string(&record["kind"], "fixture.kind")?) {
+            return Err("fixture kind must be clamp, keepout or box".into());
         }
-        (None, None, None) => Ok((frame.stock.min[2], frame.stock.max[2])),
-        _ => Err("fixture needs positive height or an ordered Z range".into()),
+        // Clearing an optional control sends null. Treat it like an absent field.
+        if record["appliesTo"].is_null() {
+            record
+                .as_object_mut()
+                .expect("fixture object")
+                .remove("appliesTo");
+        }
     }
-}
-
-fn native_fixtures(
-    fixtures: &Value,
-    frame: &chipwise_cam::plan::SetupCoordinates,
-) -> Result<Vec<Fixture>, String> {
-    let records = items(fixtures)?;
-    if records.len() > 256 {
-        return Err("at most 256 fixture items are supported".into());
-    }
-    if let Some(vise) = fixtures.get("vise").filter(|vise| !vise.is_null()) {
+    if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
         object(vise, "vise")?;
-        for field in ["gripDepth", "jawWidth"] {
-            if optional_number(vise, field)?.is_some_and(|value| value <= 0.) {
-                return Err(format!("vise.{field} must be positive"));
+        for field in ["gripDepth", "jawWidth", "jawThickness"] {
+            if optional_number(vise, field)?.is_some_and(|value| !(0.0001..=1e6).contains(&value)) {
+                return Err(format!("vise.{field} must be positive millimetres"));
             }
         }
-        if optional_text(vise, "axis")?.is_some_and(|axis| !["X", "Y"].contains(&axis)) {
+        if optional_text(vise, "axis")?.is_some_and(|axis| !["X", "Y", "x", "y"].contains(&axis)) {
             return Err("vise.axis must be X or Y".into());
         }
-    }
-    let model = |point: [f64; 3]| -> [f64; 3] {
-        std::array::from_fn(|axis| {
-            frame.origin_model[axis]
-                + (0..3)
-                    .map(|j| frame.rotation[j][axis] * point[j])
-                    .sum::<f64>()
-        })
-    };
-    let mut ids = BTreeSet::new();
-    let mut result = Vec::new();
-    for fixture in records {
-        let id = string(&fixture["id"], "fixture.id")?;
-        if !ids.insert(id) {
-            return Err(format!("duplicate fixture ID {id:?}"));
-        }
-        let kind = match string(&fixture["kind"], "fixture.kind")? {
-            "clamp" => FixtureKind::Clamp,
-            "keepout" => FixtureKind::Keepout,
-            "box" => FixtureKind::Vise,
-            _ => return Err("fixture kind must be clamp, keepout or box".into()),
-        };
-        let [x, y] = array_numbers(&fixture["center"], "fixture.center")?;
-        let [width, length] = array_numbers(&fixture["size"], "fixture.size")?;
-        if width <= 0. || length <= 0. {
-            return Err("fixture sizes must be positive".into());
-        }
-        let (base, top) = fixture_height(fixture, frame)?;
-        if let Some(applies) = fixture
-            .get("appliesTo")
-            .filter(|applies| !applies.is_null() && *applies != "all")
-        {
-            let applies = applies
-                .as_array()
-                .ok_or("fixture.appliesTo must be all or an array of operation IDs")?;
-            for op in applies {
-                string(op, "fixture operation ID")?;
+        if vise_complete(vise) {
+            if vise["axis"].is_null() {
+                vise["axis"] = json!("X");
             }
-            if applies.is_empty() {
-                continue;
+            if vise["jawThickness"].is_null() {
+                vise.as_object_mut()
+                    .expect("vise object")
+                    .remove("jawThickness");
             }
+        } else {
+            // Preserve a partially authored vise in Draft so it can be completed.
+            // Readiness blocks export until both dimensions are present.
+            *vise = Value::Null;
         }
-        let a = model([x - width / 2., y - length / 2., base]);
-        let b = model([x + width / 2., y + length / 2., top]);
-        result.push(Fixture {
-            min: std::array::from_fn(|axis| a[axis].min(b[axis])),
-            max: std::array::from_fn(|axis| a[axis].max(b[axis])),
-            label: optional_text(fixture, "name")?.unwrap_or(id).into(),
-            kind,
-        });
     }
-    Ok(result)
+    serde_json::from_value(native)
+        .map(Fixtures::Config)
+        .map_err(|error| format!("fixtures: {error}"))
 }
 
 fn validate_targets(value: &Value) -> Result<Value, String> {
@@ -1267,6 +1192,7 @@ pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
         "linking" => "linking",
         "cutDirection" | "cut_direction" => "cut_direction",
         "clearance" | "clearance_z_mm" => "clearance_z_mm",
+        "floorZ" | "floor_z_mm" => "floor_z_mm",
         "pattern" => "pattern",
         "chamferWidth" | "width_mm" => "width_mm",
         "angle" | "angle_deg" => "angle_deg",
@@ -1321,7 +1247,14 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     );
     let signed = matches!(
         key,
-        "clearance" | "retract" | "passAngle" | "tipOffset" | "retractR"
+        "clearance"
+            | "clearance_z_mm"
+            | "floorZ"
+            | "floor_z_mm"
+            | "retract"
+            | "passAngle"
+            | "tipOffset"
+            | "retractR"
     );
     let numeric = allows_zero
         || signed

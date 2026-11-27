@@ -1,14 +1,11 @@
 //! Translate planned CAM results into the workbench's verification and post views.
 
-use camlib::motion::{Curve, Event, Plane as CamPlane};
-use chipwise_cam::{Planned, SetupProgram};
-use chipwise_gcode::contract::{
-    ArcDirection, Limits, MachineConfig, Plane, PlannedKind, PlannedMotion, PlannedProgram,
-    PlannedToolChange, Severity, Tolerances,
-};
+use camlib::motion::Event;
+use chipwise_cam::{Planned, SetupProgram, verification::ProgramVerification};
+use chipwise_gcode::contract::Severity;
 use chipwise_post::{PostCoolant, PostOptions, PostedProgram, ToolChangePolicy};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, f64::consts::TAU};
+use std::collections::BTreeMap;
 
 use crate::{
     presentation::{self, DiagnosticLabels},
@@ -167,12 +164,15 @@ pub fn post(
         };
         let base = if single { joined.len() } else { 0 };
         collect_sections(setup, &posted, &name, base, &mut sections, &mut line_maps);
-        let verification = prepare_check(
+        let verification = ProgramVerification::new(
             setup,
             &posted,
             &setup_options,
-            &tools,
-            planned.job.tool_library.only_use_these,
+            planned
+                .job
+                .tool_library
+                .only_use_these
+                .then(|| tools.keys().copied().collect()),
         );
         checks.push(json!({
             "id":format!("{}-readback",setup.setup), "status":"pass", "setup":setup.setup, "file":name,
@@ -203,7 +203,8 @@ pub fn post(
                 }
             }
         } else {
-            verification.collect(
+            collect_post_checks(
+                &verification,
                 &posted.text,
                 &name,
                 &setup.setup,
@@ -241,7 +242,14 @@ pub fn post(
         let name = format!("{stem}.{extension}");
         let program = joined.join("\n") + "\n";
         if let Some(combined) = combined {
-            combined.collect(&program, &name, "combined", &mut checks, &mut blockers);
+            collect_post_checks(
+                &combined,
+                &program,
+                &name,
+                "combined",
+                &mut checks,
+                &mut blockers,
+            );
         }
         file_infos.push(file_info(
             &name,
@@ -563,222 +571,40 @@ fn tool_comments(tools: &BTreeMap<u32, Value>) -> BTreeMap<u32, String> {
         .collect()
 }
 
-fn prepare_check(
-    setup: &SetupProgram,
-    posted: &PostedProgram,
-    options: &PostOptions,
-    tools: &BTreeMap<u32, Value>,
-    restricted: bool,
-) -> ProgramVerification {
-    let mut machine = MachineConfig {
-        initial_machine_xyz: setup.program.initial_position_mm,
-        ..MachineConfig::default()
-    };
-    let mut intended = PlannedProgram {
-        start_work: Some(setup.program.initial_position_mm),
-        work_offset: options
-            .work_offset
-            .map_or_else(|| setup.work_offset.clone(), |offset| offset.code().into()),
-        ..PlannedProgram::default()
-    };
-    let mut rpm = 0.;
-    let mut tool = None;
-    let mut motions = 0;
-    let mut changes = posted.tool_changes.iter().peekable();
-    for event in &setup.program.events {
-        match event {
-            Event::Motion { motion } => {
-                let source_line = posted.motion_lines.get(motions);
-                motions += 1;
-                let (kind, center, plane, direction, turns) = match &motion.curve {
-                    Curve::Line { start, end } => {
-                        let distance = (start[0] - end[0])
-                            .hypot(start[1] - end[1])
-                            .hypot(start[2] - end[2]);
-                        // Controller interpretation drops a block whose decoded endpoint
-                        // exactly equals its start. The native readback has also checked
-                        // the line's feed and the displacement against the plan.
-                        if source_line.is_some_and(|line| line.stationary)
-                            && distance <= setup.program.machine.tolerance_mm
-                        {
-                            continue;
-                        }
-                        let kind = if motion.feed_mm_min.is_none() {
-                            PlannedKind::Rapid
-                        } else {
-                            PlannedKind::Feed
-                        };
-                        (kind, None, None, None, 1)
-                    }
-                    Curve::Arc {
-                        center,
-                        plane,
-                        sweep_rad,
-                        ..
-                    }
-                    | Curve::Helix {
-                        center,
-                        plane,
-                        sweep_rad,
-                        ..
-                    } => {
-                        let plane = match plane {
-                            CamPlane::Xy => Plane::Xy,
-                            CamPlane::Xz => Plane::Zx,
-                            CamPlane::Yz => Plane::Yz,
-                        };
-                        let direction = if *sweep_rad > 0. {
-                            ArcDirection::Ccw
-                        } else {
-                            ArcDirection::Cw
-                        };
-                        let turns = (sweep_rad.abs() / TAU - 1e-10).ceil().max(1.) as u32;
-                        (
-                            PlannedKind::Arc,
-                            Some(*center),
-                            Some(plane),
-                            Some(direction),
-                            turns,
-                        )
-                    }
-                };
-                intended.motions.push(PlannedMotion {
-                    kind,
-                    end: motion.curve.end(),
-                    center,
-                    plane,
-                    direction,
-                    turns,
-                    feed_mm_min: motion.feed_mm_min,
-                    rpm: Some(rpm),
-                    tool,
-                    op_id: Some(motion.operation.clone()),
-                    work_offset: None,
-                });
-            }
-            Event::ToolChange {
-                number,
-                position_after_mm,
-                ..
-            } => {
-                tool = Some(*number);
-                if options.tool_change_policy == ToolChangePolicy::Preloaded {
-                    machine.initial_tool = tool;
-                } else if changes.peek().is_some_and(|change| {
-                    change.number == *number && change.before_motion == motions
-                }) {
-                    let change = changes.next().expect("checked posted tool change");
-                    machine
-                        .tool_change_xyz_by_line
-                        .insert(change.line, *position_after_mm);
-                    intended.tool_changes.push(PlannedToolChange {
-                        before_motion: intended.motions.len(),
-                        tool: *number,
-                        position_after_work: Some(*position_after_mm),
-                    });
-                }
-            }
-            Event::Spindle { rpm: speed, .. } => rpm = *speed,
-            _ => {}
+pub(crate) fn collect_post_checks(
+    verification: &ProgramVerification,
+    source: &str,
+    name: &str,
+    setup: &str,
+    checks: &mut Vec<Value>,
+    blockers: &mut Vec<String>,
+) {
+    let report = verification.verify(source);
+    for (index, finding) in report.findings.into_iter().flatten().enumerate() {
+        let failed = finding.severity == Severity::Error;
+        if failed {
+            blockers.push(format!("Setup {setup}: {}", finding.message));
         }
+        checks.push(json!({
+            "id":format!("{setup}-{}-{index}",finding.code),
+            "status":if failed {"fail"} else {"note"}, "text":finding.message, "code":finding.code,
+            "file":name, "line":finding.line, "xyz":finding.xyz,
+            "setup":setup, "source":"chipwise-gcode",
+        }));
     }
-    let limits = Limits {
-        rpm_min: Some(setup.program.machine.min_spindle_rpm),
-        rpm_max: Some(setup.program.machine.max_spindle_rpm),
-        max_feed_mm_min: Some(setup.program.machine.max_feed_mm_min),
-        allowed_tools: restricted.then(|| tools.keys().copied().collect()),
-        require_coolant_while_cutting: matches!(
-            options.coolant,
-            Some(PostCoolant::Flood | PostCoolant::Mist)
-        ) || (options.coolant == Some(PostCoolant::Air)
-            && options.air_via_m7),
-        safe_z_mm: options.safe_z_mm,
-        ..Limits::default()
-    };
-    let tolerances = Tolerances {
-        position_mm: setup.program.machine.tolerance_mm,
-        chord_mm: setup.program.machine.tolerance_mm,
-        ..Tolerances::default()
-    };
-    ProgramVerification {
-        machine,
-        limits,
-        intended,
-        tolerances,
-    }
-}
-
-struct ProgramVerification {
-    machine: MachineConfig,
-    limits: Limits,
-    intended: PlannedProgram,
-    tolerances: Tolerances,
-}
-
-impl ProgramVerification {
-    fn append(&mut self, mut next: Self, line_offset: usize) {
-        let motion_offset = self.intended.motions.len();
-        self.machine.tool_change_xyz_by_line.extend(
-            next.machine
-                .tool_change_xyz_by_line
-                .into_iter()
-                .map(|(line, position)| (line_offset + line, position)),
-        );
-        for motion in &mut next.intended.motions {
-            motion
-                .work_offset
-                .get_or_insert_with(|| next.intended.work_offset.clone());
-        }
-        for change in &mut next.intended.tool_changes {
-            change.before_motion += motion_offset;
-        }
-        self.intended.motions.extend(next.intended.motions);
-        self.intended
-            .tool_changes
-            .extend(next.intended.tool_changes);
-    }
-
-    fn collect(
-        &self,
-        source: &str,
-        name: &str,
-        setup: &str,
-        checks: &mut Vec<Value>,
-        blockers: &mut Vec<String>,
-    ) {
-        let report = chipwise_gcode::verify(
-            source,
-            &self.machine,
-            &self.limits,
-            Some(&self.intended),
-            &self.tolerances,
-        );
-        for (index, finding) in report.findings.into_iter().flatten().enumerate() {
-            let failed = finding.severity == Severity::Error;
-            if failed {
-                blockers.push(format!("Setup {setup}: {}", finding.message));
-            }
-            checks.push(json!({
-                "id":format!("{setup}-{}-{index}",finding.code),
-                "status":if failed {"fail"} else {"note"}, "text":finding.message, "code":finding.code,
-                "file":name, "line":finding.line, "xyz":finding.xyz,
-                "setup":setup, "source":"chipwise-gcode",
-            }));
-        }
-        if let Some(comparison) = report.comparison {
-            let text = if let Some(divergence) = &comparison.first_divergence {
-                blockers.push(format!("Setup {setup}: {}", divergence.message));
-                divergence.message.clone()
-            } else {
-                "LinuxCNC readback matches the planned motion, feeds, spindle and tools".into()
-            };
-            checks.push(json!({
-                "id":format!("{setup}-comparison"), "source":"chipwise-gcode",
-                "status":if comparison.matches {"pass"} else {"fail"}, "text":text,
-                "file":name, "line":comparison.first_divergence.as_ref().and_then(|d| d.line),
-                "setup":setup, "evidence":comparison,
-            }));
-        }
+    if let Some(comparison) = report.comparison {
+        let text = if let Some(divergence) = &comparison.first_divergence {
+            blockers.push(format!("Setup {setup}: {}", divergence.message));
+            divergence.message.clone()
+        } else {
+            "LinuxCNC readback matches the planned motion, feeds, spindle and tools".into()
+        };
+        checks.push(json!({
+            "id":format!("{setup}-comparison"), "source":"chipwise-gcode",
+            "status":if comparison.matches {"pass"} else {"fail"}, "text":text,
+            "file":name, "line":comparison.first_divergence.as_ref().and_then(|d| d.line),
+            "setup":setup, "evidence":comparison,
+        }));
     }
 }
 
@@ -817,6 +643,9 @@ pub fn setup_sheet(
     }
     for setup in job["setups"].as_array_mut().into_iter().flatten() {
         omit_null(setup, "fixture");
+        if let Some(vise) = setup.pointer_mut("/fixtures/vise") {
+            omit_null(vise, "axis");
+        }
         for op in setup["ops"].as_array_mut().into_iter().flatten() {
             omit_null(op, "reason");
         }

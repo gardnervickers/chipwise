@@ -1,4 +1,8 @@
-use crate::{SetupProgram, job, timing};
+use crate::{
+    SetupProgram, fixtures, job,
+    problems::{defer_operation, detail, problem},
+    timing,
+};
 use camlib::{
     limits::LinkGuard,
     material::{Assessment, Options as MaterialOptions, SurfaceEnclosure, SurfaceTarget},
@@ -9,7 +13,8 @@ use camlib::{
     stream::{DEFAULT_FRAME_LIMIT, StreamManifest, StreamProducer},
     stream_verification::{Binding, Check},
     surface::SurfaceMesh,
-    verification::{Finding, FindingKind, Status, ToolPart},
+    tool::PreparedAssembly,
+    verification::{Finding, FindingKind, PreparedScene, Scene, Status, ToolPart},
 };
 use chipwise_post::{OperationRange, Program};
 use serde_json::{Value, json};
@@ -50,6 +55,16 @@ pub(crate) fn run(
 
     for (index, operation) in manifest.operations.iter().enumerate() {
         let start = producer.completed();
+        let scoped: Vec<_> = fixtures::applicable(setup, operation.id()).collect();
+        let scene = if scoped.is_empty() {
+            None
+        } else {
+            let scene: Scene = serde_json::from_value(fixtures::scene(
+                scoped.iter().map(|f| &f["body"]).collect(),
+            ))
+            .map_err(|e| e.to_string())?;
+            Some(scene.prepare(Default::default())?)
+        };
         let mut attempt = Attempt::default();
         let mut checkpoint = None;
         let outcome = if let Some(cached_events) = prefix.and_then(|(result, length)| {
@@ -64,6 +79,7 @@ pub(crate) fn run(
                 &mut producer,
                 &manifest,
                 &binding,
+                scene.as_ref(),
                 &cancel,
                 active_tool,
             );
@@ -81,6 +97,7 @@ pub(crate) fn run(
                 &mut producer,
                 &manifest,
                 &binding,
+                scene.as_ref(),
                 &cancel,
                 active_tool,
             )
@@ -120,21 +137,48 @@ pub(crate) fn run(
                     DEFAULT_FRAME_LIMIT,
                 )?;
                 if attempt.problems.is_empty() {
-                    let kind = if reason.contains("avoid") || reason.contains("limits") {
-                        "fixture"
-                    } else if reason.contains("holder") || reason.contains("shank") {
-                        "holder"
+                    let contact = if reason.contains("avoid")
+                        || (!scoped.is_empty() && reason.contains("limits"))
+                    {
+                        Some(("fixture", "tool"))
+                    } else if reason.contains("holder") {
+                        Some(("holder", "holder"))
+                    } else if reason.contains("shank") {
+                        Some(("holder", "shank"))
                     } else if reason.contains("gouge") {
-                        "gouge"
+                        Some(("gouge", "cutter"))
+                    } else if reason.contains("collision") {
+                        Some(("collision", "tool"))
                     } else {
-                        "collision"
+                        None
                     };
-                    if kind != "collision" || reason.contains("collision") {
-                        problems.push(problem(kind, operation.id(), None, None, None, &reason));
+                    if let Some((kind, tool_part)) = contact {
+                        let mut issue = problem(kind, operation.id(), None, None, None, &reason);
+                        issue["what"] = json!(tool_part);
+                        if kind == "fixture" {
+                            let labels: Vec<_> = scoped
+                                .iter()
+                                .filter_map(|fixture| fixture["label"].as_str())
+                                .collect();
+                            issue["with"] = json!(if labels.is_empty() {
+                                "avoid area".into()
+                            } else {
+                                labels.join(", ")
+                            });
+                        } else if kind == "gouge" {
+                            issue["with"] = json!("part");
+                        }
+                        defer_operation(&mut issue);
+                        attempt.problems.push(issue);
+                    }
+                }
+                for issue in &mut attempt.problems {
+                    if issue["moveIndex"].is_number() {
+                        issue["attemptedMoveIndex"] = issue["moveIndex"].take();
                     }
                 }
                 problems.extend(attempt.problems);
-                outcomes.push((operation.id().into(), ("refused", Some(reason))));
+                outcomes.push((operation.id().into(), ("refused", Some(detail(&reason)))));
             }
         }
     }
@@ -143,10 +187,16 @@ pub(crate) fn run(
         if let Some(label) = issue
             .get("object_id")
             .and_then(Value::as_str)
-            .and_then(|id| setup["fixture_labels"].get(id))
-            .and_then(Value::as_str)
+            .and_then(|id| {
+                setup["fixtures"]
+                    .as_array()?
+                    .iter()
+                    .find(|item| item["body"]["id"] == id)
+            })
+            .and_then(|item| item["label"].as_str())
         {
             issue["object_label"] = json!(label);
+            issue["with"] = json!(label);
             issue["message"] = json!(format!(
                 "{label}: {}",
                 issue["message"].as_str().unwrap_or("fixture contact")
@@ -159,12 +209,14 @@ pub(crate) fn run(
         surface,
         timeline,
         problems,
+        !motions.is_empty(),
     );
     let program = (!motions.is_empty()).then(|| SetupProgram {
         setup: job.setup.clone(),
         work_offset,
         motions,
         operations: operations.clone(),
+        posted: None,
         program: Program {
             initial_position_mm: initial_position,
             machine: job.machine.clone(),
@@ -208,6 +260,7 @@ impl Attempt {
         producer: &mut StreamProducer,
         manifest: &StreamManifest,
         binding: &Binding,
+        scene: Option<&PreparedScene>,
         cancel: &AtomicBool,
         active_tool: Option<&str>,
     ) -> Result<(), String> {
@@ -230,6 +283,7 @@ impl Attempt {
                 .ok_or("motion ID overflow")?,
             cancel,
         )?;
+        let assembly = scene.map(|_| tool.prepare()).transpose()?;
         let guard = LinkGuard::new(operation.limits(), tool, manifest.sweep.tolerance_mm)?;
         self.events.extend(operation_plan.prefix_events());
         self.events.extend(operation_plan.take_events());
@@ -239,7 +293,14 @@ impl Attempt {
                 producer.stock()?,
                 operation.declares_retract_feed(),
             );
-            self.record_motion(motion, producer, binding, guard.as_ref(), cancel)?;
+            self.record_motion(
+                motion,
+                producer,
+                binding,
+                guard.as_ref(),
+                scene.zip(assembly.as_ref()),
+                cancel,
+            )?;
             self.events.extend(operation_plan.take_events());
         }
         operation_plan.finish_report(cancel)?;
@@ -255,6 +316,7 @@ impl Attempt {
         producer: &mut StreamProducer,
         manifest: &StreamManifest,
         binding: &Binding,
+        scene: Option<&PreparedScene>,
         cancel: &AtomicBool,
         active_tool: Option<&str>,
     ) -> Result<(), String> {
@@ -267,9 +329,17 @@ impl Attempt {
             .find(|tool| tool.id == operation.tool())
             .ok_or("operation tool missing")?;
         let guard = LinkGuard::new(operation.limits(), tool, manifest.sweep.tolerance_mm)?;
+        let assembly = scene.map(|_| tool.prepare()).transpose()?;
         for event in events {
             if let Event::Motion { motion } = event {
-                self.record_motion(motion.clone(), producer, binding, guard.as_ref(), cancel)?;
+                self.record_motion(
+                    motion.clone(),
+                    producer,
+                    binding,
+                    guard.as_ref(),
+                    scene.zip(assembly.as_ref()),
+                    cancel,
+                )?;
             } else {
                 self.events.push(event.clone());
             }
@@ -283,23 +353,40 @@ impl Attempt {
         producer: &mut StreamProducer,
         binding: &Binding,
         guard: Option<&LinkGuard>,
+        fixture_check: Option<(&PreparedScene, &PreparedAssembly)>,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
         if producer.completed() >= MAX_MOTIONS {
             return Err("setup exceeded the maximum checked motion count".into());
         }
-        if let Some(guard) = guard {
-            if let Err(reason) = guard.check(&motion) {
-                self.problems.push(problem(
-                    "fixture",
-                    &motion.operation,
-                    Some(motion.id),
-                    Some(motion.curve.end()),
-                    None,
-                    &reason,
-                ));
-                return Err(reason);
+        if let Some((scene, assembly)) = fixture_check {
+            let report = scene.verify_motion(assembly, &motion, cancel)?;
+            if report.status != Status::Clear {
+                for finding in report.findings {
+                    self.add_finding(&finding, &motion, None);
+                }
+                if report.status == Status::Violation {
+                    return Err(format!("fixture contact at motion {}", motion.id));
+                }
+                self.uncertain = true;
             }
+        }
+        if let Some(guard) = guard
+            && let Err(reason) = guard.check(&motion)
+        {
+            let mut issue = problem(
+                "fixture",
+                &motion.operation,
+                Some(motion.id),
+                Some(motion.curve.end()),
+                None,
+                &reason,
+            );
+            issue["what"] = json!("cutter");
+            issue["with"] = json!("avoid area");
+            defer_operation(&mut issue);
+            self.problems.push(issue);
+            return Err(reason);
         }
         let (_, report, delta) =
             producer.push_recorded_motion(motion.clone(), None, DEFAULT_FRAME_LIMIT, cancel)?;
@@ -351,14 +438,16 @@ impl Attempt {
             }
         }
         if self.problems.is_empty() {
-            self.problems.push(problem(
+            let mut issue = problem(
                 "collision",
                 &motion.operation,
                 Some(motion.id),
                 Some(motion.curve.end()),
                 None,
                 "stock or fixture contact proof exhausted its search budget",
-            ));
+            );
+            defer_operation(&mut issue);
+            self.problems.push(issue);
         }
     }
 
@@ -382,6 +471,10 @@ impl Attempt {
                 "rapid_into_stock"
             }
             FindingKind::StockContact if noncutter => "holder",
+            FindingKind::MachineTravel
+            | FindingKind::FeedLimit
+            | FindingKind::NormalAccelerationLimit
+            | FindingKind::AxisFeedLimit => "limit",
             _ => "collision",
         };
         let body = match finding.kind {
@@ -406,22 +499,27 @@ impl Attempt {
             &finding.detail,
         );
         issue["status"] = json!(finding.status);
+        issue["what"] = json!(match finding.part {
+            Some(ToolPart::Holder) => "holder",
+            Some(ToolPart::Shank) => "shank",
+            Some(ToolPart::Neck) => "neck",
+            Some(ToolPart::Cutter)
+                if motion.kind.is_rapid() && finding.kind == FindingKind::StockContact =>
+                "rapid into stock",
+            _ => "cutter",
+        });
+        issue["with"] = json!(finding.object_id);
+        if matches!(
+            finding.kind,
+            FindingKind::Gouge | FindingKind::FixtureContact | FindingKind::StockContact
+        ) {
+            defer_operation(&mut issue);
+        }
         issue["object_id"] = json!(finding.object_id);
         issue["tool_part"] = json!(finding.part);
         issue["contact_body"] = json!(body);
         self.problems.push(issue);
     }
-}
-
-fn problem(
-    kind: &str,
-    id: &str,
-    motion: Option<u64>,
-    xyz: Option<[f64; 3]>,
-    depth: Option<f64>,
-    reason: &str,
-) -> Value {
-    json!({"kind":kind, "op_id":id, "move_index":motion, "xyz":xyz, "depth_mm":depth, "message":reason})
 }
 
 pub(crate) fn uncut(
@@ -444,6 +542,7 @@ pub(crate) fn uncut(
         surface,
         Vec::new(),
         Vec::new(),
+        false,
     ))
 }
 
@@ -460,6 +559,7 @@ struct SimulationInput {
     surface: Result<SurfaceMesh, String>,
     timeline: Vec<u64>,
     problems: Vec<Value>,
+    has_program: bool,
 }
 
 impl Simulation {
@@ -469,6 +569,7 @@ impl Simulation {
         surface: Result<SurfaceMesh, String>,
         timeline: Vec<u64>,
         problems: Vec<Value>,
+        has_program: bool,
     ) -> Self {
         Self {
             report: OnceLock::new(),
@@ -478,6 +579,7 @@ impl Simulation {
                 surface,
                 timeline,
                 problems,
+                has_program,
             })),
         }
     }
@@ -497,6 +599,7 @@ impl Simulation {
                 input.surface,
                 input.timeline,
                 input.problems,
+                input.has_program,
                 &AtomicBool::new(false),
             )
         })
@@ -509,6 +612,7 @@ fn stock_summary(
     surface: Result<SurfaceMesh, String>,
     timeline: Vec<u64>,
     mut problems: Vec<Value>,
+    has_program: bool,
     cancel: &AtomicBool,
 ) -> Value {
     let spec = stock.spec();
@@ -572,7 +676,7 @@ fn stock_summary(
                 }
                 if matches!(finding.residual, Assessment::DefiniteExcess) {
                     problems.push(problem(
-                        "leftover",
+                        "left",
                         "",
                         None,
                         Some(xyz),
@@ -589,7 +693,7 @@ fn stock_summary(
                     "stock is below the part mesh target surface",
                 ),
                 (
-                    "leftover",
+                    "left",
                     report.residual.definite_cells,
                     "stock remains above the part mesh target surface",
                 ),
@@ -602,19 +706,39 @@ fn stock_summary(
                     problems.push(problem(kind, "", None, None, None, message));
                 }
             }
+            if !report.complete {
+                problems.push(part_comparison_problem(
+                    "Part comparison did not finish",
+                    has_program,
+                ));
+            }
             json!({
                 "status":if report.complete {"compared"} else {"partial"}, "removed_mm3":removed,
                 "residual":report.residual,"gouge":report.gouge,
                 "tolerance_mm":report.comparison_tolerance_mm,
             })
         }
-        Err(reason) => json!({"status":"unavailable", "removed_mm3": removed, "reason":reason}),
+        Err(reason) => {
+            problems.push(part_comparison_problem(
+                &format!("Part comparison unavailable: {reason}"),
+                has_program,
+            ));
+            json!({"status":"unavailable", "removed_mm3": removed, "reason":reason})
+        }
     };
     json!({
         "setup":setup, "stock":{"min":spec.min_mm, "max":spec.max_mm,
             "width":width, "height":height, "heights_mm":heights},
         "removed_material_timeline":timeline, "problems":problems, "leftover":leftover,
     })
+}
+
+fn part_comparison_problem(reason: &str, has_program: bool) -> Value {
+    let mut issue = problem("limit", "", None, None, None, reason);
+    issue["severity"] = json!(if has_program { "error" } else { "note" });
+    issue["what"] = json!("stock comparison");
+    issue["with"] = json!("part");
+    issue
 }
 
 #[cfg(test)]
@@ -624,6 +748,7 @@ mod tests {
         motion::{Curve, MoveKind},
         stock_contact,
         tool::{Cutter, CutterShape, HolderSection, ToolAssembly},
+        verification::Witness,
     };
 
     #[test]
@@ -709,5 +834,79 @@ mod tests {
             "{:?}",
             attempt.problems
         );
+    }
+
+    #[test]
+    fn attributable_contact_errors_offer_a_replan_with_the_operation_deferred() {
+        let cases = [
+            (
+                FindingKind::Gouge,
+                ToolPart::Cutter,
+                MoveKind::Cut,
+                "gouge",
+                "cutter",
+            ),
+            (
+                FindingKind::FixtureContact,
+                ToolPart::Cutter,
+                MoveKind::Plunge,
+                "fixture",
+                "cutter",
+            ),
+            (
+                FindingKind::StockContact,
+                ToolPart::Holder,
+                MoveKind::Cut,
+                "holder",
+                "holder",
+            ),
+            (
+                FindingKind::StockContact,
+                ToolPart::Cutter,
+                MoveKind::Rapid,
+                "rapid_into_stock",
+                "rapid into stock",
+            ),
+        ];
+        for (kind, part, move_kind, expected_kind, expected_part) in cases {
+            let motion = Motion {
+                id: 3,
+                operation: "test-op".into(),
+                tool: "test-tool".into(),
+                kind: move_kind,
+                curve: Curve::Line {
+                    start: [0., 0., 3.],
+                    end: [0., 0., -0.3333333],
+                },
+                feed_mm_min: None,
+            };
+            let finding = Finding {
+                status: Status::Violation,
+                kind,
+                object_id: "obstruction".into(),
+                part: Some(part),
+                holder_section: None,
+                fraction_interval: [0., 1.],
+                witness: Some(Witness {
+                    fraction: 1.,
+                    tip_mm: motion.curve.end(),
+                    section_height_mm: None,
+                    margin_lower_mm: 0.1111111,
+                }),
+                detail: "Contact at Z -0.3333333, overlap 0.1111111 mm.".into(),
+            };
+            let mut attempt = Attempt::default();
+            attempt.add_finding(&finding, &motion, None);
+            let issue = &attempt.problems[0];
+            assert_eq!(issue["kind"], expected_kind);
+            assert_eq!(issue["what"], expected_part);
+            assert_eq!(
+                issue["fix"]["patch"],
+                json!({"op":"test-op","enabled":false})
+            );
+            assert_eq!(issue["xyz"][2], -0.333);
+            assert_eq!(issue["depth"], 0.111);
+            assert_eq!(issue["message"], "Contact at Z -0.333, overlap 0.111 mm.");
+        }
     }
 }

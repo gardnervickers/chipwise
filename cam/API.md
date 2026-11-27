@@ -25,7 +25,11 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
-A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops`. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions. Status values include `planning`, `generated`, `uncertain`, `refused`, `blocked`, and `noTool`. Each parameter appears as `{value,source,calc,valid,unit,message,suggested}`, with optional values where available. Sources are `calc`, `override`, `job`, and `auto`. Display parameters use whole rpm and mm/min, hundredths of a millimetre for lengths, and tenths of a percent. Calculations and saved edits retain full precision. Readouts include chip load, surface speed, material removal rate, and power when the calculator supplies them. Operation time estimates use the planned distances and programmed rates. Controller acceleration, spindle startup, and operator work are outside the estimate.
+A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops`. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
+
+Status values include `planning`, `generated`, `skipped`, `uncertain`, `refused`, `blocked`, and `noTool`. A hole operation can report `skippedFeatures` with the protected feature IDs, centers, and reasons. It still generates paths for the remaining centers. A group with every center protected has status `skipped`.
+
+Each parameter appears as `{value,source,calc,valid,unit,message,suggested}`, with optional values where available. Sources are `calc`, `override`, `job`, and `auto`. Display parameters use whole rpm and mm/min, hundredths of a millimetre for lengths, and tenths of a percent. Calculations and saved edits retain full precision. Readouts include chip load, surface speed, material removal rate, and power when the calculator supplies them. Operation time estimates use the planned distances and programmed rates. Controller acceleration, spindle startup, and operator work are outside the estimate.
 
 Readiness is `working`, `ready`, or `blocked`. Blockers carry a `kind`, `text`, and a `target` that can point to an operation, field, or verification problem. Notes are grouped by kind with a `count` and `targets` list so clients can display one summary per kind and keep the individual locations. Check post export eligibility as well as readiness before downloading a program.
 
@@ -54,7 +58,12 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 
 Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces`, `allHoleEdges`, or `allOuterTopEdges`. Pass raw values or `{value,source}` in `params`. For example, `{"params":{"feed":2400},"reset":["plunge"]}` replaces the feed and resets plunge on that operation. The server retains failed edits so clients can display the original value and its validation result.
 
-Fixtures are in the first setup's work frame. Use `{id,kind,center:[x,y],size:[sx,sy],height,appliesTo:"all"}` for an above-stock clamp, or use `zMin,zMax` for explicit Z bounds. A keep-out without a height spans the part. The accepted fixture kinds are `clamp`, `keepout`, and `box`. `vise` carries `{gripDepth,jawWidth,axis}`.
+Fixture definitions resolve in each active setup's work frame. The fixture mesh shows the first setup. The accepted item kinds are `clamp`, `keepout`, and `box`. Every item has an `id` and may have a display `name`. `appliesTo` defaults to `"all"` and also accepts an array of operation IDs to limit which toolpaths avoid the box.
+
+- Use `{id,kind,center:[x,y],size:[sx,sy],height}` for a box that starts at stock top. For explicit Z bounds, supply `zMin,zMax` in place of `height`.
+- Box bounds can also use XY `min,max` with height or a Z range, or XYZ `min,max` on their own.
+- Use `{id,kind:"keepout",corner:"-X-Y",size:[sx,sy],depth:"all"}` to anchor a keep-out to the indicated part corner. Corner values are `-X-Y`, `+X-Y`, `-X+Y`, and `+X+Y`. A positive depth in millimetres starts at part top. An omitted depth or `"all"` protects the full stock depth.
+- `vise` carries `{gripDepth,jawWidth,axis,jawThickness?}`, where axis is `X` or `Y` and jaw thickness defaults to 15 mm. The modeled jaws limit side-cutting depth. Tall fixtures raise the applicable clearance and retract heights.
 
 The workbench JSON carries the native `engine` job, workbench settings, fixture definitions and operation edits. Keep the original STEP to reopen the file. `--workspace DIR` additionally persists the authoring revision and draft in `<uuid>.job.json` and the STEP in `<sha256>.step`. An existing job ID can be opened after a restart. Plans and checks are regenerated. History and posted file URLs are scoped to the running server.
 
@@ -74,9 +83,11 @@ The workbench JSON carries the native `engine` job, workbench settings, fixture 
 | `GET /setup-sheet.json` | | Setup sheet render model, `application/json` |
 | `GET /api/materials`, `/api/machines`, `/api/tools`, `/api/posts` | | Picker arrays keyed by `id` with a display `name` |
 
-Verify problems include `id,kind,severity,op,line,moveIndex,xyz,what,with,depth,accepted` when available. Kinds are `collision`, `gouge`, `left`, and `limit`. Move indexes are zero-based and program lines are one-based. Accept records review of a specific note. Errors require a new checked plan. The deviation mesh shows sampled stock heights and is a visualization of the comparison input.
+Verify problems include `id,kind,severity,setup,op,line,moveIndex,attemptedMoveIndex,xyz,what,with,depth,text,accepted,fix` when available. Kinds are `collision`, `fixture`, `holder`, `rapid_into_stock`, `gouge`, `left`, and `limit`. Locations use the display work frame in millimetres. Displayed coordinates and depths have up to three decimal places. Display move indexes are zero-based. Program lines are one-based and refer to the verification reference post. For a specific download, use the post checks and toolpath line map for that file. A finding for a rolled-back motion can carry `attemptedMoveIndex` in the setup's motion sequence.
 
-`problemGroups` collects matching findings in one setup under `{id,setup,kind,severity,text,count,locations}`. Location records carry `problem` (the individual finding ID), `xyz`, and optional `nearestFeature` and `nearestOp` name and ID pairs. These are display associations from recognized feature anchors and nearby cutting paths. They do not assign responsibility for material left. Acceptance and move navigation still use the individual findings. Counts reflect reported witnesses, including sampled locations from the stock comparison.
+When a problem has `fix:{label,patch}`, send the patch fields other than `op` to `PATCH /ops/{op}` at the current revision. A facing gouge can set `params.floor_z_mm`, and an attributed collision can set `enabled:false` to defer the affected operation. Accept records review of a specific current note by its numeric problem ID. Errors require a new checked plan. The deviation mesh shows sampled stock heights.
+
+`problemGroups` collects matching findings in one setup under `{id,setup,kind,severity,text,count,locations}`. Each location carries `problem` (the individual finding ID) and any available `xyz`, `op`, `line`, `moveIndex`, and `attemptedMoveIndex`. Optional `nearestFeature` and `nearestOp` name and ID pairs give display context based on recognized feature anchors and nearby cutting paths. Acceptance and move navigation use the individual findings. Counts reflect reported witnesses, including sampled locations from the stock comparison.
 
 During path generation the swept verifier checks the tool assembly against authored fixture prisms and the evolving stock, including material left in the retained part. The final stock comparison checks the STEP target for gouging and leftover material. Collision findings can include `what` naming the cutter, shank, neck or holder, `with` naming the contact object, and `contactStatus` distinguishing confirmed violations from unresolved contact. This verification uses the stock envelope for tool contacts with the retained part.
 
@@ -88,9 +99,9 @@ The three setup sheet formats use the same [report model](report/README.md). Eac
 
 Set `CHIPWISE_CAM_TIMINGS=1` when starting the server to log STEP parsing, recognition, meshing, setup geometry, feed preparation, each operation, and the final stock comparison in milliseconds. The planner logs reused setups and replayed operations separately. An optimized build with `--features chipwise-cam/profile-planning` also logs CAM kernel spans for the executing planner thread. Use a fresh server process for each cold measurement. Measure from `POST /api/jobs` to `{type:"rev",state:"ready"}` for plan publication and to the `verify` event at 100% for verification completion.
 
-## Field support at the phase-one engine checkpoint
+## Engine status
 
-The API saves the complete authoring payload. Active unsupported machining constraints appear in readiness with the affected field or operation. This table reflects the engine at the E4 base; sibling tracks can extend the native projection as they land.
+The API saves the complete authoring payload. Active unsupported machining constraints appear in readiness with the affected field or operation. This table reflects the integrated E1 workholding and E4 API engine.
 
 | Field | Engine status |
 | --- | --- |
@@ -101,8 +112,10 @@ The API saves the complete authoring payload. Active unsupported machining const
 | `stock.mode:offset/box`, per-side extents | Native rectangular stock. Facing and stock verification operate on the updated bounds. |
 | `stock.mode:cylinder/body` | Shape is saved; exact curved and arbitrary stock removal depends on the engine. |
 | `wcs`, corners/center origin | Native work offset and supported origin combinations. Independent mixed-axis selection, custom coordinates, and mixed stock/part origins need the E3 origin fields. |
-| `fixtures.items` | Global physical boxes and toolpath avoidance, with fixture findings based on swept geometry. |
-| `fixtures.items[].appliesTo`, `vise` | Saved scope and vise settings. Per-operation scope and full vise-depth machining behavior depend on E1. |
+| `fixtures.items`, `items[].appliesTo` | Native physical boxes, scoped avoidance, and swept collision checks. Facing and roughing allow for the cutter, shank, and holder at reachable fixture heights. Fixture edits replan setups whose resolved workholding changed. |
+| `fixtures.items[].corner/depth` | Native part-corner keep-outs. Protected hole centers are deferred individually so their groups can cut the remaining centers. |
+| `fixtures.vise` | Native jaw geometry with default thickness, automatic clearance, and a lower bound on side cuts from grip depth. |
+| `verify.problems`, `verify.problemGroups`, `verify/problems/{pid}/accept` | Native severity, grouped findings with individual locations, depth, and repair patches when available. Review notes can be accepted. Posted LinuxCNC motion is checked against the plan. |
 | `tools.restrict/allowed` | Native restricted tool library, with stable library IDs or T-number aliases. |
 | `tools.shortestStickout/maxStickout` | Saved. Native tool geometry and reach checks still apply. Per-op stickout optimization and max-stickout policy depend on E3. |
 | `prefs.pocketRoughing`, `maxEngagementPct`, `finishAllowance`, `cutDirection`, `autoChamfer`, `plasticFinish` | Saved. Native allowances and roughing strategy edits are usable where the selected operation implements them. Job-wide propagation and geometry strategies depend on E2/E3. |

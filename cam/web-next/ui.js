@@ -78,6 +78,7 @@ export function opState(op, pending) {
   if (Object.values(op.params || {}).some((param) => param?.valid === false)) return ['Problem','bad','Invalid field'];
   return ({
     generated:['OK','ok','generated'], uncertain:['Note','warn',op.reason || 'uncertain'],
+    skipped:['Skipped','warn',op.reason || 'Protected by a keep-out'],
     noTool:['No tool','bad',op.reason || 'No available tool'], refused:['Refused','bad',op.reason || 'Planning refused'],
     blocked:['Problem','bad',op.reason || 'Blocked'],
   })[op.status] || [titleCase(op.status),'off',op.reason || ''];
@@ -91,6 +92,12 @@ export function featureTargets(feature) {
   if (feature.kind === 'face') return 'faces';
   if (feature.kind === 'edge') return 'edges';
   return 'features';
+}
+
+export function hasProblemMove(s, problem) {
+  if (!s.verified || !Number.isInteger(problem.moveIndex)) return false;
+  const move = s.moves?.[problem.moveIndex];
+  return Boolean(move && (!problem.op || move.op === problem.op));
 }
 
 export function problemList(s, scope = 'inspector') {
@@ -113,8 +120,8 @@ export function problemList(s, scope = 'inspector') {
   const location = (p, grouped = false) => {
     const opId = p.op || p.nearestOp?.id;
     const op = allOps(s.job).find(({id}) => id === opId);
-    const depth = p.depth != null ? `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,2)} mm` : '';
-    const xyz = p.xyz?.length ? `XYZ ${p.xyz.map((value) => displayNumber(value,2)).join(', ')}` : '';
+    const depth = p.depth != null ? `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,3)} mm` : '';
+    const xyz = p.xyz?.length ? `XYZ ${p.xyz.map((value) => displayNumber(value,3)).join(', ')}` : '';
     const feature = p.nearestFeature?.name && `Near ${p.nearestFeature.name}`;
     const opName = op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name;
     const detail = [!grouped && xyz,depth,feature,opName,p.line != null && `line ${p.line}`,p.detail].filter(Boolean).join(' · ');
@@ -123,7 +130,7 @@ export function problemList(s, scope = 'inspector') {
       <strong>${h(grouped ? xyz || 'Location unavailable' : name(p))}</strong><span class="mono">#${h(p.id)}</span>
       <div class="d">${h(detail)}${!grouped && p.text ? `<br>${h(p.text)}` : ''}</div>
       <div class="acts">
-        ${Number.isInteger(p.moveIndex) ? button('Jump to move','problem',{value:p.id}) : xyz ? button('Show location','problem',{value:p.id}) : ''}
+        ${button(hasProblemMove(s,p) ? 'Jump to move' : xyz ? 'Show location' : 'View problem','problem',{value:p.id})}
         ${op ? button(`Open op ${op.n}`,'op',{value:op.id}) : ''}
         ${p.fix ? button(`Fix: ${p.fix.label}`,'fix',{value:p.id,disabled:stale}) : ''}
         ${p.severity !== 'error' && !p.accepted ? button('Accept (mark OK)','accept',{value:p.id,disabled:stale}) : ''}

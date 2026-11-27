@@ -367,6 +367,18 @@ impl<'a> Interpreter<'a> {
         if block.g(NONMODAL) == Some(921) && block.axes().iter().any(Option::is_some) {
             return Err(Problem::invalid("G92.1 does not accept axis words"));
         }
+        let digital_output = block.m(DIGITAL_OUTPUT).is_some();
+        if digital_output {
+            if dwell || arc || cycle_dwell || blend {
+                return Err(Problem::invalid(
+                    "M64/M65 cannot share a P word with another command",
+                ));
+            }
+            whole_number(
+                required(block.word(b'P'), "M64/M65 requires an output pin P")?,
+                "Output pin P",
+            )?;
+        }
         if block.g(NONMODAL) == Some(530) && motion.is_none() {
             return Err(Problem::invalid("G53 requires an active G0 or G1 motion"));
         }
@@ -381,7 +393,7 @@ impl<'a> Interpreter<'a> {
             (b'J', arc),
             (b'K', arc),
             (b'L', cycle),
-            (b'P', dwell || arc || cycle_dwell || blend),
+            (b'P', dwell || arc || cycle_dwell || blend || digital_output),
             (b'Q', peck || blend),
             (b'R', cycle || arc),
         ] {

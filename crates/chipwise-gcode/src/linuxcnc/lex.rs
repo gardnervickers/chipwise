@@ -37,6 +37,7 @@ pub(super) const CENTER_DISTANCE: usize = 4;
 pub(super) const FEED_MODE: usize = 5;
 pub(super) const UNITS: usize = 6;
 pub(super) const TOOL_LENGTH: usize = 8;
+pub(super) const DIGITAL_OUTPUT: usize = 5;
 pub(super) const RETRACT: usize = 10;
 const SPINDLE_MODE: usize = 11;
 pub(super) const WORK_OFFSET: usize = 12;
@@ -102,6 +103,7 @@ impl Block {
                     3..=5 => SPINDLE,
                     6 => TOOL_CHANGE,
                     7..=9 => COOLANT,
+                    64 | 65 => DIGITAL_OUTPUT,
                     _ => return Err(unsupported_code(letter, value)),
                 };
                 (&mut self.m[group], code)

@@ -1,0 +1,224 @@
+use chipwise_cam::{Job, Planned, analyse_step, plan, simulate};
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
+const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
+
+fn check_program(planned: &Planned, part: &str, challenge: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let setup = &planned.plan["setups"][0];
+    let program = planned.programs.first().expect("checked setup has motions");
+    let posted = program.posted.as_ref().expect("setup was posted");
+    let directory = std::env::temp_dir().join(format!("chipwise-e1-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join(format!("{part}.ngc"));
+    fs::write(&path, &posted.text).unwrap();
+    let stock = ["min", "max"]
+        .iter()
+        .flat_map(|key| setup["stock"][key].as_array().unwrap())
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let output = Command::new("python3")
+        .arg(root.join("cam/acceptance/check_ngc.py"))
+        .arg(&path)
+        .args([
+            "--part",
+            part,
+            "--challenge",
+            challenge,
+            &format!("--stock={stock}"),
+        ])
+        .output()
+        .unwrap();
+    fs::remove_dir_all(directory).unwrap();
+    assert!(
+        output.status.success(),
+        "{part} {challenge}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+}
+
+fn check_workholding(sample: &[u8], name: &str, width: f64, challenge: &str, fixtures: Value) {
+    let part = analyse_step(sample).unwrap();
+    assert!((part.bbox.max[1] - part.bbox.min[1] - width).abs() < 0.01);
+    let job: Job = serde_json::from_value(json!({
+        "stock":{"kind":"offsets", "min":[2.,2.,0.], "max":[2.,2.,0.5]},
+        "setups":[{"id":"top","side":"top","origin":{"xy":"center","z":"top"}}], "fixtures":fixtures
+    }))
+    .unwrap();
+    let planned = plan(&part, job).unwrap();
+    assert!(
+        planned.programs.len() == 1,
+        "{:?}",
+        planned.export.blocking_reasons
+    );
+    let verification = simulate(&planned);
+    assert!(!verification["setups"][0]["leftover"].is_null());
+    for issue in verification["problems"].as_array().unwrap() {
+        assert!(
+            issue["with"] != "posted G-code" || issue["severity"] != "error",
+            "{issue}"
+        );
+    }
+    assert_eq!(
+        verification["setups"][0]["postedVerification"]["passed"],
+        true
+    );
+    assert!(
+        planned.export.eligible,
+        "{:?}",
+        planned.export.blocking_reasons
+    );
+    if name == "manifold" && challenge == "exclude-region" {
+        let drilling = planned
+            .operation_outcomes
+            .iter()
+            .filter(|outcome| outcome["kind"] == "holes")
+            .find(|outcome| outcome["skippedFeatures"].is_array())
+            .expect("protected hole recorded");
+        let skips = drilling["skippedFeatures"].as_array().unwrap();
+        assert_eq!(skips.len(), 1);
+        assert_eq!(skips[0]["center"], json!([-44., -29.]));
+        assert!(skips[0]["feature"].is_string());
+        assert_eq!(skips[0]["status"], "skipped");
+        assert!(skips[0]["reason"].as_str().unwrap().contains("datum"));
+        assert!(
+            planned
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("skipped") && warning.contains("datum"))
+        );
+        assert_eq!(drilling["status"], "generated");
+        let original = planned.plan["setups"][0]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["id"] == drilling["id"])
+            .unwrap();
+        for center in original["centers"].as_array().unwrap() {
+            let [x, y]: [f64; 2] = serde_json::from_value(center.clone()).unwrap();
+            assert_eq!(
+                planned.programs[0].motions.iter().any(|motion| {
+                    motion.operation == drilling["id"].as_str().unwrap()
+                        && motion.kind == camlib::motion::MoveKind::Plunge
+                        && motion.curve.end()[..2] == [x, y]
+                }),
+                center != &skips[0]["center"],
+                "drilling at {center}"
+            );
+        }
+    }
+    check_program(&planned, name, challenge);
+    let operations = &planned.job.operations;
+    match challenge {
+        "clamps" => {
+            assert!(operations.iter().any(|op| {
+                op.calculated.as_ref().is_some_and(|calc| {
+                    calc["fixtureParams"]["clearance_z_mm"]
+                        == json!({"value":25.,"source":"auto","unit":"mm"})
+                })
+            }));
+        }
+        "vise-low-grip" => {
+            assert!(
+                planned
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("depth limited by vise"))
+            );
+        }
+        _ => {}
+    }
+}
+
+macro_rules! challenges {
+    ($name:ident, $sample:expr, $width:expr, $clamps:ident, $vise:ident, $exclude:ident) => {
+        #[test]
+        fn $clamps() {
+            let edge = $width / 2. + 2.;
+            check_workholding($sample, stringify!($name), $width, "clamps", json!({"items":[
+                {"id":"C1","kind":"clamp","center":[0.,-edge],"size":[25.,15.],"height":20.},
+                {"id":"C2","kind":"clamp","center":[0.,edge],"size":[25.,15.],"height":20.},
+            ]}));
+        }
+
+        #[test]
+        fn $vise() {
+            check_workholding($sample, stringify!($name), $width, "vise-low-grip", json!({
+                "vise":{"gripDepth":6.,"jawWidth":150.,"axis":"X"}
+            }));
+        }
+
+        #[test]
+        fn $exclude() {
+            check_workholding($sample, stringify!($name), $width, "exclude-region", json!({"items":[
+                {"id":"datum","kind":"keepout","corner":"-X-Y","size":[20.,20.],"depth":"all"}
+            ]}));
+        }
+    };
+}
+
+challenges!(
+    bracket,
+    BRACKET,
+    80.,
+    bracket_clamps,
+    bracket_vise,
+    bracket_keepout
+);
+challenges!(
+    manifold,
+    MANIFOLD,
+    70.,
+    manifold_clamps,
+    manifold_vise,
+    manifold_keepout
+);
+
+#[test]
+fn facing_gouge_has_an_applicable_floor_fix() {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let baseline = plan(&part, Job::default()).unwrap();
+    let mut job = baseline.job;
+    let face = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == "facing")
+        .unwrap();
+    let floor = face.calculated.as_ref().unwrap()["floor_z_mm"]
+        .as_f64()
+        .unwrap();
+    let id = face.id.clone();
+    face.overrides
+        .insert("floor_z_mm".into(), json!(floor - 2.));
+    let plan_with_gouge = plan(&part, job).unwrap();
+    assert!(!plan_with_gouge.export.eligible);
+    let result = simulate(&plan_with_gouge);
+    let gouge = result["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["kind"] == "gouge" && problem["op"] == id)
+        .unwrap();
+    assert_eq!(gouge["depth"], 2.);
+    assert_eq!(gouge["fix"]["patch"]["op"], id);
+
+    assert!(
+        plan_with_gouge
+            .accept_problem(gouge["id"].as_str().unwrap())
+            .is_err()
+    );
+    let mut job = plan_with_gouge.job;
+    let face = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+    face.overrides
+        .extend(gouge["fix"]["patch"]["params"].as_object().unwrap().clone());
+    let fixed = plan(&part, job).unwrap();
+    assert!(fixed.export.eligible, "{:?}", fixed.export.blocking_reasons);
+}

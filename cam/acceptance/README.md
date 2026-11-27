@@ -50,3 +50,9 @@ Run the checker tests from the repository root.
 ```sh
 nix develop -c python -m pytest -q cam/acceptance
 ```
+
+Run the native workholding regression to plan and post both sample parts and check the resulting programs for `clamps`, `vise-low-grip`, and `exclude-region`.
+
+```sh
+nix develop -c cargo test --locked -p chipwise-cam --test workholding
+```

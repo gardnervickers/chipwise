@@ -5,7 +5,11 @@ use chipwise_cam::{Part, Planned};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{draft::Draft, geometry, presentation::DiagnosticLabels};
+use crate::{
+    draft::Draft,
+    geometry,
+    presentation::{DiagnosticLabels, rounded},
+};
 
 pub fn verification(
     part: &Part,
@@ -25,38 +29,41 @@ pub fn verification(
             .iter()
             .find(|entry| entry.setup == setup_id);
         for issue in values(&setup["problems"]) {
-            let raw_kind = issue["kind"].as_str().unwrap_or_default();
-            let (kind, severity) = match raw_kind {
-                "gouge" => ("gouge", "error"),
-                "leftover" => ("left", "note"),
-                _ => ("collision", "error"),
-            };
-            let move_index = issue["move_index"]
+            let kind = issue["kind"].as_str().unwrap_or("limit");
+            let move_index = issue["moveIndex"]
                 .as_u64()
+                .and_then(|index| index.checked_add(1))
                 .and_then(|id| geometry::display_move_index(planned, setup_id, id));
             let witness: Option<Vec3> = serde_json::from_value(issue["xyz"].clone()).ok();
-            let xyz = witness.and_then(|xyz| geometry::display_point(planned, setup_id, xyz));
-            let text = issue["message"]
+            let xyz = witness
+                .and_then(|xyz| geometry::display_point(planned, setup_id, xyz))
+                .map(|point| point.map(|value| rounded(value, 1000.)));
+            let message = issue["message"]
                 .as_str()
                 .unwrap_or("Setup verification found a problem");
-            let text = labels.text(text);
-            let body = issue["contact_body"].as_str().unwrap_or(match raw_kind {
+            let body = issue["contact_body"].as_str().unwrap_or(match kind {
                 "gouge" => "part",
-                "holder" | "fixture" => "fixture",
-                _ => "stock",
+                "left" | "rapid_into_stock" => "stock",
+                "fixture" => "fixture",
+                _ => "",
             });
-            let tool_part = issue["tool_part"].as_str().unwrap_or(match raw_kind {
-                "holder" if text.contains("shank") => "shank",
-                "holder" => "holder",
-                _ => "tool",
-            });
+            let what = issue["what"]
+                .as_str()
+                .filter(|what| *what != message)
+                .or_else(|| issue["tool_part"].as_str())
+                .unwrap_or(if kind == "left" { "tool" } else { message });
             let target = if body == "fixture" {
-                issue["object_label"].as_str().unwrap_or("workholding")
+                issue["object_label"]
+                    .as_str()
+                    .or_else(|| issue["with"].as_str())
+                    .unwrap_or("workholding")
+            } else if body.is_empty() {
+                issue["with"].as_str().unwrap_or_default()
             } else {
                 body
             };
             let nearest_feature = xyz.and_then(|xyz| nearest_feature(&features, xyz));
-            let nearest_op = issue["op_id"]
+            let nearest_op = issue["op"]
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .or_else(|| nearest_cut(program?, witness?))
@@ -65,24 +72,20 @@ pub fn verification(
                         .operation(id)
                         .map(|name| json!({"id":id, "name":name}))
                 });
-            problems.push(json!({
-                "id":problems.len() + 1, "kind":kind, "severity":severity,
-                "setup":setup_id, "op":issue["op_id"], "line":null, "moveIndex":move_index,
-                "xyz":xyz, "depth":issue["depth_mm"], "text":text,
-                "what":tool_part, "with":target, "contactBody":issue["contact_body"],
+            let mut problem = json!({
+                "id":problems.len() + 1, "kind":kind, "severity":issue["severity"],
+                "setup":setup_id, "op":issue["op"], "line":issue["line"], "moveIndex":move_index,
+                "xyz":xyz, "depth":issue["depth"], "text":labels.text(message),
+                "what":labels.text(what), "with":target, "contactBody":issue["contact_body"],
                 "contactStatus":issue["status"], "nearestFeature":nearest_feature, "nearestOp":nearest_op,
-                "accepted":false,
-            }));
-        }
-        if setup["leftover"]["status"] == "partial" || setup["leftover"]["status"] == "unavailable"
-        {
-            let text = setup["leftover"]["reason"]
-                .as_str()
-                .unwrap_or("Stock comparison reached its work budget");
-            problems.push(json!({
-                "id":problems.len() + 1, "kind":"limit", "severity":"note", "setup":setup["setup"],
-                "text":labels.text(text), "accepted":false,
-            }));
+                "accepted":issue["accepted"],
+            });
+            for field in ["fix", "attemptedMoveIndex"] {
+                if let Some(value) = issue.get(field) {
+                    problem[field] = value.clone();
+                }
+            }
+            problems.push(problem);
         }
     }
     for outcome in &planned.operation_outcomes {
@@ -100,6 +103,7 @@ pub fn verification(
             "id":problems.len() + 1, "kind":"limit", "severity":"error",
             "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text),
             "accepted":false,
+            "fix":{"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}},
         }));
     }
     json!({
@@ -230,6 +234,7 @@ fn groups(problems: &[Value]) -> Vec<Value> {
             "text",
             "what",
             "with",
+            "contactBody",
             "contactStatus",
         ]
         .map(|field| problem[field].as_str().unwrap_or_default());
@@ -242,6 +247,8 @@ fn groups(problems: &[Value]) -> Vec<Value> {
         let locations: Vec<_> = members.iter().map(|problem| json!({
             "problem":problem["id"], "xyz":problem["xyz"], "nearestFeature":problem["nearestFeature"],
             "nearestOp":problem["nearestOp"],
+            "op":problem["op"], "line":problem["line"], "moveIndex":problem["moveIndex"],
+            "attemptedMoveIndex":problem["attemptedMoveIndex"],
         })).collect();
         json!({
             "id":first["id"], "setup":first["setup"], "kind":first["kind"], "severity":first["severity"],

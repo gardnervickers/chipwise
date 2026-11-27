@@ -258,9 +258,19 @@ fn has_readiness_message(job: &Value, fragment: &str) -> bool {
         .iter()
         .flat_map(|field| job["readiness"][field].as_array().unwrap())
         .any(|issue| {
-            issue["text"]
-                .as_str()
-                .is_some_and(|text| text.contains(fragment))
+            ["text", "detail"].into_iter().any(|field| {
+                issue[field]
+                    .as_str()
+                    .is_some_and(|text| text.contains(fragment))
+            }) || issue["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|target| {
+                    target["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(fragment))
+                })
         })
 }
 
@@ -276,7 +286,7 @@ async fn program(file: &Value) -> Vec<u8> {
     response_bytes(response, StatusCode::OK).await
 }
 
-async fn check_ngc(post: &Value, challenge: &str, stock: Option<&str>) {
+async fn check_ngc(post: &Value, challenge: &str, stock: Option<&str>) -> bool {
     let directory = tempfile::tempdir().unwrap();
     let checker = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/acceptance/check_ngc.py");
     let mut command = Command::new("python3");
@@ -305,6 +315,7 @@ async fn check_ngc(post: &Value, challenge: &str, stock: Option<&str>) {
         report["verdict"].as_str(),
         Some("PASS" | "MANUAL")
     ));
+    report["verdict"] == "PASS"
 }
 
 async fn bracket() -> (Job, Value) {
@@ -800,6 +811,64 @@ async fn verification_note_acceptance_tracks_the_current_revision() {
 }
 
 #[tokio::test]
+async fn facing_gouge_fix_round_trips_through_the_revisioned_api() {
+    let job = Job::cube().await;
+    let snapshot = job.plan(1).await;
+    let face = facing(&snapshot);
+    let id = face["id"].as_str().unwrap();
+    let route = format!("/ops/{id}");
+    let depth = face["params"]["totalDepth"]["value"].as_f64().unwrap();
+    let changed = job
+        .edit(
+            "PATCH",
+            &route,
+            json!({"params":{"floor_z_mm":-depth-2.}}),
+            1,
+        )
+        .await;
+    let revision = rev(&changed);
+    let checked = job.verify(revision).await;
+    let gouge = checked["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["kind"] == "gouge" && issue["op"] == id && issue["fix"].is_object())
+        .expect("attributed facing gouge with a repair");
+    assert_eq!(gouge["depth"], 2.);
+    assert_eq!(gouge["severity"], "error");
+    assert_eq!(gouge["what"], "cutter");
+    assert_eq!(gouge["with"], "part");
+    assert_eq!(gouge["accepted"], false);
+    let problem_id = gouge["id"].as_u64().unwrap();
+    let location = checked["problemGroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|group| group["locations"].as_array().unwrap())
+        .find(|location| location["problem"] == problem_id)
+        .expect("the repairable gouge is also grouped");
+    assert_eq!(location["op"], id);
+    assert_eq!(location["nearestOp"]["name"], face["name"]);
+    json_request(
+        "POST",
+        &job.path(&format!("/verify/problems/{problem_id}/accept")),
+        json!({}),
+        Some(revision),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    let patch = &gouge["fix"]["patch"];
+    assert_eq!(patch["op"], id);
+    assert!(patch["params"].is_object());
+    let changed = job
+        .edit("PATCH", &route, json!({"params":patch["params"]}), revision)
+        .await;
+    let post = job.post(rev(&changed)).await;
+    assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
+}
+
+#[tokio::test]
 async fn libraries_assets_and_local_host_are_available() {
     for library in ["materials", "machines", "tools", "posts"] {
         let records = get(&format!("/api/{library}")).await;
@@ -979,44 +1048,44 @@ async fn challenge_chamfers() {
     }
 }
 
+const WORKHOLDING_STOCK: &str = "-62,-42,-25.5,62,42,0";
+
+async fn workholding_bracket() -> (Job, Value) {
+    let (job, snapshot) = bracket().await;
+    let snapshot = job
+        .settings(
+            json!({
+                "origin":{"x":"center","y":"center","z":"stockTop"},
+                "stock":{"top":0.5,"bottom":0}
+            }),
+            rev(&snapshot),
+        )
+        .await;
+    (job, snapshot)
+}
+
 #[tokio::test]
 async fn challenge_exclude_region() {
-    let (job, snapshot) = bracket().await;
-    // The default stock corner is the work origin. The part starts 2 mm in
-    // from both stock edges, so its 20 mm corner region is centered at 12 mm.
+    let (job, snapshot) = workholding_bracket().await;
     let fixtures = json!({"items": [
-        {"id":"K1","kind":"keepout","center":[12,12],"size":[20,20],"zMin":-26,"zMax":0,"appliesTo":"all"}
+        {"id":"K1","kind":"keepout","corner":"-X-Y","size":[20,20],"depth":"all","appliesTo":"all"}
     ]});
     let update = job
         .edit("PUT", "/fixtures", fixtures.clone(), rev(&snapshot))
         .await;
     let snapshot = job.plan(rev(&update)).await;
-    assert_eq!(snapshot["fixtures"]["items"][0]["id"], "K1");
-    assert_eq!(
-        snapshot["fixtures"]["items"][0]["size"],
-        fixtures["items"][0]["size"]
-    );
-    let post = job.post(rev(&snapshot)).await;
-    if post["export"]["eligible"] == true {
-        check_ngc(&post, "exclude-region", Some("0,0,-27,124,84,0")).await;
-    } else {
-        assert!(
-            post["export"]["blockedReasons"]
-                .as_array()
-                .is_some_and(|reasons| !reasons.is_empty())
-        );
+    let item = &snapshot["fixtures"]["items"][0];
+    for key in ["id", "corner", "size", "depth", "appliesTo"] {
+        assert_eq!(item[key], fixtures["items"][0][key], "{key}");
     }
+    let post = job.post(rev(&snapshot)).await;
+    assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
+    assert!(check_ngc(&post, "exclude-region", Some(WORKHOLDING_STOCK)).await);
 }
 
 #[tokio::test]
 async fn challenge_clamps() {
-    let (job, snapshot) = bracket().await;
-    let snapshot = job
-        .settings(
-            json!({"origin":{"x":"center","y":"center","z":"stockTop"}}),
-            rev(&snapshot),
-        )
-        .await;
+    let (job, snapshot) = workholding_bracket().await;
     let fixtures = json!({"items": [
         {"id":"C1","kind":"clamp","center":[0,-42],"size":[25,15],"height":20,"appliesTo":"all"},
         {"id":"C2","kind":"clamp","center":[0,42],"size":[25,15],"height":20,"appliesTo":"all"}
@@ -1030,32 +1099,121 @@ async fn challenge_clamps() {
         fixtures["items"][0]["center"]
     );
     assert_eq!(snapshot["fixtures"]["items"][1]["height"], 20);
+    assert_eq!(
+        facing(&snapshot)["params"]["clearance"]["value"].as_f64(),
+        Some(25.)
+    );
+    assert_eq!(facing(&snapshot)["params"]["clearance"]["source"], "auto");
     let post = job.post(rev(&snapshot)).await;
-    if post["export"]["eligible"] == true {
-        check_ngc(&post, "clamps", Some("-62,-42,-27,62,42,0")).await;
-    } else {
-        assert!(
-            post["export"]["blockedReasons"]
-                .as_array()
-                .is_some_and(|reasons| !reasons.is_empty())
-        );
-    }
+    assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
+    assert!(check_ngc(&post, "clamps", Some(WORKHOLDING_STOCK)).await);
 }
 
 #[tokio::test]
 async fn challenge_vise_grip() {
-    let (job, snapshot) = bracket().await;
+    let (job, snapshot) = workholding_bracket().await;
     let fixtures = json!({"items": [], "vise":{"gripDepth":6,"jawWidth":150,"axis":"X"}});
     let update = job
         .edit("PUT", "/fixtures", fixtures.clone(), rev(&snapshot))
         .await;
     let snapshot = job.plan(rev(&update)).await;
-    assert_eq!(snapshot["fixtures"]["vise"], fixtures["vise"]);
-    let post = job.post(rev(&snapshot)).await;
-    // Phase 1 has fixture collision checks. Vise-limited profile depth awaits E1.
-    if !has_readiness_message(&snapshot, "Vise grip depth") && post["export"]["eligible"] == true {
-        check_ngc(&post, "vise-low-grip", Some("0,0,-27,124,84,0")).await;
+    for key in ["gripDepth", "jawWidth", "axis"] {
+        assert_eq!(snapshot["fixtures"]["vise"][key], fixtures["vise"][key]);
     }
+    assert!(has_readiness_message(&snapshot, "depth limited by vise"));
+    let post = job.post(rev(&snapshot)).await;
+    assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
+    assert!(check_ngc(&post, "vise-low-grip", Some(WORKHOLDING_STOCK)).await);
+}
+
+#[tokio::test]
+async fn fixture_put_replans_and_restores_the_scoped_operation() {
+    let job = Job::cube().await;
+    let snapshot = job.plan(1).await;
+    let roughing_op = ops(&snapshot)
+        .find(|op| op["kind"] == "rough3d")
+        .expect("automatic roughing");
+    let baseline_status = &roughing_op["status"];
+    assert_eq!(baseline_status, "generated", "{roughing_op}");
+    let roughing = roughing_op["id"].as_str().unwrap();
+    let update = job
+        .edit(
+            "PUT",
+            "/fixtures",
+            json!({"items":[{
+                "id":"outer-box","name":"Workholding cover","kind":"box",
+                "min":[-100,-100,-50],"max":[100,100,20],"appliesTo":[roughing]
+            }]}),
+            rev(&snapshot),
+        )
+        .await;
+    let snapshot = job.plan(rev(&update)).await;
+    assert_eq!(
+        snapshot["fixtures"]["items"][0]["appliesTo"],
+        json!([roughing])
+    );
+    assert_eq!(
+        snapshot["fixtures"]["items"][0]["name"],
+        "Workholding cover"
+    );
+    assert_eq!(facing(&snapshot)["status"], "generated");
+    assert_eq!(op_by_id(&snapshot, roughing)["status"], "refused");
+    let checked = job.verify(rev(&snapshot)).await;
+    assert!(
+        checked["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| {
+                matches!(
+                    problem["kind"].as_str(),
+                    Some("collision" | "fixture" | "holder")
+                ) && problem["op"] == roughing
+                    && problem["with"] == "Workholding cover"
+                    && problem["moveIndex"].is_null()
+                    && problem["fix"]["patch"]["enabled"] == false
+            }),
+        "{}",
+        checked["problems"]
+    );
+    let bytes = response_bytes(
+        request(
+            "GET",
+            &job.path("/mesh?what=fixtures"),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(&bytes[0..4], b"glTF");
+    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let gltf: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+    assert!(
+        gltf["meshes"]
+            .as_array()
+            .is_some_and(|meshes| !meshes.is_empty())
+    );
+    let update = job
+        .edit("PUT", "/fixtures", json!({"items":[]}), rev(&snapshot))
+        .await;
+    let restored = job.plan(rev(&update)).await;
+    assert_eq!(
+        op_by_id(&restored, roughing)["status"],
+        baseline_status.clone()
+    );
+    let checked = job.verify(rev(&restored)).await;
+    assert!(
+        checked["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|problem| problem["with"] != "Workholding cover"),
+        "{}",
+        checked["problems"]
+    );
 }
 
 #[tokio::test]

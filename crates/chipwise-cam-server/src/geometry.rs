@@ -164,14 +164,17 @@ pub(crate) fn mesh(
             glb.box_mesh(bounds, Value::Null)?;
         }
         "fixtures" => {
-            for fixture in &planned.job.fixtures {
-                let a = frame.work(fixture.min);
-                let b = frame.work(fixture.max);
-                let bounds = Bounds {
-                    min: std::array::from_fn(|i| a[i].min(b[i])),
-                    max: std::array::from_fn(|i| a[i].max(b[i])),
-                };
-                glb.box_mesh(bounds, json!({"fixtureId": fixture.label}))?;
+            for fixture in values(&setup["fixtures"]) {
+                let bounds = read(fixture, "resolved fixture bounds")?;
+                glb.box_mesh(
+                    bounds,
+                    json!({
+                        "fixtureId": fixture["id"],
+                        "name": fixture["label"],
+                        "kind": fixture["kind"],
+                        "appliesTo": fixture["appliesTo"],
+                    }),
+                )?;
             }
         }
         _ => return Err("mesh what must be part, stock or fixtures".into()),

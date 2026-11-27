@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
-import { activeOp, allOps, button, check, choices, featureTargets, field, fmt, h, hint, nameFor, note, time, titleCase } from './ui.js';
+import { activeOp, allOps, button, check, choices, featureTargets, field, fmt, h, hasProblemMove, hint, nameFor, note, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockSize } from './setup.js';
 import { featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
 import { activeProblems, canDownload, dock, moveOp, nowAt, postPanel, readiness, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
@@ -266,7 +266,7 @@ function addFixture(kind, overrides) {
     const prefix = kind === 'clamp' ? 'C' : 'K';
     const index = Math.max(0,...items.map(({id}) => id.startsWith(prefix) ? Number(id.slice(1)) || 0 : 0))+1;
     items.push({
-      id:prefix+index,kind,center:[0,0],size:kind === 'clamp' ? [25,15] : [20,20],
+      id:prefix+index,kind,...(overrides?.corner ? {} : {center:[0,0]}),size:kind === 'clamp' ? [25,15] : [20,20],
       ...(kind === 'clamp' ? {height:20} : {}), appliesTo:'all', ...overrides,
     });
   });
@@ -291,10 +291,9 @@ function cornerDialog() {
   openDialog('Keep-out at part corner',keepoutDialog(),{submitText:'Add keep-out',submit:(data) => {
     const size = [+data.get('corner-x'),+data.get('corner-y')];
     const [x,y] = data.get('corner').split('-');
-    const [min,max] = partBounds();
-    const center = [x,y].map((axis,i) => axis === 'min' ? min[i]+size[i]/2 : max[i]-size[i]/2);
-    const depth = data.get('corner-depth-mode') === 'all' ? {} : { zMin:max[2]-Number(data.get('corner-depth')), zMax:max[2] };
-    addFixture('keepout',{ center,size,...depth });
+    const corner = (x === 'min' ? '-X' : '+X') + (y === 'min' ? '-Y' : '+Y');
+    const depth = data.get('corner-depth-mode') === 'all' ? 'all' : Number(data.get('corner-depth'));
+    addFixture('keepout',{corner,size,depth});
   }});
 }
 
@@ -491,9 +490,12 @@ function jumpProblem(id) {
   s.playing = false;
   if (problem.op) s.op = problem.op;
   setStep('sim');
-  if (Number.isInteger(problem.moveIndex)) cursor(problem.moveIndex);
-  else if (problem.kind === 'left' || problem.kind === 'gouge') cursor(s.moves.length-1);
-  else if (problem.op) lane(problem.op);
+  if (hasProblemMove(s,problem)) {
+    cursor(problem.moveIndex);
+  } else if (s.verified && problem.moveIndex == null && problem.attemptedMoveIndex == null) {
+    if (problem.kind === 'left' || (!problem.op && problem.kind === 'gouge')) cursor(s.moves.length-1);
+    else if (problem.op) lane(problem.op);
+  }
   byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
 }
 
@@ -908,8 +910,15 @@ function handleBinding(el, typing = false) {
   });
   else if (type === 'fixture-depth') mutateFixtures(`Change depth of ${first}`,(fixtures) => {
     const item = fixtures.items.find(({id}) => id === first);
-    if (value === 'all') { delete item.zMin; delete item.zMax; }
-    else { item.zMin = partBounds()[0][2]; item.zMax = partBounds()[1][2]; }
+    if (item.corner) {
+      delete item.zMin;
+      delete item.zMax;
+      item.depth = value === 'all' ? 'all' : 5;
+    } else {
+      delete item.depth;
+      if (value === 'all') { delete item.zMin; delete item.zMax; }
+      else { item.zMin = partBounds()[0][2]; item.zMax = partBounds()[1][2]; }
+    }
   });
   else if (type === 'allow-tool') model.enqueue(`${value ? 'Allow' : 'Remove'} ${first}`,(id,job) => {
     const ids = new Set(job.settings.tools?.allowed || s.tools.map(({id}) => id));

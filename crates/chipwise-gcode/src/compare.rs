@@ -469,7 +469,7 @@ impl Pair<'_> {
             return Err(Mismatch::new(
                 "rapid_below_safe_z",
                 format!(
-                    "Posted rapid reaches machine Z {:.6} mm below the safe Z of {safe_z:.6} mm.",
+                    "Posted rapid reaches machine Z {:.3} mm below the safe Z of {safe_z:.3} mm.",
                     point[2]
                 ),
             ));
@@ -523,6 +523,8 @@ impl Pair<'_> {
             matches!(posted_kind(next), Ok(PlannedKind::Feed))
                 && next.work_offset == self.actual.work_offset
                 && next.tool == self.actual.tool
+                && next.feed_mm_min == self.actual.feed_mm_min
+                && next.spindle_rpm == self.actual.spindle_rpm
         }) else {
             return false;
         };
@@ -541,6 +543,9 @@ impl Pair<'_> {
             next.kind == PlannedKind::Feed
                 && next.work_offset == self.expected.work_offset
                 && next.tool == self.expected.tool
+                && next.feed_mm_min == self.expected.feed_mm_min
+                && next.rpm == self.expected.rpm
+                && next.op_id == self.expected.op_id
         }) else {
             return false;
         };

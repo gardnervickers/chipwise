@@ -127,9 +127,10 @@ fn fixtures_appear_in_checked_motion_diagnostics() {
     let simulation = simulate(&result);
     let problems = simulation["setups"][0]["problems"].as_array().unwrap();
     assert!(
-        problems
-            .iter()
-            .any(|problem| matches!(problem["kind"].as_str(), Some("fixture" | "holder"))),
+        problems.iter().any(|problem| {
+            matches!(problem["kind"].as_str(), Some("collision" | "fixture"))
+                && problem["fix"].is_object()
+        }),
         "{simulation}"
     );
 }

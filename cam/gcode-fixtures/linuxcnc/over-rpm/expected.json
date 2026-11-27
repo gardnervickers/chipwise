@@ -319,7 +319,7 @@
         0.0,
         0.0
       ],
-      "message": "Spindle speed 18000.000000 RPM exceeds the maximum of 10000.000000 RPM."
+      "message": "Spindle speed 18000.000 RPM exceeds the maximum of 10000.000 RPM."
     }
   ]
 }

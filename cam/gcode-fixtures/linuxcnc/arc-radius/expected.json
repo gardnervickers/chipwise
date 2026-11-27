@@ -209,7 +209,7 @@
           4.0,
           18.0
         ],
-        "message": "Arc start radius 4.000000 mm differs from end radius 6.000000 mm."
+        "message": "Arc start radius 4.000 mm differs from end radius 6.000 mm."
       }
     ],
     "totals": {
@@ -234,7 +234,7 @@
         4.0,
         18.0
       ],
-      "message": "Arc start radius 4.000000 mm differs from end radius 6.000000 mm."
+      "message": "Arc start radius 4.000 mm differs from end radius 6.000 mm."
     },
     {
       "severity": "error",

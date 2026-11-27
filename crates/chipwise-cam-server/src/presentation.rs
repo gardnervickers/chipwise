@@ -161,8 +161,23 @@ pub fn snapshot(
                 Some(fixture) => format!("{} ({fixture})", title(&setup.side)),
                 None => title(&setup.side),
             };
-            json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
-            "fixture":fixture, "time":time.round(), "ops":ops})
+            let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
+                "fixture":fixture, "time":time.round(), "ops":ops});
+            if let Some(boxes) = native["fixtures"].as_array() {
+                let items: Vec<_> = boxes.iter().filter(|item| item["kind"] != "vise").filter_map(|item| {
+                    let lo: [f64; 3] = serde_json::from_value(item["min"].clone()).ok()?;
+                    let hi: [f64; 3] = serde_json::from_value(item["max"].clone()).ok()?;
+                    Some(json!({"id":item["id"], "name":item["label"], "kind":item["kind"],
+                        "center":[(lo[0]+hi[0])/2., (lo[1]+hi[1])/2.],
+                        "size":[hi[0]-lo[0], hi[1]-lo[1]], "zMin":lo[2], "zMax":hi[2],
+                        "appliesTo":item["appliesTo"]}))
+                }).collect();
+                view["fixtures"] = json!({"vise":draft.fixtures["vise"], "items":items});
+            }
+            if let Some(limit) = native.get("vise_lowest_side_z") {
+                view["viseLowestSideZ"] = limit.clone();
+            }
+            view
         })
         .collect::<Vec<_>>();
 
@@ -228,8 +243,13 @@ pub fn snapshot(
                         && op.enabled
                         && !blockers.iter().any(|issue| issue["target"]["op"] == id)
                     {
+                        let kind = if message.starts_with("depth limited by vise") {
+                            "vise"
+                        } else {
+                            "operation"
+                        };
                         notes.push(issue(
-                            "operation",
+                            kind,
                             &labels.for_operation(id, message),
                             json!({"op":id}),
                         ));
@@ -419,6 +439,7 @@ fn operation_view(
     } else {
         match outcome["status"].as_str() {
             Some("generated") => "generated",
+            Some("skipped") => "skipped",
             Some("uncertain") => "uncertain",
             Some("refused") if reason.is_some_and(missing_tool) => "noTool",
             Some("refused") => "refused",
@@ -473,10 +494,20 @@ fn operation_view(
             .map(|note| labels.text(note))
             .collect::<Vec<_>>()
     });
+    let skipped_features = rows(&outcome["skippedFeatures"])
+        .map(|skipped| {
+            let mut feature = skipped.clone();
+            if let Some(reason) = skipped["reason"].as_str() {
+                feature["reason"] = json!(labels.text(reason));
+            }
+            feature
+        })
+        .collect::<Vec<_>>();
     json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time.round(),
-        "targets":targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes})
+        "targets":targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
+        "skippedFeatures":skipped_features})
 }
 
 fn missing_tool(reason: &str) -> bool {
@@ -533,8 +564,14 @@ fn calculated_params(
         add("stickout", &tool["stickout"], "auto");
     }
     if op.kind == "facing" {
-        if let Some(total) = subtract(&setup["stock"]["max"][2], &geometry["floor_z"]) {
-            add("totalDepth", &json!(total), "calc");
+        let effective = &calculated["fixtureParams"]["floor_z_mm"];
+        let floor = effective.get("value").unwrap_or(&geometry["floor_z"]);
+        if let Some(total) = subtract(&setup["stock"]["max"][2], floor) {
+            add(
+                "totalDepth",
+                &json!(total),
+                effective["source"].as_str().unwrap_or("calc"),
+            );
         }
         if calculated["pattern"].is_null() {
             add("pattern", &json!("parallel"), "auto");
@@ -566,7 +603,27 @@ fn calculated_params(
             add("depth", &json!(depth), "calc");
         }
     }
+    for (key, field) in [
+        ("clearance", "clearance_z_mm"),
+        ("retract", "retract_z_mm"),
+        ("floorZ", "floor_z_mm"),
+    ] {
+        let data = &calculated["fixtureParams"][field];
+        if let Some(value) = data.get("value") {
+            let source = data["source"].as_str().unwrap_or("calc");
+            let mut entry = parameter(value.clone(), source, unit(key));
+            if let Some(note) = data.get("note") {
+                entry["message"] = note.clone();
+            }
+            params.insert(key.into(), entry);
+        }
+    }
     for (key, param) in &mut params {
+        if matches!(key.as_str(), "clearance" | "retract" | "floorZ")
+            && !calculated["fixtureParams"].is_null()
+        {
+            continue;
+        }
         if let Some(raw) = native_param(&op.kind, key).and_then(|key| op.overrides.get(key)) {
             param["calc"] = param["value"].clone();
             param["value"] = raw.clone();
@@ -763,7 +820,7 @@ fn unit(key: &str) -> &'static str {
         "stickout" | "clearance" | "retract" | "lead" | "stepdown" | "stepover" | "peck"
         | "depth" | "totalDepth" | "breakthrough" | "retractR" | "leave" | "leaveWalls"
         | "leaveFloors" | "finishStepdown" | "scallopHeight" | "chamferWidth" | "tipOffset"
-        | "tabWidth" | "tabHeight" => "mm",
+        | "tabWidth" | "tabHeight" | "floorZ" | "floor_z_mm" => "mm",
         _ => "",
     }
 }

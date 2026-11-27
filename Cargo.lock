@@ -237,6 +237,7 @@ version = "0.1.0"
 dependencies = [
  "camlib",
  "chipwise-feeds",
+ "chipwise-gcode",
  "chipwise-post",
  "serde",
  "serde_json",

@@ -104,6 +104,14 @@ try {
     await screenshot('02-inspector');
     await page.getByRole('button',{name:'Reset Feed to calculated'}).click();
     await ready();
+
+    await control('Edit fixtures').click();
+    await control('+ Clamp').click();
+    await page.getByRole('rowheader',{name:/C1.*Clamp/}).waitFor();
+    await ready();
+    await page.locator('#tree-op-8').click();
+    await pressNumber('#param-clearance',8);
+    await page.locator('#readiness').getByText('NOT READY',{exact:true}).waitFor();
   }
 
   await page.locator('#step-sim').click();
@@ -115,19 +123,36 @@ try {
   assert.equal(await page.getByRole('slider',{name:'Program position'}).inputValue(),'3');
   await control('Play').click();
   await control('Pause').click();
+  const inspector = page.getByRole('complementary',{name:'Inspector'});
   if (extended) {
-    await page.getByRole('complementary',{name:'Inspector'}).getByRole('button',{name:'Jump to move',exact:true}).first().click();
-    await page.getByRole('complementary',{name:'Inspector'}).getByRole('button',{name:'Accept (mark OK)',exact:true}).first().click();
+    const repairButton = {name:'Fix: Raise clearance to Z 25',exact:true};
+    const collision = inspector.locator('li').filter({has:page.getByRole('button',repairButton)});
+    const repair = collision.getByRole('button',repairButton);
+    const position = await page.getByRole('slider',{name:'Program position'}).inputValue();
+    await collision.getByRole('button',{name:'Show location',exact:true}).click();
+    await collision.filter({hasText:'Holder hits C1'}).and(inspector.locator('li.sel')).waitFor();
+    assert.equal(await page.getByRole('slider',{name:'Program position'}).inputValue(),position);
+    assert.equal(await collision.getByRole('button',{name:'Jump to move',exact:true}).count(),0);
+    const [fix] = await Promise.all([
+      page.waitForRequest((request) => request.method() === 'PATCH' && request.url().endsWith('/ops/op-8')),
+      repair.click(),
+    ]);
+    assert.deepEqual(fix.postDataJSON(),{params:{clearance:25}});
     await ready();
-    await page.getByRole('complementary',{name:'Inspector'}).getByText('Accepted',{exact:true}).waitFor();
+    await repair.waitFor({state:'detached'});
   }
-  const group = page.getByRole('complementary',{name:'Inspector'})
-    .locator('.problem-group').filter({hasText:/Material left · [2-9][0-9]* locations/}).first();
-  if (await group.count()) {
+  const group = inspector.locator('.problem-group').filter({hasText:/Material left · [2-9][0-9]* locations/}).first();
+  if (extended || await group.count()) {
     await group.locator('summary').click();
+    if (extended) {
+      await group.getByRole('button',{name:'Jump to move',exact:true}).click();
+      await group.locator('li.sel').getByRole('button',{name:'Accept (mark OK)',exact:true}).click();
+      await ready();
+      await group.getByText('Accepted',{exact:true}).waitFor();
+    }
     const location = group.getByRole('button',{name:'Show location',exact:true}).first();
     await location.click();
-    await group.locator('li.sel').getByText(/^XYZ /).waitFor();
+    await group.locator('li.sel').getByText(extended ? /^XYZ 24\.125, 6, -12$/ : /^XYZ /).waitFor();
   }
   await control('Show verified stock').click();
   await screenshot('04-simulate');

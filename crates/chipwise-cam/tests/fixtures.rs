@@ -93,7 +93,7 @@ fn facing_clears_a_keepout_that_ends_at_the_facing_floor() {
     };
     let job = Job {
         setups: vec![Setup::default()],
-        fixtures: vec![keepout.clone()],
+        fixtures: chipwise_cam::Fixtures::Legacy(vec![keepout.clone()]),
         ..Job::default()
     };
     let planned = plan(&part, job).unwrap();
@@ -138,51 +138,118 @@ fn line_crosses_box(start: [f64; 3], end: [f64; 3], bounds: Bounds) -> bool {
 }
 
 #[test]
-fn short_stickout_reports_a_holder_clash_with_fixture() {
-    use chipwise_cam::{ToolLibrary, simulate};
+fn scoped_fixture_reports_the_holder_that_hits_it_and_offers_a_fix() {
+    use chipwise_cam::simulate;
     use serde_json::json;
 
     let part = analyse_step(CUBE).unwrap();
-    let fixture = Fixture {
-        min: [10., 7., 25.4],
-        max: [15., 18., 29.4],
-        label: "Center clamp".into(),
-        kind: FixtureKind::Clamp,
-    };
-    let make_job = |stickout| Job {
-        fixtures: vec![fixture.clone()],
-        setups: vec![Setup::default()],
-        tool_library: ToolLibrary {
-            only_use_these: true,
-            tools: vec![json!({
-                "id":"fixture-test-mill", "type":"end_mill", "number":1,
-                "diameter":6.0, "flute_length":1.5, "flutes":3,
-                "overall_length":25.0, "stickout":stickout,
-                "holder_length":30.0, "holder_diameter":20.0,
-            })],
-        },
-        ..Job::default()
-    };
-    let clear = plan(&part, make_job(12.)).unwrap();
-    let clear_facing = clear
-        .operation_outcomes
-        .iter()
-        .find(|op| op["kind"] == "facing")
-        .unwrap();
-    assert_eq!(clear_facing["status"], "generated", "{clear_facing}");
-
-    let short = plan(&part, make_job(2.)).unwrap();
-    let simulation = simulate(&short);
-    let clashes = simulation["setups"][0]["problems"].as_array().unwrap();
+    let baseline = plan(&part, Job::default()).unwrap();
+    let mut job = baseline.job;
+    let drilling = "cb6ed414-1b10-4601-8703-34adb570cc68";
+    job.operations.push(serde_json::from_value(json!({
+        "id":drilling,"setup":"top","kind":"holes",
+        "overrides":{"tool":"fixture-test-drill"},
+        "geometry":{"diameter":5.,"top_z":-1.,"bottom_z":-8.,"bottom":"blind","centers":[[15.,15.]]}
+    })).unwrap());
+    job.fixtures = serde_json::from_value(json!({"items":[
+        {"id":"Tall clamp","kind":"clamp","min":[20.,14.],"max":[22.,16.],
+         "height":18., "appliesTo":[drilling]}
+    ]}))
+    .unwrap();
+    // A drill can enter beside the clamp even when the holder cannot. Use the
+    // same drilling path and fixture for both tool assemblies.
+    job.tool_library.tools.push(json!({
+        "id":"fixture-test-drill","type":"drill","number":99,
+        "diameter":5.,"point_angle":118.,"flute_length":10.,
+        "overall_length":45.,"stickout":32.,"holder_length":30.,"holder_diameter":20.,
+    }));
+    let clear = plan(&part, job.clone()).unwrap();
     assert!(
-        clashes.iter().any(|issue| {
-            issue["tool_part"] == "holder"
-                && issue["contact_body"] == "fixture"
-                && issue["status"] == "violation"
-                && issue["object_label"] == "Center clamp"
-                && issue["xyz"].is_array()
-        }),
-        "{simulation}"
+        clear
+            .operation_outcomes
+            .iter()
+            .any(|op| { op["id"] == drilling && op["status"] == "generated" })
     );
-    assert!(!short.export.eligible);
+    assert!(
+        simulate(&clear)["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["op"] != drilling || issue["contact_body"] != "fixture")
+    );
+    job.tool_library.tools[0]["stickout"] = json!(12.);
+    let planned = plan(&part, job).unwrap();
+    let simulation = simulate(&planned);
+    let issues = simulation["problems"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|problem| {
+            matches!(problem["kind"].as_str(), Some("collision" | "holder"))
+                && problem["what"] == "holder"
+                && problem["with"] == "Tall clamp"
+                && problem["object_label"] == "Tall clamp"
+                && problem["contact_body"] == "fixture"
+                && problem["tool_part"] == "holder"
+                && problem["status"] == "violation"
+                && problem["xyz"].is_array()
+                && problem["op"] == drilling
+                && problem["fix"]["patch"]["op"] == drilling
+                && problem["moveIndex"].is_null()
+                && problem["attemptedMoveIndex"].is_number()
+        }),
+        "{issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .all(|problem| problem["with"] != "Tall clamp" || problem["op"] == drilling)
+    );
+    assert!(!planned.export.eligible);
+    let patch = &issues
+        .iter()
+        .find(|problem| problem["what"] == "holder")
+        .unwrap()["fix"]["patch"];
+    let mut job = planned.job;
+    let op = job
+        .operations
+        .iter_mut()
+        .find(|op| op.id == drilling)
+        .unwrap();
+    op.enabled = patch["enabled"].as_bool().unwrap();
+    let repaired = plan(&part, job).unwrap();
+    assert!(
+        repaired.export.eligible,
+        "{:?}",
+        repaired.export.blocking_reasons
+    );
+}
+
+#[test]
+fn a_current_leftover_note_can_be_accepted_and_saved() {
+    use chipwise_cam::simulate;
+
+    let part = analyse_step(CUBE).unwrap();
+    let mut job = plan(&part, Job::default()).unwrap().job;
+    for op in &mut job.operations {
+        op.enabled = false;
+    }
+    let planned = plan(&part, job).unwrap();
+    let report = simulate(&planned);
+    let note = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["kind"] == "left")
+        .unwrap();
+    let job = planned
+        .accept_problem(note["id"].as_str().unwrap())
+        .unwrap();
+    let saved = serde_json::to_vec(&job).unwrap();
+    let replanned = plan(&part, serde_json::from_slice(&saved).unwrap()).unwrap();
+    assert!(
+        simulate(&replanned)["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["id"] == note["id"] && problem["accepted"] == true)
+    );
 }

@@ -179,6 +179,7 @@ function recalculate(record, delay = 150) {
     if (record.job.rev !== rev) return;
     calculate(job);
     const blockers = [], problems = [];
+    const problemGroups = [];
     const notes = [];
     const rows = samplesFor(job);
     const timeline = rows.flatMap(({op,moves}) => moves.map((move) => ({...move,op:op.id})));
@@ -186,6 +187,12 @@ function recalculate(record, delay = 150) {
       const moveIndex = Math.max(0,timeline.findIndex((move) => move.op === recordInput.op));
       const move = timeline[moveIndex];
       problems.push({moveIndex,line:move?.line,xyz:move?.xyz || [0,0,0],...recordInput,accepted:record.accepted.has(recordInput.id)});
+    }
+    function group(severity, ids) {
+      problemGroups.push({id:ids[0],severity,locations:ids.map((id) => {
+        const {xyz,line,moveIndex,attemptedMoveIndex,op,nearestFeature,nearestOp} = problems.find((problem) => problem.id === id);
+        return {problem:id,xyz,line,moveIndex,attemptedMoveIndex,op,nearestFeature,nearestOp};
+      })});
     }
     for (const op of ops(job).filter((entry) => entry.enabled)) {
       if (op.params.feed.valid === false) blockers.push({kind:'fix',text:`Op ${op.n} Feed: ${op.params.feed.message}`,target:{op:op.id,field:'feed'}});
@@ -195,18 +202,23 @@ function recalculate(record, delay = 150) {
     const contour = ops(job).find((op) => op.kind === 'contour' && op.enabled);
     const clamp = job.fixtures.items.find((item) => item.kind === 'clamp');
     if (clamp && contour && contour.params.clearance.value < clamp.height + 5) {
-      problem({id:1,kind:'collision',severity:'error',op:contour.id,what:'holder',with:clamp.id,
+      problem({id:1,kind:'holder',severity:'error',op:contour.id,what:'holder',with:clamp.id,
+        moveIndex:null,line:null,attemptedMoveIndex:3,
         fix:{label:`Raise clearance to Z ${clamp.height+5}`,patch:{op:contour.id,params:{clearance:clamp.height+5}}}});
+      group('error',[1]);
       blockers.push({kind:'collision',text:`Holder hits ${clamp.id} (op ${contour.n}).`,target:{problem:1}});
     }
     const slot = ops(job).find((op) => op.kind === 'flatFinish' && op.enabled);
     if (slot) {
       problem({id:2,kind:'left',severity:'note',op:slot.id,depth:.08,xyz:[24,3,-12],detail:'Canned simulation: leftover at slot corner.',
         fix:{label:'Add rest machining',patch:{kind:'rest',setup:job.setups[0].id,targets:{features:['F7']}}}});
+      problem({id:3,kind:'left',severity:'note',moveIndex:null,line:null,depth:.081,xyz:[24.125,6,-12],
+        nearestFeature:{id:'F7',name:'Slot'},nearestOp:{id:slot.id,name:slot.name}});
+      group('note',[2,3]);
       if (!record.accepted.has(2)) notes.push({kind:'note',text:'Material left at slot corner.',target:{problem:2}});
     }
     job.readiness = {state:blockers.length ? 'blocked' : 'ready',blockers,notes};
-    record.verification = {rev,current:true,problems,deviationMesh:`/api/jobs/${job.jobId}/verify/stock`};
+    record.verification = {rev,current:true,problems,problemGroups,deviationMesh:`/api/jobs/${job.jobId}/verify/stock`};
     tick(100);
     emit(record,{type:'rev',rev,state:'ready'});
   },delay);
@@ -233,7 +245,10 @@ function summary(record) {
   const line = [
     `JOB ${job.file.name} — ${job.file.size.join(' × ')} mm — ${material?.name} — ${machine?.name} (${settings.machine.powerKw} kW, ${settings.machine.rpmMin}–${settings.machine.rpmMax} rpm) — post ${post?.name} — ${settings.wcs} origin ${JSON.stringify(settings.origin)} — coolant ${settings.coolant}`,
     `STATUS: ${job.readiness.state === 'ready' ? 'READY TO POST' : job.readiness.state === 'working' ? 'VERIFYING' : 'NOT READY — '+job.readiness.blockers.map((b) => b.text).join(' · ')}`,
-    `FIXTURES: ${[fixtures.vise && `V1 vise grip ${fixtures.vise.gripDepth} jaws ${fixtures.vise.jawWidth} ${fixtures.vise.axis}`,...fixtures.items.map((item) => `${item.id} ${item.kind === 'keepout' ? 'keep-out' : item.kind} ctr(${item.center.join(',')}) ${item.size.join('×')}`)].filter(Boolean).join(' · ')}`,
+    `FIXTURES: ${[fixtures.vise && `V1 vise grip ${fixtures.vise.gripDepth} jaws ${fixtures.vise.jawWidth} ${fixtures.vise.axis}`,...fixtures.items.map((item) => {
+      const location = item.corner ?? (item.center ? `ctr(${item.center.join(',')})` : `${item.min.join(',')}–${item.max.join(',')}`);
+      return `${item.id} ${item.kind === 'keepout' ? 'keep-out' : item.kind} ${location} ${item.size?.join('×') || ''}`;
+    })].filter(Boolean).join(' · ')}`,
     `TOOLS: ${settings.tools.restrict ? 'carousel only: '+settings.tools.allowed.join(' ') : 'Full library'}`,
   ];
   for (const [index,setup] of job.setups.entries()) {

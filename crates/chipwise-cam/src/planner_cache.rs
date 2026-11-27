@@ -8,7 +8,7 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Job, Part, Planned, execution, job, plan, timing};
+use crate::{Job, Part, Planned, execution, fixtures, job, plan, timing};
 
 type Triangle = [[f64; 3]; 3];
 type DigestKey = [u8; 32];
@@ -45,6 +45,12 @@ impl PrefixKey {
         {
             let mut op_hash = Sha256::new();
             hash_value(&mut op_hash, operation)?;
+            let id = operation["id"].as_str().ok_or("operation has no ID")?;
+            // The exact scene can change without changing the planner's avoid areas.
+            // Bind it to the operation that checks it so earlier work stays reusable.
+            for fixture in fixtures::applicable(setup, id) {
+                hash_value(&mut op_hash, fixture)?;
+            }
             let tool = native.manifest["tools"]
                 .as_array()
                 .into_iter()
@@ -135,10 +141,16 @@ impl Planner {
         let id = setup["id"].as_str().ok_or("setup has no ID")?;
         // A setup's stock evolution is sequential and begins from the manifest's stock.
         // Unchanged setups are independent, including their tool-change positions and scene.
+        let prefix_key = native
+            .map(|job| PrefixKey::from_native(job, setup, &offset))
+            .transpose()?;
         let mut hash = setup_context(setup, &offset)?;
         if let Some(native) = native {
             hash_value(&mut hash, &native.manifest)?;
             hash_value(&mut hash, &native.machine)?;
+        }
+        if let Some(prefix_key) = &prefix_key {
+            hash_value(&mut hash, &prefix_key.operations)?;
         }
         let key = hash.finalize().into();
         let variants = self.setups.entry(id.into()).or_default();
@@ -150,9 +162,6 @@ impl Planner {
             return Ok(result);
         }
 
-        let prefix_key = native
-            .map(|job| PrefixKey::from_native(job, setup, &offset))
-            .transpose()?;
         let prefix = prefix_key.as_ref().and_then(|key| {
             variants
                 .iter()
@@ -225,7 +234,7 @@ use execution::run as execute_setup;
 
 fn setup_context(setup: &Value, offset: &str) -> Result<Sha256, String> {
     let mut hash = Sha256::new();
-    for field in ["origin_model", "rotation", "stock", "fixture_labels"] {
+    for field in ["origin_model", "rotation", "stock"] {
         hash_value(&mut hash, &setup[field])?;
     }
     hash_value(&mut hash, &offset)?;
@@ -315,5 +324,41 @@ mod tests {
             &initial.simulations[1],
             &changed.simulations[1]
         ));
+    }
+
+    #[test]
+    fn editing_a_fixture_body_replans_its_operation_and_reuses_unaffected_work() {
+        let part = analyse_step(include_bytes!("../../../cam/samples/manifold.step")).unwrap();
+        let mut planner = Planner::default();
+        let initial = planner.plan_preview(&part, Job::default()).unwrap();
+        let top = &initial.programs[0];
+        assert_eq!(top.setup, "top");
+        assert_eq!(initial.programs[1].setup, "bottom");
+        let op = &top.operations.last().unwrap().id;
+        let mut job = initial.job.clone();
+        let workholding = |bottom| {
+            serde_json::from_value(json!({"items":[{
+                "id":"clamp", "kind":"clamp", "min":[100.,100.,bottom], "max":[102.,102.,-5.],
+                "appliesTo":[op],
+            }]}))
+            .unwrap()
+        };
+        job.fixtures = workholding(-7.);
+        let bound = planner.plan_preview(&part, job).unwrap();
+        let mut job = bound.job.clone();
+        // Changing only the base of the box leaves top clearance and the native
+        // manifest's XY avoid area unchanged. The exact fixture scene must still be refreshed.
+        job.fixtures = workholding(-9.);
+        let edited = planner.plan_preview(&part, job).unwrap();
+        let old_top = &bound.simulations[0];
+        let new_top = &edited.simulations[0];
+        assert!(old_top.clear_prefix.len() > 1);
+        assert!(!Arc::ptr_eq(old_top, new_top));
+        assert_eq!(new_top.replayed, old_top.clear_prefix.len() - 1);
+        assert!(Arc::ptr_eq(&bound.simulations[1], &edited.simulations[1]));
+        assert_eq!(
+            serde_json::to_value(&bound.programs[0].program).unwrap(),
+            serde_json::to_value(&edited.programs[0].program).unwrap(),
+        );
     }
 }

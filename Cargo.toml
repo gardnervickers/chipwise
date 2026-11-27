@@ -28,3 +28,11 @@ opt-level = 3
 
 [profile.test.package.chipwise-cam]
 opt-level = 3
+
+# Cavalier's debug-only slice validator uses a fixed 0.00001 mm epsilon,
+# larger than camlib's construction epsilon for short valid offset segments.
+[profile.test.package.cavalier_contours]
+debug-assertions = false
+
+[profile.dev.package.cavalier_contours]
+debug-assertions = false

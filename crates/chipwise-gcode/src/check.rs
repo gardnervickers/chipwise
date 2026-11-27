@@ -176,7 +176,7 @@ impl CheckState {
                 "rapid_below_safe_z_into_cut",
                 point,
                 format!(
-                    "Rapid reaches machine Z {:.6} mm below the safe Z of {safe_z:.6} mm.",
+                    "Rapid reaches machine Z {:.3} mm below the safe Z of {safe_z:.3} mm.",
                     point[2]
                 ),
             );
@@ -201,7 +201,7 @@ impl CheckState {
                 Severity::Error,
                 "feed_exceeds_max",
                 machine,
-                format!("Feed {feed:.6} mm/min exceeds the maximum of {max:.6} mm/min."),
+                format!("Feed {feed:.3} mm/min exceeds the maximum of {max:.3} mm/min."),
             );
         }
         if is_plunge(segment)
@@ -212,7 +212,7 @@ impl CheckState {
                 Severity::Error,
                 "plunge_feed_exceeds_max",
                 machine,
-                format!("Plunge feed {feed:.6} mm/min exceeds the maximum of {max:.6} mm/min."),
+                format!("Plunge feed {feed:.3} mm/min exceeds the maximum of {max:.3} mm/min."),
             );
         }
         if segment.arc.is_none() && segment.start_machine == machine {
@@ -268,14 +268,14 @@ fn rpm_violation(limits: &Limits, direction: SpindleDirection, rpm: f64) -> Opti
         && rpm < min
     {
         return Some(format!(
-            "Spindle speed {rpm:.6} RPM is below the minimum of {min:.6} RPM."
+            "Spindle speed {rpm:.3} RPM is below the minimum of {min:.3} RPM."
         ));
     }
     if let Some(max) = limits.rpm_max
         && rpm > max
     {
         return Some(format!(
-            "Spindle speed {rpm:.6} RPM exceeds the maximum of {max:.6} RPM."
+            "Spindle speed {rpm:.3} RPM exceeds the maximum of {max:.3} RPM."
         ));
     }
     None
@@ -356,7 +356,7 @@ fn check_travel(segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>)
                 "travel_exceeded",
                 min_point,
                 format!(
-                    "Machine {name} reaches {:.6} mm below the travel minimum of {min:.6} mm.",
+                    "Machine {name} reaches {:.3} mm below the travel minimum of {min:.3} mm.",
                     min_point[axis]
                 ),
             ));
@@ -370,7 +370,7 @@ fn check_travel(segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>)
                 "travel_exceeded",
                 max_point,
                 format!(
-                    "Machine {name} reaches {:.6} mm above the travel maximum of {max:.6} mm.",
+                    "Machine {name} reaches {:.3} mm above the travel maximum of {max:.3} mm.",
                     max_point[axis]
                 ),
             ));

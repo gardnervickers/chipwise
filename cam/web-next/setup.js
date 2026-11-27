@@ -33,30 +33,59 @@ function materialGroups(s) {
   return [...groups].map(([label, options]) => ({ label, options }));
 }
 
-function fixtureInputs(item, ops) {
+export function fixtureXY(item, partBounds) {
+  if (item.min && item.max) {
+    return {
+      center:[0,1].map((axis) => (item.min[axis] + item.max[axis]) / 2),
+      size:[0,1].map((axis) => item.max[axis] - item.min[axis]),
+    };
+  }
+  if (item.corner) {
+    const center = partBounds && [
+      item.corner.startsWith('-X') ? partBounds.min[0] + item.size[0] / 2 : partBounds.max[0] - item.size[0] / 2,
+      item.corner.endsWith('-Y') ? partBounds.min[1] + item.size[1] / 2 : partBounds.max[1] - item.size[1] / 2,
+    ];
+    return {center,size:item.size};
+  }
+  return {center:item.center,size:item.size};
+}
+
+function fixtureInputs(item, ops, partBounds) {
+  const {center,size} = fixtureXY(item,partBounds);
+  const fromBounds = Boolean(item.min && item.max);
+  const explicitZ = fromBounds && item.min.length === 3;
   const dimensions = [
-    ['center.0','centre X',item.center[0]], ['center.1','centre Y',item.center[1]],
-    ['size.0','size X',item.size[0]], ['size.1','size Y',item.size[1]],
+    ['center.0','centre X',center?.[0]], ['center.1','centre Y',center?.[1]],
+    ['size.0','size X',size[0]], ['size.1','size Y',size[1]],
   ];
   const cells = dimensions.map(([path, label, value]) =>
-    `<td>${control(`${item.id}-${path}`,`${item.id} ${label}`,value,{ type:'number', unit:'mm', bind:`fixture:${item.id}:${path}` })}</td>`).join('');
-  const optionalHeight = item.kind !== 'keepout' && item.zMin == null;
-  return `<tr><th scope="row"><strong>${h(item.id)}</strong> ${h(item.name || (item.kind === 'keepout' ? 'Keep-out' : 'Clamp'))}</th>${cells}
-    <td>${optionalHeight ? control(`${item.id}-height`,`${item.id} height`,item.height,{ type:'number', unit:'mm',bind:`fixture:${item.id}:height` }) : item.zMin == null ? 'All' : h(`${item.zMin}–${item.zMax}`)}</td>
+    `<td>${control(`${item.id}-${path}`,`${item.id} ${label}`,value,{ type:'number', unit:'mm', bind:`fixture:${item.id}:${path}`,
+      disabled:fromBounds || Boolean(item.corner && path.startsWith('center.')) })}</td>`).join('');
+  const hasHeight = item.height != null;
+  const range = explicitZ ? [item.min[2],item.max[2]] : item.zMin == null ? null : [item.zMin,item.zMax];
+  return `<tr><th scope="row"><strong>${h(item.id)}</strong> ${h(item.name || ({keepout:'Keep-out',clamp:'Clamp',box:'Box'})[item.kind])}</th>${cells}
+    <td>${hasHeight ? control(`${item.id}-height`,`${item.id} height`,item.height,{ type:'number', unit:'mm',bind:`fixture:${item.id}:height` })
+      : range ? h(range.join('–')) : typeof item.depth === 'number' ? h(fmt(item.depth,' mm')) : 'All'}</td>
     <td>${button('Delete','delete-fixture',{ name:`Delete ${item.id}`, value:item.id, style:'small danger' })}</td></tr>
     <tr><td colspan="7"><details id="fixture-${h(item.id)}"><summary>${h(item.id)} fixture options · ${item.appliesTo === 'all' || !item.appliesTo ? 'All ops' : 'Chosen ops'}</summary>
       ${field(`${item.id}-name`,'Name',item.name ?? item.id,{ bind:`fixture:${item.id}:name` })}
+      ${item.corner ? `<p>Part corner ${h(item.corner)}</p>` : ''}
+      ${fromBounds ? ['min','max'].flatMap((key) => item[key].map((value,i) => field(`${item.id}-${key}-${i}`,
+        `${key === 'min' ? 'Minimum' : 'Maximum'} ${'XYZ'[i]}`,value,{type:'number',unit:'mm',bind:`fixture:${item.id}:${key}.${i}`}))).join('') : ''}
+      ${!explicitZ && range ? ['zMin','zMax'].map((key) => field(`${item.id}-${key}`,key === 'zMin' ? 'Minimum Z' : 'Maximum Z',item[key],{
+        type:'number',unit:'mm',bind:`fixture:${item.id}:${key}`,
+      })).join('') : ''}
       ${field(`${item.id}-applies`,'Applies to',Array.isArray(item.appliesTo) ? 'chosen' : 'all',{
         options:choices(['all','All ops'],['chosen','Chosen ops']), bind:`fixture-applies:${item.id}`,
       })}
       ${Array.isArray(item.appliesTo) ? ops.map((op) => check(`${item.id}-${op.id}`,`Apply ${item.id} to op ${op.n} ${op.name}`,item.appliesTo.includes(op.id),`fixture-op:${item.id}:${op.id}`)).join('') : ''}
-      ${item.kind === 'keepout' ? [
-        field(`${item.id}-depth`,'Depth',item.zMin == null && item.zMax == null ? 'all' : 'range',{
-          options:choices(['all','All'],['range','Custom Z range']), bind:`fixture-depth:${item.id}`,
+      ${item.kind === 'keepout' && !explicitZ && !hasHeight ? [
+        field(`${item.id}-depth`,'Depth',range || typeof item.depth === 'number' ? 'range' : 'all',{
+          options:choices(['all','All'],['range',item.corner ? 'Depth from part top' : 'Custom Z range']), bind:`fixture-depth:${item.id}`,
         }),
-        ...['zMin','zMax'].map((key) => field(`${item.id}-${key}`,key === 'zMin' ? 'Minimum Z' : 'Maximum Z',item[key],{
-          type:'number', unit:'mm', bind:`fixture:${item.id}:${key}`,
-        })),
+        typeof item.depth === 'number' ? field(`${item.id}-depth-mm`,'Depth from part top',item.depth,{
+          type:'number',unit:'mm',min:.01,bind:`fixture:${item.id}:depth`,
+        }) : '',
       ].join('') : ''}
     </details></td></tr>`;
 }
@@ -67,6 +96,7 @@ export function setupPanel(s) {
   const { machine = {}, origin = {}, stock = {}, prefs = {}, tools = {} } = settings;
   const profile = s.machines.find((item) => item.id === machine.profileId) || {};
   const vise = fixtures?.vise || {};
+  const viseLimit = job.setups?.[0]?.viseLowestSideZ?.value;
   const items = fixtures?.items || [];
   const size = stockSize(job);
   const overrides = allOps(job).reduce((count, op) => count + Object.values(op.params || {}).filter((p) => p?.source === 'override').length, 0);
@@ -128,9 +158,11 @@ export function setupPanel(s) {
     field('vise-grip','Vise grip depth',vise.gripDepth,{type:'number',unit:'mm',bind:'vise:gripDepth'}) +
     field('vise-width','Vise jaws',vise.jawWidth,{type:'number',unit:'mm',bind:'vise:jawWidth'}) +
     field('vise-axis','Vise jaw axis',vise.axis || 'X',{options:choices('X','Y'),bind:'vise:axis'}) +
-    (vise.gripDepth == null ? '' : note(`Lowest allowed cut on sides: Z ${fmt(Number((vise.gripDepth-size[2]).toFixed(2)), ' mm')} relative to stock top.`)) +
+    field('vise-thickness','Jaw thickness',vise.jawThickness ?? 15,{type:'number',unit:'mm',bind:'vise:jawThickness'}) +
+    (viseLimit != null ? note(`Lowest allowed cut on sides: Z ${fmt(viseLimit, ' mm')}.`)
+      : vise.gripDepth == null ? '' : note(`Lowest allowed cut on sides: Z ${fmt(vise.gripDepth-size[2], ' mm')} relative to stock top.`)) +
     `<div class="table-scroll"><table class="t"><thead><tr>${['Name','Ctr X','Ctr Y','Size X','Size Y','Height','Delete'].map((cell) => `<th scope="col">${cell}</th>`).join('')}</tr></thead>
-    <tbody>${items.map((item) => fixtureInputs(item,allOps(job))).join('')}</tbody></table></div>
+    <tbody>${items.map((item) => fixtureInputs(item,allOps(job),job.file.bounds)).join('')}</tbody></table></div>
     <p class="actions">${button('+ Clamp','clamp')} ${button('+ Keep-out box','keepout')} ${button('+ Keep-out at part corner…','corner')} ${button(s.drawing ? 'Cancel drawing' : 'Draw in view','draw')}</p>` +
     hint('Coordinates use the job origin and part axes. Type dimensions in the table or draw in Top view.'),{id:'setup-fixtures',extra:`<span class="r">${items.length + Number(Boolean(fixtures?.vise))} items</span>`});
   const toolsPanel = section('Tools available',

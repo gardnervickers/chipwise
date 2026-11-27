@@ -2,19 +2,25 @@
 
 pub mod cutting;
 mod execution;
+mod fixture_planning;
+pub mod fixtures;
 pub mod job;
 mod model;
 pub mod plan;
 mod planner_cache;
+mod problems;
 pub mod strategy;
 mod timing;
+pub mod verification;
 
 pub use model::{
-    Bounds, Coolant, Fixture, FixtureKind, Job, Operation, Origin, OriginXY, OriginZ, Reference,
-    Setup, StepReference, Stock, ToolLibrary,
+    Bounds, Coolant, Job, Operation, Origin, OriginXY, OriginZ, Reference, Setup, StepReference,
+    Stock, ToolLibrary,
 };
 
-use camlib::motion::{Motion, WorkFrame};
+pub use fixtures::{Fixture, FixtureKind, Fixtures};
+
+use camlib::motion::Motion;
 use chipwise_post::{OperationRange, PostCoolant, PostOptions, Program};
 pub use planner_cache::Planner;
 use serde::Serialize;
@@ -23,7 +29,7 @@ use sha2::{Digest, Sha256};
 use specify_core::{api, mesh, part};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 use uuid::Uuid;
 
@@ -96,6 +102,8 @@ pub struct SetupProgram {
     pub operations: Vec<OperationRange>,
     #[serde(skip)]
     pub program: Program,
+    #[serde(skip)]
+    pub posted: Option<Arc<chipwise_post::PostedProgram>>,
 }
 
 #[derive(Serialize)]
@@ -116,15 +124,58 @@ pub struct Planned {
     pub effective_post_options: PostOptions,
     #[serde(skip)]
     simulations: Vec<Arc<execution::RunResult>>,
+    #[serde(skip)]
+    explicit_problems: Vec<(String, Value)>,
+    #[serde(skip)]
+    verification: OnceLock<verification::CheckedPlan>,
 }
 
 pub fn simulate(planned: &Planned) -> Value {
-    let reports: Vec<_> = planned
-        .simulations
+    let checked = planned.checked();
+    let problems: Vec<_> = checked
+        .reports
         .iter()
-        .map(|result| result.simulation.report())
+        .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
         .collect();
-    json!({ "setups": reports, "export": planned.export })
+    json!({ "setups": checked.reports, "problems": problems, "export": planned.checked_export() })
+}
+
+impl Planned {
+    fn checked(&self) -> &verification::CheckedPlan {
+        self.verification
+            .get_or_init(|| verification::check_plan(self))
+    }
+
+    fn checked_export(&self) -> ExportEligibility {
+        let mut blocking_reasons = self.export.blocking_reasons.clone();
+        for reason in &self.checked().blocking_reasons {
+            if !blocking_reasons.contains(reason) {
+                blocking_reasons.push(reason.clone());
+            }
+        }
+        ExportEligibility {
+            eligible: blocking_reasons.is_empty(),
+            blocking_reasons,
+        }
+    }
+
+    /// Acknowledge a current finding by ID and return the persisted job for rechecking.
+    pub fn accept_problem(&self, id: &str) -> Result<Job, String> {
+        if !self.checked().reports.iter().any(|setup| {
+            setup["problems"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|problem| problem["id"] == id && problem["severity"] == "note")
+            })
+        }) {
+            return Err("No current verification note with that ID".into());
+        }
+        let mut job = self.job.clone();
+        if !job.accepted_problems.iter().any(|value| value == id) {
+            job.accepted_problems.push(id.to_owned());
+        }
+        Ok(job)
+    }
 }
 
 pub fn operation_catalog() -> Value {
@@ -133,7 +184,13 @@ pub fn operation_catalog() -> Value {
         (
             "facing",
             "Face stock",
-            &["tool", "plunge_mm_min", "stepdown_mm", "stepover_mm"][..],
+            &[
+                "tool",
+                "plunge_mm_min",
+                "stepdown_mm",
+                "stepover_mm",
+                "floor_z_mm",
+            ][..],
         ),
         (
             "roughing",
@@ -187,7 +244,7 @@ pub fn operation_catalog() -> Value {
         ("edge_chamfer", "Chamfer edges", &["plunge_mm_min"]),
     ];
     Value::Array(kinds.into_iter().map(|(kind, name, extras)| {
-        let mut result = json!({"id":kind, "display_name":name, "editable_params": cut.iter().chain(extras).collect::<Vec<_>>()});
+        let mut result = json!({"id":kind, "display_name":name, "editable_params": cut.iter().chain(extras).chain(["clearance_z_mm"].iter()).collect::<Vec<_>>()});
         if kind == "holes" {
             result["parameter_condition"] = json!({"peck_mm":"drilling", "plunge_mm_min":"bore", "stepdown_mm":"bore", "stepover_mm":"bore"});
         }
@@ -200,20 +257,11 @@ pub fn operation_catalog() -> Value {
 
 pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
     let mut planned = Planner::default().plan_preview(part, job)?;
-    for result in &planned.simulations {
-        let report = result.simulation.report();
-        if report["leftover"]["gouge"]["definite_cells"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0
-        {
-            planned.export.blocking_reasons.push(format!(
-                "setup {}: target comparison found definite gouging",
-                report["setup"].as_str().unwrap_or("")
-            ));
-        }
+    planned.export = planned.checked_export();
+    let checked = planned.verification.get().expect("plan was checked");
+    for program in &mut planned.programs {
+        program.posted = checked.posts.get(&program.setup).cloned();
     }
-    planned.export.eligible = planned.export.blocking_reasons.is_empty();
     Ok(planned)
 }
 
@@ -268,7 +316,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
                 )
             }),
     );
-    let mut operations = normalize_operations(&mut geometry, &mut job)?;
+    let mut operations = normalize_operations(&mut geometry, &mut job, part.bbox)?;
     let mut library = tool_library(&job);
     library["material"] = json!(job.material);
     library["machine_id"] = json!(job.machine);
@@ -335,6 +383,23 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     for operation in &mut job.operations {
         operation.calculated = calculated.remove(&operation.id);
         let mut outcome = operations.remove(&operation.id).expect("known operation");
+        if let Some(params) = operation
+            .calculated
+            .as_ref()
+            .and_then(|values| values.get("fixtureParams"))
+        {
+            outcome["params"] = params.clone();
+        }
+        if let Some(settings) = &operation.calculated
+            && let Some(skipped) = settings.get("skippedFeatures")
+        {
+            outcome["skippedFeatures"] = skipped.clone();
+            if settings["status"] == "skipped" {
+                outcome["status"] = json!("skipped");
+                outcome["reason"] =
+                    json!("All hole features in this operation were deferred by keep-outs");
+            }
+        }
         if outcome["status"] == "requested" {
             outcome["status"] = json!("refused");
             let prefix = format!("{}: ", operation.id);
@@ -362,6 +427,21 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         }
         operation_outcomes.push(outcome);
     }
+    let explicit_problems = job
+        .operations
+        .iter_mut()
+        .filter_map(|operation| {
+            let issue = operation
+                .calculated
+                .as_mut()?
+                .as_object_mut()?
+                .remove("verificationProblem")?;
+            Some((operation.setup.clone(), issue))
+        })
+        .collect();
+    if simulations.len() > 1 {
+        warnings.push("Each setup starts from its own stock envelope. Flipped material removal is not carried between setups by the height-field simulator.".into());
+    }
     if programs.is_empty() {
         blocking_reasons.push("no checked program contains motions".into());
     }
@@ -378,6 +458,8 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         export,
         effective_post_options,
         simulations,
+        explicit_problems,
+        verification: OnceLock::new(),
     })
 }
 
@@ -402,7 +484,11 @@ fn tool_library(job: &Job) -> Value {
     library
 }
 
-fn normalize_operations(plan: &mut Value, job: &mut Job) -> Result<HashMap<String, Value>, String> {
+fn normalize_operations(
+    plan: &mut Value,
+    job: &mut Job,
+    part: Bounds,
+) -> Result<HashMap<String, Value>, String> {
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
         if operation.geometry.is_some() {
@@ -458,7 +544,7 @@ fn normalize_operations(plan: &mut Value, job: &mut Job) -> Result<HashMap<Strin
         };
         document["work_offset"] = json!(setup.work_offset);
         document["work_offset_number"] = json!(setup.offset_number()?);
-        add_fixtures(document, &job.fixtures)?;
+        fixtures::resolve(document, &job.fixtures, part)?;
         normalized_setups.push(setup);
 
         let ops = document["operations"]
@@ -669,45 +755,4 @@ fn apply_workbench_targets(geometry: &mut Value, operation: &mut Operation) {
         .unzip();
     geometry["features"] = json!(features);
     geometry["centers"] = json!(centers);
-}
-
-fn add_fixtures(setup: &mut Value, fixtures: &[Fixture]) -> Result<(), String> {
-    if fixtures.is_empty() {
-        return Ok(());
-    }
-    let transform = plan::setup_transform(setup)?;
-    let mut avoid = Vec::with_capacity(fixtures.len());
-    let mut bodies = Vec::with_capacity(fixtures.len());
-    let mut fixture_ids = BTreeMap::new();
-    let verification = camlib::verification::Options::default();
-    let margin = verification.spatial_resolution_mm + 2. * verification.tolerance_mm;
-    for (index, fixture) in fixtures.iter().enumerate() {
-        let a = transform(fixture.min);
-        let b = transform(fixture.max);
-        let [x0, y0, z0] = std::array::from_fn(|i| a[i].min(b[i]));
-        let [x1, y1, z1] = std::array::from_fn(|i| a[i].max(b[i]));
-        let id = format!("fixture-{index}");
-        let footprint = |pad: f64| {
-            json!({
-                "version":1, "units":"mm", "name":id, "boundary_error_mm":0.,
-                "components":[{"outer":{"vertices":[
-                    [x0-pad,y0-pad,0.],[x1+pad,y0-pad,0.],[x1+pad,y1+pad,0.],[x0-pad,y1+pad,0.]
-                ]},"holes":[]}],
-                "source":{"label":fixture.label, "kind":fixture.kind},
-            })
-        };
-        // Facing clips only avoid areas strictly above its floor, while the swept
-        // verifier treats coincident surfaces as contact. Leave clearance in the
-        // planner and check the resulting sweep against the authored geometry.
-        avoid.push(json!({"region":footprint(margin), "top_z_mm":z1 + margin}));
-        bodies.push(json!({"id":id, "role":"fixture", "footprint":footprint(0.), "z_min_mm":z0, "z_max_mm":z1, "z_error_mm":0.}));
-        fixture_ids.insert(id, fixture.label.clone());
-    }
-    setup["avoid"] = json!(avoid);
-    setup["fixture_labels"] = json!(fixture_ids);
-    setup["scene"] = json!({"scene":{
-        "version":1, "units":"mm", "id":"fixtures", "revision":"1",
-        "work_to_machine":WorkFrame::identity(), "bodies":bodies, "machine":null,
-    }});
-    Ok(())
 }

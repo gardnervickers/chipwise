@@ -120,6 +120,8 @@ export function opPanel(s) {
   return `<header class="phead"><span class="sub mono">Op ${h(op.n)}</span><label for="op-name">Operation name</label>
     <input type="text" id="op-name" data-bind="op:${h(op.id)}:name" value="${h(op.name)}" aria-label="Operation name" style="flex:1;width:0"> ${tag(status,color)}</header>
     <div class="pbody">
+      ${op.skippedFeatures?.length ? `<div class="sect">${op.skippedFeatures.map(({feature,reason}) =>
+        note(feature ? `${feature} · ${reason}` : reason,'warn')).join('')}</div>` : ''}
       ${op.reason && color === 'bad' ? `<div class="sect">${note(op.reason,'bad')}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
       ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note info">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
       ${section('What it machines',`<div class="actions">${geometry}<span class="spacer"></span>

@@ -1,0 +1,21 @@
+# Workholding and verification
+
+Use the job's `fixtures` object to configure vise jaws, clamps, and protected regions. The planner also reads saved jobs with the original array of STEP-coordinate fixture boxes.
+
+```json
+{
+  "vise": {"gripDepth": 6, "jawWidth": 150, "axis": "X", "jawThickness": 15},
+  "items": [
+    {"id": "C1", "kind": "clamp", "center": [0, -40], "size": [25, 15], "height": 20},
+    {"id": "datum", "kind": "keepout", "corner": "-X-Y", "size": [20, 20], "depth": "all"}
+  ]
+}
+```
+
+Coordinates and dimensions are in millimeters in the active setup's work frame. Boxes accept XY center and size, XY min and max with a Z range, or full XYZ min and max. A height is measured from stock top. Corner keep-outs are anchored to the part bounding box. A through-depth keep-out covers the surrounding stock at that footprint. The optional `appliesTo` field takes `"all"` or a list of operation IDs. A physical obstacle still has to clear every operation that runs with it installed.
+
+Camlib restricts cutter motion below each applicable box's top. Facing and roughing widen the planning footprint to account for the shank or holder when it can reach the fixture at the operation's floor. Protected hole footprints are deferred individually, with a note and a `skippedFeatures` record in the operation outcome. A hole group runs its remaining centers, and a thread waits when its pilot is deferred. Its separate solid fixture sweep checks the flute, neck, shank, and holder against the finite boxes. The automatic clearance and retract allowance is 5 mm above the tallest fixture. The vise uses two jaw prisms outside the stock. The side-cutting floor stays at least 0.02 mm above grip depth to clear the jaws' closed top surface. The effective fields and their sources are in `operations[].calculated.fixtureParams`.
+
+Each setup simulates material removal, checks rapid and noncutting tool contact against evolving stock, and compares the remaining stock with the finished mesh for gouges and leftover material. Noncutting contact with the part is covered where the simulated stock encloses the finished part. The target comparison represents upper surfaces and has limited coverage for undercuts. A 180° flip puts previously removed pockets underneath the stock. A single upper height per XY cell cannot represent those voids or restore their contact evidence, so each setup starts from its configured envelope. The job includes a warning when it uses multiple envelopes.
+
+The engine interprets the exact posted LinuxCNC text and compares its decoded motion with `chipwise.planned-motions/1`. This uses nominal work coordinates and the declared post-change tool pose. Actual control moves during M6, calibrated tool lengths and offsets, and machine geometry require machine data. The result is included in simulation as `postedVerification`. Fixture and stock sweeps run on the planned path. The independent readback checks that posting preserves that path to the configured tolerance. Verification notes can be accepted by stable ID and saved in the job. A facing gouge offers a corrected floor when there is stock to face. For other attributed contacts, the problem can defer the affected operation and replan. Errors block export, including an unavailable or incomplete part comparison for a setup with motions. A refused operation's attempted moves have no posted line because the engine rolls back its stock changes and keeps the completed operations available for review.
