@@ -59,11 +59,11 @@ impl Block {
     }
 
     pub fn axes(&self) -> [Option<f64>; 3] {
-        [b'X', b'Y', b'Z'].map(|letter| self.word(letter))
+        (*b"XYZ").map(|letter| self.word(letter))
     }
 
     pub fn centers(&self) -> [Option<f64>; 3] {
-        [b'I', b'J', b'K'].map(|letter| self.word(letter))
+        (*b"IJK").map(|letter| self.word(letter))
     }
 
     fn insert(&mut self, letter: u8, value: f64) -> Result<(), Problem> {
