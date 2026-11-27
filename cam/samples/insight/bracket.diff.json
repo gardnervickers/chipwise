@@ -267,17 +267,17 @@
       }
     },
     {
-      "id": "9e73fa82eebe0a4d3dab31fb1e98b6b3847627429ea1d73a1b20993f2409002c",
+      "id": "7f4fc3618f4fa5dd910c063644867e542b88ba915c25c74804815111de82bdfe",
       "kind": "pocket",
       "subtype": "prismatic",
-      "geometry_fingerprint": "e7b1c0cad13c7c5d386814afa59e88877413edce886138688418571bf6ffe7d7",
-      "positioned_fingerprint": "9e73fa82eebe0a4d3dab31fb1e98b6b3847627429ea1d73a1b20993f2409002c",
+      "geometry_fingerprint": "3ad32bb0ef54451d6ec330a7ee500e5bf2d09144ad668904414e09e672423b2c",
+      "positioned_fingerprint": "7f4fc3618f4fa5dd910c063644867e542b88ba915c25c74804815111de82bdfe",
       "dimensions": {
         "width_mm": 12.0,
         "length_mm": 31.0,
         "depth_mm": 10.0,
         "diameter_mm": null,
-        "radius_mm": null,
+        "radius_mm": 0.0,
         "angle_deg": null,
         "surface_area_mm2": null,
         "axis": [

@@ -116,6 +116,56 @@ fn bracket_counterbores_tap_drills_and_slot() {
 }
 
 #[test]
+fn bracket_open_slot_has_two_sharp_inside_corners() {
+    let a = bracket();
+    let sharp: Vec<_> = a
+        .corners
+        .vertical
+        .iter()
+        .take_while(|c| c.radius_mm == 0.0)
+        .collect();
+    assert_eq!(sharp.len(), 2);
+    assert_eq!(
+        a.corners
+            .vertical
+            .iter()
+            .filter(|c| c.radius_mm == 0.0)
+            .count(),
+        2
+    );
+    // The round pocket clips the upper portion of the positive-Y edge at Z19.
+    for (corner, (y, z)) in sharp.into_iter().zip([(-6.0, 20.0), (6.0, 17.0)]) {
+        assert_eq!(corner.evidence.location.xyz_mm, [-29.0, y, z]);
+        assert_eq!(corner.direction, Some(Direction::Top));
+        assert_eq!(corner.max_tool_diameter_mm, 0.0);
+        assert_eq!(corner.evidence.location.face_ids.len(), 2);
+        assert!(
+            corner
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("No rotating cutter can make it")
+        );
+    }
+    let pocket = a.deepest_pocket.as_ref().unwrap();
+    let fit = a
+        .tool_fits
+        .iter()
+        .find(|fit| fit.feature_id == pocket.feature_id)
+        .unwrap();
+    assert_eq!(fit.status, FitStatus::NeedsReview);
+    assert_eq!(fit.best_tool_id.as_deref(), Some("flat-12"));
+    assert!(fit.note.contains("flat-12 leaves R6 mm"), "{}", fit.note);
+    assert!(fit.note.contains("flat-3, leaves R1.5 mm"), "{}", fit.note);
+    assert!(
+        a.summary
+            .findings
+            .iter()
+            .any(|line| line.contains("2 sharp inside corners (R0)"))
+    );
+}
+
+#[test]
 fn manifold_deep_pocket_thin_ligament_and_flip() {
     let a = sample("manifold");
     assert_eq!(a.health.bbox.size_mm, [100.0, 70.0, 40.0]);
@@ -130,6 +180,7 @@ fn manifold_deep_pocket_thin_ligament_and_flip() {
     );
     assert_eq!(pocket.evidence.location.xyz_mm, [-10.0, 0.0, 40.0]);
     assert_eq!(a.corners.vertical[0].radius_mm, 3.0);
+    assert!(a.corners.vertical.iter().all(|c| c.radius_mm > 0.0));
     let pocket_fit = a
         .tool_fits
         .iter()
@@ -163,7 +214,31 @@ fn manifold_deep_pocket_thin_ligament_and_flip() {
 fn mold_freeform_draft_and_floor_fillets() {
     let a = sample("mold");
     assert_eq!(a.health.bbox.size_mm, [110.0, 80.0, 35.0]);
+    assert!(a.corners.vertical.iter().all(|c| c.radius_mm > 0.0));
     assert_eq!(a.corners.floor[0].radius_mm, 2.0);
+    let boss = a
+        .corners
+        .floor
+        .iter()
+        .find(|c| c.evidence.method.contains("boss-base"))
+        .unwrap();
+    assert_eq!(boss.radius_mm, 2.0);
+    assert_eq!(boss.direction, Some(Direction::Top));
+    let [x, y, z] = boss.evidence.location.xyz_mm;
+    assert!((15.8..18.0).contains(&(x + 28.0).hypot(y)));
+    assert!((25.0..26.6).contains(&z));
+    let summary = a.summary.findings.join(" ");
+    for detail in [
+        "filleted dome",
+        "spherical recess",
+        "8° draft",
+        "ball or bull",
+        "3D finishing",
+        "Ø4 mm ball",
+    ] {
+        assert!(summary.contains(detail), "Missing {detail} in {summary}");
+    }
+    assert_eq!(report_text(&a).matches(&a.setup.first.reason).count(), 1);
     assert_eq!(a.deepest_pocket.as_ref().unwrap().depth_mm, 12.0);
     for kind in ["freeform", "spherical", "toroidal", "drafted_pocket"] {
         let feature = a

@@ -49,14 +49,17 @@ pub fn report_text(report: &Report) -> String {
             writeln!(out, "  {label}: none measured").unwrap();
         }
         for corner in corners {
-            writeln!(
-                out,
-                "  {label} R{} mm · cutter ≤{} mm · {}",
-                corner.radius_mm,
-                corner.max_tool_diameter_mm,
-                location(&corner.evidence.location)
-            )
-            .unwrap();
+            let at = location(&corner.evidence.location);
+            if let Some(note) = &corner.note {
+                writeln!(out, "  {label} R0 · {at} · {note}").unwrap();
+            } else {
+                writeln!(
+                    out,
+                    "  {label} R{} mm · cutter ≤{} mm · {at}",
+                    corner.radius_mm, corner.max_tool_diameter_mm
+                )
+                .unwrap();
+            }
         }
     }
     if let Some(pocket) = &report.deepest_pocket {
