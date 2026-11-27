@@ -92,6 +92,25 @@ pub(crate) fn defer_operation(issue: &mut Value) {
     }
 }
 
+/// The shared identity of the confirmed stock being reviewed in one setup.
+pub fn stock_review(problem: &Value) -> Option<&str> {
+    if problem["kind"] == "left" && problem["blocksPost"] == true {
+        problem["stockReview"].as_str()
+    } else {
+        None
+    }
+}
+
+/// Notes and confirmed leftover warnings can be acknowledged by the operator.
+pub fn can_accept(problem: &Value) -> bool {
+    problem["severity"] == "note"
+        || problem["severity"] == "warning" && stock_review(problem).is_some()
+}
+
+pub(crate) fn acceptance_key(problem: &Value, id: &str) -> String {
+    stock_review(problem).map_or_else(|| id.to_owned(), |review| format!("stock:{review}"))
+}
+
 pub(crate) fn record_ids(setup: &str, problems: &mut [Value], accepted: &[String]) {
     for issue in problems {
         let mut hash = Sha256::new();
@@ -100,6 +119,7 @@ pub(crate) fn record_ids(setup: &str, problems: &mut [Value], accepted: &[String
         let digest = format!("{:x}", hash.finalize());
         issue["setup"] = json!(setup);
         issue["id"] = json!(digest);
-        issue["accepted"] = json!(issue["severity"] == "note" && accepted.contains(&digest));
+        issue["accepted"] =
+            json!(can_accept(issue) && accepted.contains(&acceptance_key(issue, &digest)));
     }
 }

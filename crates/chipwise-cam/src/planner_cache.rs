@@ -1,7 +1,7 @@
 //! Reuse recognition and checked setup execution when their inputs are unchanged.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::Arc,
 };
 
@@ -51,11 +51,12 @@ impl PrefixKey {
         {
             let mut op_hash = Sha256::new();
             hash_value(&mut op_hash, operation)?;
-            hash_operation_policy(&mut op_hash, setup, operation)?;
             let id = operation["id"].as_str().ok_or("operation has no ID")?;
+            let parent = native.operation_id(id);
+            hash_operation_policy(&mut op_hash, setup, parent)?;
             // The exact scene can change without changing the planner's avoid areas.
             // Bind it to the operation that checks it so earlier work stays reusable.
-            for fixture in fixtures::applicable(setup, id) {
+            for fixture in fixtures::applicable(setup, parent) {
                 hash_value(&mut op_hash, fixture)?;
             }
             let tool = native.manifest["tools"]
@@ -113,14 +114,7 @@ impl Planner {
         part: &Part,
         options: &plan::Options,
     ) -> Result<Value, String> {
-        let key = json!([
-            options.stock,
-            options.rough_from,
-            options.second_side,
-            options.setups,
-            options.origin,
-            options.finish_outer
-        ]);
+        let key = json!(options);
         if let Some((prior_key, geometry)) = &self.geometry
             && *prior_key == key
         {
@@ -159,16 +153,26 @@ impl Planner {
             hash_evidence_context(&mut hash, evidence)?;
             hash_value(&mut hash, &native.manifest)?;
             hash_value(&mut hash, &native.machine)?;
+            hash_value(&mut hash, &native.tool_comments)?;
+            hash_value(&mut hash, &native.program_notes)?;
+            // These fields affect published attribution and target comparison.
+            // A change can still reuse checked native motions as a prefix.
+            hash_value(
+                &mut hash,
+                &native.parents.iter().collect::<BTreeMap<_, _>>(),
+            )?;
+            hash_value(
+                &mut hash,
+                &native.chamfer_allowances.iter().collect::<BTreeMap<_, _>>(),
+            )?;
             for operation in native.manifest["operations"]
                 .as_array()
                 .into_iter()
                 .flatten()
             {
-                hash_operation_policy(&mut hash, setup, operation)?;
-                if let Some(values) = operation["id"]
-                    .as_str()
-                    .and_then(|id| evidence.calculated.get(id))
-                {
+                let id = operation["id"].as_str().ok_or("operation has no ID")?;
+                hash_operation_policy(&mut hash, setup, native.operation_id(id))?;
+                if let Some(values) = evidence.calculated.get(id) {
                     hash_value(
                         &mut hash,
                         &[
@@ -179,6 +183,7 @@ impl Planner {
                             &values["finish_stepdown_mode"],
                             &values["passes"],
                             &values["spring_passes"],
+                            &values["finishes_stock_top"],
                         ],
                     )?;
                 }
@@ -221,6 +226,7 @@ impl Planner {
             execution::RunResult {
                 program: None,
                 outcomes: Vec::new(),
+                cutting_operations: Vec::new(),
                 simulation: execution::uncut(setup, surface)?,
                 clear_prefix: Vec::new(),
                 #[cfg(test)]
@@ -287,16 +293,12 @@ fn hash_evidence_context(
     )
 }
 
-fn hash_operation_policy(
-    hash: &mut Sha256,
-    setup: &Value,
-    operation: &Value,
-) -> Result<(), String> {
+fn hash_operation_policy(hash: &mut Sha256, setup: &Value, id: &str) -> Result<(), String> {
     let design = setup["operations"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|design| design["id"] == operation["id"])
+        .find(|design| design["id"] == id)
         .unwrap_or(&Value::Null);
     hash_value(
         hash,
@@ -334,9 +336,12 @@ mod tests {
     fn last_operation_edit_replays_the_checked_prefix() {
         let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
         let mut planner = Planner::default();
-        let initial = planner.plan_preview(&part, Job::default()).unwrap();
+        let mut job = Job::default();
+        job.prefs.auto_chamfer = true;
+        let initial = planner.plan_preview(&part, job).unwrap();
         let top = &initial.simulations[0];
         assert!(top.clear_prefix.len() > 3);
+        assert!(initial.job.operations.iter().any(|op| op.regions.len() > 1));
         let mut edit = initial.job.clone();
         let last = edit.operations.last_mut().unwrap();
         let feed = last.calculated.as_ref().unwrap()["feed_mm_min"]
@@ -403,6 +408,93 @@ mod tests {
         assert_ne!(
             changed.plan["setups"][0]["origin_model"],
             rezeroed.plan["setups"][0]["origin_model"]
+        );
+    }
+
+    #[test]
+    fn all_recognition_options_participate_in_the_geometry_cache_key() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let mut planner = Planner::default();
+        let mut options = plan::Options::default();
+        let initial = planner.geometry(&part, &options).unwrap();
+        options.skin = 0.25;
+        let changed = planner.geometry(&part, &options).unwrap();
+        let roughing_floor = |geometry: &Value| {
+            geometry["setups"][0]["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| op["kind"] == "roughing")
+                .unwrap()["floor_z"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(roughing_floor(&initial) - roughing_floor(&changed), 0.25);
+        let prior_key = planner.geometry.as_ref().unwrap().0.clone();
+        options.tap_threads = true;
+        planner.geometry(&part, &options).unwrap();
+        assert_ne!(prior_key, planner.geometry.as_ref().unwrap().0);
+    }
+
+    #[test]
+    fn finishing_parameters_and_tool_comments_invalidate_the_right_cached_results() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let mut planner = Planner::default();
+        let initial = planner.plan_preview(&part, Job::default()).unwrap();
+        let mut edited = initial.job.clone();
+        let flat = edited
+            .operations
+            .iter_mut()
+            .find(|op| op.kind == "flat_finish")
+            .unwrap();
+        flat.overrides.insert("pass_angle_deg".into(), json!(90.));
+        let flat_id = flat.id.clone();
+        let tool_id = flat.calculated.as_ref().unwrap()["tool"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let changed = planner.plan_preview(&part, edited).unwrap();
+        let tool = initial.programs[0].program.tool_comments.clone();
+        let cuts = |planned: &Planned| {
+            planned.programs[0]
+                .motions
+                .iter()
+                .filter(|motion| motion.operation == flat_id)
+                .map(|motion| motion.curve.end())
+                .collect::<Vec<_>>()
+        };
+        assert!(!cuts(&initial).is_empty());
+        assert_ne!(cuts(&initial), cuts(&changed));
+        assert!(changed.simulations[0].replayed > 0);
+
+        let mut edited = changed.job.clone();
+        let mut renamed = crate::cutting::default_library()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == tool_id)
+            .unwrap()
+            .clone();
+        renamed["name"] = json!("Shop finishing mill");
+        edited.tool_library.tools.push(renamed);
+        let renamed = planner.plan_preview(&part, edited).unwrap();
+        assert_eq!(cuts(&renamed), cuts(&changed));
+        assert_eq!(
+            renamed.simulations[0].replayed,
+            changed.simulations[0].clear_prefix.len()
+        );
+        let comments = &renamed.programs[0].program.tool_comments;
+        assert_ne!(comments, &tool);
+        assert!(
+            comments
+                .values()
+                .any(|name| name.contains("Shop finishing mill"))
         );
     }
 

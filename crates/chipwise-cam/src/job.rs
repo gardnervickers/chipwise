@@ -1,13 +1,16 @@
 //! Cam plan + tool library -> camlib jobs: which tool cuts each operation, and how deep.
 //! A job is camlib's manifest, plain JSON, one per setup.
+mod additional_operations;
+
 use crate::{
-    cutting, job_policy,
+    cutting, job_policy, operation_metadata,
+    operation_settings::{self, Settings},
     plan::{PLAN_FORMAT, r, show},
 };
-use chipwise_feeds::{CoolantMode, MachineProfile, ReachPlan};
-use chipwise_post::Machine;
+use chipwise_feeds::{CoolantMode, MachineProfile, ReachPlan, surface_finish::FinishSurface};
+use chipwise_post::{Machine, TappingMode, lookup};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Kept between a drill tip and material found beyond a through hole's exit (mm).
 const EXIT_MARGIN: f64 = 0.2;
@@ -206,20 +209,23 @@ impl<'a> Library<'a> {
         Ok(self.end_mills().last().copied())
     }
 
-    fn finish_mill(&self, depth: f64) -> Option<&'a Value> {
-        self.tools
-            .iter()
-            .copied()
-            .filter(|t| {
-                t["type"] == "ball_mill"
-                    && t["stickout"].as_f64().is_some_and(|reach| reach > depth)
-            })
-            .max_by(|a, b| {
-                a["diameter"]
-                    .as_f64()
-                    .unwrap_or(0.)
-                    .total_cmp(&b["diameter"].as_f64().unwrap_or(0.))
-            })
+    fn finish_mill(
+        &self,
+        types: &[&str],
+        fits: impl Fn(&Value) -> Result<(), String>,
+    ) -> Option<&'a Value> {
+        types.iter().find_map(|kind| {
+            self.tools
+                .iter()
+                .copied()
+                .filter(|tool| tool["type"] == *kind && fits(tool).is_ok())
+                .max_by(|a, b| {
+                    a["diameter"]
+                        .as_f64()
+                        .unwrap_or(0.)
+                        .total_cmp(&b["diameter"].as_f64().unwrap_or(0.))
+                })
+        })
     }
     /// The drill closest to the diameter and never larger, at most `drill_tolerance_mm` under it.
     fn drill(&self, diameter: f64) -> Option<&'a Value> {
@@ -240,15 +246,6 @@ impl<'a> Library<'a> {
         self.end_mills()
             .into_iter()
             .rfind(|t| t["diameter"].as_f64().unwrap_or(f64::MAX) < diameter - 0.05)
-    }
-    /// A 90° chamfer mill wide enough for the width, with the tip clear of the edge.
-    fn chamfer_mill(&self, width: f64) -> Option<&'a Value> {
-        self.tools.iter().copied().find(|t| {
-            t["type"] == "chamfer_mill"
-                && t["angle"].as_f64() == Some(90.)
-                && t["diameter"].as_f64().unwrap_or(0.) / 2.
-                    >= t["tip_diameter"].as_f64().unwrap_or(f64::MAX) / 2. + TIP_CLEARANCE + width
-        })
     }
     /// The largest thread mill that can cut this thread: its pitch range (if it states one) takes
     /// the pitch, it fits the drilled hole, its neck clears the crests and it reaches the thread's
@@ -315,7 +312,13 @@ impl<'a> Library<'a> {
 
 fn assembly(spec: &Value) -> Result<Value, String> {
     let name = id(spec);
-    let (diameter, stickout) = (num(spec, "diameter")?, num(spec, "stickout")?);
+    let nominal = num(spec, "diameter")?;
+    let diameter = if spec["type"] == "tap" {
+        additional_operations::tap_minor(spec)?
+    } else {
+        nominal
+    };
+    let stickout = num(spec, "stickout")?;
     let gauge = stickout + num(spec, "holder_length")?;
     let radius = num(spec, "holder_diameter")? / 2.;
     let drill = matches!(spec["type"].as_str(), Some("drill" | "spot_drill"));
@@ -325,7 +328,7 @@ fn assembly(spec: &Value) -> Result<Value, String> {
             "cutter": {
                 "id": name, "name": name, "shape": {"kind": "flat"}, "diameter_mm": diameter,
                 "cutting_length_mm": num(spec, "tooth_height")?, "overall_length_mm": num(spec, "overall_length")?,
-                "shank_diameter_mm": spec.get("shank_diameter").and_then(Value::as_f64).unwrap_or(diameter),
+                "shank_diameter_mm": spec.get("shank_diameter").and_then(Value::as_f64).unwrap_or(nominal),
                 "flutes": spec.get("flutes").and_then(Value::as_u64).unwrap_or(3), "center_cutting": false, "material": spec.get("tool_material").and_then(Value::as_str).unwrap_or("carbide"),
                 "neck": {"diameter_mm": num(spec, "neck_diameter")?, "length_mm": num(spec, "neck_length")?},
             },
@@ -341,7 +344,7 @@ fn assembly(spec: &Value) -> Result<Value, String> {
                 "id": name, "name": name,
                 "shape": {"kind": "chamfer", "included_angle_rad": num(spec, "angle")?.to_radians(), "tip_diameter_mm": num(spec, "tip_diameter")?},
                 "diameter_mm": diameter, "cutting_length_mm": num(spec, "flute_length")?, "overall_length_mm": num(spec, "overall_length")?,
-                "shank_diameter_mm": spec.get("shank_diameter").and_then(Value::as_f64).unwrap_or(diameter),
+                "shank_diameter_mm": spec.get("shank_diameter").and_then(Value::as_f64).unwrap_or(nominal),
                 "flutes": spec.get("flutes").and_then(Value::as_u64).unwrap_or(3), "center_cutting": true, "material": spec.get("tool_material").and_then(Value::as_str).unwrap_or("carbide"), "neck": null,
             },
             "stickout_mm": stickout,
@@ -365,7 +368,7 @@ fn assembly(spec: &Value) -> Result<Value, String> {
         "cutter": {
             "id": name, "name": name, "shape": shape, "diameter_mm": diameter,
             "cutting_length_mm": num(spec, "flute_length")?, "overall_length_mm": num(spec, "overall_length")?,
-            "shank_diameter_mm": spec.get("shank_diameter").and_then(Value::as_f64).unwrap_or(diameter),
+            "shank_diameter_mm": spec.get("shank_diameter").and_then(Value::as_f64).unwrap_or(nominal),
             "flutes": spec.get("flutes").and_then(Value::as_u64).unwrap_or(if drill { 2 } else { 3 }), "center_cutting": true, "material": spec.get("tool_material").and_then(Value::as_str).unwrap_or("carbide"), "neck": null,
         },
         "stickout_mm": stickout,
@@ -390,10 +393,6 @@ fn cutting(op: &mut Value, spec: &Value, plunge: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn drill_tip_length(spec: &Value) -> Result<f64, String> {
-    Ok(num(spec, "diameter")? / 2. / (num(spec, "point_angle")?.to_radians() / 2.).tan())
-}
-
 /// (depth_z, depth_reference, allow_breakthrough) for drilling one hole group.
 fn drill_depth(
     op: &Value,
@@ -404,7 +403,7 @@ fn drill_depth(
     notes: &mut Vec<String>,
 ) -> Result<(f64, &'static str, f64), String> {
     let (d, bottom_z) = (num(op, "diameter")?, num(op, "bottom_z")?);
-    let tip = drill_tip_length(drill)?;
+    let tip = cutting::drill_tip_length(drill)?;
     let kind = op["bottom"].as_str().unwrap_or("unknown");
     if kind == "through" {
         let want = library.breakthrough;
@@ -441,9 +440,22 @@ fn drill_depth(
         return Ok((depth, reference, allow));
     }
     if kind == "drill_point" {
-        // quiddity's depth ends where the cone starts: full diameter there.
-        notes.push(format!("{op_id}: ⌀{} drill-point holes: full diameter at the model's depth; the point ends {} mm deeper, at the {}° drill's angle (the model's cone angle is not read)", show(d), show(r(tip)), drill["point_angle"]));
-        return Ok((bottom_z, "full_diameter", 0.));
+        // The recognized cylinder ends at the cone's rim. The drill may use the
+        // cone's depth only when the part geometry establishes where its apex is.
+        let Some(model_tip) = op["tip_limit_z"].as_f64() else {
+            notes.push(format!("{op_id}: ⌀{} drill-point holes: no modeled apex was verified, so the drill tip stops at the cone rim", show(d)));
+            return Ok((bottom_z.max(stock_bottom), "tip", 0.));
+        };
+        let limit = model_tip.max(stock_bottom);
+        if bottom_z - tip >= limit {
+            return Ok((bottom_z, "full_diameter", 0.));
+        }
+        notes.push(format!(
+            "{op_id}: ⌀{} drill-point holes: limited the drill tip to Z{} at the blind bottom",
+            show(d),
+            show(r(limit))
+        ));
+        return Ok((limit, "tip", 0.));
     }
     if kind == "flat" {
         notes.push(format!("{op_id}: ⌀{} flat-bottomed holes: the drill's tip stops at the bottom, so full diameter ends {} mm short of it and a point is left", show(d), show(r(tip))));
@@ -453,7 +465,7 @@ fn drill_depth(
             show(d)
         ));
     }
-    Ok((bottom_z, "tip", 0.))
+    Ok((bottom_z.max(stock_bottom), "tip", 0.))
 }
 
 /// The Bore floor for a hole group: through holes go past the exit as far as the stock (camlib
@@ -599,6 +611,19 @@ pub struct Job {
     pub manifest: Value,
     pub notes: Vec<String>,
     pub machine: Machine,
+    pub tool_comments: BTreeMap<u32, String>,
+    pub program_notes: Vec<String>,
+    pub parents: HashMap<String, String>,
+    pub refusals: HashMap<String, String>,
+    pub(crate) chamfer_allowances: HashMap<String, crate::operation_chamfer::Allowance>,
+}
+
+impl Job {
+    pub fn operation_id<'a>(&'a self, native_id: &'a str) -> &'a str {
+        self.parents
+            .get(native_id)
+            .map_or(native_id, String::as_str)
+    }
 }
 
 /// One camlib job for each setup of a plan that has something it can cut.
@@ -656,10 +681,13 @@ fn build_jobs(
     for setup in plan["setups"].as_array().ok_or("plan has no setups")? {
         let setup_id = setup["id"].as_str().unwrap_or("");
         let selected = library_data;
+        let prefs = &selected["prefs"];
         let library = Library::new(selected)?;
         let native_machine: Machine = serde_json::from_value(selected["machine"].clone())
             .map_err(|error| format!("selected machine profile: {error}"))?;
         native_machine.validate()?;
+        let post_id = selected["postprocessor"].as_str().unwrap_or("linuxcnc");
+        let tapping_mode = lookup(post_id).and_then(|post| post.tapping_mode(&native_machine));
         let retract_above = selected["retract_mm"].as_f64().unwrap_or(2.);
         let work_offset = setup["work_offset_number"].as_u64().unwrap_or(1);
         let avoid = setup["avoid"].as_array().filter(|areas| !areas.is_empty());
@@ -703,10 +731,41 @@ fn build_jobs(
                 .map(String::from)
                 .collect()
         };
+        let native_tools = additional_operations::SetupTools {
+            library: &library,
+            top,
+            stock_bottom,
+            clearance,
+            retract,
+        };
+        let mut program_notes = Vec::new();
+        let mut parents = HashMap::new();
+        let mut refusals = HashMap::new();
+        let mut chamfer_allowances = HashMap::new();
+        let mut setup_ops = Vec::new();
         for op in setup["operations"]
             .as_array()
             .ok_or("setup has no operations")?
         {
+            if let Some(regions) = op["regions"].as_array() {
+                let parent = id(op);
+                for (index, region) in regions.iter().enumerate() {
+                    let native_id = format!("{parent}-{index}");
+                    parents.insert(native_id.clone(), parent.to_owned());
+                    let mut region = region.clone();
+                    region["id"] = json!(native_id);
+                    region["kind"] = op["kind"].clone();
+                    region["enabled"] = op["enabled"].clone();
+                    if op["user_authored"] == true {
+                        region["user_authored"] = json!(true);
+                    }
+                    setup_ops.push(region);
+                }
+            } else {
+                setup_ops.push(op.clone());
+            }
+        }
+        for (index, op) in setup_ops.iter().enumerate() {
             let kind = op["kind"].as_str().unwrap_or("");
             let op_id = op["id"]
                 .as_str()
@@ -719,7 +778,88 @@ fn build_jobs(
                 notes.push(format!("{op_id}: {reason}"));
                 continue;
             }
-            let wanted = overrides.get(&op_id).unwrap_or(&empty);
+            let parent = parents.get(&op_id).unwrap_or(&op_id);
+            let scoped: Vec<_> = crate::fixtures::applicable(setup, parent).collect();
+            let wanted = overrides.get(parent).unwrap_or(&empty);
+            let mut settings = Settings::default();
+            if matches!(
+                kind,
+                "facing"
+                    | "flat_finish"
+                    | "roughing"
+                    | "slot"
+                    | "wall_finish"
+                    | "outside_profile"
+                    | "parallel_finish"
+                    | "waterline_finish"
+                    | "scallop_finish"
+                    | "edge_chamfer"
+            ) {
+                settings.resolve(
+                    "cut_direction",
+                    wanted,
+                    &prefs["cutDirection"],
+                    json!("climb"),
+                );
+            }
+            if matches!(kind, "facing" | "flat_finish") {
+                let default_pattern = if kind == "flat_finish" {
+                    "parallel"
+                } else {
+                    "zigzag"
+                };
+                settings.resolve("pattern", wanted, &Value::Null, json!(default_pattern));
+                settings.resolve("pass_angle_deg", wanted, &Value::Null, json!(0.));
+                let default_link = if settings.values["pattern"] == "zigzag" {
+                    "zigzag"
+                } else {
+                    "one-way"
+                };
+                settings.resolve("linking", wanted, &Value::Null, json!(default_link));
+            }
+            if kind == "tap" {
+                let mode = match tapping_mode {
+                    Some(TappingMode::Rigid) => "rigid",
+                    Some(TappingMode::FloatingHolder) => "floating_holder",
+                    None => {
+                        let reason = format!(
+                            "Post {post_id} has no compatible tapping cycle for this machine (rigidTap={}, floating tapping={})",
+                            native_machine.rigid_tapping, native_machine.floating_tapping
+                        );
+                        let size = op["spec"].as_str().unwrap_or("specified thread");
+                        notes.push(format!("{parent}: {reason}"));
+                        program_notes.push(format!("Tap {size} separately. {reason}"));
+                        for center in op["centers"].as_array().into_iter().flatten() {
+                            program_notes.push(format!(
+                                "Tap {size} X{} Y{} from Z{} to Z{}",
+                                center[0], center[1], op["top_z"], op["bottom_z"]
+                            ));
+                        }
+                        settings.set("tap_mode", json!("manual"), "job");
+                        settings.set("pitch_mm", op["pitch"].clone(), "calc");
+                        settings.set("depth_z_mm", op["bottom_z"].clone(), "calc");
+                        calculated.insert(
+                            op_id.clone(),
+                            json!({
+                                "manual":true, "status":"manual", "reason":reason,
+                                "params":settings.report(&Value::Null, wanted),
+                            }),
+                        );
+                        continue;
+                    }
+                };
+                settings.set("tap_mode", json!(mode), "job");
+            }
+            let after = &setup_ops[index + 1..];
+            let later_finish = |kinds: &[&str]| {
+                after.iter().any(|next| {
+                    next["enabled"] != false
+                        && next.get("refusal").is_none()
+                        && next["kind"]
+                            .as_str()
+                            .is_some_and(|kind| kinds.contains(&kind))
+                })
+            };
             let mut opened_holes = Vec::new();
             let mut requested_cell: Option<f64> = None;
             let mut details = json!({});
@@ -733,6 +873,13 @@ fn build_jobs(
                     return Err(format!(
                         "selected tool {name} is excluded by the job's tool library"
                     ));
+                }
+                if let Some(direction) = settings.values.get("cut_direction") {
+                    operation_settings::enum_value(
+                        direction,
+                        "cut direction",
+                        &["climb", "conventional"],
+                    )?;
                 }
                 let any = |_: &Value| Ok(());
                 let narrower = |d: f64| {
@@ -769,8 +916,29 @@ fn build_jobs(
                         spec = s;
                         let stepover = num(s, "diameter")? / 2.;
                         if kind == "facing" {
+                            let nominal = num(op, "floor_z")?;
+                            let allowance = if after.iter().any(|finish| {
+                                finish["kind"] == "flat_finish"
+                                    && finish["enabled"] != false
+                                    && finish["flat_levels"][0]["z"].as_f64() == Some(nominal)
+                            }) {
+                                selected["finish_allowance_floors"]
+                                    .as_f64()
+                                    .unwrap_or(0.2)
+                                    .min((top - nominal - 0.01).max(0.))
+                            } else {
+                                0.
+                            };
+                            settings.set("bottom_allowance_mm", json!(allowance), "job");
+                            settings.resolve(
+                                "floor_z_mm",
+                                wanted,
+                                &Value::Null,
+                                json!(nominal + allowance),
+                            );
+                            let floor = num(&settings.values, "floor_z_mm")?;
                             let mut out = json!({
-                                "kind": "facing", "id": op_id, "tool": id(s), "floor_z_mm": num(op, "floor_z")?,
+                                "kind": "facing", "id": op_id, "tool": id(s), "floor_z_mm": floor,
                                 "stepdown_mm": num(s, "flute_length")?, "stepover_mm": stepover, "clearance_z_mm": clearance,
                                 "axis": "x", "mode": "zigzag", "reverse": false, "entry_air_gap_mm": 1.0, "edge_overlap_mm": null,
                             });
@@ -778,16 +946,57 @@ fn build_jobs(
                             out
                         } else {
                             let error = num(op, "surface_error_mm")?;
-                            let radial = selected
-                                .get("radial_allowance_mm")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(0.3)
-                                .max(2. * error);
-                            let bottom = selected
-                                .get("bottom_allowance_mm")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(0.2)
-                                .max(2. * error);
+                            let (walls, floors) = (
+                                later_finish(&[
+                                    "wall_finish",
+                                    "outside_profile",
+                                    "parallel_finish",
+                                    "waterline_finish",
+                                    "scallop_finish",
+                                ]),
+                                later_finish(&[
+                                    "flat_finish",
+                                    "parallel_finish",
+                                    "waterline_finish",
+                                    "scallop_finish",
+                                ]),
+                            );
+                            let allowance = |has_finish, key: &str, legacy: &str, default| {
+                                if has_finish {
+                                    selected[key]
+                                        .as_f64()
+                                        .or_else(|| selected[legacy].as_f64())
+                                        .unwrap_or(default)
+                                } else {
+                                    0.
+                                }
+                            };
+                            let radial = allowance(
+                                walls,
+                                "finish_allowance_walls",
+                                "radial_allowance_mm",
+                                0.3,
+                            )
+                            .max(2. * error);
+                            let bottom = allowance(
+                                floors,
+                                "finish_allowance_floors",
+                                "bottom_allowance_mm",
+                                0.2,
+                            )
+                            .max(2. * error);
+                            settings.resolve(
+                                "radial_allowance_mm",
+                                wanted,
+                                &json!(radial),
+                                Value::Null,
+                            );
+                            settings.resolve(
+                                "bottom_allowance_mm",
+                                wanted,
+                                &json!(bottom),
+                                Value::Null,
+                            );
                             let mut out = json!({
                                 "kind": "roughing", "omit_empty_cuts": true, "id": op_id, "tool": id(s), "target": surface(op)?,
                                 "clearing": {"kind": "raster", "stepover_mm": stepover, "routing": "economical"},
@@ -796,31 +1005,11 @@ fn build_jobs(
                                 "radial_allowance_mm": radial, "bottom_allowance_mm": bottom, "clockwise": true,
                                 "entry": {"kind": "stock_edge_or_helix", "angle_rad": 3f64.to_radians()},
                             });
+                            out["target"]["source"]["offset_kernel"] = json!("bounded_integer");
                             cutting(&mut out, s, true)?;
-                            notes.push(format!("{op_id}: clears {} mm from the walls and leaves a {} mm web around the part; it cuts the margin where vise jaws on the stock would be, so hold the stock from below or by the web", show(radial), show(num(op, "web_mm")?)));
+                            notes.push(format!("{op_id}: leaves {} mm on walls, {} mm on floors and a {} mm web around the part. Hold the stock from below or by the web to keep the side cuts clear of workholding", show(radial), show(bottom), show(num(op, "web_mm")?)));
                             out
                         }
-                    }
-                    "parallel_finish" => {
-                        let floor = num(op, "floor_z")?;
-                        let Some(mill) =
-                            chosen(&library, wanted, &op_id, &["ball_mill"], any, &mut notes)?
-                                .or(library.finish_mill(top - floor))
-                        else {
-                            missing_tool = true;
-                            return Err("no ball end mill reaches the finishing floor".into());
-                        };
-                        spec = mill;
-                        let mut out = json!({
-                            "kind": "parallel", "id": op_id, "tool": id(mill), "surface": surface(op)?,
-                            "floor_z_mm": floor, "stepover_mm": num(mill, "diameter")? / 4.,
-                            "stock_to_leave_mm": 0., "path_error_mm": 0.03, "safety_margin_mm": 0.01,
-                            "entry_air_gap_mm": 1., "clearance_z_mm": clearance,
-                            "retract_z_mm": retract, "feed_z_mm": retract,
-                            "rest_threshold_mm": 0.1,
-                        });
-                        cutting(&mut out, mill, true)?;
-                        out
                     }
                     "holes" => {
                         let d = num(op, "diameter")?;
@@ -859,18 +1048,47 @@ fn build_jobs(
                             spec = drill;
                             let (depth, reference, allow) =
                                 drill_depth(op, drill, &library, stock_bottom, &op_id, &mut notes)?;
-                            let open_z = if reference == "full_diameter" {
-                                depth
+                            let tip_length = cutting::drill_tip_length(drill)?;
+                            let (open_z, tip_z) = if reference == "full_diameter" {
+                                (depth, depth - tip_length)
                             } else {
-                                depth + drill_tip_length(drill)?
+                                (depth + tip_length, depth)
                             };
+                            let entry_z = num(op, "top_z")?;
+                            let bore_entry_z = op["bore_top_z"].as_f64().unwrap_or(entry_z);
+                            let model_bore_end_z = num(op, "bottom_z")?;
+                            settings.set("hole_entry_z_mm", json!(entry_z), "auto");
+                            settings.set("bore_entry_z_mm", json!(bore_entry_z), "auto");
+                            settings.set("model_bore_end_z_mm", json!(model_bore_end_z), "auto");
+                            settings.set(
+                                "model_bore_depth_mm",
+                                json!(bore_entry_z - model_bore_end_z),
+                                "auto",
+                            );
+                            if let Some(limit) = op.get("tip_limit_z") {
+                                settings.set("model_tip_limit_z_mm", limit.clone(), "auto");
+                            }
+                            settings.set("depth_reference", json!(reference), "auto");
+                            settings.set(
+                                "drill_point_angle_deg",
+                                drill["point_angle"].clone(),
+                                "auto",
+                            );
+                            settings.set("drill_tip_length_mm", json!(tip_length), "calc");
+                            settings.set("drill_tip_z_mm", json!(tip_z), "auto");
+                            settings.set("drill_depth_mm", json!(entry_z - tip_z), "auto");
+                            settings.set(
+                                "full_diameter_depth_mm",
+                                json!((entry_z - open_z).max(0.)),
+                                "auto",
+                            );
                             opened_holes.extend(features_of(op).into_iter().map(|f| (f, open_z)));
                             let mut out = json!({
                                 "kind": "drilling", "id": op_id, "tool": id(drill), "centers_mm": op["centers"], "depth_z_mm": depth,
-                                "depth_reference": reference, "peck_mm": drill.get("peck_mm").filter(|p| truthy_number(p)), "peck_mode": "full_retract",
+                                "depth_reference": reference, "peck_mm": null, "peck_mode": "full_retract",
                                 "retract_z_mm": retract, "chip_break_lift_mm": 1.0, "reentry_clearance_mm": 0.5,
                                 "allow_breakthrough_mm": allow, "clearance_z_mm": clearance,
-                                "retract_feed_mm_min": null,
+                                "canned_cycle": true, "retract_feed_mm_min": null,
                             });
                             cutting(&mut out, drill, false)?;
                             out
@@ -1010,7 +1228,7 @@ fn build_jobs(
                                 "components": [{"outer": {"vertices": obround(point2(&op["a"])?, point2(&op["b"])?, width / 2.)}, "holes": []}],
                                 "source": {"plan": PLAN_FORMAT},
                             },
-                            "top_z_mm": num(op, "top_z")?, "floor_z_mm": floor,
+                            "top_z_mm": top, "floor_z_mm": floor,
                             "stepdown_mm": num(mill, "flute_length")?, "stepover_mm": num(mill, "diameter")? / 2.,
                             "clearance_z_mm": clearance, "radial_allowance_mm": 0.0, "bottom_allowance_mm": 0.0,
                             "entry": {"kind": "helix", "angle_rad": 3f64.to_radians()},
@@ -1019,57 +1237,37 @@ fn build_jobs(
                         cutting(&mut out, mill, true)?;
                         out
                     }
-                    "wall_finish" => {
-                        let floor = num(op, "floor_z")?;
-                        let Some(mill) =
-                            chosen(&library, wanted, &op_id, &["end_mill"], any, &mut notes)?
-                                .or(library.clearing("roughing")?)
-                        else {
-                            missing_tool = true;
-                            notes.push(format!("{op_id}: no end mill to finish the wall with"));
-                            return Ok(None);
-                        };
-                        spec = mill;
-                        let mut out = json!({
-                            "kind": "contour", "id": op_id, "tool": id(mill), "region": region(&op_id, &op["outer"], &json!([])),
-                            "boundaries": "outer", "floor_z_mm": floor, "stepdown_mm": num(mill, "flute_length")?,
-                            "clearance_z_mm": clearance, "radial_allowance_mm": op["profile_stock_mm"].as_f64().unwrap_or(0.), "bottom_allowance_mm": 0.0,
-                            "boundary_tolerance_mm": 0.01, "reverse": false, "lead_in_mm": 0.0, "lead_out_mm": 0.0,
-                            "retract_z_mm": retract, "feed_z_mm": retract,
-                        });
-                        cutting(&mut out, mill, true)?;
-                        out
-                    }
-                    "edge_chamfer" => {
-                        let width = num(op, "width")?;
-                        let Some(mill) = library.chamfer_mill(width) else {
-                            details["issue"] = json!("note");
-                            notes.push(format!("{op_id}: no 90° chamfer mill wide enough for the r{} edges, so they stay sharp", show(num(op, "radius")?)));
-                            return Ok(None);
-                        };
-                        spec = mill;
-                        let mut out = json!({
-                            "kind": "chamfer", "id": op_id, "tool": id(mill), "region": region(&op_id, &op["outer"], &op["holes"]),
-                            "boundaries": op["boundaries"], "top_z_mm": num(op, "top_z")?, "width_mm": width,
-                            "clearance_z_mm": clearance, "tip_clearance_mm": TIP_CLEARANCE, "width_step_mm": null,
-                            "boundary_tolerance_mm": 0.01, "reverse": false, "lead_in_mm": 0.0, "lead_out_mm": 0.0,
-                            "retract_z_mm": retract, "feed_z_mm": retract,
-                        });
-                        cutting(&mut out, mill, true)?;
-                        notes.push(format!("{op_id}: the model's r{} top edges are cut as {} mm 45° chamfers meeting the round at its middle, not as the round; the bottom edges are not cut", show(num(op, "radius")?), show(width)));
-                        out
-                    }
-                    other => {
-                        notes.push(format!("{op_id}: unknown operation kind {other:?}"));
-                        return Ok(None);
+                    _ => {
+                        let (operation, tool) = native_tools.build(
+                            op,
+                            wanted,
+                            &mut settings,
+                            &full_diameter_z,
+                            &deferred_pilots,
+                            &scoped,
+                            &mut notes,
+                        )?;
+                        spec = tool;
+                        operation
                     }
                 };
-                if matches!(kind, "thread" | "edge_chamfer") && wanted.get("tool").is_some() {
+                if kind == "thread" && wanted.get("tool").is_some() {
                     return Err(format!(
-                        "{op_id}: choosing the tool for a {} is not supported; remove the explicit tool override",
-                        kind.replace('_', " ")
+                        "{op_id}: explicit thread-mill tool selection is unavailable"
                     ));
                 }
+                let engagement_cap = if matches!(kind, "roughing" | "slot") {
+                    operation_settings::roughing(
+                        &mut built,
+                        kind,
+                        spec,
+                        &mut settings,
+                        wanted,
+                        prefs,
+                    )?
+                } else {
+                    None
+                };
                 built["work_offset"] = json!(work_offset);
                 let vise_floor = crate::fixtures::limit_side_depth(setup, op, &mut built);
                 if let Some(floor) = vise_floor {
@@ -1078,7 +1276,15 @@ fn build_jobs(
                         show(r(floor))
                     ));
                 }
-                if kind == "wall_finish" && (plastic_finish || op["needs_roughing"] == true) {
+                for key in wanted.as_object().into_iter().flatten().map(|(key, _)| key) {
+                    if operation_settings::specialized(key)
+                        && settings.values.get(key).is_none()
+                        && key != "surface_finish_ra"
+                    {
+                        return Err(format!("this operation does not support {key}"));
+                    }
+                }
+                if kind == "wall_finish" && op["needs_roughing"] == true {
                     let floor = num(&built, "floor_z_mm")?;
                     if roughing_allowance.is_none_or(|(rough_floor, _)| rough_floor > floor + 1e-6)
                     {
@@ -1088,7 +1294,7 @@ fn build_jobs(
                     }
                 }
                 let reach_top =
-                    crate::fixture_planning::hole_holder_clearance_top(setup, &built, spec, top);
+                    crate::fixture_planning::hole_holder_clearance_top(&scoped, &built, spec, top);
                 let required_reach = job_policy::required_reach(&built, spec, reach_top);
                 if let Some(probe) = probe.as_deref_mut() {
                     probe.record(spec, required_reach);
@@ -1111,17 +1317,43 @@ fn build_jobs(
                     setup["work_offset_source"] == "job",
                 );
                 let mut engagement = built.clone();
+                if let Some(cap) = engagement_cap {
+                    engagement["engagement_cap_mm"] = json!(cap);
+                }
+                if kind == "tap" {
+                    engagement["tap_drill_mm"] = op["start_diameter"].clone();
+                }
                 if engagement["top_z_mm"].is_null() {
                     engagement["top_z_mm"] = op.get("top_z").cloned().unwrap_or(json!(top));
                 }
-                if kind == "parallel_finish" {
-                    engagement["engagement_doc_mm"] = json!(0.3);
+                let finish_surface = match kind {
+                    "flat_finish" => Some(FinishSurface::Floor),
+                    "wall_finish" | "outside_profile" => Some(FinishSurface::Wall),
+                    "parallel_finish" | "waterline_finish" | "scallop_finish" => {
+                        Some(FinishSurface::Freeform)
+                    }
+                    _ => None,
+                };
+                if let Some(surface) = finish_surface {
+                    let key = if surface == FinishSurface::Wall {
+                        "finish_allowance_walls"
+                    } else {
+                        "finish_allowance_floors"
+                    };
+                    let allowance = selected[key].as_f64().unwrap_or(0.2).max(0.01);
+                    if surface == FinishSurface::Wall {
+                        engagement["engagement_woc_mm"] = json!(allowance);
+                    } else {
+                        engagement["engagement_doc_mm"] = json!(allowance);
+                    }
                 }
-                if kind == "wall_finish" {
+                if matches!(kind, "wall_finish" | "outside_profile") {
                     engagement["engagement_doc_mm"] = json!(faced_top - num(&built, "floor_z_mm")?);
-                    engagement["engagement_woc_mm"] = json!(
-                        roughing_allowance.map_or(num(spec, "diameter")?, |(_, width)| width)
-                    );
+                    if op["needs_roughing"] == true
+                        && let Some((_, width)) = roughing_allowance
+                    {
+                        engagement["engagement_woc_mm"] = json!(width);
+                    }
                     engagement["full_depth_finish"] = json!(plastic_finish);
                 }
                 let result = cutting::calculate_for_job(
@@ -1146,7 +1378,6 @@ fn build_jobs(
                     .unwrap()
                     .append(details.as_object_mut().unwrap());
                 details = values;
-                apply_calculated(&mut built, &details);
                 details["tool"] = json!(id(spec));
                 details["tool_kind"] = spec["type"].clone();
                 details["operation_kind"] = built["kind"].clone();
@@ -1158,6 +1389,41 @@ fn build_jobs(
                         .extend(reach.explanations.iter().map(|hint| json!(hint)));
                 } else {
                     details["sources"]["stickout_mm"] = json!("auto");
+                }
+                if let Some(cap) = engagement_cap
+                    && let Some(stepover) = details["stepover_mm"].as_f64()
+                {
+                    details["stepover_mm"] = json!(stepover.min(cap));
+                }
+                if let Some(wall) = op["thin_wall_mm"].as_f64()
+                    && let Some(depth) = details["stepdown_mm"].as_f64()
+                    && matches!(kind, "roughing" | "wall_finish" | "slot")
+                {
+                    let limit = wall * if kind == "wall_finish" { 0.5 } else { 0.75 };
+                    details["stepdown_mm"] = json!(depth.min(limit));
+                    settings.set("thin_wall_mm", json!(wall), "auto");
+                }
+                if let Some(surface) = finish_surface {
+                    operation_settings::apply_ra(
+                        &mut settings,
+                        wanted,
+                        spec,
+                        surface,
+                        &mut details,
+                    )?;
+                } else if wanted.get("surface_finish_ra").is_some() {
+                    return Err("surface_finish_ra requires a finishing operation".into());
+                }
+                if built["kind"] == "waterline" {
+                    details["stepdown_mm"] = details["stepover_mm"].clone();
+                }
+                if kind == "spot" {
+                    details["peck_mm"] = Value::Null;
+                }
+                apply_calculated(&mut built, &details);
+                if kind == "roughing" || kind == "slot" {
+                    details["strategy"] = settings.values["strategy"].clone();
+                    details["effective_strategy"] = built["clearing"]["kind"].clone();
                 }
                 for key in [
                     "radial_allowance_mm",
@@ -1184,10 +1450,15 @@ fn build_jobs(
                 if built["kind"] == "drilling" && built["peck_mm"].as_f64() == Some(0.) {
                     built["peck_mm"] = Value::Null;
                 }
-                // An explicit peck uses the checked expanded cycle.
-                if built["canned_cycle"] == true && truthy_number(&built["peck_mm"]) {
-                    built["canned_cycle"] = json!(false);
-                    details.as_object_mut().unwrap().remove("cycle");
+                if built["kind"] == "drilling" {
+                    // Peck motions use the native canned geometry for rapid
+                    // withdrawals. The post expands pecks into their checked moves.
+                    if let Some(peck) = built["peck_mm"].as_f64() {
+                        built["reentry_clearance_mm"] = json!((peck / 2.).min(0.5));
+                        details.as_object_mut().unwrap().remove("cycle");
+                    } else if kind == "holes" && details["peck_mm"].is_null() {
+                        details["peck_mm"] = json!(0.);
+                    }
                 }
                 let limited =
                     crate::fixtures::limit_side_depth(setup, op, &mut built).or(vise_floor);
@@ -1195,13 +1466,25 @@ fn build_jobs(
                     notes.push(format!("{op_id}: depth limited by vise; finish in setup 2"));
                 }
                 built["clearance_z_mm"] = json!(num(&built, "clearance_z_mm")?.max(clearance));
-                let scoped: Vec<_> = crate::fixtures::applicable(setup, &op_id).collect();
-                let sweep_tool = if !scoped.is_empty() && matches!(kind, "roughing" | "facing") {
+                let sweep_tool = if !scoped.is_empty()
+                    && matches!(
+                        kind,
+                        "roughing"
+                            | "facing"
+                            | "flat_finish"
+                            | "wall_finish"
+                            | "outside_profile"
+                            | "edge_chamfer"
+                    ) {
                     Some(serde_json::from_value(assembly(spec)?).map_err(|err| err.to_string())?)
                 } else {
                     None
                 };
-                let floor = built["floor_z_mm"].as_f64().unwrap_or(top);
+                let floor = if kind == "edge_chamfer" {
+                    top - job_policy::required_reach(&built, spec, top)
+                } else {
+                    built["floor_z_mm"].as_f64().unwrap_or(top)
+                };
                 let areas: Vec<_> = avoid
                     .into_iter()
                     .flatten()
@@ -1211,15 +1494,15 @@ fn build_jobs(
                     }))
                     .collect();
                 if !areas.is_empty() {
-                    built["limits"] = json!({"avoid": areas});
+                    built["limits"]["avoid"] = json!(areas);
                 }
                 let drill_tip = if built["kind"] == "drilling" {
-                    drill_tip_length(spec)?
+                    cutting::drill_tip_length(spec)?
                 } else {
                     0.
                 };
                 let skipped = crate::fixture_planning::filter_holes(
-                    setup,
+                    &scoped,
                     op,
                     &mut built,
                     num(spec, "diameter")?,
@@ -1278,6 +1561,15 @@ fn build_jobs(
                             crate::problems::facing_gouge(&op_id, top, floor, safe);
                     }
                 }
+                if kind == "flat_finish"
+                    && let (Some(level), Some(top)) = (
+                        op["flat_levels"][0]["z"].as_f64(),
+                        setup["part_bounds"]["max"][2].as_f64(),
+                    )
+                    && (level - top).abs() < 1e-6
+                {
+                    details["finishes_stock_top"] = json!(true);
+                }
                 if kind == "wall_finish" {
                     let passes = ((top - num(&built, "floor_z_mm")?) / num(&built, "stepdown_mm")?)
                         .ceil() as u64;
@@ -1312,21 +1604,85 @@ fn build_jobs(
                             .into(),
                     );
                 }
+                if let Some(cap) = engagement_cap {
+                    let step = built["clearing"]["stepover_mm"]
+                        .as_f64()
+                        .or_else(|| built["stepover_mm"].as_f64());
+                    if step.is_some_and(|step| step > cap + 1e-9) {
+                        return Err("stepover exceeds max engagement".into());
+                    }
+                }
+                let effective = operation_metadata::effective_cut(&built);
+                if kind == "tap" {
+                    // The native cycle derives feed from pitch and the final RPM.
+                    for key in ["feed_mm_min", "plunge_mm_min"] {
+                        details[key] = effective[key].clone();
+                    }
+                    if effective["feed_mm_min"]
+                        .as_f64()
+                        .is_some_and(|feed| feed > native_machine.max_feed_mm_min)
+                    {
+                        return Err("feed_mm_min exceeds the machine's maximum feed".into());
+                    }
+                }
+                details["effective"] = effective;
+                if matches!(kind, "facing" | "flat_finish")
+                    && crate::operation_patterns::lower(
+                        &mut built,
+                        op,
+                        setup,
+                        spec,
+                        &settings.values,
+                    )?
+                {
+                    notes.push(format!("{parent}: workholding clearance leaves part of this finish for another setup"));
+                }
+                if kind == "edge_chamfer" {
+                    if crate::operation_chamfer::lower(&mut built, op, spec)? {
+                        notes.push(format!("{parent}: workholding clearance leaves some chamfer segments for another setup"));
+                    }
+                    if built["kind"] == "trace" {
+                        built["checked_recess"] = json!(true);
+                    }
+                    if let Some(allowance) =
+                        crate::operation_chamfer::allowance(op, &settings.values)?
+                    {
+                        chamfer_allowances.insert(op_id.clone(), allowance);
+                    }
+                }
                 Ok(Some((built, spec)))
             })();
             match result {
                 Ok(Some((built, spec))) => {
-                    if probe.is_none() && op["user_authored"] == true {
-                        if let Err(error) =
+                    if probe.is_none()
+                        && let Err(error) =
                             serde_json::from_value::<camlib::pocket::Operation>(built.clone())
-                        {
-                            notes.push(format!("{op_id}: invalid operation geometry: {error}"));
-                            continue;
-                        }
+                    {
+                        let reason = format!("invalid operation geometry: {error}");
+                        notes.push(format!("{parent}: {reason}"));
+                        record_refusal(&mut calculated, &mut refusals, &op_id, reason);
+                        continue;
+                    }
+                    if let Some(edges) = op["edge_stop_limits"].as_array() {
+                        let ids = edges
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let note = format!(
+                            "Chamfer edges {ids} stop short of raised shoulders. Deburr the remaining ends separately."
+                        );
+                        program_notes.push(note.clone());
+                        notes.push(format!("{parent}: {note}"));
                     }
                     // Facing with an avoid area can leave stock at its original height.
                     if kind == "facing" && built.pointer("/limits/avoid").is_none() {
-                        faced_top = num(&built, "floor_z_mm")?;
+                        let depth_key = if built["kind"] == "trace" {
+                            "depth_z_mm"
+                        } else {
+                            "floor_z_mm"
+                        };
+                        faced_top = num(&built, depth_key)?;
                     } else if kind == "roughing" {
                         roughing_allowance = Some((
                             num(&built, "floor_z_mm")?,
@@ -1342,16 +1698,50 @@ fn build_jobs(
                         used.push(spec);
                     }
                 }
-                Ok(None) => {}
-                Err(error) => notes.push(format!("{op_id}: {error}")),
+                Ok(None) => {
+                    if parent != &op_id && details["status"] != "skipped" {
+                        record_refusal(
+                            &mut calculated,
+                            &mut refusals,
+                            &op_id,
+                            "one selected region has no supported toolpath".into(),
+                        );
+                    }
+                }
+                Err(error)
+                    if !scoped.is_empty()
+                        && kind == "spot"
+                        && op["user_authored"] != true
+                        && wanted.get("tool").is_none()
+                        && error == "no spot drill reaches the targeted entry" =>
+                {
+                    details["issue"] = json!("note");
+                    notes.push(format!(
+                        "{parent}: no spot drill reaches the targeted entry with this workholding"
+                    ));
+                }
+                Err(error) => {
+                    notes.push(format!("{parent}: {error}"));
+                    record_refusal(&mut calculated, &mut refusals, &op_id, error);
+                }
             }
             if missing_tool {
                 details["issue"] = json!("noTool");
                 details["fix"] = json!({"label":"Allow a compatible tool, change strategy, or disable the operation"});
                 details["field"] = json!("tool");
             }
-            if !details.as_object().expect("calculated fields").is_empty() {
-                calculated.insert(op_id, details);
+            if probe.is_none() {
+                if let Some(outcome) = calculated.remove(&op_id) {
+                    details
+                        .as_object_mut()
+                        .expect("calculated fields")
+                        .extend(outcome.as_object().expect("operation outcome").clone());
+                }
+                let fields = settings.report(&details, wanted);
+                details["params"] = fields;
+                if !details.as_object().expect("calculated fields").is_empty() {
+                    calculated.insert(op_id, details);
+                }
             }
         }
         if probe.is_some() {
@@ -1454,14 +1844,76 @@ fn build_jobs(
             "tool_change": {"gauge_z_mm": gauge_z, "xy_mm": change_xy},
             "rapid_retracts": true,
         });
+        let tool_comments = used
+            .iter()
+            .filter_map(|tool| {
+                let number = tool["number"].as_u64()? as u32;
+                let diameter = tool["diameter"].as_f64()?;
+                let name = tool["name"].as_str().unwrap_or("");
+                let name = if tool["type"] == "chamfer_mill" {
+                    format!("{} deg chamfer mill", tool["angle"].as_f64()?)
+                } else {
+                    name.to_owned()
+                };
+                Some((number, format!("T{number} D={diameter} - {name}")))
+            })
+            .collect();
         jobs.push(Job {
             setup: setup_id.to_string(),
             manifest,
             notes,
             machine: native_machine,
+            tool_comments,
+            program_notes,
+            parents,
+            refusals,
+            chamfer_allowances,
         });
     }
     Ok((jobs, log, calculated))
+}
+
+#[cfg(test)]
+mod drill_tests {
+    use super::*;
+
+    #[test]
+    fn blind_drill_uses_at_most_the_modeled_cone_and_never_extends_past_stock() {
+        let data = cutting::default_library();
+        let library = Library::new(&data).unwrap();
+        let drill = library.drill(4.2).unwrap();
+        let mut hole = json!({"diameter": 4.2, "bottom": "drill_point", "bottom_z": -12.0});
+        let mut notes = Vec::new();
+        let depth = |hole: &Value, stock_bottom, notes: &mut Vec<String>| {
+            drill_depth(hole, drill, &library, stock_bottom, "hole", notes).unwrap()
+        };
+
+        assert_eq!(depth(&hole, -20., &mut notes), (-12., "tip", 0.));
+        hole["tip_limit_z"] = json!(-12.5);
+        assert_eq!(depth(&hole, -20., &mut notes), (-12.5, "tip", 0.));
+        assert_eq!(depth(&hole, -12.25, &mut notes), (-12.25, "tip", 0.));
+        hole["tip_limit_z"] = json!(-14.0);
+        assert_eq!(depth(&hole, -20., &mut notes), (-12., "full_diameter", 0.));
+    }
+
+    #[test]
+    fn an_explicit_zero_peck_is_lowered_as_unpecked_drilling() {
+        let mut drill = json!({"peck_mm": 4.2});
+        apply_changes(&mut drill, &json!({"peck_mm": 0.0}), "hole").unwrap();
+        assert_eq!(drill["peck_mm"], Value::Null);
+    }
+}
+
+fn record_refusal(
+    calculated: &mut HashMap<String, Value>,
+    refusals: &mut HashMap<String, String>,
+    id: &str,
+    reason: String,
+) {
+    let values = calculated.entry(id.into()).or_default();
+    values["status"] = json!("refused");
+    values["reason"] = json!(reason);
+    refusals.insert(id.into(), reason);
 }
 
 fn apply_calculated(operation: &mut Value, values: &Value) {
@@ -1497,10 +1949,6 @@ fn apply_calculated(operation: &mut Value, values: &Value) {
             *feed = values["feed_mm_min"].clone();
         }
     }
-}
-
-fn truthy_number(v: &Value) -> bool {
-    v.as_f64().is_some_and(|x| x != 0.)
 }
 
 /// An explicit choice either succeeds or refuses; it never becomes an automatic pick.
@@ -1541,9 +1989,8 @@ fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str) -> Result<(), Str
     let changes = wanted
         .as_object()
         .ok_or_else(|| format!("{op_id}: overrides must be an object"))?;
-    crate::strategy::apply(out, wanted, op_id)?;
     for (key, value) in changes {
-        if key == "tool" || key == "strategy" {
+        if key == "tool" || operation_settings::specialized(key) {
             continue;
         }
         let signed = matches!(key.as_str(), "floor_z_mm" | "clearance_z_mm");
@@ -1607,7 +2054,9 @@ fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str) -> Result<(), Str
         let slot = out
             .pointer_mut(&target)
             .ok_or_else(|| format!("{op_id}: this operation does not support {key}"))?;
-        *slot = if key.ends_with("_passes") {
+        *slot = if key == "peck_mm" && number == 0. {
+            Value::Null
+        } else if key.ends_with("_passes") || key == "spindle_rpm" {
             json!(number.round() as u64)
         } else {
             json!(number)

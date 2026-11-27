@@ -346,9 +346,12 @@ pub struct Operation {
     pub id: String,
     pub setup: String,
     pub kind: String,
+    pub name: String,
     pub enabled: bool,
     pub order: Option<u32>,
     pub overrides: Map<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub targets: Option<crate::OperationTargets>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calculated: Option<Value>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -359,6 +362,8 @@ pub struct Operation {
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<OperationRegion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -371,18 +376,40 @@ impl Default for Operation {
             id: String::new(),
             setup: String::new(),
             kind: String::new(),
+            name: String::new(),
             enabled: true,
             order: None,
             overrides: Map::new(),
+            targets: None,
             calculated: None,
             params: Value::Null,
             readouts: Value::Null,
             status: None,
             reason: None,
+            regions: Vec::new(),
             geometry: None,
             geometry_frame: None,
         }
     }
+}
+
+/// Readback of each machining region within a grouped operation.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct OperationRegion {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spindle_rpm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed_mm_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plunge_mm_min: Option<f64>,
+    pub params: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -420,6 +447,12 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted_problems: Vec<String>,
     pub coolant: Coolant,
+    #[serde(
+        rename = "rigidTap",
+        alias = "rigid_tap",
+        skip_serializing_if = "is_false"
+    )]
+    pub rigid_tap: bool,
 }
 
 impl Default for Job {
@@ -443,12 +476,22 @@ impl Default for Job {
             operations: Vec::new(),
             accepted_problems: Vec::new(),
             coolant: Coolant::default(),
+            rigid_tap: false,
         }
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 impl Job {
+    pub(crate) fn rigid_tapping(&self) -> bool {
+        self.machine_overrides.rigid_tap.unwrap_or(self.rigid_tap)
+    }
+
     pub(crate) fn validate(&self, sha256: &str) -> Result<(), String> {
+        self.prefs.validate()?;
         if self.units != "mm" {
             return Err("job units must be mm".into());
         }

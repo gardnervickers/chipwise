@@ -1,4 +1,37 @@
 use super::*;
+
+#[test]
+fn vertical_rigid_tapping_returns_to_the_entry_with_synchronized_feed() {
+    let program = interpret(
+        "G20 G90 G97\nM3 S500\nG0 X1 Y2 Z0.1\nG33.1 Z-0.4 K0.05\nG0 Z0.2\nM2",
+        &MachineConfig::default(),
+    );
+    assert!(program.program_ended, "{:?}", program.diagnostics);
+    let moves: Vec<_> = program.segments.iter().filter(|s| s.is_feed()).collect();
+    assert_eq!(moves.len(), 2);
+    assert_eq!(moves[0].cycle.as_deref(), Some("G33.1"));
+    assert_eq!(moves[0].spindle_direction, SpindleDirection::Cw);
+    assert_eq!(moves[1].spindle_direction, SpindleDirection::Ccw);
+    assert_eq!(moves[0].end_work, moves[1].start_work);
+    assert_eq!(moves[0].start_work, moves[1].end_work);
+    assert!((moves[0].feed_mm_min.unwrap() - 635.0).abs() < 1e-10);
+    assert_eq!(moves[0].feed_mm_min, moves[1].feed_mm_min);
+    assert_eq!(program.diagnostics[0].code, "tapping_reversal_overtravel");
+    for invalid in [
+        "G33.1 Z-2",
+        "G33.1 Z1 K1",
+        "G33.1 X2 Z-1 K1",
+        "G33.1 Z-1 K0",
+    ] {
+        let program = interpret(&format!("M3 S500\n{invalid}"), &MachineConfig::default());
+        assert!(program.segments.is_empty(), "{invalid}");
+        assert_eq!(
+            program.diagnostics[0].severity,
+            Severity::Error,
+            "{invalid}"
+        );
+    }
+}
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 fn program(source: &str) -> InterpretedProgram {

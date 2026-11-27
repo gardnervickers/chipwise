@@ -188,6 +188,10 @@ The verifier models XYZ line and arc interpolation, programmed feed and spindle,
 
 Local O-word subroutines may be declared before calling them with no arguments. Calls emit motions with the source lines of the subroutine body. The last active comment on a line can emit a MSG or DEBUG event. DEBUG content is preserved as text.
 
+Vertical rigid tapping uses G33.1 with Z and positive K pitch. The verifier models the commanded plunge and synchronized return as two feed segments at pitch times spindle RPM, reversing the spindle on return. Reversal overtravel requires controller and setup data. [LinuxCNC 2.9 G33.1](https://linuxcnc.org/docs/2.9/html/gcode/g-code.html#gcode:g33.1).
+
+G84 models a right-hand floating-holder cycle at the programmed feed. The post computes F from posted spindle RPM times pitch, supplies zero dwell and cancels each cycle with G80. The cycle returns to the selected clearance plane at feed, then the controller restores clockwise spindle rotation. [LinuxCNC 2.9 G84](https://linuxcnc.org/docs/2.9/html/gcode/g-code.html#gcode:g84), [LinuxCNC canned-cycle implementation](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_cycles.cc).
+
 G97 selects fixed RPM and G92.1 clears stored offsets. The interpreter recognizes M64 and M65 with integer output pins. Digital output wiring is controller-specific. The model reports unsupported features such as active cutter-radius compensation, parameters and expressions, probing, rotary and auxiliary axes, and controller-specific remaps. M6 travel depends on the controller INI configuration. A declared pose resets position after M6 without modeling the route. Path control mode is recorded. Stock, fixtures, servo dynamics and actual controller coordinates require a separate model or machine validation. Use the setup data for the posted file. [LinuxCNC G-code reference](https://linuxcnc.org/docs/stable/html/gcode/g-code.html), [LinuxCNC language overview and execution order](https://linuxcnc.org/docs/stable/html/gcode/overview.html).
 
 ## In-process API

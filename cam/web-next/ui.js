@@ -72,6 +72,9 @@ export const nameFor = (entries, id) => entries.find((entry) => entry.id === id)
 export const coolantModes = choices(['auto','Auto'],['flood','Flood (M8)'],['mist','Mist (M7)'],['air','Air blast (M7)'],['off','Off']);
 export const toolAllowed = (tool, allowed) => !Array.isArray(allowed) || allowed.includes(tool.id) || (tool.number != null && allowed.includes(`T${tool.number}`));
 export const directions = choices(['climb','Climb'],['conventional','Conventional']);
+export const finishAllowances = (value) => typeof value === 'number'
+  ? {walls:value, floors:value}
+  : {walls:value?.walls ?? .3, floors:value?.floors ?? .2};
 
 export function opState(op, pending) {
   if (op.enabled === false) return ['Disabled','off',''];
@@ -88,6 +91,7 @@ export function opState(op, pending) {
 export const filters = choices(
   ['allTopFaces','All top faces'], ['allHoleEdges','All hole edges'], ['allOuterTopEdges','All outer top edges'],
 );
+export const targetFilters = (value) => [].concat(value ?? []);
 
 export function featureTargets(feature) {
   if (feature.kind === 'face') return 'faces';
@@ -101,16 +105,20 @@ export function hasProblemMove(s, problem) {
   return Boolean(move && (!problem.op || move.op === problem.op));
 }
 
+export const blocksPosting = (problem) => !problem.accepted && (problem.severity === 'error' || problem.blocksPost === true);
+
 export function problemList(s, scope = 'inspector') {
   const problems = s.verification?.problems || [];
   const byId = new Map(problems.map((problem) => [problem.id,problem]));
   const groups = s.verification?.problemGroups || problems.map(({id,severity}) => ({id,severity,locations:[{problem:id}]}));
   const stale = s.verification && !s.verified;
-  const priority = (group) => Number(group.severity === 'error');
-  const entries = [...groups].sort((a,b) => priority(b) - priority(a) || a.id - b.id)
+  const priority = (group) => Number(group.problems.some(blocksPosting));
+  const entries = groups
     .map((group) => ({...group,problems:group.locations.map(({problem}) => byId.get(problem)).filter(Boolean)}))
-    .filter((group) => group.problems.length);
-  const state = (p) => p.accepted ? 'ok' : p.severity === 'error' ? 'bad' : 'warn';
+    .filter((group) => group.problems.length)
+    .sort((a,b) => priority(b) - priority(a) || a.id - b.id);
+  const state = (p) => p.accepted ? 'ok' : blocksPosting(p) ? 'bad' : 'warn';
+  const blocksLabel = (p) => !p.accepted && p.blocksPost === true;
   const name = (p) => {
     if (p.title) return p.title;
     if (p.kind === 'left') return 'Material left';
@@ -127,14 +135,14 @@ export function problemList(s, scope = 'inspector') {
     const opName = op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name;
     const detail = [!grouped && xyz,depth,feature,opName,p.line != null && `line ${p.line}`,p.detail].filter(Boolean).join(' · ');
     return `<li class="${selected(p) ? 'sel' : ''}">
-      ${tag(p.accepted ? 'Accepted' : grouped ? 'Location' : titleCase(p.kind),state(p))}
+      ${tag(p.accepted ? 'Accepted' : blocksLabel(p) ? 'Blocks posting' : grouped ? 'Location' : titleCase(p.kind),state(p))}
       <strong>${h(grouped ? xyz || 'Location unavailable' : name(p))}</strong><span class="mono">#${h(p.id)}</span>
       <div class="d">${h(detail)}${!grouped && p.text ? `<br>${h(p.text)}` : ''}</div>
       <div class="acts">
         ${button(hasProblemMove(s,p) ? 'Jump to move' : xyz ? 'Show location' : 'View problem','problem',{value:p.id})}
         ${op ? button(`Open op ${op.n}`,'op',{value:op.id}) : ''}
         ${p.fix ? button(`Fix: ${p.fix.label}`,'fix',{value:p.id,disabled:stale}) : ''}
-        ${p.severity !== 'error' && !p.accepted ? button('Accept (mark OK)','accept',{value:p.id,disabled:stale}) : ''}
+        ${p.severity !== 'error' && !p.accepted ? button(blocksLabel(p) ? 'Accept remaining material' : 'Accept (mark OK)','accept',{value:p.id,disabled:stale}) : ''}
       </div></li>`;
   };
   return `${stale ? note('Problems from the previous program.', 'warn') : ''}
@@ -142,8 +150,10 @@ export function problemList(s, scope = 'inspector') {
       if (group.problems.length === 1) return location(group.problems[0]);
       const first = group.problems[0];
       const accepted = group.problems.every((problem) => problem.accepted);
+      const blocker = group.problems.find(blocksPosting);
+      const label = accepted ? 'Accepted' : group.problems.some(blocksLabel) ? 'Blocks posting' : titleCase(first.kind);
       return `<li class="problem-group"><details id="${h(scope)}-problem-group-${h(group.id)}" ${group.problems.some(selected) ? 'open' : ''}>
-        <summary>${tag(accepted ? 'Accepted' : titleCase(first.kind),accepted ? 'ok' : state({...first,accepted:false}))} <strong>${h(name(first))} · ${group.problems.length} locations</strong></summary>
+        <summary>${tag(label,accepted ? 'ok' : blocker ? 'bad' : 'warn')} <strong>${h(name(first))} · ${group.problems.length} locations</strong></summary>
         ${first.text ? `<p class="hint">${h(first.text)}</p>` : ''}
         <ol class="problems">${group.problems.map((problem) => location(problem,true)).join('')}</ol>
       </details></li>`;

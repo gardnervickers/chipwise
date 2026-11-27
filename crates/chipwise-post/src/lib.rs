@@ -3,7 +3,7 @@
 use camlib::motion::{Event, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 mod options;
 
@@ -37,6 +37,12 @@ pub struct Machine {
     pub max_sweep_rad: Option<f64>,
     pub max_tool_number: Option<u32>,
     pub max_length_register: Option<u32>,
+    /// A synchronized spindle with encoder and LinuxCNC G33.1 configured.
+    #[serde(default)]
+    pub rigid_tapping: bool,
+    /// The controller permits the selected post's floating-holder tapping cycle.
+    #[serde(default = "enabled")]
+    pub floating_tapping: bool,
     #[serde(default = "default_tolerance")]
     pub tolerance_mm: f64,
 }
@@ -71,6 +77,8 @@ impl Default for Machine {
             max_sweep_rad: None,
             max_tool_number: None,
             max_length_register: None,
+            rigid_tapping: false,
+            floating_tapping: true,
             tolerance_mm: default_tolerance(),
         }
     }
@@ -135,6 +143,10 @@ pub struct Program {
     pub header_comments: Vec<String>,
     pub events: Vec<Event>,
     pub operations: Vec<OperationRange>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_comments: BTreeMap<u32, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -213,11 +225,30 @@ impl fmt::Display for PostError {
 
 impl std::error::Error for PostError {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TappingMode {
+    Rigid,
+    FloatingHolder,
+}
+
 pub trait Postprocessor: Send + Sync {
     fn id(&self) -> &'static str;
     fn display_name(&self) -> &'static str;
     fn file_extension(&self) -> &'static str;
     fn options_schema(&self) -> Value;
+    fn supports_tapping(&self, _mode: TappingMode) -> bool {
+        false
+    }
+    fn tapping_mode(&self, machine: &Machine) -> Option<TappingMode> {
+        let mode = if machine.rigid_tapping {
+            TappingMode::Rigid
+        } else if machine.floating_tapping {
+            TappingMode::FloatingHolder
+        } else {
+            return None;
+        };
+        self.supports_tapping(mode).then_some(mode)
+    }
     fn post(&self, program: &Program, options: &PostOptions) -> Result<PostedProgram, PostError>;
 }
 

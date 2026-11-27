@@ -198,6 +198,39 @@ impl Job {
         }
     }
 
+    async fn accept_remaining_stock(&self, mut revision: u64) -> u64 {
+        let mut reviewed = std::collections::HashSet::new();
+        let checked = self.verify(revision).await;
+        for problem in checked["problems"].as_array().unwrap() {
+            if problem["kind"] != "left"
+                || problem["blocksPost"] != true
+                || problem["accepted"] == true
+            {
+                continue;
+            }
+            let stock_review = problem["stockReview"]
+                .as_str()
+                .expect("stock review evidence");
+            if reviewed.insert(stock_review) {
+                let id = problem["id"].as_u64().unwrap();
+                let accepted = self
+                    .edit(
+                        "POST",
+                        &format!("/verify/problems/{id}/accept"),
+                        json!({}),
+                        revision,
+                    )
+                    .await;
+                revision = rev(&accepted);
+                let checked = self.verify(revision).await;
+                assert!(checked["problems"].as_array().unwrap().iter().any(|issue| {
+                    issue["stockReview"] == stock_review && issue["accepted"] == true
+                }));
+            }
+        }
+        revision
+    }
+
     async fn post(&self, revision: u64) -> Value {
         self.verify(revision).await;
         let post = json_request(
@@ -390,7 +423,6 @@ async fn sample_plan_verify_post_and_download() {
     assert_eq!(snapshot["file"]["name"], "bracket.step");
     assert_eq!(snapshot["file"]["sha256"].as_str().unwrap().len(), 64);
     assert_eq!(snapshot["file"]["size"].as_array().unwrap().len(), 3);
-    assert_eq!(snapshot["readiness"]["state"], "ready");
     assert!(snapshot["readiness"]["blockers"].is_array());
     let op = facing(&snapshot);
     assert!(op["params"]["feed"]["value"].as_f64().unwrap() > 0.0);
@@ -416,21 +448,30 @@ async fn sample_plan_verify_post_and_download() {
                 .is_some_and(|targets| !targets.is_empty())
         );
     }
-    let mut chamfer_notes = snapshot["readiness"]["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|note| note["kind"] == "chamfer");
-    let chamfer = chamfer_notes.next().expect("grouped chamfer note");
-    let targets = chamfer["targets"].as_array().unwrap();
-    assert!(targets.len() > 1);
-    assert_eq!(chamfer["count"], targets.len());
+    let chamfer = ops(&snapshot)
+        .find(|op| {
+            op["kind"] == "chamfer"
+                && op["status"] == "generated"
+                && op["name"]
+                    .as_str()
+                    .is_some_and(|name| name.contains("modeled"))
+        })
+        .expect("modeled chamfer operation");
     assert!(
-        targets
-            .iter()
-            .all(|target| target["feature"].as_str().unwrap().starts_with("chamfers:"))
+        chamfer["targets"]["edges"]
+            .as_array()
+            .is_some_and(|edges| !edges.is_empty())
     );
-    assert!(chamfer_notes.next().is_none());
+    let tap = ops(&snapshot)
+        .find(|op| op["kind"] == "tap")
+        .expect("M5 tap operation");
+    assert_eq!(tap["status"], "generated");
+    assert_eq!(tap["params"]["tapMode"]["value"], "floating_holder");
+    assert!(tap["name"].as_str().unwrap().contains("Tap M5"));
+    let m5_drill = ops(&snapshot)
+        .find(|op| op["params"]["modelBoreDepth"]["value"] == 12.)
+        .unwrap();
+    assert_eq!(m5_drill["params"]["drillDepth"]["value"], 12.);
 
     for kind in ["part", "stock", "fixtures"] {
         let response = request(
@@ -467,29 +508,66 @@ async fn sample_plan_verify_post_and_download() {
     )
     .await;
     let checked = job.verify(1).await;
+    let needs_stock_review = checked["problems"].as_array().unwrap().iter().any(|issue| {
+        issue["kind"] == "left" && issue["blocksPost"] == true && issue["accepted"] != true
+    });
+    assert_eq!(
+        snapshot["readiness"]["state"],
+        if needs_stock_review {
+            "blocked"
+        } else {
+            "ready"
+        },
+        "{}",
+        snapshot["readiness"]
+    );
+    if needs_stock_review {
+        let blocked_post = job.post(1).await;
+        assert_eq!(blocked_post["export"]["eligible"], false);
+        assert!(
+            blocked_post["export"]["blockedReasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| {
+                    reason
+                        .as_str()
+                        .is_some_and(|reason| reason.contains("Unaddressed stock"))
+                })
+        );
+    }
     let leftover_count = checked["problems"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|p| p["kind"] == "left")
         .count();
-    assert!(leftover_count > 1);
     let leftover: Vec<_> = checked["problemGroups"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|group| group["kind"] == "left")
         .collect();
-    assert_eq!(leftover.len(), 1, "{leftover:?}");
-    assert_eq!(leftover[0]["count"], leftover_count);
-    let locations = leftover[0]["locations"].as_array().unwrap();
-    assert_eq!(locations.len(), leftover_count);
+    assert_eq!(
+        leftover.len(),
+        usize::from(leftover_count > 0),
+        "{leftover:?}"
+    );
+    let locations = leftover.into_iter().flat_map(|group| {
+        let grouped = group["locations"].as_array().unwrap();
+        assert_eq!(group["count"], leftover_count);
+        assert_eq!(grouped.len(), leftover_count);
+        grouped
+    });
     for location in locations {
-        let witness = location["xyz"].as_array().unwrap();
-        assert_eq!(witness.len(), 3);
-        assert!(location["nearestFeature"]["name"].is_string());
-        let op = op_by_id(&snapshot, location["nearestOp"]["id"].as_str().unwrap());
-        assert_eq!(location["nearestOp"]["name"], op["name"]);
+        if let Some(witness) = location["xyz"].as_array() {
+            assert_eq!(witness.len(), 3);
+            assert!(location["nearestFeature"]["name"].is_string());
+        }
+        if let Some(id) = location["nearestOp"]["id"].as_str() {
+            let op = op_by_id(&snapshot, id);
+            assert_eq!(location["nearestOp"]["name"], op["name"]);
+        }
         assert!(
             checked["problems"]
                 .as_array()
@@ -512,11 +590,12 @@ async fn sample_plan_verify_post_and_download() {
             .await
             .starts_with(b"glTF")
     );
+    let revision = job.accept_remaining_stock(1).await;
     let draft_sheet = get(&job.path("/setup-sheet.json")).await;
-    assert_eq!(draft_sheet["rev"], "1");
+    assert_eq!(draft_sheet["rev"], revision.to_string());
     assert_eq!(draft_sheet["status"]["class"], "draft");
 
-    let post = job.post(1).await;
+    let post = job.post(revision).await;
     assert_eq!(post["export"]["eligible"], true, "{}", post["checks"]);
     assert!(
         post["checks"]
@@ -531,6 +610,26 @@ async fn sample_plan_verify_post_and_download() {
     let lines = code.lines().count();
     assert_eq!(file["lines"], lines);
     assert!(code.contains("G21") && code.contains("G54") && code.contains("M2"));
+    let g84_lines = code
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            line.split('(')
+                .next()
+                .is_some_and(|words| words.split_whitespace().any(|word| word == "G84"))
+                .then_some(index + 1)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(g84_lines.len(), 3);
+    let tap_paths = get(&job.path(&format!("/toolpaths?ops={}", tap["n"]))).await;
+    let tap_line_map = tap_paths["ops"][0]["lineMap"].as_array().unwrap();
+    for g84 in g84_lines {
+        assert_eq!(
+            tap_line_map.iter().filter(|line| **line == g84).count(),
+            2,
+            "G84 line {g84} maps both tapping strokes: {tap_line_map:?}"
+        );
+    }
     assert!(code.lines().any(|line| line.starts_with('N')));
     assert!(post["sections"].as_array().unwrap().iter().any(|section| {
         section["op"] == op["id"]
@@ -580,7 +679,7 @@ async fn sample_plan_verify_post_and_download() {
             "txt" => assert_eq!(sheet, summary),
             "json" => {
                 let sheet: Value = serde_json::from_str(&sheet).unwrap();
-                assert_eq!(sheet["rev"], "1");
+                assert_eq!(sheet["rev"], revision.to_string());
                 assert_eq!(sheet["file"], "bracket.step");
                 assert_eq!(sheet["status"]["class"], "ok");
                 assert_eq!(sheet["setups"][0]["file"], file["name"]);
@@ -594,7 +693,7 @@ async fn sample_plan_verify_post_and_download() {
         "POST",
         &job.path("/post"),
         json!({"post":"linuxcnc","fileName":"another-preview","options":{"comments":false}}),
-        Some(1),
+        Some(revision),
         StatusCode::OK,
     )
     .await;
@@ -604,11 +703,74 @@ async fn sample_plan_verify_post_and_download() {
         get(&job.path("/setup-sheet.json")).await["setups"][0]["file"],
         renamed["files"][0]["name"]
     );
-    assert_eq!(job.post(1).await["files"][0]["url"], file["url"]);
+    assert_eq!(job.post(revision).await["files"][0]["url"], file["url"]);
     assert_eq!(
         get(&job.path("/setup-sheet.json")).await["setups"][0]["file"],
         file["name"]
     );
+}
+
+#[tokio::test]
+async fn finishing_library_and_selected_faces_reach_the_native_engine() {
+    let catalog = get("/api/operation-kinds").await;
+    let parallel = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "parallel")
+        .unwrap();
+    assert_eq!(
+        parallel["finishStrategies"],
+        json!(["parallel", "waterline", "scallop"])
+    );
+    assert!(
+        parallel["editableParams"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("floorZ"))
+    );
+
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let flat = ops(&initial).find(|op| op["kind"] == "flatFinish").unwrap();
+    let id = flat["id"].as_str().unwrap();
+    let face = flat["targets"]["faces"][0].clone();
+    let targets = json!({"faces":[face]});
+    let patched = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({
+                "targets":targets, "params":{"linking":"oneWay","cutDirection":"conventional"}
+            }),
+            1,
+        )
+        .await;
+    let selected = job.plan(rev(&patched)).await;
+    let flat = op_by_id(&selected, id);
+    assert_eq!(flat["targets"], targets);
+    assert_eq!(flat["status"], "generated", "{flat}");
+    assert_eq!(flat["params"]["cutDirection"]["source"], "override");
+
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "kind":"parallel", "setup":selected["setups"][0]["id"], "targets":targets,
+                "after":id, "toolId":"em6", "params":{"finishStrategy":"parallel","floorZ":-1.07}
+            }),
+            rev(&selected),
+        )
+        .await;
+    let finish_id = added["op"]["id"].as_str().unwrap();
+    assert!(uuid::Uuid::parse_str(finish_id).is_ok());
+    let planned = job.plan(rev(&added)).await;
+    let finish = op_by_id(&planned, finish_id);
+    assert_eq!(finish["status"], "generated", "{finish}");
+    assert_eq!(finish["toolId"], "em6");
+    assert_eq!(finish["params"]["floorZ"]["value"], -1.07);
+    assert_eq!(finish["params"]["floorZ"]["source"], "override");
 }
 
 #[tokio::test]
@@ -764,12 +926,14 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
 }
 
 #[tokio::test]
-async fn verification_note_acceptance_tracks_the_current_revision() {
+async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
     let job = Job::cube().await;
     let snapshot = job.plan(1).await;
+    let face_id = facing(&snapshot)["id"].as_str().unwrap();
+    let facing_route = format!("/ops/{face_id}");
     let mut revision = rev(&snapshot);
-    // Leaving the cube blank creates definite excess stock.
-    for op in ops(&snapshot) {
+    // Make a valid, deliberately incomplete program with a shallow facing cut.
+    for op in ops(&snapshot).filter(|op| op["id"] != face_id) {
         let result = job
             .edit(
                 "PATCH",
@@ -780,25 +944,62 @@ async fn verification_note_acceptance_tracks_the_current_revision() {
             .await;
         revision = rev(&result);
     }
+    let shallow = job
+        .edit(
+            "PATCH",
+            &facing_route,
+            json!({"params":{"floor_z_mm":-0.25}}),
+            revision,
+        )
+        .await;
+    revision = rev(&shallow);
     let checked = job.verify(revision).await;
-    let note = checked["problems"]
+    let finding = checked["problems"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|problem| problem["kind"] == "left" && problem["severity"] == "note")
-        .expect("uncut stock finding");
-    assert_eq!(note["accepted"], false);
-    let note_id = note["id"].as_u64().unwrap();
-    let path = format!("/verify/problems/{note_id}/accept");
-    let updated = job.edit("POST", &path, json!({}), revision).await;
-    let checked = job.verify(rev(&updated)).await;
+        .find(|problem| problem["kind"] == "left" && problem["severity"] == "warning")
+        .expect("unaddressed stock finding");
+    assert_eq!(finding["blocksPost"], true);
+    let group = checked["problemGroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["kind"] == "left")
+        .expect("grouped uncut stock");
+    let locations = group["locations"].as_array().unwrap();
+    assert_eq!(group["count"], locations.len());
+    assert!(group["residualCells"].as_u64().unwrap() > locations.len() as u64);
     assert!(
-        checked["problems"]
+        locations
+            .iter()
+            .any(|location| location["problem"] == finding["id"]
+                && location["xyz"] == finding["xyz"])
+    );
+    assert_eq!(finding["accepted"], false);
+    let unaccepted = job.plan(revision).await;
+    assert_eq!(unaccepted["readiness"]["state"], "blocked");
+    assert!(
+        unaccepted["readiness"]["blockers"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|problem| { problem["id"] == note_id && problem["accepted"] == true })
+            .any(|issue| issue["target"]["problem"] == finding["id"])
     );
+    assert_eq!(job.post(revision).await["export"]["eligible"], false);
+    let finding_id = finding["id"].as_u64().unwrap();
+    let path = format!("/verify/problems/{finding_id}/accept");
+    let updated = job.edit("POST", &path, json!({}), revision).await;
+    let checked = job.verify(rev(&updated)).await;
+    let accepted = checked["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["stockReview"] == finding["stockReview"])
+        .collect::<Vec<_>>();
+    assert!(accepted.len() > 1 && accepted.iter().all(|issue| issue["accepted"] == true));
+    assert_eq!(job.plan(rev(&updated)).await["readiness"]["state"], "ready");
+    assert_eq!(job.post(rev(&updated)).await["export"]["eligible"], true);
     let result = json_request(
         "POST",
         &job.path(&path),
@@ -808,6 +1009,24 @@ async fn verification_note_acceptance_tracks_the_current_revision() {
     )
     .await;
     assert_eq!(result["details"]["rev"], rev(&updated));
+    let changed = job
+        .edit(
+            "PATCH",
+            &facing_route,
+            json!({"params":{"floor_z_mm":-0.35}}),
+            rev(&updated),
+        )
+        .await;
+    let checked = job.verify(rev(&changed)).await;
+    assert!(checked["problems"].as_array().unwrap().iter().any(|issue| {
+        issue["kind"] == "left"
+            && issue["stockReview"] != finding["stockReview"]
+            && issue["accepted"] != true
+    }));
+    assert_eq!(
+        job.plan(rev(&changed)).await["readiness"]["state"],
+        "blocked"
+    );
 }
 
 #[tokio::test]
@@ -817,12 +1036,13 @@ async fn facing_gouge_fix_round_trips_through_the_revisioned_api() {
     let face = facing(&snapshot);
     let id = face["id"].as_str().unwrap();
     let route = format!("/ops/{id}");
-    let depth = face["params"]["totalDepth"]["value"].as_f64().unwrap();
+    // The part top stays fixed when automatic facing leaves finish allowance.
+    let part_top = -snapshot["settings"]["stock"]["top"].as_f64().unwrap();
     let changed = job
         .edit(
             "PATCH",
             &route,
-            json!({"params":{"floor_z_mm":-depth-2.}}),
+            json!({"params":{"floor_z_mm":part_top-2.}}),
             1,
         )
         .await;
@@ -833,7 +1053,7 @@ async fn facing_gouge_fix_round_trips_through_the_revisioned_api() {
         .unwrap()
         .iter()
         .find(|issue| issue["kind"] == "gouge" && issue["op"] == id && issue["fix"].is_object())
-        .expect("attributed facing gouge with a repair");
+        .unwrap_or_else(|| panic!("expected an attributed facing gouge with a repair: {checked}"));
     assert_eq!(gouge["depth"], 2.);
     assert_eq!(gouge["severity"], "error");
     assert_eq!(gouge["what"], "cutter");
@@ -864,7 +1084,8 @@ async fn facing_gouge_fix_round_trips_through_the_revisioned_api() {
     let changed = job
         .edit("PATCH", &route, json!({"params":patch["params"]}), revision)
         .await;
-    let post = job.post(rev(&changed)).await;
+    let revision = job.accept_remaining_stock(rev(&changed)).await;
+    let post = job.post(revision).await;
     assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
 }
 
@@ -992,6 +1213,47 @@ async fn automatic_coolant_replans_when_the_machine_or_override_changes() {
 }
 
 #[tokio::test]
+async fn machine_rigid_tap_setting_changes_the_planned_and_posted_cycle() {
+    let job = Job::sample("bracket").await;
+    let mut snapshot = job.plan(1).await;
+    for (rigid, mode, cycle, unwanted) in [
+        (true, "rigid", "G33.1", "G84"),
+        (false, "floating_holder", "G84", "G33.1"),
+    ] {
+        snapshot = job
+            .settings(json!({"machine":{"rigidTap":rigid}}), rev(&snapshot))
+            .await;
+        let tap = ops(&snapshot)
+            .find(|operation| operation["kind"] == "tap")
+            .expect("M5 tap operation");
+        assert_eq!(tap["status"], "generated", "{tap}");
+        assert_eq!(tap["params"]["rigidTap"]["value"], rigid);
+        assert_eq!(tap["params"]["rigidTap"]["source"], "job");
+        assert_eq!(tap["params"]["tapMode"]["value"], mode);
+        let posted = job.post(rev(&snapshot)).await;
+        let code = String::from_utf8(program(&posted["files"][0]).await).unwrap();
+        let cycles = |word| {
+            code.lines()
+                .filter(|line| {
+                    line.split('(')
+                        .next()
+                        .is_some_and(|block| block.split_whitespace().any(|token| token == word))
+                })
+                .count()
+        };
+        assert_eq!(cycles(cycle), 3);
+        assert_eq!(cycles(unwanted), 0);
+        assert!(
+            posted["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|check| { check["source"] == "chipwise-gcode" && check["status"] == "pass" })
+        );
+    }
+}
+
+#[tokio::test]
 async fn challenge_material_ti() {
     let (job, snapshot) = bracket().await;
     let materials = get("/api/materials").await;
@@ -1057,7 +1319,10 @@ async fn challenge_finish_ra() {
         .await;
     let id = added["op"]["id"].as_str().unwrap();
     let snapshot = job.plan(rev(&added)).await;
-    assert_params(op_by_id(&snapshot, id), &params);
+    let finish = op_by_id(&snapshot, id);
+    assert_params(finish, &params);
+    assert_eq!(finish["status"], "generated", "{finish}");
+    assert_eq!(finish["params"]["stepover"]["source"], "calc");
     let post = job.post(rev(&snapshot)).await;
     // The checker leaves actual roughness and allowance to manual review.
     check_ngc(&post, "finish-ra", None).await;
@@ -1085,26 +1350,7 @@ async fn challenge_finish_pattern() {
 #[tokio::test]
 async fn challenge_chamfers() {
     let (job, snapshot) = bracket().await;
-    let features = get(&job.path("/features")).await;
-    let edges = features
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|f| {
-            f["kind"] == "edge"
-                && f["tags"].as_array().is_some_and(|tags| {
-                    tags.iter().any(|tag| tag == "hole-edge")
-                        || (tags.iter().any(|tag| tag == "top")
-                            && tags.iter().any(|tag| tag == "outer"))
-                })
-        })
-        .map(|f| f["id"].clone())
-        .collect::<Vec<_>>();
-    let targets = if edges.is_empty() {
-        json!({"filter":"allOuterTopEdges"})
-    } else {
-        json!({"edges": edges})
-    };
+    let targets = json!({"filter":["allOuterTopEdges","allHoleEdges"]});
     let params = json!({"chamferWidth":0.5,"angle":45});
     let added = job.edit("POST", "/ops", json!({
         "kind":"chamfer", "setup":snapshot["setups"][0]["id"], "targets":targets, "params":params
@@ -1113,13 +1359,14 @@ async fn challenge_chamfers() {
     let snapshot = job.plan(rev(&added)).await;
     let op = op_by_id(&snapshot, id);
     assert_params(op, &params);
+    assert_eq!(op["status"], "generated", "{op}");
+    let regions = op["regions"].as_array().unwrap();
+    assert!(regions.len() > 1);
+    assert!(regions.iter().all(|region| region["name"].is_string()
+        && region["toolDescription"].is_string()
+        && region["feed"].as_f64().is_some_and(|feed| feed > 0.)));
     let post = job.post(rev(&snapshot)).await;
-    // A phase-1 geometry refusal can still be posted for inspection.
-    if op["status"] == "generated" {
-        check_ngc(&post, "chamfers", None).await;
-    } else {
-        assert_eq!(post["export"]["eligible"], false);
-    }
+    check_ngc(&post, "chamfers", None).await;
 }
 
 const WORKHOLDING_STOCK: &str = "-62,-42,-25.5,62,42,0";
@@ -1152,7 +1399,8 @@ async fn challenge_exclude_region() {
     for key in ["id", "corner", "size", "depth", "appliesTo"] {
         assert_eq!(item[key], fixtures["items"][0][key], "{key}");
     }
-    let post = job.post(rev(&snapshot)).await;
+    let revision = job.accept_remaining_stock(rev(&snapshot)).await;
+    let post = job.post(revision).await;
     assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
     assert!(check_ngc(&post, "exclude-region", Some(WORKHOLDING_STOCK)).await);
 }
@@ -1178,7 +1426,8 @@ async fn challenge_clamps() {
         Some(25.)
     );
     assert_eq!(facing(&snapshot)["params"]["clearance"]["source"], "auto");
-    let post = job.post(rev(&snapshot)).await;
+    let revision = job.accept_remaining_stock(rev(&snapshot)).await;
+    let post = job.post(revision).await;
     assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
     assert!(check_ngc(&post, "clamps", Some(WORKHOLDING_STOCK)).await);
 }
@@ -1195,7 +1444,8 @@ async fn challenge_vise_grip() {
         assert_eq!(snapshot["fixtures"]["vise"][key], fixtures["vise"][key]);
     }
     assert!(has_readiness_message(&snapshot, "depth limited by vise"));
-    let post = job.post(rev(&snapshot)).await;
+    let revision = job.accept_remaining_stock(rev(&snapshot)).await;
+    let post = job.post(revision).await;
     assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
     assert!(check_ngc(&post, "vise-low-grip", Some(WORKHOLDING_STOCK)).await);
 }

@@ -1,5 +1,5 @@
-//! Explicit roughing-pattern selection over camlib's existing native dispatch.
-//! Automatic preserves the published economical-raster operation unchanged.
+//! Roughing strategy metadata and compatibility for native operation editors.
+//! Job preferences are resolved before cutting data in operation_settings.
 use serde_json::{Value, json};
 
 pub const AUTOMATIC: &str = "automatic";
@@ -12,7 +12,9 @@ pub fn capabilities() -> Value {
         "choices":[
             {"value":AUTOMATIC,"label":"Automatic"},
             {"value":RASTER,"label":"Raster"},
-            {"value":OFFSET,"label":"Offset clearing"}
+            {"value":OFFSET,"label":"Offset clearing"},
+            {"value":"adaptive","label":"Adaptive"},
+            {"value":"zigzag","label":"Zigzag"}
         ]
     }}})
 }

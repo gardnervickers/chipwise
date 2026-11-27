@@ -397,8 +397,7 @@ impl JobState {
         {
             // Acceptance is scoped to the full finding text and location. Reusing an integer
             // display ID after a new finding arrives cannot acknowledge a different problem.
-            if self.draft.accepted.contains(&problem_key(problem)) && problem["severity"] == "note"
-            {
+            if output::can_accept(problem) && self.draft.accepted.contains(&problem_key(problem)) {
                 problem["accepted"] = json!(true);
             }
         }
@@ -406,6 +405,9 @@ impl JobState {
 }
 
 pub(crate) fn problem_key(problem: &Value) -> String {
+    if let Some(review) = output::stock_review(problem) {
+        return format!("stock:{review}");
+    }
     let mut value = problem.clone();
     if let Some(fields) = value.as_object_mut() {
         // Keep locators and clearer contact labels out of the persisted identity.

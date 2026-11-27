@@ -15,8 +15,40 @@
         "sha256": "e1b32e6a91e6ab1f31815de0d09af865702c6d14ce2dfd051c8f659a4565b93c"
       },
       {
+        "path": "patches/camlib-explicit-tabs.patch",
+        "sha256": "69849b296a1e8faa25d3edaaa1c5146b73d793772fdf900ef041a06e4b78a90a"
+      },
+      {
+        "path": "patches/camlib-roughing-mesh-offset.patch",
+        "sha256": "2b91eb80521537cb53f218559499380fba9c8148f43c316c19c271b0348b396a"
+      },
+      {
+        "path": "patches/camlib-recessed-operations.patch",
+        "sha256": "238c75020cb328401a660b797967601cef496031f8026d6b1fc55b712c835052"
+      },
+      {
+        "path": "patches/camlib-material-ceiling.patch",
+        "sha256": "b1397788c8fab2125baf0b51fda3d38be67a1f329f1186e87017e7ed6f4b75d9"
+      },
+      {
+        "path": "patches/camlib-pocket-offset.patch",
+        "sha256": "d3f4ad1446e4e550cf6d94483e617b229efcbe9bda56dfb858edc74ceccdf32c"
+      },
+      {
+        "path": "patches/camlib-scallop-direction.patch",
+        "sha256": "3c52098d9f388fdc4f83fc7367440970af45d2c12894ed2bd8f22e89dd5b2970"
+      },
+      {
+        "path": "patches/camlib-contour-breakthrough.patch",
+        "sha256": "011c7b000473423ad4d70f8a00fd56b76205d0e68e25d004f473aa3050ad98a5"
+      },
+      {
         "path": "patches/camlib-entry-preflight.patch",
         "sha256": "21cfa361ccd482ea081439295b15e3bcc6a1b5b878634d7a665df2ad3165814b"
+      },
+      {
+        "path": "patches/camlib-residual-observer.patch",
+        "sha256": "53062035cc935080d427e67cd57bd474eeedc7c27d26739a61bb1edd5ddd9eda"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

@@ -74,7 +74,9 @@ impl Block {
                 let code = numeric_code(letter, value, 10.0)?;
                 let group = match code {
                     40 | 280 | 300 | 530 | 921 => NONMODAL,
-                    0 | 10 | 20 | 30 | 730 | 800 | 810 | 820 | 830 | 840 | 850 | 890 => MOTION,
+                    0 | 10 | 20 | 30 | 331 | 730 | 800 | 810 | 820 | 830 | 840 | 850 | 890 => {
+                        MOTION
+                    }
                     170 | 180 | 190 => PLANE,
                     900 | 910 => DISTANCE,
                     901 | 911 => CENTER_DISTANCE,

@@ -1,7 +1,8 @@
-import { allOps, button, check, choices, control, coolantModes, directions, field, fmt, h, hint, link, nameFor, note, section, tag, time, toolAllowed, toolName } from './ui.js';
+import { allOps, button, check, choices, control, coolantModes, directions, field, finishAllowances, fmt, h, hint, link, nameFor, note, section, tag, time, toolAllowed, toolName } from './ui.js';
 
 function setting(path, label, value, options) {
-  return field(path.split('.').at(-1), label, value, { ...options, bind:`settings:${path}` });
+  const id = path.startsWith('prefs.finishAllowance.') ? path.slice('prefs.'.length).replace('.', '-') : path.split('.').at(-1);
+  return field(id, label, value, { ...options, bind:`settings:${path}` });
 }
 function number(path, label, value, unit) {
   return setting(path, label, value, { type:'number', unit });
@@ -115,6 +116,7 @@ export function setupPanel(s) {
   const { job } = s;
   const { settings, fixtures } = job;
   const { machine = {}, origin = {}, stock = {}, prefs = {}, tools = {} } = settings;
+  const allowance = finishAllowances(prefs.finishAllowance);
   const profile = s.machines.find((item) => item.id === machine.profileId) || {};
   const vise = fixtures?.vise || {};
   const viseLimit = job.setups?.[0]?.viseLowestSideZ?.value;
@@ -177,9 +179,10 @@ export function setupPanel(s) {
       ? `<p>${tag('Auto','info')} ${h(coolantName(coolantStatus.value))}</p>${hint(coolantStatus.reason)}`
       : hint('Coolant applies to all operations using the job setting.')),{id:'setup-coolant'});
   const preferences = section('Machining preferences',
-    setting('prefs.pocketRoughing','Pocket roughing',prefs.pocketRoughing ?? 'adaptive',{options:choices(['adaptive','Adaptive'],['offset','Offset'],['zigzag','Zig-zag'])}) +
-    number('prefs.maxEngagementPct','Max engagement',prefs.maxEngagementPct,'%') +
-    number('prefs.finishAllowance','Finish allowance',prefs.finishAllowance,'mm') +
+    setting('prefs.pocketRoughing','Pocket roughing',prefs.pocketRoughing ?? '',{options:choices(['','Automatic (Zig-zag)'],['adaptive','Adaptive'],['offset','Offset'],['zigzag','Zig-zag'])}) +
+    number('prefs.maxEngagementPct','Max engagement',prefs.maxEngagementPct ?? 50,'%') +
+    number('prefs.finishAllowance.walls','Finish allowance on walls',allowance.walls,'mm') +
+    number('prefs.finishAllowance.floors','Finish allowance on floors',allowance.floors,'mm') +
     setting('prefs.cutDirection','Cut direction',prefs.cutDirection ?? 'climb',{options:directions}) +
     settingCheck('prefs.autoChamfer','Suggest deburr chamfers on all edges',prefs.autoChamfer) +
     settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish),{id:'setup-prefs'});

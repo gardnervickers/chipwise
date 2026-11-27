@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { allOps, nameFor } from './ui.js';
+import { allOps, blocksPosting, nameFor } from './ui.js';
 import { defaultPostOptions } from './views.js';
 
 const initialLayers = () => ({
@@ -13,7 +13,7 @@ export class Workbench extends EventTarget {
     super();
     this.s = {
       job:null, step:'setup', previousStep:'paths', tab:'timeline', dockClosed:false,
-      materials:[], machines:[], tools:[], posts:[], features:[], paths:[], moves:[], cursor:0,
+      materials:[], machines:[], tools:[], posts:[], operationKinds:[], features:[], paths:[], moves:[], cursor:0,
       speed:1, playing:false, problem:null, selectionMode:'Faces', selected:{}, pickPoint:null,
       layers:initialLayers().setup, layersByStep:initialLayers(),
       simulation:{ stock:true, tool:true, trail:false }, selectedOnly:false, camera:'Iso', colour:'Deviation',
@@ -40,11 +40,11 @@ export class Workbench extends EventTarget {
   }
 
   async libraries() {
-    const libraries = ['materials','machines','tools','posts'];
-    const results = await Promise.allSettled(libraries.map((name) => name === 'posts' ? api.posts() : api.library(name)));
+    const libraries = ['materials','machines','tools','posts','operationKinds'];
+    const results = await Promise.allSettled(libraries.map((name) => name === 'posts' ? api.posts() : api.library(name === 'operationKinds' ? 'operation-kinds' : name)));
     results.forEach((result,i) => {
       if (result.status === 'fulfilled') this.s[libraries[i]] = result.value;
-      else this.log(`Could not load ${libraries[i]}: ${result.reason.message}`);
+      else if (libraries[i] !== 'operationKinds' || result.reason.status !== 404) this.log(`Could not load ${libraries[i]}: ${result.reason.message}`);
     });
     if (!this.s.job && results.every((row) => row.status === 'rejected' && row.reason.status === 0)) {
       this.connectionIssue(results[0].reason);
@@ -236,8 +236,8 @@ export class Workbench extends EventTarget {
       s.verified = result.current === true && s.job.readiness?.state !== 'working';
       if (s.verified) {
         if (s.viewportNote.startsWith('Imported ') && !s.viewportNote.includes('Verification')) {
-          const errors = (result.problems || []).filter((problem) => !problem.accepted && problem.severity === 'error').length;
-          s.viewportNote += ` Verification complete · ${errors} blocking problem${errors === 1 ? '' : 's'}.`;
+          const blockers = (result.problems || []).filter(blocksPosting).length;
+          s.viewportNote += ` Verification complete · ${blockers} blocking problem${blockers === 1 ? '' : 's'}.`;
         }
         if (result.deviationMesh && this.deviationRev !== `${epoch}:${rev}`) {
           this.deviationRev = `${epoch}:${rev}`;

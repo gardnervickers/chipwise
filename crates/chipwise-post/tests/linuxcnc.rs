@@ -1,7 +1,7 @@
 use camlib::motion::{
     Coolant, Curve, DrillCycle, Event, Motion, MoveKind, Plane, SpindleDirection,
 };
-use chipwise_post::{Machine, OperationRange, PostOptions, Program, lookup, registry};
+use chipwise_post::{Machine, OperationRange, PostOptions, Program, TappingMode, lookup, registry};
 use serde_json::json;
 
 fn facing() -> Program {
@@ -23,6 +23,8 @@ fn facing() -> Program {
         initial_position_mm: start,
         machine: Machine::default(),
         header_comments: Vec::new(),
+        tool_comments: Default::default(),
+        notes: Vec::new(),
         operations: vec![OperationRange {
             id: "face-top".into(),
             start: 0,
@@ -60,6 +62,10 @@ fn registry_advertises_the_linuxcnc_post_and_its_options() {
     assert_eq!(
         post.options_schema()["properties"]["units"]["enum"],
         json!(["mm"])
+    );
+    assert_eq!(
+        post.tapping_mode(&Machine::default()),
+        Some(TappingMode::FloatingHolder)
     );
     assert!(lookup("missing").is_none());
 }
@@ -116,6 +122,162 @@ fn line_map_marks_stationary_rounding_only_when_the_formatted_position_is_consta
     assert!(!posted.motion_lines[0].stationary);
     assert!(posted.motion_lines[1].stationary);
     assert!(!posted.motion_lines[2].stationary);
+}
+
+fn tapping() -> Program {
+    let mut program = facing();
+    program
+        .tool_comments
+        .insert(4, "T4 D=5 - M5 x 0.8 tap".into());
+    program.notes.push("Confirm tapping depth".into());
+    program.events[2] = Event::Spindle {
+        rpm: 500.,
+        direction: SpindleDirection::Cw,
+    };
+    let entry = program.initial_position_mm;
+    let depth = [0., 0., -5.];
+    for (index, start, end) in [(4, entry, depth), (5, depth, entry)] {
+        let Event::Motion { motion } = &mut program.events[index] else {
+            panic!("expected motion");
+        };
+        motion.kind = MoveKind::Tap;
+        motion.curve = Curve::Line { start, end };
+        motion.feed_mm_min = Some(400.);
+    }
+    let Event::Motion { motion } = &mut program.events[6] else {
+        panic!("expected motion");
+    };
+    motion.curve = Curve::Line {
+        start: entry,
+        end: [10., 0., 5.],
+    };
+    program
+}
+
+#[test]
+fn rigid_tap_posts_a_single_checked_reversing_cycle() {
+    let mut program = tapping();
+    program.machine.rigid_tapping = true;
+    let entry = program.initial_position_mm;
+    let depth = [0., 0., -5.];
+
+    let post = lookup("linuxcnc").unwrap();
+    let options = PostOptions {
+        line_numbers: true,
+        ..PostOptions::default()
+    };
+    let output = post.post(&program, &options).unwrap();
+    assert_eq!(output.text.matches("G33.1 Z-5 K0.8").count(), 1);
+    assert!(output.text.contains("(T4 D=5 - M5 x 0.8 tap)"));
+    assert!(output.text.contains("(Confirm tapping depth)"));
+    assert_eq!(output.checks.motions, 3);
+    assert_eq!(output.checks.readback_blocks, 2);
+    assert_eq!(output.checks.nominal_span_mm, [10., 0., 10.]);
+    assert_eq!(output.motion_lines.len(), 3);
+    assert_eq!(output.motion_lines[0].first, output.motion_lines[1].first);
+    let cycle_line = output.motion_lines[0].first;
+    assert!(
+        output
+            .text
+            .lines()
+            .nth(cycle_line - 1)
+            .unwrap()
+            .contains("G33.1")
+    );
+    assert!(output.motion_lines[2].first > cycle_line);
+    let decoded = chipwise_gcode::linuxcnc::interpret(
+        &output.text,
+        &chipwise_gcode::contract::MachineConfig {
+            initial_machine_xyz: entry,
+            ..Default::default()
+        },
+    );
+    assert!(decoded.program_ended, "{:?}", decoded.diagnostics);
+    assert_eq!(decoded.segments.len(), 3);
+    assert_eq!(decoded.segments[0].end_work, depth);
+    assert_eq!(decoded.segments[0].feed_mm_min, Some(400.));
+    assert_eq!(
+        decoded.segments[1].spindle_direction,
+        chipwise_gcode::contract::SpindleDirection::Ccw
+    );
+    assert_eq!(decoded.segments[1].end_work, entry);
+
+    let mut no_sync = program.clone();
+    no_sync.machine.rigid_tapping = false;
+    no_sync.machine.floating_tapping = false;
+    assert!(
+        post.post(&no_sync, &options)
+            .unwrap_err()
+            .message
+            .contains("neither rigid G33.1 nor floating-holder G84")
+    );
+    program.events.remove(5);
+    assert!(
+        post.post(&program, &options)
+            .unwrap_err()
+            .message
+            .contains("return")
+    );
+}
+
+#[test]
+fn floating_tap_posts_an_explicit_feed_and_cancels_the_cycle() {
+    use chipwise_gcode::contract::{MachineConfig, SpindleDirection as DecodedDirection};
+
+    let program = tapping();
+    let post = lookup("linuxcnc").unwrap();
+    let output = post
+        .post(
+            &program,
+            &PostOptions {
+                line_numbers: true,
+                ..PostOptions::default()
+            },
+        )
+        .unwrap();
+    let lines: Vec<_> = output.text.lines().collect();
+    let cycle = lines
+        .iter()
+        .position(|line| line.contains("G84 Z-5 R5 P0 F400"))
+        .unwrap();
+    assert!(lines[cycle - 1].ends_with("G99"));
+    assert!(lines[cycle + 1].ends_with("G80"));
+    assert!(
+        output
+            .warnings
+            .iter()
+            .any(|note| note.contains("tension-compression"))
+    );
+    assert_eq!(output.checks.motions, 3);
+    assert_eq!(output.checks.readback_blocks, 2);
+
+    let decoded = chipwise_gcode::linuxcnc::interpret(
+        &output.text,
+        &MachineConfig {
+            initial_machine_xyz: program.initial_position_mm,
+            ..MachineConfig::default()
+        },
+    );
+    assert!(decoded.program_ended, "{:?}", decoded.diagnostics);
+    let feeds: Vec<_> = decoded
+        .segments
+        .iter()
+        .filter(|segment| segment.is_feed())
+        .collect();
+    assert_eq!(feeds.len(), 2);
+    assert_eq!(feeds[0].end_work, [0., 0., -5.]);
+    assert_eq!(feeds[0].spindle_direction, DecodedDirection::Cw);
+    assert_eq!(feeds[1].end_work, program.initial_position_mm);
+    assert_eq!(feeds[1].spindle_direction, DecodedDirection::Ccw);
+    assert!(
+        feeds
+            .iter()
+            .all(|segment| segment.feed_mm_min == Some(400.))
+    );
+    let after = decoded.segments.last().unwrap();
+    assert_eq!(after.end_work, [10., 0., 5.]);
+    assert_eq!(after.spindle_direction, DecodedDirection::Cw);
+    assert!(after.cycle.is_none());
 }
 
 #[test]

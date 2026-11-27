@@ -9,6 +9,8 @@ use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
+mod operation_geometry;
+
 pub const PLAN_FORMAT: &str = "specify-cam-plan";
 
 type V3 = [f64; 3];
@@ -59,7 +61,7 @@ const LEVEL_EPS: f64 = 0.01;
 const CAMLIB_MAX_SURFACE_ERROR: f64 = 0.1;
 
 /// Stock and setup choices.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Options {
     pub margin: f64,
     pub top_stock: f64,
@@ -73,6 +75,8 @@ pub struct Options {
     pub origin: Option<Origin>,
     pub finish_outer: bool,
     pub setups: Vec<Setup>,
+    /// Use a tap instead of the phase-one thread mill for explicit thread callouts.
+    pub tap_threads: bool,
 }
 
 impl Default for Options {
@@ -88,6 +92,7 @@ impl Default for Options {
             origin: None,
             finish_outer: false,
             setups: Vec::new(),
+            tap_threads: false,
         }
     }
 }
@@ -659,6 +664,7 @@ struct Hole {
     top_z: f64,
     bore_top_z: f64,
     bottom_z: f64,
+    tip_limit_z: Option<f64>,
     diameter: f64,
     bottom: String,
     exit_clear: Option<Option<f64>>,
@@ -810,11 +816,42 @@ struct Context<'a> {
     frames: &'a HashMap<&'static str, Frame>,
     preferred: &'a [&'static str],
     triangles: Option<&'a [Tri]>,
+    mesh_faces: Option<&'a [Value]>,
+    faces: &'a HashMap<u64, &'a Value>,
     part_faces: &'a HashMap<&'static str, f64>,
     all_features: &'a [Value],
 }
 
 impl Context<'_> {
+    /// The apex of a recognized drill-point cone, proven by its own mesh.
+    fn drill_point_z(&self, feature: &Value, frame: &Frame, rim: V3) -> Option<f64> {
+        let triangles = self.triangles?;
+        let ranges = self.mesh_faces?;
+        feature["faces"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_u64)
+            .filter(|id| {
+                self.faces
+                    .get(id)
+                    .is_some_and(|face| face["kind"] == "cone")
+            })
+            .filter_map(|id| {
+                let range = ranges.get(id as usize)?;
+                let start = range[0].as_u64()? as usize;
+                let end = start.checked_add(range[1].as_u64()? as usize)?;
+                triangles.get(start..end)
+            })
+            .flatten()
+            .flatten()
+            .map(|point| frame.point(*point))
+            .filter(|p| (p[0] - rim[0]).hypot(p[1] - rim[1]) < LEVEL_EPS)
+            .map(|point| point[2])
+            .filter(|z| *z < rim[2] - LEVEL_EPS)
+            .max_by(f64::total_cmp)
+            .map(|z| (z * 10_000.).ceil() / 10_000.)
+    }
+
     /// A feature's id, with those of the flat-wall features recognised from its own faces.
     fn absorbed(&self, feature: &Value) -> Vec<String> {
         let own: Vec<u64> = feature["faces"]
@@ -936,12 +973,16 @@ fn hole_geometry(
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string();
+    let tip_limit_z = (bottom_kind == "drill_point")
+        .then(|| cx.drill_point_z(feature, frame, bottom))
+        .flatten();
     let mut hole = Hole {
         feature: id.clone(),
         center: json!([r(centre[0]), r(centre[1])]),
         top_z: r(centre[2]),
         bore_top_z: r(frame.point(bore_top)[2]),
         bottom_z: r(bottom[2]),
+        tip_limit_z,
         diameter: r(diameter),
         bottom: bottom_kind.clone(),
         exit_clear: None,
@@ -1021,6 +1062,7 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
             && a.top_z == b.top_z
             && a.bore_top_z == b.bore_top_z
             && a.bottom_z == b.bottom_z
+            && a.tip_limit_z == b.tip_limit_z
             && a.bottom == b.bottom
             && a.exit_clear.flatten() == b.exit_clear.flatten()
     };
@@ -1032,6 +1074,7 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
         }
     }
     let clear_key = |h: &Hole| h.exit_clear.flatten().unwrap_or(-1e18);
+    let tip_key = |h: &Hole| h.tip_limit_z.unwrap_or(f64::NEG_INFINITY);
     groups.sort_by(|a, b| {
         let (x, y) = (a.members[0], b.members[0]);
         x.diameter
@@ -1039,6 +1082,7 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
             .then(x.top_z.total_cmp(&y.top_z))
             .then(x.bore_top_z.total_cmp(&y.bore_top_z))
             .then(x.bottom_z.total_cmp(&y.bottom_z))
+            .then(tip_key(x).total_cmp(&tip_key(y)))
             .then(x.bottom.cmp(&y.bottom))
             .then(clear_key(x).total_cmp(&clear_key(y)))
     });
@@ -1054,6 +1098,9 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
             });
             if h.bottom == "through" {
                 op["exit_clear_mm"] = json!(h.exit_clear.flatten());
+            }
+            if let Some(limit) = h.tip_limit_z {
+                op["tip_limit_z"] = json!(limit);
             }
             op
         })
@@ -1256,7 +1303,7 @@ fn cuts_at(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Cut>> {
 /// that meet may differ by a little.
 fn slice(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Vec<Cut>>> {
     const MEET: f64 = 2e-3;
-    let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) <= MEET;
+    let distance = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
     let cuts = cuts_at(triangles, ranges, z)?;
     let mut used = vec![false; cuts.len()];
     let mut loops = vec![];
@@ -1268,22 +1315,29 @@ fn slice(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Vec<Cut>>> {
         let mut chain = vec![cuts[first]];
         loop {
             let end = chain.last()?.1;
-            if chain.len() > 2 && close(end, chain[0].0) {
+            let next = (0..cuts.len())
+                .filter(|i| !used[*i])
+                .map(|i| {
+                    let a = distance(cuts[i].0, end);
+                    let b = distance(cuts[i].1, end);
+                    (i, a.min(b), a <= b)
+                })
+                .filter(|(_, gap, _)| *gap <= MEET)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let closure = distance(end, chain[0].0);
+            // A cut a little above a tessellation vertex can produce short
+            // fragments. Prefer the coincident endpoint over a near closure.
+            if closure <= MEET && next.is_none_or(|(_, gap, _)| closure <= gap) {
                 break;
             }
-            let next = (0..cuts.len())
-                .find(|i| !used[*i] && (close(cuts[*i].0, end) || close(cuts[*i].1, end)));
-            let Some(next) = next else {
-                if close(end, chain[0].0) {
-                    break;
-                }
-                return None;
-            };
+            let (next, _, forward) = next?;
             used[next] = true;
             let c = cuts[next];
-            chain.push(if close(c.0, end) { c } else { (c.1, c.0, c.2) });
+            chain.push(if forward { c } else { (c.1, c.0, c.2) });
         }
-        loops.push(chain);
+        if chain.len() >= 3 && area(&chain).abs() > MEET * MEET {
+            loops.push(chain);
+        }
     }
     Some(loops)
 }
@@ -1335,7 +1389,9 @@ fn boundary(
             return Ok(None);
         };
         match face["kind"].as_str() {
-            Some("plane") => vertices.push([r(run[0].0.0), r(run[0].0.1), 0.]),
+            Some("plane") if rotate(rows, v3(&face["direction"])?)[2].abs() < 1e-5 => {
+                vertices.push([r(run[0].0.0), r(run[0].0.1), 0.])
+            }
             Some("cylinder") => {
                 if rotate(rows, v3(&face["direction"])?)[2].abs() < 0.99 {
                     return Ok(None);
@@ -1354,14 +1410,14 @@ fn boundary(
                     sweep += step;
                 }
                 // A bulge is at most a half turn; more is written as equal arcs.
-                let arcs = (sweep.abs() / std::f64::consts::PI - 1e-6).ceil().max(1.);
+                let arcs = (sweep.abs() / std::f64::consts::PI).ceil().max(1.);
                 let from = angle(run[0].0);
                 for k in 0..arcs as usize {
                     let at = from + sweep * k as f64 / arcs;
                     vertices.push([
                         r(centre[0] + radius * at.cos()),
                         r(centre[1] + radius * at.sin()),
-                        (sweep / arcs / 4.).tan(),
+                        (sweep / arcs / 4.).tan().clamp(-1., 1.),
                     ]);
                 }
             }
@@ -1538,12 +1594,14 @@ fn edge_operations(
     Ok((ops, ids))
 }
 
+const FINISH_SLOPE_SPLIT_DEG: f64 = 45.;
+
 fn finish_surface(
     analysis: &Value,
     mesh: &Value,
     triangles: &[Tri],
     frame: &Frame,
-) -> Option<(f64, Vec<u64>)> {
+) -> Option<(f64, bool, Vec<u64>)> {
     let dedicated_faces: std::collections::HashSet<u64> = analysis["features"]
         .as_array()
         .into_iter()
@@ -1572,38 +1630,50 @@ fn finish_surface(
         let count = range[1].as_u64()? as usize;
         triangles.get(start..start + count)
     };
-    let is_draft = |triangles: &[Tri]| {
-        triangles.iter().any(|&[a, b, c]| {
-            let u = add(b, scale(a, -1.));
-            let v = add(c, scale(a, -1.));
-            let n = rotate(frame.rows, cross(u, v));
-            let vertical_component = n[2].abs() / dot(n, n).sqrt();
-            // An ordinary 45-degree chamfer has a component near 0.7. A drafted
-            // wall is close to vertical and belongs to the sculpted surface pass.
-            (0.03..0.42).contains(&vertical_component)
-        })
+    let vertical_component = |&[a, b, c]: &Tri| {
+        let u = add(b, scale(a, -1.));
+        let v = add(c, scale(a, -1.));
+        let normal = rotate(frame.rows, cross(u, v));
+        let length = dot(normal, normal).sqrt();
+        (length > 1e-12).then(|| normal[2].abs() / length)
     };
     let mut targets = Vec::new();
     let mut floor = f64::INFINITY;
+    let mut steep = false;
+    let mut shallow = false;
+    let split = FINISH_SLOPE_SPLIT_DEG.to_radians().cos();
     for face in analysis["faces"].as_array()? {
         let Some(triangles) = face_triangles(face) else {
             continue;
         };
         let kind = face["kind"].as_str().unwrap_or("");
-        if kind == "other"
-            || kind == "sphere"
-            || kind == "torus"
-            || kind == "freeform"
+        // An ordinary 45-degree chamfer has a component near 0.7. A drafted
+        // wall is close to vertical and belongs to the sculpted surface pass.
+        let draft = || {
+            triangles
+                .iter()
+                .filter_map(vertical_component)
+                .any(|component| (0.03..0.42).contains(&component))
+        };
+        if matches!(kind, "other" | "sphere" | "torus" | "freeform")
             || kind.contains("spline")
-            || kind == "cone" && is_draft(triangles)
+            || kind == "cone" && draft()
         {
             targets.extend(face["id"].as_u64());
-            for point in triangles.iter().flatten() {
-                floor = floor.min(frame.point(*point)[2]);
+            for triangle in triangles {
+                floor = triangle
+                    .iter()
+                    .fold(floor, |floor, point| floor.min(frame.point(*point)[2]));
+                if let Some(component) = vertical_component(triangle) {
+                    steep |= component < split;
+                    shallow |= component > split;
+                }
             }
         }
     }
-    floor.is_finite().then_some((floor, targets))
+    floor
+        .is_finite()
+        .then_some((floor, steep && shallow, targets))
 }
 
 /// The part's box in model coordinates: quiddity gives `bounds` in its dimensioning `frame`.
@@ -1838,19 +1908,26 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         frames: &frames,
         preferred: &preferred,
         triangles: triangles.as_deref(),
+        mesh_faces: mesh
+            .and_then(|mesh| mesh["faces"].as_array())
+            .map(Vec::as_slice),
+        faces: &faces,
         part_faces: &part_faces,
         all_features,
     };
     let mut by_setup: HashMap<&'static str, Vec<Hole>> = HashMap::new();
     let mut slots: HashMap<&'static str, Vec<Value>> = HashMap::new();
     let (mut skipped, mut covered, mut warnings) = (vec![], vec![], vec![]);
-    let asked = threads(analysis, &mut warnings);
+    let mut asked = threads(analysis, &mut warnings);
+    operation_geometry::add_sample_threads(analysis, &mut asked);
     if mesh.is_none() {
         warnings.push("no mesh: hole approaches and what lies beyond through holes were not checked against the part".to_string());
     }
     let skip = |feature: &str, reason: String| json!({"feature": feature, "reason": reason});
     let mut in_slot: Vec<String> = vec![];
-    for feature in all_features.iter().filter(|x| x["family"] == "slots") {
+    for feature in all_features.iter().filter(|x| {
+        x["family"] == "slots" || x["family"] == "pockets" && x["record"]["end_radius"].is_number()
+    }) {
         if let Some((name, op)) = slot_operation(feature, &cx)? {
             in_slot.extend(
                 op["features"]
@@ -1892,7 +1969,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         } else if ["chamfers", "oriented_chamfers"].contains(&family) {
             skipped.push(skip(
                 id,
-                "chamfer: no operation cuts it, so the edge stays sharp (chamfer it by hand)"
+                "The modeled bevel has no reachable line or circular edge in the configured setups."
                     .into(),
             ));
         } else if family == "hole_patterns" {
@@ -1918,6 +1995,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         let holes = by_setup.get(name).unwrap_or(&empty);
         let setup_slots = slots.remove(name).unwrap_or_default();
         let mut ops: Vec<Value> = vec![];
+        let mut outside_profile = None;
         let second = (*name == opposite).then_some(second_floor).flatten();
         if *name == rough_from || second.is_some() {
             let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
@@ -1983,6 +2061,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                             "surface_error_mm": (error * 1e4).ceil() / 1e4,
                             "positions": positions,
                             "indices": m["indices"].clone(),
+                            "face_ranges": m["faces"].clone(),
                         }));
                         let roughing = ops.last_mut().expect("roughing target");
                         if *name == rough_from && !covered.is_empty() {
@@ -2003,8 +2082,26 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                                     .collect::<Vec<_>>()
                             );
                         }
+                        let mut solid_ops = operation_geometry::solids(
+                            m,
+                            triangles.as_deref().expect("qualified mesh"),
+                            frame,
+                            &faces,
+                            part,
+                            floor,
+                            roughing,
+                            holes,
+                            &setup_slots,
+                            *name == rough_from,
+                        );
+                        if solid_ops
+                            .last()
+                            .is_some_and(|op| op["kind"] == "outside_profile")
+                        {
+                            outside_profile = solid_ops.pop();
+                        }
                         if *name == rough_from {
-                            if let Some((z, targets)) = triangles
+                            if let Some((z, split, targets)) = triangles
                                 .as_deref()
                                 .and_then(|triangles| finish_surface(analysis, m, triangles, frame))
                             {
@@ -2016,9 +2113,20 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                                     .expect("finish target")
                                     .remove("target_features");
                                 finish["target_faces"] = json!(targets);
-                                ops.push(finish);
+                                if split {
+                                    finish["slope_from_deg"] = json!(0.);
+                                    finish["slope_to_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
+                                    let mut steep = finish.clone();
+                                    steep["kind"] = json!("waterline_finish");
+                                    steep["slope_from_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
+                                    steep["slope_to_deg"] = json!(90.);
+                                    ops.extend([finish, steep]);
+                                } else {
+                                    ops.push(finish);
+                                }
                             }
                         }
+                        ops.extend(solid_ops);
                     }
                 }
             }
@@ -2030,9 +2138,18 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         {
             continue;
         }
-        ops.extend(hole_operations(holes));
+        let drill_ops = hole_operations(holes);
+        ops.extend(operation_geometry::spots(&drill_ops));
+        ops.extend(drill_ops);
         ops.extend(counterbore_operations(holes));
-        ops.extend(thread_operations(holes));
+        let mut thread_ops = thread_operations(holes);
+        for thread in &mut thread_ops {
+            if options.tap_threads || operation_geometry::sample_tap(analysis, thread) {
+                thread["kind"] = json!("tap");
+            }
+        }
+        ops.extend(thread_ops);
+        let has_profile = outside_profile.is_some();
         if let (Some(m), Some(all), true) = (
             mesh,
             triangles.as_deref(),
@@ -2062,7 +2179,11 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                 edges.insert(0, profile);
             }
             ops.extend(setup_slots);
-            ops.extend(edges);
+            ops.extend(
+                edges
+                    .into_iter()
+                    .filter(|op| !has_profile || op["kind"] != "wall_finish"),
+            );
             skipped.retain(|s: &Value| {
                 !chamfered
                     .iter()
@@ -2071,11 +2192,28 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         } else {
             ops.extend(setup_slots);
         }
+        if let (Some(mesh), Some(triangles)) = (mesh, triangles.as_deref()) {
+            let chamfers =
+                operation_geometry::chamfers(mesh, triangles, frame, &faces, all_features, holes);
+            skipped.retain(|entry| {
+                !chamfers.iter().any(|chamfer| {
+                    chamfer["modeled"] == true
+                        && chamfer["features"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|id| *id == entry["feature"])
+                })
+            });
+            ops.extend(chamfers);
+        }
+        ops.extend(outside_profile);
         for h in holes {
             if h.csink {
                 skipped.push(skip(
                     &h.feature,
-                    "countersink: not planned (chamfer it by hand)".into(),
+                    "No dedicated machining operation was generated for the modeled countersink."
+                        .into(),
                 ));
             }
         }
@@ -2117,4 +2255,40 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         "skipped": skipped,
         "warnings": warnings,
     }))
+}
+
+#[cfg(test)]
+mod drill_point_tests {
+    use super::*;
+
+    #[test]
+    fn a_drill_point_limit_comes_from_its_claimed_cone_on_the_hole_axis() {
+        let stock = Bounds {
+            min: [0., 0., 0.],
+            max: [10., 10., 10.],
+        };
+        let frame = Frame::new("top", stock, stock, stock, Origin::default());
+        let cone = json!({"kind": "cone"});
+        let triangles = [
+            [[4., 4., 3.], [6., 4., 3.], [5., 5., 0.5]],
+            [[4., 4., 3.], [6., 4., 3.], [5., 5., 1.5]],
+            [[4., 4., 3.], [6., 4., 3.], [4.8, 5., 1.]],
+        ];
+        let ranges = [json!([0, 1]), json!([1, 1]), json!([2, 1])];
+        let cx = Context {
+            frames: &HashMap::new(),
+            preferred: &[],
+            triangles: Some(&triangles),
+            mesh_faces: Some(&ranges),
+            faces: &HashMap::from([(0, &cone), (1, &cone), (2, &cone)]),
+            part_faces: &HashMap::new(),
+            all_features: &[],
+        };
+        let rim = frame.point([5., 5., 3.]);
+        assert_eq!(
+            cx.drill_point_z(&json!({"faces": [1, 2]}), &frame, rim),
+            Some(-8.5)
+        );
+        assert_eq!(cx.drill_point_z(&json!({"faces": [2]}), &frame, rim), None);
+    }
 }

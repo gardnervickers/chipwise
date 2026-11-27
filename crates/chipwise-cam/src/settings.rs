@@ -69,11 +69,7 @@ pub struct ToolSelection {
     pub shortest_stickout: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct JobPreferences {
-    pub plastic_finish: Option<bool>,
-}
+pub type JobPreferences = crate::operation_settings::OperationPreferences;
 
 #[derive(Serialize)]
 pub(crate) struct CoolantSetting {

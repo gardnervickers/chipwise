@@ -1,0 +1,428 @@
+diff --git a/src/contour/tabs.rs b/src/contour/tabs.rs
+new file mode 100644
+index 0000000..7ef040d
+--- /dev/null
++++ b/src/contour/tabs.rs
+@@ -0,0 +1,254 @@
++use super::{Compensation, ContourOperation, TabShape};
++use crate::{
++    Point,
++    planar::PreparedRegion,
++    pocket::Stroke,
++    profiles::{Profiles, TabPlan, stroke_length, stroke_point},
++    stock::CancelSignal,
++};
++use std::f64::consts::TAU;
++
++pub(super) fn prepare(
++    op: &ContourOperation,
++    source: &PreparedRegion,
++    profiles: &mut Profiles,
++    diameter: f64,
++    clearance: f64,
++    cancel: &impl CancelSignal,
++) -> Result<Option<TabPlan>, String> {
++    let Some(tabs) = &op.tabs else {
++        return Ok(None);
++    };
++    if !(tabs.width_mm.is_finite()
++        && tabs.width_mm > 0.
++        && tabs.height_mm.is_finite()
++        && tabs.height_mm > 0.)
++    {
++        return Err("tabs need a finite positive width and height".into());
++    }
++    if usize::from(tabs.count.is_some())
++        + usize::from(tabs.spacing_mm.is_some())
++        + usize::from(tabs.positions_mm.is_some())
++        != 1
++        || tabs.count.is_some_and(|n| n == 0 || n > 1000)
++        || tabs.spacing_mm.is_some_and(|s| !(s.is_finite() && s > 0.))
++    {
++        return Err("tabs need exactly one of count (1..1000), spacing or XY positions".into());
++    }
++    if tabs.shape == TabShape::Rectangle && op.compensation == Compensation::Wear {
++        return Err("rectangular tabs move straight up and down, which cutter compensation does not allow: use triangular tabs".into());
++    }
++    let top = op.floor_z_mm + op.bottom_allowance_mm + tabs.height_mm;
++    let half = (tabs.width_mm + diameter) / 2.;
++    let ramp = tabs.shape == TabShape::Triangle;
++    let guard = 16. * op.tolerance_mm;
++    let reserve = half + if ramp { tabs.height_mm } else { 0. } + guard;
++    let lengths: Vec<f64> = profiles
++        .loops
++        .iter()
++        .map(|ring| ring.strokes.iter().map(stroke_length).sum())
++        .collect();
++    let centers = if let Some(positions) = &tabs.positions_mm {
++        let components = &source.definition().components;
++        let edges: Vec<_> = profiles
++            .loops
++            .iter()
++            .map(|ring| {
++                let component = &components[ring.component];
++                Stroke::from_boundary(ring.hole.map_or(&component.outer, |i| &component.holes[i]))
++            })
++            .collect();
++        if positions.is_empty() || positions.len() > 1000 {
++            return Err("explicit tabs need 1..1000 XY positions".into());
++        }
++        let mut centers = vec![Vec::new(); profiles.loops.len()];
++        for (i, &position) in positions.iter().enumerate() {
++            if cancel.is_cancelled() {
++                return Err("tab planning cancelled".into());
++            }
++            if position.iter().any(|v| !v.is_finite()) {
++                return Err(format!(
++                    "tab position {} must have finite X/Y coordinates",
++                    i + 1
++                ));
++            }
++            let mut matches = edges
++                .iter()
++                .enumerate()
++                .filter_map(|(ring, edges)| {
++                    let hit = nearest(edges, position);
++                    (hit.distance <= (tabs.width_mm / 2.).max(op.boundary_tolerance_mm))
++                        .then_some((ring, hit))
++                })
++                .collect::<Vec<_>>();
++            matches.sort_by(|a, b| a.1.distance.total_cmp(&b.1.distance));
++            let Some(&(ring, hit)) = matches.first() else {
++                return Err(format!(
++                    "tab position {} is too far from a selected part edge",
++                    i + 1
++                ));
++            };
++            if matches
++                .get(1)
++                .is_some_and(|b| b.1.distance - hit.distance <= guard)
++            {
++                return Err(format!(
++                    "tab position {} is ambiguous between contour loops",
++                    i + 1
++                ));
++            }
++            let center = nearest(&profiles.loops[ring].strokes, hit.point);
++            if center.distance > clearance + 2. * op.boundary_tolerance_mm {
++                return Err(format!(
++                    "tab position {} cannot be reached by the offset contour",
++                    i + 1
++                ));
++            }
++            centers[ring].push(center.along.rem_euclid(lengths[ring]));
++        }
++        for ((ring, centers), length) in profiles.loops.iter_mut().zip(&mut centers).zip(lengths) {
++            if centers.is_empty() {
++                continue;
++            }
++            centers.sort_by(f64::total_cmp);
++            let mut gap_at = 0.;
++            let mut largest_gap = 0.;
++            for (&start, &next) in centers.iter().zip(centers.iter().cycle().skip(1)) {
++                let gap = if next > start {
++                    next - start
++                } else if next == start && centers.len() > 1 {
++                    0.
++                } else {
++                    next + length - start
++                };
++                if gap <= 2. * reserve {
++                    return Err(
++                        "explicit tabs overlap or leave too little room for the cutter and ramps"
++                            .into(),
++                    );
++                }
++                if gap > largest_gap {
++                    gap_at = start;
++                    largest_gap = gap;
++                }
++            }
++            if centers[0] <= reserve || centers.last().unwrap() + reserve >= length {
++                let midway = (gap_at + largest_gap / 2.).rem_euclid(length);
++                let seam = move_seam(&mut ring.strokes, midway, guard)?;
++                for center in centers.iter_mut() {
++                    *center = (*center - seam).rem_euclid(length);
++                }
++            }
++        }
++        profiles.edges = profiles.loops.iter().map(|ring| ring.strokes.len()).sum();
++        profiles.arcs = profiles
++            .loops
++            .iter()
++            .flat_map(|ring| &ring.strokes)
++            .filter(|stroke| stroke.arc.is_some())
++            .count();
++        centers
++    } else {
++        lengths.into_iter().map(|length| {
++            let n = tabs.count.map_or_else(
++                || (length / tabs.spacing_mm.unwrap()).round().max(1.) as usize,
++                |n| n as usize,
++            );
++            if length / (2. * n as f64) <= reserve {
++                return Err(format!(
++                    "{n} tabs of width {} (plus the tool diameter and ramps) do not fit a loop {length:.3} mm long",
++                    tabs.width_mm,
++                ));
++            }
++            Ok((0..n).map(|k| (k as f64 + 0.5) * length / n as f64).collect())
++        }).collect::<Result<Vec<_>, String>>()?
++    };
++    Ok(Some(TabPlan {
++        top,
++        half,
++        ramp,
++        centers,
++    }))
++}
++
++#[derive(Clone, Copy)]
++struct Location {
++    distance: f64,
++    point: Point,
++    along: f64,
++}
++
++fn nearest(strokes: &[Stroke], point: Point) -> Location {
++    let mut nearest = Location {
++        distance: f64::INFINITY,
++        point,
++        along: 0.,
++    };
++    let mut along = 0.;
++    for stroke in strokes {
++        let length = stroke_length(stroke);
++        let t = if let Some((center, sweep)) = stroke.arc {
++            let original = (stroke.a[1] - center[1]).atan2(stroke.a[0] - center[0]);
++            let angle = (point[1] - center[1]).atan2(point[0] - center[0]);
++            ((angle - original) * sweep.signum()).rem_euclid(TAU) / sweep.abs()
++        } else {
++            let dx = stroke.b[0] - stroke.a[0];
++            let dy = stroke.b[1] - stroke.a[1];
++            ((point[0] - stroke.a[0]) * dx + (point[1] - stroke.a[1]) * dy) / length.powi(2)
++        };
++        for t in [0., t.clamp(0., 1.), 1.] {
++            if !t.is_finite() {
++                continue;
++            }
++            let candidate = stroke_point(stroke, t);
++            let distance = (candidate[0] - point[0]).hypot(candidate[1] - point[1]);
++            if distance < nearest.distance {
++                nearest = Location {
++                    distance,
++                    point: candidate,
++                    along: along + t * length,
++                };
++            }
++        }
++        along += length;
++    }
++    nearest
++}
++
++/// Start at a clear interval between tabs. Splitting a stroke preserves its exact line or arc.
++fn move_seam(strokes: &mut Vec<Stroke>, seam: f64, guard: f64) -> Result<f64, String> {
++    let mut start = 0.;
++    for index in 0..strokes.len() {
++        let stroke = strokes[index];
++        let length = stroke_length(&stroke);
++        let end = start + length;
++        if seam <= end {
++            if seam - start <= guard / 4. {
++                strokes.rotate_left(index);
++                return Ok(start);
++            }
++            if end - seam <= guard / 4. {
++                let next = (index + 1) % strokes.len();
++                strokes.rotate_left(next);
++                return Ok(end);
++            }
++            let t = (seam - start) / length;
++            let point = stroke_point(&stroke, t);
++            let part = |factor: f64| stroke.arc.map(|(c, a)| (c, a * factor));
++            strokes[index] = Stroke {
++                a: point,
++                b: stroke.b,
++                arc: part(1. - t),
++            };
++            strokes.rotate_left(index);
++            strokes.push(Stroke {
++                a: stroke.a,
++                b: point,
++                arc: part(t),
++            });
++            return Ok(seam);
++        }
++        start = end;
++    }
++    Err("could not place the contour start between holding tabs".into())
++}
+diff --git a/src/contour.rs b/src/contour.rs
+index ceddb2e..a6d4dbf 100644
+--- a/src/contour.rs
++++ b/src/contour.rs
+@@ -9,6 +9,8 @@ use crate::{
+     verification,
+ };
+ use serde::{Deserialize, Serialize};
++
++mod tabs;
+ #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+ #[serde(rename_all = "snake_case")]
+ pub enum Boundaries {
+@@ -60,8 +62,8 @@ pub struct ContourOperation {
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub limits: Option<crate::limits::Limits>,
+ }
+-/// Holding tabs: `count` per loop (or one per `spacing_mm` of loop length),
+-/// `width_mm` wide along the part edge, `height_mm` above the floor.
++/// Holding tabs: evenly spaced on each loop, or centered at explicit XY positions.
++/// Each tab is `width_mm` wide along the part edge and `height_mm` above the floor.
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct Tabs {
+@@ -71,6 +73,9 @@ pub struct Tabs {
+     pub count: Option<u32>,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub spacing_mm: Option<f64>,
++    /// XY positions in the work frame, within half a tab width of the part edge.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub positions_mm: Option<Vec<crate::Point>>,
+     pub shape: TabShape,
+ }
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+@@ -272,7 +277,7 @@ impl ContourPlan {
+             return Err("contour CAD/source uncertainty exceeds boundary tolerance budget".into());
+         }
+         let clearance = cutter.diameter_mm / 2. + op.radial_allowance_mm + error + margin;
+-        let prepared = crate::profiles::offset_profiles(
++        let mut prepared = crate::profiles::offset_profiles(
+             &source,
+             clearance,
+             op.boundaries,
+@@ -280,6 +285,14 @@ impl ContourPlan {
+             options,
+             cancel,
+         )?;
++        let tabs = tabs::prepare(
++            &op,
++            &source,
++            &mut prepared,
++            cutter.diameter_mm,
++            clearance,
++            cancel,
++        )?;
+         let edges = prepared.edges;
+         let arcs = prepared.arcs;
+         // G41 when the part is on the right of the travel direction, G42
+@@ -401,45 +414,6 @@ impl ContourPlan {
+         )?;
+         let compensation = op.compensation;
+         let limits = op.limits.clone().filter(|l| !l.is_empty());
+-        let tabs = op
+-            .tabs
+-            .as_ref()
+-            .map(|t| -> Result<crate::profiles::TabPlan, String> {
+-                if !(t.width_mm.is_finite() && t.width_mm > 0. && t.height_mm.is_finite() && t.height_mm > 0.)
+-                    || t.count.is_some() == t.spacing_mm.is_some()
+-                    || t.count.is_some_and(|n| n == 0 || n > 1000)
+-                    || t.spacing_mm.is_some_and(|s| !(s.is_finite() && s > 0.))
+-                {
+-                    return Err("tabs need a positive width and height, and either a count (1..1000) or a spacing".into());
+-                }
+-                if t.shape == TabShape::Rectangle && compensation == Compensation::Wear {
+-                    return Err("rectangular tabs move straight up and down, which cutter compensation does not allow: use triangular tabs".into());
+-                }
+-                let top = target + t.height_mm;
+-                let ramp = if t.shape == TabShape::Triangle { (top - target).max(0.) } else { 0. };
+-                let half = t.width_mm / 2. + cutter.diameter_mm / 2.;
+-                let centers = loops
+-                    .iter()
+-                    .map(|ring| {
+-                        let length: f64 = ring.iter().map(crate::profiles::stroke_length).sum();
+-                        let n = t.count.map_or_else(
+-                            || (length / t.spacing_mm.unwrap()).round().max(1.) as usize,
+-                            |n| n as usize,
+-                        );
+-                        // Room for each tab, its ramps and a gap, away from
+-                        // the loop start (the leads).
+-                        if length / (2. * n as f64) <= half + ramp + guard {
+-                            return Err(format!(
+-                                "{n} tabs of width {} (plus the tool diameter and ramps) do not fit a loop {length:.3} mm long",
+-                                t.width_mm
+-                            ));
+-                        }
+-                        Ok((0..n).map(|k| (k as f64 + 0.5) * length / n as f64).collect())
+-                    })
+-                    .collect::<Result<Vec<Vec<f64>>, String>>()?;
+-                Ok(crate::profiles::TabPlan { top, half, ramp: t.shape == TabShape::Triangle, centers })
+-            })
+-            .transpose()?;
+         let motion_tolerance = op.tolerance_mm;
+         let settings = ProfileSettings {
+             id: op.id,
+diff --git a/tests/contour.rs b/tests/contour.rs
+index 066d344..498f62c 100644
+--- a/tests/contour.rs
++++ b/tests/contour.rs
+@@ -296,6 +296,7 @@ fn holding_tabs_leave_material_on_the_lower_passes_only() {
+             height_mm: 3.,
+             count: Some(4),
+             spacing_mm: None,
++            positions_mm: None,
+             shape,
+         });
+         let mut p = plan(op).unwrap();
+@@ -349,6 +350,7 @@ fn holding_tabs_leave_material_on_the_lower_passes_only() {
+         height_mm: 3.,
+         count: Some(4),
+         spacing_mm: None,
++        positions_mm: None,
+         shape: TabShape::Rectangle,
+     });
+     assert!(plan(op.clone()).err().unwrap().contains("triangular"));
+@@ -356,3 +358,43 @@ fn holding_tabs_leave_material_on_the_lower_passes_only() {
+     op.tabs.as_mut().unwrap().shape = TabShape::Triangle;
+     assert!(plan(op).err().unwrap().contains("do not fit"));
+ }
++
++#[test]
++fn explicit_tab_xy_positions_are_preserved_across_an_arc_and_its_seam() {
++    let cancel = AtomicBool::new(false);
++    for reverse in [false, true] {
++        let mut op = operation();
++        op.boundaries = Boundaries::Outer;
++        op.reverse = reverse;
++        op.tabs = Some(Tabs {
++            width_mm: 2.,
++            height_mm: 3.,
++            count: None,
++            spacing_mm: None,
++            positions_mm: Some(vec![[28., 20.], [12., 20.]]),
++            shape: TabShape::Rectangle,
++        });
++        let mut p = plan(op.clone()).unwrap();
++        let spec = fixture().stock.height().unwrap().clone();
++        let mut stock = Stock::new(spec.clone()).unwrap();
++        while let Some(m) = p.next_motion_with_stock(&stock, &cancel).unwrap() {
++            commit(&mut stock, &m);
++        }
++        p.finish_report(&cancel).unwrap();
++        let height = |x: f64, y: f64| {
++            let i = ((x - spec.min_mm[0]) / spec.cell_size_mm) as usize;
++            let j = ((y - spec.min_mm[1]) / spec.cell_size_mm) as usize;
++            let n = ((spec.max_mm[0] - spec.min_mm[0]) / spec.cell_size_mm).ceil() as usize;
++            stock.cells()[j * n + i]
++        };
++        assert!(height(30., 20.).lower_mm > 4.9);
++        assert!(height(10., 20.).lower_mm > 4.9);
++        assert!(height(20., 30.).upper_mm < 2.01);
++        assert!(height(20., 10.).upper_mm < 2.01);
++
++        op.tabs.as_mut().unwrap().positions_mm = Some(vec![[20., 20.]]);
++        assert!(plan(op.clone()).err().unwrap().contains("too far"));
++        op.tabs.as_mut().unwrap().positions_mm = Some(vec![[28., 20.], [28., 20.]]);
++        assert!(plan(op).err().unwrap().contains("overlap"));
++    }
++}

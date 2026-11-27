@@ -10,8 +10,8 @@ mod compat;
 mod tests;
 
 use chipwise_cam::{
-    Bounds, Coolant, Fixtures, Job, Operation, Origin, OriginXY, OriginZ, Part, Planned, Reference,
-    Setup, Stock, cutting,
+    Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ, Part,
+    Planned, Reference, Setup, Stock, TargetFilter, cutting,
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,8 @@ impl Draft {
                 "wcs":"G54",
                 "origin":{"x":"min","y":"min","z":"stockTop"},
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
-                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false},
+                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,
+                    "finishAllowance":{"walls":0.3,"floors":0.2}},
                 "tools":{"restrict":false,"shortestStickout":true,
                     "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
                 "simulation":{"tolerance":0.02}
@@ -162,18 +163,19 @@ impl Draft {
             op.readouts = Value::Null;
             op.status = None;
             op.reason = None;
+            op.regions.clear();
             if self.is_deleted(&op.id) {
                 op.enabled = false;
             }
             if let Some(edit) = self.ops.get(&op.id) {
-                apply_op_edit(op, edit, settings, part)?;
+                apply_op_edit(op, edit, settings)?;
             }
         }
         // A name or a saved, unsupported display parameter does not change the CAM inputs.
         // Keep authored operations, disabled suggestions, and actual native edits.
         job.operations.retain(|op| {
             !op.enabled
-                || op.geometry.is_some()
+                || is_authored(op)
                 || !op.overrides.is_empty()
                 || self
                     .ops
@@ -202,6 +204,7 @@ impl Draft {
                 // edits. Keep their unfiltered templates so resetting edits is reversible.
                 if let Some(before) = previous.get(&op.id) {
                     op.geometry = before.geometry.clone();
+                    op.geometry_frame = before.geometry_frame.clone();
                     op.overrides = before.overrides.clone();
                     op.enabled = before.enabled;
                 }
@@ -222,7 +225,7 @@ impl Draft {
         action: &str,
         op_id: Option<&str>,
         body: &Value,
-        prior: Option<&Planned>,
+        _prior: Option<&Planned>,
         part: &Part,
     ) -> Result<Value, String> {
         object(body, "request")?;
@@ -234,6 +237,13 @@ impl Draft {
                     } else if self.settings["origin"].get("custom").is_some() {
                         self.settings["origin"] = json!({"x":"min","y":"min","z":"stockTop"});
                     }
+                }
+                if body["prefs"]["finishAllowance"].is_object()
+                    && !self.settings["prefs"]["finishAllowance"].is_object()
+                {
+                    let previous = self.settings["prefs"]["finishAllowance"].as_f64();
+                    self.settings["prefs"]["finishAllowance"] =
+                        json!({"walls":previous.unwrap_or(0.3),"floors":previous.unwrap_or(0.2)});
                 }
                 merge(&mut self.settings, body);
                 if let Some(value) = body["prefs"].get("plasticFinish") {
@@ -275,46 +285,43 @@ impl Draft {
                     targets: Some(validate_targets(body.get("targets").unwrap_or(&json!({})))?),
                     ..OpEdit::default()
                 };
-                let kind = native_kind(kind);
-                let geometry = suggested_template(prior, &setup, kind, &edit, part);
+                let native_kind = native_kind(kind);
+                let targets = decode_targets(edit.targets.as_ref().expect("validated targets"))?;
+                let supported = supports_kind(native_kind);
                 self.insert(
                     Operation {
                         id: id.clone(),
                         setup,
-                        kind: kind.into(),
-                        geometry: Some(geometry),
+                        kind: native_kind.into(),
+                        targets: supported.then_some(targets),
+                        geometry: (!supported).then(|| {
+                            json!({"refusal":format!("{kind} has no native machining operation.")})
+                        }),
                         ..Operation::default()
                     },
                     edit,
                     after,
                 )?;
                 self.edit_op(&id, body)?;
+                if kind == "adaptive" {
+                    self.ops
+                        .get_mut(&id)
+                        .unwrap()
+                        .params
+                        .entry("strategy")
+                        .or_insert(json!("adaptive"));
+                }
                 json!({"opId":id})
             }
             "edit" => {
                 let id = op_id.ok_or("missing operation ID")?;
                 self.edit_op(id, body)?;
-                let index = self.operation_index(id)?;
-                if body.get("targets").is_some()
-                    && self.engine.operations[index].geometry.is_some()
-                    && let Some(edit) = self.ops.get(id).filter(|edit| edit.duplicate_of.is_none())
-                {
-                    let operation = &mut self.engine.operations[index];
-                    operation.geometry_frame = None;
-                    operation.geometry = Some(suggested_template(
-                        prior,
-                        &operation.setup,
-                        &operation.kind,
-                        edit,
-                        part,
-                    ));
-                }
                 json!({"opId":id})
             }
             "delete" => {
                 let id = op_id.ok_or("missing operation ID")?;
                 let index = self.operation_index(id)?;
-                if self.engine.operations[index].geometry.is_some() {
+                if is_authored(&self.engine.operations[index]) {
                     self.engine.operations.remove(index);
                     self.ops.remove(id);
                 } else {
@@ -333,9 +340,32 @@ impl Draft {
                 }
                 op.id = Uuid::new_v4().to_string();
                 op.calculated = None;
-                if op.geometry.is_none() {
-                    op.geometry = Some(json!({"template":id}));
+                if let Some(targets) = edit.targets.as_ref().filter(|_| supports_kind(&op.kind)) {
+                    op.targets = Some(decode_targets(targets)?);
+                    op.geometry = None;
+                    op.geometry_frame = None;
+                } else if !is_authored(&op) {
+                    if op
+                        .params
+                        .get("auto_chamfer")
+                        .is_some_and(|tag| tag["value"] == true)
+                    {
+                        op.targets = Some(OperationTargets {
+                            filter: Some(TargetFilter::Many(vec![
+                                "allOuterTopEdges".into(),
+                                "allHoleEdges".into(),
+                            ])),
+                            ..OperationTargets::default()
+                        });
+                    } else {
+                        op.geometry = Some(json!({"template":id}));
+                    }
                 }
+                op.params = Value::Null;
+                op.readouts = Value::Null;
+                op.status = None;
+                op.reason = None;
+                op.regions.clear();
                 let new_id = op.id.clone();
                 self.insert(op, edit, Some(id))?;
                 json!({"opId":new_id})
@@ -457,11 +487,22 @@ impl Draft {
                 op.overrides.clear();
             } else {
                 for key in reset.as_array().ok_or("reset must be an array or all")? {
-                    let key = string(key, "reset parameter")?;
-                    edit.params.remove(key);
+                    let key = client_param(string(key, "reset parameter")?);
+                    edit.params.retain(|stored, _| client_param(stored) != key);
                     if matches!(key, "toolId" | "tool") {
                         edit.tool_id = None;
                         op.overrides.remove("tool");
+                    }
+                    if matches!(
+                        key,
+                        "holdingTabs"
+                            | "tabCount"
+                            | "tabWidth"
+                            | "tabHeight"
+                            | "tabPlacement"
+                            | "tabPositions"
+                    ) {
+                        op.overrides.remove("tabs");
                     }
                     if let Some(native) = native_param(&op.kind, key) {
                         op.overrides.remove(native);
@@ -471,7 +512,7 @@ impl Draft {
         }
         if let Some(params) = body.get("params") {
             for (key, value) in object(params, "params")? {
-                let key: &str = key;
+                let key = client_param(key);
                 if key.len() > 80 {
                     return Err("parameter key is too long".into());
                 }
@@ -495,7 +536,20 @@ impl Draft {
             }
         }
         if let Some(targets) = body.get("targets") {
-            edit.targets = Some(validate_targets(targets)?);
+            if targets.is_null() {
+                edit.targets = None;
+                op.overrides.remove("__workbench_targets");
+                if op.targets.is_some() {
+                    op.targets = Some(OperationTargets::default());
+                }
+            } else {
+                edit.targets = Some(validate_targets(targets)?);
+                if is_authored(op) && supports_kind(&op.kind) {
+                    op.targets = Some(decode_targets(targets)?);
+                    op.geometry = None;
+                    op.geometry_frame = None;
+                }
+            }
         }
         Ok(())
     }
@@ -521,7 +575,7 @@ impl Draft {
                 return true;
             }
             let edited = self.ops.remove(&op.id).is_some() || !op.enabled;
-            if op.geometry.is_some() {
+            if is_authored(op) {
                 removed.push(op.id.clone());
                 false
             } else {
@@ -576,7 +630,7 @@ impl Draft {
                 "Job-wide radial engagement percentage",
             ),
             (
-                settings["prefs"]["finishAllowance"].is_number()
+                !settings["prefs"]["finishAllowance"].is_null()
                     && !compat::job_field("prefs", "finishAllowance"),
                 "prefs.finishAllowance",
                 "Job-wide finish allowance",
@@ -741,7 +795,7 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
                 "toolSlots",
             ][..],
         ),
-        ("prefs", &["maxEngagementPct", "finishAllowance"][..]),
+        ("prefs", &["maxEngagementPct"][..]),
         ("tools", &["maxStickout"][..]),
         ("simulation", &["tolerance"][..]),
     ] {
@@ -749,12 +803,8 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
             let Some(value) = optional_number(&settings[group], field)? else {
                 continue;
             };
-            let zero = *field == "finishAllowance";
-            if if zero { value < 0. } else { value <= 0. } {
-                return Err(format!(
-                    "{group}.{field} must be {}",
-                    if zero { "nonnegative" } else { "positive" }
-                ));
+            if value <= 0. {
+                return Err(format!("{group}.{field} must be positive"));
             }
             if *field == "maxEngagementPct" && value > 100. {
                 return Err("prefs.maxEngagementPct must be at most 100".into());
@@ -763,6 +813,19 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
                 return Err("machine.toolSlots must be an integer".into());
             }
         }
+    }
+    let allowance = &settings["prefs"]["finishAllowance"];
+    let allowances = match allowance {
+        Value::Null => vec![],
+        Value::Object(fields) if fields.len() == 2 => {
+            vec![&allowance["walls"], &allowance["floors"]]
+        }
+        _ => vec![allowance],
+    };
+    if allowances.iter().any(|allowance| {
+        number(allowance, "finishAllowance").is_err() || allowance.as_f64().is_some_and(|x| x < 0.)
+    }) {
+        return Err("prefs.finishAllowance must be nonnegative millimetres or an object with nonnegative walls and floors".into());
     }
     let machine = &settings["machine"];
     if let (Some(min), Some(max)) = (machine["rpmMin"].as_f64(), machine["rpmMax"].as_f64())
@@ -951,141 +1014,50 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
 }
 
 fn validate_targets(value: &Value) -> Result<Value, String> {
-    for (key, selection) in object(value, "targets")? {
-        match key.as_str() {
-            "faces" | "edges" | "features" => {
-                for id in selection
-                    .as_array()
-                    .ok_or("geometry targets must be arrays of IDs")?
-                {
-                    string(id, "geometry target ID")?;
-                }
-            }
-            "filter" => {
-                if !["allTopFaces", "allHoleEdges", "allOuterTopEdges"]
-                    .contains(&string(selection, "targets.filter")?)
-                {
-                    return Err("unrecognized geometry filter".into());
-                }
-            }
-            _ => return Err(format!("unknown target {key:?}")),
-        }
-    }
+    decode_targets(value)?;
     Ok(value.clone())
+}
+
+fn decode_targets(value: &Value) -> Result<OperationTargets, String> {
+    let targets: OperationTargets =
+        serde_json::from_value(value.clone()).map_err(|error| format!("targets: {error}"))?;
+    let filters: &[String] = match &targets.filter {
+        Some(TargetFilter::One(filter)) => std::slice::from_ref(filter),
+        Some(TargetFilter::Many(filters)) => filters,
+        None => &[],
+    };
+    if filters.iter().any(|filter| {
+        !["allTopFaces", "allHoleEdges", "allOuterTopEdges"].contains(&filter.as_str())
+    }) {
+        return Err("unrecognized geometry filter".into());
+    }
+    Ok(targets)
+}
+
+fn is_authored(op: &Operation) -> bool {
+    op.geometry.is_some() || op.targets.is_some()
 }
 
 fn native_kind(kind: &str) -> &str {
     match kind {
-        "drill" | "peck" => "holes",
-        "bore" => "counterbore",
-        "threadMill" => "thread",
-        "rough3d" => "roughing",
-        "parallel" => "parallel_finish",
-        "contour" => "outside_profile",
-        "flatFinish" => "flat_finish",
+        "face" => "facing",
+        "drill" | "peck" | "bore" => "holes",
+        "spot_drill" => "spot",
+        "tapping" => "tap",
+        "threadMill" | "thread_mill" => "thread",
+        "rough3d" | "adaptive" | "pocket" | "pocket_roughing" => "roughing",
+        "parallel" | "finish_3d" => "parallel_finish",
+        "contour" | "profile" => "outside_profile",
+        "wallFinish" => "wall_finish",
+        "flatFinish" | "floor_finish" | "finish" => "flat_finish",
         "waterline" => "waterline_finish",
         "scallop" => "scallop_finish",
-        "chamfer" => "edge_chamfer",
+        "chamfer" | "deburr" => "edge_chamfer",
         kind => kind,
     }
 }
 
-fn native_targets(targets: &Value, part: &Part) -> Result<Vec<String>, String> {
-    let mut features = BTreeSet::new();
-    for feature in targets["features"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        features.insert(feature.to_owned());
-    }
-    if let Some(faces) = targets["faces"]
-        .as_array()
-        .filter(|faces| !faces.is_empty())
-    {
-        for face in faces {
-            let id = face.as_str().unwrap_or_default();
-            let numeric = id.strip_prefix("face-").unwrap_or(id).parse::<u64>();
-            let Ok(numeric) = numeric else {
-                return Err("face selection does not identify a native feature".into());
-            };
-            let matching: Vec<&str> = part.analysis["features"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|feature| {
-                    feature["faces"]
-                        .as_array()
-                        .is_some_and(|faces| faces.contains(&json!(numeric)))
-                })
-                .filter_map(|feature| feature["id"].as_str())
-                .collect();
-            if let [feature] = matching.as_slice() {
-                features.insert((*feature).to_owned());
-            } else {
-                return Err(format!("{id} does not identify one native feature"));
-            }
-        }
-    }
-    if targets["filter"].is_string()
-        || targets["edges"]
-            .as_array()
-            .is_some_and(|edges| !edges.is_empty())
-    {
-        return Err("selected edge or face filter is awaiting native engine support".into());
-    }
-    Ok(features.into_iter().collect())
-}
-
-fn suggested_template(
-    planned: Option<&Planned>,
-    setup: &str,
-    kind: &str,
-    edit: &OpEdit,
-    part: &Part,
-) -> Value {
-    let features = match edit
-        .targets
-        .as_ref()
-        .map(|targets| native_targets(targets, part))
-        .transpose()
-    {
-        Ok(features) => features.unwrap_or_default(),
-        Err(message) => return json!({"refusal":message}),
-    };
-    let candidates: Vec<_> = planned
-        .into_iter()
-        .flat_map(|prior| prior.plan["setups"].as_array().into_iter().flatten())
-        .filter(|candidate| candidate["id"] == setup)
-        .flat_map(|setup| setup["operations"].as_array().into_iter().flatten())
-        .filter(|op| {
-            op["kind"] == kind
-                && op.get("refusal").is_none()
-                && op["user_authored"] != true
-                && features.iter().all(|id| {
-                    op["features"]
-                        .as_array()
-                        .is_some_and(|known| known.contains(&json!(id)))
-                })
-        })
-        .filter_map(|op| op["id"].as_str())
-        .collect();
-    match candidates.as_slice() {
-        [id] => json!({"template":id}),
-        [] => {
-            json!({"refusal":"No equivalent operation on qualified geometry is available from the native engine."})
-        }
-        _ => json!({"refusal":"Choose feature targets from a single compatible native operation."}),
-    }
-}
-
-fn apply_op_edit(
-    op: &mut Operation,
-    edit: &OpEdit,
-    settings: &Value,
-    part: &Part,
-) -> Result<(), String> {
+fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
     for (key, value) in &edit.params {
         let Some(property) = native_param(&op.kind, key) else {
             continue;
@@ -1101,15 +1073,38 @@ fn apply_op_edit(
             op.overrides.insert(property.into(), value);
         }
     }
-    if supports_parameter(&op.kind, "tabs") && edit.params.get("holdingTabs") == Some(&json!(true))
-    {
-        let tabs = json!({
-            "count":edit.params.get("tabCount").cloned().unwrap_or(json!(4)),
-            "width":edit.params.get("tabWidth").cloned().unwrap_or(json!(3)),
-            "height":edit.params.get("tabHeight").cloned().unwrap_or(json!(1)),
-            "placement":edit.params.get("tabPlacement").cloned().unwrap_or(json!("auto")),
-        });
-        op.overrides.insert("tabs".into(), tabs);
+    if supports_parameter(&op.kind, "tabs") {
+        match edit.params.get("holdingTabs").and_then(Value::as_bool) {
+            Some(true) => {
+                let placement = edit
+                    .params
+                    .get("tabPlacement")
+                    .and_then(Value::as_str)
+                    .unwrap_or("auto");
+                let mut tabs = json!({
+                    "width":edit.params.get("tabWidth").cloned().unwrap_or(json!(3)),
+                    "height":edit.params.get("tabHeight").cloned().unwrap_or(json!(1)),
+                    "placement":placement,
+                });
+                if let Some(count) = edit.params.get("tabCount") {
+                    tabs["count"] = count.clone();
+                } else if placement == "auto" {
+                    tabs["count"] = json!(4);
+                }
+                if placement != "auto" {
+                    tabs["positions"] = edit
+                        .params
+                        .get("tabPositions")
+                        .cloned()
+                        .unwrap_or(json!([]));
+                }
+                op.overrides.insert("tabs".into(), tabs);
+            }
+            Some(false) => {
+                op.overrides.insert("tabs".into(), Value::Null);
+            }
+            None => {}
+        }
     }
     if let Some(tool_id) = &edit.tool_id {
         let native_id = tool_id
@@ -1126,14 +1121,18 @@ fn apply_op_edit(
         op.overrides
             .insert("tool".into(), json!(native_id.as_ref().unwrap_or(tool_id)));
     }
-    if let Some(targets) = &edit.targets
-        && !compat::select_authored_geometry(op, edit)?
-    {
-        let selection = match native_targets(targets, part) {
-            Ok(features) => json!({"features":features}),
-            Err(refusal) => json!({"refusal":refusal}),
-        };
-        op.overrides.insert("__workbench_targets".into(), selection);
+    if let Some(targets) = &edit.targets {
+        let targets = decode_targets(targets)?;
+        if is_authored(op) {
+            if supports_kind(&op.kind) {
+                op.targets = Some(targets);
+                op.geometry = None;
+                op.geometry_frame = None;
+            }
+        } else {
+            op.overrides
+                .insert("__workbench_targets".into(), json!({"selection":targets}));
+        }
     }
     Ok(())
 }
@@ -1146,13 +1145,7 @@ fn awaiting_param(kind: &str, key: &str, value: &Value, all: &Map<String, Value>
         key,
         "holdingTabs" | "tabCount" | "tabWidth" | "tabHeight" | "tabPlacement" | "tabPositions"
     ) {
-        return all.get("holdingTabs") == Some(&json!(true))
-            && (!supports_parameter(kind, "tabs")
-                || key == "tabPositions"
-                    && value
-                        .as_array()
-                        .is_some_and(|positions| !positions.is_empty())
-                || key == "tabPlacement" && value != "auto");
+        return all.get("holdingTabs") == Some(&json!(true)) && !supports_parameter(kind, "tabs");
     }
     native_param(kind, key).is_none()
         || key == "strategy"
@@ -1161,49 +1154,89 @@ fn awaiting_param(kind: &str, key: &str, value: &Value, all: &Map<String, Value>
 }
 
 fn supports_parameter(kind: &str, parameter: &str) -> bool {
+    engine_kind(kind).is_some_and(|operation| {
+        operation["editable_params"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|key| key == parameter))
+    })
+}
+
+fn supports_kind(kind: &str) -> bool {
+    engine_kind(kind).is_some()
+}
+
+pub fn engine_catalog() -> &'static [Value] {
     static CATALOG: OnceLock<Value> = OnceLock::new();
     CATALOG
         .get_or_init(chipwise_cam::operation_catalog)
         .as_array()
-        .into_iter()
-        .flatten()
-        .any(|operation| {
-            operation["id"] == kind
-                && operation["editable_params"]
-                    .as_array()
-                    .is_some_and(|keys| keys.iter().any(|key| key == parameter))
-        })
+        .expect("native operation catalog is an array")
+}
+
+fn engine_kind(kind: &str) -> Option<&'static Value> {
+    engine_catalog()
+        .iter()
+        .find(|operation| operation["id"] == kind)
+}
+
+const PARAMETERS: &[(&str, &str)] = &[
+    ("feed", "feed_mm_min"),
+    ("rpm", "spindle_rpm"),
+    ("plunge", "plunge_mm_min"),
+    ("stepdown", "stepdown_mm"),
+    ("stepover", "stepover_mm"),
+    ("peck", "peck_mm"),
+    ("leaveWalls", "radial_allowance_mm"),
+    ("leaveFloors", "bottom_allowance_mm"),
+    ("strategy", "strategy"),
+    ("radialPasses", "radial_passes"),
+    ("springPasses", "spring_passes"),
+    ("ra", "surface_finish_ra"),
+    ("radialEngagementPct", "max_engagement_pct"),
+    ("passAngle", "pass_angle_deg"),
+    ("linking", "linking"),
+    ("cutDirection", "cut_direction"),
+    ("clearance", "clearance_z_mm"),
+    ("pattern", "pattern"),
+    ("chamferWidth", "width_mm"),
+    ("angle", "angle_deg"),
+    ("finishStrategy", "finish_strategy"),
+    ("floorZ", "floor_z_mm"),
+    ("slopeMin", "slope_from_deg"),
+    ("slopeMax", "slope_to_deg"),
+    ("tapMode", "tap_mode"),
+    ("pitch", "pitch_mm"),
+    ("depthZ", "depth_z_mm"),
+    ("holeEntryZ", "hole_entry_z_mm"),
+    ("boreEntryZ", "bore_entry_z_mm"),
+    ("modelBoreEndZ", "model_bore_end_z_mm"),
+    ("modelBoreDepth", "model_bore_depth_mm"),
+    ("modelTipLimitZ", "model_tip_limit_z_mm"),
+    ("drillPointAngle", "drill_point_angle_deg"),
+    ("drillTipLength", "drill_tip_length_mm"),
+    ("drillTipZ", "drill_tip_z_mm"),
+    ("drillDepth", "drill_depth_mm"),
+    ("fullDiameterDepth", "full_diameter_depth_mm"),
+    ("depthReference", "depth_reference"),
+    ("breakthrough", "breakthrough_mm"),
+];
+
+pub fn client_param(key: &str) -> &str {
+    PARAMETERS
+        .iter()
+        .find_map(|(client, native)| (*native == key).then_some(*client))
+        .unwrap_or(key)
 }
 
 pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
-    let parameter = match key {
-        "feed" | "feed_mm_min" => "feed_mm_min",
-        "rpm" | "spindle_rpm" => "spindle_rpm",
-        "plunge" | "plunge_mm_min" => "plunge_mm_min",
-        "stepdown" | "stepdown_mm" => "stepdown_mm",
-        "stepover" | "stepover_mm" => "stepover_mm",
-        "peck" | "peck_mm" => "peck_mm",
-        "leaveWalls" | "radial_allowance_mm" => "radial_allowance_mm",
-        "leaveFloors" | "bottom_allowance_mm" => "bottom_allowance_mm",
-        "strategy" => "strategy",
-        "radialPasses" | "radial_passes" => "radial_passes",
-        "springPasses" | "spring_passes" => "spring_passes",
-        "ra" | "surface_finish_ra" => "surface_finish_ra",
-        "radialEngagementPct" | "max_engagement_pct" => "max_engagement_pct",
-        "passAngle" | "pass_angle_deg" => "pass_angle_deg",
-        "linking" => "linking",
-        "cutDirection" | "cut_direction" => "cut_direction",
-        "clearance" | "clearance_z_mm" => "clearance_z_mm",
-        "floorZ" | "floor_z_mm" => "floor_z_mm",
-        "pattern" => "pattern",
-        "chamferWidth" | "width_mm" => "width_mm",
-        "angle" | "angle_deg" => "angle_deg",
-        _ => return None,
-    };
+    let parameter = PARAMETERS
+        .iter()
+        .find_map(|(client, native)| (*client == key || *native == key).then_some(*native))?;
     supports_parameter(kind, parameter).then_some(parameter)
 }
 
 pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String> {
+    let key = client_param(key);
     if key == "strategy" {
         if !matches!(
             value.as_str(),
@@ -1215,6 +1248,18 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     }
     if key == "holdingTabs" {
         return (!value.is_boolean()).then(|| "Choose whether to leave holding tabs.".into());
+    }
+    let choices: Option<&[&str]> = match key {
+        "finishStrategy" => Some(&["parallel", "waterline", "scallop"]),
+        "pattern" => Some(&["parallel", "zigzag", "offset"]),
+        "cutDirection" => Some(&["climb", "conventional"]),
+        "linking" => Some(&["one-way", "oneWay", "zigzag"]),
+        "tabPlacement" => Some(&["auto", "positions", "pick", "typed"]),
+        _ => None,
+    };
+    if let Some(choices) = choices {
+        return (!value.as_str().is_some_and(|v| choices.contains(&v)))
+            .then(|| format!("Choose one of {}.", choices.join(", ")));
     }
     if key == "tabPositions" {
         if value.as_array().is_none_or(|items| {
@@ -1321,6 +1366,9 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     }
     if matches!(key, "radialEngagementPct" | "stepoverPct") && value > 100. {
         return Some("Enter a percentage up to 100.".into());
+    }
+    if key == "tabCount" && value > 256. {
+        return Some("Enter a tab count up to 256.".into());
     }
     let machine = &settings["machine"];
     let profile = machine["profileId"]

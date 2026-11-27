@@ -106,6 +106,12 @@ fn required_number(value: &Value, field: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{field} must be a finite number for feeds and speeds"))
 }
 
+pub(crate) fn drill_tip_length(tool: &Value) -> Result<f64, String> {
+    let radius = required_number(tool, "diameter")? / 2.;
+    let half_angle = required_number(tool, "point_angle")?.to_radians() / 2.;
+    Ok(radius / half_angle.tan())
+}
+
 fn tool_profile(tool: &Value, family: &ToolFamilyProfile) -> Result<ToolProfile, String> {
     let tool_id = tool["id"].as_str().ok_or("tool id must be a string")?;
     let flutes = if family.geometry == "drill" { 2 } else { 3 };
@@ -349,12 +355,13 @@ pub(crate) fn calculate_for_job(
         return tapping(&machine, &material, tool, operation, coolant);
     }
     let (family_name, family, tool_profile) = resolve_tool(tool)?;
-    let adaptive = kind == "adaptive" || operation["clearing"]["kind"] == "adaptive";
+    let adaptive = matches!(kind, "adaptive" | "adaptive_pocket")
+        || operation["clearing"]["kind"] == "adaptive";
     let full_width_roughing = kind == "roughing" && !adaptive;
     let (cutting_profile, strategy) = match kind {
         "facing" => ("facing", "facing"),
         "roughing" if full_width_roughing => ("slotting", "slotting"),
-        "roughing" | "adaptive" => ("roughing", "adaptive_roughing"),
+        "roughing" | "adaptive" | "adaptive_pocket" => ("roughing", "adaptive_roughing"),
         "pocket" | "slot" => ("slotting", "slotting"),
         "bore" => ("boring", "slotting"),
         "contour" => ("wall_finishing", "profile_finishing"),
@@ -413,7 +420,12 @@ pub(crate) fn calculate_for_job(
         .map_err(|error| error.to_string())?;
         let (result, request, notes, explanations) = resolve(outcome)?;
         let mut cut = summarize(result, request, notes, explanations, diameter, 1.0);
-        cut.values["peck_mm"] = json!((depth > 3.0 * diameter).then_some(diameter.min(depth)));
+        let tip_travel = if operation["depth_reference"] == "full_diameter" {
+            depth + drill_tip_length(tool)?
+        } else {
+            depth
+        };
+        cut.values["peck_mm"] = json!((tip_travel > 3.0 * diameter).then_some(diameter.min(depth)));
         return Ok(cut);
     }
 
@@ -430,12 +442,13 @@ pub(crate) fn calculate_for_job(
             None,
             None,
         ),
-        "roughing" | "adaptive" => (
+        "roughing" | "adaptive" | "adaptive_pocket" => (
             depth.unwrap_or(reach).min(reach).min(diameter * 0.35),
             None,
             Some(
                 operation["clearing"]["max_radial_engagement_mm"]
                     .as_f64()
+                    .or_else(|| operation["engagement_cap_mm"].as_f64())
                     .unwrap_or(diameter * 0.22),
             ),
             fixed_width,

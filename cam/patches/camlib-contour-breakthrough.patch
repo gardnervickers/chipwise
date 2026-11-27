@@ -1,0 +1,87 @@
+--- a/src/contour.rs
++++ b/src/contour.rs
+@@ -11,6 +11,10 @@
+ use serde::{Deserialize, Serialize};
+ 
+ mod tabs;
++
++fn is_zero(value: &f64) -> bool {
++    *value == 0.
++}
+ #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+ #[serde(rename_all = "snake_case")]
+ pub enum Boundaries {
+@@ -26,6 +30,10 @@
+     pub region: PlanarRegion,
+     pub boundaries: Boundaries,
+     pub floor_z_mm: f64,
++    /// Maximum tool-tip depth below the blank bottom on an outside profile.
++    /// The caller must provide clearance beneath the blank.
++    #[serde(default, skip_serializing_if = "is_zero")]
++    pub allow_breakthrough_mm: f64,
+     pub stepdown_mm: f64,
+     pub clearance_z_mm: f64,
+     pub feed_mm_min: f64,
+@@ -143,6 +151,7 @@
+         let values = [
+             target,
+             op.floor_z_mm,
++            op.allow_breakthrough_mm,
+             op.bottom_allowance_mm,
+             op.stepdown_mm,
+             op.clearance_z_mm,
+@@ -202,9 +211,16 @@
+                     "allowances must not be negative".into(),
+                 ),
+                 (
+-                    op.floor_z_mm >= spec.min_mm[2] && target < spec.max_mm[2],
+-                    format!(
+-                        "floor_z_mm {} plus bottom allowance must be within the stock Z range {}..{}",
++                    (0. ..=1e6).contains(&op.allow_breakthrough_mm)
++                        && (op.allow_breakthrough_mm == 0. || op.boundaries == Boundaries::Outer),
++                    "allow_breakthrough_mm must be nonnegative and applies only to outer contours"
++                        .into(),
++                ),
++                (
++                    op.floor_z_mm >= spec.min_mm[2] - op.allow_breakthrough_mm
++                        && target < spec.max_mm[2],
++                    format!(
++                        "floor_z_mm {} plus bottom allowance must fit the stock Z range {}..{} and declared breakthrough",
+                         op.floor_z_mm, spec.min_mm[2], spec.max_mm[2]
+                     ),
+                 ),
+--- a/tests/contour.rs
++++ b/tests/contour.rs
+@@ -398,3 +398,32 @@
+         assert!(plan(op).err().unwrap().contains("overlap"));
+     }
+ }
++
++#[test]
++fn outer_contour_breakthrough_requires_explicit_clearance() {
++    let mut op = operation();
++    op.boundaries = Boundaries::Outer;
++    op.floor_z_mm = -0.2;
++    assert!(plan(op.clone()).is_err());
++    op.allow_breakthrough_mm = 0.1;
++    assert!(plan(op.clone()).is_err());
++    op.allow_breakthrough_mm = 0.2;
++    let mut inner = op.clone();
++    inner.boundaries = Boundaries::Holes;
++    assert!(plan(inner).is_err());
++
++    let mut contour = plan(op).unwrap();
++    let mut stock = Stock::new(fixture().stock.height().unwrap().clone()).unwrap();
++    let cancel = AtomicBool::new(false);
++    let mut deepest = f64::INFINITY;
++    while let Some(motion) = contour.next_motion_with_stock(&stock, &cancel).unwrap() {
++        if motion.kind == MoveKind::Cut {
++            deepest = deepest.min(motion.curve.end()[2]);
++        }
++        commit(&mut stock, &motion);
++    }
++    contour.finish_report(&cancel).unwrap();
++    assert!((deepest + 0.2).abs() < 1e-8);
++    assert!(stock.cells().iter().all(|height| height.lower_mm >= 0.));
++    assert!(stock.cells().iter().any(|height| height.upper_mm == 0.));
++}

@@ -1,4 +1,6 @@
 //! Shared LinuxCNC readback for the native plan and the section-8 post endpoint.
+pub use crate::problems::{can_accept, stock_review};
+
 use crate::{
     Planned, SetupProgram,
     problems::{problem, record_ids},
@@ -124,19 +126,24 @@ impl ProgramVerification {
                     };
                     let mut end = motion.curve.end();
                     if let Curve::Arc {
-                        plane,
-                        sweep_rad,
-                        start,
-                        ..
+                        plane, sweep_rad, ..
                     }
                     | Curve::Helix {
-                        plane,
-                        sweep_rad,
-                        start,
-                        ..
+                        plane, sweep_rad, ..
                     } = motion.curve
                         && (sweep_rad.abs() - f64::from(turns) * TAU).abs() < 1e-9
                     {
+                        // A full turn must close at the comparison cursor, which
+                        // comes from the previous endpoint or tool-change pose.
+                        // A floating-point difference from the native arc start
+                        // can otherwise encode a near-zero sweep.
+                        let start = intended
+                            .tool_changes
+                            .last()
+                            .filter(|change| change.before_motion == intended.motions.len())
+                            .and_then(|change| change.position_after_work)
+                            .or_else(|| intended.motions.last().map(|motion| motion.end))
+                            .unwrap_or(setup.program.initial_position_mm);
                         let [u, v, _] = plane.axes();
                         end[u] = start[u];
                         end[v] = start[v];

@@ -36,6 +36,14 @@ async function pressNumber(id,value) {
   await page.locator(id).fill(String(value));
   await page.locator(id).press('Enter');
 }
+async function patchBody(path,edit) {
+  const [request] = await Promise.all([
+    page.waitForRequest((request) => request.method() === 'PATCH' && path.test(new URL(request.url()).pathname)),
+    edit(),
+  ]);
+  await ready();
+  return request.postDataJSON();
+}
 async function summary() {
   await page.getByRole('tab',{name:'Job summary (text)'}).click();
   await page.locator('#job-summary').waitFor();
@@ -115,6 +123,56 @@ try {
     await screenshot('02-inspector');
     await page.getByRole('button',{name:'Reset Feed to calculated'}).click();
     await ready();
+
+    const opPath = /\/ops\/[^/]+$/;
+    assert.deepEqual(await patchBody(opPath,() => page.locator('#param-linking').selectOption('oneWay')),
+      {params:{linking:'oneWay'}});
+    assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-passAngle',0)),
+      {params:{passAngle:0}});
+    await page.getByText('Every pass runs in +X, with retracts between passes.',{exact:true}).waitFor();
+
+    await control('Change roughing allowance…').click();
+    const settingsPath = /\/settings$/;
+    assert.deepEqual(await patchBody(settingsPath,() => pressNumber('#finishAllowance-walls',.35)),
+      {prefs:{finishAllowance:{walls:.35,floors:.2}}});
+    assert.deepEqual(await patchBody(settingsPath,() => pressNumber('#finishAllowance-floors',.25)),
+      {prefs:{finishAllowance:{walls:.35,floors:.25}}});
+    assert.deepEqual(await patchBody(settingsPath,() => pressNumber('#maxEngagementPct',9)),
+      {prefs:{maxEngagementPct:9}});
+    assert.deepEqual(await patchBody(settingsPath,() => page.locator('#pocketRoughing').selectOption('offset')),
+      {prefs:{pocketRoughing:'offset'}});
+    assert.deepEqual(await patchBody(settingsPath,() => page.locator('#pocketRoughing').selectOption('adaptive')),
+      {prefs:{pocketRoughing:'adaptive'}});
+    await control('Close (Esc)').click();
+
+    await page.getByRole('option',{name:/Contour: outside/}).click();
+    assert.deepEqual(await patchBody(opPath,() => page.getByRole('checkbox',{name:'Holding tabs',exact:true}).check()),
+      {params:{holdingTabs:true}});
+    assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-tabWidth',3.5)),{params:{tabWidth:3.5}});
+    assert.deepEqual(await patchBody(opPath,() => page.locator('#param-tabPlacement').selectOption('typed')),
+      {params:{tabPlacement:'typed'},reset:['tabCount']});
+    assert.deepEqual(await patchBody(opPath,() => control('+ Typed position').click()),
+      {params:{tabPositions:[[0,0]]},reset:['tabCount']});
+    await page.getByRole('spinbutton',{name:'Tab 1 X (mm)'}).waitFor();
+
+    await page.getByRole('option',{name:/Chamfer all top edges/}).click();
+    const holeEdges = page.getByRole('checkbox',{name:/All hole edges/});
+    const outerEdges = page.getByRole('checkbox',{name:/All top outer profile edges/});
+    const combined = await patchBody(opPath,() => holeEdges.check());
+    assert.deepEqual(combined.targets.filter,['allOuterTopEdges','allHoleEdges']);
+    assert.equal(await outerEdges.isChecked(),true);
+    const holesOnly = await patchBody(opPath,() => outerEdges.uncheck());
+    assert.equal(holesOnly.targets.filter,'allHoleEdges');
+    assert.equal(await holeEdges.isChecked(),true);
+
+    await control('+ Add operation…').first().click();
+    await page.getByRole('dialog',{name:'Add operation'}).getByRole('button',{name:'Parallel',exact:true}).click();
+    await ready();
+    assert.deepEqual(await patchBody(opPath,() => page.locator('#param-finishStrategy').selectOption('waterline')),
+      {params:{finishStrategy:'waterline'}});
+    assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-floorZ',-6)),{params:{floorZ:-6}});
+    assert.deepEqual(await patchBody(opPath,() => page.locator('#param-finishStrategy').selectOption('')),
+      {reset:['finishStrategy']});
 
     await control('Edit fixtures').click();
     await control('+ Clamp').click();

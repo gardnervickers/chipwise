@@ -13,10 +13,12 @@ HERE = Path(__file__).resolve().parent
 AXES = "XYZ"
 PLANES = {17: (0, 1, 2), 18: (2, 0, 1), 19: (1, 2, 0)}
 CYCLES = range(81, 90)
+RIGID_TAP = 33.1
+MOTION_MODES = (0, 1, 2, 3, RIGID_TAP, 80, *CYCLES)
 WCS_CODES = (54, 55, 56, 57, 58, 59, 59.1, 59.2, 59.3)
 OFFSET_CANCEL_CODES = (92.1, 92.2)
 G_GROUPS = (
-    (0, 1, 2, 3, 80, *CYCLES), (4, 28, 53, *OFFSET_CANCEL_CODES), tuple(PLANES), (20, 21), (90, 91),
+    MOTION_MODES, (4, 28, 53, *OFFSET_CANCEL_CODES), tuple(PLANES), (20, 21), (90, 91),
     (90.1, 91.1), WCS_CODES, (98, 99), (40,), (43, 49), (61, 61.1, 64), (94,), (97,),
 )
 M_GROUPS = ((0, 1, 2, 30), (3, 4, 5), (6,), (7,), (8,), (9,))
@@ -51,7 +53,7 @@ def check(name, status, message, lines=(), severity="normal"):
 @dataclass
 class Motion:
     line: int
-    code: int
+    code: int | float
     wcs: float
     units: int | None
     tool: int | None
@@ -190,7 +192,7 @@ class Program:
     incremental: bool = False
     absolute_arc: bool = False
     retract: int = 98
-    mode: int = 0
+    mode: int | float = 0
     selected: int | None = None
     tool: int | None = None
     rpm: float = 0
@@ -223,13 +225,15 @@ class Program:
             for axis, current in zip(AXES, self.position)
         )
 
-    def record(self, line, code, rapid, points, length, machine=""):
-        if not rapid and self.feed <= 0:
+    def record(self, line, code, rapid, points, length, machine="", *, feed=None, spindle=None):
+        feed = self.feed if feed is None else feed
+        if not rapid and feed <= 0:
             raise ValueError("feed motion requires a positive F")
         coolant = "+".join(f"M{mode}" for mode in sorted(self.coolant)) or "off"
         self.motions.append(Motion(
-            line, code, self.wcs, self.units, self.tool, self.rpm, self.spindle,
-            coolant, self.feed, rapid, points, length, machine,
+            line, code, self.wcs, self.units, self.tool, self.rpm,
+            self.spindle if spindle is None else spindle,
+            coolant, feed, rapid, points, length, machine,
         ))
 
     def leg(self, line, target, rapid, code):
@@ -311,6 +315,24 @@ class Program:
         target[axis] = coordinate
         self.leg(line, tuple(target), rapid, self.mode)
 
+    def rigid_tap(self, line, words):
+        if "Z" not in words or "X" in words or "Y" in words or words.get("K", 0) <= 0:
+            raise ValueError("vertical G33.1 requires Z and positive K, with no X/Y")
+        if self.spindle != 3 or self.rpm <= 0:
+            raise ValueError("G33.1 requires a clockwise spindle (M3) and positive S")
+        entry = self.position
+        depth = self.target(words)
+        if entry[2] is None or depth[2] is None or depth[2] >= entry[2]:
+            raise ValueError("G33.1 requires a known entry height above its depth")
+        feed = self.rpm * words["K"] * self.scale
+        if feed <= 0 or not math.isfinite(feed):
+            raise ValueError("G33.1 pitch times speed must be finite and positive")
+        length = entry[2] - depth[2]
+        self.record(line, RIGID_TAP, False, (entry, depth), length, feed=feed)
+        self.record(line, RIGID_TAP, False, (depth, entry), length, feed=feed, spindle=4)
+        self.feed_words.append((line, feed))
+        self.notes.append((line, "G33.1 reversal overtravel requires controller and setup data"))
+
     def execute(self, line, words, gs, ms):
         offset_cancel = gs.intersection(OFFSET_CANCEL_CODES)
         if offset_cancel and set(words).intersection(AXES):
@@ -372,8 +394,9 @@ class Program:
         if gs.intersection((98, 99)):
             self.retract = 99 if 99 in gs else 98
         plane = int(next(iter(gs.intersection(PLANES)), self.plane))
-        explicit = gs.intersection((0, 1, 2, 3, 80, *CYCLES))
-        mode = int(next(iter(explicit), self.mode))
+        explicit = gs.intersection(MOTION_MODES)
+        selected_mode = next(iter(explicit), self.mode)
+        mode = selected_mode if selected_mode == RIGID_TAP else int(selected_mode)
         _, _, w = PLANES[plane]
         if (mode, plane) != (self.mode, self.plane):
             self.cycle.clear()
@@ -382,7 +405,8 @@ class Program:
         self.mode, self.plane = mode, plane
         axes = set(words).intersection(AXES)
         arc_args = set(words).intersection("IJKR")
-        active = bool(axes or (mode in (2, 3) and arc_args) or explicit.intersection(CYCLES))
+        active = bool(axes or (mode in (2, 3) and arc_args)
+                      or explicit.intersection((*CYCLES, RIGID_TAP)))
         allowed = set("NGMXYZFST$")
         if 43 in gs:
             allowed.add("H")
@@ -399,6 +423,8 @@ class Program:
         if active and 28 not in gs and 53 not in gs:
             if mode in (2, 3):
                 allowed.update("IJKRP")
+            if mode == RIGID_TAP:
+                allowed.add("K")
             if mode in CYCLES:
                 allowed.update("RL")
                 if mode in (82, 84, 86, 88, 89):
@@ -426,6 +452,8 @@ class Program:
                 raise ValueError("axis words with motion canceled by G80")
             if mode in CYCLES:
                 self.drill(line, words)
+            elif mode == RIGID_TAP:
+                self.rigid_tap(line, words)
             elif mode in (2, 3):
                 self.arc(line, words)
             else:

@@ -224,7 +224,7 @@ fn scoped_fixture_reports_the_holder_that_hits_it_and_offers_a_fix() {
 }
 
 #[test]
-fn a_current_leftover_note_can_be_accepted_and_saved() {
+fn a_current_stock_review_can_be_accepted_and_saved() {
     use chipwise_cam::simulate;
 
     let part = analyse_step(CUBE).unwrap();
@@ -234,22 +234,31 @@ fn a_current_leftover_note_can_be_accepted_and_saved() {
     }
     let planned = plan(&part, job).unwrap();
     let report = simulate(&planned);
-    let note = report["problems"]
+    let finding = report["problems"]
         .as_array()
         .unwrap()
         .iter()
         .find(|problem| problem["kind"] == "left")
         .unwrap();
+    assert_eq!(finding["severity"], "warning");
+    assert_eq!(finding["blocksPost"], true);
     let job = planned
-        .accept_problem(note["id"].as_str().unwrap())
+        .accept_problem(finding["id"].as_str().unwrap())
         .unwrap();
     let saved = serde_json::to_vec(&job).unwrap();
     let replanned = plan(&part, serde_json::from_slice(&saved).unwrap()).unwrap();
+    let report = simulate(&replanned);
+    let reviewed: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["stockReview"] == finding["stockReview"])
+        .collect();
     assert!(
-        simulate(&replanned)["problems"]
-            .as_array()
-            .unwrap()
+        reviewed
             .iter()
-            .any(|problem| problem["id"] == note["id"] && problem["accepted"] == true)
+            .any(|problem| problem["id"] == finding["id"])
     );
+    assert!(reviewed.len() > 1);
+    assert!(reviewed.iter().all(|problem| problem["accepted"] == true));
 }

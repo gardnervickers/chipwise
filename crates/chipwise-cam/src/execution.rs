@@ -1,12 +1,13 @@
 use crate::{
     SetupProgram, fixtures, job,
+    operation_chamfer::Allowance,
     problems::{defer_operation, detail, problem},
     timing,
 };
 use camlib::{
     limits::LinkGuard,
     material::{Assessment, Options as MaterialOptions, SurfaceEnclosure, SurfaceTarget},
-    motion::{Event, Motion},
+    motion::{Event, Motion, MoveKind},
     operation::OperationPlan,
     pocket::Operation,
     stock::{Stock, StockSpec},
@@ -18,9 +19,11 @@ use camlib::{
 };
 use chipwise_post::{OperationRange, Program};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::{OnceLock, atomic::AtomicBool};
 
 mod evidence;
+mod residual;
 
 pub(crate) use evidence::Evidence;
 
@@ -29,6 +32,7 @@ const MAX_MOTIONS: u64 = 350_000;
 pub(crate) struct RunResult {
     pub program: Option<SetupProgram>,
     pub outcomes: Vec<(String, (&'static str, Option<String>))>,
+    pub cutting_operations: Vec<String>,
     pub simulation: Simulation,
     pub clear_prefix: Vec<usize>,
     #[cfg(test)]
@@ -51,12 +55,15 @@ pub(crate) fn run(
     let cancel = AtomicBool::new(false);
     let mut events = Vec::new();
     let mut motions = Vec::new();
-    let mut operations = Vec::new();
+    let mut operations: Vec<OperationRange> = Vec::new();
     let mut outcomes = Vec::new();
+    let mut cutting_operations = Vec::new();
     let mut timeline = Vec::new();
     let mut problems = Vec::new();
     let mut active_tool: Option<&str> = None;
     let mut clear_prefix = Vec::new();
+    let mut allowances = Vec::new();
+    let mut stock_intent = residual::Intent::new(setup, evidence.calculated);
     let mut verified_rough_floor: Option<f64> = None;
     let mut header = evidence::Header::new(evidence, &manifest);
 
@@ -69,11 +76,12 @@ pub(crate) fn run(
         .zip(native_operations)
         .enumerate()
     {
+        let op_id = job.operation_id(operation.id());
         let design = setup["operations"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|op| op["id"] == operation.id());
+            .find(|op| op["id"] == op_id);
         let needs_roughing = design.is_some_and(|op| op["needs_roughing"] == true);
         if needs_roughing
             && let Operation::Contour(contour) = operation
@@ -89,7 +97,7 @@ pub(crate) fn run(
             continue;
         }
         let start = producer.completed();
-        let scoped: Vec<_> = fixtures::applicable(setup, operation.id()).collect();
+        let scoped: Vec<_> = fixtures::applicable(setup, op_id).collect();
         let scene = if scoped.is_empty() {
             None
         } else {
@@ -137,6 +145,19 @@ pub(crate) fn run(
             )
         };
         match outcome {
+            Ok(()) if producer.completed() == start => {
+                // A tool change without any motion is outside the checked
+                // trajectory. Rewind it before planning the next operation.
+                let Some(checkpoint) = checkpoint else {
+                    return run(job, setup, work_offset, surface, None, evidence);
+                };
+                producer = StreamProducer::from_checkpoint(
+                    manifest.clone(),
+                    &checkpoint,
+                    DEFAULT_FRAME_LIMIT,
+                )?;
+                outcomes.push((operation.id().into(), ("generated", None)));
+            }
             Ok(()) => {
                 let end = producer.completed();
                 if let Operation::Roughing(roughing) = operation
@@ -145,6 +166,13 @@ pub(crate) fn run(
                     verified_rough_floor = Some(roughing.floor_z_mm);
                 }
                 if !attempt.uncertain {
+                    stock_intent.checked_operation(
+                        operation,
+                        design,
+                        &manifest,
+                        manifest.stock.height()?.min_mm[2],
+                        &attempt.motions,
+                    );
                     header.checked_cut(
                         operation,
                         source,
@@ -153,21 +181,53 @@ pub(crate) fn run(
                     );
                 }
                 active_tool = Some(operation.tool());
+                for event in &mut attempt.events {
+                    if let Event::Motion { motion } = event {
+                        motion.operation = op_id.into();
+                    }
+                }
+                for motion in &mut attempt.motions {
+                    motion.operation = op_id.into();
+                }
+                if !attempt.uncertain
+                    && attempt.motions.iter().any(|motion| {
+                        matches!(
+                            motion.kind,
+                            MoveKind::Cut
+                                | MoveKind::Plunge
+                                | MoveKind::Lead
+                                | MoveKind::Tap
+                                | MoveKind::Thread
+                        )
+                    })
+                {
+                    cutting_operations.push(operation.id().into());
+                }
                 events.extend(attempt.events);
                 motions.extend(attempt.motions);
                 timeline.extend(attempt.timeline);
                 problems.extend(attempt.problems);
-                operations.push(OperationRange {
-                    id: operation.id().into(),
-                    start,
-                    end,
-                });
+                if let Some(previous) = operations
+                    .last_mut()
+                    .filter(|previous| previous.id == op_id)
+                {
+                    previous.end = end;
+                } else {
+                    operations.push(OperationRange {
+                        id: op_id.into(),
+                        start,
+                        end,
+                    });
+                }
                 let (status, reason) = if attempt.uncertain {
                     (
                         "uncertain",
                         Some("camlib could not clear all stock or fixture contacts".into()),
                     )
                 } else {
+                    if let Some(allowance) = job.chamfer_allowances.get(operation.id()) {
+                        allowances.push(allowance.clone());
+                    }
                     ("generated", None)
                 };
                 if !attempt.uncertain && clear_prefix.len() == index {
@@ -183,6 +243,21 @@ pub(crate) fn run(
                     &checkpoint.expect("generated operation checkpoint"),
                     DEFAULT_FRAME_LIMIT,
                 )?;
+                if attempt.problems.is_empty()
+                    && reason.starts_with("the limits block the start or end of a profile loop")
+                    && matches!(operation, Operation::Contour(_))
+                    && design.is_some_and(|op| {
+                        op["kind"] == "outside_profile" && op["user_authored"] != true
+                    })
+                    && !scoped.is_empty()
+                    && scoped.iter().all(|fixture| fixture["kind"] == "keepout")
+                {
+                    outcomes.push((operation.id().into(), (
+                        "skipped",
+                        Some("A keep-out covers the outside profile entry or exit. Finish the outside profile in another setup.".into()),
+                    )));
+                    continue;
+                }
                 if attempt.problems.is_empty() {
                     let contact = if reason.contains("avoid")
                         || (!scoped.is_empty() && reason.contains("limits"))
@@ -225,12 +300,21 @@ pub(crate) fn run(
                     }
                 }
                 problems.extend(attempt.problems);
-                outcomes.push((operation.id().into(), ("refused", Some(detail(&reason)))));
+                let reason = if op_id == operation.id() {
+                    detail(&reason)
+                } else {
+                    let region = operation.id().rsplit('-').next().unwrap_or("");
+                    format!("selected region {region}: {}", detail(&reason))
+                };
+                outcomes.push((operation.id().into(), ("refused", Some(reason))));
             }
         }
     }
     producer.finish(DEFAULT_FRAME_LIMIT)?;
     for issue in &mut problems {
+        if let Some(id) = issue["op_id"].as_str() {
+            issue["op_id"] = json!(job.operation_id(id));
+        }
         if let Some(label) = issue
             .get("object_id")
             .and_then(Value::as_str)
@@ -257,6 +341,8 @@ pub(crate) fn run(
         timeline,
         problems,
         !motions.is_empty(),
+        allowances,
+        stock_intent,
     );
     let program = (!motions.is_empty()).then(|| SetupProgram {
         setup: job.setup.clone(),
@@ -270,11 +356,14 @@ pub(crate) fn run(
             header_comments: header.comments(),
             events,
             operations,
+            tool_comments: job.tool_comments.clone(),
+            notes: job.program_notes.clone(),
         },
     });
     Ok(RunResult {
         program,
         outcomes,
+        cutting_operations,
         simulation,
         clear_prefix,
         #[cfg(test)]
@@ -380,8 +469,12 @@ impl Attempt {
         let assembly = scene.map(|_| tool.prepare()).transpose()?;
         for event in events {
             if let Event::Motion { motion } = event {
+                let mut motion = motion.clone();
+                // Cached motions use the published parent ID. The stream
+                // verifier binds each checked motion to its native region.
+                motion.operation = operation.id().into();
                 self.record_motion(
-                    motion.clone(),
+                    motion,
                     producer,
                     binding,
                     guard.as_ref(),
@@ -436,8 +529,16 @@ impl Attempt {
             self.problems.push(issue);
             return Err(reason);
         }
-        let (_, report, delta) =
-            producer.push_recorded_motion(motion.clone(), None, DEFAULT_FRAME_LIMIT, cancel)?;
+        let (_, report, delta) = producer
+            .push_recorded_motion(motion.clone(), None, DEFAULT_FRAME_LIMIT, cancel)
+            .map_err(|error| {
+                format!(
+                    "{error} at motion {} ({:?} to {:?})",
+                    motion.id,
+                    motion.curve.start(),
+                    motion.curve.end()
+                )
+            })?;
         if let Some(raw) = report {
             let check = binding
                 .decode(&raw, producer.completed(), Some(&motion))?
@@ -591,6 +692,8 @@ pub(crate) fn uncut(
         Vec::new(),
         Vec::new(),
         false,
+        Vec::new(),
+        residual::Intent::new(setup, &Default::default()),
     ))
 }
 
@@ -608,6 +711,8 @@ struct SimulationInput {
     timeline: Vec<u64>,
     problems: Vec<Value>,
     has_program: bool,
+    allowances: Vec<Allowance>,
+    stock_intent: residual::Intent,
 }
 
 impl Simulation {
@@ -618,6 +723,8 @@ impl Simulation {
         timeline: Vec<u64>,
         problems: Vec<Value>,
         has_program: bool,
+        allowances: Vec<Allowance>,
+        stock_intent: residual::Intent,
     ) -> Self {
         Self {
             report: OnceLock::new(),
@@ -628,6 +735,8 @@ impl Simulation {
                 timeline,
                 problems,
                 has_program,
+                allowances,
+                stock_intent,
             })),
         }
     }
@@ -648,6 +757,8 @@ impl Simulation {
                 input.timeline,
                 input.problems,
                 input.has_program,
+                &input.allowances,
+                &input.stock_intent,
                 &AtomicBool::new(false),
             )
         })
@@ -661,6 +772,8 @@ fn stock_summary(
     timeline: Vec<u64>,
     mut problems: Vec<Value>,
     has_program: bool,
+    allowances: &[Allowance],
+    stock_intent: &residual::Intent,
     cancel: &AtomicBool,
 ) -> Value {
     let spec = stock.spec();
@@ -681,13 +794,14 @@ fn stock_summary(
         removed[0] += (spec.max_mm[2] - cell.upper_mm) * dx * dy;
         removed[1] += (spec.max_mm[2] - cell.lower_mm) * dx * dy;
     }
+    let mut stock_review = residual::Review::default();
     let target = surface.and_then(|surface| {
         let base_z_mm = surface
             .triangles
             .iter()
             .flatten()
             .fold(spec.min_mm[2], |base, point| base.min(point[2]));
-        SurfaceTarget {
+        let target = SurfaceTarget {
             version: 1,
             units: "mm".into(),
             id: "part-target".into(),
@@ -703,13 +817,27 @@ fn stock_summary(
             comparison_tolerance_mm: 0.1,
             max_findings: 32,
             ..Default::default()
-        })?
-        .check_stock(stock, cancel)
+        })?;
+        let authorized = serde_json::to_vec(allowances).map_err(|error| error.to_string())?;
+        let ceiling_sha256 = format!("{:x}", Sha256::digest(authorized));
+        let ceiling = |xy, original| {
+            allowances
+                .iter()
+                .filter_map(|allowance| allowance.ceiling(xy, original))
+                .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1])])
+        };
+        target.check_stock_observing_residual(
+            stock,
+            (!allowances.is_empty())
+                .then_some((ceiling_sha256.as_str(), &ceiling as &dyn Fn(_, _) -> _)),
+            Some(&mut |finding| stock_review.observe(stock_intent, finding)),
+            cancel,
+        )
     });
     let leftover = match target {
         Ok(report) => {
             let summary_start = problems.len();
-            for finding in report.findings {
+            for finding in &report.findings {
                 let [x0, y0, x1, y1] = finding.xy_mm;
                 let xyz = [(x0 + x1) / 2., (y0 + y1) / 2., finding.actual_height_mm[1]];
                 if matches!(finding.gouge, Assessment::DefiniteExcess) {
@@ -722,38 +850,23 @@ fn stock_summary(
                         "stock is below the part mesh target surface",
                     ));
                 }
-                if matches!(finding.residual, Assessment::DefiniteExcess) {
-                    problems.push(problem(
-                        "left",
-                        "",
-                        None,
-                        Some(xyz),
-                        Some(finding.residual_height_mm[0]),
-                        "stock remains above the part mesh target surface",
-                    ));
-                }
             }
             // The detailed list can fill with earlier or uncertain cells of either kind.
-            for (kind, cells, message) in [
-                (
+            if report.gouge.definite_cells > 0
+                && !problems[summary_start..]
+                    .iter()
+                    .any(|issue| issue["kind"] == "gouge")
+            {
+                problems.push(problem(
                     "gouge",
-                    report.gouge.definite_cells,
+                    "",
+                    None,
+                    None,
+                    None,
                     "stock is below the part mesh target surface",
-                ),
-                (
-                    "left",
-                    report.residual.definite_cells,
-                    "stock remains above the part mesh target surface",
-                ),
-            ] {
-                if cells > 0
-                    && !problems[summary_start..]
-                        .iter()
-                        .any(|issue| issue["kind"] == kind)
-                {
-                    problems.push(problem(kind, "", None, None, None, message));
-                }
+                ));
             }
+            stock_review.append_problems(setup, &report, &mut problems);
             if !report.complete {
                 problems.push(part_comparison_problem(
                     "Part comparison did not finish",
@@ -764,6 +877,9 @@ fn stock_summary(
                 "status":if report.complete {"compared"} else {"partial"}, "removed_mm3":removed,
                 "residual":report.residual,"gouge":report.gouge,
                 "tolerance_mm":report.comparison_tolerance_mm,
+                "target_sha256":report.target_sha256,
+                "authorized_chamfer_groups":allowances.len(),
+                "stock_review":stock_review.summary(),
             })
         }
         Err(reason) => {

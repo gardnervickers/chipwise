@@ -1,0 +1,513 @@
+use super::*;
+use crate::operation_chamfer::ChamferPath;
+
+struct Edge {
+    id: String,
+    points: Vec<V3>,
+    z: f64,
+}
+
+impl Edge {
+    fn path(&self, center: Option<[f64; 2]>) -> Option<ChamferPath> {
+        let [a, b] = [*self.points.first()?, *self.points.last()?];
+        let start = [a[0], a[1]];
+        let mut end = [b[0], b[1]];
+        let arc = if self
+            .points
+            .iter()
+            .all(|p| segment_distance((p[0], p[1]), (a[0], a[1]), (b[0], b[1])) < 0.002)
+        {
+            if segment_distance((a[0], a[1]), (b[0], b[1]), (b[0], b[1])) < 0.05 {
+                return None;
+            }
+            None
+        } else {
+            let center = center.or_else(|| circle_center(&self.points))?;
+            let radius = (a[0] - center[0]).hypot(a[1] - center[1]);
+            if self
+                .points
+                .iter()
+                .any(|p| ((p[0] - center[0]).hypot(p[1] - center[1]) - radius).abs() > 0.005)
+            {
+                return None;
+            }
+            let angle = |p: V3| (p[1] - center[1]).atan2(p[0] - center[0]);
+            let sweep = self
+                .points
+                .windows(2)
+                .map(|w| {
+                    (angle(w[1]) - angle(w[0]) + std::f64::consts::PI)
+                        .rem_euclid(std::f64::consts::TAU)
+                        - std::f64::consts::PI
+                })
+                .sum::<f64>();
+            if sweep.abs() < 1e-4 || sweep.abs() > std::f64::consts::TAU + 1e-6 {
+                return None;
+            }
+            let sweep = sweep.clamp(-std::f64::consts::TAU, std::f64::consts::TAU);
+            let end_angle = angle(a) + sweep;
+            end = [
+                center[0] + radius * end_angle.cos(),
+                center[1] + radius * end_angle.sin(),
+            ];
+            Some((center, sweep))
+        };
+        Some(ChamferPath {
+            edge_id: self.id.clone(),
+            start,
+            end,
+            arc,
+        })
+    }
+}
+
+fn circle_center(points: &[V3]) -> Option<[f64; 2]> {
+    if points.len() < 3 {
+        return None;
+    }
+    let [a, b, c] = [
+        points[0],
+        points[points.len() / 3],
+        points[2 * points.len() / 3],
+    ];
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    let [ex, ey] = [c[0] - a[0], c[1] - a[1]];
+    let denominator = 2. * (dx * ey - dy * ex);
+    if denominator.abs() < 1e-5 {
+        return None;
+    }
+    let [d2, e2] = [dx * dx + dy * dy, ex * ex + ey * ey];
+    Some([
+        a[0] + (d2 * ey - e2 * dy) / denominator,
+        a[1] + (e2 * dx - d2 * ex) / denominator,
+    ])
+}
+
+#[derive(Default)]
+struct Group {
+    top: f64,
+    width: f64,
+    angle: f64,
+    filter: &'static str,
+    modeled: bool,
+    paths: Vec<ChamferPath>,
+    machining_paths: Option<Vec<ChamferPath>>,
+    clipped: Vec<String>,
+    features: Vec<String>,
+}
+
+impl Group {
+    fn operation(self) -> Value {
+        let mut result = json!({
+            "kind": "edge_chamfer",
+            "target_key": format!("{}-{}-{}-{}", self.filter, self.top, self.width, self.angle),
+            "outer":[], "holes":[], "boundaries":"outer",
+            "top_z": self.top, "width": self.width, "angle": self.angle,
+            "target_filter": self.filter,
+            "auto_deburr": !self.modeled,
+            "modeled": self.modeled,
+            "edge_ids": self.paths.iter().map(|path| &path.edge_id).collect::<Vec<_>>(),
+            "features": self.features,
+            "chamfer_paths": self.paths,
+        });
+        if let Some(paths) = self.machining_paths {
+            result["machining_paths"] = json!(paths);
+            result["max_tool_diameter"] = json!(4.0);
+        }
+        if !self.clipped.is_empty() {
+            result["edge_stop_limits"] = json!(self.clipped);
+        }
+        result
+    }
+}
+
+fn near_footprint(edge: &Edge, triangles: &[Tri]) -> bool {
+    edge.points.iter().all(|point| {
+        triangles.iter().any(|triangle| {
+            let tri = triangle.map(|p| (p[0], p[1]));
+            distance_to_triangle((point[0], point[1]), tri) < 0.045
+        })
+    })
+}
+
+fn modeled(
+    section: &Section<'_>,
+    edges: &[Edge],
+    features: &[Value],
+) -> (Vec<Group>, HashSet<String>) {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut all_modeled_edges = HashSet::new();
+    for feature in features
+        .iter()
+        .filter(|f| matches!(f["family"].as_str(), Some("chamfers" | "oriented_chamfers")))
+    {
+        let Some(id) = feature["faces"][0].as_u64() else {
+            continue;
+        };
+        let Some(triangles) = section.face(id).filter(|triangles| !triangles.is_empty()) else {
+            continue;
+        };
+        let Some(face) = section.faces.get(&id) else {
+            continue;
+        };
+        let [low, top] = triangles
+            .iter()
+            .flatten()
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                [lo.min(p[2]), hi.max(p[2])]
+            })
+            .map(r);
+        let delta = top - low;
+        if delta < LEVEL_EPS {
+            continue;
+        }
+        let normal = face["direction"]
+            .as_array()
+            .and_then(|_| v3(&face["direction"]).ok())
+            .map(|model| rotate(section.frame.rows, model));
+        let (center, planar_outward) = match (face["kind"].as_str(), normal) {
+            (Some("plane"), Some(n)) if n[2] > 0.01 && n[2] < 0.9999 => (None, Some([n[0], n[1]])),
+            (Some("cone"), Some(n)) if n[2].abs() > 0.999 => {
+                let Ok(origin) = v3(&face["origin"]) else {
+                    continue;
+                };
+                let [x, y, _] = section.frame.point(origin);
+                (Some([x, y]), None)
+            }
+            _ => continue,
+        };
+        let radius_at = |z: f64, center: [f64; 2]| {
+            triangles
+                .iter()
+                .flatten()
+                .filter(|p| (p[2] - z).abs() < LEVEL_EPS)
+                .map(|p| (p[0] - center[0]).hypot(p[1] - center[1]))
+                .reduce(f64::max)
+        };
+        // Measure the profile in the setup frame. The bevel angle is the
+        // cutter's half included angle, measured from its Z axis.
+        let (width, outside_cone) = if let Some([x, y]) = planar_outward {
+            (
+                delta * normal.expect("planar normal")[2] / x.hypot(y),
+                false,
+            )
+        } else {
+            let origin = center.expect("conical origin");
+            let Some((bottom_radius, top_radius)) =
+                radius_at(low, origin).zip(radius_at(top, origin))
+            else {
+                continue;
+            };
+            (
+                (bottom_radius - top_radius).abs(),
+                bottom_radius > top_radius,
+            )
+        };
+        let width = (width * 1000.).round() / 1000.;
+        let angle = r(width.atan2(delta).to_degrees());
+        if width <= LEVEL_EPS || !(1. ..89.).contains(&angle) {
+            continue;
+        }
+        for edge in edges
+            .iter()
+            .filter(|edge| (edge.z - top).abs() < LEVEL_EPS || (edge.z - low).abs() < LEVEL_EPS)
+        {
+            if !near_footprint(edge, triangles) {
+                continue;
+            }
+            all_modeled_edges.insert(edge.id.clone());
+            if (edge.z - low).abs() >= LEVEL_EPS {
+                continue;
+            }
+            let Some(mut path) = edge.path(center) else {
+                continue;
+            };
+            if let Some([nx, ny]) = planar_outward {
+                let (_, [tx, ty]) = path.tangent_midpoint();
+                if ty * nx - tx * ny < 0. {
+                    path.reverse();
+                }
+            } else if let Some((_, sweep)) = path.arc {
+                if outside_cone != (sweep > 0.) {
+                    path.reverse();
+                }
+            } else {
+                continue;
+            }
+            let group = if let Some(group) = groups
+                .iter_mut()
+                .find(|g| g.top == top && g.width == width && g.angle == angle)
+            {
+                group
+            } else {
+                groups.push(Group {
+                    top,
+                    width,
+                    angle,
+                    filter: "modeledChamfers",
+                    modeled: true,
+                    ..Group::default()
+                });
+                groups.last_mut().expect("inserted group")
+            };
+            if group.paths.iter().any(|p| p.edge_id == edge.id) {
+                continue;
+            }
+            group.paths.push(path);
+            if let Some(id) = feature["id"].as_str() {
+                group.features.push(id.into());
+            }
+        }
+    }
+    (groups, all_modeled_edges)
+}
+
+fn hole_groups(edges: &[Edge], holes: &[Hole], modeled_edges: &HashSet<String>) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    for hole in holes {
+        let (Some(x), Some(y)) = (hole.center[0].as_f64(), hole.center[1].as_f64()) else {
+            continue;
+        };
+        let diameter = hole
+            .enlargements
+            .first()
+            .map_or(hole.diameter, |step| step.0);
+        let radius = diameter / 2.;
+        for edge in edges.iter().filter(|edge| {
+            (edge.z - hole.top_z).abs() <= LEVEL_EPS && !modeled_edges.contains(&edge.id)
+        }) {
+            if edge.points.len() < 3
+                || edge
+                    .points
+                    .iter()
+                    .any(|p| ((p[0] - x).hypot(p[1] - y) - radius).abs() > 0.005)
+            {
+                continue;
+            }
+            let Some(mut path) = edge.path(Some([x, y])) else {
+                continue;
+            };
+            let Some((_, sweep)) = path.arc else {
+                continue;
+            };
+            if sweep > 0. {
+                path.reverse();
+            }
+            let group = if let Some(group) = groups.iter_mut().find(|g| g.top == edge.z) {
+                group
+            } else {
+                groups.push(Group {
+                    top: edge.z,
+                    width: 0.5,
+                    angle: 45.,
+                    filter: "allHoleEdges",
+                    ..Group::default()
+                });
+                groups.last_mut().expect("inserted group")
+            };
+            group.paths.push(path);
+            if !group.features.contains(&hole.feature) {
+                group.features.push(hole.feature.clone());
+            }
+        }
+    }
+    groups
+}
+
+/// Leave space for the cutter's flank where a recessed rim approaches a
+/// taller step. The stock verifier checks the actual cutter and committed
+/// stock after this geometric screen.
+fn recessed_segments(section: &Section<'_>, path: &ChamferPath, top: f64) -> Vec<ChamferPath> {
+    let length = path.length();
+    let count = (length / 0.25).ceil().clamp(1., 4096.) as usize;
+    let fraction = |index| index as f64 / count as f64;
+    let mut spans = Vec::new();
+    let mut start = None;
+    for i in 0..count {
+        let t = (fraction(i) + fraction(i + 1)) / 2.;
+        let ([x, y], [u, v]) = path.point_tangent(t);
+        let tip = (x + v * 0.755, y - u * 0.755);
+        // Include diagonal reach of the stock verifier's enclosing XY box,
+        // plus a reserve for roughing allowance and the stock grid.
+        let footprint = 3.6 + length / (2. * count as f64);
+        if blocked_above(section.triangles, tip, top + 0.75, footprint) {
+            if let Some(from) = start.take() {
+                spans.push(path.portion(fraction(from), fraction(i)));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(from) = start {
+        spans.push(path.portion(fraction(from), 1.));
+    }
+    spans
+}
+
+fn sharp_groups(
+    section: &Section<'_>,
+    levels: &[Level],
+    edges: &[Edge],
+    existing: &HashSet<String>,
+) -> Vec<Group> {
+    let mut groups = Vec::new();
+    let bottom = section
+        .triangles
+        .iter()
+        .flatten()
+        .map(|point| point[2])
+        .fold(f64::INFINITY, f64::min);
+    let exterior = section.loops(bottom + 0.08);
+    let exterior = exterior
+        .iter()
+        .max_by(|a, b| area(a).abs().total_cmp(&area(b).abs()));
+    let highest = section
+        .triangles
+        .iter()
+        .flatten()
+        .map(|point| point[2])
+        .fold(f64::NEG_INFINITY, f64::max);
+    for level in levels {
+        let loops = section.loops(level.z - 0.06);
+        let parents = parents(&loops);
+        let walls: Vec<_> = loops
+            .iter()
+            .enumerate()
+            .flat_map(|(i, cuts)| {
+                cuts.iter().map({
+                    let parents = &parents;
+                    move |cut| (parents[i].is_none(), cut)
+                })
+            })
+            .filter(|(_, cut)| {
+                let Some(face) = section.faces.get(&(cut.2 as u64)) else {
+                    return false;
+                };
+                let Ok(direction) = v3(&face["direction"]) else {
+                    return false;
+                };
+                let n = rotate(section.frame.rows, direction)[2].abs();
+                face["kind"] == "plane" && n < 0.001 || face["kind"] == "cylinder" && n > 0.999
+            })
+            .collect();
+        let mut outer = Group {
+            top: level.z,
+            width: 0.5,
+            angle: 45.,
+            filter: "allOuterTopEdges",
+            machining_paths: (level.z < highest - LEVEL_EPS).then(Vec::new),
+            ..Group::default()
+        };
+        let mut inner = Group {
+            top: level.z,
+            width: 0.5,
+            angle: 45.,
+            filter: "edgeSelection",
+            ..Group::default()
+        };
+        for edge in edges
+            .iter()
+            .filter(|edge| (edge.z - level.z).abs() < LEVEL_EPS && !existing.contains(&edge.id))
+        {
+            let Some(mut path) = edge.path(None) else {
+                continue;
+            };
+            let ([x, y], [dx, dy]) = path.tangent_midpoint();
+            let Some(&(is_outer, _)) = walls
+                .iter()
+                .find(|(_, cut)| segment_distance((x, y), cut.0, cut.1) < 0.04)
+            else {
+                continue;
+            };
+            let left = on_floor((x - dy * 0.11, y + dx * 0.11), level);
+            let right = on_floor((x + dy * 0.11, y - dx * 0.11), level);
+            if left == right {
+                continue;
+            }
+            let outward = if left { 1. } else { -1. };
+            if !left {
+                path.reverse();
+            }
+            if blocked_above(
+                section.triangles,
+                (x + dy * outward * 0.9, y - dx * outward * 0.9),
+                level.z,
+                0.45,
+            ) {
+                continue;
+            }
+            // A side-open slot can merge with the exterior of a section at
+            // one Z without becoming part of the outside profile. Bulk
+            // exterior deburring follows the blank's full-depth footprint.
+            let rim = is_outer
+                && exterior.is_some_and(|outline| {
+                    nearest((x, y), outline) < 0.065
+                        && edge
+                            .points
+                            .iter()
+                            .all(|point| nearest((point[0], point[1]), outline) < 0.065)
+                });
+            if rim {
+                if let Some(paths) = &mut outer.machining_paths {
+                    let segments = recessed_segments(section, &path, level.z);
+                    let length: f64 = segments.iter().map(ChamferPath::length).sum();
+                    if length < path.length() - 0.01 {
+                        outer.clipped.push(path.edge_id.clone());
+                    }
+                    paths.extend(segments);
+                }
+                outer.paths.push(path);
+            } else {
+                inner.paths.push(path);
+            }
+        }
+        groups.extend([outer, inner].into_iter().filter(|g| {
+            !g.paths.is_empty()
+                && g.machining_paths
+                    .as_ref()
+                    .is_none_or(|paths| !paths.is_empty())
+        }));
+    }
+    groups
+}
+
+pub(super) fn operations(
+    section: &Section<'_>,
+    levels: &[Level],
+    mesh: &Value,
+    features: &[Value],
+    holes: &[Hole],
+) -> Vec<Value> {
+    let edges: Vec<_> = mesh["edges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(id, edge)| {
+            let points = nums(edge)
+                .ok()?
+                .chunks_exact(3)
+                .map(|p| section.frame.point([p[0], p[1], p[2]]).map(r))
+                .collect::<Vec<_>>();
+            let z = points.first()?[2];
+            (points.len() > 1 && points.iter().all(|p| (p[2] - z).abs() < LEVEL_EPS)).then_some(
+                Edge {
+                    id: id.to_string(),
+                    points,
+                    z,
+                },
+            )
+        })
+        .collect();
+    let (mut groups, mut existing) = modeled(section, &edges, features);
+    let holes = hole_groups(&edges, holes, &existing);
+    existing.extend(
+        holes
+            .iter()
+            .flat_map(|g| g.paths.iter())
+            .map(|p| p.edge_id.clone()),
+    );
+    groups.extend(holes);
+    groups.extend(sharp_groups(section, levels, &edges, &existing));
+    groups.into_iter().map(Group::operation).collect()
+}

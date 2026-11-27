@@ -1,5 +1,4 @@
 //! Translate physical fixture geometry into constraints for the native planner.
-use crate::fixtures;
 use camlib::{limits::REGION_CLEARANCE, tool::ToolAssembly};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -57,7 +56,7 @@ fn assembly_pad(tool: &ToolAssembly, reach: f64) -> f64 {
 }
 
 pub(crate) fn hole_holder_clearance_top(
-    setup: &Value,
+    scoped_fixtures: &[&Value],
     operation: &Value,
     tool: &Value,
     stock_top: f64,
@@ -74,11 +73,11 @@ pub(crate) fn hole_holder_clearance_top(
         .as_f64()
         .map_or(0., |hole| (hole - diameter).max(0.) / 2.);
     let holder_radius = holder_diameter / 2.;
-    let id = operation["id"].as_str().expect("built operation id");
     let margin = verification_margin();
     // The holder follows each hole center or its helical orbit. Extend only
     // tools whose holders project over a fixture in the operation's scope.
-    fixtures::applicable(setup, id)
+    scoped_fixtures
+        .iter()
         .filter_map(|fixture| {
             let top = fixture["max"][2].as_f64().expect("resolved fixture top") + margin;
             if top <= stock_top {
@@ -125,7 +124,7 @@ pub(crate) fn skipped_json(skipped: &[SkippedHole]) -> Value {
 /// Cut footprints are the same disks checked by camlib. Account for the full
 /// drill tip on a full-diameter depth. A deferred pilot also defers its thread.
 pub(crate) fn filter_holes(
-    setup: &Value,
+    scoped_fixtures: &[&Value],
     geometry: &Value,
     operation: &mut Value,
     cutter_diameter: f64,
@@ -152,13 +151,14 @@ pub(crate) fn filter_holes(
             operation["diameter_mm"].as_f64(),
             operation["bottom_z_mm"].as_f64(),
         ),
+        Some("tapping") => (Some(cutter_diameter), operation["depth_z_mm"].as_f64()),
         _ => return Ok(Vec::new()),
     };
-    let id = operation["id"].as_str().expect("built operation id");
-    let keepouts: Vec<_> = fixtures::applicable(setup, id)
-        .filter(|item| item["kind"] == "keepout")
-        .collect();
-    if keepouts.is_empty() && (operation["kind"] != "thread_mill" || deferred_pilots.is_empty()) {
+    let needs_pilot = matches!(operation["kind"].as_str(), Some("thread_mill" | "tapping"));
+    let keepouts = scoped_fixtures
+        .iter()
+        .filter(|item| item["kind"] == "keepout");
+    if keepouts.clone().next().is_none() && (!needs_pilot || deferred_pilots.is_empty()) {
         return Ok(Vec::new());
     }
     let radius = diameter.ok_or("hole diameter is missing")? / 2.;
@@ -175,7 +175,7 @@ pub(crate) fn filter_holes(
         let xy: [f64; 2] = serde_json::from_value(center.clone())
             .map_err(|err| format!("invalid hole center: {err}"))?;
         let feature = geometry["features"][i].as_str();
-        let reason = if operation["kind"] == "thread_mill" {
+        let reason = if needs_pilot {
             feature
                 .and_then(|f| deferred_pilots.get(f))
                 .map(|reason| format!("Pilot deferred. {reason}"))
@@ -183,7 +183,7 @@ pub(crate) fn filter_holes(
             None
         }
         .or_else(|| {
-            keepouts.iter().find_map(|fixture| {
+            keepouts.clone().find_map(|fixture| {
                 let margin = verification_margin();
                 let top = fixture["max"][2].as_f64().expect("resolved fixture top") + margin;
                 if floor > top + tolerance {
@@ -208,4 +208,29 @@ pub(crate) fn filter_holes(
         operation["centers_mm"] = json!(keep);
     }
     Ok(skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tapping_defers_a_skipped_pilot_and_respects_its_own_keepout() {
+        let keepout = json!({
+            "kind":"keepout","label":"Protected surface",
+            "min":[18.,-3.,-10.],"max":[22.,3.,0.]
+        });
+        let geometry = json!({"features":["A","B","C"]});
+        let mut tap = json!({
+            "id":"tap","kind":"tapping","depth_z_mm":-5.,
+            "centers_mm":[[0.,0.],[10.,0.],[20.,0.]]
+        });
+        let deferred = HashMap::from([("A".into(), "Pilot crosses a keep-out".into())]);
+        let skipped = filter_holes(&[&keepout], &geometry, &mut tap, 5., 0., &deferred).unwrap();
+        assert_eq!(tap["centers_mm"], json!([[10., 0.]]));
+        assert_eq!(skipped[0].feature.as_deref(), Some("A"));
+        assert!(skipped[0].reason.starts_with("Pilot deferred"));
+        assert_eq!(skipped[1].feature.as_deref(), Some("C"));
+        assert!(skipped[1].reason.contains("Protected surface"));
+    }
 }

@@ -391,7 +391,7 @@ impl<'a> Interpreter<'a> {
             (b'H', block.g(TOOL_LENGTH) == Some(430)),
             (b'I', arc),
             (b'J', arc),
-            (b'K', arc),
+            (b'K', arc || motion == Some(331)),
             (b'L', cycle),
             (b'P', dwell || arc || cycle_dwell || blend || digital_output),
             (b'Q', peck || blend),
@@ -577,6 +577,7 @@ impl<'a> Interpreter<'a> {
                 self.linear(target, feed, None, line)?;
             }
             20 | 30 => self.arc(block, motion == 20, line)?,
+            331 => self.rigid_tap(block, line)?,
             800 => {}
             _ => self.run_cycle(block, motion, line)?,
         }

@@ -67,6 +67,10 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         .route("/api/materials", get(|| async { library("materials") }))
         .route("/api/machines", get(|| async { library("machines") }))
         .route("/api/tools", get(|| async { library("tools") }))
+        .route(
+            "/api/operation-kinds",
+            get(|| async { library("operationKinds") }),
+        )
         .route("/api/posts", get(|| async { library("posts") }))
         .fallback(get(asset))
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
@@ -447,7 +451,7 @@ async fn mutate(
                             "No current verification problem matches",
                         )
                     })?;
-                if problem["severity"] != "note" {
+                if !output::can_accept(problem) {
                     return Err(ApiError::invalid(
                         "Resolve blocking verification problems in the plan",
                     ));

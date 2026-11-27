@@ -74,6 +74,24 @@ fn check_workholding(sample: &[u8], name: &str, width: f64, challenge: &str, fix
         planned.export.blocking_reasons
     );
     if name == "manifold" && challenge == "exclude-region" {
+        let profile = planned
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["kind"] == "outside_profile")
+            .expect("outside profile disposition");
+        assert_eq!(profile["status"], "skipped");
+        assert!(
+            profile["reason"]
+                .as_str()
+                .unwrap()
+                .contains("another setup")
+        );
+        assert!(
+            planned.programs[0]
+                .motions
+                .iter()
+                .all(|motion| { motion.operation != profile["id"].as_str().unwrap() })
+        );
         let drilling = planned
             .operation_outcomes
             .iter()

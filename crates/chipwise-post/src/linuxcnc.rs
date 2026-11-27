@@ -3,7 +3,7 @@
 
 use crate::{
     Machine, MotionLines, PostChecks, PostCoolant, PostError, PostOptions, PostedProgram,
-    Postprocessor, Program, ToolChangeLine, ToolChangePolicy, WorkOffset,
+    Postprocessor, Program, TappingMode, ToolChangeLine, ToolChangePolicy, WorkOffset,
 };
 use camlib::{
     motion::{Bounds3, Coolant, Curve, Event, Motion, MoveKind, Plane, SpindleDirection, Vec3},
@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 mod g81;
 mod readback;
+mod tapping;
 
 pub use readback::verification_source;
 
@@ -38,6 +39,10 @@ impl Postprocessor for LinuxCnc {
 
     fn file_extension(&self) -> &'static str {
         "ngc"
+    }
+
+    fn supports_tapping(&self, mode: TappingMode) -> bool {
+        matches!(mode, TappingMode::Rigid | TappingMode::FloatingHolder)
     }
 
     fn options_schema(&self) -> Value {
@@ -71,9 +76,8 @@ impl Postprocessor for LinuxCnc {
 
     fn post(&self, program: &Program, options: &PostOptions) -> Result<PostedProgram, PostError> {
         let mut post = Post::new(
-            &program.machine,
+            program,
             options,
-            program.initial_position_mm,
             options
                 .evidence_comments
                 .as_deref()
@@ -114,6 +118,18 @@ impl Postprocessor for LinuxCnc {
                 for _ in 0..covers {
                     events.next();
                 }
+            } else if let Event::Motion { motion } = event
+                && motion.kind == MoveKind::Tap
+            {
+                let Some(Event::Motion {
+                    motion: return_motion,
+                }) = events.next()
+                else {
+                    return Err(operation_error(
+                        "tapping motion requires an immediate return at the tapping feed".into(),
+                    ));
+                };
+                post.tap(motion, return_motion).map_err(operation_error)?;
             } else {
                 post.event(event).map_err(operation_error)?;
             }
@@ -137,13 +153,14 @@ struct Post<'a> {
     lines: Vec<String>,
     position: Vec3,
     plane: Plane,
-    spindle_on: bool,
+    spindle: Option<(f64, f64, SpindleDirection)>,
     coolant: PostCoolant,
     air_control: Option<AirControl>,
     source_offset: Option<WorkOffset>,
     active_tool: Option<(String, u32, u32)>,
     coolant_transitions: Vec<(usize, PostCoolant)>,
     fed_clearance_lines: Vec<usize>,
+    tool_comments: &'a BTreeMap<u32, String>,
     motion_bounds: Option<Bounds3>,
     motions: u64,
     readback_blocks: u64,
@@ -151,6 +168,8 @@ struct Post<'a> {
     motion_lines: Vec<MotionLines>,
     operation_lines: BTreeMap<String, usize>,
     tool_changes: Vec<ToolChangeLine>,
+    rigid_taps: u64,
+    floating_taps: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -161,11 +180,12 @@ enum AirControl {
 
 impl<'a> Post<'a> {
     fn new(
-        machine: &'a Machine,
+        program: &'a Program,
         options: &'a PostOptions,
-        position: Vec3,
         header_comments: &[String],
     ) -> Result<Self, String> {
+        let machine = &program.machine;
+        let position = program.initial_position_mm;
         machine.validate()?;
         options.validate()?;
         if !finite_pose(position) {
@@ -213,13 +233,14 @@ impl<'a> Post<'a> {
             lines: Vec::new(),
             position,
             plane: Plane::Xy,
-            spindle_on: false,
+            spindle: None,
             coolant: PostCoolant::Off,
             air_control,
             source_offset: None,
             active_tool: None,
             coolant_transitions: Vec::new(),
             fed_clearance_lines: Vec::new(),
+            tool_comments: &program.tool_comments,
             motion_bounds: None,
             motions: 0,
             readback_blocks: 0,
@@ -227,6 +248,8 @@ impl<'a> Post<'a> {
             motion_lines: Vec::new(),
             operation_lines: BTreeMap::new(),
             tool_changes: Vec::new(),
+            rigid_taps: 0,
+            floating_taps: 0,
         };
         post.check_clearance(position)?;
         if let Some(number) = options.program_number {
@@ -240,6 +263,9 @@ impl<'a> Post<'a> {
         }
         for comment in header_comments {
             post.comment(comment);
+        }
+        for note in &program.notes {
+            post.comment(note);
         }
         for block in [
             "G21", "G90", "G91.1", "G17", "G94", "G97", "G40", "G49", "G80", "G92.1", "G61.1",
@@ -411,17 +437,22 @@ impl<'a> Post<'a> {
         if same_assignment && same_pose {
             return Ok(());
         }
-        if self.spindle_on || self.coolant != PostCoolant::Off {
+        if self.spindle.is_some() || self.coolant != PostCoolant::Off {
             return Err("turn off the spindle and coolant before a tool change".into());
         }
         self.check_clearance(position)?;
+        if let Some(comment) = self
+            .options
+            .tool_comments
+            .get(&number)
+            .or_else(|| self.tool_comments.get(&number))
+        {
+            self.comment(comment);
+        }
         match self.options.tool_change_policy {
             ToolChangePolicy::Machine => {
                 if !self.machine.tool_changes {
                     return Err("the machine profile disallows M6 tool changes".into());
-                }
-                if let Some(description) = self.options.tool_comments.get(&number) {
-                    self.comment(description);
                 }
                 self.block(format!("T{number}"));
                 self.block("M6");
@@ -452,7 +483,7 @@ impl<'a> Post<'a> {
         }
         if rpm == 0. {
             self.block("M5");
-            self.spindle_on = false;
+            self.spindle = None;
             return Ok(());
         }
         let limits = self.machine.min_spindle_rpm..=self.machine.max_spindle_rpm;
@@ -469,7 +500,7 @@ impl<'a> Post<'a> {
             "M4"
         };
         self.block(format!("{code} {word}"));
-        self.spindle_on = true;
+        self.spindle = Some((rpm, written, direction));
         Ok(())
     }
 
@@ -521,13 +552,7 @@ impl<'a> Post<'a> {
         {
             return Err("motion needs the declared work offset and tool active".into());
         }
-        if matches!(
-            motion.kind,
-            MoveKind::Tap | MoveKind::Thread | MoveKind::Shift
-        ) {
-            return Err(format!("unsupported motion kind {:?}", motion.kind));
-        }
-        if !motion.kind.is_rapid() && !self.spindle_on {
+        if !motion.kind.is_rapid() && self.spindle.is_none() {
             return Err("cutting motion requires a running spindle".into());
         }
         motion.validate_feed(Some(self.machine.max_feed_mm_min))?;
@@ -557,6 +582,12 @@ impl<'a> Post<'a> {
     }
 
     fn motion(&mut self, motion: &Motion) -> Result<(), String> {
+        if matches!(
+            motion.kind,
+            MoveKind::Tap | MoveKind::Thread | MoveKind::Shift
+        ) {
+            return Err(format!("unsupported motion kind {:?}", motion.kind));
+        }
         let combined = self.checked_motion_bounds(motion, self.position, self.motion_bounds)?;
         let previous_blocks = self.readback_blocks;
         let previous_position = self.position;
@@ -755,7 +786,7 @@ impl<'a> Post<'a> {
     fn finish(mut self, program: &Program) -> Result<PostedProgram, String> {
         let bounds = self.motion_bounds.ok_or("program has no motion to post")?;
         self.check_clearance(self.position)?;
-        if self.spindle_on {
+        if self.spindle.is_some() {
             self.block("M5");
         }
         self.coolant(PostCoolant::Off)?;
@@ -769,6 +800,18 @@ impl<'a> Post<'a> {
         if self.options.tool_change_policy == ToolChangePolicy::Preloaded {
             warnings.push(
                 "Install the specified cutter and select its tool before running this program."
+                    .into(),
+            );
+        }
+        if self.rigid_taps > 0 {
+            warnings.push(
+                "G33.1 requires configured spindle synchronization and clearance for spindle reversal overtravel."
+                    .into(),
+            );
+        }
+        if self.floating_taps > 0 {
+            warnings.push(
+                "G84 programs feed as spindle RPM times pitch. Use a floating or tension-compression tapping holder on a controller that supports this cycle."
                     .into(),
             );
         }

@@ -1,6 +1,7 @@
 //! Locate and group verification findings while retaining their individual IDs.
 
 use camlib::motion::{Curve, MoveKind, Vec3};
+pub(crate) use chipwise_cam::verification::{can_accept, stock_review};
 use chipwise_cam::{Part, Planned};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -10,6 +11,10 @@ use crate::{
     geometry,
     presentation::{DiagnosticLabels, rounded},
 };
+
+pub(crate) fn blocks_post(problem: &Value) -> bool {
+    problem["accepted"] != true && (problem["severity"] == "error" || problem["blocksPost"] == true)
+}
 
 pub fn verification(
     part: &Part,
@@ -80,7 +85,13 @@ pub fn verification(
                 "contactStatus":issue["status"], "nearestFeature":nearest_feature, "nearestOp":nearest_op,
                 "accepted":issue["accepted"],
             });
-            for field in ["fix", "attemptedMoveIndex"] {
+            for field in [
+                "fix",
+                "attemptedMoveIndex",
+                "blocksPost",
+                "stockReview",
+                "residualCells",
+            ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
                 }
@@ -236,6 +247,7 @@ fn groups(problems: &[Value]) -> Vec<Value> {
             "with",
             "contactBody",
             "contactStatus",
+            "stockReview",
         ]
         .map(|field| problem[field].as_str().unwrap_or_default());
         by_message.entry(key).or_default().push(problem);
@@ -250,9 +262,14 @@ fn groups(problems: &[Value]) -> Vec<Value> {
             "op":problem["op"], "line":problem["line"], "moveIndex":problem["moveIndex"],
             "attemptedMoveIndex":problem["attemptedMoveIndex"],
         })).collect();
-        json!({
+        let mut group = json!({
             "id":first["id"], "setup":first["setup"], "kind":first["kind"], "severity":first["severity"],
             "text":first["text"], "count":members.len(), "locations":locations,
-        })
+        });
+        if first["blocksPost"] == true {
+            group["blocksPost"] = json!(true);
+            group["residualCells"] = first["residualCells"].clone();
+        }
+        group
     }).collect()
 }

@@ -1,0 +1,167 @@
+//! Job display metadata for source operations and their native machining regions.
+use crate::{Operation, OperationRegion};
+use serde_json::{Value, json};
+
+pub(crate) fn name(kind: &str, geometry: &Value) -> String {
+    let z = |label: &str, value: &Value| {
+        value
+            .as_f64()
+            .map_or_else(|| label.into(), |z| format!("{label} Z{z}"))
+    };
+    let count = geometry["centers"].as_array().map_or(0, Vec::len);
+    let holes = if count == 1 { "hole" } else { "holes" };
+    let hole_group = |label: &str| match (geometry["diameter"].as_f64(), count) {
+        (Some(diameter), 1..) => format!("{label} {count} × Ø{diameter} mm"),
+        (_, 1..) => format!("{label} {count} {holes}"),
+        _ => label.into(),
+    };
+    match kind {
+        "facing" => "Face stock".into(),
+        "roughing" => "Rough stock".into(),
+        "flat_finish" => z(
+            if geometry["top_face"] == true {
+                "Finish top face"
+            } else {
+                "Finish floor"
+            },
+            &geometry["flat_levels"][0]["z"],
+        ),
+        "wall_finish" => {
+            let key = geometry["target_key"].as_str().unwrap_or("");
+            let label = if key.starts_with("island-") {
+                "Finish island wall"
+            } else if key.starts_with("shoulder-") {
+                "Finish stepped shoulder"
+            } else {
+                "Finish pocket wall"
+            };
+            z(label, &geometry["floor_z"])
+        }
+        "parallel_finish" if geometry["slope_to_deg"].is_number() => {
+            "Parallel finish — shallow surfaces".into()
+        }
+        "parallel_finish" => "Parallel surface finish".into(),
+        "waterline_finish" if geometry["slope_from_deg"].is_number() => {
+            "Waterline finish — steep walls".into()
+        }
+        "waterline_finish" => "Waterline surface finish".into(),
+        "scallop_finish" => "Scallop surface finish".into(),
+        "outside_profile" => "Mill outside profile".into(),
+        "slot" => geometry["width"]
+            .as_f64()
+            .map_or_else(|| "Mill slot".into(), |w| format!("Mill {w} mm slot")),
+        "spot" if count > 0 => format!("Spot drill {count} {holes}"),
+        "spot" => "Spot drill holes".into(),
+        "holes" => hole_group("Machine"),
+        "counterbore" => hole_group("Counterbore"),
+        "tap" | "thread" => {
+            let label = if kind == "tap" { "Tap" } else { "Thread mill" };
+            match (geometry["spec"].as_str(), count) {
+                (Some(spec), 1..) => format!("{label} {spec} × {count}"),
+                _ => format!("{label} holes"),
+            }
+        }
+        "edge_chamfer" if geometry["modeled"] == true => {
+            z("Mill modeled chamfers", &geometry["top_z"])
+        }
+        "edge_chamfer" => z(
+            match geometry["target_filter"].as_str() {
+                Some("allHoleEdges") => "Deburr hole edges",
+                Some("allOuterTopEdges") => "Deburr outside rim",
+                _ => "Chamfer and deburr edges",
+            },
+            &geometry["top_z"],
+        ),
+        _ => {
+            let words = kind.replace('_', " ");
+            let mut chars = words.chars();
+            chars.next().map_or_else(
+                || "Machining operation".into(),
+                |first| first.to_uppercase().chain(chars).collect(),
+            )
+        }
+    }
+}
+
+pub(crate) fn name_operation(operation: &mut Operation, geometry: &Value) {
+    if !operation.name.trim().is_empty()
+        && (operation.targets.is_some() || operation.geometry.is_some())
+    {
+        return;
+    }
+    let selected = match operation.kind.as_str() {
+        "parallel_finish" | "waterline_finish" | "scallop_finish" => {
+            match operation
+                .overrides
+                .get("finish_strategy")
+                .and_then(Value::as_str)
+            {
+                Some("parallel") => Some("Parallel surface finish"),
+                Some("waterline") => Some("Waterline surface finish"),
+                Some("scallop") => Some("Scallop surface finish"),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    operation.name = selected.map_or_else(|| name(&operation.kind, geometry), str::to_owned);
+}
+
+pub(crate) fn effective_cut(built: &Value) -> Value {
+    let tap_feed = built["pitch_mm"]
+        .as_f64()
+        .zip(built["spindle_rpm"].as_f64())
+        .filter(|_| built["kind"] == "tapping")
+        .map(|(pitch, rpm)| pitch * rpm);
+    let plunge = built["plunge_mm_min"]
+        .as_f64()
+        .or_else(|| built["entry_feed_mm_min"].as_f64());
+    json!({
+        "tool": built["tool"],
+        "spindle_rpm": built["spindle_rpm"],
+        "feed_mm_min": tap_feed.or_else(|| built["feed_mm_min"].as_f64()),
+        "plunge_mm_min": tap_feed.or(plunge),
+    })
+}
+
+pub(crate) fn region(
+    id: String,
+    kind: &str,
+    geometry: &Value,
+    values: &Value,
+    status: &str,
+    reason: Option<String>,
+) -> OperationRegion {
+    let effective = &values["effective"];
+    OperationRegion {
+        id,
+        name: name(kind, geometry),
+        status: status.into(),
+        reason,
+        tool: effective["tool"].as_str().map(str::to_owned),
+        spindle_rpm: effective["spindle_rpm"].as_f64(),
+        feed_mm_min: effective["feed_mm_min"].as_f64(),
+        plunge_mm_min: effective["plunge_mm_min"].as_f64(),
+        params: values["params"].as_object().cloned().unwrap_or_default(),
+    }
+}
+
+/// Preserve the existing operation-level fields only when every region agrees.
+pub(crate) fn common_calculation(regions: &[Value]) -> Option<Value> {
+    let (first, remaining) = regions.split_first()?;
+    let mut common = first.as_object()?.clone();
+    common.retain(|key, value| {
+        key == "params"
+            || remaining
+                .iter()
+                .all(|region| region.get(key) == Some(value))
+    });
+    if let Some(params) = common.get_mut("params").and_then(Value::as_object_mut) {
+        params.retain(|key, value| {
+            remaining
+                .iter()
+                .all(|region| region["params"].get(key) == Some(value))
+        });
+    }
+    Some(Value::Object(common))
+}

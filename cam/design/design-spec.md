@@ -59,10 +59,10 @@ Background and state word by state:
 | ready | green | `READY TO POST` | all ops generated, verification current, 0 unacknowledged errors |
 | ready+notes | green | `READY TO POST` + `Note` chips | notes don't block (e.g. floating tap holder) |
 | working | amber | `RE-PLANNING` / `VERIFYING 40%` | request in flight |
-| blocked | red | `NOT READY` | invalid value, op refused or blocked (no tool, unreachable), collision, gouge, or verification stale with errors |
+| blocked | red | `NOT READY` | invalid value, op refused or blocked (no tool, unreachable), collision, gouge, or confirmed unexplained excess stock awaiting review |
 Each blocker is a `button.issue` with a tag (`Fix`, `Collision`, `Gouge`, `Wait`, `Check`) and one sentence. Clicking it selects the op or field and focuses it, or jumps the simulation to the move. A right-aligned `Post G-code →` button is enabled when the state is ready. When blocked, it reads `Post anyway…`, which needs a confirm dialog listing the blockers. Post is never offered while the model is stale (pending request).
 
-**Blocking rules.** Blocking: invalid input, `refused`/`blocked` op, collision (any rapid or feed hitting fixture, vise, or clamp, or holder/shank hitting stock or fixture), gouge > tolerance, travel/rpm/feed over machine limits. Not blocking (`Note`): material left over tolerance, `uncertain` ops, tapping mode notes, long tool stickout. Notes can be **Accepted** (marked OK), which removes them from the strip.
+**Blocking rules.** Invalid input, refused or blocked operations, collisions, gouges over tolerance, and machine travel, RPM or feed violations block posting. Confirmed excess stock on the finished part blocks posting until a checked operation removes it or the user accepts it. Planned finish stock for a later finish, holding tabs, and deliberately protected keep-out material are intentional. Uncertain operations, tapping mode notes, and long tool stickout can be shown as notes. Accepted review items leave the readiness strip.
 
 ### 3.3 Job tree (left, 288px)
 **Section "Job settings"**: a definition list, always visible, one row per job-level setting, each with a link-button that opens Job setup scrolled to that section:
@@ -140,7 +140,7 @@ Opened from stepper step 1, any Job-settings link, or `J`. Right panel 800px, tw
 - Viewport: stock removal, tool and holder. Problem annotations are text labels in the view ("#1 Collision — holder × clamp C2").
 - Right panel **Simulation**: header status ("Current · checked the latest program" or "Out of date — re-running 40%"), tag `3 problems`.
   - `Colour stock by`: Deviation | Operation | Plain. The legend has text: "On size (±0.02 mm)", "Material left (> 0.02 mm) — 2 areas", "Gouge: cut into part — 1 area", "Fixture". `Tolerance` number input.
-  - **Problems** list (ordered by severity, then program order). Each item has a tag (`Collision`/`Gouge`/`Left`/`Limit`), a title, a detail line (op, line number, XYZ, what hit what), and actions: `Jump to move`, `Open op N`, a suggested fix button when one is known (`Fix: raise clearance to Z 25`, `+ Rest machining`), and `Accept (mark OK)` for non-blocking items.
+  - The **Problems** list is ordered by severity and program order. Each item shows a tag (`Collision`, `Gouge`, `Left`, or `Limit`), a title and available op, line and geometry details. Jump to the move, open its operation, or apply a suggested fix when available. Use `Accept remaining material` to review the checked stock, or `Accept (mark OK)` to review a note.
   - **Now at**: Time, Op, Line (the G-code text), Tool.
 - Dock Timeline: `▶ Play` (Space), `◀▮`/`▮▶` step move (←/→), `Speed` select, op lanes (buttons "Jump to 2 Adaptive roughing") with problem markers `#1` on lanes, scrub `input[type=range]` with label "Program position". A text line shows the current move: tool, S, F, XYZ, engagement, power, G-code line. Keys `[` and `]` jump to the previous/next problem.
 - The op tree shows problem tags on the affected ops.
@@ -257,7 +257,7 @@ POST /api/jobs/{id}/ops/reorder      {setup, order:[opIds]} → {rev}
 POST /api/jobs/{id}/suggest          {setup, keepEdited:true} → {rev, diff:{added, removed, changed}}
 POST /api/jobs/{id}/setups           {side:"bottom", fixture:"vise"} → {rev, setup}
 POST /api/jobs/{id}/verify           {} → 202; result on SSE then GET /verify
-GET  /api/jobs/{id}/verify           → {rev, current:true, problems:[{id:1, kind:"collision|gouge|left|limit", severity:"error|note",
+GET  /api/jobs/{id}/verify           → {rev, current:true, problems:[{id:1, kind:"collision|gouge|left|limit", severity:"error|warning|note", blocksPost?,
                                         op:"op-8", line:1482, moveIndex, xyz:[0,30,-6], what:"holder", with:"C2", depth:0.31,
                                         fix?{label:"Raise clearance to Z 25", patch:{op:"op-8", params:{clearance:25}}}, accepted:false}],
                                         deviationMesh:"/api/jobs/{id}/verify/stock"}

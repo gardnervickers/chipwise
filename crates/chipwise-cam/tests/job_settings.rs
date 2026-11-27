@@ -403,13 +403,38 @@ fn oversized_stock_changes_the_cut_depth_and_clearing_area() {
         "Facing removes 3 mm top; contour clears 5 mm sides"
     );
     let facing = operation(&planned, "facing");
-    assert_eq!(facing.params["totalDepth"]["value"], 3.);
+    assert_eq!(facing.params["totalDepth"]["value"], 2.8);
     assert_eq!(facing.params["totalDepth"]["source"], "calc");
+    assert_eq!(facing.params["bottom_allowance_mm"]["value"], 0.2);
+    let top = planned.plan["setups"][0]["part_bounds"]["max"][2]
+        .as_f64()
+        .unwrap();
+    let finish = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| {
+            op.enabled
+                && op.kind == "flat_finish"
+                && geometry(&planned, op)["flat_levels"][0]["z"] == top
+        })
+        .expect("automatic top finish");
+    assert_eq!(top, -3.);
+    assert!(
+        planned.programs[0]
+            .motions
+            .iter()
+            .any(|motion| motion.operation == finish.id
+                && motion.kind == MoveKind::Cut
+                && (motion.curve.end()[2] - top).abs() < 1e-6)
+    );
     let code = check_posted(&planned, "mold", "oversize-stock");
-    let stock_header = code.find("(Facing removes 3 mm top; contour clears 5 mm sides)").unwrap();
+    let stock_header = code
+        .find("(Facing removes 3 mm top; contour clears 5 mm sides)")
+        .unwrap();
     assert!(stock_header < code.find("\nG21\n").unwrap());
-    let contour = operation(&planned, "wall_finish");
-    let floor = geometry(&planned, contour)["floor_z"].as_f64().unwrap();
+    let contour = operation(&planned, "outside_profile");
+    let floor = contour.params["depth_z_mm"]["value"].as_f64().unwrap();
     assert!(
         planned
             .programs

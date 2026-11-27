@@ -51,6 +51,7 @@ pub fn posts() -> Value {
 #[path = "output/verification.rs"]
 mod verification;
 pub use verification::verification;
+pub(crate) use verification::{blocks_post, can_accept, stock_review};
 
 pub struct Posted {
     pub response: Value,
@@ -111,7 +112,7 @@ pub fn post(
         .into_iter()
         .flat_map(|report| report["problems"].as_array())
         .flatten()
-        .filter(|problem| problem["severity"] == "error" && problem["accepted"] != true)
+        .filter(|problem| blocks_post(problem))
     {
         if let Some(text) = problem["text"].as_str() {
             if !blockers.iter().any(|reason| reason.contains(text)) {

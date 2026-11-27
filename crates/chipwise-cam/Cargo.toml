@@ -20,3 +20,6 @@ serde_json.workspace = true
 sha2.workspace = true
 specify-core = { path = "../../cam/vendor/specify-core", default-features = false }
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+chipwise-gcode = { path = "../chipwise-gcode" }

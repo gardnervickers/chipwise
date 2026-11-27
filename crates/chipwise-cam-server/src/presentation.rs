@@ -9,7 +9,7 @@ use chipwise_cam::{Operation, Part, Planned, cutting};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    draft::{Draft, native_param, param_error},
+    draft::{Draft, client_param, engine_catalog, native_param, param_error},
     geometry, output,
 };
 
@@ -82,11 +82,69 @@ pub fn libraries() -> &'static Value {
                 item["kind"] = json!(kind);
                 item["description"] = json!(tool_description(tool));
                 item["fluteLength"] = tool["flute_length"].clone();
+                item["cornerRadius"] = tool["corner_radius"].clone();
+                item["pointAngle"] = tool["point_angle"].clone();
+                item["pitch"] = tool["pitch_mm"].clone();
                 item
             })
             .collect::<Vec<_>>();
-        json!({"materials":materials, "machines":machines, "tools":tools, "posts":output::posts()})
+        let operation_kinds = operation_kinds();
+        json!({"materials":materials, "machines":machines, "tools":tools, "posts":output::posts(),
+            "operationKinds":operation_kinds})
     })
+}
+
+fn operation_kinds() -> Vec<Value> {
+    engine_catalog()
+        .iter()
+        .flat_map(|native| {
+            let kind = native["id"].as_str().unwrap_or_default();
+            let choices: Vec<(&str, &str)> = match kind {
+                "holes" => vec![
+                    ("drill", "Drill"),
+                    ("peck", "Peck drill"),
+                    ("bore", "Helical bore"),
+                ],
+                "roughing" => vec![
+                    ("rough3d", "3D roughing"),
+                    ("adaptive", "Adaptive pocket"),
+                    ("pocket", "Pocket"),
+                ],
+                _ => vec![(
+                    display_kind_id(kind),
+                    native["display_name"].as_str().unwrap_or(kind),
+                )],
+            };
+            let fields = rows(&native["editable_params"])
+                .filter_map(Value::as_str)
+                .flat_map(|key| match key {
+                    "tool" => vec!["toolId"],
+                    "tabs" => vec![
+                        "holdingTabs",
+                        "tabCount",
+                        "tabWidth",
+                        "tabHeight",
+                        "tabPlacement",
+                        "tabPositions",
+                    ],
+                    _ => vec![client_param(key)],
+                })
+                .collect::<Vec<_>>();
+            choices.into_iter().map(move |(id, name)| {
+                let mut choice =
+                    json!({"id":id,"name":name,"nativeKind":kind,"editableParams":fields});
+                for (key, engine) in [
+                    ("finishStrategies", "finish_strategies"),
+                    ("strategies", "strategies"),
+                ] {
+                    if let Some(values) = native.get(engine) {
+                        choice[key] = values.clone();
+                    }
+                }
+                choice
+            })
+        })
+        .collect()
 }
 
 pub fn snapshot(
@@ -229,10 +287,16 @@ pub fn snapshot(
                     .and_then(|(family, _)| geometry::feature_kind(family))
                     .unwrap_or("feature");
                 skipped_warnings.insert(format!("{feature}: {reason}"));
+                let name = skipped["name"].as_str();
+                if let Some(name) = name {
+                    skipped_warnings.insert(format!("{name} ({feature}): {reason}"));
+                }
                 notes.push(issue(
                     kind,
-                    &labels.text(reason),
-                    json!({"feature":feature}),
+                    &labels.text(
+                        &name.map_or_else(|| reason.to_owned(), |name| format!("{name}: {reason}")),
+                    ),
+                    json!({"feature":feature,"name":name}),
                 ));
             }
             for warning in &plan.warnings {
@@ -263,9 +327,15 @@ pub fn snapshot(
             }
         }
         if let Some(verification) = verification {
+            let mut reported_stock = HashSet::new();
             for problem in
                 rows(&verification["problems"]).filter(|problem| problem["accepted"] != true)
             {
+                if let Some(review) = crate::output::stock_review(problem)
+                    && !reported_stock.insert(review)
+                {
+                    continue;
+                }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
                 let message = ["message", "text", "what"]
                     .into_iter()
@@ -279,7 +349,7 @@ pub fn snapshot(
                     target.insert("problem".into(), problem["id"].clone());
                 }
                 let finding = issue(kind, message, Value::Object(target));
-                if problem["severity"] == "error" {
+                if crate::output::blocks_post(problem) {
                     blockers.push(finding);
                 } else {
                     notes.push(finding);
@@ -398,9 +468,6 @@ fn operation_view(
     };
 
     let mut params = calculated_params(op, setup, geometry, calculated, tool);
-    if let Some(engine_params) = op.params.as_object() {
-        params.extend(engine_params.clone());
-    }
     // Tool selection already has dedicated ID, source and description fields.
     // Keeping the native tool parameter here leaks the ID into report overrides.
     params.remove("tool");
@@ -414,6 +481,7 @@ fn operation_view(
     }
     let reason = outcome["reason"].as_str();
     for (key, value) in edit.into_iter().flat_map(|edit| &edit.params) {
+        let key = client_param(key);
         let engine_key = native_param(&op.kind, key);
         let prior = params.get(key);
         let default = prior
@@ -427,6 +495,18 @@ fn operation_view(
             })
             .or_else(|| engine_key.and_then(|key| calculated.get(key)));
         let message = param_error(key, value, &draft.settings)
+            .or_else(|| {
+                if key != "floorZ" {
+                    return None;
+                }
+                let floor = value.as_f64()?;
+                let low = setup["stock"]["min"][2].as_f64()?;
+                let high = setup["stock"]["max"][2].as_f64()?;
+                (!(low..high).contains(&floor)).then(|| {
+                    "Enter a finish depth below the stock top and at or above the stock bottom."
+                        .into()
+                })
+            })
             .or_else(|| {
                 prior
                     .filter(|param| param["valid"] == false)
@@ -444,7 +524,7 @@ fn operation_view(
         let mut param = prior
             .cloned()
             .unwrap_or_else(|| parameter(Value::Null, "override", unit(key)));
-        param["value"] = value.clone();
+        param["value"] = client_param_value(key, value);
         param["source"] = json!("override");
         if let Some(default) = default {
             param["calc"] = default.clone();
@@ -458,7 +538,7 @@ fn operation_view(
                 param["suggested"] = default.clone();
             }
         }
-        params.insert(key.clone(), param);
+        params.insert(key.to_owned(), param);
     }
 
     let invalid = params.values().any(|value| value["valid"] == false);
@@ -495,6 +575,7 @@ fn operation_view(
         match outcome["status"].as_str() {
             Some("generated") => "generated",
             Some("skipped") => "skipped",
+            Some("manual") => "manual",
             Some("uncertain") => "uncertain",
             Some("noTool") => "noTool",
             Some("refused") if reason.is_some_and(missing_tool) => "noTool",
@@ -581,11 +662,27 @@ fn operation_view(
             feature
         })
         .collect::<Vec<_>>();
+    let regions = op
+        .regions
+        .iter()
+        .map(|region| {
+            let tool = region
+                .tool
+                .as_deref()
+                .and_then(|id| tool_entry(&draft.engine, id));
+            json!({"id":region.id,"name":region.name,"status":region.status,
+            "reason":region.reason.as_deref().map(|reason| labels.text(reason)),
+            "toolId":region.tool,"toolDescription":tool.map(tool_description),
+            "toolNumber":tool.and_then(|tool| tool["number"].as_u64()),
+            "rpm":region.spindle_rpm,"feed":region.feed_mm_min,"plunge":region.plunge_mm_min,
+            "params":client_params(&region.params)})
+        })
+        .collect::<Vec<_>>();
     json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time.round(),
         "targets":targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
-        "skippedFeatures":skipped_features})
+        "regions":regions, "skippedFeatures":skipped_features})
 }
 
 fn missing_tool(reason: &str) -> bool {
@@ -596,6 +693,7 @@ fn missing_tool(reason: &str) -> bool {
         "no matching tool",
         "no drill",
         "no ball mill",
+        "no finishing mill",
         "not in the tool library",
         "no chamfer mill",
         "no thread mill",
@@ -681,6 +779,12 @@ fn calculated_params(
             add("depth", &json!(depth), "calc");
         }
     }
+    if matches!(op.kind.as_str(), "tap" | "thread") {
+        add("thread", &geometry["spec"], "auto");
+    }
+    if let Some(engine_params) = op.params.as_object() {
+        params.extend(client_params(engine_params));
+    }
     for (key, field) in [
         ("clearance", "clearance_z_mm"),
         ("retract", "retract_z_mm"),
@@ -702,13 +806,72 @@ fn calculated_params(
         {
             continue;
         }
-        if let Some(raw) = native_param(&op.kind, key).and_then(|key| op.overrides.get(key)) {
+        if param["source"] != "override"
+            && let Some(raw) = native_param(&op.kind, key).and_then(|key| op.overrides.get(key))
+        {
             param["calc"] = param["value"].clone();
-            param["value"] = raw.clone();
+            param["value"] = client_param_value(key, raw);
             param["source"] = json!("override");
         }
     }
     params
+}
+
+fn client_params(tags: &Map<String, Value>) -> Map<String, Value> {
+    let mut params = Map::new();
+    for (native, tag) in tags {
+        if native == "tool" {
+            continue;
+        }
+        if native == "tabs" {
+            let tabs = &tag["value"];
+            let source = tag["source"].as_str().unwrap_or("auto");
+            params.insert(
+                "holdingTabs".into(),
+                parameter(json!(tabs.is_object()), source, ""),
+            );
+            for (key, native) in [
+                ("tabCount", "count"),
+                ("tabWidth", "width"),
+                ("tabHeight", "height"),
+                ("tabPlacement", "placement"),
+                ("tabPositions", "positions"),
+            ] {
+                if let Some(value) = tabs.get(native) {
+                    params.insert(key.into(), parameter(value.clone(), source, unit(key)));
+                }
+            }
+            if tabs.get("count").is_none()
+                && let Some(positions) = tabs["positions"].as_array()
+            {
+                params.insert(
+                    "tabCount".into(),
+                    parameter(json!(positions.len()), "calc", unit("tabCount")),
+                );
+            }
+            continue;
+        }
+        let key = client_param(native);
+        let mut tag = tag.clone();
+        for field in ["value", "calc", "suggested"] {
+            if let Some(value) = tag.get_mut(field) {
+                *value = client_param_value(key, value);
+            }
+        }
+        if tag.get("unit").is_none() {
+            tag["unit"] = json!(unit(key));
+        }
+        params.insert(key.into(), tag);
+    }
+    params
+}
+
+fn client_param_value(key: &str, value: &Value) -> Value {
+    match (key, value.as_str()) {
+        ("linking", Some("one-way")) => json!("oneWay"),
+        ("strategy", Some("raster")) => json!("zigzag"),
+        (_, _) => value.clone(),
+    }
 }
 
 fn readouts(
@@ -791,6 +954,7 @@ fn operation_times(planned: Option<&Planned>, rapid: Option<f64>) -> HashMap<&st
 fn geometry_targets(geometry: &Value) -> Value {
     let mut features = Vec::new();
     let mut faces = rows(&geometry["target_faces"])
+        .chain(rows(&geometry["faces"]))
         .filter_map(Value::as_u64)
         .map(|id| format!("face-{id}"))
         .collect::<Vec<_>>();
@@ -806,6 +970,27 @@ fn geometry_targets(geometry: &Value) -> Value {
             features.push(id);
         }
     }
+    let mut edges = rows(&geometry["edge_ids"])
+        .filter_map(Value::as_str)
+        .map(|id| format!("edge-{id}"))
+        .collect::<Vec<_>>();
+    for region in rows(&geometry["regions"]) {
+        let targets = geometry_targets(region);
+        edges.extend(
+            rows(&targets["edges"])
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+        faces.extend(
+            rows(&targets["faces"])
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
+    faces.sort_unstable();
+    faces.dedup();
+    edges.sort_unstable();
+    edges.dedup();
     let mut targets = json!({});
     if !features.is_empty() {
         targets["features"] = json!(features);
@@ -813,28 +998,38 @@ fn geometry_targets(geometry: &Value) -> Value {
     if !faces.is_empty() {
         targets["faces"] = json!(faces);
     }
+    if !edges.is_empty() {
+        targets["edges"] = json!(edges);
+    }
     targets
 }
 
 fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
-    match op.kind.as_str() {
-        "facing" => "facing",
-        "roughing" => "rough3d",
-        "parallel_finish" => "parallel",
-        "holes" => match calculated["operation_kind"].as_str() {
+    if op.kind == "holes" {
+        return match calculated["operation_kind"].as_str() {
             Some("bore") => "bore",
             Some("tapping") => "tap",
             Some("drilling") if calculated["peck_mm"].as_f64().is_some_and(|peck| peck > 0.) => {
                 "peck"
             }
             _ => "drill",
-        },
+        };
+    }
+    display_kind_id(&op.kind)
+}
+
+fn display_kind_id(kind: &str) -> &str {
+    match kind {
+        "roughing" => "rough3d",
+        "flat_finish" => "flatFinish",
+        "parallel_finish" => "parallel",
+        "waterline_finish" => "waterline",
+        "scallop_finish" => "scallop",
         "thread" => "threadMill",
-        "counterbore" => "bore",
-        "slot" => "slot",
-        "wall_finish" => "contour",
+        "wall_finish" => "wallFinish",
+        "outside_profile" => "contour",
         "edge_chamfer" => "chamfer",
-        _ => &op.kind,
+        _ => kind,
     }
 }
 
@@ -847,6 +1042,9 @@ pub(crate) fn operation_display_name(
     if let Some(name) = edit.and_then(|edit| edit.name.as_ref()) {
         return name.clone();
     }
+    if !op.name.is_empty() {
+        return op.name.clone();
+    }
     let kind = edit
         .and_then(|edit| edit.kind.as_deref())
         .unwrap_or_else(|| display_kind(op, op.calculated.as_ref().unwrap_or(&Value::Null)));
@@ -858,13 +1056,16 @@ fn operation_name(kind: &str, geometry: &Value) -> String {
         "facing" => "Face stock".into(),
         "rough3d" => "3D roughing".into(),
         "parallel" => "Parallel finish".into(),
+        "waterline" => "Waterline finish".into(),
+        "scallop" => "Scallop finish".into(),
         "contour" => "Contour: outside".into(),
+        "wallFinish" => "Finish walls".into(),
         "flatFinish" => "Flat finish".into(),
         "threadMill" => "Thread mill".into(),
         "chamfer" => "Chamfer / deburr".into(),
-        "bore" | "drill" | "peck" => {
+        "counterbore" | "bore" | "drill" | "peck" => {
             let name = match (kind, geometry["kind"].as_str()) {
-                ("bore", Some("counterbore")) => "Counterbore",
+                ("counterbore", _) | ("bore", Some("counterbore")) => "Counterbore",
                 ("bore", _) => "Helical bore",
                 _ => "Drill",
             };
@@ -891,14 +1092,16 @@ fn unit(key: &str) -> &'static str {
         "rpm" => "rpm",
         "dwell" => "s",
         "ra" => "µm",
-        "passAngle" | "angle" | "slopeMin" | "slopeMax" => "°",
+        "passAngle" | "angle" | "slopeMin" | "slopeMax" | "drillPointAngle" => "°",
         "stepoverPct" | "radialEngagementPct" => "%",
         "finishPasses" | "passes" | "springPasses" | "radialPasses" => "passes",
         "tabCount" => "tabs",
         "stickout" | "clearance" | "retract" | "lead" | "stepdown" | "stepover" | "peck"
         | "depth" | "totalDepth" | "breakthrough" | "retractR" | "leave" | "leaveWalls"
         | "leaveFloors" | "finishStepdown" | "scallopHeight" | "chamferWidth" | "tipOffset"
-        | "tabWidth" | "tabHeight" | "floorZ" | "floor_z_mm" => "mm",
+        | "tabWidth" | "tabHeight" | "floorZ" | "floor_z_mm" | "depthZ" | "pitch"
+        | "holeEntryZ" | "boreEntryZ" | "modelBoreEndZ" | "modelBoreDepth" | "modelTipLimitZ"
+        | "drillTipLength" | "drillTipZ" | "drillDepth" | "fullDiameterDepth" => "mm",
         _ => "",
     }
 }

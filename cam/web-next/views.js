@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { activeOp, allOps, button, check, choices, coolantModes, displayNumber, field, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, section, segmented, tag, time, titleCase } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, field, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, section, segmented, tag, time, titleCase } from './ui.js';
 import { jobSettings } from './setup.js';
 import { pathColor } from './viewport.js';
 
@@ -15,13 +15,13 @@ export function topBar(s) {
   const job = s.job;
   const ops = allOps(job);
   const problems = activeProblems(s);
-  const errors = problems.filter((p) => p.severity === 'error').length;
-  const notes = new Set(problems.filter((p) => p.severity !== 'error').map((p) => p.kind)).size;
+  const blockers = problems.filter(blocksPosting).length;
+  const notes = new Set(problems.filter((p) => !blocksPosting(p)).map((p) => p.kind)).size;
   const features = job?.file.featureCount ?? s.features.filter(({kind}) => kind !== 'face' && kind !== 'edge').length;
   const statuses = job ? [
     [`${nameFor(s.materials,job.settings.material)} · ${job.settings.wcs || 'G54'}`,'ok'],
     [s.planning ? 'Re-planning' : `${ops.length} ops · ${time(job.setups.reduce((sum,setup) => sum+(typeof setup.time === 'number' ? setup.time : 0),0))}`,s.planning ? 'warn' : 'ok'],
-    [s.verified ? errors || notes ? `${errors} error${errors === 1 ? '' : 's'} · ${notes} note${notes === 1 ? '' : 's'}` : 'Verified · 0 problems' : 'Out of date',errors ? 'bad' : notes || !s.verified ? 'warn' : 'ok'],
+    [s.verified ? blockers || notes ? `${blockers} blocker${blockers === 1 ? '' : 's'} · ${notes} note${notes === 1 ? '' : 's'}` : 'Verified · 0 problems' : 'Out of date',blockers ? 'bad' : notes || !s.verified ? 'warn' : 'ok'],
     [s.postBusy ? 'Posting…' : canDownload(s) ? 'Ready to download' : s.blocked ? 'Blocked' : nameFor(s.posts,job.settings.post),''],
   ] : [['Open a file',''],['Waiting',''],['Waiting',''],['Waiting','']];
   return `<strong class="brand">Chipwise</strong><div class="file"><b>${h(job?.file.name || 'CAM workbench')}</b>
@@ -75,12 +75,12 @@ export function tree(s) {
           const [status, color, words] = opState(op,s.planning);
           const violations = activeProblems(s).filter((p) => p.op === op.id);
           const meta = op.meta || [op.toolId ? operationTool(s,op) : '', op.params?.radialEngagementPct?.value != null ? `${op.params.radialEngagementPct.value}% eng.` : ''].filter(Boolean).join(' · ');
-          const edge = color === 'bad' || violations.some((p) => p.severity === 'error') ? 'bad' : color === 'warn' || violations.length ? 'warn' : color === 'info' ? 'new' : '';
+          const edge = color === 'bad' || violations.some(blocksPosting) ? 'bad' : color === 'warn' || violations.length ? 'warn' : color === 'info' ? 'new' : '';
           return `<li role="presentation"><button type="button" role="option" aria-selected="${selected}" tabindex="${selected || (selectedIndex < 0 && index === 0) ? '0' : '-1'}"
             class="op ${selected ? 'sel' : ''} ${edge} ${op.enabled === false ? 'disabled' : ''}" data-action="op" data-value="${h(op.id)}" id="tree-${h(op.id)}">
             <span class="num">${h(op.n)}</span><span class="name">${h(op.name)}</span><span class="time">${time(op.time)}</span><span class="meta">${h(meta)}</span>
             <span class="st">${tag(status,color)} ${h(words)} ${op.edited ? tag('Edited','ovr') : ''}
-              ${violations.map((p) => tag(titleCase(p.kind),p.severity === 'error' ? 'bad' : 'warn')).join('')}</span></button>
+              ${violations.map((p) => tag(titleCase(p.kind),blocksPosting(p) ? 'bad' : 'warn')).join('')}</span></button>
             ${selected ? `<div class="op-actions" aria-label="Selected operation actions">
               ${button('↑ Up','move-op',{value:-1,disabled:index === 0})}${button('↓ Down','move-op',{value:1,disabled:index === setup.ops.length-1})}
               ${button('Duplicate','duplicate')}${button(op.enabled === false ? 'Enable' : 'Disable','toggle-op')}
@@ -121,7 +121,7 @@ export function viewportControls(s) {
       ['Select similar (all hole edges)','similar','allHoleEdges'],['Select similar (all top outer edges)','similar','allOuterTopEdges']],
     features:[['+ Operation for feature…','add-op'],['Show ops using this','show-feature-ops'],['Exclude feature','exclude-features']],
   };
-  const annotation = sim && problem && s.verified ? `<div class="annot ${problem.severity === 'error' ? 'bad' : 'info'}" style="top:22%;right:8%">
+  const annotation = sim && problem && s.verified ? `<div class="annot ${blocksPosting(problem) ? 'bad' : 'info'}" style="top:22%;right:8%">
     ${button(`#${problem.id} ${titleCase(problem.kind)}${problem.what && problem.with ? ` — ${problem.what} × ${problem.with}` : ''}`,'problem',{value:problem.id,style:'link'})}</div>` : '';
   const detail = s.drawing ? 'Top view · drag a rectangle. Escape cancels. You can also type a keep-out box in Job setup.' :
     s.step === 'setup' ? 'Showing stock, fixtures and the work origin. Edit dimensions in Job setup.' : sim ? '' : s.viewportNote;

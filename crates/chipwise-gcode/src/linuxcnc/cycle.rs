@@ -13,6 +13,51 @@ pub(super) struct Cycle {
 }
 
 impl Interpreter<'_> {
+    pub(super) fn rigid_tap(&mut self, block: &Block, line: usize) -> Result<(), Problem> {
+        let [x, y, z] = block.axes();
+        if x.is_some() || y.is_some() || z.is_none() {
+            return Err(Problem::invalid("Vertical G33.1 requires Z and omits X/Y"));
+        }
+        if self.inverse_time {
+            return Err(Problem::invalid(
+                "G33.1 requires G94 in the supported subset",
+            ));
+        }
+        if self.spindle_direction != SpindleDirection::Cw || self.spindle_rpm <= 0.0 {
+            return Err(Problem::new(
+                "invalid_tapping_spindle",
+                "G33.1 requires a running clockwise spindle",
+            ));
+        }
+        let pitch = required(block.word(b'K'), "G33.1 requires K pitch")?;
+        if pitch <= 0.0 {
+            return Err(Problem::invalid("G33.1 requires positive K pitch"));
+        }
+        let at_entry = self.xyz;
+        let depth = self.target(block.axes(), false)?;
+        if depth[2] >= at_entry[2] {
+            return Err(Problem::invalid(
+                "G33.1 depth must be below its entry plane",
+            ));
+        }
+        let feed = finite(pitch * self.scale() * self.spindle_rpm)?;
+        if feed <= 0.0 {
+            return Err(Problem::new("feed_zero", "G33.1 feed must be positive"));
+        }
+        self.linear(depth, Some(feed), Some(331), line)?;
+        self.tap_spindle(SpindleDirection::Ccw, line, "G33.1");
+        self.linear(at_entry, Some(feed), Some(331), line)?;
+        self.tap_spindle(SpindleDirection::Cw, line, "G33.1");
+        self.report.diagnostics.push(Finding {
+            severity: Severity::Warning,
+            code: "tapping_reversal_overtravel".into(),
+            line: Some(line),
+            xyz: Some(depth),
+            message: "G33.1 spindle reversal overtravel requires controller and setup data.".into(),
+        });
+        Ok(())
+    }
+
     pub(super) fn run_cycle(
         &mut self,
         block: &Block,
@@ -158,10 +203,10 @@ impl Interpreter<'_> {
             match code {
                 820 => self.dwell(dwell, Some(code), line)?,
                 840 => {
-                    self.tap_spindle(SpindleDirection::Ccw, line);
+                    self.tap_spindle(SpindleDirection::Ccw, line, "G84");
                     self.dwell(dwell, Some(code), line)?;
                     self.cycle_axis(depth_axis, clear, true, code, line)?;
-                    self.tap_spindle(SpindleDirection::Cw, line);
+                    self.tap_spindle(SpindleDirection::Cw, line, "G84");
                 }
                 850 => self.cycle_axis(depth_axis, r, true, code, line)?,
                 890 => {
@@ -192,10 +237,10 @@ impl Interpreter<'_> {
         self.linear(target, feed.then_some(self.feed_mm_min), Some(code), line)
     }
 
-    fn tap_spindle(&mut self, direction: SpindleDirection, line: usize) {
+    fn tap_spindle(&mut self, direction: SpindleDirection, line: usize, code: &str) {
         self.spindle_direction = SpindleDirection::Off;
-        self.spindle_event(line, "G84");
+        self.spindle_event(line, code);
         self.spindle_direction = direction;
-        self.spindle_event(line, "G84");
+        self.spindle_event(line, code);
     }
 }

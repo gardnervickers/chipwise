@@ -24,6 +24,7 @@ pub(super) struct Header<'a> {
     tools: HashSet<u64>,
     lines: Vec<String>,
     faced: bool,
+    faced_allowance: bool,
     rough_floor: Option<f64>,
     profiled: bool,
 }
@@ -36,6 +37,7 @@ impl<'a> Header<'a> {
             tools: HashSet::new(),
             lines: Vec::new(),
             faced: false,
+            faced_allowance: false,
             rough_floor: None,
             profiled: false,
         }
@@ -63,11 +65,16 @@ impl<'a> Header<'a> {
             && values.pointer("/fixtureParams/floor_z_mm/note").is_none()
         {
             match operation {
-                Operation::Facing(op)
-                    if at_depth(op.floor_z_mm)
-                        && values["floor_z_mm"]
-                            .as_f64()
-                            .is_some_and(|floor| (floor - op.floor_z_mm).abs() < 1e-6) =>
+                Operation::Facing(op) if at_depth(op.floor_z_mm) => {
+                    if let Some(target) = values["floor_z_mm"].as_f64() {
+                        self.faced |= (target - op.floor_z_mm).abs() < 1e-6;
+                        self.faced_allowance |= op.floor_z_mm > target + 1e-6;
+                    }
+                }
+                Operation::Trace(op)
+                    if self.faced_allowance
+                        && values["finishes_stock_top"] == true
+                        && at_depth(op.depth_z_mm) =>
                 {
                     self.faced = true;
                 }
@@ -76,9 +83,10 @@ impl<'a> Header<'a> {
                     if op.boundaries == Boundaries::Outer
                         && op.tabs.is_none()
                         && at_depth(op.floor_z_mm + op.bottom_allowance_mm)
-                        && self
-                            .rough_floor
-                            .is_some_and(|floor| floor <= op.floor_z_mm + 1e-6) =>
+                        && (op.allow_breakthrough_mm > op.bottom_allowance_mm
+                            || self
+                                .rough_floor
+                                .is_some_and(|floor| floor <= op.floor_z_mm + 1e-6)) =>
                 {
                     self.profiled = true;
                 }
@@ -89,7 +97,9 @@ impl<'a> Header<'a> {
         let (Some(number), Some(rpm), Some(feed), Some(tool)) = (
             source["tool_number"].as_u64(),
             source["spindle_rpm"].as_f64(),
-            source["feed_mm_min"].as_f64(),
+            source["feed_mm_min"]
+                .as_f64()
+                .or_else(|| values["effective"]["feed_mm_min"].as_f64()),
             self.manifest
                 .tools
                 .iter()

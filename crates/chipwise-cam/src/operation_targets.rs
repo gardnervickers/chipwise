@@ -1,0 +1,398 @@
+//! Stable user operation identity and resolution against setup-local STEP geometry.
+use crate::{Job, Operation, OperationTargets, TargetFilter};
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "face" | "facing" => "facing",
+        "roughing" | "rough3d" | "adaptive" | "pocket" | "pocket_roughing" => "roughing",
+        "flat_finish" | "flatFinish" | "floor_finish" | "finish" => "flat_finish",
+        "parallel_finish" | "parallel" | "finish_3d" => "parallel_finish",
+        "waterline_finish" | "waterline" => "waterline_finish",
+        "scallop_finish" | "scallop" => "scallop_finish",
+        "wall_finish" => "wall_finish",
+        "outside_profile" | "contour" | "profile" => "outside_profile",
+        "chamfer" | "deburr" | "edge_chamfer" => "edge_chamfer",
+        "spot" | "spot_drill" => "spot",
+        "holes" | "drill" | "bore" => "holes",
+        "counterbore" => "counterbore",
+        "tap" | "tapping" => "tap",
+        "thread" | "threadMill" | "thread_mill" => "thread",
+        "slot" => "slot",
+        _ => return None,
+    })
+}
+
+impl Job {
+    /// Create an operation for a selected setup. Geometry and calculated values
+    /// are resolved from the current part the next time the job is planned.
+    pub fn add_operation(
+        &mut self,
+        kind: &str,
+        setup: &str,
+        targets: OperationTargets,
+        after: Option<&str>,
+        mut overrides: Map<String, Value>,
+    ) -> Result<String, String> {
+        let canonical =
+            canonical_kind(kind).ok_or_else(|| format!("unknown operation kind {kind}"))?;
+        if !self.setups.iter().any(|candidate| candidate.id == setup) {
+            return Err(format!("unknown setup {setup}"));
+        }
+        if kind == "adaptive" {
+            overrides.entry("strategy").or_insert(json!("adaptive"));
+        }
+        let operation = Operation {
+            kind: canonical.into(),
+            setup: setup.into(),
+            targets: Some(targets),
+            overrides,
+            ..Operation::default()
+        };
+        self.insert_operation(operation, after)
+    }
+
+    pub fn duplicate_operation(&mut self, id: &str) -> Result<String, String> {
+        let mut operation = self
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .cloned()
+            .ok_or_else(|| format!("unknown operation {id}"))?;
+        if operation.geometry.is_none() && operation.targets.is_none() {
+            if operation
+                .params
+                .get("auto_chamfer")
+                .is_some_and(|tag| tag["value"] == true)
+            {
+                operation.targets = Some(OperationTargets {
+                    filter: Some(TargetFilter::Many(vec![
+                        "allOuterTopEdges".into(),
+                        "allHoleEdges".into(),
+                    ])),
+                    ..OperationTargets::default()
+                });
+            } else {
+                operation.geometry = Some(json!({"template": id}));
+            }
+        }
+        operation.calculated = None;
+        operation.params = Value::Null;
+        operation.readouts = Value::Null;
+        operation.status = None;
+        operation.reason = None;
+        operation.regions.clear();
+        self.insert_operation(operation, Some(id))
+    }
+
+    fn insert_operation(
+        &mut self,
+        mut operation: Operation,
+        after: Option<&str>,
+    ) -> Result<String, String> {
+        let index = if let Some(id) = after {
+            self.operations
+                .iter()
+                .position(|op| op.id == id && op.setup == operation.setup)
+                .ok_or_else(|| format!("operation {id} is not in setup {}", operation.setup))?
+                + 1
+        } else {
+            self.operations.len()
+        };
+        let id = Uuid::new_v4().to_string();
+        operation.id.clone_from(&id);
+        let setup = operation.setup.clone();
+        self.operations.insert(index, operation);
+        for (index, entry) in self
+            .operations
+            .iter_mut()
+            .filter(|op| op.setup == setup)
+            .enumerate()
+        {
+            entry.order = Some(index as u32);
+        }
+        Ok(id)
+    }
+
+    pub fn reorder_operations(&mut self, setup: &str, ids: &[String]) -> Result<(), String> {
+        let local: HashSet<_> = self
+            .operations
+            .iter()
+            .filter(|op| op.setup == setup)
+            .map(|op| op.id.as_str())
+            .collect();
+        if local.len() != ids.len() || local != ids.iter().map(String::as_str).collect() {
+            return Err("reorder must name every operation in the setup exactly once".into());
+        }
+        let ranks: HashMap<_, _> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        let mut entries = Vec::new();
+        let mut slots = Vec::new();
+        for (index, entry) in self
+            .operations
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, op)| op.setup == setup)
+        {
+            let mut op = std::mem::take(entry);
+            op.order = Some(ranks[op.id.as_str()] as u32);
+            entries.push(op);
+            slots.push(index);
+        }
+        entries.sort_by_key(|op| op.order);
+        for (index, entry) in slots.into_iter().zip(entries) {
+            self.operations[index] = entry;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Value, String> {
+    if let Some(id) = operation
+        .geometry
+        .as_ref()
+        .and_then(|geometry| geometry["template"].as_str())
+    {
+        return templates
+            .iter()
+            .find(|candidate| {
+                candidate["kind"] == operation.kind
+                    && crate::operation_id(&operation.setup, &operation.kind, candidate) == id
+            })
+            .cloned()
+            .ok_or_else(|| "the duplicated operation's geometry is no longer available".into());
+    }
+    let kind = canonical_kind(&operation.kind).ok_or("unknown operation kind")?;
+    let targets = operation
+        .targets
+        .as_ref()
+        .ok_or("missing operation targets")?;
+    let source_kind = match kind {
+        "scallop_finish" | "waterline_finish" => "parallel_finish",
+        _ => kind,
+    };
+    if matches!(
+        kind,
+        "parallel_finish" | "waterline_finish" | "scallop_finish"
+    ) && !targets.faces.is_empty()
+    {
+        if targets.filter.is_some() || !targets.edges.is_empty() || !targets.features.is_empty() {
+            return Err("3D finishing face targets cannot be combined with other selectors".into());
+        }
+        let template = templates
+            .iter()
+            .find(|candidate| candidate["kind"] == "parallel_finish")
+            .or_else(|| {
+                templates
+                    .iter()
+                    .find(|candidate| candidate["kind"] == "roughing")
+            })
+            .filter(|candidate| candidate.get("refusal").is_none())
+            .ok_or("no qualified setup surface is available for the selected faces")?;
+        let mut geometry = crate::finish_scope::selected_surface(template, &targets.faces)?;
+        geometry["target_faces"] = geometry["faces"].clone();
+        geometry.as_object_mut().unwrap().remove("slope_from_deg");
+        geometry.as_object_mut().unwrap().remove("slope_to_deg");
+        return Ok(geometry);
+    }
+    let mut missing_faces: HashSet<_> = targets.faces.iter().copied().collect();
+    let mut missing_edges: HashSet<_> = targets.edges.iter().map(String::as_str).collect();
+    let mut missing_features: HashSet<_> = targets.features.iter().map(String::as_str).collect();
+    let filter = targets.filter.as_ref();
+    let no_targets = filter.is_none()
+        && missing_faces.is_empty()
+        && missing_edges.is_empty()
+        && missing_features.is_empty();
+    let mut matches = Vec::new();
+    for candidate in templates.iter().filter(|candidate| {
+        let candidate_kind = candidate["kind"].as_str().unwrap_or("");
+        (candidate_kind == source_kind
+            || matches!(
+                (source_kind, candidate_kind),
+                ("thread", "tap") | ("tap", "thread")
+            ))
+            && candidate.get("refusal").is_none()
+    }) {
+        let filter_matches = filter.is_some_and(|filter| {
+            candidate["target_filter"]
+                .as_str()
+                .is_some_and(|name| filter.contains(name))
+                || source_kind == "flat_finish"
+                    && candidate["top_face"] == true
+                    && filter.contains("allTopFaces")
+        });
+        let mut exact = OperationTargets::default();
+        for face in candidate["faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+        {
+            if targets.faces.contains(&face) {
+                missing_faces.remove(&face);
+                exact.faces.push(face);
+            }
+        }
+        for (key, asked, missing, selected) in [
+            (
+                "edge_ids",
+                &targets.edges,
+                &mut missing_edges,
+                &mut exact.edges,
+            ),
+            (
+                "features",
+                &targets.features,
+                &mut missing_features,
+                &mut exact.features,
+            ),
+        ] {
+            for id in candidate[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if asked.iter().any(|target| target == id) {
+                    missing.remove(id);
+                    selected.push(id.to_owned());
+                }
+            }
+        }
+        if candidate["target_filter"] == "edgeSelection" && exact.edges.is_empty() {
+            continue;
+        }
+        if filter_matches || no_targets {
+            matches.push(candidate.clone());
+        } else if !exact.faces.is_empty() || !exact.edges.is_empty() || !exact.features.is_empty() {
+            matches.push(select(candidate, &exact)?);
+        }
+    }
+    if !missing_faces.is_empty() || !missing_edges.is_empty() || !missing_features.is_empty() {
+        return Err("one or more selected face, edge, or feature IDs have no reachable geometry for this operation".into());
+    }
+    if matches!(
+        kind,
+        "parallel_finish" | "waterline_finish" | "scallop_finish"
+    ) {
+        // The parallel template carries the full protected mesh even if the
+        // automatic shallow pass cuts only a band of contact slopes.
+        for candidate in &mut matches {
+            let geometry = candidate.as_object_mut().expect("finish template");
+            geometry.remove("slope_from_deg");
+            geometry.remove("slope_to_deg");
+        }
+    }
+    match matches.len() {
+        0 => Err("no matching reachable geometry for these targets in this setup".into()),
+        1 => Ok(matches.remove(0)),
+        _ => Ok(json!({"regions":matches})),
+    }
+}
+
+/// Change the target of a generated operation without changing its identity.
+pub(crate) fn retarget(
+    operation: &Operation,
+    template: &Value,
+    selection: OperationTargets,
+) -> Result<Value, String> {
+    let mut scoped = Operation {
+        kind: operation.kind.clone(),
+        setup: operation.setup.clone(),
+        targets: Some(selection),
+        ..Default::default()
+    };
+    let mut templates = template["regions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![template.clone()]);
+    let surface_finish = matches!(
+        scoped.kind.as_str(),
+        "parallel_finish" | "waterline_finish" | "scallop_finish"
+    );
+    if surface_finish {
+        scoped.kind = "parallel_finish".into();
+        for candidate in &mut templates {
+            candidate["kind"] = json!("parallel_finish");
+        }
+    }
+    let mut selected = geometry(&scoped, &templates)?;
+    if surface_finish {
+        for key in ["slope_from_deg", "slope_to_deg"] {
+            if let Some(angle) = template.get(key) {
+                selected[key] = angle.clone();
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String> {
+    let mut result = candidate.clone();
+    if !targets.faces.is_empty() {
+        if let Some(levels) = result["flat_levels"].as_array_mut() {
+            for level in levels {
+                if let Some(triangles) = level["triangles_by_face"].as_array_mut() {
+                    triangles.retain(|face| {
+                        face["face"]
+                            .as_u64()
+                            .is_some_and(|id| targets.faces.contains(&id))
+                    });
+                    let selected: Vec<_> = triangles
+                        .iter()
+                        .flat_map(|face| {
+                            face["triangles"].as_array().into_iter().flatten().cloned()
+                        })
+                        .collect();
+                    level["triangles"] = json!(selected);
+                    level["faces"] = json!(targets.faces);
+                } else if level["faces"].as_array().is_some_and(|faces| {
+                    faces
+                        .iter()
+                        .any(|id| id.as_u64().is_some_and(|id| !targets.faces.contains(&id)))
+                }) {
+                    return Err("a subset of this flat level cannot be resolved safely".into());
+                }
+            }
+            result["faces"] = json!(targets.faces);
+            result["target_faces"] = json!(targets.faces);
+            result["selected_flat_faces"] = json!(true);
+        } else if candidate["faces"]
+            .as_array()
+            .is_some_and(|faces| faces.len() != targets.faces.len())
+        {
+            return Err("this operation requires its complete connected face boundary".into());
+        }
+    }
+    if !targets.features.is_empty()
+        && let (Some(features), Some(centers)) = (
+            candidate["features"].as_array(),
+            candidate["centers"].as_array(),
+        )
+    {
+        let selected: Vec<_> = features
+            .iter()
+            .zip(centers)
+            .filter(|(id, _)| {
+                id.as_str()
+                    .is_some_and(|id| targets.features.iter().any(|target| target == id))
+            })
+            .collect();
+        result["features"] = json!(selected.iter().map(|(id, _)| id).collect::<Vec<_>>());
+        result["centers"] = json!(
+            selected
+                .iter()
+                .map(|(_, center)| center)
+                .collect::<Vec<_>>()
+        );
+    }
+    if !targets.edges.is_empty() {
+        result["selected_edge_ids"] = json!(targets.edges);
+    }
+    Ok(result)
+}

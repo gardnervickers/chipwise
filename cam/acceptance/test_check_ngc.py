@@ -79,6 +79,28 @@ def test_default_output_prints_verdict_and_line_evidence(tmp_path):
     assert "line" in completed.stdout.lower()
 
 
+def test_rigid_tap_models_both_directions_without_an_f_word(tmp_path):
+    program = """\
+G21 G90 G94 G97 G92.1
+T4 M6
+G0 X0 Y0 Z2
+M3 S500 M7
+G33.1 Z-8 K0.8
+G0 Z5
+M2
+"""
+    code, report = run_checker(tmp_path, "no-coolant", program)
+    assert code == 0, report
+    result, = report["results"]
+    assert result["stats"]["max_feed_mm_min"] == 400
+    assert result["stats"]["estimated_cut_seconds"] == pytest.approx(3)
+    assert any("overtravel" in note["message"] for note in result["notes"])
+
+    code, report = run_checker(tmp_path, "no-coolant", program.replace("K0.8", "K0"))
+    assert code == 1
+    assert report["verdict"] == "FAIL"
+
+
 def test_invalid_stock_is_a_cli_failure_not_manual(tmp_path):
     completed = subprocess.run(
         [sys.executable, CHECKER, "trial.ngc", "--challenge", "clamps", "--part", "bracket",

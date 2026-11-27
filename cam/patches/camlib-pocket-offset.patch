@@ -1,0 +1,167 @@
+diff --git a/src/adaptive.rs b/src/adaptive.rs
+index 980aadc..584ba2c 100644
+--- a/src/adaptive.rs
++++ b/src/adaptive.rs
+@@ -56,6 +56,9 @@ pub struct AdaptivePocketOperation {
+ // with deny_unknown_fields would weaken or break that validation.
+ impl AdaptivePocketOperation {
+     pub(crate) fn validate_parameters(&self, r: f64) -> Result<(f64, f64, f64), String> {
++        if self.pocket.offset_coverage_margin_mm.is_some() {
++            return Err("offset_coverage_margin_mm must be omitted for adaptive clearing".into());
++        }
+         if self.pocket.max_stay_down_mm.is_some() {
+             return Err("max_stay_down_mm applies to pocket and rest pocket links; adaptive clearing relinks through its own proven-clear re-entries".into());
+         }
+diff --git a/src/operation.rs b/src/operation.rs
+index 73750cb..861810c 100644
+--- a/src/operation.rs
++++ b/src/operation.rs
+@@ -110,6 +110,7 @@ fn facing_limits(
+         .map_err(|e| format!("facing entry: {e}"))?;
+     Ok(Operation::Pocket(crate::pocket::PocketOperation {
+         max_stay_down_mm: None,
++        offset_coverage_margin_mm: None,
+         id: f.id,
+         tool: f.tool,
+         region,
+diff --git a/src/pocket.rs b/src/pocket.rs
+index c512f8f..4801ead 100644
+--- a/src/pocket.rs
++++ b/src/pocket.rs
+@@ -191,6 +191,9 @@ pub struct PocketOperation {
+     pub floor_z_mm: f64,
+     pub stepdown_mm: f64,
+     pub stepover_mm: f64,
++    /// Use offset guides with this coverage margin. Omit for raster guides.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub offset_coverage_margin_mm: Option<f64>,
+     pub feed_mm_min: f64,
+     pub plunge_mm_min: f64,
+     pub clearance_z_mm: f64,
+@@ -1043,7 +1046,11 @@ impl PocketPlan {
+         first_motion_id: u64,
+         cancel: &impl CancelSignal,
+     ) -> Result<Self, String> {
+-        Self::prepare_guides(op, assembly, stock, initial, first_motion_id, None, cancel)
++        if let Some(margin) = op.offset_coverage_margin_mm {
++            Self::prepare_offset(op, assembly, stock, initial, first_motion_id, margin, cancel)
++        } else {
++            Self::prepare_guides(op, assembly, stock, initial, first_motion_id, None, cancel)
++        }
+     }
+     pub(crate) fn prepare_guides(
+         op: PocketOperation,
+@@ -1065,7 +1072,6 @@ impl PocketPlan {
+             cancel,
+         )
+     }
+-    #[cfg(test)]
+     pub(crate) fn prepare_offset(
+         op: PocketOperation,
+         assembly: &ToolAssembly,
+diff --git a/src/roughing.rs b/src/roughing.rs
+index 139e603..3bea345 100644
+--- a/src/roughing.rs
++++ b/src/roughing.rs
+@@ -795,6 +795,7 @@ impl RoughingPlan {
+         };
+         let template = PocketOperation {
+             max_stay_down_mm: None,
++            offset_coverage_margin_mm: None,
+             limits: op.limits.clone(),
+             id: op.id.clone(),
+             tool: op.tool.clone(),
+@@ -906,6 +907,7 @@ impl RoughingPlan {
+                 };
+                 let pocket = PocketOperation {
+                     max_stay_down_mm: None,
++                    offset_coverage_margin_mm: None,
+                     limits: op.limits.clone(),
+                     id: op.id.clone(),
+                     tool: op.tool.clone(),
+diff --git a/tests/pocket.rs b/tests/pocket.rs
+index 8c0b431..e463608 100644
+--- a/tests/pocket.rs
++++ b/tests/pocket.rs
+@@ -58,6 +58,7 @@ fn stock() -> StockSpec {
+ fn operation(r: PlanarRegion) -> PocketOperation {
+     PocketOperation {
+         max_stay_down_mm: None,
++        offset_coverage_margin_mm: None,
+         limits: None,
+         id: "pocket-1".into(),
+         tool: "t1".into(),
+@@ -1089,3 +1090,49 @@ fn pocket_around_noisy_dense_island_never_enters_the_island() {
+     }
+     assert!(cuts > 10);
+ }
++
++#[test]
++fn authored_offset_coverage_margin_uses_offset_guides_with_stock() {
++    use camlib::{
++        operation::{OperationPlan, OperationReport},
++        stream::StreamManifest,
++    };
++    let manifest: StreamManifest =
++        serde_json::from_str(include_str!("../fixtures/operations/helical-pocket.json")).unwrap();
++    let mut authored = serde_json::to_value(&manifest.operations[0]).unwrap();
++    authored["stepover_mm"] = serde_json::json!(0.8);
++    let stock = Stock::new(manifest.stock.height().unwrap().clone()).unwrap();
++    let prepare = |authored: &serde_json::Value| {
++        OperationPlan::prepare_with_stock(
++            serde_json::from_value(authored.clone()).unwrap(),
++            &manifest.tools[0],
++            &stock,
++            manifest.initial_position_mm,
++            1,
++            &AtomicBool::new(false),
++        )
++    };
++    let default = prepare(&authored).unwrap();
++    let OperationReport::Pocket(default) = default.report() else {
++        panic!("expected pocket");
++    };
++    assert!(default.offset.is_none());
++
++    authored["offset_coverage_margin_mm"] = serde_json::json!(0.01);
++    let offset = prepare(&authored).unwrap();
++    let OperationReport::Pocket(offset) = offset.report() else {
++        panic!("expected pocket");
++    };
++    let report = offset.offset.as_ref().unwrap();
++    assert_eq!(report.coverage_margin_mm, 0.01);
++    assert!(report.loops > 0 && report.covered_tiles > 0);
++    assert!(offset.raster_strokes == 0);
++
++    authored["offset_coverage_margin_mm"] = serde_json::json!(0.);
++    assert!(
++        prepare(&authored)
++            .err()
++            .unwrap()
++            .contains("coverage margin")
++    );
++}
+diff --git a/tests/pocket_top.rs b/tests/pocket_top.rs
+index a54f223..ccdc3a4 100644
+--- a/tests/pocket_top.rs
++++ b/tests/pocket_top.rs
+@@ -15,6 +15,7 @@ fn fixture() -> StreamManifest {
+ fn operation(top: f64, adaptive: bool) -> Operation {
+     let pocket = PocketOperation {
+         max_stay_down_mm: None,
++        offset_coverage_margin_mm: None,
+         limits: None,
+         id: "pocket-after-facing".into(),
+         tool: "face8".into(),
+diff --git a/tests/regeneration.rs b/tests/regeneration.rs
+index a926c29..c183c29 100644
+--- a/tests/regeneration.rs
++++ b/tests/regeneration.rs
+@@ -242,6 +242,7 @@ fn zero_motion_operations_have_complete_reusable_entries() {
+     let tool = m.tools[0].id.clone();
+     m.operations = vec![Operation::Pocket(PocketOperation {
+         max_stay_down_mm: None,
++        offset_coverage_margin_mm: None,
+         limits: None,
+         id: "empty".into(),
+         tool,

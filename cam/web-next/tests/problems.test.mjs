@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { hasProblemMove, problemList } from '../ui.js';
+import { blocksPosting, hasProblemMove, problemList } from '../ui.js';
 
 test('matching findings share one summary and keep individually actionable locations', () => {
   const problems = [
@@ -34,6 +34,25 @@ test('shows a possible shank strike as uncertain with the named contact body', (
   assert.match(text,/Shank may hit stock/);
   assert.match(text,/Jump to move/);
   assert.doesNotMatch(text,/Accept \(mark OK\)/);
+});
+
+test('a material-left blocker remains actionable until accepted', () => {
+  const leftover = { id:2, kind:'left', severity:'warning', blocksPost:true, xyz:[2,3,-4] };
+  const observed = { id:1, kind:'left', severity:'note', xyz:[1,3,-4] };
+  const state = { verified:true, verification:{
+    problems:[observed,leftover],
+    problemGroups:[{id:1, severity:'warning', locations:[{problem:1},{problem:2}]}],
+  } };
+  assert.equal(blocksPosting(observed),false);
+  assert.equal(blocksPosting(leftover),true);
+  const open = problemList(state);
+  assert.match(open, /<summary>.*Blocks posting.*Material left/);
+  assert.match(open, /data-action="accept" [^>]*data-value="2"[^>]*>Accept remaining material/);
+  leftover.accepted = true;
+  assert.equal(blocksPosting(leftover),false);
+  const accepted = problemList(state);
+  assert.doesNotMatch(accepted,/Blocks posting|data-action="accept" [^>]*data-value="2"/);
+  assert.match(accepted, /Accepted/);
 });
 
 test('a problem uses a timeline move only when it belongs to the current committed operation', () => {

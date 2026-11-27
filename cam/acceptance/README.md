@@ -22,6 +22,8 @@ The interpreter tracks linear and arc motion in G17/G18/G19, G20/G21, G90/G91, i
 
 G81–G86 and G89 model basic drilling, pecking, tapping and boring travel, including R planes, sticky depth, L repeats and G98/G99 retract modes. G87/G88 require manual cycle review. G28's work-coordinate intermediate leg is modeled when supplied. G28's final leg and G53 travel need controller data. Macros, expressions, coordinate-setting commands, rotary axes, inverse-time/feed-per-revolution modes, and active cutter compensation are outside the supported subset. See the [LinuxCNC G-code reference](https://www.linuxcnc.org/docs/2.9/html/gcode/g-code.html).
 
+Vertical G33.1 uses Z and K pitch. The checker includes the nominal synchronized plunge and return at pitch times RPM. Spindle reversal overtravel requires controller and setup data.
+
 ## Challenge rules
 
 | ID | Program evidence and remaining review |

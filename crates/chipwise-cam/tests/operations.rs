@@ -1,0 +1,533 @@
+use camlib::motion::{Curve, MoveKind};
+use chipwise_cam::{Job, OperationTargets, Planned, analyse_step, plan};
+use chipwise_gcode::contract::{Limits, MachineConfig, Severity, Tolerances};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::{fs, path::Path, process::Command};
+use uuid::Uuid;
+
+const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
+const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
+const MOLD: &[u8] = include_bytes!("../../../cam/samples/mold.step");
+
+fn operation<'a>(planned: &'a Planned, kind: &str, setup: &str) -> &'a chipwise_cam::Operation {
+    planned
+        .job
+        .operations
+        .iter()
+        .find(|operation| operation.kind == kind && operation.setup == setup)
+        .unwrap_or_else(|| panic!("missing {setup} {kind}: {:?}", planned.operation_outcomes))
+}
+
+fn generated<'a>(planned: &'a Planned, kind: &str, setup: &str) -> &'a chipwise_cam::Operation {
+    let operation = operation(planned, kind, setup);
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|o| o["id"] == operation.id)
+        .unwrap();
+    assert_eq!(outcome["status"], "generated", "{outcome}");
+    operation
+}
+
+fn posted(planned: &Planned, part: &str, challenges: &[&str]) -> Vec<String> {
+    assert!(
+        planned.export.eligible,
+        "{:?}",
+        planned.export.blocking_reasons
+    );
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let post = chipwise_post::lookup("linuxcnc").unwrap();
+    let mut programs = Vec::new();
+    for setup in &planned.programs {
+        let output = post
+            .post(&setup.program, &planned.effective_post_options)
+            .unwrap();
+        let machine = MachineConfig {
+            work_offsets: [(setup.work_offset.clone(), [0.; 3])].into(),
+            initial_machine_xyz: setup.program.initial_position_mm,
+            ..Default::default()
+        };
+        let limits = Limits {
+            rpm_min: Some(setup.program.machine.min_spindle_rpm),
+            rpm_max: Some(setup.program.machine.max_spindle_rpm),
+            max_feed_mm_min: Some(setup.program.machine.max_feed_mm_min),
+            ..Default::default()
+        };
+        let report = chipwise_gcode::verify(
+            &output.text,
+            &machine,
+            &limits,
+            None,
+            &Tolerances::default(),
+        );
+        assert!(
+            report.program.program_ended,
+            "{:?}",
+            report.program.diagnostics
+        );
+        assert!(!report.program.segments.is_empty());
+        assert!(
+            !report
+                .program
+                .diagnostics
+                .iter()
+                .chain(report.findings.iter().flatten())
+                .any(|issue| issue.severity == Severity::Error),
+            "{:?} {:?}",
+            report.program.diagnostics,
+            report.findings
+        );
+
+        let file = std::env::temp_dir().join(format!("chipwise-{part}-{}.ngc", Uuid::new_v4()));
+        fs::write(&file, &output.text).unwrap();
+        let stock = &planned.plan["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|document| document["id"] == setup.setup)
+            .unwrap()["stock"];
+        let stock = ["min", "max"]
+            .into_iter()
+            .flat_map(|key| stock[key].as_array().unwrap())
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let verdicts: Vec<_> = challenges
+            .iter()
+            .map(|challenge| {
+                Command::new("python3")
+                    .arg(root.join("cam/acceptance/check_ngc.py"))
+                    .arg(&file)
+                    .args([
+                        "--part",
+                        part,
+                        "--challenge",
+                        challenge,
+                        &format!("--stock={stock}"),
+                    ])
+                    .output()
+                    .unwrap()
+            })
+            .collect();
+        fs::remove_file(&file).unwrap();
+        for (challenge, result) in challenges.iter().zip(verdicts) {
+            assert!(
+                matches!(result.status.code(), Some(0 | 2)),
+                "{part}/{challenge}\n{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        programs.push(output.text);
+    }
+    assert!(!programs.is_empty());
+    programs
+}
+
+#[test]
+fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut initial = Job::default();
+    initial.prefs.auto_chamfer = true;
+    let baseline = plan(&part, initial).unwrap();
+    let auto: Vec<_> = baseline
+        .job
+        .operations
+        .iter()
+        .filter(|op| {
+            op.params
+                .get("auto_chamfer")
+                .is_some_and(|tag| tag["source"] == "job")
+        })
+        .collect();
+    assert_eq!(auto.len(), 1);
+    let auto_id = auto[0].id.clone();
+    let region_tools = auto[0]
+        .regions
+        .iter()
+        .map(|region| {
+            assert_eq!(region.status, "generated", "{region:?}");
+            assert!(region.feed_mm_min.is_some_and(|feed| feed > 0.));
+            assert!(region.plunge_mm_min.is_some_and(|feed| feed > 0.));
+            assert!(!region.name.is_empty());
+            region.tool.as_deref().unwrap()
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(region_tools.len() > 1);
+    assert!(auto[0].calculated.as_ref().unwrap().get("tool").is_none());
+    let job_json = serde_json::to_value(&baseline.job).unwrap();
+    assert!(
+        job_json["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["name"].as_str().is_some_and(|name| !name.is_empty()))
+    );
+    assert_eq!(
+        serde_json::from_value::<Job>(job_json)
+            .unwrap()
+            .operations
+            .len(),
+        baseline.job.operations.len()
+    );
+    assert!(
+        baseline.export.eligible,
+        "{:?}",
+        baseline.export.blocking_reasons
+    );
+    for kind in [
+        "facing",
+        "roughing",
+        "flat_finish",
+        "wall_finish",
+        "spot",
+        "holes",
+        "counterbore",
+        "slot",
+        "outside_profile",
+        "edge_chamfer",
+    ] {
+        generated(&baseline, kind, "top");
+    }
+    for operation in baseline
+        .job
+        .operations
+        .iter()
+        .filter(|operation| operation.setup == "top" && operation.kind == "flat_finish")
+    {
+        assert_eq!(operation.params["cut_direction"]["value"], "climb");
+        assert_eq!(operation.params["linking"]["value"], "one-way");
+        assert!(
+            baseline.programs[0]
+                .motions
+                .iter()
+                .any(|motion| { motion.operation == operation.id && motion.kind == MoveKind::Cut })
+        );
+    }
+    assert_eq!(
+        generated(&baseline, "tap", "top").params["tap_mode"]["value"],
+        "floating_holder"
+    );
+    assert!(
+        operation(&baseline, "tap", "top")
+            .name
+            .starts_with("Tap M5")
+    );
+    let floating_programs = posted(&baseline, "bracket", &[]);
+    assert!(floating_programs[0].contains("G84 "));
+    assert!(!floating_programs[0].contains("G33.1 "));
+    let flat = operation(&baseline, "flat_finish", "top").id.clone();
+    let wall = operation(&baseline, "wall_finish", "top").id.clone();
+    let profile = operation(&baseline, "outside_profile", "top").id.clone();
+    let winding = |planned: &Planned| {
+        let mut areas = BTreeMap::new();
+        for motion in &planned.programs[0].motions {
+            let (start, end) = (motion.curve.start(), motion.curve.end());
+            if motion.operation == wall
+                && motion.kind == MoveKind::Cut
+                && (start[2] - end[2]).abs() < 1e-6
+            {
+                let z = (end[2] * 1000.).round() as i64;
+                *areas.entry(z).or_insert(0.) += start[0] * end[1] - start[1] * end[0];
+            }
+        }
+        areas
+            .into_values()
+            .filter(|area: &f64| area.abs() > 1.)
+            .collect::<Vec<_>>()
+    };
+    let climb_winding = winding(&baseline);
+    assert!(!climb_winding.is_empty());
+    let mut job = baseline.job;
+    job.machine_overrides.rigid_tap = Some(true);
+    job.prefs.auto_chamfer = false;
+    job.prefs.pocket_roughing = Some("adaptive".into());
+    job.prefs.max_engagement_pct = Some(10.);
+    // Add a user-authored multi-level deburr operation with a persistent ID.
+    let deburr = job
+        .add_operation(
+            "edge_chamfer",
+            "top",
+            serde_json::from_value(json!({"filter":["allOuterTopEdges","allHoleEdges"]})).unwrap(),
+            None,
+            serde_json::from_value(json!({"width_mm":0.5,"angle_deg":45})).unwrap(),
+        )
+        .unwrap();
+    let duplicate = job.duplicate_operation(&deburr).unwrap();
+    for operation in &mut job.operations {
+        if operation.id == flat {
+            operation.overrides.extend(serde_json::from_value::<serde_json::Map<_, _>>(json!({
+                "pattern":"parallel", "pass_angle_deg":0., "linking":"one-way", "surface_finish_ra":0.8,
+            })).unwrap());
+        }
+        if operation.id == profile {
+            operation.overrides.insert(
+                "tabs".into(),
+                json!({"count":4,"width":3,"height":1,"placement":"auto"}),
+            );
+        }
+        if operation.id == wall {
+            operation
+                .overrides
+                .insert("cut_direction".into(), json!("conventional"));
+            operation.overrides.insert("stepdown_mm".into(), json!(1.));
+        }
+        if operation.id == duplicate {
+            operation.enabled = false;
+        }
+    }
+    let mut order = job
+        .operations
+        .iter()
+        .filter(|op| op.setup == "top")
+        .map(|op| op.id.clone())
+        .collect::<Vec<_>>();
+    let deburr_index = order.iter().position(|id| *id == deburr).unwrap();
+    let duplicate_index = order.iter().position(|id| *id == duplicate).unwrap();
+    order.swap(deburr_index, duplicate_index);
+    job.reorder_operations("top", &order).unwrap();
+    order.retain(|id| *id != auto_id);
+    let variant = plan(
+        &part,
+        serde_json::from_value(serde_json::to_value(job).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        variant
+            .job
+            .operations
+            .iter()
+            .filter(|op| op.setup == "top")
+            .map(|op| op.id.clone())
+            .collect::<Vec<_>>(),
+        order
+    );
+    assert_eq!(
+        generated(&variant, "roughing", "top").params["strategy"],
+        json!({"value":"adaptive","source":"job","valid":true})
+    );
+    assert_eq!(
+        generated(&variant, "roughing", "top").params["max_engagement_pct"]["value"],
+        10.
+    );
+    assert_eq!(
+        generated(&variant, "roughing", "top").params["bottom_allowance_mm"]["value"],
+        0.2
+    );
+    let flat_op = generated(&variant, "flat_finish", "top");
+    assert_eq!(flat_op.id, flat);
+    assert_eq!(flat_op.params["stepover_mm"]["source"], "calc");
+    assert_eq!(flat_op.params["surface_finish_ra"]["value"], 0.8);
+    let stepover = flat_op.params["stepover_mm"]["value"].as_f64().unwrap();
+    assert!(
+        stepover
+            <= flat_op.calculated.as_ref().unwrap()["surface_finish"]["stepover_mm"]
+                .as_f64()
+                .unwrap()
+    );
+    assert_eq!(flat_op.params["cut_direction"]["value"], "climb");
+    let conventional_winding = winding(&variant);
+    assert!(conventional_winding.len() > 1, "{conventional_winding:?}");
+    assert!(
+        conventional_winding
+            .iter()
+            .all(|value| { value.signum() == -climb_winding[0].signum() }),
+        "climb: {climb_winding:?} / conventional: {conventional_winding:?}"
+    );
+    let rows: Vec<_> = variant.programs[0]
+        .motions
+        .iter()
+        .filter(|motion| motion.operation == flat && motion.kind == MoveKind::Cut)
+        .filter_map(|motion| match motion.curve {
+            Curve::Line { start, end } if (end[0] - start[0]).abs() > 0.01 => Some((start, end)),
+            _ => None,
+        })
+        .collect();
+    assert!(rows.len() > 1);
+    assert!(
+        rows.iter()
+            .all(|(start, end)| end[0] > start[0] && (end[1] - start[1]).abs() < 1e-6)
+    );
+    assert_eq!(
+        generated(&variant, "outside_profile", "top").params["tabs"]["value"]["count"],
+        4
+    );
+    let cut_profiles: Vec<_> = variant.programs[0]
+        .motions
+        .iter()
+        .filter(|move_| move_.operation == profile && move_.kind == MoveKind::Cut)
+        .collect();
+    let floor = cut_profiles
+        .iter()
+        .map(|move_| move_.curve.end()[2])
+        .fold(f64::INFINITY, f64::min);
+    let blank_bottom = variant.plan["setups"][0]["stock"]["min"][2]
+        .as_f64()
+        .unwrap();
+    assert!((floor - (blank_bottom - 0.2)).abs() < 1e-5);
+    assert!(
+        cut_profiles
+            .iter()
+            .any(|move_| (move_.curve.end()[2] - blank_bottom - 1.).abs() < 1e-5)
+    );
+    assert!(
+        variant
+            .operation_outcomes
+            .iter()
+            .any(|op| op["id"] == deburr && op["status"] == "generated"),
+        "{:?}",
+        variant.export.blocking_reasons
+    );
+    assert!(
+        variant
+            .operation_outcomes
+            .iter()
+            .any(|op| op["id"] == duplicate && op["status"] == "disabled")
+    );
+    assert_eq!(
+        generated(&variant, "tap", "top").params["tap_mode"]["value"],
+        "rigid"
+    );
+    let programs = posted(
+        &variant,
+        "bracket",
+        &[
+            "finish-ra",
+            "finish-pattern",
+            "chamfers",
+            "tabs",
+            "adaptive",
+        ],
+    );
+    assert!(programs.iter().any(|program| program.contains("G33.1")));
+}
+
+#[test]
+fn manifold_pockets_islands_and_holes_post_on_both_sides() {
+    let part = analyse_step(MANIFOLD).unwrap();
+    let planned = plan(&part, Job::default()).unwrap();
+    for kind in [
+        "facing",
+        "roughing",
+        "flat_finish",
+        "wall_finish",
+        "spot",
+        "holes",
+    ] {
+        generated(&planned, kind, "top");
+    }
+    for kind in ["roughing", "flat_finish", "wall_finish", "holes"] {
+        generated(&planned, kind, "bottom");
+    }
+    let roughing = generated(&planned, "roughing", "top");
+    let wall = roughing.params["thin_wall_mm"]["value"].as_f64().unwrap();
+    assert!(wall > 0. && wall < 3.5);
+    assert!(roughing.params["stepdown_mm"]["value"].as_f64().unwrap() <= 0.75 * wall);
+    let programs = posted(&planned, "manifold", &["finish-ra"]);
+    assert_eq!(programs.len(), 2);
+    assert!(programs[0].contains("G84 "));
+    assert!(!programs[0].contains("G33.1 "));
+}
+
+#[test]
+fn mold_roughing_and_freeform_finish_post() {
+    let part = analyse_step(MOLD).unwrap();
+    assert!(
+        part.analysis["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|feature| feature["family"] != "holes"),
+        "the mold's spherical recess and drafted pocket are not drillable bores"
+    );
+    let planned = plan(&part, Job::default()).unwrap();
+    for kind in [
+        "facing",
+        "roughing",
+        "parallel_finish",
+        "waterline_finish",
+        "flat_finish",
+        "outside_profile",
+    ] {
+        generated(&planned, kind, "top");
+    }
+    assert!(planned.job.operations.iter().all(|operation| !matches!(
+        operation.kind.as_str(),
+        "spot" | "holes" | "counterbore" | "tap" | "thread"
+    )));
+
+    let motions = &planned.programs[0].motions;
+    for (kind, strategy, from, to) in [
+        ("parallel_finish", "parallel", 0., 45.),
+        ("waterline_finish", "waterline", 45., 90.),
+    ] {
+        let finish = generated(&planned, kind, "top");
+        assert_eq!(finish.params["finish_strategy"]["value"], strategy);
+        assert_eq!(finish.params["slope_from_deg"]["value"], from);
+        assert_eq!(finish.params["slope_to_deg"]["value"], to);
+        assert!(
+            motions
+                .iter()
+                .any(|motion| { motion.operation == finish.id && motion.kind == MoveKind::Cut })
+        );
+    }
+
+    let geometry = planned.plan["setups"][0]["operations"].as_array().unwrap();
+    let flat_levels: Vec<_> = geometry
+        .iter()
+        .filter(|op| op["kind"] == "flat_finish")
+        .map(|op| {
+            let z = op["flat_levels"][0]["z"].as_f64().unwrap();
+            assert!(
+                motions.iter().any(|motion| {
+                    motion.operation == op["id"]
+                        && motion.kind == MoveKind::Cut
+                        && (motion.curve.end()[2] - z).abs() < 1e-6
+                }),
+                "missing flat finish cuts at Z{z}"
+            );
+            z
+        })
+        .collect();
+    // Stock-top zero puts the deck, dome cap, shoulder and pocket floor here.
+    assert_eq!(flat_levels, [-1., -5., -11., -13.]);
+    posted(&planned, "mold", &["finish-ra"]);
+
+    let mut job = planned.job;
+    for op in &mut job.operations {
+        if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish") {
+            op.enabled = false;
+        }
+    }
+    for strategy in ["parallel", "waterline", "scallop"] {
+        let mut job = job.clone();
+        let id = job
+            .add_operation(
+                strategy,
+                "top",
+                OperationTargets::default(),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        assert!(Uuid::parse_str(&id).is_ok());
+        let planned = plan(&part, job).unwrap();
+        let chosen = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        assert_eq!(chosen.params["finish_strategy"]["value"], strategy);
+        assert_eq!(chosen.params["slope_from_deg"]["value"], 0.);
+        assert_eq!(chosen.params["slope_to_deg"]["value"], 90.);
+        assert!(
+            planned.programs[0]
+                .motions
+                .iter()
+                .any(|motion| { motion.operation == id && motion.kind == MoveKind::Cut })
+        );
+        posted(&planned, "mold", &["finish-ra"]);
+    }
+}

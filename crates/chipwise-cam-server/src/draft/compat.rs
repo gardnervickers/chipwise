@@ -6,7 +6,7 @@
 
 use std::sync::OnceLock;
 
-use chipwise_cam::{Job, Operation, Origin};
+use chipwise_cam::{Job, Origin};
 use serde_json::{Value, json};
 
 fn job_shape() -> &'static Value {
@@ -20,7 +20,14 @@ pub(super) fn job_field(group: &str, field: &str) -> bool {
 
 pub(super) fn machine_field(field: &str) -> bool {
     job_field("machine_overrides", field)
-        || field == "rigidTap" && job_shape().get("rigidTap").is_some()
+        || field == "rigidTap" && (rigid_override() || job_shape().get("rigidTap").is_some())
+}
+
+fn rigid_override() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        serde_json::from_value::<Job>(json!({"machine_overrides":{"rigidTap":true}})).is_ok()
+    })
 }
 
 pub(super) fn plastic_finish() -> bool {
@@ -48,41 +55,6 @@ pub(super) fn configure_origin(origin: Origin, raw: &Value) -> Result<Origin, St
     serde_json::from_value(native).map_err(|error| format!("origin: {error}"))
 }
 
-pub(super) fn operation_targets() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| serde_json::from_value::<Operation>(json!({"targets":{}})).is_ok())
-}
-
-pub(super) fn select_authored_geometry(
-    operation: &mut Operation,
-    edit: &super::OpEdit,
-) -> Result<bool, String> {
-    let Some(targets) = &edit.targets else {
-        return Ok(false);
-    };
-    if !operation_targets() || operation.geometry.is_none() {
-        return Ok(false);
-    }
-    let mut native = serde_json::to_value(&*operation).map_err(|error| error.to_string())?;
-    native["geometry"] = Value::Null;
-    native["targets"] = targets.clone();
-    if let Some(faces) = targets["faces"].as_array() {
-        let faces = faces
-            .iter()
-            .map(|face| {
-                let id = face.as_str().unwrap_or_default();
-                id.strip_prefix("face-")
-                    .unwrap_or(id)
-                    .parse::<u64>()
-                    .map_err(|_| format!("invalid native face ID {id:?}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        native["targets"]["faces"] = json!(faces);
-    }
-    *operation = serde_json::from_value(native).map_err(|error| format!("targets: {error}"))?;
-    Ok(true)
-}
-
 pub(super) fn apply_job_settings(job: Job, settings: &Value) -> Result<Job, String> {
     let groups = [
         ("machine", "machine_overrides"),
@@ -107,8 +79,19 @@ pub(super) fn apply_job_settings(job: Job, settings: &Value) -> Result<Job, Stri
             }
         }
     }
+    if rigid_override() {
+        let overrides = native
+            .get_mut("machine_overrides")
+            .and_then(Value::as_object_mut);
+        if let Some(overrides) = overrides {
+            overrides.remove("rigidTap");
+        }
+        if let Some(value) = settings["machine"]["rigidTap"].as_bool() {
+            native["machine_overrides"]["rigidTap"] = json!(value);
+        }
+    }
     if job_shape().get("rigidTap").is_some() {
-        native["rigidTap"] = json!(settings["machine"]["rigidTap"].as_bool().unwrap_or(false));
+        native["rigidTap"] = json!(!rigid_override() && settings["machine"]["rigidTap"] == true);
     }
     serde_json::from_value(native).map_err(|error| format!("native job settings: {error}"))
 }

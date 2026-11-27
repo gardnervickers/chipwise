@@ -187,3 +187,84 @@ fn settings_patch_projects_e3_job_fields() {
     assert_eq!(prepared.prefs.plastic_finish, Some(true));
     assert!(matches!(prepared.coolant, Coolant::Auto));
 }
+
+#[test]
+fn e2_preferences_and_rigid_tapping_project_into_native_job() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.edit("settings", None, &json!({
+        "machine":{"rigidTap":true},
+        "prefs":{"pocketRoughing":"adaptive","maxEngagementPct":10,
+            "finishAllowance":{"floors":0.25},"cutDirection":"conventional","autoChamfer":true}
+    }), None, &part).unwrap();
+    let native = serde_json::to_value(draft.prepare(&part).unwrap()).unwrap();
+    assert_eq!(native["machine_overrides"]["rigidTap"], true);
+    assert_eq!(
+        native["prefs"]["finishAllowance"],
+        json!({"walls":0.3,"floors":0.25})
+    );
+    assert_eq!(native["prefs"]["pocketRoughing"], "adaptive");
+    assert_eq!(native["prefs"]["maxEngagementPct"], 10.);
+    assert_eq!(native["prefs"]["cutDirection"], "conventional");
+    assert_eq!(native["prefs"]["autoChamfer"], true);
+    assert!(draft.limitations_details().is_empty());
+    draft.engine = serde_json::from_value(native).unwrap();
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({"machine":{"rigidTap":null}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_eq!(
+        draft.prepare(&part).unwrap().machine_overrides.rigid_tap,
+        None
+    );
+}
+
+#[test]
+fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "profile".into(),
+        kind: "outside_profile".into(),
+        ..Operation::default()
+    });
+    draft
+        .edit(
+            "edit",
+            Some("profile"),
+            &json!({"params":{
+                "holdingTabs":true,"tabPlacement":"positions","tabWidth":3,"tabHeight":1,
+                "tabPositions":[[-20.,-40.],[20.,-40.]]
+            }}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(
+        native.operations[0].overrides["tabs"],
+        json!({
+            "placement":"positions","width":3,"height":1,"positions":[[-20.,-40.],[20.,-40.]]
+        })
+    );
+    assert!(draft.limitations_details().is_empty());
+    draft
+        .edit(
+            "edit",
+            Some("profile"),
+            &json!({"params":{"holdingTabs":false}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(
+        native.operations[0].overrides.get("tabs"),
+        Some(&Value::Null)
+    );
+}

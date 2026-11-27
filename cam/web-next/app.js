@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
-import { activeOp, allOps, button, check, choices, featureTargets, field, fmt, h, hasProblemMove, hint, nameFor, note, time, titleCase } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize } from './setup.js';
 import { featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
 import { activeProblems, canDownload, dock, moveOp, nowAt, postPanel, readiness, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
@@ -111,7 +111,7 @@ function reflectScene(reason) {
   const sim = s.step === 'sim';
   if (sim) updateCutter();
   const finding = sim && s.verified && s.verification?.problems?.find(({id}) => String(id) === String(s.problem));
-  viewport.showFinding(finding?.xyz,finding?.severity === 'error');
+  viewport.showFinding(finding?.xyz,Boolean(finding && blocksPosting(finding)));
   viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{ sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing });
 }
 
@@ -226,8 +226,9 @@ function objectPath(path,value) {
 }
 
 function settings(path,value) {
-  const [group,field] = path.split('.');
+  const [group,field,surface] = path.split('.');
   const before = s.job?.settings.material;
+  if (path === 'prefs.pocketRoughing' && value === '') value = null;
   const patch = objectPath(path,value);
   if (group === 'stock' && field === 'mode') {
     const size = stockSize(s.job);
@@ -235,7 +236,13 @@ function settings(path,value) {
     if (value === 'explicit') Object.assign(patch.stock,stockModelBounds(s.job));
     if (value === 'cylinder') { patch.stock.diameter = Math.max(size[0],size[1]); patch.stock.height = size[2]; }
   }
-  model.enqueue(`Change ${titleCase(path.split('.').at(-1)).toLowerCase()}`,(id) => api.settings(id,patch),{
+  const label = field === 'finishAllowance' && surface ? `finish allowance on ${surface}` : titleCase(path.split('.').at(-1)).toLowerCase();
+  model.enqueue(`Change ${label}`,(id,job) => {
+    if (field === 'finishAllowance' && surface) {
+      patch.prefs.finishAllowance = {...finishAllowances(job.settings.prefs?.finishAllowance),[surface]:value};
+    }
+    return api.settings(id,patch);
+  },{
     after:(result) => {
       if (path === 'material') {
         const entry = s.materials.find((material) => material.id === value);
@@ -306,8 +313,12 @@ function openTargets(edit) {
   const op = activeOp(s);
   const draft = structuredClone(edit && op ? op.targets || {} : s.selected);
   if (draft.filter) {
-    for (const feature of s.features.filter((feature) => matchesFilter(feature,draft.filter))) {
-      (draft[featureTargets(feature)] ||= []).push(feature.id);
+    const selectedFilters = targetFilters(draft.filter);
+    for (const feature of s.features.filter((feature) => selectedFilters.some((filter) => matchesFilter(feature,filter)))) {
+      const category = featureTargets(feature);
+      const ids = new Set(draft[category]);
+      ids.add(feature.id);
+      draft[category] = [...ids];
     }
     delete draft.filter;
   }
@@ -406,7 +417,7 @@ function tabPosition(update) {
     const op = allOps(job).find((entry) => entry.id === id);
     const positions = structuredClone(op.params?.tabPositions?.value || []);
     update(positions);
-    return api.editOp(jobId,id,{params:{tabPositions:positions}});
+    return api.editOp(jobId,id,{params:{tabPositions:positions},reset:['tabCount']});
   });
 }
 
@@ -817,7 +828,11 @@ const actions = {
       model.enqueue(problem.fix.label,(id) => api.addOp(id,problem.fix.patch));
     }
   },
-  accept:(value) => model.enqueue('Accept verification note',(id) => api.accept(id,value),{affectsGeometry:false}),
+  accept:(value) => {
+    const problem = activeProblems(s).find((p) => String(p.id) === value);
+    model.enqueue(problem?.blocksPost ? 'Accept remaining material' : 'Accept verification note',
+      (id) => api.accept(id,value),{affectsGeometry:false});
+  },
   dock:() => { s.dockClosed = !s.dockClosed; render(); },
   tab:(tab) => { s.tab = tab; s.dockClosed = false; render(); },
   'dismiss-note':() => { s.viewportNote = ''; render(); },
@@ -900,7 +915,13 @@ function handleBinding(el, typing = false) {
       return api.settings(id,{stock:{[first]:bound}});
     });
   } else if (type === 'op') editOp(first,{[second]:value},`Change ${second === 'toolId' ? 'tool' : 'operation name'}`);
-  else if (type === 'param') editOp(first,{params:{[second]:value}},`Change ${titleCase(second).toLowerCase()}`);
+  else if (type === 'param') {
+    if (second === 'finishStrategy' && value === '') editOp(first,{reset:[second]},'Reset finish strategy');
+    else {
+      const reset = second === 'tabPlacement' && value !== 'auto' ? ['tabCount'] : undefined;
+      editOp(first,{params:{[second]:value},reset},`Change ${titleCase(second).toLowerCase()}`);
+    }
+  }
   else if (type === 'tab') tabPosition((positions) => { positions[Number(first)][Number(second)] = value; });
   else if (type === 'vise') mutateFixtures('Change vise',(fixtures) => { fixtures.vise = {...fixtures.vise,[first]:value}; });
   else if (type === 'fixture') mutateFixtures(`Edit fixture ${first}`,(fixtures) => {
@@ -942,18 +963,22 @@ function handleBinding(el, typing = false) {
     return api.settings(id,{tools:{allowed:[...ids]}});
   });
   else if (type === 'chamfer') {
-    const op = activeOp(s);
-    const targets = structuredClone(op.targets || {});
-    const edgesFor = (filter) => s.features.filter((f) => matchesFilter(f,filter)).map(({id}) => id);
-    const ids = new Set([...(targets.edges || []),...edgesFor(targets.filter)]);
-    const matches = edgesFor(first);
-    if (!matches.length && value) targets.filter = first;
-    else {
-      delete targets.filter;
-      for (const id of matches) { if (value) ids.add(id); else ids.delete(id); }
-    }
-    targets.edges = [...ids];
-    editOp(op.id,{targets},'Change chamfer edges');
+    const opId = s.op;
+    model.enqueue('Change chamfer edges',(id,job) => {
+      const op = allOps(job).find((op) => op.id === opId);
+      const targets = structuredClone(op.targets || {});
+      const selected = new Set(targetFilters(targets.filter));
+      if (value) selected.add(first);
+      else {
+        selected.delete(first);
+        const excluded = new Set(s.features.filter((f) => matchesFilter(f,first)).map(({id}) => id));
+        if (targets.edges) targets.edges = targets.edges.filter((id) => !excluded.has(id));
+      }
+      const filters = [...selected];
+      if (filters.length) targets.filter = filters.length === 1 ? filters[0] : filters;
+      else delete targets.filter;
+      return api.editOp(id,opId,{targets});
+    });
   } else if (type === 'corner-depth') byId('corner-depth-fields').hidden = value === 'all';
   else if (type === 'post' || type === 'post-option') {
     const options = type === 'post' ? s.postOptions : s.postOptions.options;
