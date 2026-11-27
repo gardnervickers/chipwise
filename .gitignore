@@ -12,8 +12,9 @@ nix-runtime*
 
 .direnv/
 
-# Reproducible upstream source and generated browser bundles.
+# Materialized native CAM dependencies. Browser dependencies are checked in.
 vendor/
+!/cam/web/vendor/
 target/
 target-threaded/
 site/
