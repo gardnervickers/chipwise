@@ -289,6 +289,67 @@ def test_unknown_starting_xy_requires_review_of_rapid_at_clamp_height(tmp_path):
     assert get_check(report, "clamps")["lines"] == [3]
 
 
+@pytest.mark.parametrize("approach, collision_line", [
+    ("G0 X20 Y-40\nG0 Z10", None),
+    ("G0 X20 Y-40 Z25", None),
+    ("G0 X0 Y-40\nG0 Z-1", 7),
+    ("G0 X20 Y-40\nG0 Z10\nG0 X-20", 8),
+])
+def test_clamp_clearance_after_z_only_g28(tmp_path, approach, collision_line):
+    program = (
+        "G21 G90\nG0 X-20 Y-40 Z10\nG91 G28 Z0\nG90\nT1 M6\n"
+        f"{approach}\nM30\n"
+    )
+    code, report = run_checker(tmp_path, "clamps", program)
+
+    clamps = get_check(report, "clamps")
+    if collision_line is None:
+        assert code == 0, report
+        assert clamps["status"] == "PASS"
+    else:
+        assert code == 1, report
+        assert clamps["status"] == "FAIL"
+        assert clamps["lines"] == [collision_line]
+    machine_moves = get_check(report, "machine-moves")
+    assert machine_moves["status"] == "PASS"
+    assert machine_moves["lines"] == [3]
+
+
+@pytest.mark.parametrize("approach", ["G0 X20 Y-40 Z10", "G91 G0 X40 Z-1"])
+def test_clamp_clearance_requires_numeric_g28_height_for_unresolved_approach(tmp_path, approach):
+    code, report = run_checker(tmp_path, "clamps", f"""\
+        G21 G90
+        G0 X-20 Y-40 Z10
+        G91 G28 Z0
+        G90
+        {approach}
+        M30
+    """)
+
+    assert code == 2, report
+    clamps = get_check(report, "clamps")
+    assert clamps["status"] == "MANUAL"
+    assert clamps["lines"] == [5]
+
+
+@pytest.mark.parametrize("retract", ["G91 G28 X0 Y0", "G53 G0 Z0"])
+def test_clamp_clearance_requires_review_after_unresolved_machine_move(tmp_path, retract):
+    code, report = run_checker(tmp_path, "clamps", f"""\
+        G21 G90
+        G0 X-20 Y-40 Z10
+        {retract}
+        G90
+        G0 X20 Y-40
+        G0 Z10
+        M30
+    """)
+
+    assert code == 2, report
+    clamps = get_check(report, "clamps")
+    assert clamps["status"] == "MANUAL"
+    assert 3 in clamps["lines"]
+
+
 def test_inch_output_uses_modal_feed_and_incremental_motion(tmp_path):
     code, report = run_checker(tmp_path, "inch-output", """\
         G20

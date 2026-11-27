@@ -32,6 +32,7 @@ PARTS = {
     "mold": ((-55, -40, 0), (55, 40, 35)),
 }
 UNKNOWN = (None, None, None)
+ABOVE_FIXTURES = math.inf  # Symbolic Z for the commissioned G28 retract position.
 EPS = 1e-8
 ARC_TOLERANCE = 0.01  # Target chord error in mm.
 MAX_EXPANSION = 100_000
@@ -222,7 +223,8 @@ class Program:
     def target(self, words):
         return tuple(
             current if axis not in words else (
-                None if current is None else current + words[axis] * self.scale
+                current if words[axis] == 0 else
+                None if current in (None, ABOVE_FIXTURES) else current + words[axis] * self.scale
             ) if self.incremental else words[axis] * self.scale
             for axis, current in zip(AXES, self.position)
         )
@@ -240,16 +242,31 @@ class Program:
 
     def leg(self, line, target, rapid, code):
         if self.position != target or None in target:
-            length = None if None in self.position or None in target else math.dist(self.position, target)
+            start = self.position
+            if None in start or None in target:
+                length = None
+            elif start[2] == target[2] == ABOVE_FIXTURES:
+                length = math.dist(start[:2], target[:2])
+            elif ABOVE_FIXTURES in (start[2], target[2]):
+                length = None
+            else:
+                length = math.dist(start, target)
             self.record(line, code, rapid, (self.position, target), length)
         self.position = target
 
     def machine_move(self, line, axes, code, label):
-        self.record(line, code, code == 0, (), None, label)
-        message = (f"{label} machine-coordinate path needs controller positions"
-                   if label in ("G28", "G53") else label)
+        if label == "G28" and axes == {"Z"}:
+            target = (*self.position[:2], ABOVE_FIXTURES)
+            points = (self.position, target)
+            message = "Z-only G28 assumes stored Z clears stock and fixtures. Confirm at the controller."
+        else:
+            target = tuple(None if axis in axes else value for axis, value in zip(AXES, self.position))
+            points = ()
+            message = (f"{label} machine-coordinate path needs controller positions"
+                       if label in ("G28", "G53") else label)
+        self.record(line, code, code == 0, points, None, label)
         self.notes.append((line, message))
-        self.position = tuple(None if axis in axes else value for axis, value in zip(AXES, self.position))
+        self.position = target
 
     def drill(self, line, words):
         u, v, w = PLANES[self.plane]
@@ -279,7 +296,7 @@ class Program:
         r, depth = self.cycle["R"], self.cycle[depth_axis]
         initial = self.cycle_initial
         if self.incremental:
-            if initial is None:
+            if initial in (None, ABOVE_FIXTURES):
                 raise ValueError("incremental cycle needs a known initial retract-axis position")
             r += initial
             depth += r
@@ -324,7 +341,7 @@ class Program:
             raise ValueError("G33.1 requires a clockwise spindle (M3) and positive S")
         entry = self.position
         depth = self.target(words)
-        if entry[2] is None or depth[2] is None or depth[2] >= entry[2]:
+        if entry[2] in (None, ABOVE_FIXTURES) or depth[2] is None or depth[2] >= entry[2]:
             raise ValueError("G33.1 requires a known entry height above its depth")
         feed = self.rpm * words["K"] * self.scale
         if feed <= 0 or not math.isfinite(feed):
@@ -482,8 +499,9 @@ class Program:
             raise ValueError("invalid or missing I/J/K for active arc plane/distance mode")
         turns = count(words.get("P", 1), "arc P")
         target = self.target(words)
-        if any(point[axis] is None for point in (self.position, target) for axis in (u, v)):
-            self.notes.append((line, "arc start/end unknown after startup or frame change"))
+        if (ABOVE_FIXTURES in (self.position[2], target[2]) or
+                any(point[axis] is None for point in (self.position, target) for axis in (u, v))):
+            self.notes.append((line, "arc start/end needs numeric coordinates"))
             points, length = (target,), None
         else:
             points, length = arc_points(
@@ -553,24 +571,51 @@ def intersects(start, end, box):
     return True
 
 
+def clearance_contact(start, end, box):
+    """Test a straight move with symbolic G28 Z. None means contact is unresolved."""
+    low, high = box
+    if all(z is not None and z > high[2] for z in (start[2], end[2])):
+        return False
+    if None in start[:2] or None in end[:2]:
+        return None
+    if not intersects(start[:2], end[:2], (low[:2], high[:2])):
+        return False
+    # A vertical move reaches the entire Z interval. A diagonal's height at
+    # a given XY point depends on the controller's actual starting height.
+    if start[:2] == end[:2] and start[2] is not None and end[2] is not None:
+        return True
+    return None
+
+
 def touches(motion, box):
     points = motion.points
     for point in points:
         if all(value is not None and low <= value <= high
                for value, low, high in zip(point, *box)):
             return True
-    return any(None not in a and None not in b and intersects(a, b, box)
-               for a, b in zip(points, points[1:]))
+    return any(
+        clearance_contact(a, b, box) is True if ABOVE_FIXTURES in (a[2], b[2]) else
+        None not in a and None not in b and intersects(a, b, box)
+        for a, b in zip(points, points[1:])
+    )
 
 
 def geometry(program, boxes, name, feed_only=()):
     # A stock box describes one work frame. The file does not supply other frames' offsets.
     frame = next((move.wcs for move in program.motions if not move.machine), None)
-    moves = [move for move in program.motions if not move.machine and move.wcs == frame]
-    unknown = [move.line for move in program.motions if move.machine or move.wcs != frame]
+    moves = [move for move in program.motions if (not move.machine or move.points) and move.wcs == frame]
+    unknown = [move.line for move in program.motions if (move.machine and not move.points) or move.wcs != frame]
     known_position = False
     for move in moves:
-        if move.length is None and (known_position or not move.rapid):
+        if len(move.points) == 2 and any(point[2] == ABOVE_FIXTURES for point in move.points):
+            start, end = move.points
+            # The controller review covers the initial machine retract from an unknown pose.
+            initial_retract = move.machine and not known_position and start[2] is None
+            checked_boxes = boxes if move.rapid else [*boxes, *feed_only]
+            if not initial_retract and any(clearance_contact(start, end, box) is None
+                                           for _, box in checked_boxes):
+                unknown.append(move.line)
+        elif move.length is None and (known_position or not move.rapid):
             unknown.append(move.line)
         elif move.length is None and len(move.points) == 2:
             start, end = move.points
