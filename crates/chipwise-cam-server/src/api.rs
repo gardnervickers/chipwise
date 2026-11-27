@@ -1,10 +1,15 @@
 //! Design section 8 HTTP routing and transport.
 
-use std::{convert::Infallible, io, path::PathBuf, sync::Arc};
+use std::{
+    convert::Infallible,
+    io::{self, Write},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use axum::{
     Json, Router,
-    body::to_bytes,
+    body::{Body, Bytes, to_bytes},
     extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
@@ -18,7 +23,7 @@ use futures_util::stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use crate::{
     ApiError, JsonInput, check_filename,
@@ -321,32 +326,107 @@ async fn toolpaths(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     Query(query): Query<PathsQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let (planned, snapshot, posted) = {
+    let (planned, setups, posted) = {
         let state = job.lock()?;
-        (
-            state.require_plan()?,
-            state.snapshot(&id),
-            state
-                .latest_post
-                .as_deref()
-                .and_then(|key| state.saved_post(key))
-                .cloned(),
-        )
+        let planned = state.require_plan()?;
+        let selected =
+            geometry::toolpath_selection(query.ops.as_deref()).map_err(ApiError::invalid)?;
+        let mut number = 0;
+        let setups = state
+            .draft
+            .engine
+            .setups
+            .iter()
+            .map(|setup| {
+                let operations = state
+                    .draft
+                    .ordered_operations(&setup.id)
+                    .into_iter()
+                    .filter_map(|op| {
+                        number += 1;
+                        selected
+                            .as_ref()
+                            .is_none_or(|ops| ops.contains(&number))
+                            .then(|| op.id.clone())
+                    })
+                    .collect::<Vec<_>>();
+                (setup.id.clone(), operations)
+            })
+            .collect::<Vec<_>>();
+        (planned, setups, state.latest_post().cloned())
     };
-    let response = tokio::task::spawn_blocking(move || {
-        geometry::toolpaths(
+    let body = toolpath_body(move |writer| {
+        geometry::write_toolpaths(
+            writer,
             &planned,
-            &snapshot,
-            query.ops.as_deref(),
+            &setups,
             posted.as_ref().map(|post| &post.line_maps),
         )
-    })
-    .await
-    .map_err(ApiError::internal)?
-    .map_err(ApiError::invalid)?;
-    Ok(Json(response))
+    });
+    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
+const TOOLPATH_CHUNK_BYTES: usize = 64 * 1024;
+
+struct ToolpathChunkSink(mpsc::Sender<io::Result<Bytes>>);
+
+impl Write for ToolpathChunkSink {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let len = bytes.len().min(TOOLPATH_CHUNK_BYTES);
+        self.0
+            .blocking_send(Ok(Bytes::copy_from_slice(&bytes[..len])))
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn toolpath_body(
+    write: impl FnOnce(&mut io::BufWriter<ToolpathChunkSink>) -> io::Result<()> + Send + 'static,
+) -> Body {
+    let (sender, receiver) = mpsc::channel(4);
+    tokio::task::spawn_blocking(move || {
+        let mut writer =
+            io::BufWriter::with_capacity(TOOLPATH_CHUNK_BYTES, ToolpathChunkSink(sender));
+        if let Err(error) = write(&mut writer).and_then(|()| writer.flush()) {
+            // Don't flush JSON buffered after the failure.
+            let (sink, _) = writer.into_parts();
+            let _ = sink.0.blocking_send(Err(error));
+        }
+    });
+    Body::from_stream(stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|chunk| (chunk, receiver))
+    }))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn toolpath_json_is_streamed_in_bounded_chunks() {
+    use axum::body::HttpBody;
+    use std::{future::poll_fn, pin::Pin};
+
+    let payload = "a".repeat(3 * TOOLPATH_CHUNK_BYTES);
+    let expected = payload.clone();
+    let mut body = toolpath_body(move |writer| {
+        serde_json::to_writer(writer, &json!({"ops":[{"segments":payload}]}))?;
+        Ok(())
+    });
+    let mut received = Vec::new();
+    let mut count = 0;
+    while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let data = frame.unwrap().into_data().unwrap();
+        assert!(data.len() <= TOOLPATH_CHUNK_BYTES);
+        received.extend_from_slice(&data);
+        count += 1;
+    }
+    assert!(count >= 4);
+    let decoded: Value = serde_json::from_slice(&received).unwrap();
+    assert_eq!(decoded["ops"][0]["segments"], expected);
 }
 
 fn expected(headers: &HeaderMap, body: &mut Value) -> Result<Option<u64>, ApiError> {

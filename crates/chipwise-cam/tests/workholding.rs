@@ -20,10 +20,10 @@ fn vise_defaults_limit_side_cutting_unless_grip_is_disabled() {
         let bottom = setup["stock"]["min"][2].as_f64().unwrap();
         let top = setup["stock"]["max"][2].as_f64().unwrap();
         let grip = f64::max(6., (top - bottom) * 0.15);
-        let limit = bottom + grip;
+        let limit = bottom + grip + 1.;
         assert_eq!(
             setup["vise"],
-            json!({"gripDepth":grip,"jawWidth":150.,"axis":"X","jawThickness":15.})
+            json!({"gripDepth":grip,"jawWidth":150.,"axis":"X","jawThickness":15.,"clearance":1.})
         );
         assert_eq!(setup["vise_lowest_side_z"]["value"], limit);
         let deepest_side_move = |planned: &Planned| {
@@ -55,6 +55,46 @@ fn vise_defaults_limit_side_cutting_unless_grip_is_disabled() {
                 .iter()
                 .any(|note| note.contains("depth limited by vise"))
         );
+
+        if name == "bracket" {
+            let mut edited = checked.job.clone();
+            edited.fixtures =
+                serde_json::from_value(json!({"vise":{"gripDepth":grip,"clearance":2.5}})).unwrap();
+            let rough = edited
+                .operations
+                .iter_mut()
+                .find(|op| op.kind == "roughing")
+                .unwrap();
+            let rough_id = rough.id.clone();
+            let floor = bottom + grip + 3.5;
+            rough.overrides.insert("floor_z_mm".into(), json!(floor));
+            let custom = planner.plan_preview(&part, edited).unwrap();
+            assert_eq!(
+                custom.plan["setups"][0]["vise_lowest_side_z"]["value"],
+                bottom + grip + 2.5
+            );
+            let rough = custom
+                .job
+                .operations
+                .iter()
+                .find(|op| op.id == rough_id)
+                .unwrap();
+            assert_eq!(rough.params["floor_z_mm"]["source"], "override");
+            assert_eq!(rough.params["floor_z_mm"]["value"], floor);
+            let cuts: Vec<_> = custom
+                .programs
+                .iter()
+                .flat_map(|program| &program.motions)
+                .filter(|motion| {
+                    motion.operation == rough_id && motion.kind == camlib::motion::MoveKind::Cut
+                })
+                .collect();
+            assert!(!cuts.is_empty());
+            assert!(
+                cuts.iter()
+                    .all(|motion| motion.curve.start()[2].min(motion.curve.end()[2]) >= floor)
+            );
+        }
 
         job.fixtures = serde_json::from_value(json!({"vise":{"gripDepth":0.}})).unwrap();
         let zero = planner.plan_preview(&part, job.clone()).unwrap();

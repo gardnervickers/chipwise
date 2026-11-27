@@ -250,25 +250,33 @@ pub(crate) fn roughing(
         &prefs["pocketRoughing"],
         json!("automatic"),
     );
-    settings.resolve(
-        "max_engagement_pct",
-        wanted,
-        &prefs["maxEngagementPct"],
-        json!(50.),
-    );
     let strategy = enum_value(
         &settings.values["strategy"],
         "strategy",
         &["automatic", "raster", "adaptive", "offset", "zigzag"],
-    )?;
+    )?
+    .to_owned();
+    let adaptive = strategy == "adaptive";
+    settings.resolve(
+        "max_engagement_pct",
+        wanted,
+        &prefs["maxEngagementPct"],
+        json!(if adaptive { 15. } else { 50. }),
+    );
     let diameter = tool["diameter"].as_f64().ok_or("tool needs a diameter")?;
     let cap = diameter * engagement_percent(&settings.values["max_engagement_pct"])? / 100.;
+    // The native adaptive engagement angle must stay within 170 degrees.
+    let cap = if adaptive {
+        cap.min(diameter / 2. * (1. - 85_f64.to_radians().cos()))
+    } else {
+        cap
+    };
     let climb = settings.values["cut_direction"] == "climb";
     if kind == "roughing" {
         built["clockwise"] = json!(climb);
-        built["clearing"] = match strategy {
+        built["clearing"] = match strategy.as_str() {
             "adaptive" => json!({
-                "kind":"adaptive", "max_radial_engagement_mm":cap.min(diameter / 2.),
+                "kind":"adaptive", "max_radial_engagement_mm":cap,
                 "boundary_tolerance_mm":0.02,
             }),
             "offset" => json!({"kind":"offset", "stepover_mm":cap.min(diameter / 2.)}),
@@ -276,12 +284,9 @@ pub(crate) fn roughing(
                 json!({"kind":"raster", "stepover_mm":cap.min(diameter / 2.), "routing":"economical"})
             }
         };
-    } else if strategy == "adaptive" {
-        let angle = (2. * (1. - cap.min(diameter / 2.) / (diameter / 2.)).acos())
-            .to_degrees()
-            .min(170.);
+    } else if adaptive {
         built["kind"] = json!("adaptive_pocket");
-        built["max_engagement_deg"] = json!(angle);
+        built["max_engagement_deg"] = json!(adaptive_angle(cap, diameter));
         built["boundary_tolerance_mm"] = json!(0.02);
         built["clockwise"] = json!(climb);
     } else {
@@ -291,6 +296,12 @@ pub(crate) fn roughing(
         }
     }
     Ok(Some(cap))
+}
+
+pub(crate) fn adaptive_angle(width: f64, diameter: f64) -> f64 {
+    (2. * (1. - width / (diameter / 2.)).acos())
+        .to_degrees()
+        .min(170.)
 }
 
 pub(crate) fn apply_ra(

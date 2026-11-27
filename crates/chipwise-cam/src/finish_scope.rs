@@ -1,7 +1,7 @@
 //! Face selection for 3D finishing. The full part stays in the drop-cutter
 //! model, and the native containment check bounds the cutter's XY footprint.
 use camlib::{
-    planar::{ConstructionOptions, PlanarRegion},
+    planar::{Boundary, Component, ConstructionOptions, PlanarRegion},
     roughing::PreparedRoughingTarget,
     surface::SurfaceMesh,
 };
@@ -159,4 +159,73 @@ pub(crate) fn cutter_fits(region: &PlanarRegion, radius: f64) -> Result<(), Stri
         return Err("cutter footprint cannot fit inside the selected 3D finishing faces".into());
     }
     Ok(())
+}
+
+/// Group adjacent form faces in envelopes with room for side contact with the
+/// ball. A projected STEP seam can touch itself in XY, so the automatic path
+/// uses bounds for each group and leaves drop height to the full part mesh.
+pub(crate) fn automatic_boundary(op: &Value, radius: f64) -> Result<Option<PlanarRegion>, String> {
+    let Some(faces) = op["target_faces"]
+        .as_array()
+        .filter(|faces| !faces.is_empty())
+    else {
+        return Ok(None);
+    };
+    let positions = op["positions"]
+        .as_array()
+        .ok_or("missing finish positions")?;
+    let indices = op["indices"].as_array().ok_or("missing finish indices")?;
+    let margin = 2. * radius + crate::job::num(op, "surface_error_mm")? + 0.02;
+    let mut envelopes: Vec<[[f64; 2]; 2]> = Vec::new();
+    for face in faces.iter().filter_map(Value::as_u64) {
+        let range = &op["face_ranges"][face as usize];
+        let Some((start, count)) = range[0].as_u64().zip(range[1].as_u64()) else {
+            continue;
+        };
+        let points = indices
+            .get((3 * start) as usize..(3 * (start + count)) as usize)
+            .ok_or("invalid finish index range")?;
+        if points.is_empty() {
+            continue;
+        }
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for vertex in points {
+            let offset = 3 * vertex.as_u64().ok_or("invalid finish triangle index")? as usize;
+            for axis in 0..2 {
+                let n = positions
+                    .get(offset + axis)
+                    .and_then(Value::as_f64)
+                    .ok_or("invalid finish vertex")?;
+                lo[axis] = lo[axis].min(n - margin);
+                hi[axis] = hi[axis].max(n + margin);
+            }
+        }
+        while let Some(index) = envelopes.iter().position(|[a, b]| {
+            (0..2).all(|axis| lo[axis] <= b[axis] + 0.001 && hi[axis] >= a[axis] - 0.001)
+        }) {
+            let [a, b] = envelopes.remove(index);
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(a[axis]);
+                hi[axis] = hi[axis].max(b[axis]);
+            }
+        }
+        envelopes.push([lo, hi]);
+    }
+    Ok(Some(PlanarRegion {
+        version: 1,
+        units: "mm".into(),
+        name: "Sculpted features".into(),
+        boundary_error_mm: 0.,
+        source: Value::Null,
+        components: envelopes
+            .into_iter()
+            .map(|[[x0, y0], [x1, y1]]| Component {
+                outer: Boundary {
+                    vertices: vec![[x0, y0, 0.], [x1, y0, 0.], [x1, y1, 0.], [x0, y1, 0.]],
+                },
+                holes: vec![],
+            })
+            .collect(),
+    }))
 }

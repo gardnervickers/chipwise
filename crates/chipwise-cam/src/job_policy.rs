@@ -83,6 +83,27 @@ pub(crate) fn reaches(tool: &Value, depth: f64) -> bool {
     number(tool, "stickout") + 1e-7 >= depth + holder_clearance(tool, depth)
 }
 
+pub(crate) fn milling_floor(tool: &Value, stock_top: f64) -> Result<f64, String> {
+    let reach = crate::job::num(tool, "flute_length")?.min(crate::job::num(tool, "stickout")? - 1.);
+    // Keep native construction and the post clear of the flute shoulder.
+    Ok(stock_top - reach + 0.01)
+}
+
+pub(crate) fn floor_override(
+    wanted: &Value,
+    default: f64,
+    low: f64,
+    high: f64,
+) -> Result<f64, String> {
+    match wanted.get("floor_z_mm") {
+        None => Ok(default),
+        Some(value) => value
+            .as_f64()
+            .filter(|z| (low..high).contains(z))
+            .ok_or_else(|| format!("floor_z_mm must be at or above Z {low} and below Z {high}")),
+    }
+}
+
 pub(crate) fn limit(values: &mut Value, field: Option<&str>, message: &str, suggested: Value) {
     values["issue"] = json!("limit");
     values["field"] = json!(field);
@@ -121,18 +142,14 @@ pub(crate) fn configured_values(
 pub(crate) fn apply_preset(
     operation: &mut Value,
     values: &mut Value,
+    tool: &Value,
     stock_top: f64,
     no_dwell: bool,
     full_depth: bool,
 ) {
     if operation["kind"] == "drilling" && no_dwell {
         operation["canned_cycle"] = json!(true);
-        operation["peck_mm"] = Value::Null;
-        values["peck_mm"] = Value::Null;
         values["dwell"] = json!(0.);
-        values["cycle"] = json!("G81");
-        values["sources"]["cycle"] = json!("job");
-        values["sources"]["peck_mm"] = json!("job");
         values["sources"]["dwell"] = json!("job");
     }
     if operation["kind"] == "thread_mill" && full_depth {
@@ -148,6 +165,7 @@ pub(crate) fn apply_preset(
     {
         if operation["kind"] == "contour" {
             let depth = stock_top - number(operation, "floor_z_mm");
+            let depth = depth.min(number(tool, "flute_length"));
             operation["stepdown_mm"] = json!(depth);
             values["stepdown_mm"] = json!(depth);
             values["sources"]["stepdown_mm"] = json!("job");

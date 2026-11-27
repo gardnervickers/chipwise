@@ -98,6 +98,9 @@ impl Fixtures {
             if vise.grip_depth.is_some_and(|n| !(0. ..=1e6).contains(&n)) {
                 return Err("vise grip depth must be nonnegative millimetres".into());
             }
+            if !(0. ..=1e6).contains(&vise.clearance) {
+                return Err("vise side clearance must be nonnegative millimetres".into());
+            }
             if [vise.jaw_width, vise.jaw_thickness]
                 .into_iter()
                 .any(|n| !n.is_finite() || !(0.0001..=1e6).contains(&n))
@@ -148,12 +151,18 @@ pub enum JawAxis {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Vise {
     pub grip_depth: Option<f64>,
+    #[serde(default = "vise_clearance")]
+    pub clearance: f64,
     #[serde(default = "jaw_width")]
     pub jaw_width: f64,
     #[serde(default)]
     pub axis: JawAxis,
     #[serde(default = "jaw_thickness")]
     pub jaw_thickness: f64,
+}
+
+fn vise_clearance() -> f64 {
+    1.
 }
 
 fn jaw_width() -> f64 {
@@ -371,6 +380,7 @@ pub(crate) fn resolve(
     let (legacy, vise, items) = fixtures.parts();
     let default_vise = Vise {
         grip_depth: None,
+        clearance: vise_clearance(),
         jaw_width: jaw_width(),
         axis: JawAxis::X,
         jaw_thickness: jaw_thickness(),
@@ -423,7 +433,7 @@ pub(crate) fn resolve(
             .expect("resolved vise");
         setup["vise"] = json!({
             "gripDepth":depth, "jawWidth":vise.jaw_width,
-            "axis":vise.axis, "jawThickness":vise.jaw_thickness,
+            "axis":vise.axis, "jawThickness":vise.jaw_thickness, "clearance":vise.clearance,
         });
         if depth == 0. {
             setup["fixtures"] = json!(boxes);
@@ -465,7 +475,14 @@ pub(crate) fn resolve(
                 &all,
             ));
         }
-        setup["vise_lowest_side_z"] = json!({"value":grip,"source":"calc","unit":"mm"});
+        // Keep the closed jaw surface clear even if the job requests zero clearance.
+        let limit = grip + vise.clearance.max(0.03);
+        if limit >= stock.max[2] {
+            return Err(
+                "vise grip depth and side clearance must leave room below the stock top".into(),
+            );
+        }
+        setup["vise_lowest_side_z"] = json!({"value":limit,"source":"calc","unit":"mm"});
     }
     setup["fixtures"] = json!(boxes);
     Ok(())
@@ -517,9 +534,7 @@ pub(crate) fn limit_side_depth(
 }
 
 pub(crate) fn lowest_side_depth(setup: &Value) -> Option<f64> {
-    let grip = setup["vise_lowest_side_z"]["value"].as_f64()?;
-    // Leave room above the closed jaw face for the planner and post tolerance.
-    Some((grip * 1000.).ceil() / 1000. + 0.03)
+    setup["vise_lowest_side_z"]["value"].as_f64()
 }
 
 fn slot_reaches_stock_edge(setup: &Value, geometry: &Value) -> bool {

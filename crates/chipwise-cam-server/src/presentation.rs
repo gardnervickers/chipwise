@@ -182,14 +182,9 @@ pub fn snapshot(
                 .and_then(|plan| rows(&plan.plan["setups"]).find(|value| value["id"] == setup.id))
                 .unwrap_or(&empty);
             let fixture = draft.setup_fixtures.get(&setup.id).map(String::as_str);
-            let mut operations = job
-                .operations
-                .iter()
-                .filter(|op| op.setup == setup.id && !draft.is_deleted(&op.id))
-                .collect::<Vec<_>>();
-            operations.sort_by_key(|op| (op.order.unwrap_or(u32::MAX), &op.id));
             let mut time = 0.;
-            let ops: Vec<Value> = operations
+            let ops: Vec<Value> = draft
+                .ordered_operations(&setup.id)
                 .into_iter()
                 .map(|op| {
                     n += 1;
@@ -576,11 +571,10 @@ fn operation_view(
             );
             if !outcome["fix"].is_null() {
                 blocker["fix"] = outcome["fix"].clone();
-            } else if let Some(suggested) = param.get("suggested").filter(|value| !value.is_null())
-            {
+            } else if !param["suggested"].is_null() {
                 blocker["fix"] = json!({
                     "label":format!("Use calculated {field}"),
-                    "patch":{"op":op.id,"params":{field:suggested}}
+                    "patch":{"op":op.id,"params":{field:{"source":"calc"}}}
                 });
             }
             blockers.push(blocker);

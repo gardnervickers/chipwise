@@ -1692,6 +1692,45 @@ async fn challenge_vise_grip() {
 }
 
 #[tokio::test]
+async fn edited_vise_clearance_allows_a_shallower_roughing_floor() {
+    let (job, snapshot) = workholding_bracket().await;
+    let fixtures = json!({"items": [], "vise":{"gripDepth":6,"clearance":2.5}});
+    let update = job
+        .edit("PUT", "/fixtures", fixtures, rev(&snapshot))
+        .await;
+    let snapshot = job.plan(rev(&update)).await;
+    let setup = &snapshot["setups"][0];
+    let bottom = setup["stockBounds"]["min"][2].as_f64().unwrap();
+    let limit = bottom + 6. + 2.5;
+    assert_eq!(snapshot["fixtures"]["vise"]["clearance"], 2.5);
+    assert_eq!(setup["viseLowestSideZ"]["value"], limit);
+
+    let roughing = ops(&snapshot).find(|op| op["kind"] == "rough3d").unwrap();
+    let id = roughing["id"].as_str().unwrap();
+    let floor = limit + 1.;
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"floorZ":floor}}),
+            rev(&snapshot),
+        )
+        .await;
+    let snapshot = job.plan(rev(&edit)).await;
+    let operation = op_by_id(&snapshot, id);
+    assert_eq!(operation["status"], "generated", "{operation}");
+    assert_eq!(operation["params"]["floorZ"]["source"], "override");
+    assert_eq!(operation["params"]["floorZ"]["value"], floor);
+    assert!(operation["zMin"].as_f64().unwrap() >= floor);
+
+    let display = get(&job.path(&format!("/toolpaths?ops={}", operation["n"]))).await;
+    let paths = display["ops"].as_array().unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0]["id"], id);
+    assert!(!paths[0]["motions"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn fixture_put_replans_and_restores_the_scoped_operation() {
     let job = Job::cube().await;
     let snapshot = job.plan(1).await;
@@ -1877,6 +1916,70 @@ async fn challenge_no_coolant_air_blast() {
     assert_eq!(snapshot["settings"]["coolant"], "air");
     let post = job.post(rev(&snapshot)).await;
     check_ngc(&post, "no-coolant", None).await;
+}
+
+#[tokio::test]
+async fn roughing_accepts_a_corrected_stepdown_and_the_calculated_fix() {
+    let (job, initial) = bracket().await;
+    let roughing = ops(&initial).find(|op| op["kind"] == "rough3d").unwrap();
+    let id = roughing["id"].as_str().unwrap();
+    let path = format!("/ops/{id}");
+    let invalid = json!({"toolId":"em10","params":{"stepdown":31.26}});
+    let edit = job.edit("PATCH", &path, invalid.clone(), rev(&initial)).await;
+    let blocked = job.plan(rev(&edit)).await;
+    let op = op_by_id(&blocked, id);
+    assert_eq!(op["params"]["stepdown"]["value"], 31.26);
+    assert_eq!(op["params"]["stepdown"]["valid"], false);
+    assert!(op["reason"].as_str().unwrap().contains("cutting length 30"), "{op}");
+
+    let edit = job.edit("PATCH", &path, json!({"params":{"stepdown":2.3}}), rev(&blocked)).await;
+    let corrected = job.plan(rev(&edit)).await;
+    let op = op_by_id(&corrected, id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["stepdown"]["value"], 2.3);
+    assert_eq!(op["params"]["stepdown"]["source"], "override");
+
+    let edit = job.edit("PATCH", &path, invalid, rev(&corrected)).await;
+    let blocked = job.plan(rev(&edit)).await;
+    let fix = blocked["readiness"]["blockers"].as_array().unwrap().iter()
+        .find(|issue| issue["target"]["op"] == id && issue["target"]["field"] == "stepdown")
+        .map(|issue| &issue["fix"]).unwrap();
+    assert_eq!(fix["label"], "Use calculated stepdown");
+    let edit = job.edit("PATCH", &path, json!({"params":fix["patch"]["params"]}), rev(&blocked)).await;
+    let reset = job.plan(rev(&edit)).await;
+    let op = op_by_id(&reset, id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["stepdown"]["source"], "calc");
+    assert_eq!(op["params"]["stepdown"]["valid"], true);
+}
+
+#[tokio::test]
+async fn manifold_adaptive_recalculates_depth_feed_and_cycle_time() {
+    let job = Job::sample("manifold").await;
+    let initial = job.plan(1).await;
+    let baseline = ops(&initial).find(|op| op["kind"] == "rough3d").unwrap();
+    let id = baseline["id"].as_str().unwrap();
+    let edit = job.edit(
+        "PATCH",
+        &format!("/ops/{id}"),
+        json!({"params":{"strategy":"adaptive","radialEngagementPct":10}}),
+        rev(&initial),
+    ).await;
+    let updated = job.plan(rev(&edit)).await;
+    let adaptive = op_by_id(&updated, id);
+    let tools = chipwise_cam::cutting::default_library();
+    let tool = tools["tools"].as_array().unwrap().iter()
+        .find(|tool| tool["id"] == adaptive["toolId"]).unwrap();
+    let diameter = tool["diameter"].as_f64().unwrap();
+    let depth = adaptive["params"]["stepdown"]["value"].as_f64().unwrap();
+    let width = adaptive["params"]["stepover"]["value"].as_f64().unwrap();
+    assert_eq!(adaptive["status"], "generated", "{adaptive}");
+    assert!(depth >= 1.5 * diameter && depth <= tool["flute_length"].as_f64().unwrap(), "{adaptive}");
+    assert!(width <= 0.1 * diameter, "{adaptive}");
+    assert_ne!(adaptive["params"]["feed"]["value"], baseline["params"]["feed"]["value"]);
+    let time = adaptive["time"].as_f64().unwrap();
+    println!("manifold adaptive: {depth:.2} mm axial, {width:.2} mm radial, {:.1} min", time / 60.);
+    assert!(time > 0. && time < 120. * 60., "{adaptive}");
 }
 
 #[tokio::test]

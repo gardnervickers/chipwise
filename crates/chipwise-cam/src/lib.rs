@@ -249,6 +249,7 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
+                "floor_z_mm",
                 "radial_allowance_mm",
                 "bottom_allowance_mm",
                 "strategy",
@@ -316,6 +317,7 @@ pub fn operation_catalog() -> Value {
                 "tool",
                 "plunge_mm_min",
                 "stepdown_mm",
+                "floor_z_mm",
                 "cut_direction",
                 "tabs",
                 "surface_finish_ra",
@@ -364,6 +366,7 @@ pub fn operation_catalog() -> Value {
                 "tool",
                 "plunge_mm_min",
                 "stepdown_mm",
+                "floor_z_mm",
                 "cut_direction",
                 "surface_finish_ra",
             ],
@@ -565,7 +568,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         cutting_operations.extend(result.cutting_operations.iter().cloned());
         if let Some(native) = native {
             for (id, (status, reason)) in &result.outcomes {
-                if *status == "skipped"
+                if matches!(*status, "generated" | "skipped")
                     && let Some(reason) = reason
                 {
                     warnings.push(format!("{}: {reason}", native.operation_id(id)));
@@ -733,6 +736,9 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         }
         if outcome["status"] == "refused" {
             for (key, value) in &operation.overrides {
+                if details["field"] == "stepdown" && key != "stepdown_mm" {
+                    continue;
+                }
                 let calc = operation
                     .params
                     .get(key)
@@ -758,7 +764,12 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
             outcome["issue"] = json!(issue);
             outcome["fix"] = details["fix"].clone();
             let field = details["field"].as_str();
-            if let Some(name @ ("feed" | "plunge" | "rpm" | "retractFeed")) = field
+            if field == Some("stepdown") {
+                outcome["fix"]["patch"] = json!({
+                    "op":operation.id,
+                    "params":{"stepdown":{"source":"calc"}},
+                });
+            } else if let Some(name @ ("feed" | "plunge" | "rpm" | "retractFeed")) = field
                 && !details["suggested"].is_null()
             {
                 outcome["fix"]["patch"] = json!({

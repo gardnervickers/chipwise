@@ -49,6 +49,14 @@
       {
         "path": "patches/camlib-residual-observer.patch",
         "sha256": "53062035cc935080d427e67cd57bd474eeedc7c27d26739a61bb1edd5ddd9eda"
+      },
+      {
+        "path": "patches/camlib-finish-entry-ramp.patch",
+        "sha256": "d77f02188568328a7eaed996bdb14976edc3d47de675e714a0a56167802e7ea0"
+      },
+      {
+        "path": "patches/camlib-adaptive-return-compaction.patch",
+        "sha256": "b80ea992b6c9d8fc61ea49b6509f8c88c606bd2c82078c86d73541860248aab9"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

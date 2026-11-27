@@ -6,6 +6,103 @@ use serde_json::json;
 const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
 
 #[test]
+fn standalone_floor_finish_ramps_into_solid_stock() {
+    let part = analyse_step(CUBE).unwrap();
+    let baseline = plan(&part, Job::default()).unwrap();
+    let mut job = baseline.job;
+    for op in &mut job.operations {
+        op.enabled = op.kind == "flat_finish" && op.setup == "top";
+    }
+    let id = job
+        .operations
+        .iter()
+        .find(|op| op.enabled)
+        .unwrap()
+        .id
+        .clone();
+    let planned = plan(&part, job).unwrap();
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert_eq!(outcome["status"], "generated", "{outcome}");
+    let stock_top = planned.plan["setups"][0]["stock"]["max"][2]
+        .as_f64()
+        .unwrap();
+    let floor = planned.plan["setups"][0]["part_bounds"]["max"][2]
+        .as_f64()
+        .unwrap();
+    assert!(
+        stock_top - floor > 0.1,
+        "test needs solid stock above the floor"
+    );
+    let motion = planned.programs[0]
+        .motions
+        .iter()
+        .find(|motion| motion.operation == id && motion.curve.end()[2] < stock_top - 1e-6)
+        .expect("solid stock should be cut");
+    let (start, end) = (motion.curve.start(), motion.curve.end());
+    let run = (end[0] - start[0]).hypot(end[1] - start[1]);
+    assert_eq!(motion.kind, MoveKind::Lead, "{motion:?}");
+    assert!(run > 0.01 && start[2] > end[2], "{motion:?}");
+    assert!(
+        (start[2] - end[2]) / run <= 3_f64.to_radians().tan() + 1e-8,
+        "{motion:?}"
+    );
+}
+
+#[test]
+fn contained_parallel_finish_ramps_into_solid_stock() {
+    let part = analyse_step(CUBE).unwrap();
+    let baseline = plan(&part, Job::default()).unwrap();
+    let setup = &baseline.plan["setups"][0];
+    let floor = setup["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["kind"] == "flat_finish")
+        .unwrap();
+    let backup_floor = floor["floor_z"].as_f64().unwrap() - 0.05;
+    let face = floor["faces"][0].as_u64().unwrap();
+    let mut job = baseline.job;
+    for op in &mut job.operations {
+        op.enabled = false;
+    }
+    let id = job
+        .add_operation(
+            "parallel",
+            "top",
+            OperationTargets {
+                faces: vec![face],
+                ..Default::default()
+            },
+            None,
+            json!({"tool":"em6", "floor_z_mm":backup_floor})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+    let planned = plan(&part, job).unwrap();
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert_eq!(outcome["status"], "generated", "{outcome}");
+    let top = setup["stock"]["max"][2].as_f64().unwrap();
+    let entry = planned.programs[0]
+        .motions
+        .iter()
+        .find(|motion| motion.operation == id && motion.curve.end()[2] < top - 1e-6)
+        .expect("solid stock should be cut");
+    let (start, end) = (entry.curve.start(), entry.curve.end());
+    assert_eq!(entry.kind, MoveKind::Lead, "{entry:?}");
+    assert!(start[2] > end[2] && start[..2] != end[..2], "{entry:?}");
+}
+
+#[test]
 fn authored_parallel_finish_accepts_a_flat_mill_with_face_and_depth_limits() {
     let part = analyse_step(CUBE).unwrap();
     let baseline = plan(&part, Job::default()).unwrap();
