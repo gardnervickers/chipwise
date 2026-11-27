@@ -18,6 +18,85 @@ use std::{
 
 const Z_MARGIN_MM: f64 = 1e-6;
 
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    origin: [f64; 3],
+    rotation: [[f64; 3]; 3],
+}
+
+impl Frame {
+    pub(super) fn from_setup(setup: &Value) -> Option<Self> {
+        Some(Self {
+            origin: serde_json::from_value(setup["origin_model"].clone()).ok()?,
+            rotation: serde_json::from_value(setup["rotation"].clone()).ok()?,
+        })
+    }
+}
+
+/// A flipped setup bounds removal from the other end of each stock column.
+/// Transverse setups cannot provide that bound with an upper height field.
+pub(crate) struct OppositeStock<'a> {
+    stock: &'a Stock,
+    rotation: [[f64; 3]; 3],
+    shift: [f64; 3],
+}
+
+impl<'a> OppositeStock<'a> {
+    pub(super) fn new(current: Frame, other: Frame, stock: &'a Stock) -> Option<Self> {
+        let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum();
+        let rotation = other
+            .rotation
+            .map(|row| current.rotation.map(|axis| dot(row, axis)));
+        if rotation[2] != [0., 0., -1.] {
+            return None;
+        }
+        let delta = std::array::from_fn(|i| current.origin[i] - other.origin[i]);
+        let shift = other.rotation.map(|row| dot(row, delta));
+        Some(Self {
+            stock,
+            rotation,
+            shift,
+        })
+    }
+
+    fn clears(&self, xy: [f64; 4], target: f64, upper: f64) -> bool {
+        let corners = [
+            [xy[0], xy[1]],
+            [xy[0], xy[3]],
+            [xy[2], xy[1]],
+            [xy[2], xy[3]],
+        ];
+        let spec = self.stock.spec();
+        let limit = self.shift[2] - upper;
+        if limit < spec.min_mm[2] - Z_MARGIN_MM
+            || self.shift[2] - target > spec.max_mm[2] + Z_MARGIN_MM
+        {
+            return false;
+        }
+        let step = self.stock.cell_widths_mm();
+        let [width, height] = self.stock.dimensions();
+        let mut ranges = [0..0, 0..0];
+        for (axis, size) in [width, height].into_iter().enumerate() {
+            let row = self.rotation[axis];
+            let positions = corners.map(|p| self.shift[axis] + row[0] * p[0] + row[1] * p[1]);
+            let lo = positions.into_iter().fold(f64::INFINITY, f64::min);
+            let hi = positions.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            if lo < spec.min_mm[axis] - Z_MARGIN_MM || hi > spec.max_mm[axis] + Z_MARGIN_MM {
+                return false;
+            }
+            let min = ((lo - spec.min_mm[axis] - Z_MARGIN_MM) / step[axis]).floor() as usize;
+            let max = ((hi - spec.min_mm[axis] + Z_MARGIN_MM) / step[axis]).ceil() as usize;
+            ranges[axis] = min.min(size - 1)..max.clamp(1, size);
+        }
+        let [xs, ys] = ranges;
+        ys.into_iter().all(|y| {
+            self.stock.cells()[y * width + xs.start..y * width + xs.end]
+                .iter()
+                .all(|cell| cell.upper_mm <= limit + Z_MARGIN_MM)
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Intent {
     keepouts: Vec<Bounds>,
@@ -397,12 +476,13 @@ fn path_distance(point: [f64; 2], curve: &Curve) -> f64 {
     )
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Review {
     grid: HashMap<usize, ResidualCell>,
     unexplained: usize,
     intentional: usize,
     deferred: usize,
+    opposing_setup: usize,
     cells: Sha256,
 }
 
@@ -456,7 +536,57 @@ impl Review {
     }
 
     pub(super) fn summary(&self) -> Value {
-        json!({"unaddressed_definite_cells":self.unexplained,"intentional_definite_cells":self.intentional,"deferred_definite_cells":self.deferred})
+        json!({"unaddressed_definite_cells":self.unexplained,"intentional_definite_cells":self.intentional,
+            "deferred_definite_cells":self.deferred, "cleared_by_opposing_setup_cells":self.opposing_setup})
+    }
+
+    pub(super) fn exclude_cleared_margin(&mut self, stock: &Stock, others: &[OppositeStock<'_>]) {
+        if others.is_empty() {
+            return;
+        }
+        let [width, _] = stock.dimensions();
+        let [dx, dy] = stock.cell_widths_mm();
+        let [x0, y0, bottom] = stock.spec().min_mm;
+        self.grid.retain(|&index, cell| {
+            // Only the blank margin (no target material above the stock floor)
+            // is eligible. The opposite height field cannot prove inner voids.
+            if cell.target > bottom + Z_MARGIN_MM {
+                return true;
+            }
+            let x = (index % width) as f64;
+            let y = (index / width) as f64;
+            let xy = [
+                x0 + x * dx,
+                y0 + y * dy,
+                x0 + (x + 1.) * dx,
+                y0 + (y + 1.) * dy,
+            ];
+            if !others
+                .iter()
+                .any(|other| other.clears(xy, cell.target, stock.cells()[index].upper_mm))
+            {
+                return true;
+            }
+            self.opposing_setup += 1;
+            if cell.deferred_area.is_some() {
+                self.deferred -= 1;
+            } else {
+                self.unexplained -= 1;
+            }
+            false
+        });
+        if self.opposing_setup > 0 {
+            self.cells = Sha256::new();
+            let mut remaining: Vec<_> = self
+                .grid
+                .iter()
+                .filter_map(|(&i, cell)| cell.deferred_area.is_none().then_some(i as u32))
+                .collect();
+            remaining.sort_unstable();
+            for i in remaining {
+                self.cells.update(i.to_le_bytes());
+            }
+        }
     }
 
     // Adjacent cells belong to one stock region when their confirmed excess
@@ -676,5 +806,56 @@ mod tests {
         assert_eq!(region.z, [0., 2.]);
         assert_eq!(region.depth, 2.);
         assert_eq!(review.grid.len(), 2);
+    }
+
+    #[test]
+    fn flipped_stock_credits_only_margin_cleared_over_the_entire_cell() {
+        let stock = Stock::new(camlib::stock::StockSpec {
+            version: 1,
+            units: "mm".into(),
+            min_mm: [0.; 3],
+            max_mm: [4., 2., 2.],
+            cell_size_mm: 1.,
+            max_cells: 16,
+        })
+        .unwrap();
+        let current = Frame {
+            origin: [0.; 3],
+            rotation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        };
+        let flipped = Frame {
+            origin: [4., 0., 2.],
+            rotation: [[-1., 0., 0.], [0., 1., 0.], [0., 0., -1.]],
+        };
+        let mut snapshot = stock.snapshot();
+        for (index, cell) in snapshot.cells.iter_mut().enumerate() {
+            if index % 4 >= 2 {
+                cell.lower_mm = 0.;
+                cell.upper_mm = 0.;
+            }
+        }
+        let cut = Stock::from_snapshot(snapshot).unwrap();
+        let mut review = Review::default();
+        for (index, target) in [(0, 0.), (1, 0.), (2, 0.), (4, 1.)] {
+            let mut finding = cell((index % 4) as f64, (index / 4) as f64, target, 2.);
+            finding.cell_index = index;
+            review.observe(&Intent::default(), &finding);
+        }
+        review.exclude_cleared_margin(
+            &stock,
+            &[OppositeStock::new(current, flipped, &stock).unwrap()],
+        );
+        assert_eq!(review.unexplained, 4);
+        review.exclude_cleared_margin(
+            &stock,
+            &[OppositeStock::new(current, flipped, &cut).unwrap()],
+        );
+        assert_eq!(review.opposing_setup, 1);
+        assert_eq!(review.unexplained, 3);
+        assert!(!review.grid.contains_key(&0));
+        assert!(review.grid.contains_key(&1)); // touches an uncleared cell
+        assert!(review.grid.contains_key(&2)); // outside the cut
+        assert!(review.grid.contains_key(&4)); // within the part
+        assert!(OppositeStock::new(current, current, &cut).is_none());
     }
 }

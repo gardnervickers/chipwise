@@ -1,6 +1,6 @@
 //! specify-core analysis (+ mesh) -> cam plan: what to cut, per setup, independent of tools and
-//! machine. Each setup is the part turned so its tool comes down -Z, with X0 Y0 on the minimum
-//! corner and Z0 on the top of the stock (the roughing setup) or of the part's box (later ones).
+//! machine. Each setup is the part turned so its tool comes down -Z. By default X0 Y0 is on the
+//! minimum corner of the rotated original blank and Z0 is on its top.
 mod outside_profile;
 
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
@@ -1799,19 +1799,11 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         .iter()
         .map(|(name, _, _)| {
             let primary = *name == rough_from;
-            let default_origin = Origin {
-                reference: if primary {
-                    Reference::Stock
-                } else {
-                    Reference::Part
-                },
-                ..Origin::default()
-            };
             let origin = options
                 .setups
                 .iter()
                 .find(|s| s.side == *name)
-                .map_or(options.origin.unwrap_or(default_origin), |s| s.origin);
+                .map_or(options.origin.unwrap_or_default(), |s| s.origin);
             let stock_box = if primary { stock } else { part };
             (*name, Frame::new(name, stock_box, stock, part, origin))
         })

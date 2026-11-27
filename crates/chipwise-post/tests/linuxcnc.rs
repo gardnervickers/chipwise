@@ -97,6 +97,118 @@ fn linuxcnc_facing_snapshot() {
     }
 }
 
+fn append_facing(program: &mut Program, id: &str, number: u32, rpm: f64, mode: Coolant) {
+    let Event::Motion { motion } = program.events.last().unwrap() else {
+        panic!("expected a motion before the next operation");
+    };
+    let start = motion.curve.end();
+    let mut motion_id = motion.id;
+    let tool = if number == 4 { "flat-6" } else { "flat-8" };
+    program.events.extend([
+        Event::Coolant { mode: Coolant::Off },
+        Event::Spindle {
+            rpm: 0.,
+            direction: SpindleDirection::Cw,
+        },
+        Event::WorkOffset { number: 1 },
+        Event::ToolChange {
+            tool: tool.into(),
+            number,
+            length_register: number,
+            position_after_mm: start,
+        },
+        Event::Spindle {
+            rpm,
+            direction: SpindleDirection::Cw,
+        },
+        Event::Coolant { mode },
+    ]);
+    let start_id = motion_id;
+    for event in facing().events.into_iter().skip(4) {
+        let Event::Motion { mut motion } = event else {
+            unreachable!();
+        };
+        motion_id += 1;
+        motion.id = motion_id;
+        motion.operation = id.into();
+        motion.tool = tool.into();
+        let Curve::Line { start: from, end } = &mut motion.curve else {
+            unreachable!();
+        };
+        from[0] += start[0];
+        end[0] += start[0];
+        program.events.push(Event::Motion { motion });
+    }
+    program.operations.push(OperationRange {
+        id: id.into(),
+        start: start_id,
+        end: motion_id,
+    });
+}
+
+#[test]
+fn consecutive_operations_keep_the_same_tool_running() {
+    let mut program = facing();
+    append_facing(&mut program, "face-next", 4, 16000., Coolant::Flood);
+    append_facing(&mut program, "face-final", 4, 14000., Coolant::Mist);
+    let posted = lookup("linuxcnc")
+        .unwrap()
+        .post(&program, &PostOptions::default())
+        .unwrap();
+    let lines: Vec<_> = posted.text.lines().collect();
+    let after_first = posted.motion_lines[2].last;
+    let after_second = posted.motion_lines[5].last;
+    assert_eq!(
+        &lines[after_first..posted.motion_lines[3].first - 1],
+        ["(OP 2)"]
+    );
+    assert_eq!(
+        &lines[after_second..posted.motion_lines[6].first - 1],
+        ["S14000", "M9", "M7", "(OP 3)"]
+    );
+    assert_eq!(posted.tool_changes.len(), 1);
+    assert_eq!(posted.checks.verified_segments, 9);
+
+    // An operator stop between the shutdown and startup must retain both.
+    program.events.insert(9, Event::Stop { optional: false });
+    let interrupted = lookup("linuxcnc")
+        .unwrap()
+        .post(&program, &PostOptions::default())
+        .unwrap();
+    assert!(interrupted.text.contains("\nM9\nM5\nM0\nM3 S16000\nM8\n"));
+    assert_eq!(interrupted.tool_changes.len(), 1);
+}
+
+#[test]
+fn g28_retract_precedes_each_m6_and_can_be_disabled() {
+    let mut program = facing();
+    append_facing(&mut program, "face-next", 5, 16000., Coolant::Flood);
+    let post = lookup("linuxcnc").unwrap();
+    assert_eq!(post.options_schema()["properties"]["g28"]["default"], true);
+    let posted = post.post(&program, &PostOptions::default()).unwrap();
+    let lines: Vec<_> = posted.text.lines().collect();
+    assert_eq!(posted.tool_changes.len(), 2);
+    for change in &posted.tool_changes {
+        let line = change.retract_line.unwrap();
+        assert_eq!(&lines[line - 1..line + 1], ["G91 G28 Z0", "G90"]);
+        assert_eq!(change.line, line + 3);
+        assert_eq!(lines[change.line - 1], "M6");
+    }
+    assert_eq!(posted.checks.verified_segments, 6);
+    assert!(
+        posted
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("stored LinuxCNC G28 Z"))
+    );
+
+    let options = serde_json::from_value(json!({"g28": false})).unwrap();
+    let without = post.post(&program, &options).unwrap();
+    assert!(!without.text.contains("G28"));
+    assert_eq!(without.tool_changes.len(), 2);
+    assert_eq!(without.checks.verified_segments, 6);
+}
+
 #[test]
 fn posted_words_round_inward_at_machine_limits_in_both_units() {
     let mut program = facing();
@@ -148,7 +260,7 @@ fn posted_words_round_inward_at_machine_limits_in_both_units() {
         };
         let output = post.post(&program, &options).unwrap();
         let lines: Vec<_> = output.text.lines().collect();
-        for command in [units_word, "M3 S8091", "M3 S301", plunge, cut] {
+        for command in [units_word, "M3 S8091", "S301", plunge, cut] {
             assert!(
                 lines.contains(&command),
                 "missing {command:?} in {}",
@@ -251,6 +363,7 @@ fn rigid_tap_posts_a_single_checked_reversing_cycle() {
         &output.text,
         &chipwise_gcode::contract::MachineConfig {
             initial_machine_xyz: entry,
+            g28: entry,
             ..Default::default()
         },
     );
@@ -559,7 +672,7 @@ fn air_and_preloaded_tool_use_explicit_machine_assignments() {
         !output
             .text
             .lines()
-            .any(|line| matches!(line, "T4" | "M6" | "M7" | "M8"))
+            .any(|line| matches!(line, "T4" | "M6" | "M7" | "M8" | "G91 G28 Z0"))
     );
     assert!(!output.text.contains('('));
 

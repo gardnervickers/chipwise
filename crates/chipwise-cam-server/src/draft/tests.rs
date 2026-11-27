@@ -44,6 +44,37 @@ fn stock_frame_keepout_stays_in_work_coordinates() {
 }
 
 #[test]
+fn new_workbench_setup_uses_stock_and_preserves_distinct_saved_offsets() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.setups.push(Setup::default());
+    draft
+        .edit("setup", None, &json!({"side":"bottom"}), None, &part)
+        .unwrap();
+    draft
+        .edit("setup", None, &json!({"side":"front"}), None, &part)
+        .unwrap();
+    draft.engine.setups[2].work_offset = "G56".into();
+    let native = draft.prepare(&part).unwrap();
+    let flip = &native.setups[1];
+    assert_eq!(flip.origin.reference, Reference::Stock);
+    let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &native.stock, flip).unwrap();
+    assert_eq!(
+        [frame.stock.min[0], frame.stock.min[1], frame.stock.max[2]],
+        [0.; 3]
+    );
+
+    // Saved workbench files may have a duplicate offset and an explicit part datum.
+    draft.engine.setups[1].work_offset = "G54".into();
+    draft.engine.setups[1].origin.reference = Reference::Part;
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(native.setups[0].work_offset, "G54");
+    assert!(native.setups[1].work_offset.is_empty());
+    assert_eq!(native.setups[1].origin.reference, Reference::Part);
+    assert_eq!(native.setups[2].work_offset, "G56");
+}
+
+#[test]
 fn invalid_overrides_are_preserved_without_reaching_native_cutting() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);

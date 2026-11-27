@@ -74,14 +74,21 @@ pub(crate) fn feature_count(part: &Part) -> usize {
         .len()
 }
 
-fn display_setup(planned: &Planned) -> Result<&Value, String> {
-    values(&planned.plan["setups"])
+fn display_setup<'a>(planned: &'a Planned, setup: Option<&str>) -> Result<&'a Value, String> {
+    let setups = values(&planned.plan["setups"]);
+    if let Some(id) = setup {
+        return setups
+            .iter()
+            .find(|setup| setup["id"] == id)
+            .ok_or_else(|| format!("unknown setup {id:?}"));
+    }
+    setups
         .first()
         .ok_or_else(|| "plan has no display setup".into())
 }
 
 pub(crate) fn display_bounds(part: &Part, planned: &Planned) -> Result<Bounds, String> {
-    let frame = Frame::from_setup(display_setup(planned)?)?;
+    let frame = Frame::from_setup(display_setup(planned, None)?)?;
     // Supported setup rotations are signed axis permutations, so opposite
     // model-space box corners are still opposite corners in work coordinates.
     let a = frame.work(part.bbox.min);
@@ -143,9 +150,9 @@ pub(crate) fn mesh(
     part: &Part,
     planned: &Planned,
     what: &str,
-    _settings: &Value,
+    setup: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let setup = display_setup(planned)?;
+    let setup = display_setup(planned, setup)?;
     let frame = Frame::from_setup(setup)?;
     let mut glb = Glb::default();
     match what {
@@ -194,8 +201,12 @@ pub(crate) fn mesh(
     glb.finish()
 }
 
-pub(crate) fn features(part: &Part, planned: &Planned) -> Result<Value, String> {
-    let frame = Frame::from_setup(display_setup(planned)?)?;
+pub(crate) fn features(
+    part: &Part,
+    planned: &Planned,
+    setup: Option<&str>,
+) -> Result<Value, String> {
+    let frame = Frame::from_setup(display_setup(planned, setup)?)?;
     let vertices = part_positions(part)?;
     let indices = part_indices(part)?;
     let face_ranges = face_triangles(part)?;
@@ -352,6 +363,7 @@ pub(crate) fn toolpaths(
     planned: &Planned,
     snapshot: &Value,
     ops: Option<&str>,
+    setup_id: Option<&str>,
     lines: Option<&BTreeMap<String, Vec<Option<u64>>>>,
 ) -> Result<Value, String> {
     let selected = ops
@@ -366,9 +378,12 @@ pub(crate) fn toolpaths(
                 .collect::<Result<BTreeSet<_>, _>>()
         })
         .transpose()?;
-    let display = Frame::from_setup(display_setup(planned)?)?;
+    let display = Frame::from_setup(display_setup(planned, setup_id)?)?;
     let mut result = Vec::new();
     for setup in values(&snapshot["setups"]) {
+        if setup_id.is_some_and(|id| setup["id"] != id) {
+            continue;
+        }
         let Some(program) = planned
             .programs
             .iter()
@@ -507,14 +522,14 @@ pub(crate) fn display_move_index(planned: &Planned, setup: &str, motion: u64) ->
 
 /// Translate STEP-model coordinates into the viewport's work frame.
 pub(crate) fn display_model_point(planned: &Planned, xyz: Vec3) -> Option<Vec3> {
-    Frame::from_setup(display_setup(planned).ok()?)
+    Frame::from_setup(display_setup(planned, None).ok()?)
         .ok()
         .map(|frame| frame.work(xyz))
 }
 
 /// Translate a setup-local verification witness into the viewport's work frame.
 pub(crate) fn display_point(planned: &Planned, setup: &str, xyz: Vec3) -> Option<Vec3> {
-    let display = Frame::from_setup(display_setup(planned).ok()?).ok()?;
+    let display = Frame::from_setup(display_setup(planned, None).ok()?).ok()?;
     let work = values(&planned.plan["setups"])
         .iter()
         .find(|entry| entry["id"] == setup)?;
@@ -529,7 +544,7 @@ pub(crate) fn deviation(
     planned: &Planned,
     simulation: &Value,
 ) -> Result<Vec<u8>, String> {
-    let setup = display_setup(planned)?;
+    let setup = display_setup(planned, None)?;
     let frame = Frame::from_setup(setup)?;
     let value = values(&simulation["setups"])
         .iter()

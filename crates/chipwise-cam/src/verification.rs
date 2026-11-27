@@ -4,6 +4,7 @@ pub use crate::problems::{can_accept, stock_region_message, stock_review};
 use crate::{
     Planned, SetupProgram,
     problems::{problem, record_ids},
+    timing,
 };
 use camlib::motion::{Curve, Event, MoveKind, Plane as CamPlane};
 use chipwise_gcode::contract::{
@@ -18,7 +19,10 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
     f64::consts::TAU,
-    sync::Arc,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 pub fn restricted_tool_numbers(planned: &Planned) -> Option<Vec<u32>> {
@@ -188,6 +192,9 @@ impl ProgramVerification {
                         machine
                             .tool_change_xyz_by_line
                             .insert(change.line, *position_after_mm);
+                        machine
+                            .tool_change_retract_lines
+                            .extend(change.retract_line);
                         intended.tool_changes.push(PlannedToolChange {
                             before_motion: intended.motions.len(),
                             tool: *number,
@@ -265,6 +272,12 @@ impl ProgramVerification {
                 .into_iter()
                 .map(|(line, position)| (line_offset + line, position)),
         );
+        self.machine.tool_change_retract_lines.extend(
+            next.machine
+                .tool_change_retract_lines
+                .into_iter()
+                .map(|line| line_offset + line),
+        );
         for motion in &mut next.intended.motions {
             motion
                 .work_offset
@@ -310,11 +323,69 @@ pub(crate) struct CheckedPlan {
     pub(crate) blocking_reasons: Vec<String>,
 }
 
-pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
-    let mut reports: Vec<_> = planned
+/// Count outstanding stock regions with the same unit as the problem list.
+pub fn leftover_count<'a>(problems: impl IntoIterator<Item = &'a Value>) -> usize {
+    problems
+        .into_iter()
+        .filter(|issue| issue["kind"] == "left" && issue["accepted"] != true)
+        .count()
+}
+
+pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> CheckedPlan {
+    let _timing = timing::stage("verification checks");
+    let reports: Vec<_> = planned
         .simulations
         .iter()
-        .map(|result| result.simulation.report().clone())
+        .map(|_| OnceLock::new())
+        .collect();
+    let posted: Vec<_> = planned.programs.iter().map(|_| OnceLock::new()).collect();
+    let options = &planned.effective_post_options;
+    let allowed_tools = restricted_tool_numbers(planned);
+    let stock_count = reports.len();
+    let total = stock_count + posted.len();
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let worker = || {
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= total {
+                break;
+            }
+            if index < stock_count {
+                let simulation = &planned.simulations[index].simulation;
+                let opposite: Vec<_> = planned
+                    .simulations
+                    .iter()
+                    .filter_map(|other| simulation.opposite_stock(&other.simulation))
+                    .collect();
+                let _ = reports[index].set(simulation.report(&opposite));
+            } else {
+                let index = index - stock_count;
+                let result = check_setup_post(
+                    planned,
+                    &planned.programs[index],
+                    options,
+                    allowed_tools.clone(),
+                );
+                let _ = posted[index].set(result);
+            }
+            let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+            progress(5 + (80 * finished / total) as u8);
+        }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4)
+        .min(total);
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(&worker);
+        }
+        worker();
+    });
+    let mut reports: Vec<_> = reports
+        .into_iter()
+        .map(|report| report.into_inner().expect("checked stock report"))
         .collect();
     let mut posts = HashMap::new();
     let mut blocking_reasons = Vec::new();
@@ -326,23 +397,14 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
                 .insert(0, issue.clone());
         }
     }
-    let post = chipwise_post::lookup(&planned.job.postprocessor);
-    let options = &planned.effective_post_options;
-    let allowed_tools = restricted_tool_numbers(planned);
-    for setup in &planned.programs {
+    for (setup, result) in planned.programs.iter().zip(posted) {
         let report = reports
             .iter_mut()
             .find(|report| report["setup"] == setup.setup)
             .expect("setup stock report");
         let problems = report["problems"].as_array_mut().expect("stock problems");
-        match post
-            .as_ref()
-            .ok_or_else(|| format!("Unknown postprocessor {}", planned.job.postprocessor))
-            .and_then(|post| {
-                post.post(&setup.program, options)
-                    .map_err(|error| error.to_string())
-            }) {
-            Ok(posted) => {
+        match result.into_inner().expect("checked reference post") {
+            Ok((posted, post_check, post_problems)) => {
                 for issue in problems.iter_mut() {
                     if let Some(id) = issue["moveIndex"]
                         .as_u64()
@@ -355,19 +417,9 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
                         issue["line"] = json!(lines.first);
                     }
                 }
-                if planned.job.postprocessor == "linuxcnc" {
-                    match append_post_problems(
-                        setup,
-                        &posted,
-                        options,
-                        allowed_tools.clone(),
-                        problems,
-                    ) {
-                        Ok(check) => report["postedVerification"] = check,
-                        Err(reason) => {
-                            problems.push(problem("limit", "", None, None, None, &reason));
-                        }
-                    }
+                problems.extend(post_problems);
+                if let Some(check) = post_check {
+                    report["postedVerification"] = check;
                 }
                 posts.insert(setup.setup.clone(), Arc::new(posted));
             }
@@ -384,6 +436,8 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
             )
         });
         record_ids(&setup, problems, &planned.job.accepted_problems);
+        report["leftover"]["regions"] = json!(leftover_count(problems.iter()));
+        let problems = report["problems"].as_array().expect("stock problems");
         for issue in problems.iter().filter(|issue| issue["severity"] == "error") {
             let kind = if issue["kind"] == "gouge" {
                 "gouging: "
@@ -404,6 +458,35 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
         posts,
         blocking_reasons,
     }
+}
+
+type CheckedPost = (PostedProgram, Option<Value>, Vec<Value>);
+
+fn check_setup_post(
+    planned: &Planned,
+    setup: &SetupProgram,
+    options: &PostOptions,
+    allowed_tools: Option<Vec<u32>>,
+) -> Result<CheckedPost, String> {
+    let _timing = timing::stage("reference post readback");
+    let post = chipwise_post::lookup(&planned.job.postprocessor)
+        .ok_or_else(|| format!("Unknown postprocessor {}", planned.job.postprocessor))?;
+    let posted = post
+        .post(&setup.program, options)
+        .map_err(|error| error.to_string())?;
+    let mut problems = Vec::new();
+    let check = if planned.job.postprocessor == "linuxcnc" {
+        match append_post_problems(setup, &posted, options, allowed_tools, &mut problems) {
+            Ok(check) => Some(check),
+            Err(reason) => {
+                problems.push(problem("limit", "", None, None, None, &reason));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    Ok((posted, check, problems))
 }
 
 fn append_post_problems(

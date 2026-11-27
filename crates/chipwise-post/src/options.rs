@@ -85,6 +85,8 @@ pub struct PostOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retract_mm: Option<f64>,
     pub tool_change_policy: ToolChangePolicy,
+    /// Retract Z to LinuxCNC's stored G28 position before each M6.
+    pub g28: bool,
     pub units: String,
     pub line_numbers: bool,
     pub comments: bool,
@@ -114,6 +116,7 @@ impl Default for PostOptions {
             safe_z_mm: None,
             retract_mm: None,
             tool_change_policy: ToolChangePolicy::Machine,
+            g28: true,
             units: "mm".into(),
             line_numbers: false,
             comments: true,

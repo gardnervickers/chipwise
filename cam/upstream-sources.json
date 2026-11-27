@@ -49,6 +49,10 @@
       {
         "path": "patches/camlib-residual-observer.patch",
         "sha256": "53062035cc935080d427e67cd57bd474eeedc7c27d26739a61bb1edd5ddd9eda"
+      },
+      {
+        "path": "patches/camlib-verified-milling-prefix.patch",
+        "sha256": "bb915e8b27914592acfd909c7d47e8d106e6214ebb84c4a1c13fab072a76336e"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

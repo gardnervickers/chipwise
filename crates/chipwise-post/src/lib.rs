@@ -187,6 +187,8 @@ pub struct ToolChangeLine {
     pub line: usize,
     pub before_motion: usize,
     pub number: u32,
+    /// One-based physical line of the controller-managed G28 retract.
+    pub retract_line: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]

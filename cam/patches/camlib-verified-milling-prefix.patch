@@ -1,0 +1,166 @@
+diff --git a/src/stock.rs b/src/stock.rs
+--- a/src/stock.rs
++++ b/src/stock.rs
+@@ -182,7 +182,7 @@
+     }
+ }
+ 
+-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
++#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct SweepOptions {
+     pub tolerance_mm: f64,
+@@ -595,6 +595,13 @@
+     }
+     pub fn cells(&self) -> &[HeightBounds] {
+         &self.cells
++    }
++    pub(crate) fn clone_for_resume(&self) -> Self {
++        // Rebuild the derived query index once when reopening the checkpoint.
++        Self {
++            contact_index: None,
++            ..self.clone()
++        }
+     }
+     pub(crate) fn request_sweep_receipts(&self) {
+         self.receipt_requested.store(true, Ordering::Relaxed);
+diff --git a/src/stream.rs b/src/stream.rs
+--- a/src/stream.rs
++++ b/src/stream.rs
+@@ -20,7 +20,7 @@
+ use std::{
+     collections::{HashMap, HashSet},
+     io::Read,
+-    sync::Arc,
++    sync::{Arc, OnceLock},
+ };
+ 
+ mod controls;
+@@ -513,6 +513,18 @@
+     /// A lathe run given its moves (a posted program read back): the
+     /// planner's move kernel computes and checks each move's stock change.
+     turn_replay: Option<crate::turning::ops::TurnReplay>,
++    retained_manifest: OnceLock<Arc<StreamManifest>>,
++}
++
++/// Process-local stock and cursor at a completed operation boundary. The stock
++/// retains native clearance witnesses that a wire checkpoint cannot carry.
++pub struct MillingCheckpoint {
++    manifest: Arc<StreamManifest>,
++    operations: usize,
++    stock: Stock,
++    position: Vec3,
++    last_motion_id: Option<u64>,
++    last_tool: Option<String>,
+ }
+ #[derive(Clone)]
+ pub struct StreamReceiver {
+@@ -610,6 +622,7 @@
+             checks,
+             read_only,
+             turn_replay: None,
++            retained_manifest: OnceLock::new(),
+         })
+     }
+     /// The committed height-field stock (milling and thermal runs).
+@@ -662,6 +675,100 @@
+     }
+     pub fn checkpoint(&self, limit: usize) -> Result<Vec<u8>, String> {
+         self.state.checkpoint(limit)
++    }
++
++    /// Retain a locally checked prefix of a version-1 milling run. The caller
++    /// owns operation-boundary tracking and any external fixture checks.
++    pub fn retain_milling_prefix(&self, operations: usize) -> Result<MillingCheckpoint, String> {
++        self.writable()?;
++        let manifest = &self.state.manifest;
++        if manifest.version != 1
++            || operations == 0
++            || operations > manifest.operations.len()
++            || self.state.finished
++            || self.completed() == 0
++            || manifest
++                .verification
++                .as_ref()
++                .is_some_and(|checks| !checks.material.is_empty())
++        {
++            return Err("cannot retain this milling operation prefix".into());
++        }
++        Ok(MillingCheckpoint {
++            manifest: self
++                .retained_manifest
++                .get_or_init(|| Arc::new(manifest.clone()))
++                .clone(),
++            operations,
++            stock: self.stock()?.clone_for_resume(),
++            position: self.position(),
++            last_motion_id: self.state.last_motion_id,
++            last_tool: self.state.last_tool.clone(),
++        })
++    }
++
++    /// Restore stock only when the stream settings, completed operations and
++    /// their assemblies are identical. Subsequent checks start at this cursor.
++    pub fn from_milling_prefix(
++        manifest: StreamManifest,
++        prior: &MillingCheckpoint,
++    ) -> Result<Self, String> {
++        let original = &prior.manifest;
++        let json_eq = |a: &crate::stream_verification::Config,
++                       b: &crate::stream_verification::Config| {
++            Ok::<_, String>(
++                serde_json::to_vec(a).map_err(|e| e.to_string())?
++                    == serde_json::to_vec(b).map_err(|e| e.to_string())?,
++            )
++        };
++        let checks_match = match (&original.verification, &manifest.verification) {
++            (None, None) => true,
++            (Some(a), Some(b)) => json_eq(a, b)?,
++            _ => false,
++        };
++        if manifest.version != 1
++            || manifest.turning.is_some()
++            || manifest.run.id != original.run.id
++            || manifest.stock != original.stock
++            || manifest.sweep != original.sweep
++            || manifest.initial_position_mm != original.initial_position_mm
++            || manifest.tool_change != original.tool_change
++            || manifest.rapid_retracts != original.rapid_retracts
++            || !checks_match
++            || manifest.operations.len() < prior.operations
++        {
++            return Err("milling checkpoint stream settings changed".into());
++        }
++        for (a, b) in original
++            .operations
++            .iter()
++            .zip(&manifest.operations)
++            .take(prior.operations)
++        {
++            let tool = |manifest: &StreamManifest, id: &str| {
++                manifest.tools.iter().position(|tool| tool.id == id)
++            };
++            if crate::regeneration::semantic_operation(a)?
++                != crate::regeneration::semantic_operation(b)?
++                || tool(original, a.tool()).map(|index| &original.tools[index])
++                    != tool(&manifest, b.tool()).map(|index| &manifest.tools[index])
++            {
++                return Err("milling checkpoint operation or tool changed".into());
++            }
++        }
++        manifest.validate()?;
++        let state = StreamReceiver {
++            identity: identity_bytes(&manifest)?,
++            manifest,
++            stock: RunStock::Height(Box::new(prior.stock.clone())),
++            sequence: prior.stock.generation(),
++            position: prior.position,
++            last_motion_id: prior.last_motion_id,
++            finished: false,
++            controls: None,
++            last_tool: prior.last_tool.clone(),
++        };
++        Self::from_state(state, false)
+     }
+     /// Synchronize a disposable query cache from an already committed source
+     /// chunk. This reuses receiver CRC/identity/sequence/old-value checks and does

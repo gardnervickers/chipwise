@@ -107,6 +107,10 @@ These conventions cover details its sketch leaves open.
   and above the part in Z. Missing later stock dimensions are shown as
   unknown. A vise implies parallels and a side change implies finished
   gripping faces unless `parallels` or `finishedFaces` overrides it.
+  Native snapshots supply `touchOff` and `operatorNote` for the work offset
+  transition. The default later setup touches off the original blank datum
+  in its new orientation. When a datum face has been machined, locate the
+  original datum using the measured setup dimensions or a retained reference.
 - Fixture centres, sizes and optional feature outlines are in each setup's
   WCS. Clamp height can be provided directly or as `zMax - zMin`. Optional
   `features` outlines use `center` and `size` for pockets or `dia`

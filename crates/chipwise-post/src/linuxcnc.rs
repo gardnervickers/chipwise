@@ -62,6 +62,7 @@ impl Postprocessor for LinuxCnc {
                 "safe_z_mm": {"type":"number", "minimum":-1e6, "maximum":1e6, "title":"Safe Z in work coordinates (mm)"},
                 "retract_mm": {"type":"number", "minimum":0, "maximum":1e6, "title":"Retract above stock (mm)"},
                 "tool_change_policy": {"type":"string", "enum":["machine","preloaded"],"default":"machine","title":"Tool change policy"},
+                "g28": {"type":"boolean", "default":true, "title":"Retract Z with G28 before M6", "description":"Requires a commissioned LinuxCNC G28 Z position and clearance route"},
                 "units": {"type":"string", "enum":["mm","inch"], "default":"mm", "title":"Units"},
                 "line_numbers": {"type":"boolean", "default":false, "title":"Line numbers"},
                 "comments": {"type":"boolean", "default":true, "title":"Comments"}
@@ -90,6 +91,12 @@ impl Postprocessor for LinuxCnc {
         let mut operation_number = 0;
         let mut events = program.events.iter().peekable();
         while let Some(event) = events.next() {
+            if matches!(event, Event::Coolant { mode: Coolant::Off })
+                && post.continues_same_tool(events.clone())
+            {
+                events.next(); // Skip the other shutdown event as well.
+                continue;
+            }
             let operation = match (event, events.peek()) {
                 (Event::Motion { motion }, _)
                 | (Event::Cycle { .. }, Some(Event::Motion { motion })) => {
@@ -424,6 +431,27 @@ impl<'a> Post<'a> {
         Ok(())
     }
 
+    /// The operation planner wraps each path in shutdown and startup events.
+    /// Keep the tool running only across an uninterrupted, stationary handoff.
+    fn continues_same_tool<'e>(&self, mut following: impl Iterator<Item = &'e Event>) -> bool {
+        let Some((tool, number, register)) = &self.active_tool else {
+            return false;
+        };
+        matches!(
+            (following.next(), following.next(), following.next()),
+            (
+                Some(Event::Spindle { rpm: 0., .. }),
+                Some(Event::WorkOffset { number: offset }),
+                Some(Event::ToolChange {
+                    tool: next_tool, number: next_number, length_register, position_after_mm,
+                }),
+            ) if WorkOffset::from_number(*offset) == self.source_offset
+                && next_tool == tool && next_number == number && length_register == register
+                && distance(self.position, *position_after_mm) <= self.machine.tolerance_mm
+        ) && matches!(following.next(), Some(Event::Spindle { rpm, .. }) if *rpm > 0.)
+            && matches!(following.next(), Some(Event::Coolant { .. }))
+    }
+
     fn tool_change(
         &mut self,
         tool: &str,
@@ -472,12 +500,21 @@ impl<'a> Post<'a> {
                 if !self.machine.tool_changes {
                     return Err("the machine profile disallows M6 tool changes".into());
                 }
+                let retract_line = if self.options.g28 {
+                    self.block("G91 G28 Z0");
+                    let line = self.lines.len();
+                    self.block("G90");
+                    Some(line)
+                } else {
+                    None
+                };
                 self.block(format!("T{number}"));
                 self.block("M6");
                 self.tool_changes.push(ToolChangeLine {
                     line: self.lines.len(),
                     before_motion: self.motion_lines.len(),
                     number,
+                    retract_line,
                 });
                 self.position = position;
             }
@@ -500,18 +537,28 @@ impl<'a> Post<'a> {
             return Err("spindle speed must be finite and nonnegative".into());
         }
         if rpm == 0. {
-            self.block("M5");
-            self.spindle = None;
+            if self.spindle.take().is_some() {
+                self.block("M5");
+            }
             return Ok(());
         }
         let word = self.precision.spindle_word(rpm)?;
         let written = parse_word(&word)?;
-        let code = if direction == SpindleDirection::Cw {
-            "M3"
-        } else {
-            "M4"
-        };
-        self.block(format!("{code} {word}"));
+        match self.spindle {
+            Some((_, previous, active_direction)) if active_direction == direction => {
+                if previous != written {
+                    self.block(word);
+                }
+            }
+            _ => {
+                let code = if direction == SpindleDirection::Cw {
+                    "M3"
+                } else {
+                    "M4"
+                };
+                self.block(format!("{code} {word}"));
+            }
+        }
         self.spindle = Some((rpm, written, direction));
         Ok(())
     }
@@ -816,6 +863,16 @@ impl<'a> Post<'a> {
         if self.options.tool_change_policy == ToolChangePolicy::Preloaded {
             warnings.push(
                 "Install the specified cutter and select its tool before running this program."
+                    .into(),
+            );
+        }
+        if self
+            .tool_changes
+            .iter()
+            .any(|change| change.retract_line.is_some())
+        {
+            warnings.push(
+                "Verify the stored LinuxCNC G28 Z position and clearance route before using the tool-change retract."
                     .into(),
             );
         }

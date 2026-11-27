@@ -250,6 +250,7 @@ impl App {
         }
         state.verifying = true;
         state.verification = None;
+        state.verification_pct = 0;
         job.phase(&mut state, "verifying", 0);
         job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":0}));
         let draft = state.draft.clone();
@@ -258,11 +259,14 @@ impl App {
         let permits = self.verifiers.clone();
         let job = job.clone();
         tokio::spawn(async move {
-            let mesh_url = format!("/api/jobs/{}/verify/stock?rev={rev}", job.id);
+            let mesh_url = job.deviation_url(rev);
             let permit = permits.acquire_owned().await.expect("verifier open");
+            let progress_job = job.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                output::verification(&part, &plan, &draft, rev, &mesh_url)
+                let progress = |pct| progress_job.verify_progress(rev, pct);
+                progress(5);
+                output::verification(&part, &plan, &draft, rev, &mesh_url, progress)
             })
             .await;
             let Ok(mut state) = job.lock() else {
@@ -276,13 +280,21 @@ impl App {
                 Ok(mut verification) => {
                     state.apply_acceptances(&mut verification);
                     state.verification = Some(verification);
+                    state.verification_pct = 100;
                 }
                 Err(error) => {
                     state.error = Some(format!("Verification did not finish: {error}"));
                 }
             }
-            job.phase(&mut state, "verifying", 100);
-            job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":100}));
+            if state.verification.is_some() {
+                job.phase(&mut state, "verifying", 100);
+                job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":100}));
+            } else if let Some(message) = state.error.clone() {
+                job.event(
+                    &mut state,
+                    json!({"type":"rev", "rev":rev, "state":"error", "message":message}),
+                );
+            }
         });
         true
     }
@@ -322,6 +334,7 @@ pub(crate) struct JobState {
     pub working: bool,
     pub error: Option<String>,
     pub verification: Option<Value>,
+    pub verification_pct: u8,
     verifying: bool,
     pub undo: VecDeque<(String, Draft)>,
     pub redo: VecDeque<(String, Draft)>,
@@ -332,7 +345,7 @@ pub(crate) struct JobState {
 
 impl JobState {
     pub fn snapshot(&self, id: &str) -> Value {
-        presentation::snapshot(
+        let mut snapshot = presentation::snapshot(
             id,
             self.rev,
             &self.draft,
@@ -341,7 +354,10 @@ impl JobState {
             self.verification.as_ref(),
             self.working,
             self.error.as_deref(),
-        )
+        );
+        snapshot["verification"] =
+            json!({"pct":self.verification_pct, "current":self.verification.is_some()});
+        snapshot
     }
 
     pub fn current_plan(&self) -> Option<&Planned> {
@@ -448,6 +464,7 @@ impl Session {
                 input: None,
                 error: None,
                 verification: None,
+                verification_pct: 0,
                 undo: VecDeque::new(),
                 redo: VecDeque::new(),
                 posts: VecDeque::new(),
@@ -467,6 +484,7 @@ impl Session {
         state.verifying = false;
         state.error = None;
         state.verification = None;
+        state.verification_pct = 0;
         state.latest_post = None;
         state.events.clear();
         self.event(state, json!({"type":"rev", "rev":rev, "state":"planning"}));
@@ -501,6 +519,21 @@ impl Session {
             state,
             json!({"type":"phase", "rev":state.rev, "phase":phase, "pct":pct}),
         );
+    }
+
+    pub fn deviation_url(&self, rev: u64) -> String {
+        format!("/api/jobs/{}/verify/stock?rev={rev}", self.id)
+    }
+
+    fn verify_progress(&self, rev: u64, pct: u8) {
+        if let Ok(mut state) = self.lock()
+            && state.rev == rev
+            && state.verifying
+            && pct > state.verification_pct
+        {
+            state.verification_pct = pct;
+            self.event(&mut state, json!({"type":"verify", "rev":rev, "pct":pct}));
+        }
     }
 
     pub fn subscribe(&self) -> Result<(VecDeque<Value>, broadcast::Receiver<Value>), ApiError> {

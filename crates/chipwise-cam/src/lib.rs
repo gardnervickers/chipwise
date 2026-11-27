@@ -147,7 +147,21 @@ pub struct Planned {
 }
 
 pub fn simulate(planned: &Planned) -> Value {
-    let checked = planned.checked();
+    simulate_with_progress(planned, |_| {})
+}
+
+/// Sample checked end stock for display while the full comparison runs.
+pub fn simulation_preview(planned: &Planned) -> Value {
+    json!({"setups":planned.simulations.iter().map(|result| result.simulation.preview()).collect::<Vec<_>>()})
+}
+
+/// Compare checked end stock and read back the reference post. Progress stops
+/// short of 100 until the API has published the completed result.
+pub fn simulate_with_progress(planned: &Planned, progress: impl Fn(u8) + Sync) -> Value {
+    let checked = planned
+        .verification
+        .get_or_init(|| verification::check_plan(planned, &progress));
+    progress(90);
     let problems: Vec<_> = checked
         .reports
         .iter()
@@ -156,6 +170,7 @@ pub fn simulate(planned: &Planned) -> Value {
     let export = planned.checked_export();
     json!({
         "setups": checked.reports, "problems": problems,
+        "leftoverCount": verification::leftover_count(problems.iter().copied()),
         "readiness": planned.checked_readiness(&export), "export": export
     })
 }
@@ -163,7 +178,7 @@ pub fn simulate(planned: &Planned) -> Value {
 impl Planned {
     fn checked(&self) -> &verification::CheckedPlan {
         self.verification
-            .get_or_init(|| verification::check_plan(self))
+            .get_or_init(|| verification::check_plan(self, &|_| {}))
     }
 
     fn checked_export(&self) -> ExportEligibility {
@@ -184,6 +199,12 @@ impl Planned {
         if !export.eligible {
             readiness["state"] = json!("blocked");
         }
+        readiness["leftoverCount"] = json!(verification::leftover_count(
+            self.checked()
+                .reports
+                .iter()
+                .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
+        ));
         let blockers = readiness["blockers"]
             .as_array_mut()
             .expect("readiness blockers");
@@ -814,7 +835,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         })
         .collect();
     if simulations.len() > 1 {
-        warnings.push("Each setup starts from its own stock envelope. Flipped material removal is not carried between setups by the height-field simulator.".into());
+        warnings.push("Each setup's tool contact is checked against its own stock envelope. Final margin review credits material that a checked opposing setup clears.".into());
     }
     warnings.extend(feature_coverage::notes(
         &part.analysis,
@@ -880,6 +901,14 @@ fn normalize_operations(
     let mut outcomes = HashMap::new();
     let setups = plan["setups"].as_array_mut().ok_or("plan has no setups")?;
     let auto = job.setups.is_empty();
+    let mut used_offsets = settings::effective_setups(job)
+        .into_iter()
+        .map(|setup| setup.work_offset)
+        .filter(|offset| !offset.is_empty())
+        .collect::<HashSet<_>>();
+    if auto && let Some(offset) = settings::setup_offset_override(job, true) {
+        used_offsets.insert(offset.code().into());
+    }
     let mut normalized_setups = Vec::new();
     for (setup_index, document) in setups.iter_mut().enumerate() {
         let id = document["id"]
@@ -894,14 +923,6 @@ fn normalize_operations(
             Setup {
                 id: id.clone(),
                 side,
-                origin: Origin {
-                    reference: if setup_index == 0 {
-                        Reference::Stock
-                    } else {
-                        Reference::Part
-                    },
-                    ..Origin::default()
-                },
                 secondary_roughing: setup_index > 0
                     && document["operations"]
                         .as_array()
@@ -916,18 +937,30 @@ fn normalize_operations(
                 .clone()
         };
         setup.fixture = setup.fixture.or(job.default_setup_fixture);
-        normalized_setups.push(setup.clone());
-        settings::configure_setup(job, &mut setup);
-        document["work_offset"] = json!(setup.work_offset);
-        document["work_offset_number"] = json!(setup.offset_number()?);
-        document["work_offset_source"] = json!(if job.wcs.is_some()
-            || job.post_options.work_offset.is_some()
-            || !auto
-        {
+        let offset_override = settings::setup_offset_override(job, setup_index == 0);
+        let offset_source = if offset_override.is_some() || !setup.work_offset.is_empty() {
             "job"
         } else {
             "auto"
-        });
+        };
+        if setup.work_offset.is_empty() {
+            let offset = offset_override
+                .map(|offset| offset.code())
+                .or_else(|| {
+                    chipwise_post::WorkOffset::CODES
+                        .iter()
+                        .copied()
+                        .find(|offset| !used_offsets.contains(*offset))
+                })
+                .ok_or("no work offset is available for the setup")?;
+            setup.work_offset = offset.into();
+            used_offsets.insert(setup.work_offset.clone());
+        }
+        normalized_setups.push(setup.clone());
+        settings::configure_setup(job, setup_index == 0, &mut setup);
+        document["work_offset"] = json!(setup.work_offset);
+        document["work_offset_number"] = json!(setup.offset_number()?);
+        document["work_offset_source"] = json!(offset_source);
         fixtures::resolve(document, &job.fixtures, setup.fixture, part)?;
         let frame = GeometryFrame {
             side: setup.side.clone(),

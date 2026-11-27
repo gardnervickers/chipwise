@@ -87,13 +87,29 @@ fn rev(job: &Value) -> u64 {
 
 #[tokio::test]
 async fn default_sample_jobs_export_without_acceptance() {
+    // Includes the stock-dependent planner and may queue behind other tests.
+    let wait = std::env::var("CHIPWISE_CAM_SAMPLE_WAIT_SECS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+        .map_or(Duration::from_secs(180), Duration::from_secs);
     for (sample, remainder) in [
         ("bracket", "Square internal corners"),
         ("manifold", "blind bore floor"),
         ("mold", "Concave floor blend"),
     ] {
         let job = Job::sample(sample).await;
-        let checked = job.verify(1).await;
+        let checked = job.verify_with_timeout(1, wait).await;
+        let snapshot = get(&job.route).await;
+        let count: u64 = checked["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|problem| problem["kind"] == "left" && problem["accepted"] != true)
+            .map(|problem| problem["count"].as_u64().unwrap())
+            .sum();
+        assert!(count > 0);
+        assert_eq!(checked["leftoverCount"], count);
+        assert_eq!(snapshot["readiness"]["leftoverCount"], count);
         let post = json_request(
             "POST",
             &format!("{}/post", job.route),
@@ -267,11 +283,16 @@ impl Job {
     }
 
     async fn verify(&self, revision: u64) -> Value {
-        let result = timeout(WAIT, async {
+        self.verify_with_timeout(revision, WAIT).await
+    }
+
+    async fn verify_with_timeout(&self, revision: u64, wait: Duration) -> Value {
+        let result = timeout(wait, async {
             loop {
                 let result = get(&self.path("/verify")).await;
                 if result["rev"] == revision && result["current"] == true {
                     assert!(result["problems"].is_array());
+                    assert_eq!(result["pct"], 100);
                     return result;
                 }
                 sleep(Duration::from_millis(50)).await;
@@ -479,16 +500,28 @@ async fn sample_plan_verify_post_and_download() {
                 .lines()
                 .filter_map(|line| line.strip_prefix("data:"))
                 .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
-                .any(|event| {
-                    event["type"] == "rev" && event["rev"] == 1 && event["state"] == "ready"
-                })
+                .any(|event| event["type"] == "verify" && event["rev"] == 1 && event["pct"] == 100)
             {
                 break;
             }
         }
     })
     .await
-    .expect("ready revision event");
+    .expect("completed verification event");
+    let progress: Vec<_> = received
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+        .filter(|event| event["type"] == "verify" && event["rev"] == 1)
+        .map(|event| event["pct"].as_u64().unwrap())
+        .collect();
+    assert_eq!(progress.first(), Some(&0));
+    assert_eq!(progress.last(), Some(&100));
+    assert!(progress.len() > 2 && progress.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(
+        get(&job.route).await["verification"],
+        json!({"pct":100, "current":true})
+    );
     assert!(
         received
             .lines()
@@ -865,6 +898,80 @@ async fn setup_sheet_uses_numbered_programs_and_checked_stock_for_each_setup() {
     let setups = snapshot["setups"].as_array().unwrap();
     assert_eq!(setups.len(), 2);
     assert_eq!(post["files"].as_array().unwrap().len(), setups.len());
+    for setup in setups {
+        assert_eq!(
+            setup["origin"],
+            json!({"reference":"stock","x":"min","y":"min","z":"stockTop"})
+        );
+    }
+    let flip = &setups[1];
+    assert_eq!(flip["side"], "bottom");
+    assert_eq!(
+        flip["frame"]["rotation"],
+        json!([[1., 0., 0.], [0., -1., 0.], [0., 0., -1.]])
+    );
+    let operator_note = flip["operatorNote"].as_str().unwrap();
+    assert!(operator_note.contains("Flip 180 degrees about X"));
+    assert!(operator_note.contains("Set G55"));
+
+    async fn positions(job: &Job, query: &str) -> Vec<[f64; 3]> {
+        let mesh = request("GET", &job.path(query), "", Body::empty(), None).await;
+        let mesh = response_bytes(mesh, StatusCode::OK).await;
+        let json_len = u32::from_le_bytes(mesh[12..16].try_into().unwrap()) as usize;
+        let gltf: Value = serde_json::from_slice(&mesh[20..20 + json_len]).unwrap();
+        let vertices = gltf["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
+            .as_u64()
+            .unwrap() as usize;
+        let accessor = &gltf["accessors"][vertices];
+        let view = &gltf["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+        let start = 28 + json_len + view["byteOffset"].as_u64().unwrap() as usize;
+        let end = start + view["byteLength"].as_u64().unwrap() as usize;
+        mesh[start..end]
+            .chunks_exact(12)
+            .map(|point| {
+                std::array::from_fn(|axis| {
+                    f32::from_le_bytes(point[axis * 4..axis * 4 + 4].try_into().unwrap()) as f64
+                })
+            })
+            .collect()
+    }
+    let top_mesh = positions(&job, "/mesh?what=part").await;
+    let bottom_mesh = positions(&job, "/mesh?what=part&setup=bottom").await;
+    assert!(!top_mesh.is_empty());
+    assert_eq!(top_mesh.len(), bottom_mesh.len());
+    let top_origin: [f64; 3] =
+        serde_json::from_value(setups[0]["frame"]["originModel"].clone()).unwrap();
+    let bottom_origin: [f64; 3] =
+        serde_json::from_value(flip["frame"]["originModel"].clone()).unwrap();
+    let model: chipwise_cam::Bounds =
+        serde_json::from_value(snapshot["file"]["modelBounds"].clone()).unwrap();
+    assert_eq!(
+        top_origin,
+        [model.min[0] - 2., model.min[1] - 2., model.max[2] + 1.]
+    );
+    assert_eq!(
+        bottom_origin,
+        [model.min[0] - 2., model.max[1] + 2., model.min[2] - 1.]
+    );
+    for (top, bottom) in top_mesh.into_iter().zip(bottom_mesh) {
+        for (axis, sign) in [1., -1., -1.].into_iter().enumerate() {
+            let expected = sign * (top[axis] + top_origin[axis] - bottom_origin[axis]);
+            assert!((bottom[axis] - expected).abs() < 0.0001);
+        }
+    }
+    let paths = get(&job.path("/toolpaths?setup=bottom")).await;
+    let paths = paths["ops"].as_array().unwrap();
+    assert!(!paths.is_empty());
+    for path in paths {
+        assert_eq!(path["toolAxis"], json!([0., 0., 1.]));
+        assert!(
+            flip["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|op| op["id"] == path["id"])
+        );
+    }
     for (index, setup) in setups.iter().enumerate() {
         let number = format!("O{}", 1001 + index);
         let file = &post["files"][index];
@@ -873,9 +980,28 @@ async fn setup_sheet_uses_numbered_programs_and_checked_stock_for_each_setup() {
         assert_eq!(file["setup"], setup["id"]);
         let code = String::from_utf8(program(file).await).unwrap();
         assert!(code.contains(&format!("(Program {number})")));
+        let wcs = ["G54", "G55"][index];
+        assert_eq!(setup["wcs"], wcs);
+        assert!(
+            code.lines().any(|line| line == wcs),
+            "posted work offset {wcs}"
+        );
+        let touch_off = setup["touchOff"].as_str().unwrap();
+        assert!(code.contains(touch_off));
         let page = &sheet["setups"][index];
         assert_eq!(page["file"], file["name"]);
         assert_eq!(page["program"], number);
+        assert_eq!(page["wcs"], wcs);
+        if index == 1 {
+            assert!(code.contains(operator_note));
+            let steps = page["steps"].as_array().unwrap();
+            assert!(steps.iter().any(|step| step == operator_note));
+            assert!(
+                steps
+                    .iter()
+                    .any(|step| step.as_str().unwrap().contains(touch_off))
+            );
+        }
         let grip = setup["fixtures"]["vise"]["gripDepth"].as_f64().unwrap();
         let bottom = setup["stockBounds"]["min"][2].as_f64().unwrap();
         let jaw_top = format!("{:.1}", bottom + grip).replace('-', "−");
