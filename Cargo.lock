@@ -242,7 +242,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
- "specify-core 0.1.12",
+ "specify-core",
  "uuid",
 ]
 
@@ -284,11 +284,11 @@ dependencies = [
 name = "chipwise-part-insight"
 version = "0.1.0"
 dependencies = [
- "haecceity 0.4.7 (git+https://github.com/pzfreo/quiddity?tag=v0.4.7)",
+ "haecceity",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "specify-core 0.1.12 (git+https://github.com/pzfreo/specify-core?rev=70f0496286b3a7c5c4cd435588a5490bd1b97a75)",
+ "specify-core",
  "step-io",
 ]
 
@@ -583,19 +583,6 @@ dependencies = [
 [[package]]
 name = "haecceity"
 version = "0.4.7"
-dependencies = [
- "flate2",
- "i_overlay",
- "serde",
- "serde_json",
- "spade",
- "step-io",
-]
-
-[[package]]
-name = "haecceity"
-version = "0.4.7"
-source = "git+https://github.com/pzfreo/quiddity?tag=v0.4.7#dcba9d38c2b769d416b9d3cc086401b008dfe8fd"
 dependencies = [
  "flate2",
  "i_overlay",
@@ -1030,19 +1017,7 @@ name = "quiddity"
 version = "0.4.7"
 dependencies = [
  "flate2",
- "haecceity 0.4.7",
- "serde",
- "serde_json",
- "sha2 0.11.2",
-]
-
-[[package]]
-name = "quiddity"
-version = "0.4.7"
-source = "git+https://github.com/pzfreo/quiddity?tag=v0.4.7#dcba9d38c2b769d416b9d3cc086401b008dfe8fd"
-dependencies = [
- "flate2",
- "haecceity 0.4.7 (git+https://github.com/pzfreo/quiddity?tag=v0.4.7)",
+ "haecceity",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -1284,29 +1259,10 @@ version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "flate2",
- "haecceity 0.4.7",
+ "haecceity",
  "i_overlay",
  "png",
- "quiddity 0.4.7",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "spade",
- "step-io",
-]
-
-[[package]]
-name = "specify-core"
-version = "0.1.12"
-source = "git+https://github.com/pzfreo/specify-core?rev=70f0496286b3a7c5c4cd435588a5490bd1b97a75#70f0496286b3a7c5c4cd435588a5490bd1b97a75"
-dependencies = [
- "base64 0.22.1",
- "flate2",
- "haecceity 0.4.7 (git+https://github.com/pzfreo/quiddity?tag=v0.4.7)",
- "i_overlay",
- "png",
- "quiddity 0.4.7 (git+https://github.com/pzfreo/quiddity?tag=v0.4.7)",
+ "quiddity",
  "regex",
  "serde",
  "serde_json",

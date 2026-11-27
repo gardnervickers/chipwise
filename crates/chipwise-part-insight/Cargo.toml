@@ -13,6 +13,6 @@ path = "src/main.rs"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-specify-core = { git = "https://github.com/pzfreo/specify-core", rev = "70f0496286b3a7c5c4cd435588a5490bd1b97a75", default-features = false }
-haecceity = { git = "https://github.com/pzfreo/quiddity", tag = "v0.4.7" }
+specify-core = { path = "../../cam/vendor/specify-core", default-features = false }
+haecceity = { path = "../../cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd/crates/haecceity" }
 step-io = "0.3.0"
