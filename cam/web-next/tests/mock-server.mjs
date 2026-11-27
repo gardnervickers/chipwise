@@ -4,6 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { features, machines, makeOp, materials, mockMesh, param, posts, sampleSizes, tools } from './fixtures.mjs';
+import { positionAt, prepareMove } from '../simulation.js';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const contentTypes = {
@@ -134,8 +135,21 @@ function samplesFor(job, active = ops(job)) {
   for (const op of active.filter((item) => item.enabled && item.status !== 'noTool')) {
     const out = [];
     const {n,kind} = op;
-    const add = (from,to,kind) => out.push([from,to,kind]);
-    if (kind === 'facing' || kind === 'flatFinish') {
+    const add = (from,to,kind,arc) => out.push([from,to,kind,arc]);
+    if (job.file.name === 'manifold.step' && n === 2 && kind === 'adaptive') {
+      const start = [-40,-30,-3], end = [40,-30,-3];
+      add(start,end,'cut');
+      add(end,[40,-26,-3],'cut',{center:[40,-28,-3],normal:[0,0,1],sweep:Math.PI});
+      let previous = out.at(-1)[1];
+      for (let row = 0; row < 50; row++) {
+        for (let column = 1; column <= 300; column++) {
+          const t = column/300;
+          const next = [(row%2 ? 1 : -1)*(80*t-40), -26+row*1.1, -3-row*.06-t*.05];
+          add(previous,next,'cut');
+          previous = next;
+        }
+      }
+    } else if (kind === 'facing' || kind === 'flatFinish') {
       for (let i=0;i<12;i++) {
         const y = -height/2 + (i+.5)*height/12;
         const a = [i%2 ? width/2 : -width/2,y,-2*(n===10 ? depth/2 : 1)];
@@ -166,8 +180,11 @@ function samplesFor(job, active = ops(job)) {
       origin.y === 'min' ? height/2 : origin.y === 'max' ? -height/2 : 0,
       origin.z === 'bottom' ? depth+job.settings.stock.top : origin.z === 'partTop' ? job.settings.stock.top : 0,
     ];
-    rows.push({op, moves:out.map(([from,xyz,kind]) => ({
+    rows.push({op, moves:out.map(([from,xyz,kind,arc]) => ({
       from:from.map((v,i) => v+offset[i]),xyz:xyz.map((v,i) => v+offset[i]),kind,line:line++,
+      feed:kind === 'rapid' ? null : (arc ? 120 : kind === 'plunge' ? op.params.plunge?.value ?? 180 :
+        job.file.name === 'manifold.step' && n === 2 ? 600 : op.params.feed.value),
+      arc:arc && {...arc,center:arc.center.map((v,i) => v+offset[i])},
     }))});
     line++;
   }
@@ -377,10 +394,20 @@ export function mockServer() {
       if (resource === 'features') return send(res,features);
       if (resource === 'toolpaths') {
         const selected = (location.searchParams.get('ops') || '').split(',');
-        const toolpaths = samplesFor(job).filter(({op}) => !selected[0] || selected.includes(String(op.n))).map(({op,moves}) => ({
-          id:op.id,segments:Buffer.from(new Float32Array(moves.flatMap(({from,xyz}) => [...from,...xyz])).buffer).toString('base64'),
-          kinds:moves.map(({kind}) => kind),lineMap:moves.map(({line}) => line),
-        }));
+        const toolpaths = samplesFor(job).filter(({op}) => !selected[0] || selected.includes(String(op.n))).map(({op,moves}) => {
+          const coordinates = [], kinds = [], lineMap = [], motions = [];
+          for (const move of moves) {
+            const segments = move.arc ? 8 : 1;
+            const curve = prepareMove(move,move.feed || job.settings.machine.rapid);
+            for (let i = 0; i < segments; i++) {
+              coordinates.push(...positionAt(curve,i/segments),...positionAt(curve,(i+1)/segments));
+              kinds.push(move.kind);
+              lineMap.push(move.line);
+            }
+            motions.push({segments,feed:move.feed,tool:op.toolId,arc:move.arc});
+          }
+          return {id:op.id,segments:Buffer.from(new Float32Array(coordinates).buffer).toString('base64'),kinds,lineMap,motions};
+        });
         return send(res,{ops:toolpaths});
       }
       if (resource === 'summary.txt' || resource === 'setup-sheet.txt') return send(res,summary(record),200,'text/plain; charset=utf-8');

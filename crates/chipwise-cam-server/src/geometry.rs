@@ -382,6 +382,7 @@ pub(crate) fn toolpaths(
             .ok_or("program setup not found")?;
         let work = Frame::from_setup(engine_setup)?;
         let point = |position| display.work(work.model(position));
+        let tool_axis = display.direction(work.rows[2]);
         for op in values(&setup["ops"]) {
             let id = op["id"].as_str().ok_or("operation has no ID")?;
             if selected
@@ -393,6 +394,7 @@ pub(crate) fn toolpaths(
             let mut encoded = Vec::new();
             let mut kinds = Vec::new();
             let mut line_map = Vec::new();
+            let mut playback = Vec::new();
             if let Some(range) = program.operations.iter().find(|range| range.id == id) {
                 let motions = program
                     .motions
@@ -408,6 +410,29 @@ pub(crate) fn toolpaths(
                         _ => "cut",
                     };
                     let parts = display_parts(&motion.curve);
+                    let mut movement =
+                        json!({"segments":parts, "feed":motion.feed_mm_min, "tool":motion.tool});
+                    if let Curve::Arc {
+                        center,
+                        plane,
+                        sweep_rad,
+                        ..
+                    }
+                    | Curve::Helix {
+                        center,
+                        plane,
+                        sweep_rad,
+                        ..
+                    } = &motion.curve
+                    {
+                        let axis = plane.axes()[2];
+                        movement["arc"] = json!({
+                            "center":point(*center),
+                            "normal":display.direction(work.rows[axis]),
+                            "sweep":sweep_rad,
+                        });
+                    }
+                    playback.push(movement);
                     let mut start = point(motion.curve.start());
                     let prepared = if parts > 1 {
                         Some(motion.curve.prepare(0.09)?)
@@ -431,7 +456,7 @@ pub(crate) fn toolpaths(
             }
             result.push(json!({
                 "id":id, "segments":base64::engine::general_purpose::STANDARD.encode(encoded),
-                "kinds":kinds, "lineMap":line_map,
+                "kinds":kinds, "lineMap":line_map, "motions":playback, "toolAxis":tool_axis,
             }));
         }
     }

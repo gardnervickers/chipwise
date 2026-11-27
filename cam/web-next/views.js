@@ -168,11 +168,11 @@ export function simPanel(s) {
     <div class="pbody">${section('Colour stock by',segmented('Colour stock by',choices('Deviation','Operation','Plain'),s.colour,'colour') +
       `<div id="deviation-legend">${deviationLegend(s)}</div>` +
       field('tolerance','Tolerance',s.job.settings.simulation?.tolerance ?? .02,{type:'number',unit:'mm',bind:'settings:simulation.tolerance'}) +
-      `<p class="actions">${button('Run verification','verify',{disabled:s.pending})}${button('Show verified stock','verified-stock',{disabled:!s.verified || !s.moves.length})}</p>`)}
+      `<p class="actions">${button('Run verification','verify',{disabled:s.pending})}${button('Show verified stock','verified-stock',{disabled:!s.verified || !s.timeline.moves.length})}</p>`)}
       ${section('Problems',problemList(s))}${section('Now at','<dl class="jobset" id="now-at"></dl>')}</div>`;
 }
 
-function currentMove(s) { return s.moves[s.cursor]; }
+function currentMove(s) { return s.timeline.moves[s.cursor]; }
 export function moveOp(s) {
   const move = currentMove(s);
   return allOps(s.job).find((op) => op.id === move?.op);
@@ -181,8 +181,8 @@ export function nowAt(s) {
   const move = currentMove(s);
   const op = moveOp(s);
   const details = [
-    ['Move',move ? `${s.cursor+1} / ${s.moves.length}` : '—'],
-    ['Time',move ? time(s.playbackTime?.[s.cursor]) : '—'],
+    ['Move',move ? `${s.cursor+1} / ${s.timeline.moves.length}` : '—'],
+    ['Time',move ? time(s.playhead.time) : '—'],
     ['Op',op ? `${op.n} ${op.name}` : '—'],
     ['Line',move ? `${move.line ?? '—'}${s.programLine ? ' · '+s.programLine : ''}` : '—'],
     ['Tool',operationTool(s,op)],
@@ -191,9 +191,9 @@ export function nowAt(s) {
 }
 
 function timeline(s) {
-  const count = s.moves.length;
+  const count = s.timeline.moves.length;
   return `<div class="timeline">
-    <div class="actions">${button(s.playing ? '❚❚ Pause' : '▶ Play','play',{id:'play',style:'primary small',disabled:!count,name:s.playing ? 'Pause' : 'Play'})}
+    <div class="actions">${button('▶ Play','play',{id:'play',style:'primary small',disabled:!count,name:'Play'})}
       ${button('◀ Previous','move',{name:'Previous move',value:-1,disabled:!count})}
       ${button('Next ▶','move',{name:'Next move',value:1,disabled:!count})}
       <label for="speed">Speed</label>${fieldlessSpeed(s)}</div>
@@ -201,17 +201,17 @@ function timeline(s) {
       const op = allOps(s.job).find((item) => item.id === id);
       if (!op || !moves.length) return '';
       return `<button type="button" data-action="lane" data-value="${h(id)}" aria-label="Jump to ${h(op.n)} ${h(op.name)}"
-        aria-current="${moveOp(s)?.id === id}" style="--duration:${Math.max(1,Number(op.time)||1)}">${h(op.n)} ${h(op.name)}
+        aria-current="${moveOp(s)?.id === id}" style="--duration:${Math.max(1,s.timeline.opTimes.get(id) || 1)}">${h(op.n)} ${h(op.name)}
         ${activeProblems(s).filter((item) => item.op === id).map((p) => `<span class="mk">#${h(p.id)} ${h(titleCase(p.kind))}</span>`).join('')}</button>`;
     }).join('')}</div>
     <span id="timeline-position" class="mono"></span>
     <label class="scrub-label" for="program-position">Program position</label>
-    <input class="scrub" id="program-position" type="range" min="1" max="${Math.max(1,count)}" value="${s.cursor+1}" aria-label="Program position" data-bind="scrub" ${!count ? 'disabled' : ''}>
+    <input class="scrub" id="program-position" type="range" min="0" max="${s.timeline.total}" step="any" value="0" aria-label="Program position" data-bind="scrub" ${!count ? 'disabled' : ''}>
     <div class="actions move-number"><label for="move-number">Move number</label><input type="number" id="move-number" min="1" max="${Math.max(1,count)}" value="${s.cursor+1}" aria-label="Move number" data-bind="move-number" ${!count ? 'disabled' : ''}></div>
     </div><p class="summary timeline-status" id="move-status"></p>`;
 }
 function fieldlessSpeed(s) {
-  return `<select id="speed" data-bind="speed">${[.25,1,2,5,10,25].map((rate) =>
+  return `<select id="speed" data-bind="speed">${[1,2,5,10,25,50,100].map((rate) =>
     `<option value="${rate}" ${rate === s.speed ? 'selected' : ''}>${rate}×</option>`).join('')}</select>`;
 }
 
@@ -220,13 +220,13 @@ export function timelineStatus(s) {
   const op = moveOp(s);
   if (!move) return s.job ? 'Waiting for generated moves.' : 'Open a STEP file to load a timeline.';
   const spindle = op?.params?.rpm?.value;
-  const feed = op?.params?.feed?.value;
+  const feed = move.rate;
   const engagement = op?.params?.radialEngagementPct?.value;
   const details = [
     op?.toolId ? operationTool(s,op) : '', move.kind,
     Number.isFinite(spindle) ? `S ${Math.round(spindle)} rpm` : '',
     Number.isFinite(feed) ? `F ${Math.round(feed)} mm/min` : '',
-    'XYZ ' + move.xyz.map((value) => displayNumber(value,2)).join(', '),
+    'XYZ ' + (s.toolPosition || move.from).map((value) => displayNumber(value,2)).join(', '),
     Number.isFinite(engagement) ? `engagement ${displayNumber(engagement,1)}%` : '',
     op?.readouts?.powerKw == null ? '' : `power ${displayNumber(op.readouts.powerKw,2)} kW`,
     move.line == null ? '' : `line ${move.line}`,s.programLine,

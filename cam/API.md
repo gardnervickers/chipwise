@@ -21,7 +21,7 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `GET /api/jobs/{id}/events` | | SSE carrying unnamed JSON messages |
 | `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
 | `GET /api/jobs/{id}/features` | | Array of `{id,kind,faces,z,size,dia,depth,tags}` records, with geometric properties where available |
-| `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers. | `{ops:[{id,segments,kinds,lineMap}]}` |
+| `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers. | `{ops:[{id,segments,kinds,lineMap,motions,toolAxis}]}` |
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
@@ -35,7 +35,9 @@ Readiness is `working`, `ready`, or `blocked`. Blockers carry a `kind`, `text`, 
 
 The event stream replays a bounded history for the current revision and then follows live changes. Events are `{type:"phase",rev,phase,pct}` for `reading`, `features`, `planning`, `feeds`, `verifying`, or `posting`, `{type:"rev",rev,state}` for `planning`, `ready`, or `error`, and `{type:"verify",rev,pct}`. A ready revision event means the plan is available. Clients can read the completed verification result after the verification event reaches 100. Re-read the snapshot after reconnecting and ignore events older than the last applied revision.
 
-The meshes and display toolpaths share the first setup's work frame, including when another setup's motions are displayed. The posted files use each setup’s own work coordinates. Toolpaths encode six little-endian float32 values per line segment, in order `x0,y0,z0,x1,y1,z1`, as standard Base64. `kinds` contains `cut`, `rapid`, `lead`, or `plunge`. `lineMap` contains physical one-based program line numbers after a post, or nulls where unavailable. Display arcs are tessellated into line segments. Playback uses the client-side heightfield from these segments.
+The meshes and display toolpaths share the first setup's work frame, including when another setup's motions are displayed. The posted files use each setup’s own work coordinates. Toolpaths encode six little-endian float32 values per line segment, in order `x0,y0,z0,x1,y1,z1`, as standard Base64. `kinds` contains `cut`, `rapid`, `lead`, or `plunge`. `lineMap` contains physical one-based program line numbers after a post, or nulls where unavailable. Display arcs are tessellated into line segments.
+
+Playback metadata includes one `motions` record per programmed move. Its `segments` count consumes that many consecutive display segments in the same operation. The first segment start and last segment end give the programmed endpoints. `feed` is the programmed rate in mm/min, or null for a traverse at the machine rapid rate. `tool` is the cutter ID. An arc or helix also carries `arc:{center,normal,sweep}` in the display frame, with a signed right-handed sweep in radians and linear travel along the normal when the endpoint heights differ. `toolAxis` is the setup's positive Z in the display frame. Problem indexes still refer to the display segments.
 
 ## Editing routes
 

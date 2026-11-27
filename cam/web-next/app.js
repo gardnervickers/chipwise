@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
+import { atTime, positionAt } from './simulation.js';
 import { activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, problemLocations, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize } from './setup.js';
 import { featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
@@ -18,8 +19,9 @@ const viewport = new Viewport(byId('scene'), pick, (center,size) => {
 let modal;
 let openSource;
 let restorePending;
-let runTimer;
-let playbackClock = 0;
+let lastPlaybackFrame;
+let seekTarget;
+viewport.onFrame = playbackFrame;
 let closingImport = false;
 let currentSelection;
 const drafts = new Map();
@@ -89,6 +91,7 @@ function render(reason) {
   const panel = !s.job ? '' : s.step === 'setup' ? setupPanel(s) : s.step === 'paths' ? opPanel(s) : s.step === 'sim' ? simPanel(s) : postPanel(s);
   patch(byId('inspector'),panel);
   patch(byId('dock'),dock(s));
+  updatePlayButton();
   updatePlaybackText();
   reflectScene(reason);
   model.maybePost();
@@ -101,6 +104,10 @@ function viewMarkup() {
 
 function reflectScene(reason) {
   if (reason === 'new-job') { viewport.reset(); drafts.clear(); }
+  if (reason === 'new-job' || reason === 'paths') {
+    seekTarget = undefined;
+    lastPlaybackFrame = undefined;
+  }
   if (reason === 'paths') viewport.toolpaths(s.paths);
   if (!s.job || s.step === 'post') return;
   if (viewport.cameraMode !== s.camera) viewport.cameraView(s.camera);
@@ -109,7 +116,9 @@ function reflectScene(reason) {
     currentSelection = s.selected;
   }
   const sim = s.step === 'sim';
-  if (sim) updateCutter();
+  if (sim && !s.playing && !seekTarget && (viewport.displayedHead !== s.playhead ||
+    (viewport.playback && viewport.playback.colour !== s.colour) ||
+    viewport.layers.Trail.visible !== s.simulation.trail)) seekTarget = s.playhead;
   const finding = sim && s.verified && problemById(s.problem);
   viewport.showFinding(finding?.xyz,Boolean(finding && blocksPosting(finding)));
   viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{ sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing });
@@ -124,11 +133,12 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
     if (!await viewport.mesh(layer,data,...options,guard)) return;
     applied?.();
     if (layer === 'Part') {
-      viewport.fit();
+      if (!viewport.fitted) viewport.fit();
       viewport.origin(s.job.settings.wcs || 'G54');
       viewport.highlight(s.selected);
       s.meshError = null;
     }
+    if (layer === 'Stock' && !viewport.playback && s.step === 'sim') seekTarget ||= s.playhead;
     reflectScene();
     patch(byId('view-controls'),viewMarkup());
   } catch (error) {
@@ -179,7 +189,11 @@ function setStep(step) {
     s.layers = s.layersByStep[step] || {...s.layersByStep.paths};
   }
   s.step = step;
-  if (step !== 'sim') s.playing = false;
+  if (step !== 'sim') {
+    s.playing = false;
+    seekTarget = undefined;
+    lastPlaybackFrame = undefined;
+  }
   if (step === 'sim') { s.tab = 'timeline'; s.dockClosed = false; }
   if (step === 'post') { s.tab = 'summary'; s.dockClosed = false; }
   if (step !== 'setup') s.drawing = false;
@@ -422,76 +436,109 @@ function tabPosition(update) {
 }
 
 function programLine() {
-  const move = s.moves[s.cursor];
+  const move = s.timeline.moves[s.cursor];
   if (!move) return '';
   const section = s.postResult?.sections?.find(({op}) => op === move.op);
   const file = s.postFiles.find(({name},index) => section?.file === name || section?.file === index) || s.postFiles[0];
   return file?.textLines[move.line-1] || '';
 }
 
-function updatePlaybackText() {
+function updatePlaybackText(moveChanged = true) {
   s.programLine = programLine();
-  const move = s.moves[s.cursor];
+  const move = s.timeline.moves[s.cursor];
   const op = moveOp(s);
   if (byId('move-status')) byId('move-status').textContent = timelineStatus(s);
-  if (byId('now-at')) byId('now-at').innerHTML = nowAt(s);
+  patch(byId('now-at'),nowAt(s));
   if (byId('timeline-position')) byId('timeline-position').textContent = move ?
-    `${op ? `Op ${op.n} · ` : ''}${time(s.playbackTime?.[s.cursor])} / ${time(s.playbackTime?.at(-1))}` : 'No moves';
-  for (const id of ['program-position','move-number']) {
-    if (byId(id) && document.activeElement !== byId('move-number')) byId(id).value = s.cursor+1;
+    `${op ? `Op ${op.n} · ` : ''}${time(s.playhead.time)} / ${time(s.timeline.total)}` : 'No moves';
+  if (byId('program-position') && !seekTarget) byId('program-position').value = s.playhead.time;
+  if (byId('move-number') && document.activeElement !== byId('move-number')) byId('move-number').value = s.cursor+1;
+  if (moveChanged) {
+    document.querySelectorAll('.lanes button').forEach((node) => node.setAttribute('aria-current',String(node.dataset.value === move?.op)));
+    document.querySelectorAll('.code [data-line]').forEach((node) => node.classList.toggle('hi',Number(node.dataset.line) === move?.line));
   }
-  document.querySelectorAll('.lanes button').forEach((node) => node.setAttribute('aria-current',String(node.dataset.value === move?.op)));
-  document.querySelectorAll('.code [data-line]').forEach((node) => node.classList.toggle('hi',Number(node.dataset.line) === move?.line));
 }
 
-function updateCutter() {
-  const diameters = new Map(s.tools.map((tool) => [tool.id,tool.diameter]));
-  const ops = new Map(allOps(s.job).map((op) => [op.id,op.toolId]));
-  const diameter = (id) => diameters.get(ops.get(id)) || 6;
-  viewport.move(s.cursor,diameter(s.moves[s.cursor]?.op),s.colour,diameter);
+function showHead(head) {
+  const move = s.timeline.moves[head.index];
+  if (!move) return;
+  const changed = s.cursor !== head.index;
+  s.playhead = head;
+  s.cursor = head.index;
+  s.toolPosition = positionAt(move,head.fraction);
+  if (s.step === 'sim') viewport.move(s.timeline,head,s.toolPosition);
+  updatePlaybackText(changed);
 }
 
-function cursor(index) {
-  if (!s.moves.length) return;
-  s.cursor = Math.max(0,Math.min(s.moves.length-1,index));
-  updatePlaybackText();
+function seek(head) {
+  s.playing = false;
+  lastPlaybackFrame = undefined;
   if (s.step === 'sim') {
-    updateCutter();
-    viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{sim:true,simulation:s.simulation,colour:s.colour,drawing:false});
+    seekTarget = head;
+    viewport.render();
+  } else showHead(head);
+  updatePlayButton();
+}
+
+function cursor(index, fraction = 1) {
+  if (!s.timeline.moves.length) return;
+  index = Math.max(0,Math.min(s.timeline.moves.length-1,index));
+  const move = s.timeline.moves[index];
+  seek({index,fraction,time:fraction === 1 ? move.end : move.start + move.duration*fraction});
+}
+
+function playbackFrame(now) {
+  if (s.step !== 'sim' || !s.timeline.moves.length) return false;
+  if (seekTarget) {
+    const head = viewport.advanceStock(s.timeline,seekTarget);
+    if (head !== seekTarget) return true;
+    seekTarget = undefined;
+    lastPlaybackFrame = undefined;
+    showHead(head);
   }
+  if (!s.playing) {
+    lastPlaybackFrame = undefined;
+    return false;
+  }
+
+  const elapsed = lastPlaybackFrame == null ? 0 : now-lastPlaybackFrame;
+  lastPlaybackFrame = now;
+  // If a dense frame exhausts the stock budget, resume from the last swept point.
+  const target = elapsed ? atTime(s.timeline,s.playhead.time + elapsed*s.speed/1000) : s.playhead;
+  const head = viewport.advanceStock(s.timeline,target);
+  showHead(head);
+  if (head.index === s.timeline.moves.length-1 && head.fraction === 1) {
+    s.playing = false;
+    lastPlaybackFrame = undefined;
+    updatePlayButton();
+  }
+  return s.playing;
+}
+
+document.addEventListener('visibilitychange', () => { lastPlaybackFrame = undefined; });
+
+function updatePlayButton() {
+  const button = byId('play');
+  if (!button) return;
+  button.setAttribute('aria-label',s.playing ? 'Pause' : 'Play');
+  button.textContent = s.playing ? '❚❚ Pause' : '▶ Play';
 }
 
 function togglePlayback() {
-  if (!s.moves.length) return;
+  if (!s.timeline.moves.length) return;
   if (s.step !== 'sim') setStep('sim');
   s.playing = !s.playing;
-  clearInterval(runTimer);
-  if (s.playing) {
-    if (s.cursor >= s.moves.length-1) cursor(0);
-    playbackClock = s.playbackTime?.[s.cursor] ?? 0;
-    let timestamp = performance.now();
-    runTimer = setInterval(() => {
-      if (!s.playing) { clearInterval(runTimer); return; }
-      const now = performance.now();
-      playbackClock += (now-timestamp)/1000 * s.speed;
-      timestamp = now;
-      let target = s.cursor;
-      if (s.playbackTime?.at(-1) > 0) {
-        while (target < s.moves.length-1 && s.playbackTime[target+1] <= playbackClock) target++;
-      } else target++;
-      if (target !== s.cursor) cursor(target);
-      if (s.cursor >= s.moves.length-1) {
-        s.playing = false;
-        clearInterval(runTimer);
-        render();
-      }
-    },40);
+  lastPlaybackFrame = undefined;
+  if (s.playing && s.playhead.index === s.timeline.moves.length-1 && s.playhead.fraction === 1 &&
+    (!seekTarget || seekTarget === s.playhead)) {
+    seekTarget = atTime(s.timeline,0);
   }
-  render();
+  updatePlayButton();
+  viewport.render();
 }
 
 function lane(id) {
-  const first = s.moves.findIndex(({op}) => op === id);
+  const first = s.timeline.moves.findIndex(({op}) => op === id);
   if (first >= 0) cursor(first);
 }
 
@@ -507,9 +554,11 @@ function jumpProblem(id) {
   if (problem.op) s.op = problem.op;
   setStep('sim');
   if (hasProblemMove(s,problem)) {
-    cursor(problem.moveIndex);
+    const index = s.timeline.displayToMotion[problem.moveIndex];
+    const move = s.timeline.moves[index];
+    cursor(index,(problem.moveIndex-move.displayStart+1)/(move.segments ?? 1));
   } else if (s.verified && problem.moveIndex == null && problem.attemptedMoveIndex == null) {
-    if (problem.kind === 'left' || (!problem.op && problem.kind === 'gouge')) cursor(s.moves.length-1);
+    if (problem.kind === 'left' || (!problem.op && problem.kind === 'gouge')) cursor(s.timeline.moves.length-1);
     else if (problem.op) lane(problem.op);
   }
   byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
@@ -524,10 +573,16 @@ function nextProblem(delta) {
 }
 
 function nextMove(delta,byOp = false) {
-  if (!byOp) return cursor(s.cursor+delta);
-  const starts = s.moves.flatMap((move,i,items) => i === 0 || items[i-1].op !== move.op ? [i] : []);
-  const index = delta > 0 ? starts.find((i) => i > s.cursor) : [...starts].reverse().find((i) => i < s.cursor);
-  cursor(index ?? (delta > 0 ? s.moves.length-1 : 0));
+  const { index, fraction } = seekTarget || s.playhead;
+  if (!byOp) {
+    if (delta > 0) cursor(index + Number(fraction === 1));
+    else if (index > 0) cursor(index-1);
+    else cursor(0,0);
+    return;
+  }
+  const starts = s.timeline.moves.flatMap((move,i,items) => i === 0 || items[i-1].op !== move.op ? [i] : []);
+  const op = delta > 0 ? starts.find((i) => i > index) : starts.findLast((i) => i < index);
+  cursor(op ?? (delta > 0 ? s.timeline.moves.length-1 : 0));
 }
 
 function focusIssue(issue) {
@@ -828,7 +883,7 @@ const actions = {
     `<tr><th scope="row">${h(tool.id)} · ${h(tool.name)}</th><td>${h(fmt(tool.diameter,' mm'))}</td><td>${h(fmt(tool.fluteLength,' mm'))}</td></tr>`).join('')}</tbody></table>`,{cancel:'Close'}),
   colour:(value) => { s.colour = value; render(); },
   verify:() => model.verify(),
-  'verified-stock':() => cursor(s.moves.length-1),
+  'verified-stock':() => cursor(s.timeline.moves.length-1),
   play:togglePlayback, lane, move:(value) => nextMove(Number(value)), problem:jumpProblem,
   fix:(value) => {
     const problem = problemById(value);
@@ -997,7 +1052,8 @@ function handleBinding(el, typing = false) {
     model.invalidatePost();
     render();
   } else if (type === 'speed') { s.speed = Number(value); }
-  else if (type === 'scrub' || type === 'move-number') cursor(value-1);
+  else if (type === 'scrub') seek(atTime(s.timeline,value));
+  else if (type === 'move-number') cursor(value-1);
   else if (type === 'preview-file') { s.fileIndex = Number(value); render(); }
   else if (type === 'preview-jump' && value) showCodeLine(value);
 }
