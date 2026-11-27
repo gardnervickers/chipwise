@@ -15,7 +15,7 @@ Tools       1 tool (T4)
 RUN ORDER
   Setup  Side up            Holding           WCS    Origin                  File                  Ops    Time
   1      Top                Vise, grip 4 mm   G54    X+2.0 Y+4.0 Z0.0 from   draft_setup1.nc         2    2:48
-                                                     stock                   O1100 | -
+                                                     stock                   O1100 | - | - bytes
   Total                                                                                              2    2:48
 
 TOOLS TO LOAD  (diameter, flute length and stickout in mm)

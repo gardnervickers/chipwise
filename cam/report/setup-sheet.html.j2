@@ -66,7 +66,7 @@
         {% for setup in sheet.setups %}
         <tr><td class="n">{{ setup.n }}</td><td>{{ setup.side }}</td><td>{{ setup.holding }}</td>
           <td><b class="mono">{{ setup.wcs }}</b> · <span class="muted">{{ setup.origin }}</span></td>
-          <td><span class="mono">{{ setup.file }}</span><br><span class="muted">{{ setup.program }} · {{ setup.lines }} lines{% if setup.bytes != "—" %} · {{ setup.bytes }} bytes{% endif %}</span></td>
+          <td><span class="mono">{{ setup.file }}</span><br><span class="muted">{{ setup.program }} · {{ setup.lines }} lines{% if setup.bytes != "—" or sheet.status.class == "draft" %} · {{ setup.bytes }} bytes{% endif %}</span></td>
           <td class="r n">{{ setup.ops|length }}</td><td class="r n">{{ setup.time }}</td></tr>
         {% else %}<tr><td colspan="7">—</td></tr>{% endfor %}
       </tbody>

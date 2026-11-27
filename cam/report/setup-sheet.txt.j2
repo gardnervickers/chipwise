@@ -26,7 +26,7 @@ RUN ORDER
 {{ ["Setup", "Side up", "Holding", "WCS", "Origin", "File", "Ops", "Time"]|columns(run_widths) }}
 {% for setup in sheet.setups %}
 {% set line_count = detail(setup.lines, " lines") %}
-{% set file_size = " | " ~ setup.bytes ~ " bytes" if setup.bytes != "—" else "" %}
+{% set file_size = " | " ~ setup.bytes ~ " bytes" if setup.bytes != "—" or sheet.status.class == "draft" else "" %}
 {% set file = setup.file ~ " " ~ setup.program ~ " | " ~ line_count ~ file_size %}
 {{ [setup.n|string, setup.side, setup.holding, setup.wcs, setup.origin, file, setup.ops|length|string, setup.time]|columns(run_widths) }}
 {% endfor %}
