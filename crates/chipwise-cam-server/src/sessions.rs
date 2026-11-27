@@ -374,11 +374,10 @@ impl JobState {
             .find_map(|(id, result)| (id == key).then_some(result))
     }
 
-    pub fn latest_post(&self) -> Option<&output::Posted> {
+    pub fn latest_post(&self) -> Option<&Arc<output::Posted>> {
         self.latest_post
             .as_deref()
             .and_then(|key| self.saved_post(key))
-            .map(Arc::as_ref)
     }
 
     pub fn save_post(&mut self, key: String, posted: output::Posted) {

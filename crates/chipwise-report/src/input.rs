@@ -336,6 +336,8 @@ pub struct Setup {
     pub remaining_stock: Option<[f64; 3]>,
     /// Native stock envelope size in this setup's work axes, when available.
     pub stock_size: Option<[f64; 3]>,
+    pub(crate) stock_bounds: Option<crate::diagram::Bounds>,
+    pub(crate) part_bounds: Option<crate::diagram::Bounds>,
     pub touch_off: String,
     pub finished_faces: Option<bool>,
     pub parallels: Option<bool>,

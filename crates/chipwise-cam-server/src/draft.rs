@@ -11,7 +11,7 @@ mod tests;
 
 use chipwise_cam::{
     Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ, Part,
-    Planned, Reference, Setup, Stock, TargetFilter, cutting,
+    Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -119,9 +119,7 @@ impl Draft {
             compat::configure_origin(native_origin(&settings["origin"])?, &settings["origin"])?;
         job.origin = None; // The workbench owns the primary setup origin and preserves each side's frame.
         job.stock = native_stock(&settings["stock"], part.bbox)?;
-        for setup in &mut job.setups {
-            setup.work_offset = wcs.into();
-        }
+        job.default_setup_fixture = Some(SetupFixture::Vise);
         if let Some(first) = job.setups.first_mut() {
             first.origin = origin;
         } else if wcs != "G54" || !is_default_origin(&settings["origin"]) {
@@ -131,10 +129,20 @@ impl Draft {
                 ..Setup::default()
             });
         }
+        for setup in &mut job.setups {
+            setup.work_offset = wcs.into();
+            if let Some(fixture) = self.setup_fixtures.get(&setup.id) {
+                setup.fixture = Some(setup_fixture(fixture)?);
+            }
+        }
         let primary = job.setups.first().cloned().unwrap_or_default();
         let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &primary)?;
         job.fixtures = native_fixtures(&self.fixtures)?;
-        job.fixtures.validate_for_setup(part.bbox, &frame)?;
+        job.fixtures.validate_for_setup(
+            part.bbox,
+            &frame,
+            primary.fixture.or(job.default_setup_fixture),
+        )?;
 
         let mut job = compat::apply_job_settings(job, settings)?;
         if job.tools.restrict {
@@ -216,7 +224,14 @@ impl Draft {
         for setup in &planned.job.setups {
             self.setup_fixtures
                 .entry(setup.id.clone())
-                .or_insert_with(|| "vise".into());
+                .or_insert_with(|| {
+                    match setup.fixture {
+                        Some(SetupFixture::Clamp) => "clamp",
+                        Some(SetupFixture::None) => "none",
+                        _ => "vise",
+                    }
+                    .into()
+                });
         }
     }
 
@@ -401,12 +416,11 @@ impl Draft {
                     return Err(format!("{side} setup already exists"));
                 }
                 let fixture = optional_text(body, "fixture")?.unwrap_or("vise");
-                if !["vise", "clamp", "none"].contains(&fixture) {
-                    return Err("fixture must be vise, clamp or none".into());
-                }
+                let native_fixture = setup_fixture(fixture)?;
                 self.engine.setups.push(Setup {
                     id: side.into(),
                     side: side.into(),
+                    fixture: Some(native_fixture),
                     origin: Origin {
                         reference: Reference::Part,
                         ..Origin::default()
@@ -673,13 +687,6 @@ impl Draft {
                     op: None,
                 });
             }
-        }
-        if !self.fixtures["vise"].is_null() && !vise_complete(&self.fixtures["vise"]) {
-            limitations.push(Limitation {
-                text: "Enter both the vise grip depth and the jaw width.".into(),
-                field: "fixtures.vise".into(),
-                op: None,
-            });
         }
         for (field, value) in settings["machine"].as_object().into_iter().flatten() {
             if field != "profileId" && !value.is_null() && !compat::machine_field(field) {
@@ -960,8 +967,13 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
     })
 }
 
-fn vise_complete(vise: &Value) -> bool {
-    vise["gripDepth"].is_number() && vise["jawWidth"].is_number()
+fn setup_fixture(fixture: &str) -> Result<SetupFixture, String> {
+    match fixture {
+        "vise" => Ok(SetupFixture::Vise),
+        "clamp" => Ok(SetupFixture::Clamp),
+        "none" => Ok(SetupFixture::None),
+        _ => Err("fixture must be vise, clamp or none".into()),
+    }
 }
 
 fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
@@ -986,27 +998,17 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
     if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
         object(vise, "vise")?;
         for field in ["gripDepth", "jawWidth", "jawThickness"] {
-            if optional_number(vise, field)?.is_some_and(|value| !(0.0001..=1e6).contains(&value)) {
-                return Err(format!("vise.{field} must be positive millimetres"));
+            let min = if field == "gripDepth" { 0. } else { 0.0001 };
+            if optional_number(vise, field)?.is_some_and(|value| !(min..=1e6).contains(&value)) {
+                return Err(format!("vise.{field} must be between {min} and 1000000 mm"));
             }
         }
         if optional_text(vise, "axis")?.is_some_and(|axis| !["X", "Y", "x", "y"].contains(&axis)) {
             return Err("vise.axis must be X or Y".into());
         }
-        if vise_complete(vise) {
-            if vise["axis"].is_null() {
-                vise["axis"] = json!("X");
-            }
-            if vise["jawThickness"].is_null() {
-                vise.as_object_mut()
-                    .expect("vise object")
-                    .remove("jawThickness");
-            }
-        } else {
-            // Preserve a partially authored vise in Draft so it can be completed.
-            // Readiness blocks export until both dimensions are present.
-            *vise = Value::Null;
-        }
+        vise.as_object_mut()
+            .expect("vise object")
+            .retain(|_, value| !value.is_null());
     }
     serde_json::from_value(native)
         .map(Fixtures::Config)

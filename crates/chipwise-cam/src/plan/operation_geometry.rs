@@ -191,14 +191,49 @@ fn adjoins_floor(chain: &[Cut], level: &Level, on_inside: bool) -> bool {
 }
 
 fn floor_on_side(cut: &Cut, level: &Level, left: f64) -> bool {
+    floor_on_side_with_probe(cut, level, left, 0.12)
+}
+
+fn floor_on_side_with_probe(cut: &Cut, level: &Level, left: f64, probe: f64) -> bool {
     let &(a, b, _) = cut;
     let dx = b.0 - a.0;
     let dy = b.1 - a.1;
-    let ledge = 0.12 * left / dx.hypot(dy);
+    let ledge = probe * left / dx.hypot(dy);
     on_floor(
         ((a.0 + b.0) / 2. - dy * ledge, (a.1 + b.1) / 2. + dx * ledge),
         level,
     )
+}
+
+fn floor_channel_diameter(section: &Section<'_>, level: &Level) -> Option<f64> {
+    // Sizing may bridge independent face mesh seams. The actual cut still
+    // uses exact checked floor geometry and the ordinary contour closure limit.
+    let loops = slice_with_gap(section.triangles, section.ranges, level.z + 0.03, 0.05)?;
+    let raised: Vec<_> = loops
+        .iter()
+        .zip(parents(&loops))
+        .filter_map(|(chain, parent)| {
+            let outside = -area(chain).signum();
+            (parent.is_none()
+                && chain.iter().any(|cut| {
+                    // A rounded blend can sit farther from the flat face than a
+                    // vertical wall at the shallow cross section used for sizing.
+                    floor_on_side(cut, level, outside)
+                        || floor_on_side_with_probe(cut, level, outside, 0.75)
+                }))
+            .then_some(chain)
+        })
+        .collect();
+    raised
+        .iter()
+        .enumerate()
+        .flat_map(|(i, first)| {
+            raised[i + 1..]
+                .iter()
+                .map(move |second| loop_separation(first, second))
+        })
+        .filter(|diameter| *diameter > LEVEL_EPS)
+        .reduce(f64::min)
 }
 
 fn contained_at_height(section: &Section<'_>, chain: &[Cut], floor: f64) -> bool {
@@ -297,10 +332,21 @@ fn inner_walls(section: &Section<'_>, levels: &[Level], thin_wall: Option<f64>) 
                 .iter()
                 .map(|cut| cut.2)
                 .collect::<std::collections::BTreeSet<_>>();
+            // Negative bulges on the clockwise pocket boundary turn into the
+            // cavity and constrain the largest cutter that can reach the corner.
+            let corner_radius = hole
+                .iter()
+                .zip(hole.iter().cycle().skip(1))
+                .filter_map(|([x, y, bulge], [nx, ny, _])| {
+                    (*bulge < -1e-6)
+                        .then(|| (nx - x).hypot(ny - y) * (1. + bulge * bulge) / (-4. * bulge))
+                })
+                .reduce(f64::min);
             let mut wall = json!({
                 "kind":"wall_finish", "target_key":format!("wall-{i}-{}",level.z),
                 "outer":outer,"holes":[hole],"boundaries":"holes", "faces":wall_faces,
-                "floor_z":level.z, "max_tool_diameter":r(max_diameter), "thin_wall_mm":thin_wall
+                "floor_z":level.z, "max_tool_diameter":r(max_diameter), "thin_wall_mm":thin_wall,
+                "concave_corner_radius":corner_radius.map(r)
             });
             for &(j, island) in &islands {
                 if let Some(outline) = section.outline(island, true) {
@@ -330,6 +376,98 @@ fn inner_walls(section: &Section<'_>, levels: &[Level], thin_wall: Option<f64>) 
     ops
 }
 
+/// A square-ended slot open at the part perimeter needs its own cutter selection.
+/// Keep the inner corners so verification can distinguish them from a missed cut.
+fn sharp_open_pocket(
+    feature: &Value,
+    section: &Section<'_>,
+    part: (V3, V3),
+    level: &Level,
+    face: u64,
+) -> Option<Value> {
+    let record = &feature["record"];
+    if feature["family"] != "pockets"
+        || !record["end_radius"].is_null()
+        || !record["corner_radius"].is_null()
+    {
+        return None;
+    }
+    let axis = |key: &str| ["x", "y", "z"].iter().position(|a| record[key] == *a);
+    let (w, l) = (axis("width_axis")?, axis("long_axis")?);
+    if w == l {
+        return None;
+    }
+    let d = 3 - w - l;
+    if section.frame.rows[2][d] != record["open_sign"].as_f64()? {
+        return None;
+    }
+    let width = record["width"].as_f64()?;
+    let along = [record["lo"].as_f64()?, record["hi"].as_f64()?];
+    let width_center = record["w_center"].as_f64()?;
+    let bottom = record[if section.frame.rows[2][d] > 0. {
+        "d_lo"
+    } else {
+        "d_hi"
+    }]
+    .as_f64()?;
+    let top = record[if section.frame.rows[2][d] > 0. {
+        "d_hi"
+    } else {
+        "d_lo"
+    }]
+    .as_f64()?;
+    let point = |along, across, z| {
+        let mut model = [0.; 3];
+        model[l] = along;
+        model[w] = width_center + across * width / 2.;
+        model[d] = z;
+        section.frame.point(model)
+    };
+    let corners = [
+        [point(along[0], -1., bottom), point(along[0], 1., bottom)],
+        [point(along[1], -1., bottom), point(along[1], 1., bottom)],
+    ];
+    let (lo, hi) = bounds(&corners.concat());
+    let (floor_lo, floor_hi) = bounds(
+        &section
+            .face(face)?
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    let area = section.faces.get(&face)?["area"].as_f64()?;
+    if (level.z - lo[2]).abs() > LEVEL_EPS
+        || (area - width * (along[1] - along[0])).abs() > LEVEL_EPS
+        || (0..2).any(|i| (lo[i] - floor_lo[i]).abs().max((hi[i] - floor_hi[i]).abs()) > LEVEL_EPS)
+    {
+        return None;
+    }
+    let across = (0..2).find(|&i| section.frame.rows[i][w].abs() == 1.)?;
+    let long = 1 - across;
+    let at_edge = |end: V3| {
+        (end[long] - part.0[long])
+            .abs()
+            .min((end[long] - part.1[long]).abs())
+            <= LEVEL_EPS
+    };
+    let closed = match (at_edge(corners[0][0]), at_edge(corners[1][0])) {
+        (true, false) => 1,
+        (false, true) => 0,
+        _ => return None,
+    };
+    let center = point((along[0] + along[1]) / 2., 0., bottom);
+    let inner = corners[closed].map(|p| {
+        json!({
+            "xy":[p[0],p[1]], "inside":[(center[0]-p[0]).signum(),(center[1]-p[1]).signum()]
+        })
+    });
+    Some(
+        json!({"feature":feature["id"], "width":width, "floor_z":level.z,
+        "top_z":point(along[0],0.,top)[2], "corners":inner}),
+    )
+}
+
 pub(super) fn solids(
     mesh: &Value,
     triangles: &[Tri],
@@ -340,6 +478,7 @@ pub(super) fn solids(
     roughing: &mut Value,
     holes: &[Hole],
     slots: &[Value],
+    features: &[Value],
     primary: bool,
 ) -> Vec<Value> {
     let Some(ranges) = mesh["faces"].as_array() else {
@@ -362,30 +501,65 @@ pub(super) fn solids(
         if level.z >= frame.stock.1[2] - LEVEL_EPS {
             continue;
         }
-        let mut flat = roughing.clone();
-        flat["kind"] = json!("flat_finish");
-        flat["target_key"] = json!(format!("flats-{}", level.z));
-        flat["floor_z"] = json!(r(level.z - 0.02));
-        flat["flat_levels"] = json!([{
-            "z": level.z, "faces": level.faces,
-            "triangles": level.triangles.iter().map(|triangle| triangle.map(|[x, y, _]| [x, y, level.z])).collect::<Vec<_>>(),
-            "triangles_by_face": level.faces.iter().map(|&face| json!({
-                "face": face, "triangles": section.face(face).into_iter().flatten()
-                    .map(|triangle| triangle.map(|[x, y, _]| [x, y, level.z])).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>(),
-        }]);
-        flat["faces"] = json!(level.faces);
-        flat["target_faces"] = json!(level.faces);
-        flat.as_object_mut().unwrap().remove("target_features");
-        flat["top_z"] = json!(level.z);
-        flat["top_face"] = json!((level.z - top).abs() <= LEVEL_EPS);
-        ops.push(flat);
+        let mut regular = Vec::new();
+        let mut pockets = Vec::new();
+        for &face in &level.faces {
+            if let Some(pocket) = features
+                .iter()
+                .find_map(|feature| sharp_open_pocket(feature, &section, part, level, face))
+            {
+                pockets.push((face, pocket));
+            } else {
+                regular.push(face);
+            }
+        }
+        if !regular.is_empty() {
+            let mut flat = flat_finish(roughing, &section, level.z, top, &regular);
+            if let Some(width) = floor_channel_diameter(&section, level) {
+                flat["channel_tool_diameter"] = json!(r(width - 0.06));
+            }
+            ops.push(flat);
+        }
+        for (face, pocket) in pockets {
+            let mut flat = flat_finish(roughing, &section, level.z, top, &[face]);
+            flat["target_key"] = json!(format!("open-pocket-{face}"));
+            flat["features"] = json!([pocket["feature"]]);
+            flat["sharp_pocket"] = pocket;
+            ops.push(flat);
+        }
     }
     ops.extend(inner_walls(&section, &levels, thickness));
     if primary && let Some(outside) = profile(&section, part, floor) {
         ops.push(outside);
     }
     ops
+}
+
+fn flat_finish(roughing: &Value, section: &Section<'_>, z: f64, top: f64, faces: &[u64]) -> Value {
+    let mut flat = roughing.clone();
+    flat["kind"] = json!("flat_finish");
+    flat["target_key"] = json!(format!("flats-{z}"));
+    flat["floor_z"] = json!(r(z - 0.02));
+    let triangles_by_face: Vec<_> = faces
+        .iter()
+        .map(|&face| {
+            json!({"face": face, "triangles": section.face(face).into_iter().flatten()
+            .map(|triangle| triangle.map(|[x, y, _]| [x, y, z])).collect::<Vec<_>>()})
+        })
+        .collect();
+    let triangles: Vec<_> = triangles_by_face
+        .iter()
+        .flat_map(|face| face["triangles"].as_array().into_iter().flatten())
+        .collect();
+    flat["flat_levels"] = json!([{
+        "z": z, "faces": faces, "triangles": triangles, "triangles_by_face": triangles_by_face,
+    }]);
+    flat["faces"] = json!(faces);
+    flat["target_faces"] = json!(faces);
+    flat.as_object_mut().unwrap().remove("target_features");
+    flat["top_z"] = json!(z);
+    flat["top_face"] = json!((z - top).abs() <= LEVEL_EPS);
+    flat
 }
 
 pub(super) fn chamfers(

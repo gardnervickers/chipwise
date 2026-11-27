@@ -67,7 +67,7 @@ pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) ->
                 depth
             }
         }
-        Some("thread_mill") => number(operation, "bottom_z_mm"),
+        Some("thread_mill" | "waterline") => number(operation, "bottom_z_mm"),
         Some("tapping") => number(operation, "depth_z_mm"),
         Some("chamfer") => {
             let tangent = (0.5 * number(tool, "angle").to_radians()).tan();

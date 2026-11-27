@@ -253,7 +253,8 @@ impl<'a> Post<'a> {
         };
         post.check_clearance(position)?;
         if let Some(number) = options.program_number {
-            post.comment(&format!("Program {number}"));
+            // LinuxCNC O words are flow-control syntax. Keep the program ID inert.
+            post.inert_comment(&format!("Program O{number}"));
         }
         if let Some(name) = &options.program_name {
             post.comment(&format!("Name {name}"));

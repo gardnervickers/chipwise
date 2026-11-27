@@ -5,12 +5,14 @@ use std::{
     sync::OnceLock,
 };
 
+use camlib::motion::MoveKind;
 use chipwise_cam::{Operation, Part, Planned, cutting};
 use serde_json::{Map, Value, json};
 
 use crate::{
     draft::{Draft, client_param, engine_catalog, native_param, param_error},
     geometry, output,
+    setup_context::SetupContext,
 };
 
 mod diagnostics;
@@ -162,10 +164,10 @@ pub fn snapshot(
         .find(|item| item["id"] == draft.settings["machine"]["profileId"])
         .unwrap_or(&empty);
     let verification = verification.filter(|value| value["rev"] == rev && value["current"] == true);
-    let timing = if working {
+    let motion_summary = if working {
         HashMap::new()
     } else {
-        operation_times(planned, profile["rapid"].as_f64())
+        operation_motion_summary(planned, profile["rapid"].as_f64())
     };
     let labels = DiagnosticLabels::new(Some(draft), planned);
     let mut blockers = Vec::new();
@@ -191,8 +193,8 @@ pub fn snapshot(
                 .into_iter()
                 .map(|op| {
                     n += 1;
-                    let seconds = timing.get(op.id.as_str()).copied().unwrap_or(0.);
-                    time += seconds;
+                    let motion = motion_summary.get(op.id.as_str()).copied().unwrap_or_default();
+                    time += motion.seconds;
                     let outcome = planned
                         .and_then(|plan| {
                             plan.operation_outcomes
@@ -203,7 +205,7 @@ pub fn snapshot(
                     let geometry = rows(&native["operations"])
                         .find(|value| value["id"] == op.id)
                         .unwrap_or(&empty);
-                    operation_view(
+                    let mut view = operation_view(
                         draft,
                         profile,
                         op,
@@ -211,11 +213,26 @@ pub fn snapshot(
                         geometry,
                         outcome,
                         n,
-                        seconds,
+                        motion.seconds,
                         working,
                         &labels,
                         &mut blockers,
-                    )
+                    );
+                    if let Some(z) = motion.z_min {
+                        view["zMin"] = json!(rounded(z, 100.));
+                        if view["params"]["clearance"]["value"].is_null()
+                            && let Some(z) = motion.rapid_z
+                        {
+                            view["params"]["clearance"] = parameter(json!(rounded(z, 100.)), "calc", "mm");
+                        }
+                        if view["params"]["retract"]["value"].is_null()
+                            && let Some(z) = view["params"]["clearance"]["value"].as_f64()
+                        {
+                            // Camlib uses the clearance plane if no distinct retract is set.
+                            view["params"]["retract"] = parameter(json!(z), "calc", "mm");
+                        }
+                    }
+                    view
                 })
                 .collect();
             let name = match fixture.filter(|fixture| *fixture != "none") {
@@ -224,6 +241,9 @@ pub fn snapshot(
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
                 "fixture":fixture, "time":time.round(), "ops":ops});
+            if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
+                context.add_snapshot_fields(&mut view);
+            }
             if let Some(boxes) = native["fixtures"].as_array() {
                 let items: Vec<_> = boxes.iter().filter(|item| item["kind"] != "vise").filter_map(|item| {
                     let lo: [f64; 3] = serde_json::from_value(item["min"].clone()).ok()?;
@@ -233,7 +253,7 @@ pub fn snapshot(
                         "size":[hi[0]-lo[0], hi[1]-lo[1]], "zMin":lo[2], "zMax":hi[2],
                         "appliesTo":item["appliesTo"]}))
                 }).collect();
-                view["fixtures"] = json!({"vise":draft.fixtures["vise"], "items":items});
+                view["fixtures"] = json!({"vise":native["vise"], "items":items});
             }
             if let Some(limit) = native.get("vise_lowest_side_z") {
                 view["viseLowestSideZ"] = limit.clone();
@@ -347,6 +367,12 @@ pub fn snapshot(
                 }
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
+                }
+                if let Some(fix) = problem
+                    .get("fix")
+                    .filter(|fix| fix["patch"]["kind"].is_string())
+                {
+                    target.insert("fix".into(), fix.clone());
                 }
                 let finding = issue(kind, message, Value::Object(target));
                 if crate::output::blocks_post(problem) {
@@ -935,20 +961,45 @@ fn readouts(
         "powerKw":power.map(|value| rounded(value, 100.)), "powerPct":percent})
 }
 
-fn operation_times(planned: Option<&Planned>, rapid: Option<f64>) -> HashMap<&str, f64> {
-    let mut times = HashMap::new();
+#[derive(Clone, Copy, Default)]
+struct OperationMotionSummary {
+    seconds: f64,
+    z_min: Option<f64>,
+    rapid_z: Option<f64>,
+}
+
+fn operation_motion_summary(
+    planned: Option<&Planned>,
+    rapid: Option<f64>,
+) -> HashMap<&str, OperationMotionSummary> {
+    let mut summaries = HashMap::<_, OperationMotionSummary>::new();
     for setup in planned.into_iter().flat_map(|plan| &plan.programs) {
         for motion in &setup.motions {
-            let Some(feed) = motion.feed_mm_min.or(rapid).filter(|f| *f > 0.) else {
+            let Ok(curve) = motion.curve.prepare(setup.program.machine.tolerance_mm) else {
                 continue;
             };
-            if let Ok(curve) = motion.curve.prepare(setup.program.machine.tolerance_mm) {
-                *times.entry(motion.operation.as_str()).or_insert(0.) +=
-                    curve.length_mm() / feed * 60.;
+            let summary = summaries.entry(motion.operation.as_str()).or_default();
+            if let Some(feed) = motion.feed_mm_min.or(rapid).filter(|f| *f > 0.) {
+                summary.seconds += curve.length_mm() / feed * 60.;
+            }
+            if matches!(
+                motion.kind,
+                MoveKind::Cut
+                    | MoveKind::Lead
+                    | MoveKind::Plunge
+                    | MoveKind::Tap
+                    | MoveKind::Thread
+            ) {
+                let z = curve.bounds().min[2];
+                summary.z_min = Some(summary.z_min.map_or(z, |previous| previous.min(z)));
+            }
+            if motion.kind.is_rapid() {
+                let z = motion.curve.end()[2];
+                summary.rapid_z = Some(summary.rapid_z.map_or(z, |previous| previous.max(z)));
             }
         }
     }
-    times
+    summaries
 }
 
 fn geometry_targets(geometry: &Value) -> Value {
@@ -1175,7 +1226,7 @@ pub fn changed(before: &Value, after: &Value) -> Value {
             no_tool.push(id);
         }
         if old.get(id).is_none_or(|previous| {
-            ["params", "readouts", "status", "time", "toolId"]
+            ["params", "readouts", "status", "time", "toolId", "zMin"]
                 .iter()
                 .any(|key| previous[*key] != op[*key])
         }) {

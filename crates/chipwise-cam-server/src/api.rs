@@ -664,8 +664,9 @@ async fn verification(
 ) -> Result<Json<Value>, ApiError> {
     let job = app.find(&id)?;
     let state = job.lock()?;
-    Ok(Json(state.verification.clone().unwrap_or_else(
+    Ok(Json(state.verification.as_ref().map_or_else(
         || json!({"rev":state.rev, "current":false, "problems":[]}),
+        output::verification_response,
     )))
 }
 
@@ -830,27 +831,20 @@ async fn setup_sheet(
     let job = app.find(&id)?;
     let (job, verification, post) = {
         let state = job.lock()?;
-        let mut snapshot = state.snapshot(&id);
-        if let Some(planned) = state.current_plan() {
-            for setup in snapshot["setups"].as_array_mut().into_iter().flatten() {
-                if let Some(context) = setup["id"]
-                    .as_str()
-                    .and_then(|id| crate::setup_context::SetupContext::find(planned, id))
-                {
-                    context.add_sheet_fields(setup);
-                }
-            }
-        }
         (
-            snapshot,
+            state.snapshot(&id),
             state.verification.clone(),
-            state.latest_post().map(|post| post.response.clone()),
+            state
+                .latest_post()
+                .filter(|post| post.response["rev"] == state.rev)
+                .cloned(),
         )
     };
     let sheet = output::setup_sheet(
         job,
         verification.as_ref(),
-        post.as_ref(),
+        post.as_deref(),
+        &chipwise_report::generated_at(),
         presentation::libraries(),
     )
     .map_err(ApiError::internal)?;

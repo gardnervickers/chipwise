@@ -1043,7 +1043,13 @@ fn axis_position(bounds: Option<Bounds>, i: usize, selector: &str) -> Option<f64
     }
 }
 
-fn origin_words(origin: &Origin, piece: Piece, finished: bool, later: bool) -> OriginWords {
+fn origin_words(
+    origin: &Origin,
+    piece: Piece,
+    finished: bool,
+    later: bool,
+    native_frame: bool,
+) -> OriginWords {
     let reference = match origin.reference.as_str() {
         "part" => "part",
         "stock" | "" => "stock",
@@ -1087,6 +1093,7 @@ fn origin_words(origin: &Origin, piece: Piece, finished: bool, later: bool) -> O
         ),
         _ => (MISSING, MISSING, None),
     };
+    let z_coordinate = if native_frame { Some(0.) } else { z_coordinate };
     let stock_top = piece
         .stock
         .zip(z_coordinate)
@@ -1095,13 +1102,17 @@ fn origin_words(origin: &Origin, piece: Piece, finished: bool, later: bool) -> O
             format!("Stock top is Z {} mm.", signed(stock.max[2] - zero))
         });
     if let Some([x, y, z]) = origin.custom {
-        let custom = format!(
-            "X{} Y{} Z{} from {reference}",
-            signed(x),
-            signed(y),
-            signed(z)
-        );
-        let zero = std::array::from_fn(|i| bounds.map(|b| b.min[i] + [x, y, z][i]));
+        let label = if native_frame {
+            "in the STEP model".into()
+        } else {
+            format!("from {reference}")
+        };
+        let custom = format!("X{} Y{} Z{} {label}", signed(x), signed(y), signed(z));
+        let zero = if native_frame {
+            [Some(0.); 3]
+        } else {
+            std::array::from_fn(|i| bounds.map(|b| b.min[i] + [x, y, z][i]))
+        };
         return OriginWords {
             x: MISSING.into(),
             y: MISSING.into(),
@@ -1145,11 +1156,15 @@ fn origin_words(origin: &Origin, piece: Piece, finished: bool, later: bool) -> O
         short,
         stock_top,
         custom: String::new(),
-        zero: [
-            axis_position(bounds, 0, &origin.x),
-            axis_position(bounds, 1, &origin.y),
-            z_coordinate,
-        ],
+        zero: if native_frame {
+            [Some(0.); 3]
+        } else {
+            [
+                axis_position(bounds, 0, &origin.x),
+                axis_position(bounds, 1, &origin.y),
+                z_coordinate,
+            ]
+        },
     }
 }
 
@@ -1439,7 +1454,15 @@ fn setup_page(
         .filter(|item| item.kind == "clamp")
         .count();
     let wcs = shown(first(&setup.wcs, &job.settings.wcs)).to_owned();
-    let piece = setup_piece(job, setup, index, axis);
+    let native_frame = setup.stock_bounds.is_some();
+    let piece = if native_frame {
+        Piece {
+            stock: setup.stock_bounds,
+            part: setup.part_bounds,
+        }
+    } else {
+        setup_piece(job, setup, index, axis)
+    };
     let stock_size = setup.stock_size.or_else(|| piece.stock.map(size));
     let proud = stock_size.zip(grip).map(|(size, grip)| size[2] - grip);
     let origin = origin_words(
@@ -1447,13 +1470,14 @@ fn setup_page(
         piece,
         finished,
         index > 0,
+        native_frame,
     );
     // The bottom of the current stock plus the grip depth is the jaw-top plane.
     let grip_limit = piece
         .stock
         .zip(grip)
         .zip(origin.zero[2])
-        .filter(|((stock, grip), _)| *grip >= 0.0 && *grip <= size(*stock)[2])
+        .filter(|((stock, grip), _)| *grip > 0.0 && *grip <= size(*stock)[2])
         .map(|((stock, grip), z0)| stock.min[2] + grip - z0);
     let (file, program, lines, bytes) = setup_program(input, setup, index, stem);
     let mut cut = None::<(f64, u32, &Op)>;
@@ -1882,7 +1906,12 @@ fn facts(input: &ReportInput, tools: &[ToolRow], total: &str, changes: usize) ->
         mode => mode,
     };
     let piece = stock_piece(&job.settings.stock, job.file.size);
-    let stock_size = piece.stock.map(|b| dimensions(size(b), compact));
+    let stock_size = job
+        .setups
+        .first()
+        .and_then(|setup| setup.stock_size)
+        .or_else(|| piece.stock.map(size))
+        .map(|size| dimensions(size, compact));
     vec![
         Fact::new(
             "Material",
@@ -1945,6 +1974,11 @@ fn facts(input: &ReportInput, tools: &[ToolRow], total: &str, changes: usize) ->
                 .join(" "),
         ),
     ]
+}
+
+/// Timestamp for a report generated at the current local minute.
+pub fn generated_at() -> String {
+    Local::now().format("%Y-%m-%d %H:%M").to_string()
 }
 
 /// Derive all report values from the snapshots in program order.
@@ -2011,7 +2045,7 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         rev,
         sha: shown(&sha.into_iter().collect::<String>()).into(),
         generated_at: if input.generated_at.is_empty() {
-            Local::now().format("%Y-%m-%d %H:%M").to_string()
+            generated_at()
         } else {
             input.generated_at.clone()
         },

@@ -67,7 +67,12 @@ pub fn verification(
             } else {
                 body
             };
-            let nearest_feature = xyz.and_then(|xyz| nearest_feature(&features, xyz));
+            let named_feature = issue["feature"]
+                .as_str()
+                .and_then(|id| features.iter().find(|feature| feature.id == id));
+            let nearest_feature = named_feature
+                .map(|feature| json!({"id":feature.id,"name":feature.name}))
+                .or_else(|| xyz.and_then(|xyz| nearest_feature(&features, xyz)));
             let nearest_op = issue["op"]
                 .as_str()
                 .filter(|id| !id.is_empty())
@@ -118,7 +123,7 @@ pub fn verification(
         }));
     }
     json!({
-        "rev":rev, "current":true, "problemGroups":groups(&problems), "problems":problems,
+        "rev":rev, "current":true, "problems":problems,
         "deviationMesh":deviation_mesh,
     })
 }
@@ -235,7 +240,11 @@ fn distance_sq(a: Vec3, b: Vec3) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum()
 }
 
-fn groups(problems: &[Value]) -> Vec<Value> {
+// Keep individual findings in the session for acceptance and publish one
+// summary row per matching left-stock group. Its witnesses stay addressable
+// by their individual finding IDs in problemGroups.
+pub(crate) fn verification_response(report: &Value) -> Value {
+    let problems = values(&report["problems"]);
     let mut by_message = BTreeMap::<_, Vec<_>>::new();
     for problem in problems {
         let key = [
@@ -250,26 +259,46 @@ fn groups(problems: &[Value]) -> Vec<Value> {
             "stockReview",
         ]
         .map(|field| problem[field].as_str().unwrap_or_default());
-        by_message.entry(key).or_default().push(problem);
+        by_message
+            .entry((key, problem["blocksPost"] == true))
+            .or_default()
+            .push(problem);
     }
-    let mut grouped: Vec<_> = by_message.into_values().collect();
-    grouped.sort_by_key(|members| members[0]["id"].as_u64());
-    grouped.into_iter().map(|members| {
+    let mut summaries = Vec::new();
+    let mut groups = Vec::new();
+    for members in by_message.into_values() {
         let first = members[0];
         let locations: Vec<_> = members.iter().map(|problem| json!({
             "problem":problem["id"], "xyz":problem["xyz"], "nearestFeature":problem["nearestFeature"],
             "nearestOp":problem["nearestOp"],
             "op":problem["op"], "line":problem["line"], "moveIndex":problem["moveIndex"],
-            "attemptedMoveIndex":problem["attemptedMoveIndex"],
+            "attemptedMoveIndex":problem["attemptedMoveIndex"], "depth":problem["depth"],
+            "accepted":problem["accepted"], "fix":problem["fix"],
         })).collect();
+        let accepted = members.iter().all(|problem| problem["accepted"] == true);
         let mut group = json!({
             "id":first["id"], "setup":first["setup"], "kind":first["kind"], "severity":first["severity"],
-            "text":first["text"], "count":members.len(), "locations":locations,
+            "text":first["text"], "count":members.len(), "locations":locations, "accepted":accepted,
         });
         if first["blocksPost"] == true {
             group["blocksPost"] = json!(true);
             group["residualCells"] = first["residualCells"].clone();
         }
-        group
-    }).collect()
+        if first["kind"] == "left" {
+            let mut summary = first.clone();
+            summary["count"] = json!(members.len());
+            summary["accepted"] = json!(accepted);
+            summaries.push(summary);
+        } else {
+            summaries.extend(members.into_iter().cloned());
+        }
+        groups.push(group);
+    }
+    for items in [&mut summaries, &mut groups] {
+        items.sort_by_key(|item| item["id"].as_u64());
+    }
+    json!({
+        "rev":report["rev"], "current":report["current"], "deviationMesh":report["deviationMesh"],
+        "problems":summaries, "problemGroups":groups,
+    })
 }

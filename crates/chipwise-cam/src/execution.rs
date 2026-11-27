@@ -98,6 +98,15 @@ pub(crate) fn run(
         }
         let start = producer.completed();
         let scoped: Vec<_> = fixtures::applicable(setup, op_id).collect();
+        let avoid_fixtures = || {
+            scoped.iter().filter(|fixture| {
+                source["limits"]["avoid"].as_array().is_some_and(|areas| {
+                    areas
+                        .iter()
+                        .any(|area| area["region"]["name"] == fixture["avoid"]["region"]["name"])
+                })
+            })
+        };
         let scene = if scoped.is_empty() {
             None
         } else {
@@ -172,6 +181,8 @@ pub(crate) fn run(
                         &manifest,
                         manifest.stock.height()?.min_mm[2],
                         &attempt.motions,
+                        evidence.calculated,
+                        setup["opposite_profile"] == true,
                     );
                     header.checked_cut(
                         operation,
@@ -244,13 +255,21 @@ pub(crate) fn run(
                     DEFAULT_FRAME_LIMIT,
                 )?;
                 if attempt.problems.is_empty()
+                    && design.is_some_and(|op| op["ball_rest"] == true)
+                    && reason
+                        == "rest finishing found no stock above the target by more than the threshold"
+                {
+                    outcomes.push((operation.id().into(), ("skipped", Some(reason))));
+                    continue;
+                }
+                if attempt.problems.is_empty()
                     && reason.starts_with("the limits block the start or end of a profile loop")
                     && matches!(operation, Operation::Contour(_))
                     && design.is_some_and(|op| {
                         op["kind"] == "outside_profile" && op["user_authored"] != true
                     })
-                    && !scoped.is_empty()
-                    && scoped.iter().all(|fixture| fixture["kind"] == "keepout")
+                    && avoid_fixtures().next().is_some()
+                    && avoid_fixtures().all(|fixture| fixture["kind"] == "keepout")
                 {
                     outcomes.push((operation.id().into(), (
                         "skipped",
@@ -278,8 +297,7 @@ pub(crate) fn run(
                         let mut issue = problem(kind, operation.id(), None, None, None, &reason);
                         issue["what"] = json!(tool_part);
                         if kind == "fixture" {
-                            let labels: Vec<_> = scoped
-                                .iter()
+                            let labels: Vec<_> = avoid_fixtures()
                                 .filter_map(|fixture| fixture["label"].as_str())
                                 .collect();
                             issue["with"] = json!(if labels.is_empty() {
@@ -866,7 +884,7 @@ fn stock_summary(
                     "stock is below the part mesh target surface",
                 ));
             }
-            stock_review.append_problems(setup, &report, &mut problems);
+            stock_review.append_problems(setup, &report, &mut problems, stock_intent);
             if !report.complete {
                 problems.push(part_comparison_problem(
                     "Part comparison did not finish",

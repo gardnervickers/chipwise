@@ -737,6 +737,7 @@ fn build_jobs(
             stock_bottom,
             clearance,
             retract,
+            vise_floor: crate::fixtures::lowest_side_depth(setup),
         };
         let mut program_notes = Vec::new();
         let mut parents = HashMap::new();
@@ -865,6 +866,19 @@ fn build_jobs(
             let mut details = json!({});
             let mut missing_tool = false;
             let result = (|| -> Result<Option<(Value, &Value)>, String> {
+                if kind == "flat_finish"
+                    && let Some(limit) = native_tools.vise_floor
+                    && op["flat_levels"][0]["z"]
+                        .as_f64()
+                        .is_some_and(|z| z < limit)
+                {
+                    details["status"] = json!("skipped");
+                    notes.push(format!(
+                        "{op_id}: depth limited by vise to Z {}; finish in setup 2",
+                        show(r(limit))
+                    ));
+                    return Ok(None);
+                }
                 if restricted
                     && let Some(name) = wanted["tool"].as_str()
                     && !library.tools.iter().any(|tool| id(tool) == name)
@@ -1007,7 +1021,7 @@ fn build_jobs(
                             });
                             out["target"]["source"]["offset_kernel"] = json!("bounded_integer");
                             cutting(&mut out, s, true)?;
-                            notes.push(format!("{op_id}: leaves {} mm on walls, {} mm on floors and a {} mm web around the part. Hold the stock from below or by the web to keep the side cuts clear of workholding", show(radial), show(bottom), show(num(op, "web_mm")?)));
+                            notes.push(format!("{op_id}: roughing leaves {} mm on walls and {} mm on floors for finishing", show(radial), show(bottom)));
                             out
                         }
                     }
@@ -1031,9 +1045,21 @@ fn build_jobs(
                             },
                             &mut notes,
                         )?;
+                        let flat_floor = op["bottom"] == "flat";
+                        let floor = num(op, "bottom_z")?;
+                        let floor_mill = flat_floor
+                            .then(|| {
+                                library.end_mills().into_iter().rfind(|mill| {
+                                    num(mill, "diameter").is_ok_and(|size| size < d - 0.05)
+                                        && num(mill, "flute_length")
+                                            .is_ok_and(|length| length > top - floor + 0.001)
+                                })
+                            })
+                            .flatten();
                         let (drill_pick, mill_pick) = match mine {
                             Some(t) if t["type"] == "drill" => (Some(t), None),
                             Some(t) => (None, Some(t)),
+                            None if floor_mill.is_some() => (None, floor_mill),
                             None => (library.drill(d), library.bore_mill(d)),
                         };
                         if let Some(drill) = drill_pick {
@@ -1082,6 +1108,10 @@ fn build_jobs(
                                 json!((entry_z - open_z).max(0.)),
                                 "auto",
                             );
+                            if flat_floor && floor_mill.is_none() {
+                                details["unreachableFlatBottom"] =
+                                    json!({"tipZ":tip_z, "openZ":open_z});
+                            }
                             opened_holes.extend(features_of(op).into_iter().map(|f| (f, open_z)));
                             let mut out = json!({
                                 "kind": "drilling", "id": op_id, "tool": id(drill), "centers_mm": op["centers"], "depth_z_mm": depth,
@@ -1093,10 +1123,13 @@ fn build_jobs(
                             cutting(&mut out, drill, false)?;
                             out
                         } else if let Some(mill) = mill_pick {
-                            notes.push(format!(
-                                "{op_id}: no matching drill selected, using a helical bore with {}",
-                                id(mill)
-                            ));
+                            if flat_floor && mine.is_none() && floor_mill.is_some() {
+                                notes.push(format!("{op_id}: helical bore cuts the modeled flat bottom at Z {floor:.2} mm"));
+                            } else {
+                                notes.push(format!(
+                                    "{op_id}: no matching drill selected, using a helical bore with {}", id(mill)
+                                ));
+                            }
                             spec = mill;
                             let floor = bore_floor(op, &library, stock_bottom, &op_id, &mut notes)?;
                             opened_holes.extend(features_of(op).into_iter().map(|f| (f, floor)));
@@ -1255,6 +1288,43 @@ fn build_jobs(
                     return Err(format!(
                         "{op_id}: explicit thread-mill tool selection is unavailable"
                     ));
+                }
+                if op["cross_finish"] == true {
+                    let selected_diameter = num(spec, "diameter")?;
+                    let inaccessible: Vec<_> = op["blend_transitions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|corner| {
+                            let Some((radius, floor)) =
+                                corner["radius"].as_f64().zip(corner["floor"].as_f64())
+                            else {
+                                return false;
+                            };
+                            selected_diameter > 2. * radius
+                                && !library.tools.iter().any(|candidate| {
+                                    matches!(
+                                        candidate["type"].as_str(),
+                                        Some("ball_mill" | "bull_mill")
+                                    ) && num(candidate, "diameter").is_ok_and(|d| d <= 2. * radius)
+                                        && num(candidate, "flute_length")
+                                            .is_ok_and(|length| length > top - floor + 0.001)
+                                        && job_policy::reaches(candidate, top - floor)
+                                })
+                        })
+                        .collect();
+                    details["unreachableBlendTransitions"] = json!(inaccessible);
+                }
+                if kind == "edge_chamfer"
+                    && crate::fixtures::lowest_side_depth(setup).is_some_and(|limit| {
+                        top - job_policy::required_reach(&built, spec, top) < limit
+                    })
+                {
+                    details["status"] = json!("skipped");
+                    notes.push(format!(
+                        "{op_id}: depth limited by vise; chamfer after refixturing"
+                    ));
+                    return Ok(None);
                 }
                 let engagement_cap = if matches!(kind, "roughing" | "slot") {
                     operation_settings::roughing(
@@ -1462,6 +1532,9 @@ fn build_jobs(
                 }
                 let limited =
                     crate::fixtures::limit_side_depth(setup, op, &mut built).or(vise_floor);
+                if limited.is_some() && !built["tabs"].is_null() {
+                    return Err("Holding tabs require a profile through the blank. Set vise grip to 0 or choose different workholding.".into());
+                }
                 if limited.is_some() && vise_floor.is_none() {
                     notes.push(format!("{op_id}: depth limited by vise; finish in setup 2"));
                 }
@@ -1480,7 +1553,7 @@ fn build_jobs(
                 } else {
                     None
                 };
-                let floor = if kind == "edge_chamfer" {
+                let floor = if matches!(kind, "edge_chamfer") || built["kind"] == "waterline" {
                     top - job_policy::required_reach(&built, spec, top)
                 } else {
                     built["floor_z_mm"].as_f64().unwrap_or(top)
@@ -1489,9 +1562,24 @@ fn build_jobs(
                     .into_iter()
                     .flatten()
                     .cloned()
-                    .chain(scoped.iter().map(|fixture| {
-                        crate::fixture_planning::avoid_area(fixture, sweep_tool.as_ref(), floor)
-                    }))
+                    .chain(
+                        scoped
+                            .iter()
+                            .filter(|fixture| {
+                                // Jaw clearance is enforced by the cut floor and the solid sweep.
+                                // Keep the XY restriction where lower moves can still reach a jaw.
+                                fixture["kind"] != "vise"
+                                    || crate::fixtures::lowest_side_depth(setup)
+                                        .is_none_or(|limit| floor < limit - 1e-9)
+                            })
+                            .map(|fixture| {
+                                crate::fixture_planning::avoid_area(
+                                    fixture,
+                                    sweep_tool.as_ref(),
+                                    floor,
+                                )
+                            }),
+                    )
                     .collect();
                 if !areas.is_empty() {
                     built["limits"]["avoid"] = json!(areas);
@@ -1707,6 +1795,14 @@ fn build_jobs(
                             "one selected region has no supported toolpath".into(),
                         );
                     }
+                }
+                Err(error)
+                    if op["ball_rest"] == true
+                        && error == additional_operations::NO_BALL_REST_TOOL =>
+                {
+                    details["status"] = json!("skipped");
+                    details["reason"] = json!(error);
+                    notes.push(format!("{parent}: {error}"));
                 }
                 Err(error)
                     if !scoped.is_empty()

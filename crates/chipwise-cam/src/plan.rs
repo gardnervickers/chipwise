@@ -74,6 +74,8 @@ pub struct Options {
     pub stock: Option<Bounds>,
     pub origin: Option<Origin>,
     pub finish_outer: bool,
+    /// Depth of the primary gripping band, for an opposite-side profile.
+    pub flip_grip: Option<f64>,
     pub setups: Vec<Setup>,
     /// Use a tap instead of the phase-one thread mill for explicit thread callouts.
     pub tap_threads: bool,
@@ -91,6 +93,7 @@ impl Default for Options {
             stock: None,
             origin: None,
             finish_outer: false,
+            flip_grip: None,
             setups: Vec::new(),
             tap_threads: false,
         }
@@ -1302,7 +1305,10 @@ fn cuts_at(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Cut>> {
 /// The cuts at `z` as closed loops, or None if they do not close. Faces are meshed apart, so ends
 /// that meet may differ by a little.
 fn slice(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Vec<Cut>>> {
-    const MEET: f64 = 2e-3;
+    slice_with_gap(triangles, ranges, z, 0.002)
+}
+
+fn slice_with_gap(triangles: &[Tri], ranges: &[Value], z: f64, meet: f64) -> Option<Vec<Vec<Cut>>> {
     let distance = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
     let cuts = cuts_at(triangles, ranges, z)?;
     let mut used = vec![false; cuts.len()];
@@ -1322,12 +1328,12 @@ fn slice(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Vec<Cut>>> {
                     let b = distance(cuts[i].1, end);
                     (i, a.min(b), a <= b)
                 })
-                .filter(|(_, gap, _)| *gap <= MEET)
+                .filter(|(_, gap, _)| *gap <= meet)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             let closure = distance(end, chain[0].0);
             // A cut a little above a tessellation vertex can produce short
             // fragments. Prefer the coincident endpoint over a near closure.
-            if closure <= MEET && next.is_none_or(|(_, gap, _)| closure <= gap) {
+            if closure <= meet && next.is_none_or(|(_, gap, _)| closure <= gap) {
                 break;
             }
             let (next, _, forward) = next?;
@@ -1335,7 +1341,7 @@ fn slice(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Vec<Cut>>> {
             let c = cuts[next];
             chain.push(if forward { c } else { (c.1, c.0, c.2) });
         }
-        if chain.len() >= 3 && area(&chain).abs() > MEET * MEET {
+        if chain.len() >= 3 && area(&chain).abs() > meet * meet {
             loops.push(chain);
         }
     }
@@ -1870,11 +1876,21 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                 lowest = Some(lowest.map_or(a[2], |l: f64| l.min(a[2])));
             }
         }
-        if let Some(low) = lowest {
+        let explicit_flip = options
+            .setups
+            .iter()
+            .any(|setup| setup.side == opposite && setup.secondary_roughing);
+        if lowest.is_some() || explicit_flip && options.flip_grip.is_some() {
+            let low = lowest.unwrap_or(face_top);
             // Deep enough to take off the web roughing leaves on the first side, too.
-            second_floor = Some(low.min(face_top - options.skin - 0.3));
             let frame = frames.get_mut(opposite).expect("every setup has a frame");
             frame.stock = bounds(&box_corners(stock.min, stock.max).map(|p| frame.point(p)));
+            let floor = low.min(face_top - options.skin - 0.3);
+            second_floor = Some(
+                options
+                    .flip_grip
+                    .map_or(floor, |grip| floor.min(frame.stock.1[2] - grip - 0.2)),
+            );
         }
     }
     let preferred: Vec<&'static str> = if options.setups.is_empty() {
@@ -1997,6 +2013,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         let mut ops: Vec<Value> = vec![];
         let mut outside_profile = None;
         let second = (*name == opposite).then_some(second_floor).flatten();
+        let mut opposite_profile = false;
         if *name == rough_from || second.is_some() {
             let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
             let (part_top, part_bottom) = (part.1[2], part.0[2]);
@@ -2092,6 +2109,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                             roughing,
                             holes,
                             &setup_slots,
+                            all_features,
                             *name == rough_from,
                         );
                         if solid_ops
@@ -2100,6 +2118,22 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                         {
                             outside_profile = solid_ops.pop();
                         }
+                        if second.is_some()
+                            && options.flip_grip.is_some()
+                            && let Some(profile) = outside_profile::finish(
+                                m,
+                                triangles.as_deref().expect("qualified mesh"),
+                                frame,
+                                &faces,
+                                floor,
+                                error,
+                            )?
+                        {
+                            opposite_profile = true;
+                            outside_profile = Some(profile);
+                        }
+                        let mut cross_finish = None;
+                        let mut ball_rest = None;
                         if *name == rough_from {
                             if let Some((z, split, targets)) = triangles
                                 .as_deref()
@@ -2114,12 +2148,47 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                                     .remove("target_features");
                                 finish["target_faces"] = json!(targets);
                                 if split {
-                                    finish["slope_from_deg"] = json!(0.);
-                                    finish["slope_to_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
                                     let mut steep = finish.clone();
                                     steep["kind"] = json!("waterline_finish");
                                     steep["slope_from_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
                                     steep["slope_to_deg"] = json!(90.);
+                                    // A corner-radius end mill fits smaller floor blends
+                                    // than a ball of the same diameter. Its drop-cutter
+                                    // path uses the whole surface; waterline still follows
+                                    // the steep walls with a ball.
+                                    let tight_blend = all_features.iter().any(|feature| {
+                                        matches!(
+                                            feature["family"].as_str(),
+                                            Some("fillets" | "blends")
+                                        ) && feature["record"]["radius"]
+                                            .as_f64()
+                                            .is_some_and(|r| r >= 1. && r <= 3.)
+                                            && upright(feature, &faces, frame.rows)
+                                                .is_ok_and(|upright| !upright)
+                                    });
+                                    if tight_blend {
+                                        finish["prefer_corner_radius_tool"] = json!(true);
+                                        let mut cross = finish.clone();
+                                        cross["target_key"] = json!("surface-cross-finish");
+                                        cross["cross_finish"] = json!(true);
+                                        cross["blend_transitions"] =
+                                            json!(crate::finish_scope::concave_transitions(
+                                                analysis["features"].as_array().expect("features"),
+                                                analysis["faces"].as_array().expect("faces"),
+                                                m["faces"].as_array().expect("mesh faces"),
+                                                frame.triangles(
+                                                    triangles.as_deref().expect("qualified mesh")
+                                                ),
+                                            ));
+                                        cross_finish = Some(cross);
+                                        let mut rest = finish.clone();
+                                        rest["target_key"] = json!("surface-ball-rest");
+                                        rest["ball_rest"] = json!(true);
+                                        ball_rest = Some(rest);
+                                    } else {
+                                        finish["slope_from_deg"] = json!(0.);
+                                        finish["slope_to_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
+                                    }
                                     ops.extend([finish, steep]);
                                 } else {
                                     ops.push(finish);
@@ -2127,6 +2196,8 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                             }
                         }
                         ops.extend(solid_ops);
+                        ops.extend(cross_finish);
+                        ops.extend(ball_rest);
                     }
                 }
             }
@@ -2221,6 +2292,9 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         let config = options.setups.iter().find(|setup| setup.side == *name);
         setup.insert("id".into(), json!(config.map_or(*name, |setup| &setup.id)));
         setup.insert("side".into(), json!(name));
+        if opposite_profile {
+            setup.insert("opposite_profile".into(), json!(true));
+        }
         frame.describe(&mut setup);
         setup.insert("operations".into(), json!(ops));
         setups.push(Value::Object(setup));

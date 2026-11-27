@@ -1,11 +1,13 @@
 //! The checked work frame and stock envelope, displayed on posted artifacts.
 
-use chipwise_cam::{Origin, OriginAxis, OriginXY, OriginZ, Planned, Reference};
+use chipwise_cam::{Bounds, Origin, OriginAxis, OriginXY, OriginZ, Planned, Reference};
 use serde_json::{Value, json};
 
 pub(crate) struct SetupContext {
     origin: Origin,
     pub stock_size: [f64; 3],
+    stock: Bounds,
+    part: Bounds,
 }
 
 impl SetupContext {
@@ -15,12 +17,13 @@ impl SetupContext {
             .as_array()?
             .iter()
             .find(|setup| setup["id"] == id)?;
-        let [min, max]: [[f64; 3]; 2] =
-            serde_json::from_value(json!([geometry["stock"]["min"], geometry["stock"]["max"]]))
-                .ok()?;
+        let stock: Bounds = serde_json::from_value(geometry["stock"].clone()).ok()?;
+        let part = serde_json::from_value(geometry["part_bounds"].clone()).ok()?;
         Some(Self {
             origin: setup.origin,
-            stock_size: std::array::from_fn(|axis| max[axis] - min[axis]),
+            stock_size: std::array::from_fn(|axis| stock.max[axis] - stock.min[axis]),
+            stock,
+            part,
         })
     }
 
@@ -77,13 +80,15 @@ impl SetupContext {
         format!("Z0 = {z}, X0 Y0 = {xy} of {reference}")
     }
 
-    pub(crate) fn add_sheet_fields(&self, setup: &mut Value) {
+    pub(crate) fn add_snapshot_fields(&self, setup: &mut Value) {
         let (x, y, z) = self.selectors();
         setup["origin"] = json!({"reference":self.reference(), "x":x, "y":y, "z":z});
         if let Some(custom) = self.origin.custom {
             setup["origin"]["custom"] = json!(custom);
         }
         setup["stockSize"] = json!(self.stock_size);
+        setup["stockBounds"] = json!(self.stock);
+        setup["partBounds"] = json!(self.part);
         setup["touchOff"] = json!(self.touch_off());
     }
 }

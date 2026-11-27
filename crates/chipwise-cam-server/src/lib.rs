@@ -147,30 +147,6 @@ pub struct PostResult {
     checks: Vec<Value>,
 }
 
-fn output_name(filename: &str, setup: &str, extension: &str) -> String {
-    fn clean(text: &str) -> String {
-        text.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect()
-    }
-    let stem = Path::new(filename)
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .unwrap_or("part");
-    format!(
-        "{}-{}.{}",
-        clean(stem),
-        clean(setup),
-        extension.trim_start_matches('.')
-    )
-}
-
 fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiError> {
     let planned = prepare_plan(part, filename, job).map_err(ApiError::invalid)?;
     if !planned.export.eligible {
@@ -204,17 +180,20 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
     };
     let tools = output::effective_tools(planned);
     let allowed_tools = restricted_tool_numbers(planned);
+    let stem = Path::new(&planned.job.step.filename)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("part");
+    let stem = output::clean_stem(stem);
     for setup in &planned.programs {
+        let setup_index = output::setup_index(planned, setup);
         let mut options = planned.effective_post_options.clone();
+        options.program_number = Some(output::program_number(options.program_number, setup_index)?);
         output::configure_setup_post(planned, setup, None, &tools, &mut options);
         let posted = post.post(&setup.program, &options).map_err(|error| {
             format!("Setup {}: {}", setup.setup, labels.text(&error.to_string()))
         })?;
-        let name = output_name(
-            &planned.job.step.filename,
-            &setup.setup,
-            post.file_extension(),
-        );
+        let name = output::program_file_name(&stem, post.file_extension(), Some(setup_index));
         let mut readback = Vec::new();
         if post.id() == "linuxcnc" {
             let verification =

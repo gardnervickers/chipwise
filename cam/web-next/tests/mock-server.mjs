@@ -198,10 +198,11 @@ function recalculate(record, delay = 150) {
       problems.push({moveIndex,line:move?.line,xyz:move?.xyz || [0,0,0],...recordInput,accepted:record.accepted.has(recordInput.id)});
     }
     function group(severity, ids) {
-      problemGroups.push({id:ids[0],severity,locations:ids.map((id) => {
-        const {xyz,line,moveIndex,attemptedMoveIndex,op,nearestFeature,nearestOp} = problems.find((problem) => problem.id === id);
-        return {problem:id,xyz,line,moveIndex,attemptedMoveIndex,op,nearestFeature,nearestOp};
-      })});
+      const members = ids.map((id) => problems.find((problem) => problem.id === id));
+      const locations = members.map(({id,xyz,line,moveIndex,attemptedMoveIndex,op,nearestFeature,nearestOp,depth,accepted,fix,detail}) =>
+        ({problem:id,xyz,line,moveIndex,attemptedMoveIndex,op:op ?? null,nearestFeature:nearestFeature ?? null,
+          nearestOp:nearestOp ?? null,depth,accepted,fix:fix ?? null,detail:detail ?? null}));
+      problemGroups.push({id:ids[0],kind:members[0].kind,severity,count:members.length,locations});
     }
     for (const op of ops(job).filter((entry) => entry.enabled)) {
       if (op.params.feed.valid === false) blockers.push({kind:'fix',text:`Op ${op.n} Feed: ${op.params.feed.message}`,target:{op:op.id,field:'feed'}});
@@ -276,14 +277,17 @@ function postJob(record, input) {
   if (!post) throw new Error('Unknown postprocessor.');
   const options = input.options || {};
   const files = [], sections = [];
-  const split = input.split === 'single' ? [{ops:ops(job)}] : job.setups;
+  const single = input.split === 'single';
+  const split = single ? [{ops:ops(job)}] : job.setups;
   const programId = ++record.postSerial;
-  const base = String(input.fileName || 'program').replace(/\.[a-z]+$/i,'').replace(/[^a-z0-9_-]/gi,'_');
+  const base = String(input.fileName || job.file.name).replace(/\.[a-z]+$/i,'').replace(/[^a-z0-9_-]/gi,'-');
+  const firstNumber = Number(String(input.programNumber || 'O1001').replace(/^o/i,''));
   function formatted(value) { return Number(value.toFixed(3)); }
   for (const [i,setup] of split.entries()) {
-    const name = base + (split.length > 1 ? '_setup'+(i+1) : '') + post.ext;
+    const name = base + (single ? '' : '-setup'+(i+1)) + post.ext;
+    const program = `O${firstNumber+i}`;
     const coolant = {flood:'M8',mist:'M7',air:'M7',off:'M9'}[job.settings.coolantStatus.value];
-    const lines = ['%',input.programNumber || 'O1001','(Chipwise canned UI fixture; not for machining)','G21 G17 G90 G94','G40 G49 G80',job.settings.wcs,coolant];
+    const lines = ['%',`(Program ${program})`,'(Chipwise canned UI fixture; not for machining)','G21 G17 G90 G94','G40 G49 G80',job.settings.wcs,coolant];
     for (const {op,moves} of samplesFor(job,setup.ops)) {
       const startLine = lines.length + 1;
       if (options.comments) lines.push(`(OP ${op.n} ${op.name} — ${op.toolId})`);
@@ -299,7 +303,7 @@ function postJob(record, input) {
     const text = lines.map((line,index) => options.lineNumbers && line !== '%' ? `N${(index+1)*10} ${line}` : line).join('\n')+'\n';
     const url = `/api/jobs/${job.jobId}/programs/${programId}/${encodeURIComponent(name)}`;
     record.programs.set(url,text);
-    files.push({name,lines:lines.length,url});
+    files.push({name,program,setup:setup.id || '',lines:lines.length,url});
   }
   const eligible = record.verification.current && job.readiness.state === 'ready';
   const checks = [
@@ -495,7 +499,14 @@ export function mockServer() {
           return send(res,{rev:changed(record)});
         }
         if (method === 'POST') { recalculate(record); return send(res,undefined,202,'text/plain'); }
-        return send(res,record.verification);
+        const {problems,problemGroups = []} = record.verification;
+        const summaries = new Map(problems.map((problem) => [problem.id,problem]));
+        for (const group of problemGroups) {
+          if (group.kind !== 'left' || group.count < 2) continue;
+          summaries.set(group.id,{...summaries.get(group.id),count:group.count,accepted:group.locations.every((location) => location.accepted)});
+          for (const {problem} of group.locations.slice(1)) summaries.delete(problem);
+        }
+        return send(res,{...record.verification,problems:[...summaries.values()]});
       }
       if (resource === 'sim' && key === 'frames') return send(res,{rev:job.rev,frames:[]});
       if (resource === 'post' && method === 'POST') return send(res,postJob(record,await body(req)));

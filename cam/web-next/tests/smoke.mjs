@@ -233,7 +233,7 @@ try {
   assert.equal(await post.isChecked(),true);
   await screenshot('05-post');
   const [file] = await Promise.all([page.waitForEvent('download'),page.locator('#download').click()]);
-  assert.match(file.suggestedFilename(),/\.ngc$/i);
+  assert.equal(file.suggestedFilename(),'bracket-setup1.ngc');
   assert.equal(await file.failure(),null);
   const program = await readFile(await file.path(),'utf8');
   assert.match(program,/\bG(?:20|21|90)\b/i);
@@ -252,8 +252,8 @@ try {
 
   if (extended) {
     await page.getByText('Individual program files',{exact:true}).click();
-    const [second] = await Promise.all([page.waitForEvent('download'),control('Download bracket_setup2.ngc').click()]);
-    assert.equal(second.suggestedFilename(),'bracket_setup2.ngc');
+    const [second] = await Promise.all([page.waitForEvent('download'),control('Download bracket-setup2.ngc').click()]);
+    assert.equal(second.suggestedFilename(),'bracket-setup2.ngc');
     assert.equal(await second.failure(),null);
 
     // Hold the response so the previous program cannot appear current while an edit is pending.

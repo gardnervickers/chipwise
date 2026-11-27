@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 const PROFILE_BREAKTHROUGH_MM: f64 = 0.2;
+pub(super) const NO_BALL_REST_TOOL: &str =
+    "No ball end mill is available for the shallow rest finish";
 
 pub(super) struct SetupTools<'a, 'b> {
     pub library: &'b Library<'a>,
@@ -12,6 +14,7 @@ pub(super) struct SetupTools<'a, 'b> {
     pub stock_bottom: f64,
     pub clearance: f64,
     pub retract: f64,
+    pub vise_floor: Option<f64>,
 }
 
 impl<'a> SetupTools<'a, '_> {
@@ -62,7 +65,8 @@ impl<'a> SetupTools<'a, '_> {
                     &settings.values["finish_strategy"],
                     "finish strategy",
                     &["parallel", "waterline", "scallop"],
-                )?;
+                )?
+                .to_owned();
                 let use_automatic_band = wanted.get("finish_strategy").is_none();
                 let band = |key: &str, full_range: f64| {
                     op[key]
@@ -72,21 +76,37 @@ impl<'a> SetupTools<'a, '_> {
                 };
                 let from = band("slope_from_deg", 0.);
                 let to = band("slope_to_deg", 90.);
+                let ball_rest = op["ball_rest"] == true && strategy == "parallel";
                 let containment: Option<camlib::planar::PlanarRegion> = op
                     .get("finish_containment")
                     .cloned()
                     .map(serde_json::from_value)
                     .transpose()
                     .map_err(|error| format!("3D finishing boundary: {error}"))?;
-                let types: &[&str] = if strategy != "parallel" || from != 0. || to != 90. {
-                    &["ball_mill"]
-                } else if wanted.get("surface_finish_ra").is_some() {
-                    &["ball_mill", "bull_mill"]
-                } else {
-                    &["ball_mill", "bull_mill", "end_mill"]
+                let types: &[&str] =
+                    if ball_rest || strategy != "parallel" || from != 0. || to != 90. {
+                        &["ball_mill"]
+                    } else if op["prefer_corner_radius_tool"] == true && use_automatic_band {
+                        &["bull_mill", "ball_mill"]
+                    } else if wanted.get("surface_finish_ra").is_some() {
+                        &["ball_mill", "bull_mill"]
+                    } else {
+                        &["ball_mill", "bull_mill", "end_mill"]
+                    };
+                let effective_floor = |tool: &Value| {
+                    let floor = if ball_rest {
+                        let reach = num(tool, "flute_length")?.min(num(tool, "stickout")? - 1.);
+                        floor.max(self.top - reach + 0.01)
+                    } else {
+                        floor
+                    };
+                    Ok::<_, String>(self.vise_floor.map_or(floor, |limit| floor.max(limit)))
                 };
                 let fits = |tool: &Value| {
-                    if num(tool, "stickout")? <= self.top - floor {
+                    let reach = self.top - effective_floor(tool)?;
+                    if num(tool, "stickout")? <= reach
+                        || num(tool, "flute_length")? <= reach + 0.001
+                    {
                         return Err("tool does not reach the finishing floor".into());
                     }
                     if let Some(boundary) = &containment {
@@ -94,11 +114,34 @@ impl<'a> SetupTools<'a, '_> {
                     }
                     Ok(())
                 };
-                tool = chosen(self.library, wanted, op_id, types, fits, notes)?
-                    .or_else(|| self.library.finish_mill(types, fits))
-                    .ok_or(
-                        "no finishing mill matches the strategy, depth limit, and selected faces",
-                    )?;
+                let selected = chosen(self.library, wanted, op_id, types, fits, notes)?;
+                tool = if ball_rest {
+                    selected
+                        .or_else(|| {
+                            self.library
+                                .tools
+                                .iter()
+                                .copied()
+                                .filter(|tool| tool["type"] == "ball_mill" && fits(tool).is_ok())
+                                .min_by(|a, b| {
+                                    a["diameter"]
+                                        .as_f64()
+                                        .unwrap_or(f64::INFINITY)
+                                        .total_cmp(&b["diameter"].as_f64().unwrap_or(f64::INFINITY))
+                                })
+                        })
+                        .ok_or(NO_BALL_REST_TOOL)?
+                } else {
+                    selected.or_else(|| self.library.finish_mill(types, fits))
+                        .ok_or("no finishing mill matches the strategy, depth limit, and selected faces")?
+                };
+                let floor = if ball_rest {
+                    let result = effective_floor(tool)?;
+                    settings.set("floor_z_mm", json!(result), "auto");
+                    result
+                } else {
+                    floor
+                };
                 let mut request = json!({
                     "id":op_id, "tool":id(tool), "surface":surface(op)?, "floor_z_mm":floor,
                     "stock_to_leave_mm":0., "safety_margin_mm":0.01, "clearance_z_mm":clearance,
@@ -119,8 +162,17 @@ impl<'a> SetupTools<'a, '_> {
                     request["simplify"] = json!(true);
                 } else {
                     request["kind"] = json!("parallel");
-                    request["stepover_mm"] = json!(num(tool, "diameter")? * 0.12);
-                    request["path_error_mm"] = json!(0.03);
+                    if op["cross_finish"] == true {
+                        request["axis"] = json!("y");
+                    }
+                    if ball_rest {
+                        request["rest_threshold_mm"] = json!(0.05);
+                    }
+                    let pitch = num(tool, "diameter")? * 0.12;
+                    let tight_blends = op["prefer_corner_radius_tool"] == true;
+                    request["stepover_mm"] =
+                        json!(if tight_blends { pitch.min(0.35) } else { pitch });
+                    request["path_error_mm"] = json!(if tight_blends { 0.015 } else { 0.03 });
                     request["entry_air_gap_mm"] = json!(1.);
                     if strategy == "scallop" {
                         request["pattern"] = json!({"kind":"scallop"});
@@ -146,7 +198,8 @@ impl<'a> SetupTools<'a, '_> {
                 } else {
                     num(op, "floor_z")?
                 };
-                let (picked, floor) = match self.end_mill(op, wanted, floor, notes) {
+                let reachable_floor = self.vise_floor.map_or(floor, |limit| floor.max(limit));
+                let (picked, floor) = match self.end_mill(op, wanted, reachable_floor, notes) {
                     Ok(tool) => (tool, floor),
                     Err(_) if profile && tabs.is_null() && wanted.get("tool").is_none() => {
                         let tool = self
@@ -176,8 +229,8 @@ impl<'a> SetupTools<'a, '_> {
                     "clearance_z_mm":clearance, "retract_z_mm":retract, "feed_z_mm":retract,
                 });
                 if profile {
-                    let target =
-                        floor + wanted["bottom_allowance_mm"].as_f64().unwrap_or(0.).max(0.);
+                    let target = self.vise_floor.map_or(floor, |limit| floor.max(limit))
+                        + wanted["bottom_allowance_mm"].as_f64().unwrap_or(0.).max(0.);
                     let breakthrough = (self.stock_bottom - target).max(0.);
                     settings.set("depth_z_mm", json!(target), "calc");
                     settings.set(
@@ -186,22 +239,25 @@ impl<'a> SetupTools<'a, '_> {
                         "calc",
                     );
                     request["allow_breakthrough_mm"] = json!((self.stock_bottom - floor).max(0.));
-                    if target > release_floor + 1e-6 {
+                    let limited_by_vise = self.vise_floor.is_some_and(|limit| limit > floor);
+                    if !limited_by_vise && target > release_floor + 1e-6 {
                         let remaining = (target - self.stock_bottom).max(0.);
                         notes.push(format!(
                             "{op_id}: profile ends at Z {target:.2} mm with {remaining:.2} mm of stock below the cut. Face and finish the outside profile in a second setup."
                         ));
-                    } else {
+                    } else if !limited_by_vise {
                         notes.push(format!(
                             "{op_id}: outside profile targets {:.2} mm below the blank. Provide clearance below the cut and secure the retained part.", breakthrough
                         ));
                     }
                     if !tabs.is_null() {
                         if target > self.stock_bottom {
-                            return Err(
+                            return Err(if self.vise_floor.is_some() {
+                                "Holding tabs require a profile through the blank. Set vise grip to 0 or choose different workholding.".into()
+                            } else {
                                 "holding tabs require a contour through the blank outside each tab"
-                                    .into(),
-                            );
+                                    .into()
+                            });
                         }
                         let mut native_tabs = contour_tabs(&tabs)?;
                         // Native tab height is relative to the cutter floor.
@@ -448,10 +504,26 @@ impl<'a> SetupTools<'a, '_> {
         chosen(self.library, wanted, id(op), types, fits, notes)?
             .or(rounded)
             .or_else(|| {
-                self.library
-                    .end_mills()
-                    .into_iter()
-                    .rfind(|tool| fits(tool).is_ok())
+                let mut mills = self.library.end_mills().into_iter();
+                let narrow_channel = op["channel_tool_diameter"].as_f64().is_some_and(|width| {
+                    mills.clone().next_back().is_some_and(|tool| {
+                        num(tool, "diameter").is_ok_and(|diameter| diameter > width)
+                    })
+                });
+                if op["sharp_pocket"].is_object() || narrow_channel {
+                    mills.find(|tool| fits(tool).is_ok())
+                } else if let Some(radius) = op["concave_corner_radius"].as_f64() {
+                    mills
+                        .clone()
+                        .rfind(|tool| {
+                            fits(tool).is_ok()
+                                && num(tool, "diameter")
+                                    .is_ok_and(|size| size <= 2. * radius + 1e-6)
+                        })
+                        .or_else(|| mills.find(|tool| fits(tool).is_ok()))
+                } else {
+                    mills.rfind(|tool| fits(tool).is_ok())
+                }
             })
             .ok_or_else(|| "no end mill fits and reaches the selected finishing region".into())
     }

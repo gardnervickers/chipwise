@@ -107,8 +107,16 @@ export function hasProblemMove(s, problem) {
 
 export const blocksPosting = (problem) => !problem.accepted && (problem.severity === 'error' || problem.blocksPost === true);
 
+export function problemLocations(verification) {
+  const groups = new Map((verification?.problemGroups || []).map((group) => [group.id,group]));
+  return (verification?.problems || []).flatMap((summary) => {
+    const locations = summary.count > 1 && groups.get(summary.id)?.locations;
+    return locations ? locations.map(({problem,...location}) => ({...summary,...location,id:problem})) : [summary];
+  });
+}
+
 export function problemList(s, scope = 'inspector') {
-  const problems = s.verification?.problems || [];
+  const problems = problemLocations(s.verification);
   const byId = new Map(problems.map((problem) => [problem.id,problem]));
   const groups = s.verification?.problemGroups || problems.map(({id,severity}) => ({id,severity,locations:[{problem:id}]}));
   const stale = s.verification && !s.verified;

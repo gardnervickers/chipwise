@@ -4,14 +4,14 @@ import test from 'node:test';
 import { blocksPosting, hasProblemMove, problemList } from '../ui.js';
 
 test('matching findings share one summary and keep individually actionable locations', () => {
-  const problems = [
-    {id:1, kind:'left', severity:'note', text:'Stock remains above the target', xyz:[2.1,3,-4],
-      nearestFeature:{id:'hole:1',name:'Ø6 mm hole'}, nearestOp:{id:'drill-1',name:'Drill Ø6 mm'}},
-    {id:2, kind:'left', severity:'note', text:'Stock remains above the target', xyz:[3,4,-5], accepted:true},
+  const summary = {id:1, kind:'left', severity:'note', text:'Stock remains above the target', count:2, accepted:false};
+  const locations = [
+    {problem:1, xyz:[2.1,3,-4], accepted:false,nearestFeature:{id:'hole:1',name:'Ø6 mm hole'}, nearestOp:{id:'drill-1',name:'Drill Ø6 mm'}},
+    {problem:2, xyz:[3,4,-5], accepted:true},
   ];
   const state = {
     job:{setups:[{ops:[{id:'drill-1',n:3,name:'Drill Ø6 mm'}]}]},
-    verification:{problems,problemGroups:[{id:1, severity:'note',locations:[{problem:1},{problem:2}]}]},
+    verification:{problems:[summary],problemGroups:[{id:1, severity:'note',count:2,locations}]},
     verified:true, problem:1,
   };
   const inspector = problemList(state);

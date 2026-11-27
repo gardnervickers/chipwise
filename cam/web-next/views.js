@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, field, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, section, segmented, tag, time, titleCase } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, field, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, problemLocations, section, segmented, tag, time, titleCase } from './ui.js';
 import { jobSettings } from './setup.js';
 import { pathColor } from './viewport.js';
 
@@ -54,7 +54,8 @@ export function readiness(s) {
   return [color,`<strong class="state">${label}</strong><div class="readiness-issues" aria-label="Readiness details">
     ${!s.planning && s.verified && !s.blocked ? `<span>${allOps(s.job).filter((op) => op.enabled !== false).length} operations · verified</span>` : ''}
     ${issues.map(([issue,action,index,text,variant]) => `<button type="button" class="issue" data-action="${action}" data-value="${index}">${tag(text,variant)} ${h(issue.text || issue)}</button>
-      ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(`Fix: ${issue.fix.label}`,'fix-blocker',{value:index,style:'small',disabled:s.pending || !s.verified}) : ''}`).join('')}
+      ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(`Fix: ${issue.fix.label}`,'fix-blocker',{value:index,style:'small',disabled:s.pending || !s.verified}) : ''}
+      ${action === 'readiness-note' && issue.targets?.length === 1 && issue.target?.fix?.patch?.kind ? button(issue.target.fix.label,'fix',{value:issue.target.problem,style:'small',disabled:s.pending || !s.verified}) : ''}`).join('')}
     ${s.pending || !s.verified ? '<span>Waiting for current program</span>' : ''}</div><span class="spacer"></span>
     ${button(s.blocked ? 'Post anyway…' : 'Post G-code →','go-post',{style:s.blocked ? 'small ghost' : 'small primary',disabled:s.pending || !s.verified})}`];
 }
@@ -108,7 +109,7 @@ export function viewportControls(s) {
   const selectedType = ['faces','edges','features'].find((type) => s.selected[type]?.length);
   const layers = Object.keys(s.layers);
   const context = selectionCount(s) || s.pickPoint;
-  const problem = activeProblems(s).find(({id}) => String(id) === String(s.problem)) || activeProblems(s)[0];
+  const problem = problemLocations(s.verification).find(({id,accepted}) => !accepted && String(id) === String(s.problem)) || activeProblems(s)[0];
   const count = selectionCount(s);
   const names = Object.values(s.selected).flat().map((id) => {
     const entry = s.features.find((feature) => feature.id === id);

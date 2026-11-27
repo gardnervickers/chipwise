@@ -51,7 +51,7 @@ pub fn posts() -> Value {
 #[path = "output/verification.rs"]
 mod verification;
 pub use verification::verification;
-pub(crate) use verification::{blocks_post, can_accept, stock_review};
+pub(crate) use verification::{blocks_post, can_accept, stock_review, verification_response};
 
 pub struct Posted {
     pub response: Value,
@@ -129,11 +129,8 @@ pub fn post(
     let mut combined: Option<ProgramVerification> = None;
     let mut incomplete = false;
     for (index, setup) in planned.programs.iter().enumerate() {
-        let name = if single || index == 0 {
-            format!("{stem}.{extension}")
-        } else {
-            format!("{stem}_setup{}.{extension}", index + 1)
-        };
+        let setup_index = setup_index(planned, setup);
+        let name = program_file_name(&stem, extension, (!single).then_some(setup_index));
         let program;
         let source = if arcs {
             &setup.program
@@ -147,13 +144,7 @@ pub fn post(
         };
         let mut setup_options = options.clone();
         configure_setup_post(planned, setup, Some(snapshot), &tools, &mut setup_options);
-        if let Some(number) = options.program_number {
-            setup_options.program_number = Some(
-                number
-                    .checked_add(index as u32)
-                    .ok_or("Program number is too high for multiple setups")?,
-            );
-        }
+        setup_options.program_number = Some(program_number(options.program_number, setup_index)?);
         let posted = match processor.post(source, &setup_options) {
             Ok(posted) => posted,
             Err(error) => {
@@ -236,7 +227,7 @@ pub fn post(
                 *line = format!("N{} {block}", index + 1);
             }
         }
-        let name = format!("{stem}.{extension}");
+        let name = program_file_name(&stem, extension, None);
         let program = joined.join("\n") + "\n";
         if let Some(combined) = combined {
             collect_post_checks(
@@ -254,7 +245,10 @@ pub fn post(
             joined.len(),
             &program,
             "",
-            options.program_number,
+            Some(program_number(
+                options.program_number,
+                setup_index(planned, &planned.programs[0]),
+            )?),
         ));
         files.push((name, program));
     } else if single && incomplete {
@@ -329,6 +323,31 @@ fn selected_options(
     Ok((result, arcs, g28))
 }
 
+pub(crate) fn setup_index(planned: &Planned, setup: &SetupProgram) -> usize {
+    planned
+        .job
+        .setups
+        .iter()
+        .position(|item| item.id == setup.setup)
+        .expect("planned setup")
+}
+
+pub(crate) fn program_number(base: Option<u32>, setup_index: usize) -> Result<u32, String> {
+    u32::try_from(setup_index)
+        .ok()
+        .and_then(|index| base.unwrap_or(DEFAULT_PROGRAM_NUMBER).checked_add(index))
+        .ok_or_else(|| "Program number is too high for multiple setups".into())
+}
+
+const DEFAULT_PROGRAM_NUMBER: u32 = 1001;
+
+pub(crate) fn program_file_name(stem: &str, extension: &str, setup_index: Option<usize>) -> String {
+    match setup_index {
+        Some(index) => format!("{stem}-setup{}.{extension}", index + 1),
+        None => format!("{stem}.{extension}"),
+    }
+}
+
 fn file_stem(value: &str, extension: &str) -> Result<String, String> {
     let mut name = value.trim();
     for suffix in [extension, "step", "stp"] {
@@ -347,8 +366,11 @@ fn file_stem(value: &str, extension: &str) -> Result<String, String> {
     {
         return Err("Use a file name without a path (up to 160 characters)".into());
     }
-    Ok(name
-        .chars()
+    Ok(clean_stem(name))
+}
+
+pub(crate) fn clean_stem(name: &str) -> String {
+    name.chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
                 ch
@@ -356,7 +378,7 @@ fn file_stem(value: &str, extension: &str) -> Result<String, String> {
                 '-'
             }
         })
-        .collect())
+        .collect()
 }
 
 fn file_info(
@@ -626,7 +648,8 @@ pub(crate) fn collect_post_checks(
 pub fn setup_sheet(
     mut job: Value,
     verification: Option<&Value>,
-    post: Option<&Value>,
+    post: Option<&Posted>,
+    generated_at: &str,
     libraries: &Value,
 ) -> Result<chipwise_report::SheetModel, serde_json::Error> {
     // The editor stores the authored choice. The report describes what ran.
@@ -663,53 +686,32 @@ pub fn setup_sheet(
     if let Some(vise) = job.pointer_mut("/fixtures/vise") {
         omit_null(vise, "axis");
     }
-    for setup in job["setups"].as_array_mut().into_iter().flatten() {
+    for setup in job
+        .get_mut("setups")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
         omit_null(setup, "fixture");
         if let Some(vise) = setup.pointer_mut("/fixtures/vise") {
             omit_null(vise, "axis");
         }
-        for op in setup["ops"].as_array_mut().into_iter().flatten() {
+        for op in setup
+            .get_mut("ops")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
             omit_null(op, "reason");
         }
     }
-    for fixture in job["fixtures"]["items"]
-        .as_array_mut()
+    for fixture in job
+        .pointer_mut("/fixtures/items")
+        .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
     {
         omit_null(fixture, "name");
-    }
-    for note in job["readiness"]["notes"]
-        .as_array_mut()
-        .into_iter()
-        .flatten()
-    {
-        let details = note["detail"]
-            .as_str()
-            .into_iter()
-            .chain(
-                note["targets"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|target| target["text"].as_str()),
-            )
-            .map(|text| text.trim().trim_end_matches('.'))
-            .filter(|text| !text.is_empty())
-            .collect::<std::collections::BTreeSet<_>>();
-        if !details.is_empty() {
-            let title = note["text"]
-                .as_str()
-                .unwrap_or_default()
-                .trim_end_matches('.');
-            note["text"] = json!(
-                std::iter::once(title)
-                    .chain(details)
-                    .filter(|text| !text.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(". ")
-            );
-        }
     }
     let tools: Vec<_> = libraries["tools"].as_array().into_iter().flatten().map(|tool| json!({
         "id":tool["id"], "number":tool["number"], "description":presentation::tool_description(tool), "kind":tool["kind"],
@@ -717,10 +719,14 @@ pub fn setup_sheet(
         "oal":tool["overall_length"], "stickout":tool["stickout"],
     })).collect();
     let input = json!({
-        "job":job, "verify":verification, "post":post, "tools":tools,
+        "job":job, "verify":verification, "post":post.map(|post| &post.response), "tools":tools,
         "machines":libraries["machines"], "materials":libraries["materials"],
+        "generatedAt":generated_at,
     });
-    let input = serde_json::from_value(input)?;
+    let mut input: chipwise_report::ReportInput = serde_json::from_value(input)?;
+    if let Some(post) = post {
+        input.programs = post.files.iter().cloned().collect();
+    }
     Ok(chipwise_report::build_model(&input))
 }
 
@@ -729,5 +735,55 @@ fn omit_null(value: &mut Value, key: &str) {
         && record.get(key).is_some_and(Value::is_null)
     {
         record.shift_remove(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_sheet_uses_posted_z_and_preserves_structured_targets() {
+        let job = json!({
+            "rev":11, "file":{"name":"part.step"},
+            "readiness":{"notes":[
+                {"kind":"vise", "text":"Hold-down limits side cutting", "count":1,
+                 "targets":[{"op":"rough", "text":"Finish the lower wall in setup 2"}]},
+                {"kind":"operation", "text":"1 operation note", "count":1,
+                 "targets":[{"op":"rough", "text":"Rough: Check the cutter reach"}]}
+            ]},
+            "setups":[{"id":"top", "ops":[{"id":"rough", "name":"Rough"}]}],
+        });
+        let post = Posted {
+            response: json!({"rev":11, "files":[{"name":"part-setup1.ngc", "setup":"top"}],
+                "sections":[{"op":"rough", "file":"part-setup1.ngc", "startLine":3, "endLine":5}]}),
+            files: vec![(
+                "part-setup1.ngc".into(),
+                "(Program O1001)\nG90 G0\nZ8\nG1 Z-3\nG0 Z8\nZ99\n".into(),
+            )],
+            line_maps: BTreeMap::new(),
+        };
+        let sheet = setup_sheet(job, None, Some(&post), "2026-11-27 14:02", &json!({})).unwrap();
+        assert_eq!(sheet.generated_at, "2026-11-27 14:02");
+        let setup = &sheet.setups[0];
+        assert_eq!(setup.ops[0].z.text, "−3.0");
+        assert!(
+            setup
+                .hold
+                .iter()
+                .any(|fact| fact.label == "Clearance" && fact.value == "Z 8.0 mm")
+        );
+        assert!(
+            setup.ops[0]
+                .notes
+                .iter()
+                .any(|note| note.text == "Check the cutter reach.")
+        );
+        assert!(
+            sheet
+                .checks
+                .iter()
+                .any(|note| note.text == "Hold-down limits side cutting.")
+        );
     }
 }

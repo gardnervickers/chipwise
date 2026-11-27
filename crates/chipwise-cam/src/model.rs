@@ -296,6 +296,8 @@ impl Origin {
 pub struct Setup {
     pub id: String,
     pub side: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixture: Option<SetupFixture>,
     pub work_offset: String,
     pub origin: Origin,
     pub secondary_roughing: bool,
@@ -306,11 +308,20 @@ impl Default for Setup {
         Self {
             id: "top".into(),
             side: "top".into(),
+            fixture: None,
             work_offset: "G54".into(),
             origin: Origin::default(),
             secondary_roughing: false,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupFixture {
+    Vise,
+    Clamp,
+    None,
 }
 
 impl Setup {
@@ -441,6 +452,8 @@ pub struct Job {
     pub post_options: PostOptions,
     pub stock: Stock,
     pub setups: Vec<Setup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_setup_fixture: Option<SetupFixture>,
     pub fixtures: Fixtures,
     pub tool_library: ToolLibrary,
     pub operations: Vec<Operation>,
@@ -471,6 +484,7 @@ impl Default for Job {
             post_options: PostOptions::default(),
             stock: Stock::default(),
             setups: Vec::new(),
+            default_setup_fixture: None,
             fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),

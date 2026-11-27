@@ -459,7 +459,7 @@ fn mold_roughing_and_freeform_finish_post() {
 
     let motions = &planned.programs[0].motions;
     for (kind, strategy, from, to) in [
-        ("parallel_finish", "parallel", 0., 45.),
+        ("parallel_finish", "parallel", 0., 90.),
         ("waterline_finish", "waterline", 45., 90.),
     ] {
         let finish = generated(&planned, kind, "top");
@@ -474,6 +474,14 @@ fn mold_roughing_and_freeform_finish_post() {
     }
 
     let geometry = planned.plan["setups"][0]["operations"].as_array().unwrap();
+    for pass in ["cross_finish", "ball_rest"] {
+        let finish = geometry.iter().find(|op| op[pass] == true).expect(pass);
+        assert!(
+            motions
+                .iter()
+                .any(|motion| { motion.operation == finish["id"] && motion.kind == MoveKind::Cut })
+        );
+    }
     let flat_levels: Vec<_> = geometry
         .iter()
         .filter(|op| op["kind"] == "flat_finish")

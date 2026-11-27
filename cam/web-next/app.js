@@ -1,10 +1,10 @@
 import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
-import { activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, targetFilters, time, titleCase } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, problemLocations, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize } from './setup.js';
 import { featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
-import { activeProblems, canDownload, dock, moveOp, nowAt, postPanel, readiness, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
+import { canDownload, dock, moveOp, nowAt, postPanel, readiness, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
 const model = new Workbench();
@@ -110,7 +110,7 @@ function reflectScene(reason) {
   }
   const sim = s.step === 'sim';
   if (sim) updateCutter();
-  const finding = sim && s.verified && s.verification?.problems?.find(({id}) => String(id) === String(s.problem));
+  const finding = sim && s.verified && problemById(s.problem);
   viewport.showFinding(finding?.xyz,Boolean(finding && blocksPosting(finding)));
   viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{ sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing });
 }
@@ -495,8 +495,12 @@ function lane(id) {
   if (first >= 0) cursor(first);
 }
 
+function problemById(id) {
+  if (id != null) return problemLocations(s.verification).find((problem) => String(problem.id) === String(id));
+}
+
 function jumpProblem(id) {
-  const problem = s.verification?.problems?.find((p) => String(p.id) === String(id));
+  const problem = problemById(id);
   if (!problem) return;
   s.problem = problem.id;
   s.playing = false;
@@ -512,7 +516,7 @@ function jumpProblem(id) {
 }
 
 function nextProblem(delta) {
-  const problems = activeProblems(s).sort((a,b) => a.moveIndex - b.moveIndex);
+  const problems = problemLocations(s.verification).filter((problem) => !problem.accepted).sort((a,b) => a.moveIndex - b.moveIndex);
   if (!problems.length) return;
   const index = problems.findIndex(({id}) => id === s.problem);
   const next = index < 0 ? (delta > 0 ? 0 : problems.length-1) : (index+delta+problems.length)%problems.length;
@@ -532,7 +536,7 @@ function focusIssue(issue) {
     openDialog(issue.text,`${issue.detail ? hint(issue.detail) : ''}<ul>${targets.map((target,index) => {
       const op = allOps(s.job).find(({id}) => id === target.op);
       const id = target.feature ?? (op && `Op ${op.n} ${op.name}`) ?? target.field ?? (target.problem == null ? null : `Problem ${target.problem}`);
-      return `<li>${id == null ? '' : button(id,'dialog-readiness-target',{value:index})} ${h(target.text || '')}</li>`;
+      return `<li>${id == null ? '' : button(id,'dialog-readiness-target',{value:index})} ${h(target.text || '')} ${target.fix?.patch?.kind ? button(target.fix.label,'dialog-readiness-fix',{value:index,disabled:s.pending || !s.verified}) : ''}</li>`;
     }).join('')}</ul>`,{cancel:'Close'});
     modal.noteTargets = targets;
     return;
@@ -708,6 +712,12 @@ const actions = {
     closeDialog();
     focusIssueTarget(target);
   },
+  'dialog-readiness-fix':(index) => {
+    const fix = modal?.noteTargets?.[index]?.fix;
+    if (!fix?.patch?.kind) return;
+    closeDialog();
+    model.enqueue(fix.label,(id) => api.addOp(id,fix.patch));
+  },
   'move-op':(value) => moveSelected(Number(value)),
   duplicate:() => {
     const op = activeOp(s);
@@ -821,7 +831,7 @@ const actions = {
   'verified-stock':() => cursor(s.moves.length-1),
   play:togglePlayback, lane, move:(value) => nextMove(Number(value)), problem:jumpProblem,
   fix:(value) => {
-    const problem = activeProblems(s).find((p) => String(p.id) === String(value));
+    const problem = problemById(value);
     const {op,params,...patch} = problem?.fix?.patch || {};
     if (op) editOp(op,{ ...patch, ...(params ? {params} : {}) },problem.fix.label);
     else if (problem?.fix?.patch?.kind) {
@@ -829,7 +839,7 @@ const actions = {
     }
   },
   accept:(value) => {
-    const problem = activeProblems(s).find((p) => String(p.id) === value);
+    const problem = problemById(value);
     model.enqueue(problem?.blocksPost ? 'Accept remaining material' : 'Accept verification note',
       (id) => api.accept(id,value),{affectsGeometry:false});
   },

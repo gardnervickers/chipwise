@@ -85,6 +85,46 @@ fn rev(job: &Value) -> u64 {
     job["rev"].as_u64().expect("numeric job revision")
 }
 
+#[tokio::test]
+async fn default_sample_jobs_export_without_acceptance() {
+    for (sample, remainder) in [
+        ("bracket", "Square internal corners"),
+        ("manifold", "blind bore floor"),
+        ("mold", "Concave floor blend"),
+    ] {
+        let job = Job::sample(sample).await;
+        let checked = job.verify(1).await;
+        let post = json_request(
+            "POST",
+            &format!("{}/post", job.route),
+            json!({}),
+            Some(1),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            post["export"]["eligible"], true,
+            "{sample}: {}",
+            post["export"]
+        );
+        assert!(
+            checked["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| {
+                    finding["severity"] == "note"
+                        && finding["accepted"] == false
+                        && finding["fix"]["label"] == "Add op"
+                        && finding["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(remainder))
+                }),
+            "{sample}: {checked}"
+        );
+    }
+}
+
 struct Job {
     id: String,
     route: String,
@@ -536,27 +576,27 @@ async fn sample_plan_verify_post_and_download() {
                 })
         );
     }
-    let leftover_count = checked["problems"]
+    let leftover_summaries: Vec<_> = checked["problems"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|p| p["kind"] == "left")
-        .count();
+        .collect();
     let leftover: Vec<_> = checked["problemGroups"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|group| group["kind"] == "left")
         .collect();
-    assert_eq!(
-        leftover.len(),
-        usize::from(leftover_count > 0),
-        "{leftover:?}"
-    );
+    assert_eq!(leftover.len(), leftover_summaries.len(), "{leftover:?}");
     let locations = leftover.into_iter().flat_map(|group| {
         let grouped = group["locations"].as_array().unwrap();
-        assert_eq!(group["count"], leftover_count);
-        assert_eq!(grouped.len(), leftover_count);
+        let summary = leftover_summaries
+            .iter()
+            .find(|summary| summary["id"] == group["id"])
+            .expect("one summary per group");
+        assert_eq!(group["count"], grouped.len());
+        assert_eq!(summary["count"], group["count"]);
         grouped
     });
     for location in locations {
@@ -568,13 +608,7 @@ async fn sample_plan_verify_post_and_download() {
             let op = op_by_id(&snapshot, id);
             assert_eq!(location["nearestOp"]["name"], op["name"]);
         }
-        assert!(
-            checked["problems"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|p| p["id"] == location["problem"] && p["xyz"] == location["xyz"])
-        );
+        assert!(location["problem"].is_number());
     }
     let deviation_mesh = checked["deviationMesh"].as_str().unwrap();
     let response = request(
@@ -698,6 +732,13 @@ async fn sample_plan_verify_post_and_download() {
     )
     .await;
     assert_ne!(renamed["files"][0]["url"], file["url"]);
+    assert_eq!(renamed["files"][0]["name"], "another-preview-setup1.ngc");
+    assert_eq!(renamed["files"][0]["program"], "O1001");
+    assert!(
+        String::from_utf8(program(&renamed["files"][0]).await)
+            .unwrap()
+            .contains("(Program O1001)")
+    );
     assert_eq!(program(file).await, code.as_bytes());
     assert_eq!(
         get(&job.path("/setup-sheet.json")).await["setups"][0]["file"],
@@ -708,6 +749,80 @@ async fn sample_plan_verify_post_and_download() {
         get(&job.path("/setup-sheet.json")).await["setups"][0]["file"],
         file["name"]
     );
+}
+
+#[tokio::test]
+async fn setup_sheet_uses_numbered_programs_and_checked_stock_for_each_setup() {
+    let job = Job::sample("manifold").await;
+    let snapshot = job.plan(1).await;
+    let snapshot = if snapshot["setups"].as_array().unwrap().len() == 1 {
+        let add = job
+            .edit(
+                "POST",
+                "/setups",
+                json!({"side":"bottom","fixture":"vise"}),
+                1,
+            )
+            .await;
+        job.plan(rev(&add)).await
+    } else {
+        snapshot
+    };
+    let revision = rev(&snapshot);
+    let post = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({}),
+        Some(revision),
+        StatusCode::OK,
+    )
+    .await;
+    let sheet = get(&job.path("/setup-sheet.json")).await;
+    assert!(
+        sheet["generated_at"]
+            .as_str()
+            .is_some_and(|stamp| stamp.len() == 16)
+    );
+    let setups = snapshot["setups"].as_array().unwrap();
+    assert_eq!(setups.len(), 2);
+    assert_eq!(post["files"].as_array().unwrap().len(), setups.len());
+    for (index, setup) in setups.iter().enumerate() {
+        let number = format!("O{}", 1001 + index);
+        let file = &post["files"][index];
+        assert_eq!(file["name"], format!("manifold-setup{}.ngc", index + 1));
+        assert_eq!(file["program"], number);
+        assert_eq!(file["setup"], setup["id"]);
+        let code = String::from_utf8(program(file).await).unwrap();
+        assert!(code.contains(&format!("(Program {number})")));
+        let page = &sheet["setups"][index];
+        assert_eq!(page["file"], file["name"]);
+        assert_eq!(page["program"], number);
+        let grip = setup["fixtures"]["vise"]["gripDepth"].as_f64().unwrap();
+        let bottom = setup["stockBounds"]["min"][2].as_f64().unwrap();
+        let jaw_top = format!("{:.1}", bottom + grip).replace('-', "−");
+        assert!(
+            page["front_svg"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("Lowest side cut Z {jaw_top} mm (grip limit)"))
+        );
+        let generated = setup["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["enabled"] == true && op["status"] == "generated")
+            .collect::<Vec<_>>();
+        assert!(!generated.is_empty());
+        for op in generated {
+            assert!(op["zMin"].is_number(), "{op}");
+            let clearance = op["params"]["clearance"]["value"].as_f64().unwrap();
+            let retract = op["params"]["retract"]["value"].as_f64().unwrap();
+            assert!(
+                clearance >= retract && retract > op["zMin"].as_f64().unwrap(),
+                "{op}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -969,6 +1084,17 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
         .expect("grouped uncut stock");
     let locations = group["locations"].as_array().unwrap();
     assert_eq!(group["count"], locations.len());
+    assert_eq!(finding["count"], locations.len());
+    assert!(locations.len() > 1);
+    assert_eq!(
+        checked["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|problem| problem["stockReview"] == finding["stockReview"])
+            .count(),
+        1
+    );
     assert!(group["residualCells"].as_u64().unwrap() > locations.len() as u64);
     assert!(
         locations
@@ -987,7 +1113,8 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
             .any(|issue| issue["target"]["problem"] == finding["id"])
     );
     assert_eq!(job.post(revision).await["export"]["eligible"], false);
-    let finding_id = finding["id"].as_u64().unwrap();
+    let finding_id = locations.last().unwrap()["problem"].as_u64().unwrap();
+    assert_ne!(finding["id"], finding_id);
     let path = format!("/verify/problems/{finding_id}/accept");
     let updated = job.edit("POST", &path, json!({}), revision).await;
     let checked = job.verify(rev(&updated)).await;
@@ -997,7 +1124,21 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
         .iter()
         .filter(|problem| problem["stockReview"] == finding["stockReview"])
         .collect::<Vec<_>>();
-    assert!(accepted.len() > 1 && accepted.iter().all(|issue| issue["accepted"] == true));
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0]["accepted"], true);
+    let group = checked["problemGroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["id"] == accepted[0]["id"])
+        .unwrap();
+    assert!(
+        group["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|location| location["accepted"] == true)
+    );
     assert_eq!(job.plan(rev(&updated)).await["readiness"]["state"], "ready");
     assert_eq!(job.post(rev(&updated)).await["export"]["eligible"], true);
     let result = json_request(

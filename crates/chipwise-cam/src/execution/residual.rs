@@ -21,6 +21,37 @@ pub(super) struct Intent {
     skipped_bores: Vec<Bore>,
     through_profiles: Vec<PreparedRegion>,
     tabs: Vec<Tab>,
+    held_to: Option<f64>,
+    opposite_exterior: Option<(f64, f64)>,
+    deferred: Vec<Deferred>,
+}
+
+struct Deferred {
+    owner: String,
+    feature: String,
+    text: String,
+    fix: Value,
+    area: DeferredArea,
+}
+
+enum DeferredArea {
+    DrillTip(Bore),
+    SharpCorners {
+        floor: f64,
+        top: f64,
+        radius: f64,
+        corners: Vec<Corner>,
+    },
+    BlendTransition {
+        triangles: Vec<[[f64; 3]; 3]>,
+        maximum_residual: f64,
+    },
+}
+
+#[derive(serde::Deserialize)]
+struct Corner {
+    xy: [f64; 2],
+    inside: [f64; 2],
 }
 
 struct Bore {
@@ -71,6 +102,7 @@ impl Intent {
         Self {
             keepouts,
             skipped_bores,
+            held_to: crate::fixtures::lowest_side_depth(setup),
             ..Default::default()
         }
     }
@@ -82,18 +114,107 @@ impl Intent {
         manifest: &StreamManifest,
         stock_bottom: f64,
         motions: &[Motion],
+        calculated: &HashMap<String, Value>,
+        opposite_side: bool,
     ) {
+        let Some(design) = design else { return };
+        let id = operation.id();
+        let cuts = || motions.iter().filter(|motion| motion.kind == MoveKind::Cut);
+        if opposite_side && let Operation::Roughing(roughing) = operation {
+            self.opposite_exterior = Some((
+                stock_bottom,
+                roughing.floor_z_mm + roughing.bottom_allowance_mm,
+            ));
+        }
+        if let Operation::Drilling(drill) = operation
+            && let Some(details) = calculated.get(id)
+            && let (Some(tip), Some(open), Some(diameter)) = (
+                details["unreachableFlatBottom"]["tipZ"].as_f64(),
+                details["unreachableFlatBottom"]["openZ"].as_f64(),
+                design["diameter"].as_f64(),
+            )
+        {
+            for (center, feature) in rows(&design["centers"]).zip(rows(&design["features"])) {
+                let Some(feature) = feature.as_str() else {
+                    continue;
+                };
+                let Ok(center) = serde_json::from_value::<[f64; 2]>(center.clone()) else {
+                    continue;
+                };
+                if !drill.centers_mm.contains(&center)
+                    || !motions.iter().any(|motion| {
+                        let end = motion.curve.end();
+                        motion.kind == MoveKind::Plunge
+                            && end[..2] == center
+                            && (end[2] - tip).abs() < Z_MARGIN_MM
+                    })
+                {
+                    continue;
+                }
+                self.deferred.push(Deferred {
+                    owner:id.into(), feature:feature.into(),
+                    text:format!("Ø{diameter} mm blind bore floor needs a longer small end mill. The drill leaves its point allowance."),
+                    fix:json!({"kind":"drill", "targets":{"features":[feature]}}),
+                    area:DeferredArea::DrillTip(Bore { center, radius:diameter / 2., top:open, bottom:tip }),
+                });
+            }
+        }
+        if let Operation::Trace(trace) = operation
+            && let Some(pocket) = design.get("sharp_pocket")
+            && let (Some(floor), Some(top), Some(feature), Some(tool), Ok(corners)) = (
+                pocket["floor_z"].as_f64(),
+                pocket["top_z"].as_f64(),
+                pocket["feature"].as_str(),
+                manifest
+                    .tools
+                    .iter()
+                    .find(|tool| tool.id == operation.tool()),
+                serde_json::from_value::<Vec<Corner>>(pocket["corners"].clone()),
+            )
+            && (trace.depth_z_mm - floor).abs() <= 0.05
+            && cuts().any(|motion| (motion.curve.end()[2] - trace.depth_z_mm).abs() < Z_MARGIN_MM)
+        {
+            self.deferred.push(Deferred {
+                owner:id.into(), feature:feature.into(),
+                text:format!("{feature}: Square internal corners in the open pocket retain cutter-radius stock. Add a corner relief or a smaller rest operation."),
+                fix:json!({"kind":"flatFinish", "targets":{"faces":design["target_faces"]}}),
+                area:DeferredArea::SharpCorners { floor, top, radius:tool.cutter.diameter_mm / 2., corners },
+            });
+        }
+        if let Operation::Parallel(_) = operation
+            && let Some(tool) = manifest
+                .tools
+                .iter()
+                .find(|tool| tool.id == operation.tool())
+            && let Some(details) = calculated.get(id)
+            && cuts().next().is_some()
+        {
+            for corner in rows(&details["unreachableBlendTransitions"]) {
+                let (Some(face), Some(radius), Ok(triangles)) = (
+                    corner["face"].as_u64(),
+                    corner["radius"].as_f64(),
+                    serde_json::from_value::<Vec<[[f64; 3]; 3]>>(corner["triangles"].clone()),
+                ) else {
+                    continue;
+                };
+                self.deferred.push(Deferred {
+                    owner:id.into(), feature:format!("face-{face}"),
+                    text:format!("Concave floor blend on face {face} needs a longer cutter of Ø{} mm or smaller.", 2. * radius),
+                    fix:json!({"kind":"parallel", "targets":{"faces":corner["targets"]}}),
+                    area:DeferredArea::BlendTransition { triangles, maximum_residual:tool.cutter.diameter_mm / 2. - radius },
+                });
+            }
+        }
         let Operation::Contour(contour) = operation else {
             return;
         };
-        let Some(design) = design.filter(|op| op["kind"] == "outside_profile") else {
+        if design["kind"] != "outside_profile" {
             return;
-        };
+        }
         if contour.boundaries != Boundaries::Outer {
             return;
         }
         let target = contour.floor_z_mm + contour.bottom_allowance_mm;
-        let cuts = || motions.iter().filter(|motion| motion.kind == MoveKind::Cut);
         let at_depth = |motion: &Motion, z: f64| {
             (motion.curve.start()[2] - z).abs() <= Z_MARGIN_MM
                 && (motion.curve.end()[2] - z).abs() <= Z_MARGIN_MM
@@ -147,27 +268,100 @@ impl Intent {
         let [_, target_top] = finding.target_height_mm;
         let center = [(x0 + x1) / 2., (y0 + y1) / 2.];
         let cell_radius = (x1 - x0).hypot(y1 - y0) / 2.;
-        self.keepouts.iter().any(|bounds| {
-            x0 >= bounds.min[0]
-                && y0 >= bounds.min[1]
-                && x1 <= bounds.max[0]
-                && y1 <= bounds.max[1]
-                && target_top >= bounds.min[2] - Z_MARGIN_MM
-                && stock_top <= bounds.max[2] + Z_MARGIN_MM
-        }) || self.skipped_bores.iter().any(|bore| {
-            target_top >= bore.bottom - Z_MARGIN_MM
-                && stock_top <= bore.top + Z_MARGIN_MM
-                && distance(center, bore.center) + cell_radius <= bore.radius
-        }) || self.through_profiles.iter().any(|region| {
-            region.query(center).is_ok_and(|query| {
-                query
-                    .signed_clearance_mm
-                    .is_some_and(|d| d + cell_radius + query.uncertainty_mm < 0.)
+        let definite_top = finding.actual_height_mm[0];
+        self.held_to
+            .is_some_and(|z| target_top < z && definite_top <= z + Z_MARGIN_MM + 0.001)
+            || self.opposite_exterior.is_some_and(|(bottom, floor)| {
+                target_top <= bottom + Z_MARGIN_MM && definite_top <= floor + 0.001
             })
-        }) || self.tabs.iter().any(|tab| {
-            stock_top <= tab.top + Z_MARGIN_MM
-                && path_distance(center, &tab.curve) + cell_radius <= tab.radius
-        })
+            || self.keepouts.iter().any(|bounds| {
+                x0 >= bounds.min[0]
+                    && y0 >= bounds.min[1]
+                    && x1 <= bounds.max[0]
+                    && y1 <= bounds.max[1]
+                    && target_top >= bounds.min[2] - Z_MARGIN_MM
+                    && stock_top <= bounds.max[2] + Z_MARGIN_MM
+            })
+            || self.skipped_bores.iter().any(|bore| {
+                target_top >= bore.bottom - Z_MARGIN_MM
+                    && stock_top <= bore.top + Z_MARGIN_MM
+                    && distance(center, bore.center) + cell_radius <= bore.radius
+            })
+            || self.through_profiles.iter().any(|region| {
+                region.query(center).is_ok_and(|query| {
+                    query
+                        .signed_clearance_mm
+                        .is_some_and(|d| d + cell_radius + query.uncertainty_mm < 0.)
+                })
+            })
+            || self.tabs.iter().any(|tab| {
+                stock_top <= tab.top + Z_MARGIN_MM
+                    && path_distance(center, &tab.curve) + cell_radius <= tab.radius
+            })
+    }
+}
+
+impl Deferred {
+    fn covers(&self, finding: &Finding) -> bool {
+        let [x0, y0, x1, y1] = finding.xy_mm;
+        let center = [(x0 + x1) / 2., (y0 + y1) / 2.];
+        let half_diagonal = (x1 - x0).hypot(y1 - y0) / 2.;
+        let target = finding.target_height_mm[1];
+        let actual = finding.actual_height_mm[0];
+        match &self.area {
+            DeferredArea::DrillTip(bore) => {
+                let radial = distance(bore.center, center);
+                (target - bore.bottom).abs() < 0.05
+                    && radial <= bore.radius
+                    && actual
+                        <= bore.bottom
+                            + (bore.top - bore.bottom)
+                                * ((radial + half_diagonal) / bore.radius).min(1.)
+                            + 0.01
+            }
+            DeferredArea::SharpCorners {
+                floor,
+                top,
+                radius,
+                corners,
+            } => {
+                (target - floor).abs() < 0.05
+                    && actual <= *top + 0.001
+                    && corners.iter().any(|corner| {
+                        let [x, y] = std::array::from_fn(|axis| {
+                            (center[axis] - corner.xy[axis]) * corner.inside[axis]
+                        });
+                        x >= 0.
+                            && y >= 0.
+                            && (radius - x).max(0.).hypot((radius - y).max(0.)) + half_diagonal
+                                >= *radius
+                            && x < *radius
+                            && y < *radius
+                    })
+            }
+            DeferredArea::BlendTransition {
+                triangles,
+                maximum_residual,
+            } => {
+                finding.residual_height_mm[0] <= *maximum_residual
+                    && triangles.iter().any(|&[a, b, c]| {
+                        let [x, y] = center;
+                        let u = [b[0] - a[0], b[1] - a[1]];
+                        let v = [c[0] - a[0], c[1] - a[1]];
+                        let determinant = u[0] * v[1] - u[1] * v[0];
+                        if determinant.abs() <= 1e-10 {
+                            return false;
+                        }
+                        let s = ((x - a[0]) * v[1] - (y - a[1]) * v[0]) / determinant;
+                        let t = (u[0] * (y - a[1]) - u[1] * (x - a[0])) / determinant;
+                        if s < 0. || t < 0. || s + t > 1. {
+                            return false;
+                        }
+                        let z = a[2] + s * (b[2] - a[2]) + t * (c[2] - a[2]);
+                        (finding.target_height_mm[0] - 0.001..=target + 0.001).contains(&z)
+                    })
+            }
+        }
     }
 }
 
@@ -206,12 +400,19 @@ pub(super) struct Review {
     intentional: usize,
     cells: Sha256,
     witnesses: Vec<([f64; 3], f64)>,
+    deferred: std::collections::BTreeMap<usize, (usize, [f64; 3])>,
 }
 
 impl Review {
     pub(super) fn observe(&mut self, intent: &Intent, finding: &Finding) {
         if intent.permits(finding) {
             self.intentional += 1;
+            return;
+        }
+        if let Some(index) = intent.deferred.iter().position(|area| area.covers(finding)) {
+            let [x0, y0, x1, y1] = finding.xy_mm;
+            let point = [(x0 + x1) / 2., (y0 + y1) / 2., finding.actual_height_mm[1]];
+            self.deferred.entry(index).or_insert((0, point)).0 += 1;
             return;
         }
         self.unexplained += 1;
@@ -224,7 +425,8 @@ impl Review {
     }
 
     pub(super) fn summary(&self) -> Value {
-        json!({"unaddressed_definite_cells":self.unexplained,"intentional_definite_cells":self.intentional})
+        let deferred: usize = self.deferred.values().map(|(count, _)| count).sum();
+        json!({"unaddressed_definite_cells":self.unexplained,"intentional_definite_cells":self.intentional,"deferred_definite_cells":deferred})
     }
 
     pub(super) fn append_problems(
@@ -232,7 +434,20 @@ impl Review {
         setup: &Value,
         report: &Report,
         problems: &mut Vec<Value>,
+        intent: &Intent,
     ) {
+        for (&index, &(count, point)) in &self.deferred {
+            let area = &intent.deferred[index];
+            let mut finding =
+                crate::problems::problem("left", &area.owner, None, Some(point), None, &area.text);
+            finding["severity"] = json!("note");
+            finding["residualCells"] = json!(count);
+            let mut patch = area.fix.clone();
+            patch["setup"] = setup.clone();
+            finding["fix"] = json!({"label":"Add op", "patch":patch});
+            finding["feature"] = json!(area.feature);
+            problems.push(finding);
+        }
         if self.unexplained == 0 {
             return;
         }
@@ -328,6 +543,20 @@ mod tests {
         assert!(!intent.permits(&cell(1., 1., 0., 0.5)));
         assert!(!intent.permits(&cell(4., 1., 0., 0.75)));
         assert!(!intent.permits(&cell(4.9, 0., 0., 0.75)));
+    }
+
+    #[test]
+    fn grip_and_opposite_envelope_only_defer_stock_at_their_depths() {
+        let intent = Intent {
+            held_to: Some(-20.),
+            opposite_exterior: Some((-26., -7.)),
+            ..Default::default()
+        };
+        assert!(intent.permits(&cell(0., 0., -25., -20.)));
+        assert!(!intent.permits(&cell(0., 0., -25., -19.8)));
+        assert!(intent.permits(&cell(0., 0., -26., -7.)));
+        assert!(!intent.permits(&cell(0., 0., -25., -7.)));
+        assert!(!intent.permits(&cell(0., 0., -26., -6.8)));
     }
 
     #[test]

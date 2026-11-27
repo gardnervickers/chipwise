@@ -19,7 +19,9 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
         "facing" => "Face stock".into(),
         "roughing" => "Rough stock".into(),
         "flat_finish" => z(
-            if geometry["top_face"] == true {
+            if geometry["sharp_pocket"].is_object() {
+                "Finish open pocket floor"
+            } else if geometry["top_face"] == true {
                 "Finish top face"
             } else {
                 "Finish floor"
@@ -40,6 +42,8 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
         "parallel_finish" if geometry["slope_to_deg"].is_number() => {
             "Parallel finish — shallow surfaces".into()
         }
+        "parallel_finish" if geometry["cross_finish"] == true => "Cross finish surface".into(),
+        "parallel_finish" if geometry["ball_rest"] == true => "Rest finish shallow contours".into(),
         "parallel_finish" => "Parallel surface finish".into(),
         "waterline_finish" if geometry["slope_from_deg"].is_number() => {
             "Waterline finish — steep walls".into()

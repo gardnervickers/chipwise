@@ -29,7 +29,7 @@ pub mod verification;
 pub use catalogs::job_library as effective_tool_library;
 pub use model::{
     Bounds, Coolant, GeometryFrame, Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY,
-    OriginZ, Reference, Setup, SideOffsets, StepReference, Stock, ToolLibrary,
+    OriginZ, Reference, Setup, SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -425,6 +425,23 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         .map_or_else(|| "top".to_owned(), |setup| setup.side.clone());
     let plastic_finish = job.prefs.plastic_finish.unwrap_or(job.material == "acetal");
     let finish_outer = plastic_finish || settings::has_side_stock(part.bbox, stock, &rough_from);
+    let primary_frame = plan::setup_coordinates(
+        part.bbox,
+        &job.stock,
+        &job.setups.first().cloned().unwrap_or_default(),
+    )?;
+    let primary_fixture = job
+        .setups
+        .first()
+        .and_then(|setup| setup.fixture)
+        .or(job.default_setup_fixture);
+    let flip_grip = job
+        .fixtures
+        .effective_grip(
+            primary_fixture,
+            primary_frame.stock.max[2] - primary_frame.stock.min[2],
+        )
+        .filter(|depth| *depth > 0.);
     let options = plan::Options {
         stock: Some(stock),
         rough_from: rough_from.clone(),
@@ -433,6 +450,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         setups: settings::effective_setups(&job),
         origin: job.origin,
         finish_outer,
+        flip_grip,
         tap_threads: !job.operations.iter().any(|operation| {
             operation.kind == "thread"
                 && operation.targets.is_none()
@@ -897,6 +915,7 @@ fn normalize_operations(
                 .ok_or("invalid setup ID")?
                 .clone()
         };
+        setup.fixture = setup.fixture.or(job.default_setup_fixture);
         normalized_setups.push(setup.clone());
         settings::configure_setup(job, &mut setup);
         document["work_offset"] = json!(setup.work_offset);
@@ -909,7 +928,7 @@ fn normalize_operations(
         } else {
             "auto"
         });
-        fixtures::resolve(document, &job.fixtures, part)?;
+        fixtures::resolve(document, &job.fixtures, setup.fixture, part)?;
         let frame = GeometryFrame {
             side: setup.side.clone(),
             origin_model: serde_json::from_value(document["origin_model"].clone())

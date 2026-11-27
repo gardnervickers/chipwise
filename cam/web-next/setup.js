@@ -118,7 +118,7 @@ export function setupPanel(s) {
   const { machine = {}, origin = {}, stock = {}, prefs = {}, tools = {} } = settings;
   const allowance = finishAllowances(prefs.finishAllowance);
   const profile = s.machines.find((item) => item.id === machine.profileId) || {};
-  const vise = fixtures?.vise || {};
+  const vise = job.setups?.[0]?.fixtures?.vise || fixtures?.vise || {};
   const viseLimit = job.setups?.[0]?.viseLowestSideZ?.value;
   const items = fixtures?.items || [];
   const size = stockSize(job);
@@ -196,7 +196,7 @@ export function setupPanel(s) {
     `<div class="table-scroll"><table class="t"><thead><tr>${['Name','Ctr X','Ctr Y','Size X','Size Y','Height','Delete'].map((cell) => `<th scope="col">${cell}</th>`).join('')}</tr></thead>
     <tbody>${items.map((item) => fixtureInputs(item,allOps(job),job.file.bounds)).join('')}</tbody></table></div>
     <p class="actions">${button('+ Clamp','clamp')} ${button('+ Keep-out box','keepout')} ${button('+ Keep-out at part corner…','corner')} ${button(s.drawing ? 'Cancel drawing' : 'Draw in view','draw')}</p>` +
-    hint('Coordinates use the job origin and part axes. Type dimensions in the table or draw in Top view.'),{id:'setup-fixtures',extra:`<span class="r">${items.length + Number(Boolean(fixtures?.vise))} items</span>`});
+    hint('Coordinates use the job origin and part axes. Type dimensions in the table or draw in Top view.'),{id:'setup-fixtures',extra:`<span class="r">${items.length + Number(Boolean(job.setups?.[0]?.fixtures?.vise || fixtures?.vise))} items</span>`});
   const toolsPanel = section('Tools available',
     settingCheck('tools.restrict','Use only checked tools (machine carousel)',tools.restrict) +
     field('tool-search','Search tools',s.toolSearch,{bind:'ui:toolSearch'}) +
@@ -219,7 +219,7 @@ export function jobSettings(s) {
     ['Stock',stockSize(s.job).map((n) => Number(n.toFixed(2))).join(' × '),'Edit','stock'],
     ['Offset',`${settings.wcs || 'G54'} · ${origin.custom ? 'custom' : `${origin.x || 'center'}/${origin.y || 'center'} · ${origin.z === 'bottom' ? 'bottom' : origin.z === 'partTop' ? 'part top' : 'stock top'}`}`,'Edit','origin'],
     ['Coolant',settings.coolantStatus?.source === 'auto' ? `${coolantName(settings.coolantStatus.value)} · Auto` : coolantName(settings.coolant ?? 'auto'),'Change','coolant'],
-    ['Fixtures',[fixtures?.vise && 'Vise',...fixtures?.items?.length ? [`${fixtures.items.length} item${fixtures.items.length === 1 ? '' : 's'}`] : []].filter(Boolean).join(', ') || 'None','Edit','fixtures'],
+    ['Fixtures',[(s.job.setups?.[0]?.fixtures?.vise || fixtures?.vise) && 'Vise',...fixtures?.items?.length ? [`${fixtures.items.length} item${fixtures.items.length === 1 ? '' : 's'}`] : []].filter(Boolean).join(', ') || 'None','Edit','fixtures'],
     ['Tools',settings.tools?.restrict ? `Carousel only (${settings.tools.allowed?.length ?? 0})` : `Full library (${s.tools.length})`,'Limit','tools'],
   ];
 }

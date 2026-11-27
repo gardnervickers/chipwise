@@ -60,7 +60,9 @@ post metadata. The ranges are one-based physical file lines, inclusive at
 both ends. Preserve the header so the scan can pick up G90 and the motion
 mode before the first section. Pass readiness notes and their `count` and
 `targets` through without concatenating target detail into the note title.
-Native workholding dimensions and setup origins remain inputs from the job.
+Pass `generatedAt` with the report timestamp. The job supplies effective
+workholding dimensions and setup origins, and each setup's `stockBounds`
+and `partBounds` give the exact envelopes in its work coordinates.
 
 ## Snapshot conventions
 
