@@ -1,0 +1,69 @@
+SETUP SHEET  not-ready (not-ready.step, part 75.0 x 40.0 x 12.0 mm)
+Programs - | job rev 6 | model sha256 - | generated 2026-11-27 14:02
+STATUS: NOT READY - DO NOT RUN
+  - Op 1 feed exceeds the machine maximum.
+  - Op 2 needs a D12 counterbore tool.
+  - Fix the invalid feed, missing tool and clamp collision.
+  - The retract move at op 1 hits clamp C2.
+  - The commanded feed is outside the machine limits.
+  - Collision involving holder and C2 at line 48 at X 38.0 Y 36.0 Z -1.0 (setup 1, op 1).
+  - Setup 1, op 1: invalid feed. Maximum permitted feed is 1120 mm/min.
+  - Setup 1, op 2: No counterbore tool in the selected carousel.
+
+Material    Al 6061-T6
+Machine     Small mill (0.8 kW | 6000-24000 rpm)
+Post        LinuxCNC (.ngc)
+Coolant     Off (M9)
+Stock       77 x 42 x 14 mm (part +1 sides, +1 top, +1 bottom mm)
+Stock blank - (check: >= 77 x 42 x 14 mm)
+Cycle time  - (incl. 1 tool change x 8 s)
+Tools       1 tool (T1)
+
+RUN ORDER
+  Setup  Side up            Holding           WCS    Origin                  File                  Ops    Time
+  1      Top                1 clamp           G54    stock front-left, Z0    not-ready_setup1.ngc    2       -
+                                                     stock top               - | -
+  Total                                                                                              2       -
+
+TOOLS TO LOAD  (diameter, flute length and stickout in mm)
+       Tool  Description                       D   Flute    Stickout  Holder            Used in
+  [ ]  T1    3FL carbide endmill            D8.0    18.0     >= 25.0  ER20 collet       1: 1
+  "Used in" lists setup: operation numbers. G43 H = tool number.
+
+CHECKS AND NOTES
+  FAIL      The retract move at op 1 hits clamp C2.
+  FAIL      The commanded feed is outside the machine limits.
+
+not-ready | - | rev 6 | NOT READY - DO NOT RUN | Page 1 of 2
+
+==============================================================================================================
+SETUP 1/1 Top | clamp
+  not-ready_setup1.ngc | - | G54 | 2 ops | -
+------------------------------------------------------------------------------------------------------
+BEFORE YOU START
+  1 [ ] Load T1 at the stickouts on page 1.
+  2 [ ] Clamp the blank top up with the 1 clamp shown.
+  3 [ ] Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.
+  4 [ ] Hold this setup until the job is ready to run.
+HOLDING AND ORIGIN
+  Work offset  G54
+  Touch off    X0 left face of stock, Y0 front face of stock, Z0 top of stock
+  Stock        77 x 42 x 14 mm
+  Vise         -
+  Clamps       C2 ctr(38.5,42) 25x15 h20 mm
+  Keep-outs    None
+  Clearance    Z 18.0 mm | retract Z 3.0 mm
+  Deepest cut  Z -6.0 mm (op 2, counterbore)
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines         Time
+    1  Face plate                           T1       9000   1400*    1.0 / 4.0      -1.0  -             0:42
+         INVALID   feed = 1400 mm/min: Maximum permitted feed is 1120 mm/min.
+    2  Counterbore D12 x 2                  -           -       -            -      -6.0  -                -
+         FAIL      No tool selected: No counterbore tool in the selected carousel.
+       Setup 1 total, 1 tool change                                                                        -
+
+SIGN-OFF
+  Programmed by __________  Set up by __________  First part checked __________  Date __________
+
+not-ready | - | rev 6 | NOT READY - DO NOT RUN | Page 2 of 2

@@ -1,0 +1,66 @@
+{
+  "stem": "",
+  "file": "—",
+  "part_size": "—",
+  "programs": "—",
+  "rev": "—",
+  "sha": "—",
+  "generated_at": "2026-11-27 14:02",
+  "status": {
+    "class": "draft",
+    "label": "DRAFT — NOT POSTED",
+    "sentences": [
+      "No posted program is available."
+    ]
+  },
+  "facts": [
+    {
+      "label": "Material",
+      "value": "—",
+      "detail": ""
+    },
+    {
+      "label": "Machine",
+      "value": "—",
+      "detail": ""
+    },
+    {
+      "label": "Post",
+      "value": "—",
+      "detail": ""
+    },
+    {
+      "label": "Coolant",
+      "value": "—",
+      "detail": ""
+    },
+    {
+      "label": "Stock",
+      "value": "—",
+      "detail": ""
+    },
+    {
+      "label": "Stock blank",
+      "value": "—",
+      "detail": ""
+    },
+    {
+      "label": "Cycle time",
+      "value": "—",
+      "detail": "incl. 0 tool changes × 8 s"
+    },
+    {
+      "label": "Tools",
+      "value": "0 tools",
+      "detail": ""
+    }
+  ],
+  "tools": [],
+  "checks": [],
+  "setups": [],
+  "total_time": "—",
+  "total_changes": 0,
+  "total_ops": 0,
+  "footer": "— · — · rev — · DRAFT — NOT POSTED",
+  "pages": 1
+}

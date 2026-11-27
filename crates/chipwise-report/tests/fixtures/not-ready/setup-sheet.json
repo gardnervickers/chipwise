@@ -1,0 +1,246 @@
+{
+  "stem": "not-ready",
+  "file": "not-ready.step",
+  "part_size": "75.0 × 40.0 × 12.0 mm",
+  "programs": "—",
+  "rev": "6",
+  "sha": "—",
+  "generated_at": "2026-11-27 14:02",
+  "status": {
+    "class": "bad",
+    "label": "NOT READY — DO NOT RUN",
+    "sentences": [
+      "Op 1 feed exceeds the machine maximum.",
+      "Op 2 needs a Ø12 counterbore tool.",
+      "Fix the invalid feed, missing tool and clamp collision.",
+      "The retract move at op 1 hits clamp C2.",
+      "The commanded feed is outside the machine limits.",
+      "Collision involving holder and C2 at line 48 at X 38.0 Y 36.0 Z −1.0 (setup 1, op 1).",
+      "Setup 1, op 1: invalid feed. Maximum permitted feed is 1120 mm/min.",
+      "Setup 1, op 2: No counterbore tool in the selected carousel."
+    ]
+  },
+  "facts": [
+    {
+      "label": "Material",
+      "value": "Al 6061-T6",
+      "detail": ""
+    },
+    {
+      "label": "Machine",
+      "value": "Small mill",
+      "detail": "0.8 kW · 6000–24000 rpm"
+    },
+    {
+      "label": "Post",
+      "value": "LinuxCNC",
+      "detail": ".ngc"
+    },
+    {
+      "label": "Coolant",
+      "value": "Off (M9)",
+      "detail": ""
+    },
+    {
+      "label": "Stock",
+      "value": "77 × 42 × 14 mm",
+      "detail": "part +1 sides, +1 top, +1 bottom mm"
+    },
+    {
+      "label": "Stock blank",
+      "value": "—",
+      "detail": "check: ≥ 77 × 42 × 14 mm"
+    },
+    {
+      "label": "Cycle time",
+      "value": "—",
+      "detail": "incl. 1 tool change × 8 s"
+    },
+    {
+      "label": "Tools",
+      "value": "1 tool",
+      "detail": "T1"
+    }
+  ],
+  "tools": [
+    {
+      "tool": "T1",
+      "description": "3FL carbide endmill",
+      "diameter": "8.0",
+      "flute_length": "18.0",
+      "stickout": "25.0",
+      "holder": "ER20 collet",
+      "used_in": "1: 1",
+      "note": ""
+    }
+  ],
+  "checks": [
+    {
+      "class": "bad",
+      "tag": "Fail",
+      "text": "The retract move at op 1 hits clamp C2."
+    },
+    {
+      "class": "bad",
+      "tag": "Fail",
+      "text": "The commanded feed is outside the machine limits."
+    }
+  ],
+  "setups": [
+    {
+      "n": 1,
+      "name": "Top · clamp",
+      "side": "Top",
+      "holding": "1 clamp",
+      "wcs": "G54",
+      "origin": "stock front-left, Z0 stock top",
+      "file": "not-ready_setup1.ngc",
+      "program": "—",
+      "lines": "—",
+      "bytes": "—",
+      "time": "—",
+      "changes": 1,
+      "steps_title": "Before you start",
+      "steps": [
+        "Load T1 at the stickouts on page 1.",
+        "Clamp the blank top up with the 1 clamp shown.",
+        "Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.",
+        "Hold this setup until the job is ready to run."
+      ],
+      "hold": [
+        {
+          "label": "Work offset",
+          "value": "G54",
+          "detail": ""
+        },
+        {
+          "label": "Touch off",
+          "value": "X0 left face of stock\nY0 front face of stock\nZ0 top of stock",
+          "detail": ""
+        },
+        {
+          "label": "Stock",
+          "value": "77 × 42 × 14 mm",
+          "detail": ""
+        },
+        {
+          "label": "Vise",
+          "value": "—",
+          "detail": ""
+        },
+        {
+          "label": "Clamps",
+          "value": "C2 ctr(38.5,42) 25×15 h20 mm",
+          "detail": ""
+        },
+        {
+          "label": "Keep-outs",
+          "value": "None",
+          "detail": ""
+        },
+        {
+          "label": "Clearance",
+          "value": "Z 18.0 mm · retract Z 3.0 mm",
+          "detail": ""
+        },
+        {
+          "label": "Deepest cut",
+          "value": "Z −6.0 mm (op 2, counterbore)",
+          "detail": ""
+        }
+      ],
+      "top_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 270\" role=\"img\" aria-label=\"Top view of setup 1 looking down negative Z. The stock is 77 by 42 mm. Clamp C2. G54 X0 Y0 at stock front-left. X positive points right and Y positive points back. The operator side is at the front.\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"#3d444d\"><defs>\n        <pattern id=\"diagram-1-top-jaw\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#6b737d\" stroke-width=\"1.2\"/></pattern>\n        <pattern id=\"diagram-1-top-keepout\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#b3261e\" stroke-width=\"1\"/></pattern>\n        <marker id=\"diagram-1-top-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8 z\" fill=\"#111418\"/></marker>\n        </defs><rect x=\"113.00\" y=\"99.50\" width=\"154.00\" height=\"84.00\" fill=\"#f1f3f5\" stroke=\"#111418\" stroke-width=\"1.4\" stroke-dasharray=\"5 3\"/><rect x=\"115.00\" y=\"101.50\" width=\"150.00\" height=\"80.00\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><rect x=\"165.00\" y=\"84.50\" width=\"50.00\" height=\"30.00\" fill=\"#c9ced4\" stroke=\"#111418\"/><text x=\"169.00\" y=\"81.50\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" fill=\"#111418\">C2</text><line x1=\"113.00\" y1=\"30.00\" x2=\"267.00\" y2=\"30.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"113.00\" y1=\"26.00\" x2=\"113.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"267.00\" y1=\"26.00\" x2=\"267.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"378.00\" y1=\"99.50\" x2=\"378.00\" y2=\"183.50\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"99.50\" x2=\"382.00\" y2=\"99.50\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"183.50\" x2=\"382.00\" y2=\"183.50\" stroke=\"#6b737d\" stroke-width=\".8\"/><text x=\"190.00\" y=\"26.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\">stock 77</text><text x=\"365.00\" y=\"141.50\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\" transform=\"rotate(90 365 141.50)\">stock 42</text><line x1=\"113.00\" y1=\"183.50\" x2=\"163.00\" y2=\"183.50\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><line x1=\"113.00\" y1=\"183.50\" x2=\"113.00\" y2=\"133.50\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><g transform=\"translate(113.00 183.50)\"><circle r=\"6\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><path d=\"M0 -6 A6 6 0 0 1 6 0 L0 0 Z M0 6 A6 6 0 0 1 -6 0 L0 0 Z\" fill=\"#111418\"/></g><text x=\"167.00\" y=\"186.50\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">X+</text><text x=\"106.00\" y=\"126.50\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">Y+</text><text x=\"67.00\" y=\"248.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">G54 X0 Y0</text><line x1=\"97.00\" y1=\"240.00\" x2=\"110.00\" y2=\"189.50\" stroke=\"#111418\" stroke-width=\".8\"/><text x=\"190.00\" y=\"262.00\" text-anchor=\"middle\" font-weight=\"600\" letter-spacing=\"1.5\">FRONT · OPERATOR SIDE</text></svg>",
+      "front_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 150\" role=\"img\" aria-label=\"Front view of setup 1 looking along positive Y. Height 14.0 mm. Z0 top of stock. Part top Z −1.0 mm. Clamp C2 h20 mm.\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"#3d444d\"><defs>\n        <pattern id=\"diagram-1-front-jaw\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#6b737d\" stroke-width=\"1.2\"/></pattern>\n        <pattern id=\"diagram-1-front-keepout\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#b3261e\" stroke-width=\"1\"/></pattern>\n        <marker id=\"diagram-1-front-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8 z\" fill=\"#111418\"/></marker>\n        </defs><rect x=\"113.00\" y=\"82.00\" width=\"154.00\" height=\"28.00\" fill=\"#f1f3f5\" stroke=\"#111418\" stroke-width=\"1.4\" stroke-dasharray=\"5 3\"/><rect x=\"115.00\" y=\"84.00\" width=\"150.00\" height=\"24.00\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><rect x=\"165.00\" y=\"42.00\" width=\"50.00\" height=\"40.00\" fill=\"#c9ced4\" stroke=\"#111418\"/><text x=\"190.00\" y=\"39.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" text-anchor=\"middle\">C2 h20</text><line x1=\"20.00\" y1=\"82.00\" x2=\"360.00\" y2=\"82.00\" stroke=\"#111418\"/><text x=\"20.00\" y=\"77.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\">Z0 top of stock</text><line x1=\"265.00\" y1=\"84.00\" x2=\"360.00\" y2=\"84.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><text x=\"396.00\" y=\"79.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"end\">part top Z −1.0</text></svg>",
+      "caption": "Dashed = stock, solid = part.",
+      "ops": [
+        {
+          "n": 1,
+          "name": "Face plate",
+          "hint": "",
+          "tool": "T1",
+          "rpm": {
+            "text": "9000",
+            "overridden": false,
+            "invalid": false
+          },
+          "feed": {
+            "text": "1400",
+            "overridden": true,
+            "invalid": true
+          },
+          "ap": {
+            "text": "1.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "ae": {
+            "text": "4.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "z": {
+            "text": "−1.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "lines": "—",
+          "time": "0:42",
+          "notes": [
+            {
+              "class": "bad",
+              "tag": "Invalid",
+              "text": "feed = 1400 mm/min: Maximum permitted feed is 1120 mm/min."
+            }
+          ]
+        },
+        {
+          "n": 2,
+          "name": "Counterbore Ø12 × 2",
+          "hint": "",
+          "tool": "—",
+          "rpm": {
+            "text": "—",
+            "overridden": false,
+            "invalid": false
+          },
+          "feed": {
+            "text": "—",
+            "overridden": false,
+            "invalid": false
+          },
+          "ap": {
+            "text": "—",
+            "overridden": false,
+            "invalid": false
+          },
+          "ae": {
+            "text": "—",
+            "overridden": false,
+            "invalid": false
+          },
+          "z": {
+            "text": "−6.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "lines": "—",
+          "time": "—",
+          "notes": [
+            {
+              "class": "bad",
+              "tag": "Fail",
+              "text": "No tool selected: No counterbore tool in the selected carousel."
+            }
+          ]
+        }
+      ],
+      "disabled": [],
+      "has_overrides": false
+    }
+  ],
+  "total_time": "—",
+  "total_changes": 1,
+  "total_ops": 2,
+  "footer": "not-ready · — · rev 6 · NOT READY — DO NOT RUN",
+  "pages": 2
+}

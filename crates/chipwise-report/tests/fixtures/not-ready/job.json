@@ -1,0 +1,44 @@
+{
+  "jobId": "not-ready",
+  "rev": 6,
+  "file": {"name": "not-ready.step", "size": [75, 40, 12]},
+  "settings": {
+    "material": {"id": "al-6061-t6", "name": "Al 6061-T6"},
+    "machine": {"profileId": "router-08", "name": "Small mill", "powerKw": 0.8, "rpmMin": 6000, "rpmMax": 24000},
+    "post": "linuxcnc",
+    "coolant": "off",
+    "stock": {"mode": "offset", "sides": 1, "top": 1, "bottom": 1},
+    "wcs": "G54",
+    "origin": {"x": "min", "y": "min", "z": "stockTop"}
+  },
+  "fixtures": {
+    "items": [{"id": "C2", "kind": "clamp", "center": [38.5, 42], "size": [25, 15], "height": 20, "appliesTo": "all"}]
+  },
+  "readiness": {
+    "state": "blocked",
+    "blockers": [
+      {"kind": "invalid", "text": "Op 1 feed exceeds the machine maximum.", "target": {"op": "op-1", "field": "feed"}},
+      {"kind": "noTool", "text": "Op 2 needs a Ø12 counterbore tool.", "target": {"op": "op-2"}}
+    ]
+  },
+  "setups": [
+    {
+      "id": "top", "name": "Top · clamp", "side": "top",
+      "ops": [
+        {
+          "id": "op-1", "n": 1, "kind": "facing", "name": "Face plate",
+          "status": "generated", "toolId": "T1", "time": 42,
+          "params": {
+            "rpm": 9000,
+            "feed": {"value": 1400, "source": "override", "valid": false, "message": "Maximum permitted feed is 1120 mm/min.", "suggested": 1120, "unit": "mm/min"},
+            "ap": 1, "ae": 4, "zBottom": -1, "clearance": 18, "retract": 3
+          }
+        },
+        {
+          "id": "op-2", "n": 2, "kind": "counterbore", "name": "Counterbore Ø12 × 2",
+          "status": "noTool", "reason": "No counterbore tool in the selected carousel.", "params": {"zBottom": -6}
+        }
+      ]
+    }
+  ]
+}

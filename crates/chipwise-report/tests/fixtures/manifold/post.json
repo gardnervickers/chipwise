@@ -1,0 +1,32 @@
+{
+  "rev": 14,
+  "files": [
+    {"setup": "setup-1", "name": "manifold_setup1.ngc", "program": "O1001", "lines": 1710, "url": "/api/jobs/manifold/post/files/manifold_setup1.ngc"},
+    {"setup": "setup-2", "name": "manifold_setup2.ngc", "program": "O1002", "lines": 606, "url": "/api/jobs/manifold/post/files/manifold_setup2.ngc"}
+  ],
+  "sections": [
+    {"op": "op-1", "startLine": 7, "endLine": 211},
+    {"op": "op-2", "startLine": 212, "endLine": 600},
+    {"op": "op-3", "startLine": 601, "endLine": 801},
+    {"op": "op-4", "startLine": 802, "endLine": 905},
+    {"op": "op-5", "startLine": 906, "endLine": 1010},
+    {"op": "op-6", "startLine": 1011, "endLine": 1040},
+    {"op": "op-7", "startLine": 1041, "endLine": 1080},
+    {"op": "op-8", "startLine": 1081, "endLine": 1140},
+    {"op": "op-9", "startLine": 1141, "endLine": 1440},
+    {"op": "op-10", "startLine": 1441, "endLine": 1706},
+    {"op": "op-11", "startLine": 7, "endLine": 140},
+    {"op": "op-12", "startLine": 141, "endLine": 330},
+    {"op": "op-13", "startLine": 331, "endLine": 470},
+    {"op": "op-14", "startLine": 471, "endLine": 490},
+    {"op": "op-15", "startLine": 491, "endLine": 520},
+    {"op": "op-16", "startLine": 521, "endLine": 600}
+  ],
+  "checks": [
+    {"id": "resim", "status": "pass", "text": "Posted code re-simulated: matches toolpaths (2 files, 2316 moves)."},
+    {"id": "limits", "status": "pass", "text": "All spindle speeds, feeds and power within the machine limits (peak 0.94 kW, 85%)."},
+    {"id": "fixtures", "status": "pass", "text": "No collisions with vise jaws, clamps or keep-outs. Clearance height Z 25."},
+    {"id": "rigid-tap", "status": "info", "text": "Op 1:8 taps with G33.1 (rigid tapping). The machine must have rigid tapping enabled."}
+  ],
+  "export": {"eligible": true, "blockedReasons": [], "limitations": []}
+}

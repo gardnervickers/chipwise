@@ -1,0 +1,60 @@
+SETUP SHEET  draft (draft.step, part 52.0 x 36.0 x 10.0 mm)
+Programs O1100 | job rev 2 | model sha256 - | generated 2026-11-27 14:02
+STATUS: DRAFT - NOT POSTED
+  - No posted program is available.
+
+Material    Acetal (POM)
+Machine     Desktop mill (0.8 kW | 6000-20000 rpm)
+Post        Grbl 1.1 (.nc | one file per setup)
+Coolant     Air
+Stock       56 x 40 x 11 mm (part +2 sides, +1 top, +0 bottom mm)
+Stock blank - (check: >= 56 x 40 x 11 mm)
+Cycle time  2:48 (incl. 1 tool change x 8 s)
+Tools       1 tool (T4)
+
+RUN ORDER
+  Setup  Side up            Holding           WCS    Origin                  File                  Ops    Time
+  1      Top                Vise, grip 4 mm   G54    X+2.0 Y+4.0 Z0.0 from   draft_setup1.nc         2    2:48
+                                                     stock                   O1100 | -
+  Total                                                                                              2    2:48
+
+TOOLS TO LOAD  (diameter, flute length and stickout in mm)
+       Tool  Description                       D   Flute    Stickout  Holder            Used in
+  [ ]  T4    Single-flute O-flute           D6.0    12.0     >= 18.0  ER16 collet       1: 1 2
+             endmill
+  "Used in" lists setup: operation numbers. G43 H = tool number.
+
+CHECKS AND NOTES
+  -
+
+draft | O1100 | rev 2 | DRAFT - NOT POSTED | Page 1 of 2
+
+==============================================================================================================
+SETUP 1/1 Top | vise
+  draft_setup1.nc | O1100 | G54 | 2 ops | 2:48
+------------------------------------------------------------------------------------------------------
+BEFORE YOU START
+  1 [ ] Load T4 at the stickouts on page 1.
+  2 [ ] Clamp the blank top up, bottom 4 mm in the jaws, on parallels.
+  3 [ ] Set G54: X+2.0 Y+4.0 Z0.0 from stock.
+  4 [ ] Hold this setup until the job is ready to run.
+HOLDING AND ORIGIN
+  Work offset  G54
+  Touch off    X+2.0 Y+4.0 Z0.0 from stock
+  Stock        56 x 40 x 11 mm
+  Vise         Jaws along Y, 80 mm wide. Grip bottom 4.0 mm. Stock stands 7.0 mm proud.
+  Clamps       None
+  Keep-outs    None
+  Clearance    -
+  Deepest cut  Z -6.0 mm (op 2, pocket)
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines         Time
+    1  Face stock                           T4      12000     900    1.0 / 4.0      -1.0  -             0:34
+    2  Pocket for sensor                    T4      12000     800    2.0 / 3.0      -6.0  -             2:06
+       Setup 1 total, 1 tool change                                                                     2:48
+
+SIGN-OFF
+  Programmed by __________  Set up by __________  First part checked __________  Date __________
+
+draft | O1100 | rev 2 | DRAFT - NOT POSTED | Page 2 of 2

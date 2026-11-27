@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup sheet · manifold</title>
+<style>
+@page {
+  @bottom-left { content:"manifold · O1001 · rev 14"; font:7.5pt var(--mono); color:#6b737d; }
+  @bottom-right { content:"Page " counter(page) " of " counter(pages); font:7.5pt var(--mono); color:#6b737d; }
+}
+/* ---------- tokens (print-first: black ink, one grey, state always as text) ---------- */
+:root {
+  --ink:#111418; --ink-2:#3d444d; --ink-3:#6b737d; --rule:#c9ced4; --rule-strong:#111418;
+  --fill:#f1f3f5; --fill-2:#e3e7eb; --paper:#ffffff; --screen:#d9dde2;
+  --bad:#b3261e; --warn:#8a5a00; --ok:#1e6b34; --ovr:#6a3fb0;
+  --sans:"IBM Plex Sans","Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+* { box-sizing:border-box; }
+html { background:var(--screen); }
+body { margin:0; color:var(--ink); font:9.5pt/1.35 var(--sans); -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+h1,h2,h3 { margin:0; font-weight:600; }
+.mono,td.n,.num { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.muted { color:var(--ink-2); } .faint { color:var(--ink-3); }
+
+/* ---------- page frame: content box 186 mm wide fits both Letter and A4 ---------- */
+@page { size:auto; margin:12mm 12mm 14mm; }
+.page { width:210mm; min-height:297mm; margin:8mm auto; padding:12mm; background:var(--paper); box-shadow:0 1px 4px #0003; display:flex; flex-direction:column; gap:5mm; }
+.page > .foot { margin-top:auto; display:flex; justify-content:space-between; font:7.5pt var(--mono); color:var(--ink-3); border-top:.3mm solid var(--rule); padding-top:1.5mm; }
+.box, figure, .signoff, .status, .facts { break-inside:avoid; }
+tr { break-inside:avoid; } thead { display:table-header-group; }
+h2.sec { break-after:avoid; }
+
+/* ---------- sheet header ---------- */
+.head { display:grid; grid-template-columns:1fr auto; gap:4mm; align-items:end; border-bottom:.6mm solid var(--rule-strong); padding-bottom:3mm; }
+.kicker { font:600 7.5pt var(--sans); letter-spacing:.14em; text-transform:uppercase; color:var(--ink-2); }
+.head h1 { font-size:20pt; line-height:1.1; letter-spacing:-.01em; }
+.head .sub { font-size:9pt; color:var(--ink-2); margin-top:1mm; }
+.head .ids { display:grid; grid-template-columns:auto auto; gap:.5mm 4mm; font-size:8.5pt; text-align:right; }
+.head .ids dt { color:var(--ink-3); } .head .ids dd { margin:0; font-family:var(--mono); }
+
+/* status: the first thing a machinist reads */
+.status { display:flex; align-items:center; gap:4mm; padding:2.5mm 3.5mm; border:.5mm solid var(--ink); }
+.status b { font:700 11pt var(--sans); letter-spacing:.06em; white-space:nowrap; }
+.status.ok b { color:var(--ok); }
+.status.bad { border-color:var(--bad); background:repeating-linear-gradient(135deg,#fff 0 3mm,#fbeaea 3mm 6mm); }
+.status.bad b { color:var(--bad); }
+.status span, .status ul { font-size:8.5pt; color:var(--ink-2); }
+.status ul { margin:0; padding-left:4mm; }
+.status.draft { border-color:var(--ink-3); background:var(--fill); }
+.status.draft b { color:var(--ink-2); }
+
+/* ---------- key facts ---------- */
+.facts { display:grid; grid-template-columns:repeat(4,1fr); border:.3mm solid var(--rule); }
+.facts div { padding:1.8mm 2.5mm; border-right:.3mm solid var(--rule); border-bottom:.3mm solid var(--rule); min-width:0; }
+.facts div:nth-child(4n) { border-right:0; }
+.facts div:nth-last-child(-n+4) { border-bottom:0; }
+.facts dt { font:600 6.8pt var(--sans); letter-spacing:.1em; text-transform:uppercase; color:var(--ink-3); }
+.facts dd { margin:.4mm 0 0; font-size:9.5pt; font-weight:500; }
+.facts dd small { font-family:var(--sans); display:block; font-weight:400; font-size:7.8pt; color:var(--ink-2); }
+
+/* ---------- section headings ---------- */
+h2.sec { display:flex; align-items:baseline; justify-content:space-between; font:700 8pt var(--sans); letter-spacing:.12em; text-transform:uppercase; border-bottom:.3mm solid var(--rule-strong); padding-bottom:1mm; margin-bottom:1.5mm; }
+h2.sec small { font:400 8pt var(--sans); letter-spacing:0; text-transform:none; color:var(--ink-2); }
+
+/* ---------- tables ---------- */
+table { width:100%; border-collapse:collapse; font-size:8.5pt; }
+th { text-align:left; font:600 6.8pt var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--ink-3); padding:1mm 1.5mm; border-bottom:.3mm solid var(--ink); white-space:nowrap; }
+td { padding:1.2mm 1.5mm; border-bottom:.2mm solid var(--rule); vertical-align:top; }
+th.r, td.r { text-align:right; }
+td.n { white-space:nowrap; }
+tbody tr:nth-child(even) td { background:#fafbfc; }
+tr.note td { padding-top:0; border-bottom:.2mm solid var(--rule); color:var(--ink-2); font-size:7.8pt; }
+tr.has-note td { border-bottom:0; }
+tfoot td { border-bottom:0; border-top:.3mm solid var(--ink); font-weight:600; }
+.box-cell { width:5mm; }
+.chk { display:inline-block; width:3.2mm; height:3.2mm; border:.3mm solid var(--ink); border-radius:.4mm; vertical-align:-.5mm; }
+.tn { font:700 9pt var(--mono); }
+.ovr { color:var(--ovr); font-weight:600; }
+sup.m { font:600 6.5pt var(--mono); color:var(--ovr); }
+
+/* text tags: state is always words; colour only reinforces */
+.tag { display:inline-block; font:600 6.5pt var(--mono); letter-spacing:.06em; text-transform:uppercase; padding:.2mm 1mm; border:.25mm solid currentColor; border-radius:.6mm; vertical-align:.2mm; white-space:nowrap; }
+.tag.ok { color:var(--ok); } .tag.note { color:var(--warn); } .tag.bad { color:var(--bad); } .tag.info { color:var(--ink-2); } .tag.ovr { color:var(--ovr); }
+
+/* ---------- lists of checks / notes ---------- */
+.checks { list-style:none; margin:0; padding:0; font-size:8.5pt; }
+.checks li { display:grid; grid-template-columns:13mm 1fr; gap:2mm; padding:1mm 0; border-bottom:.2mm solid var(--rule); }
+
+/* ---------- setup page ---------- */
+.setup-bar { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:4mm; background:var(--ink); color:#fff; padding:2.5mm 3.5mm; }
+.setup-bar .no { font:700 16pt var(--mono); line-height:1; }
+.setup-bar .no small { display:block; font:600 6.5pt var(--sans); letter-spacing:.12em; text-transform:uppercase; color:#b9c0c8; margin-bottom:.6mm; }
+.setup-bar h1 { font-size:14pt; }
+.setup-bar .meta { text-align:right; font:8.5pt var(--mono); color:#dfe3e7; line-height:1.45; }
+.setup-bar .meta b { color:#fff; }
+
+.box { border:.4mm solid var(--ink); padding:2.5mm 3.5mm; }
+.box.flip { border-width:.6mm; }
+.box h2 { font:700 8pt var(--sans); letter-spacing:.12em; text-transform:uppercase; margin-bottom:1.5mm; display:flex; justify-content:space-between; }
+.box h2 small { font-weight:400; letter-spacing:0; text-transform:none; color:var(--ink-2); }
+ol.steps { margin:0; padding:0; list-style:none; counter-reset:s; display:grid; gap:1.2mm; font-size:9pt; }
+ol.steps.cols { display:block; columns:2; column-gap:6mm; }
+ol.steps.cols li { break-inside:avoid; margin-bottom:1.2mm; }
+ol.steps li { display:grid; grid-template-columns:5mm 5mm 1fr; gap:1.5mm; align-items:start; counter-increment:s; }
+ol.steps li::before { content:counter(s); font:700 9pt var(--mono); text-align:right; }
+ol.steps li .chk { margin-top:.4mm; }
+
+.twocol { display:grid; grid-template-columns:96mm 1fr; gap:5mm; }
+.stack { display:flex; flex-direction:column; gap:4mm; min-width:0; }
+figure { margin:0; border:.3mm solid var(--rule); padding:2mm; }
+figure svg { display:block; width:100%; height:auto; }
+figcaption { font-size:7.5pt; color:var(--ink-2); margin-top:1mm; }
+.view-label { font:600 6.5pt var(--sans); letter-spacing:.1em; text-transform:uppercase; color:var(--ink-3); }
+
+dl.kv { margin:0; display:grid; grid-template-columns:24mm 1fr; gap:1.2mm 3mm; font-size:8.8pt; }
+dl.kv dt { color:var(--ink-3); font-size:7.5pt; text-transform:uppercase; letter-spacing:.07em; padding-top:.4mm; }
+dl.kv dd { margin:0; }
+dl.kv dd .big { font:700 11pt var(--mono); }
+
+.signoff { display:grid; grid-template-columns:repeat(4,1fr); gap:4mm; font-size:7.5pt; color:var(--ink-3); }
+.signoff div { border-bottom:.3mm solid var(--ink); padding-top:7mm; }
+
+/* screen-only toolbar */
+.toolbar { position:sticky; top:0; z-index:2; display:flex; gap:3mm; justify-content:center; align-items:center; padding:2mm; background:#111418; color:#e8ecf1; font:12px var(--sans); }
+.toolbar a, .toolbar button { color:#b0d4ff; font:inherit; background:none; border:1px solid #3a4452; border-radius:5px; padding:4px 10px; cursor:pointer; text-decoration:none; }
+
+.table-footnote { margin:1mm 0 0; font-size:7.5pt; color:var(--ink-3); }
+.front-view { margin-top:2mm; }
+.touch { white-space:pre-line; }
+.invalid { color:var(--bad); font-weight:600; }
+.head, .status, .setup-bar, table, .kv, .checks, .facts { overflow-wrap:anywhere; }
+
+/* ---------- print (last, so it wins over the screen rules above) ---------- */
+@media print {
+  html { background:none; }
+  .page { width:186mm; max-width:100%; min-height:0; margin:0; padding:0; box-shadow:none; }
+  .page + .page { break-before:page; }
+  .page > .foot { display:none; }            /* @page margin boxes carry the footer when printing */
+  .screen-only { display:none !important; }
+  body { font-size:8.8pt; }
+  .page { display:block; }
+  .page > * + * { margin-top:3mm; }
+  .setup-bar + .twocol figure svg { max-height:62mm; }
+  table { font-size:8.3pt; }
+  .run th:nth-child(5) { width:22%; }
+  #overview td { padding-top:.8mm; padding-bottom:.8mm; }
+  #overview .note td { padding-top:0; }
+  .checks li { padding:.7mm 0; }
+  td { padding:1mm 1.4mm; } th { padding:.7mm 1.4mm; }
+  .facts div { padding:1.2mm 2.2mm; }
+  .box { padding:2mm 3mm; }
+  ol.steps { gap:.8mm; font-size:8.4pt; }
+  .twocol { grid-template-columns:84mm 1fr; }
+  .head h1 { font-size:17pt; } .setup-bar { padding:1.8mm 3mm; } .setup-bar .no { font-size:13pt; } .setup-bar h1 { font-size:12pt; }
+  .signoff div { padding-top:3mm; }
+  dl.kv { gap:.6mm 3mm; font-size:8.2pt; } .stack { gap:3mm; } .box h2 { margin-bottom:1mm; }
+}
+</style>
+</head>
+<body>
+<nav class="toolbar screen-only" aria-label="Setup sheet actions">
+  <span>Setup sheet · manifold · rev 14 · 3 pages</span>
+  <button type="button" onclick="print()">Print</button>
+  <a href=".&#x2f;manifold-setup-sheet.txt" download>Download as text</a>
+</nav>
+<main>
+<article class="page" id="overview" aria-labelledby="t-job">
+  <header class="head">
+    <div>
+      <div class="kicker">Setup sheet</div>
+      <h1 id="t-job">manifold</h1>
+      <div class="sub">manifold.step · part 100.0 × 70.0 × 40.0 mm · 2 setups · 20:58 total</div>
+    </div>
+    <dl class="ids">
+      <dt>Programs</dt><dd>O1001, O1002</dd>
+      <dt>Job rev</dt><dd>14</dd>
+      <dt>Model</dt><dd>sha256 0007…5028</dd>
+      <dt>Generated</dt><dd>2026-11-27 14:02</dd>
+    </dl>
+  </header>
+
+  <div class="status ok" role="status" id="sheet-status">
+    <b>READY TO RUN</b>
+<span>Posted code re-simulated against the toolpaths: no collisions, no gouges. 1 note and 1 accepted item below.</span>
+  </div>
+
+  <dl class="facts" aria-label="Job facts">
+
+    <div><dt>Material</dt><dd>Al 6061-T6</dd></div>
+
+    <div><dt>Machine</dt><dd>Tormach 1100MX<small>1.1 kW · 100–10000 rpm</small></dd></div>
+
+    <div><dt>Post</dt><dd>LinuxCNC<small>.ngc · one file per setup</small></dd></div>
+
+    <div><dt>Coolant</dt><dd>Flood (M8)</dd></div>
+
+    <div><dt>Stock</dt><dd class="num">104 × 74 × 44 mm<small>part +2 sides, +2 top, +2 bottom mm</small></dd></div>
+
+    <div><dt>Stock blank</dt><dd>Saw-cut plate<small>check: ≥ 104 × 74 × 44 mm</small></dd></div>
+
+    <div><dt>Cycle time</dt><dd class="num">20:58<small>incl. 12 tool changes × 8 s</small></dd></div>
+
+    <div><dt>Tools</dt><dd>7 tools<small>T1 T2 T5 T6 T7 T8 T9</small></dd></div>
+
+  </dl>
+
+  <section aria-labelledby="t-run">
+    <h2 class="sec" id="t-run">Run order <small>Run setups in this order. Each setup has its own page.</small></h2>
+    <table class="run">
+      <thead><tr><th>Setup</th><th>Side up</th><th>Holding</th><th>Work offset · origin</th><th>File · program</th><th class="r">Ops</th><th class="r">Time</th></tr></thead>
+      <tbody>
+
+        <tr><td class="n">1</td><td>Top</td><td>Vise, grip 6 mm</td>
+          <td><b class="mono">G54</b> · <span class="muted">stock front-left, Z0 stock top</span></td>
+          <td><span class="mono">manifold_setup1.ngc</span><br><span class="muted">O1001 · 1710 lines</span></td>
+          <td class="r n">10</td><td class="r n">15:34</td></tr>
+
+        <tr><td class="n">2</td><td>Bottom (flip about X)</td><td>Vise, grip 6 mm, soft jaws</td>
+          <td><b class="mono">G55</b> · <span class="muted">part front-left, Z0 remaining stock top</span></td>
+          <td><span class="mono">manifold_setup2.ngc</span><br><span class="muted">O1002 · 606 lines</span></td>
+          <td class="r n">6</td><td class="r n">5:24</td></tr>
+
+      </tbody>
+      <tfoot><tr><td colspan="5">Total</td><td class="r n">16</td><td class="r n">20:58</td></tr></tfoot>
+    </table>
+  </section>
+
+  <section id="tools" aria-labelledby="t-tools">
+    <h2 class="sec" id="t-tools">Tools to load <small>Tick each tool as you load it. Dimensions in mm.</small></h2>
+    <table>
+      <thead><tr><th class="box-cell" aria-label="Loaded"></th><th>Tool</th><th>Description</th><th class="r">Ø</th><th class="r">Flute len</th><th class="r">Min stickout</th><th>Holder</th><th>Used in</th></tr></thead>
+      <tbody>
+
+        <tr><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T1</td><td>3FL flat endmill, carbide</td><td class="r n">10.0</td><td class="r n">22.0</td><td class="r n">40.0</td><td>ER20 collet</td><td class="mono">1: 1 2 5 9 · 2: 1 2 3</td></tr>
+
+
+        <tr class="has-note"><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T2</td><td>3FL flat endmill, carbide</td><td class="r n">4.0</td><td class="r n">12.0</td><td class="r n">26.0</td><td>ER20 collet</td><td class="mono">1: 3 4</td></tr>
+<tr class="note"><td></td><td colspan="7"><span class="tag note">Note</span> Long reach, L&#x2f;D 6.5. Feeds reduced 20 %.</td></tr>
+
+        <tr><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T5</td><td>Spot drill 90°</td><td class="r n">6.0</td><td class="r n">—</td><td class="r n">20.0</td><td>ER20 collet</td><td class="mono">1: 6 · 2: 4</td></tr>
+
+
+        <tr class="has-note"><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T6</td><td>Twist drill HSS-Co (M5 tap drill)</td><td class="r n">4.2</td><td class="r n">43.0</td><td class="r n">20.0</td><td>Drill chuck</td><td class="mono">1: 7</td></tr>
+<tr class="note"><td></td><td colspan="7"><span class="tag note">Note</span> Long reach, L&#x2f;D 4.8.</td></tr>
+
+        <tr class="has-note"><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T7</td><td>Twist drill HSS-Co</td><td class="r n">5.5</td><td class="r n">57.0</td><td class="r n">24.0</td><td>Drill chuck</td><td class="mono">2: 5</td></tr>
+<tr class="note"><td></td><td colspan="7"><span class="tag note">Note</span> Long reach, L&#x2f;D 4.4.</td></tr>
+
+        <tr class="has-note"><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T8</td><td>Tap M5 × 0.8, spiral point</td><td class="r n">5.0</td><td class="r n">—</td><td class="r n">22.0</td><td>Tap holder, rigid</td><td class="mono">1: 8</td></tr>
+<tr class="note"><td></td><td colspan="7"><span class="tag note">Note</span> Long reach, L&#x2f;D 4.4.</td></tr>
+
+        <tr><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T9</td><td>Chamfer mill 90°</td><td class="r n">6.0</td><td class="r n">—</td><td class="r n">18.0</td><td>ER20 collet</td><td class="mono">1: 10 · 2: 6</td></tr>
+
+
+      </tbody>
+      <tfoot></tfoot>
+    </table>
+    <p class="table-footnote">"Used in" lists setup: operation numbers. Tool length offsets are read from the tool table (G43 H = tool number). Stickout is the minimum length out of the holder.</p>
+  </section>
+
+  <section id="checks" aria-labelledby="t-checks">
+    <h2 class="sec" id="t-checks">Checks and notes</h2>
+    <ul class="checks">
+<li><span class="tag ok">Pass</span><span>Posted code re-simulated: matches toolpaths (2 files, 2316 moves).</span></li>
+<li><span class="tag ok">Pass</span><span>All spindle speeds, feeds and power within the machine limits (peak 0.94 kW, 85%).</span></li>
+<li><span class="tag ok">Pass</span><span>No collisions with vise jaws, clamps or keep-outs. Clearance height Z 25.</span></li>
+<li><span class="tag info">Info</span><span>Op 1:8 taps with G33.1 (rigid tapping). The machine must have rigid tapping enabled.</span></li>
+<li><span class="tag note">Note</span><span>Setup 1 op 3 uses T2 at 26 mm stickout (L&#x2f;D 6.5). Feeds reduced 20%.</span></li>
+<li><span class="tag info">Accepted</span><span>Material left 0.3 mm in the 3 mm corners of the island (setup 1, op 4). Accepted by the programmer: Hand-finish.</span></li>
+
+    </ul>
+  </section>
+  <footer class="foot screen-only"><span>manifold · O1001 · rev 14</span><span>Page 1 of 3</span></footer>
+</article>
+
+
+<article class="page" id="setup-1" aria-labelledby="t-s1">
+  <header class="setup-bar">
+    <div class="no"><small>Setup</small>1/2</div>
+    <h1 id="t-s1">Top · vise</h1>
+    <div class="meta"><b>manifold_setup1.ngc</b> · O1001<br>G54 · 10 ops · <b>15:34</b></div>
+  </header>
+  <div class="twocol">
+    <figure aria-labelledby="cap-s1">
+      <div class="view-label">Top view · looking down −Z</div>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 270" role="img" aria-label="Top view of setup 1 looking down negative Z. The stock is 104 by 74 mm. The fixed and moving jaws run along X. G54 X0 Y0 at stock front-left. X positive points right and Y positive points back. The operator side is at the front." font-family="system-ui,sans-serif" font-size="9" fill="#3d444d"><defs>
+        <pattern id="diagram-1-top-jaw" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#6b737d" stroke-width="1.2"/></pattern>
+        <pattern id="diagram-1-top-keepout" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#b3261e" stroke-width="1"/></pattern>
+        <marker id="diagram-1-top-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#111418"/></marker>
+        </defs><rect x="86.00" y="60.00" width="208.00" height="148.00" fill="#f1f3f5" stroke="#111418" stroke-width="1.4" stroke-dasharray="5 3"/><rect x="90.00" y="64.00" width="200.00" height="140.00" fill="#fff" stroke="#111418" stroke-width="1.6"/><rect x="40.00" y="40.00" width="300.00" height="20.00" fill="url(#diagram-1-top-jaw)" stroke="#111418"/><text x="344.00" y="53.00" >fixed jaw</text><rect x="40.00" y="208.00" width="300.00" height="20.00" fill="url(#diagram-1-top-jaw)" stroke="#111418"/><text x="344.00" y="221.00" >moving jaw</text><rect x="120.00" y="88.00" width="110.00" height="80.00" fill="#e3e7eb" stroke="#3d444d" rx="4"/><circle cx="175.00" cy="128.00" r="14.00" fill="#fff" stroke="#3d444d"/><circle cx="252.00" cy="80.00" r="4.20" fill="#fff" stroke="#3d444d"/><circle cx="252.00" cy="128.00" r="4.20" fill="#fff" stroke="#3d444d"/><circle cx="252.00" cy="176.00" r="4.20" fill="#fff" stroke="#3d444d"/><circle cx="272.00" cy="80.00" r="4.20" fill="#fff" stroke="#3d444d"/><circle cx="272.00" cy="128.00" r="4.20" fill="#fff" stroke="#3d444d"/><circle cx="272.00" cy="176.00" r="4.20" fill="#fff" stroke="#3d444d"/><line x1="86.00" y1="30.00" x2="294.00" y2="30.00" stroke="#6b737d" stroke-width=".8"/><line x1="86.00" y1="26.00" x2="86.00" y2="34.00" stroke="#6b737d" stroke-width=".8"/><line x1="294.00" y1="26.00" x2="294.00" y2="34.00" stroke="#6b737d" stroke-width=".8"/><line x1="378.00" y1="60.00" x2="378.00" y2="208.00" stroke="#6b737d" stroke-width=".8"/><line x1="374.00" y1="60.00" x2="382.00" y2="60.00" stroke="#6b737d" stroke-width=".8"/><line x1="374.00" y1="208.00" x2="382.00" y2="208.00" stroke="#6b737d" stroke-width=".8"/><text x="190.00" y="26.00" font-family="ui-monospace,monospace" text-anchor="middle">stock 104</text><text x="365.00" y="134.00" font-family="ui-monospace,monospace" text-anchor="middle" transform="rotate(90 365 134.00)">stock 74</text><line x1="86.00" y1="208.00" x2="136.00" y2="208.00" stroke="#111418" stroke-width="1.6" marker-end="url(#diagram-1-top-arrow)"/><line x1="86.00" y1="208.00" x2="86.00" y2="158.00" stroke="#111418" stroke-width="1.6" marker-end="url(#diagram-1-top-arrow)"/><g transform="translate(86.00 208.00)"><circle r="6" fill="#fff" stroke="#111418" stroke-width="1.6"/><path d="M0 -6 A6 6 0 0 1 6 0 L0 0 Z M0 6 A6 6 0 0 1 -6 0 L0 0 Z" fill="#111418"/></g><text x="140.00" y="211.00" font-family="ui-monospace,monospace" font-weight="700" font-size="10" fill="#111418">X+</text><text x="79.00" y="151.00" font-family="ui-monospace,monospace" font-weight="700" font-size="10" fill="#111418">Y+</text><text x="40.00" y="248.00" font-family="ui-monospace,monospace" font-weight="700" font-size="10" fill="#111418">G54 X0 Y0</text><line x1="70.00" y1="240.00" x2="83.00" y2="214.00" stroke="#111418" stroke-width=".8"/><text x="190.00" y="262.00" text-anchor="middle" font-weight="600" letter-spacing="1.5">FRONT · OPERATOR SIDE</text></svg>
+      <div class="view-label front-view">Front view · looking +Y</div>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 150" role="img" aria-label="Front view of setup 1 looking along positive Y. Height 44.0 mm. Z0 top of stock. Part top Z −2.0 mm. Vise grip 6.0 mm. Lowest side cut Z −37.5 mm. On parallels · stock stands 38.0 mm proud of the jaws." font-family="system-ui,sans-serif" font-size="9" fill="#3d444d"><defs>
+        <pattern id="diagram-1-front-jaw" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#6b737d" stroke-width="1.2"/></pattern>
+        <pattern id="diagram-1-front-keepout" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#b3261e" stroke-width="1"/></pattern>
+        <marker id="diagram-1-front-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#111418"/></marker>
+        </defs><rect x="96.00" y="108.00" width="20.00" height="14.00" fill="#fff" stroke="#3d444d"/><rect x="264.00" y="108.00" width="20.00" height="14.00" fill="#fff" stroke="#3d444d"/><rect x="86.00" y="20.00" width="208.00" height="88.00" fill="#f1f3f5" stroke="#111418" stroke-width="1.4" stroke-dasharray="5 3"/><rect x="90.00" y="24.00" width="200.00" height="80.00" fill="#fff" stroke="#111418" stroke-width="1.6"/><rect x="40.00" y="96.00" width="300.00" height="36.00" fill="url(#diagram-1-front-jaw)" stroke="#111418" opacity=".85"/><text x="392.00" y="104.00" font-family="ui-monospace,monospace" text-anchor="end">grip 6.0</text><line x1="20.00" y1="20.00" x2="360.00" y2="20.00" stroke="#111418"/><text x="20.00" y="15.00" font-family="ui-monospace,monospace" font-weight="700">Z0 top of stock</text><line x1="290.00" y1="24.00" x2="360.00" y2="24.00" stroke="#6b737d" stroke-width=".8"/><text x="396.00" y="19.00" font-family="ui-monospace,monospace" text-anchor="end">part top Z −2.0</text><line x1="20.00" y1="95.00" x2="360.00" y2="95.00" stroke="#b3261e" stroke-dasharray="4 3"/><text x="20.00" y="79.00" font-family="ui-monospace,monospace" fill="#b3261e">lowest side</text><text x="20.00" y="90.00" font-family="ui-monospace,monospace" fill="#b3261e">cut Z −37.5</text><text x="190.00" y="146.00" text-anchor="middle">On parallels · stock stands 38.0 mm proud of the jaws</text></svg>
+      <figcaption id="cap-s1">Dashed = stock, solid = part.</figcaption>
+    </figure>
+    <div class="stack">
+      <section class="box" aria-labelledby="t-s1-pre">
+        <h2 id="t-s1-pre">Before you start</h2>
+        <ol class="steps">
+<li><span class="chk" role="img" aria-label="not ticked"></span><span>Load T1 T2 T5 T6 T8 T9 at the stickouts on page 1.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Clamp the blank top up, bottom 6 mm in the jaws, on parallels.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Flood coolant on. Run O1001 with single block for the first tool.</span></li>
+        </ol>
+      </section>
+      <section class="box" aria-labelledby="t-s1-hold">
+        <h2 id="t-s1-hold">Holding and origin</h2>
+        <dl class="kv">
+
+          <dt>Work offset</dt><dd><span class="big">G54</span></dd>
+
+          <dt>Touch off</dt><dd class="touch">X0 left face of stock
+Y0 front face of stock
+Z0 top of stock</dd>
+
+          <dt>Stock</dt><dd>104 × 74 × 44 mm</dd>
+
+          <dt>Vise</dt><dd>Jaws along X, 150 mm wide. Grip bottom 6.0 mm. Stock stands 38.0 mm proud.</dd>
+
+          <dt>Clamps</dt><dd class="faint">None</dd>
+
+          <dt>Keep-outs</dt><dd class="faint">None</dd>
+
+          <dt>Clearance</dt><dd>Z 25.0 mm · retract Z 3.0 mm</dd>
+
+          <dt>Deepest cut</dt><dd>Z −37.5 mm (op 9, contour)</dd>
+
+        </dl>
+      </section>
+    </div>
+  </div>
+
+  <section aria-labelledby="t-s1-ops">
+    <h2 class="sec" id="t-s1-ops">Operations <small>F mm/min · ap/ae mm · Z bottom mm</small></h2>
+    <table class="operations">
+      <thead><tr><th>#</th><th>Operation</th><th>Tool</th><th class="r">S rpm</th><th class="r">F</th><th class="r">ap / ae</th><th class="r">Z bottom</th><th>Lines</th><th class="r">Time</th></tr></thead>
+      <tbody>
+
+        <tr><td class="n">1</td><td>Facing <span class="faint">· zigzag 0°, climb</span></td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span>2130</span></td><td class="r n"><span>2.0</span> / <span>6.0</span></td><td class="r n"><span>−2.0</span></td><td class="n">7–211</td><td class="r n">0:48</td></tr>
+
+
+        <tr class="has-note"><td class="n">2</td><td>Adaptive roughing: deep pocket <span class="faint">· 10 % engagement</span></td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span class="ovr">2400<sup class="m">*</sup></span></td><td class="r n"><span>21.8</span> / <span>1.0</span></td><td class="r n"><span>−23.8</span></td><td class="n">212–600</td><td class="r n">4:12</td></tr>
+
+        <tr class="note"><td></td><td colspan="8"><span class="tag ovr">Override</span> feed set to 2400, calculated 2130.</td></tr>
+
+        <tr class="note"><td></td><td colspan="8"><span class="tag note">Note</span> Leaves 0.2 mm on the floor and 0.3 mm on the walls.</td></tr>
+
+
+        <tr class="has-note"><td class="n">3</td><td>Rest roughing: pocket corners</td><td class="tn">T2</td><td class="r n"><span>10000</span></td><td class="r n"><span>900</span></td><td class="r n"><span>5.0</span> / <span>0.4</span></td><td class="r n"><span>−23.8</span></td><td class="n">601–801</td><td class="r n">2:05</td></tr>
+
+        <tr class="note"><td></td><td colspan="8"><span class="tag note">Note</span> Long reach T2 (L&#x2f;D 6.5), feeds reduced 20 %.</td></tr>
+
+
+        <tr class="has-note"><td class="n">4</td><td>Wall finish: pocket and island <span class="faint">· climb, 1 pass</span></td><td class="tn">T2</td><td class="r n"><span>10000</span></td><td class="r n"><span>1100</span></td><td class="r n"><span>22.0</span> / <span>0.3</span></td><td class="r n"><span>−24.0</span></td><td class="n">802–905</td><td class="r n">1:40</td></tr>
+
+        <tr class="note"><td></td><td colspan="8"><span class="tag info">Accepted</span> Material left 0.3 mm in the 3 mm corners of the island. Accepted by the programmer: Hand-finish.</td></tr>
+
+
+        <tr><td class="n">5</td><td>Floor finish: pocket <span class="faint">· offset, Ra 1.6 µm</span></td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span>1800</span></td><td class="r n"><span>0.2</span> / <span>4.0</span></td><td class="r n"><span>−24.0</span></td><td class="n">906–1010</td><td class="r n">0:55</td></tr>
+
+
+        <tr><td class="n">6</td><td>Spot drill × 6</td><td class="tn">T5</td><td class="r n"><span>5000</span></td><td class="r n"><span>500</span></td><td class="r n">—</td><td class="r n"><span>−3.6</span></td><td class="n">1011–1040</td><td class="r n">0:20</td></tr>
+
+
+        <tr><td class="n">7</td><td>Drill Ø4.2 × 6 <span class="faint">· peck Q2 (G83)</span></td><td class="tn">T6</td><td class="r n"><span>4500</span></td><td class="r n"><span>540</span></td><td class="r n">—</td><td class="r n"><span>−14.0</span></td><td class="n">1041–1080</td><td class="r n">0:35</td></tr>
+
+
+        <tr><td class="n">8</td><td>Tap M5 × 0.8 × 6 <span class="faint">· rigid (G33.1)</span></td><td class="tn">T8</td><td class="r n"><span>500</span></td><td class="r n"><span>400</span></td><td class="r n">—</td><td class="r n"><span>−12.0</span></td><td class="n">1081–1140</td><td class="r n">0:40</td></tr>
+
+
+        <tr><td class="n">9</td><td>Contour: outside <span class="faint">· to grip limit, 3 passes</span></td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span>1900</span></td><td class="r n"><span>12.0</span> / <span>2.0</span></td><td class="r n"><span>−37.5</span></td><td class="n">1141–1440</td><td class="r n">2:10</td></tr>
+
+
+        <tr><td class="n">10</td><td>Chamfer 0.5 × 45°: top edges and holes</td><td class="tn">T9</td><td class="r n"><span>10000</span></td><td class="r n"><span>1200</span></td><td class="r n">—</td><td class="r n"><span>−2.5</span></td><td class="n">1441–1706</td><td class="r n">1:05</td></tr>
+
+
+      </tbody>
+      <tfoot><tr><td colspan="8">Setup 1 total · 8 tool changes</td><td class="r n">15:34</td></tr></tfoot>
+    </table>
+<p class="table-footnote"><span class="ovr">*</span> Override: a value the programmer changed from the calculated one.</p>
+
+  </section>
+
+
+  <footer class="foot screen-only"><span>manifold · O1001 · rev 14</span><span>Page 2 of 3</span></footer>
+</article>
+
+<article class="page" id="setup-2" aria-labelledby="t-s2">
+  <header class="setup-bar">
+    <div class="no"><small>Setup</small>2/2</div>
+    <h1 id="t-s2">Bottom · vise, flipped</h1>
+    <div class="meta"><b>manifold_setup2.ngc</b> · O1002<br>G55 · 6 ops · <b>5:24</b></div>
+  </header>
+  <div class="twocol">
+    <figure aria-labelledby="cap-s2">
+      <div class="view-label">Top view · looking down −Z</div>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 270" role="img" aria-label="Top view of setup 2 looking down negative Z. The part is 100 by 70 mm. The soft jaws run along X. Keep-out K1. G55 X0 Y0 at part front-left. X positive points right and Y positive points back. The operator side is at the front." font-family="system-ui,sans-serif" font-size="9" fill="#3d444d"><defs>
+        <pattern id="diagram-2-top-jaw" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#6b737d" stroke-width="1.2"/></pattern>
+        <pattern id="diagram-2-top-keepout" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#b3261e" stroke-width="1"/></pattern>
+        <marker id="diagram-2-top-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#111418"/></marker>
+        </defs><rect x="90.00" y="64.00" width="200.00" height="140.00" fill="#f1f3f5" stroke="#111418" stroke-width="1.4" stroke-dasharray="5 3"/><rect x="90.00" y="64.00" width="200.00" height="140.00" fill="#fff" stroke="#111418" stroke-width="1.6"/><rect x="90.00" y="64.00" width="200.00" height="140.00" fill="none" stroke="#6b737d" stroke-dasharray="5 3"/><rect x="40.00" y="44.00" width="300.00" height="20.00" fill="url(#diagram-2-top-jaw)" stroke="#111418"/><text x="344.00" y="57.00" >soft jaw</text><rect x="40.00" y="204.00" width="300.00" height="20.00" fill="url(#diagram-2-top-jaw)" stroke="#111418"/><text x="344.00" y="217.00" >soft jaw</text><rect x="130.00" y="100.00" width="70.00" height="60.00" fill="#e3e7eb" stroke="#3d444d" rx="4"/><circle cx="222.00" cy="84.00" r="5.50" fill="#fff" stroke="#3d444d"/><circle cx="222.00" cy="184.00" r="5.50" fill="#fff" stroke="#3d444d"/><circle cx="252.00" cy="188.00" r="4.20" fill="none" stroke="#6b737d" stroke-dasharray="2 2"/><circle cx="252.00" cy="140.00" r="4.20" fill="none" stroke="#6b737d" stroke-dasharray="2 2"/><circle cx="252.00" cy="92.00" r="4.20" fill="none" stroke="#6b737d" stroke-dasharray="2 2"/><circle cx="272.00" cy="188.00" r="4.20" fill="none" stroke="#6b737d" stroke-dasharray="2 2"/><circle cx="272.00" cy="140.00" r="4.20" fill="none" stroke="#6b737d" stroke-dasharray="2 2"/><circle cx="272.00" cy="92.00" r="4.20" fill="none" stroke="#6b737d" stroke-dasharray="2 2"/><rect x="90.00" y="164.00" width="40.00" height="40.00" fill="url(#diagram-2-top-keepout)" stroke="#b3261e" stroke-width="1.2"/><text x="94.00" y="161.00" font-family="ui-monospace,monospace" font-weight="700" fill="#b3261e">K1</text><line x1="90.00" y1="30.00" x2="290.00" y2="30.00" stroke="#6b737d" stroke-width=".8"/><line x1="90.00" y1="26.00" x2="90.00" y2="34.00" stroke="#6b737d" stroke-width=".8"/><line x1="290.00" y1="26.00" x2="290.00" y2="34.00" stroke="#6b737d" stroke-width=".8"/><line x1="378.00" y1="64.00" x2="378.00" y2="204.00" stroke="#6b737d" stroke-width=".8"/><line x1="374.00" y1="64.00" x2="382.00" y2="64.00" stroke="#6b737d" stroke-width=".8"/><line x1="374.00" y1="204.00" x2="382.00" y2="204.00" stroke="#6b737d" stroke-width=".8"/><text x="190.00" y="26.00" font-family="ui-monospace,monospace" text-anchor="middle">part 100</text><text x="365.00" y="134.00" font-family="ui-monospace,monospace" text-anchor="middle" transform="rotate(90 365 134.00)">part 70</text><line x1="90.00" y1="204.00" x2="140.00" y2="204.00" stroke="#111418" stroke-width="1.6" marker-end="url(#diagram-2-top-arrow)"/><line x1="90.00" y1="204.00" x2="90.00" y2="154.00" stroke="#111418" stroke-width="1.6" marker-end="url(#diagram-2-top-arrow)"/><g transform="translate(90.00 204.00)"><circle r="6" fill="#fff" stroke="#111418" stroke-width="1.6"/><path d="M0 -6 A6 6 0 0 1 6 0 L0 0 Z M0 6 A6 6 0 0 1 -6 0 L0 0 Z" fill="#111418"/></g><text x="144.00" y="207.00" font-family="ui-monospace,monospace" font-weight="700" font-size="10" fill="#111418">X+</text><text x="83.00" y="147.00" font-family="ui-monospace,monospace" font-weight="700" font-size="10" fill="#111418">Y+</text><text x="44.00" y="248.00" font-family="ui-monospace,monospace" font-weight="700" font-size="10" fill="#111418">G55 X0 Y0</text><line x1="74.00" y1="240.00" x2="87.00" y2="210.00" stroke="#111418" stroke-width=".8"/><text x="190.00" y="262.00" text-anchor="middle" font-weight="600" letter-spacing="1.5">FRONT · OPERATOR SIDE</text></svg>
+      <div class="view-label front-view">Front view · looking +Y</div>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 150" role="img" aria-label="Front view of setup 2 looking along positive Y. Height 42.0 mm. Z0 top of remaining stock. Part top Z −2.0 mm. Vise grip 6.0 mm. Lowest side cut Z −7.0 mm. On parallels · stock stands 36.0 mm proud of the jaws." font-family="system-ui,sans-serif" font-size="9" fill="#3d444d"><defs>
+        <pattern id="diagram-2-front-jaw" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#6b737d" stroke-width="1.2"/></pattern>
+        <pattern id="diagram-2-front-keepout" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#b3261e" stroke-width="1"/></pattern>
+        <marker id="diagram-2-front-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#111418"/></marker>
+        </defs><rect x="100.00" y="106.00" width="20.00" height="14.00" fill="#fff" stroke="#3d444d"/><rect x="260.00" y="106.00" width="20.00" height="14.00" fill="#fff" stroke="#3d444d"/><rect x="90.00" y="22.00" width="200.00" height="84.00" fill="#f1f3f5" stroke="#111418" stroke-width="1.4" stroke-dasharray="5 3"/><rect x="90.00" y="26.00" width="200.00" height="80.00" fill="#fff" stroke="#111418" stroke-width="1.6"/><rect x="40.00" y="94.00" width="300.00" height="36.00" fill="url(#diagram-2-front-jaw)" stroke="#111418" opacity=".85"/><text x="392.00" y="102.00" font-family="ui-monospace,monospace" text-anchor="end">grip 6.0</text><line x1="20.00" y1="22.00" x2="360.00" y2="22.00" stroke="#111418"/><text x="20.00" y="17.00" font-family="ui-monospace,monospace" font-weight="700">Z0 top of remaining stock</text><line x1="290.00" y1="26.00" x2="360.00" y2="26.00" stroke="#6b737d" stroke-width=".8"/><text x="396.00" y="21.00" font-family="ui-monospace,monospace" text-anchor="end">part top Z −2.0</text><line x1="20.00" y1="36.00" x2="360.00" y2="36.00" stroke="#b3261e" stroke-dasharray="4 3"/><text x="20.00" y="48.00" font-family="ui-monospace,monospace" fill="#b3261e">lowest side</text><text x="20.00" y="59.00" font-family="ui-monospace,monospace" fill="#b3261e">cut Z −7.0</text><text x="190.00" y="146.00" text-anchor="middle">On parallels · stock stands 36.0 mm proud of the jaws</text></svg>
+      <figcaption id="cap-s2">Dashed = stock, solid = part. Dotted = features from earlier setups (underneath). Red hatch = keep-outs.</figcaption>
+    </figure>
+    <div class="stack">
+      <section class="box flip" aria-labelledby="t-s2-pre">
+        <h2 id="t-s2-pre">Flip from setup 1</h2>
+        <ol class="steps">
+<li><span class="chk" role="img" aria-label="not ticked"></span><span>Remove the part and deburr. The finished top face goes down.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Flip about X: left end stays left, back edge comes to the front.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Use soft jaws, on parallels. Grip the bottom 6.0 mm of the finished walls.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Set G55: X0 left face (finished), Y0 front face (finished), Z0 top of remaining stock.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Check: Z0 is 36.0 mm above the jaw tops. Final thickness 40.0 mm.</span></li>
+        </ol>
+      </section>
+      <section class="box" aria-labelledby="t-s2-hold">
+        <h2 id="t-s2-hold">Holding and origin</h2>
+        <dl class="kv">
+
+          <dt>Work offset</dt><dd><span class="big">G55</span></dd>
+
+          <dt>Touch off</dt><dd class="touch">X0 left face (finished)
+Y0 front face (finished)
+Z0 top of remaining stock</dd>
+
+          <dt>Size now</dt><dd>100 × 70 × 42 mm</dd>
+
+          <dt>Vise</dt><dd>Soft jaws along X, 150 mm wide. Grip bottom 6.0 mm. Stock stands 36.0 mm proud.</dd>
+
+          <dt>Clamps</dt><dd class="faint">None</dd>
+
+          <dt>Keep-outs</dt><dd>K1 datum pad X 0–20 Y 0–20 mm</dd>
+
+          <dt>Clearance</dt><dd>Z 25.0 mm · retract Z 3.0 mm</dd>
+
+          <dt>Deepest cut</dt><dd>Z −43.7 mm (op 5, drill) Keep parallels clear of X 60–75 mm for op 5.</dd>
+
+        </dl>
+      </section>
+    </div>
+  </div>
+
+  <section aria-labelledby="t-s2-ops">
+    <h2 class="sec" id="t-s2-ops">Operations <small>F mm/min · ap/ae mm · Z bottom mm</small></h2>
+    <table class="operations">
+      <thead><tr><th>#</th><th>Operation</th><th>Tool</th><th class="r">S rpm</th><th class="r">F</th><th class="r">ap / ae</th><th class="r">Z bottom</th><th>Lines</th><th class="r">Time</th></tr></thead>
+      <tbody>
+
+        <tr><td class="n">1</td><td>Facing to thickness 40.0 <span class="faint">· zigzag 0°</span></td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span>2130</span></td><td class="r n"><span>2.0</span> / <span>6.0</span></td><td class="r n"><span>−2.0</span></td><td class="n">7–140</td><td class="r n">0:52</td></tr>
+
+
+        <tr><td class="n">2</td><td>Adaptive roughing: bottom pocket</td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span>2130</span></td><td class="r n"><span>8.0</span> / <span>1.0</span></td><td class="r n"><span>−10.0</span></td><td class="n">141–330</td><td class="r n">1:30</td></tr>
+
+
+        <tr class="has-note"><td class="n">3</td><td>Contour: outside, lower band</td><td class="tn">T1</td><td class="r n"><span>10000</span></td><td class="r n"><span>1900</span></td><td class="r n"><span>5.0</span> / <span>0.3</span></td><td class="r n"><span>−7.0</span></td><td class="n">331–470</td><td class="r n">1:15</td></tr>
+
+        <tr class="note"><td></td><td colspan="8"><span class="tag note">Note</span> Overlaps the setup 1 contour by 0.5 mm. Expect a faint witness line 4.5 mm up from this face.</td></tr>
+
+
+        <tr><td class="n">4</td><td>Spot drill × 2</td><td class="tn">T5</td><td class="r n"><span>5000</span></td><td class="r n"><span>500</span></td><td class="r n">—</td><td class="r n"><span>−3.8</span></td><td class="n">471–490</td><td class="r n">0:12</td></tr>
+
+
+        <tr><td class="n">5</td><td>Drill Ø5.5 × 2 thru <span class="faint">· peck Q2 (G83)</span></td><td class="tn">T7</td><td class="r n"><span>4000</span></td><td class="r n"><span>560</span></td><td class="r n">—</td><td class="r n"><span>−43.7</span></td><td class="n">491–520</td><td class="r n">0:18</td></tr>
+
+
+        <tr><td class="n">6</td><td>Chamfer 0.5 × 45°: bottom edges and holes</td><td class="tn">T9</td><td class="r n"><span>10000</span></td><td class="r n"><span>1200</span></td><td class="r n">—</td><td class="r n"><span>−2.5</span></td><td class="n">521–600</td><td class="r n">0:45</td></tr>
+
+
+      </tbody>
+      <tfoot><tr><td colspan="8">Setup 2 total · 4 tool changes</td><td class="r n">5:24</td></tr></tfoot>
+    </table>
+
+
+  </section>
+
+
+  <section class="signoff" aria-label="Sign-off">
+    <div>Programmed by</div><div>Set up by</div><div>First part checked</div><div>Date</div>
+  </section>
+
+  <footer class="foot screen-only"><span>manifold · O1001 · rev 14</span><span>Page 3 of 3</span></footer>
+</article>
+
+</main>
+</body>
+</html>

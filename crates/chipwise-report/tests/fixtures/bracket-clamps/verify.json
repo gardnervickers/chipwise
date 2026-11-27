@@ -1,0 +1,8 @@
+{
+  "rev": 8,
+  "current": true,
+  "summary": "No collisions or gouges. Four holding tabs and two clamp lands remain.",
+  "problems": [
+    {"id": 2, "kind": "left", "severity": "note", "op": "op-4", "depth": 1, "accepted": false, "text": "The four holding tabs remain 1 mm tall as programmed."}
+  ]
+}

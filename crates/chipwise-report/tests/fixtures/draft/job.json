@@ -1,0 +1,25 @@
+{
+  "jobId": "draft",
+  "rev": 2,
+  "file": {"name": "draft.step", "size": [52, 36, 10]},
+  "settings": {
+    "material": {"id": "acetal-pom", "name": "Acetal (POM)"},
+    "machine": {"name": "Desktop mill", "powerKw": 0.8, "rpmMin": 6000, "rpmMax": 20000},
+    "post": {"id": "grbl", "name": "Grbl 1.1", "ext": ".nc", "split": "perSetup", "programNumber": "O1100"},
+    "coolant": "air",
+    "stock": {"mode": "offset", "sides": 2, "top": 1, "bottom": 0},
+    "wcs": "G54",
+    "origin": {"custom": [2, 4, 0], "reference": "stock"}
+  },
+  "fixtures": {"vise": {"axis": "Y", "jawWidth": 80, "gripDepth": 4}},
+  "readiness": {"state": "ready"},
+  "setups": [
+    {
+      "id": "top", "name": "Top · vise", "side": "top", "parallels": true,
+      "ops": [
+        {"id": "op-1", "n": 1, "kind": "facing", "name": "Face stock", "status": "generated", "toolId": "T4", "time": 34, "params": {"rpm": 12000, "feed": 900, "ap": 1, "ae": 4, "zBottom": -1}},
+        {"id": "op-2", "n": 2, "kind": "pocket", "name": "Pocket for sensor", "status": "generated", "toolId": "T4", "time": 126, "params": {"rpm": 12000, "feed": 800, "ap": 2, "ae": 3, "zBottom": -6}}
+      ]
+    }
+  ]
+}

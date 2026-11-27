@@ -1,0 +1,4 @@
+[
+  {"number": 6, "description": "Ø5.5 carbide drill", "kind": "drill", "dia": 5.5, "flutes": 2, "fluteLen": 16, "holder": "ER20 collet", "stickout": 20},
+  {"number": 20, "description": "Ø10 piloted counterbore", "kind": "counterbore", "dia": 10, "flutes": 4, "fluteLen": 12, "holder": "ER20 collet", "stickout": 28}
+]

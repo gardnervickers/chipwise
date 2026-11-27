@@ -1,0 +1,7 @@
+{
+  "rev": 6,
+  "current": true,
+  "problems": [
+    {"id": 1, "kind": "collision", "severity": "error", "op": "op-1", "line": 48, "moveIndex": 39, "xyz": [38, 36, -1], "what": "holder", "with": "C2", "accepted": false}
+  ]
+}

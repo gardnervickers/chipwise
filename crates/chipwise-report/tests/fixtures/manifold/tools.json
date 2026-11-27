@@ -1,0 +1,9 @@
+[
+  {"id": "T9", "number": 9, "description": "Chamfer mill 90°", "kind": "chamfer", "dia": 6, "flutes": 3, "oal": 50, "holder": "ER20 collet", "stickout": 18},
+  {"id": "T1", "number": 1, "description": "3FL flat endmill, carbide", "kind": "flat-endmill", "dia": 10, "flutes": 3, "fluteLen": 22, "oal": 72, "holder": "ER20 collet", "stickout": 40},
+  {"id": "T2", "number": 2, "description": "3FL flat endmill, carbide", "kind": "flat-endmill", "dia": 4, "flutes": 3, "fluteLen": 12, "oal": 65, "holder": "ER20 collet", "stickout": 24},
+  {"id": "T5", "number": 5, "description": "Spot drill 90°", "kind": "spot-drill", "dia": 6, "flutes": 2, "oal": 50, "holder": "ER20 collet", "stickout": 20},
+  {"id": "T6", "number": 6, "description": "Twist drill HSS-Co (M5 tap drill)", "kind": "drill", "dia": 4.2, "flutes": 2, "fluteLen": 43, "oal": 75, "holder": "Drill chuck", "stickout": 20},
+  {"id": "T7", "number": 7, "description": "Twist drill HSS-Co", "kind": "drill", "dia": 5.5, "flutes": 2, "fluteLen": 57, "oal": 93, "holder": "Drill chuck", "stickout": 24},
+  {"id": "T8", "number": 8, "description": "Tap M5 × 0.8, spiral point", "kind": "tap", "dia": 5, "flutes": 3, "oal": 60, "holder": "Tap holder, rigid", "stickout": 22}
+]

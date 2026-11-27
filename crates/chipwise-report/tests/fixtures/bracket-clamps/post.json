@@ -1,0 +1,15 @@
+{
+  "rev": 8,
+  "files": [{"name": "bracket.ngc", "lines": 1108, "bytes": 21886, "url": "/api/jobs/bracket-clamps/post/files/bracket.ngc"}],
+  "sections": [
+    {"op": "op-1", "startLine": 7, "endLine": 180},
+    {"op": "op-2", "startLine": 181, "endLine": 606},
+    {"op": "op-3", "startLine": 607, "endLine": 799},
+    {"op": "op-4", "startLine": 800, "endLine": 1103}
+  ],
+  "checks": [
+    {"id": "resim", "status": "pass", "text": "Posted code re-simulated: matches toolpaths."},
+    {"id": "clamps", "status": "pass", "text": "No collisions with either toe clamp or the datum pad."}
+  ],
+  "export": {"eligible": true, "blockedReasons": [], "limitations": []}
+}
