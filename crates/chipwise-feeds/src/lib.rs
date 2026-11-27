@@ -7,22 +7,29 @@
 //! fields retain those boundaries for adapters and user interfaces.
 
 pub mod calculator;
+pub mod coolant;
 pub mod cut_profiles;
 pub mod cutting_speed;
+pub mod cycle_time;
 pub mod drill_feeds;
 pub mod engine;
+pub mod explain;
 pub mod facing_limits;
 pub mod holemaking;
+pub mod intent;
 pub mod models;
 pub mod operation_modes;
 pub mod operations;
 pub mod path_feed;
 pub mod ramp_feed;
+pub mod reach;
+pub mod surface_finish;
 
 pub use calculator::{
     calculate, resolve_defaults, CalculationOptions, CalculationOutcome, DefaultOptions,
     DefaultResolution,
 };
+pub use coolant::{coolant_effect, CoolantEffect, CoolantMode, CoolantNote, CoolantSeverity};
 pub use cut_profiles::{
     calculate_profiled, cut_load_fraction, cut_profile_catalog, resolve_cut_profile,
     ProfiledOptions, ProfiledOutcome,
@@ -30,12 +37,20 @@ pub use cut_profiles::{
 pub use cutting_speed::{
     resolve_automatic_surface_speed, AutomaticSpeedOptions, AutomaticSpeedResolution,
 };
+pub use cycle_time::{
+    estimate_cycle_time, ArcPlane, CycleTime, CycleTimeRequest, CycleTimeTotals, MachineKinematics,
+    Motion, OperationCycleTime, Position, RapidRates,
+};
 pub use drill_feeds::{generic_drill_feed, DrillFeed};
 pub use engine::{evaluate_cut, recommend_cut};
+pub use explain::{explain_cut, ExplainRequest, Explanation, LimitKind};
 pub use facing_limits::{resolve_facing_limits, FacingLimitInput, FacingLimitResolution};
 pub use holemaking::{
     calculate_reaming, calculate_tapping, calculate_thread_milling, ReamingOptions, ReamingResult,
     TappingOptions, TappingResult, ThreadMillOptions, ThreadMillResult,
+};
+pub use intent::{
+    apply_intent, calculate_with_intent, CutIntent, IntentAdjustment, IntentOutcome, IntentRequest,
 };
 pub use models::*;
 pub use operation_modes::{
@@ -43,3 +58,11 @@ pub use operation_modes::{
     OperationModeResolution,
 };
 pub use operations::{dispatch, dispatch_result};
+pub use reach::{
+    deflection_at_force, deflection_limited_engagement, reach_plan, DeflectionAtForceRequest,
+    EngagementPlan, EngagementRequest, ForceDeflection, ReachPlan, ReachRequest, StickoutSeverity,
+};
+pub use surface_finish::{
+    clamp_cut_for_ra, ra_for_stepover, stepover_for_ra, FinishSurface, RaClampRequest,
+    RaClampResult, RaLimit, RaPrediction, RaPredictionRequest, RaRequest, RaResult, RaToolGeometry,
+};

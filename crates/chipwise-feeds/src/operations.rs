@@ -67,6 +67,33 @@ pub fn dispatch_result(method: &str, input: &Value) -> Result<Value, FeedsError>
             &decode(&input["profiles"])?,
             &decode(&input["options"])?,
         )?),
+        "apply_intent" => encoded(apply_intent(
+            &decode(&input["options"])?,
+            &decode(&input["profiles"])?,
+            decode(input.get("intent").unwrap_or(&json!("normal")))?,
+        )?),
+        "calculate_with_intent" => encoded(calculate_with_intent(
+            &decode(&input["profiles"])?,
+            &decode(&input["options"])?,
+            input
+                .get("request")
+                .map(decode)
+                .transpose()?
+                .unwrap_or_default(),
+        )?),
+        "coolant_effect" => encoded(coolant_effect(
+            string(input, "material")?,
+            string(input, "tool_material")?,
+            decode(&input["mode"])?,
+        )),
+        "stepover_for_ra" => encoded(stepover_for_ra(&decode(input)?)?),
+        "ra_for_stepover" => encoded(ra_for_stepover(&decode(input)?)?),
+        "clamp_cut_for_ra" => encoded(clamp_cut_for_ra(&decode(input)?)?),
+        "reach_plan" => encoded(reach_plan(&decode(input)?)?),
+        "deflection_at_force" => encoded(deflection_at_force(&decode(input)?)?),
+        "deflection_limited_engagement" => encoded(deflection_limited_engagement(&decode(input)?)?),
+        "estimate_cycle_time" => encoded(estimate_cycle_time(&decode(input)?)?),
+        "explain_cut" => encoded(explain_cut(&decode(input)?)?),
         "resolve_automatic_surface_speed" => encoded(resolve_automatic_surface_speed(
             &decode(&input["profiles"])?,
             &decode(&input["options"])?,

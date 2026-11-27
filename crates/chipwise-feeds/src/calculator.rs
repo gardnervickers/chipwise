@@ -1,5 +1,5 @@
 //! High-level policy over explicit snapshots; never resolves a profile by path.
-use crate::cutting_speed::{resolve_automatic_surface_speed, AutomaticSpeedOptions};
+use crate::cutting_speed::{resolve_adjusted_automatic_surface_speed, AutomaticSpeedOptions};
 use crate::drill_feeds::{
     drill_feed_floor, generic_drill_feed, python_g, slowed_feed_reason, MIN_DRILL_CHIP_PER_LIP_MM,
 };
@@ -291,26 +291,120 @@ pub fn resolve_surface_speed(
     defaults: &BTreeMap<String, DefaultResolution>,
     surface_speed: Option<Range>,
 ) -> Result<(Range, Vec<String>), FeedsError> {
+    resolve_adjusted_surface_speed(
+        profiles,
+        defaults,
+        surface_speed,
+        RangeAdjustment::default(),
+    )
+    .effective
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RangeAdjustment {
+    pub window: Option<Range>,
+    pub scale: f64,
+}
+
+impl Default for RangeAdjustment {
+    fn default() -> Self {
+        Self {
+            window: None,
+            scale: 1.0,
+        }
+    }
+}
+
+impl RangeAdjustment {
+    pub fn apply(self, range: Range) -> Range {
+        let range = match self.window {
+            Some(window) if range.minimum < range.maximum => Range {
+                minimum: if window.minimum == 0.0 {
+                    range.minimum
+                } else {
+                    range.minimum + range.span() * window.minimum
+                },
+                maximum: if window.maximum == 1.0 {
+                    range.maximum
+                } else {
+                    range.minimum + range.span() * window.maximum
+                },
+            },
+            _ => range,
+        };
+        if self.scale == 1.0 {
+            range
+        } else {
+            range.scaled(self.scale)
+        }
+    }
+
+    fn is_active(self) -> bool {
+        self.window.is_some() || self.scale != 1.0
+    }
+}
+
+pub(crate) struct AdjustedSurfaceSpeed {
+    pub source: Range,
+    pub effective: Result<(Range, Vec<String>), FeedsError>,
+}
+
+pub(crate) fn resolve_adjusted_surface_speed(
+    profiles: &ProfileSnapshot,
+    defaults: &BTreeMap<String, DefaultResolution>,
+    surface_speed: Option<Range>,
+    adjustment: RangeAdjustment,
+) -> AdjustedSurfaceSpeed {
     if let Some(range) = surface_speed {
-        return Ok((range, vec![]));
+        let range = adjustment.apply(range);
+        return AdjustedSurfaceSpeed {
+            source: range,
+            effective: Ok((range, vec![])),
+        };
     }
     let mut warnings = Vec::new();
     if ["drill", "spot_drill"].contains(&profiles.tool.family.as_str()) {
-        match resolve_automatic_surface_speed(profiles, &AutomaticSpeedOptions::default()) {
-            Ok(resolution) => return Ok((resolution.surface_speed_m_min, resolution.warnings)),
-            Err(error) if error.kind == "DrillBelowSpindleMinimum" => return Err(error),
+        let mut drill_range = None;
+        match resolve_adjusted_automatic_surface_speed(
+            profiles,
+            &AutomaticSpeedOptions::default(),
+            |range| {
+                let range = adjustment.apply(range);
+                drill_range = Some(range);
+                range
+            },
+        ) {
+            Ok(resolution) => {
+                return AdjustedSurfaceSpeed {
+                    source: resolution.source_range_m_min,
+                    effective: Ok((resolution.surface_speed_m_min, resolution.warnings)),
+                };
+            }
+            Err(error) if error.kind == "DrillBelowSpindleMinimum" => {
+                return AdjustedSurfaceSpeed {
+                    source: drill_range.expect("drill minimum error follows source resolution"),
+                    effective: Err(error),
+                };
+            }
             Err(error) => warnings.push(format!(
                 "Drilling speed table unavailable ({}); using the milling profile range.",
                 error.message
             )),
         }
     }
-    let range = defaults["surface_speed"].final_range;
-    if let Some(limited) = machine_limited_surface_speed(range, &profiles.tool, &profiles.machine) {
-        warnings.push(format!("Spindle maximum {:.0} rpm limits cutting speed to {:.1} m/min, below the profile range {:.1}-{:.1} m/min; chipload is kept within its profile range.",profiles.machine.max_rpm,limited.maximum,range.minimum,range.maximum));
-        return Ok((limited, warnings));
+    let milling_range = adjustment.apply(defaults["surface_speed"].final_range);
+    let effective = if let Some(limited) =
+        machine_limited_surface_speed(milling_range, &profiles.tool, &profiles.machine)
+    {
+        warnings.push(format!("Spindle maximum {:.0} rpm limits cutting speed to {:.1} m/min, below the profile range {:.1}-{:.1} m/min; chipload is kept within its profile range.",profiles.machine.max_rpm,limited.maximum,milling_range.minimum,milling_range.maximum));
+        limited
+    } else {
+        milling_range
+    };
+    AdjustedSurfaceSpeed {
+        source: milling_range,
+        effective: Ok((effective, warnings)),
     }
-    Ok((range, warnings))
 }
 pub fn machine_limited_surface_speed(
     range: Range,
@@ -362,29 +456,55 @@ pub fn calculate(
     profiles: &ProfileSnapshot,
     options: &CalculationOptions,
 ) -> Result<CalculationOutcome, FeedsError> {
+    calculate_adjusted(
+        profiles,
+        options,
+        RangeAdjustment::default(),
+        RangeAdjustment::default(),
+    )
+}
+
+pub(crate) fn calculate_adjusted(
+    profiles: &ProfileSnapshot,
+    options: &CalculationOptions,
+    surface_adjustment: RangeAdjustment,
+    chip_adjustment: RangeAdjustment,
+) -> Result<CalculationOutcome, FeedsError> {
     let mut profiles = profiles.clone();
     if let Some(cap) = options.rpm_cap {
         profiles.machine.max_rpm = profiles.machine.max_rpm.min(cap);
     }
-    let defaults = resolve_defaults(
+    let mut defaults = resolve_defaults(
         &profiles,
         &DefaultOptions {
             surface_speed: options.surface_speed,
             chipload: options.chipload,
         },
     )?;
-    let (resolved_surface, mut warnings, speed_error) =
-        match resolve_surface_speed(&profiles, &defaults, options.surface_speed) {
-            Ok((range, warnings)) => (range, warnings, None),
-            Err(error) => (
-                Range::fixed(PI * profiles.tool.diameter_mm * profiles.machine.min_rpm / 1000.0),
-                vec![],
-                Some(error.message),
-            ),
-        };
+    let surface_resolution = resolve_adjusted_surface_speed(
+        &profiles,
+        &defaults,
+        options.surface_speed,
+        surface_adjustment,
+    );
+    if surface_adjustment.is_active() {
+        defaults.get_mut("surface_speed").unwrap().final_range = surface_resolution.source;
+    }
+    let (resolved_surface, mut warnings, speed_error) = match surface_resolution.effective {
+        Ok((range, warnings)) => (range, warnings, None),
+        Err(error) => (
+            Range::fixed(PI * profiles.tool.diameter_mm * profiles.machine.min_rpm / 1000.0),
+            vec![],
+            Some(error.message),
+        ),
+    };
     warnings.extend(builtin_override_notes(&profiles));
     let mut surface = resolved_surface;
-    let mut chip = options.chipload.unwrap_or(defaults["chipload"].final_range);
+    let mut chip =
+        chip_adjustment.apply(options.chipload.unwrap_or(defaults["chipload"].final_range));
+    if chip_adjustment.is_active() {
+        defaults.get_mut("chipload").unwrap().final_range = chip;
+    }
     let mut drill_feed_low = None;
     if ["drill", "spot_drill"].contains(&profiles.tool.family.as_str()) {
         let derating = deep_hole_derating(options.doc_mm.maximum, profiles.tool.diameter_mm)?;
@@ -408,7 +528,9 @@ pub fn calculate(
                 warnings.push(note.clone());
             }
             drill_feed_low = Some(chip.minimum);
-            chip.minimum = chip.minimum.min(drill_feed_floor(&profiles.tool));
+            if chip_adjustment.window.is_none() {
+                chip.minimum = chip.minimum.min(drill_feed_floor(&profiles.tool));
+            }
         }
     }
     let strategy = profiles

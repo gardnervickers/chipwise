@@ -38,6 +38,14 @@ pub fn resolve_automatic_surface_speed(
     profiles: &ProfileSnapshot,
     options: &AutomaticSpeedOptions,
 ) -> Result<AutomaticSpeedResolution, FeedsError> {
+    resolve_adjusted_automatic_surface_speed(profiles, options, |range| range)
+}
+
+pub(crate) fn resolve_adjusted_automatic_surface_speed(
+    profiles: &ProfileSnapshot,
+    options: &AutomaticSpeedOptions,
+    adjust_source: impl FnOnce(Range) -> Range,
+) -> Result<AutomaticSpeedResolution, FeedsError> {
     profiles.validate()?;
     let machine = &profiles.machine;
     let tool = &profiles.tool;
@@ -173,10 +181,10 @@ pub fn resolve_automatic_surface_speed(
             "machine.surface_speed_scale must be finite and positive",
         ));
     }
-    let source_range = Range {
+    let source_range = adjust_source(Range {
         minimum: selected.minimum * scale,
         maximum: selected.minimum.max(selected.maximum * machine_scale) * scale,
-    };
+    });
     let factor = PI * tool.diameter_mm / 1000.0;
     let mut low = source_range.minimum.max(machine.min_rpm * factor);
     let high = source_range.maximum.min(high_rpm * factor);

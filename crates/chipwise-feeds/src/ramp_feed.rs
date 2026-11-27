@@ -64,7 +64,7 @@ pub fn select_ramp_feed(input: &RampFeedInput) -> Result<RampFeedResult, FeedsEr
         ));
     }
     if let Some(angle) = input.tool_max_ramp_angle_deg {
-        if !angle.is_finite() || !(0.0 < angle && angle < 90.0) {
+        if !(0.0 < angle && angle < 90.0) {
             return Err(FeedsError::new(
                 "tool_max_ramp_angle_deg must be finite and in (0, 90)",
             ));
@@ -133,9 +133,7 @@ pub fn estimate_shallow_ramp_feed(input: &ShallowRampInput) -> Result<RampFeedRe
             "ramp capability is not confirmed; preserve source ramp feed",
         ));
     }
-    if !input.ramp_angle_deg.is_finite()
-        || !(0.0 < input.ramp_angle_deg && input.ramp_angle_deg <= SHALLOW_RAMP_MAX_ANGLE_DEG)
-    {
+    if !(0.0 < input.ramp_angle_deg && input.ramp_angle_deg <= SHALLOW_RAMP_MAX_ANGLE_DEG) {
         return Err(FeedsError::new(
             "estimated ramp feed requires known angle in (0, 3] degrees; preserve source ramp feed",
         ));
@@ -218,9 +216,7 @@ pub fn adaptive_ramp_feed(input: &AdaptiveRampInput) -> Result<serde_json::Value
     let step = context
         .get("max_stepdown_mm")
         .filter(|value| !value.is_null());
-    if angle.is_none_or(|angle| {
-        !angle.is_finite() || !(0.0 < angle && angle <= SHALLOW_RAMP_MAX_ANGLE_DEG)
-    }) {
+    if angle.is_none_or(|angle| !(0.0 < angle && angle <= SHALLOW_RAMP_MAX_ANGLE_DEG)) {
         return Ok(preserve("requires_shallow_nominal_angle_in_0_to_3_degrees"));
     }
     if low.is_none_or(|v| !v.is_finite() || v <= 0.0)

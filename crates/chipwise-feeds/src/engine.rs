@@ -5,7 +5,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-pub const TORQUE_CONSTANT: f64 = 9549.296585513721;
+pub const TORQUE_CONSTANT: f64 = 9_549.296_585_513_72;
 pub const REFERENCE_CHIP_THICKNESS_MM: f64 = 0.1;
 pub const MIN_KIENZLE_CHIP_THICKNESS_MM: f64 = 0.02;
 pub const TOOL_WEAR_POWER_FACTOR: f64 = 1.25;
@@ -182,7 +182,7 @@ pub(crate) fn input_error(request: &RecommendationRequest) -> Option<String> {
     None
 }
 
-struct Evaluator<'a> {
+pub(crate) struct Evaluator<'a> {
     request: &'a RecommendationRequest,
     tool: ToolProfile,
     error: Option<String>,
@@ -191,14 +191,10 @@ struct Evaluator<'a> {
     depth_preference_weight: f64,
 }
 impl<'a> Evaluator<'a> {
-    fn new(request: &'a RecommendationRequest) -> Self {
+    pub(crate) fn new(request: &'a RecommendationRequest) -> Self {
         let mut tool = request.profiles.tool.clone();
         if tool.modulus_gpa.is_none() {
-            tool.modulus_gpa = Some(if tool.tool_material.eq_ignore_ascii_case("hss") {
-                186.0
-            } else {
-                517.0
-            });
+            tool.modulus_gpa = Some(tool_modulus_gpa(&tool));
         }
         let error =
             if !tool.helix_angle_deg.is_finite() || !(0.0..90.0).contains(&tool.helix_angle_deg) {
@@ -224,7 +220,7 @@ impl<'a> Evaluator<'a> {
             depth_preference_weight: 0.0,
         }
     }
-    fn evaluate(&mut self, point: CutPoint, full: bool) -> CutResult {
+    pub(crate) fn evaluate(&mut self, point: CutPoint, full: bool) -> CutResult {
         if let Some(error) = &self.error {
             return invalid(point, error);
         }
@@ -315,10 +311,7 @@ impl<'a> Evaluator<'a> {
                 tooth_feed * (1.0 - engagement_rad.cos()) / engagement_rad,
             )
         };
-        let chip_factor = (REFERENCE_CHIP_THICKNESS_MM
-            / mean_chip.max(MIN_KIENZLE_CHIP_THICKNESS_MM))
-        .powf(material.chip_thickness_exponent)
-        .max(1.0);
+        let chip_factor = chip_thickness_power_factor(mean_chip, material.chip_thickness_exponent);
         let helix_adjustment = if drill_like {
             1.0
         } else {
@@ -529,7 +522,6 @@ impl<'a> Evaluator<'a> {
         }
         let Some(surface) = surface_diagnostics(
             tool,
-            drill_like,
             effective_diameter_mm,
             if drill_like {
                 None
@@ -835,7 +827,6 @@ fn torque_at(machine: &MachineProfile, rpm: f64, power: f64, peak: f64) -> f64 {
 
 fn surface_diagnostics(
     tool: &ToolProfile,
-    drill_like: bool,
     diameter: f64,
     tooth_feed: Option<f64>,
     point: CutPoint,
@@ -844,34 +835,32 @@ fn surface_diagnostics(
     machine: &MachineProfile,
 ) -> Option<serde_json::Value> {
     let mut result = serde_json::Map::new();
-    if !drill_like {
-        if let Some(tooth_feed) = tooth_feed {
-            let mark = tooth_feed.powi(2) / (4.0 * diameter);
-            let corner = if tool.ballnose {
-                tool.diameter_mm / 2.0
-            } else {
-                tool.corner_radius_mm.unwrap_or(0.0)
-            };
-            let scallop = if corner > 0.0 && point.woc_mm < 2.0 * corner {
-                Some(
-                    corner
-                        - (corner.powi(2) - (point.woc_mm / 2.0).powi(2))
-                            .max(0.0)
-                            .sqrt(),
-                )
-            } else {
-                None
-            };
-            if !mark.is_finite() || scallop.is_some_and(|value| !value.is_finite()) {
-                return None;
-            }
-            result.insert("feed_mark_height_mm".into(), json!(mark));
-            result.insert("stepover_scallop_height_mm".into(), json!(scallop));
-            result.insert(
-                "max_cusp_height_mm".into(),
-                json!(mark.max(scallop.unwrap_or(0.0))),
-            );
+    if let Some(tooth_feed) = tooth_feed {
+        let mark = tooth_feed.powi(2) / (4.0 * diameter);
+        let corner = if tool.ballnose {
+            tool.diameter_mm / 2.0
+        } else {
+            tool.corner_radius_mm.unwrap_or(0.0)
+        };
+        let scallop = if corner > 0.0 && point.woc_mm < 2.0 * corner {
+            Some(
+                corner
+                    - (corner.powi(2) - (point.woc_mm / 2.0).powi(2))
+                        .max(0.0)
+                        .sqrt(),
+            )
+        } else {
+            None
+        };
+        if !mark.is_finite() || scallop.is_some_and(|value| !value.is_finite()) {
+            return None;
         }
+        result.insert("feed_mark_height_mm".into(), json!(mark));
+        result.insert("stepover_scallop_height_mm".into(), json!(scallop));
+        result.insert(
+            "max_cusp_height_mm".into(),
+            json!(mark.max(scallop.unwrap_or(0.0))),
+        );
     }
     let exponent = if tool.tool_material.eq_ignore_ascii_case("hss") {
         0.125
@@ -896,13 +885,29 @@ fn surface_diagnostics(
     Some(serde_json::Value::Object(result))
 }
 
-struct Cantilever {
+pub(crate) fn tool_modulus_gpa(tool: &ToolProfile) -> f64 {
+    tool.modulus_gpa.unwrap_or_else(|| {
+        if tool.tool_material.eq_ignore_ascii_case("hss") {
+            186.0
+        } else {
+            517.0
+        }
+    })
+}
+
+pub(crate) fn chip_thickness_power_factor(mean_chip: f64, exponent: f64) -> f64 {
+    (REFERENCE_CHIP_THICKNESS_MM / mean_chip.max(MIN_KIENZLE_CHIP_THICKNESS_MM))
+        .powf(exponent)
+        .max(1.0)
+}
+
+pub(crate) struct Cantilever {
     length: f64,
     segments: [(f64, f64, f64); 3],
     sections: [(f64, f64); 3],
 }
 impl Cantilever {
-    fn new(tool: &ToolProfile) -> Self {
+    pub(crate) fn new(tool: &ToolProfile) -> Self {
         let length = tool.stickout_mm;
         let fluted = length.min(tool.flute_length_mm.filter(|v| *v != 0.0).unwrap_or(length));
         let shoulder = length.min(
@@ -935,7 +940,7 @@ impl Cantilever {
             ],
         }
     }
-    fn compliance(&self, load_from_tip: f64) -> f64 {
+    pub(crate) fn compliance(&self, load_from_tip: f64) -> f64 {
         let load = self.length - load_from_tip.clamp(0.0, self.length);
         let times = load * self.length;
         let plus = load + self.length;
@@ -1312,12 +1317,13 @@ fn amoeba(
         if fx[hi] < fx[lo] {
             update(-2.0, &mut simplex, &mut fx, evaluator);
         } else if fx[hi] >= fx[nhi] && !update(0.5, &mut simplex, &mut fx, evaluator) {
-            for row in 0..=dimension {
+            let lowest = simplex[lo].clone();
+            for (row, vertex) in simplex.iter_mut().enumerate() {
                 if row != lo {
-                    for col in 0..dimension {
-                        simplex[row][col] = (simplex[lo][col] + simplex[row][col]) / 2.0;
+                    for (anchor, value) in lowest.iter().zip(vertex.iter_mut()) {
+                        *value = (anchor + *value) / 2.0;
                     }
-                    fx[row] = objective(&simplex[row], evaluator);
+                    fx[row] = objective(vertex, evaluator);
                 }
             }
         }

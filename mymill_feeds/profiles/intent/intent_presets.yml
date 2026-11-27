@@ -1,0 +1,14 @@
+# Preset windows are fractions of the original ranges.
+conservative:
+  speed_window: {"minimum": 0.0, "maximum": 0.3}
+  chipload_window: {"minimum": 0.0, "maximum": 0.3}
+  engagement_window: {"minimum": 0.0, "maximum": 0.6}
+  deflection_scale: 0.5
+  spindle_power_fraction: 0.6
+normal:
+  deflection_scale: 1.0
+aggressive:
+  speed_window: {"minimum": 0.7, "maximum": 1.0}
+  chipload_window: {"minimum": 0.7, "maximum": 1.0}
+  deflection_scale: 1.5
+  spindle_power_fraction: 0.9

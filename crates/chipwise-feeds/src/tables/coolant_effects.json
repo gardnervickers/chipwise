@@ -1,0 +1,88 @@
+{
+  "default_scales": [1.0, 1.0],
+  "tool_materials": {
+    "carbide": ["carbide", "solid_carbide", "cemented_carbide"],
+    "hss": ["hss", "high_speed_steel", "cobalt", "cobalt_hss", "hss_co", "m35", "m42"]
+  },
+  "families": {
+    "aluminum": {
+      "names": ["aluminum", "aluminium", "aluminum_cast_high_silicon", "aluminum_6061", "aluminum_7075"],
+      "recommended": "air",
+      "tools": {
+        "carbide": { "mist": [1.0, 1.0], "air": [0.9, 1.0], "off": [0.7, 0.9] },
+        "hss": { "mist": [0.95, 1.0], "air": [0.8, 0.95], "off": [0.55, 0.8] }
+      },
+      "notes": {
+        "off": { "severity": "note", "text": "Aluminum chips can weld to the edge or be cut again. Use air blast to clear chips or mist for added lubrication." }
+      }
+    },
+    "titanium": {
+      "names": ["titanium", "ti_6al_4v", "titanium_grade_5", "ti6al4v"],
+      "recommended": "flood",
+      "tools": {
+        "carbide": { "mist": [0.8, 0.95], "air": [0.6, 0.85], "off": [0.5, 0.8] },
+        "hss": { "mist": [0.65, 0.9], "air": [0.45, 0.8], "off": [0.35, 0.75] }
+      },
+      "notes": {
+        "mist": { "severity": "note", "text": "Flood is preferred for titanium because mist may carry away less heat." },
+        "air": { "severity": "warning", "text": "Dry titanium cutting is not recommended. Air clears chips but removes less heat than flood." },
+        "off": { "severity": "warning", "text": "Dry titanium cutting is not recommended. Heat concentrates at the cutting edge. Use flood where the cutter and process allow it." }
+      }
+    },
+    "plastics": {
+      "names": ["acetal", "delrin", "pom", "plastics", "engineering_plastics", "machinable_wax"],
+      "recommended": "air",
+      "tools": {
+        "carbide": { "mist": [1.0, 1.0], "air": [1.0, 1.0], "off": [0.85, 1.0] },
+        "hss": { "mist": [1.0, 1.0], "air": [1.0, 1.0], "off": [0.8, 0.95] }
+      },
+      "notes": {
+        "flood": { "severity": "none", "text": "Air clears warm chips from acetal. Compatible flood coolant is also suitable." },
+        "off": { "severity": "note", "text": "Air blast helps remove warm chips before they melt onto the cutter or part." }
+      }
+    },
+    "cast_iron": {
+      "names": ["cast_iron", "gray_cast_iron", "grey_cast_iron"],
+      "recommended": "off",
+      "tools": {
+        "carbide": { "mist": [1.0, 1.0], "air": [1.0, 1.0], "off": [1.0, 1.0] },
+        "hss": { "mist": [1.0, 1.0], "air": [0.95, 1.0], "off": [0.9, 1.0] }
+      },
+      "notes": {
+        "off": { "severity": "note", "text": "Dry cutting is normal for cast iron. Capture the dust at the source." },
+        "air": { "severity": "note", "text": "Use dust extraction because air blast can spread cast iron dust." }
+      }
+    },
+    "steel": {
+      "names": ["steel", "carbon_steel", "alloy_steel", "low_carbon_steel", "a36_hot_rolled", "steel_1018", "steel_4140"],
+      "recommended": "flood",
+      "tools": {
+        "carbide": { "mist": [0.95, 1.0], "air": [0.85, 0.95], "off": [0.8, 0.9] },
+        "hss": { "mist": [0.85, 0.95], "air": [0.7, 0.9], "off": [0.55, 0.8] }
+      },
+      "notes": {
+        "off": { "severity": "note", "text": "Dry steel cutting concentrates heat at the edge. Follow cutter guidance for wet or dry conditions." }
+      }
+    },
+    "stainless_steel": {
+      "names": ["stainless", "stainless_steel", "stainless_304", "stainless_316"],
+      "recommended": "flood",
+      "tools": {
+        "carbide": { "mist": [0.85, 1.0], "air": [0.7, 0.95], "off": [0.65, 0.9] },
+        "hss": { "mist": [0.75, 0.95], "air": [0.55, 0.9], "off": [0.45, 0.85] }
+      },
+      "notes": {
+        "off": { "severity": "note", "text": "Heat and rubbing can work-harden stainless steel. Keep the cutting edge engaged and follow the cutter's coolant recommendation." }
+      }
+    },
+    "brass": {
+      "names": ["brass", "free_machining_brass"],
+      "recommended": "air",
+      "tools": {
+        "carbide": { "mist": [1.0, 1.0], "air": [1.0, 1.0], "off": [1.0, 1.0] },
+        "hss": { "mist": [1.0, 1.0], "air": [1.0, 1.0], "off": [0.9, 1.0] }
+      },
+      "notes": {}
+    }
+  }
+}
