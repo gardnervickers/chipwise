@@ -7,8 +7,9 @@ import pytest
 import yaml
 
 
-PROFILES = Path(__file__).resolve().parent
-TABLES = PROFILES.parents[2] / "crates/chipwise-feeds/src/tables"
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = ROOT / "mymill_feeds/profiles/intent"
+TABLES = ROOT / "crates/chipwise-feeds/src/tables"
 
 
 @pytest.mark.parametrize("table", ["intent_presets", "coolant_effects"])
