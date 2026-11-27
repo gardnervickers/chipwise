@@ -1,0 +1,20 @@
+name: bt30-carousel-vmc
+description: Representative compact BT30 vertical machining center with a 20-position carousel.
+min_rpm: 100
+max_rpm: 12000
+peak_torque_rpm: 3500
+max_feed_mm_min: 12000
+spindle_power_kw: 7.5
+travel: {x: 500, y: 350, z: 400}
+max_rapid_mm_min: 24000
+tool_changer:
+  kind: carousel
+  capacity: 20
+  tool_change_time_s: 5
+spindle_taper: BT30
+max_tool_length: 200
+max_tool_diameter: 80
+coolant: [flood, air]
+controller: linuxcnc
+default_post: linuxcnc
+work_offsets: [G54, G55, G56, G57, G58, G59]

@@ -1,0 +1,176 @@
+{
+  "name": "Sample shop tool library",
+  "version": 1,
+  "data": [
+    {
+      "type": "flat end mill",
+      "guid": "5894fc56-b3e6-4461-b515-7d25995401fd",
+      "description": "6 mm 3-flute carbide end mill",
+      "product-id": "AL3-060",
+      "vendor": "Sample Tool Co.",
+      "BMC": "carbide",
+      "GRADE": "Mill Generic",
+      "coating": "ZrN",
+      "geometry": {
+        "DC": 6,
+        "NOF": 3,
+        "LCF": 16,
+        "LB": 24,
+        "OAL": 57,
+        "SFDM": 6,
+        "neck-diameter": 5.7,
+        "neck-length": 4,
+        "RE": 0,
+        "TA": 0,
+        "helix-angle": 35,
+        "assemblyGaugeLength": 53
+      },
+      "holder": {
+        "type": "holder",
+        "guid": "5a704940-fa9a-493f-9f07-378972de989c",
+        "description": "BT30 ER16 collet chuck",
+        "unit": "millimeters",
+        "spindle-taper": "BT30",
+        "gaugeLength": 29,
+        "segments": [
+          {"height": 5, "lower-diameter": 25, "upper-diameter": 30},
+          {"height": 8, "lower-diameter": 30, "upper-diameter": 30},
+          {"height": 16, "lower-diameter": 38, "upper-diameter": 45}
+        ]
+      },
+      "post-process": {"number": 22, "length-offset": 22, "diameter-offset": 22},
+      "start-values": {
+        "presets": [
+          {
+            "name": "Aluminum roughing",
+            "guid": "9150559a-b86a-4a77-bd79-3e2bd3a0756b",
+            "n": 10500,
+            "v_f": 1008,
+            "f_z": 0.032,
+            "tool-coolant": "mist"
+          }
+        ]
+      },
+      "unit": "millimeters"
+    },
+    {
+      "type": "drill",
+      "guid": "dfa96858-c952-4cf0-a76a-f84413349f73",
+      "description": "1/4 in 118° HSS jobber drill",
+      "product-id": "HSS-JD250",
+      "vendor": "Sample Tool Co.",
+      "BMC": "hss",
+      "GRADE": "Mill Generic",
+      "geometry": {
+        "DC": 0.25,
+        "NOF": 2,
+        "LCF": 1.75,
+        "LB": 2,
+        "OAL": 3.5,
+        "SFDM": 0.25,
+        "SIG": 118,
+        "assemblyGaugeLength": 3.141732283464567
+      },
+      "holder": {
+        "type": "holder",
+        "guid": "dd88df77-c2a7-402c-8329-27522ca8bac9",
+        "description": "BT30 ER16 collet chuck",
+        "unit": "millimeters",
+        "spindle-taper": "BT30",
+        "gaugeLength": 29,
+        "segments": [
+          {"height": 5, "lower-diameter": 25, "upper-diameter": 30},
+          {"height": 8, "lower-diameter": 30, "upper-diameter": 30},
+          {"height": 16, "lower-diameter": 38, "upper-diameter": 45}
+        ]
+      },
+      "post-process": {"number": 6, "length-offset": 6, "diameter-offset": 6},
+      "start-values": {
+        "presets": [
+          {
+            "name": "Mild steel",
+            "guid": "9b4cd057-c2a4-4798-b52c-337c16c14c5f",
+            "n": 1250,
+            "f_n": 0.005,
+            "v_f": 6.25,
+            "v_f_plunge": 6.25,
+            "tool-coolant": "flood",
+            "expressions": {"tool_feedPlunge": "6.25 in/min"}
+          }
+        ]
+      },
+      "unit": "inches"
+    },
+    {
+      "type": "tap left hand",
+      "guid": "69d30acb-6abb-4b73-95d5-72873a0de3f3",
+      "description": "M6 × 1 left-hand HSS spiral flute tap",
+      "product-id": "LH-060-100",
+      "vendor": "Sample Tool Co.",
+      "BMC": "high speed steel",
+      "geometry": {
+        "DC": 6,
+        "NOF": 3,
+        "LCF": 14,
+        "LB": 35,
+        "OAL": 63,
+        "SFDM": 6,
+        "thread-size": "M6",
+        "thread-pitch": 1,
+        "helix-angle": 40
+      },
+      "post-process": {"number": 31},
+      "unit": "millimeters"
+    },
+    {
+      "type": "engrave/chamfer mill",
+      "guid": "f4831ada-4f29-4416-ada0-d7e0b30b1a51",
+      "description": "10 mm 90° chamfer mill",
+      "product-id": "CH10-90",
+      "vendor": "Sample Tool Co.",
+      "BMC": "carbide",
+      "geometry": {
+        "DC": 10,
+        "NOF": 4,
+        "LCF": 5,
+        "LB": 21,
+        "OAL": 50,
+        "SFDM": 10,
+        "TA": 45,
+        "tip-diameter": 0.5
+      },
+      "post-process": {"number": 21},
+      "unit": "millimeters"
+    },
+    {
+      "type": "face mill",
+      "guid": "5ba79f3d-30f2-4a3a-9fde-0222681c8638",
+      "description": "50 mm face mill with APKT1604 inserts",
+      "product-id": "400R-50-22",
+      "vendor": "Sample Tool Co.",
+      "BMC": "carbide",
+      "GRADE": "Mill Generic",
+      "geometry": {
+        "DC": 50,
+        "NOF": 4,
+        "LCF": 12,
+        "LB": 48,
+        "OAL": 96,
+        "SFDM": 50,
+        "RE": 0.7874,
+        "TA": 11,
+        "TP": 0
+      },
+      "post-process": {"number": 14},
+      "unit": "millimeters"
+    },
+    {
+      "type": "waterjet",
+      "guid": "199de32e-4d14-426a-a70d-4f1382a69bf8",
+      "description": "Waterjet head",
+      "geometry": {"kerf-width": 1.1},
+      "post-process": {"number": 90},
+      "unit": "millimeters"
+    }
+  ]
+}
