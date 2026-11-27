@@ -1,11 +1,14 @@
 //! Display geometry derived from the same STEP mesh and work frames as the planner.
 
 use base64::Engine;
-use camlib::motion::{Curve, MoveKind, Vec3};
+use camlib::motion::{Curve, Motion, MoveKind, Vec3};
 use chipwise_cam::{Bounds, Part, Planned};
-use serde::de::DeserializeOwned;
+use serde::{Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    io::{self, Write},
+};
 
 use crate::presentation::rounded;
 
@@ -348,14 +351,8 @@ fn incident_faces(incidence: &Incidence, polyline: &[Vec3]) -> Vec<usize> {
         .collect()
 }
 
-pub(crate) fn toolpaths(
-    planned: &Planned,
-    snapshot: &Value,
-    ops: Option<&str>,
-    lines: Option<&BTreeMap<String, Vec<Option<u64>>>>,
-) -> Result<Value, String> {
-    let selected = ops
-        .filter(|raw| !raw.is_empty())
+pub(crate) fn toolpath_selection(ops: Option<&str>) -> Result<Option<BTreeSet<u64>>, &'static str> {
+    ops.filter(|raw| !raw.is_empty())
         .map(|raw| {
             raw.split(',')
                 .map(|number| {
@@ -365,105 +362,175 @@ pub(crate) fn toolpaths(
                 })
                 .collect::<Result<BTreeSet<_>, _>>()
         })
-        .transpose()?;
-    let display = Frame::from_setup(display_setup(planned)?)?;
-    let mut result = Vec::new();
-    for setup in values(&snapshot["setups"]) {
+        .transpose()
+}
+
+pub(crate) fn write_toolpaths(
+    mut writer: impl Write,
+    planned: &Planned,
+    setups: &[(String, Vec<String>)],
+    lines: Option<&BTreeMap<String, Vec<Option<u64>>>>,
+) -> io::Result<()> {
+    let display = display_setup(planned)
+        .and_then(Frame::from_setup)
+        .map_err(io::Error::other)?;
+    writer.write_all(br#"{"ops":["#)?;
+    let mut separator = b"".as_slice();
+    for (setup, operations) in setups {
         let Some(program) = planned
             .programs
             .iter()
-            .find(|program| setup["id"] == program.setup)
+            .find(|program| *setup == program.setup)
         else {
             continue;
         };
         let engine_setup = values(&planned.plan["setups"])
             .iter()
             .find(|entry| entry["id"] == program.setup)
-            .ok_or("program setup not found")?;
-        let work = Frame::from_setup(engine_setup)?;
-        let point = |position| display.work(work.model(position));
-        let tool_axis = display.direction(work.rows[2]);
-        for op in values(&setup["ops"]) {
-            let id = op["id"].as_str().ok_or("operation has no ID")?;
-            if selected
-                .as_ref()
-                .is_some_and(|numbers| op["n"].as_u64().is_none_or(|n| !numbers.contains(&n)))
-            {
-                continue;
-            }
-            let mut encoded = Vec::new();
-            let mut kinds = Vec::new();
-            let mut line_map = Vec::new();
-            let mut playback = Vec::new();
-            if let Some(range) = program.operations.iter().find(|range| range.id == id) {
-                let motions = program
+            .ok_or_else(|| io::Error::other("program setup not found"))?;
+        let work = Frame::from_setup(engine_setup).map_err(io::Error::other)?;
+        let detail = display_detail(program.motions.len());
+        for id in operations {
+            let motions = match program.operations.iter().find(|range| range.id == *id) {
+                Some(range) => program
                     .motions
                     .get(range.start as usize..range.end as usize)
-                    .ok_or("operation motion range outside program")?;
-                let op_lines = lines.and_then(|lines| lines.get(id));
-                for (index, motion) in motions.iter().enumerate() {
-                    let line = op_lines.and_then(|map| map.get(index)).copied().flatten();
-                    let kind = match motion.kind {
-                        MoveKind::Rapid | MoveKind::Shift => "rapid",
-                        MoveKind::Lead | MoveKind::Link | MoveKind::Retract => "lead",
-                        MoveKind::Plunge => "plunge",
-                        _ => "cut",
-                    };
-                    let parts = display_parts(&motion.curve);
-                    let mut movement =
-                        json!({"segments":parts, "feed":motion.feed_mm_min, "tool":motion.tool});
-                    if let Curve::Arc {
-                        center,
-                        plane,
-                        sweep_rad,
-                        ..
-                    }
-                    | Curve::Helix {
-                        center,
-                        plane,
-                        sweep_rad,
-                        ..
-                    } = &motion.curve
-                    {
-                        let axis = plane.axes()[2];
-                        movement["arc"] = json!({
-                            "center":point(*center),
-                            "normal":display.direction(work.rows[axis]),
-                            "sweep":sweep_rad,
-                        });
-                    }
-                    playback.push(movement);
-                    let mut start = point(motion.curve.start());
-                    let prepared = if parts > 1 {
-                        Some(motion.curve.prepare(0.09)?)
-                    } else {
-                        None
-                    };
-                    for part in 1..=parts {
-                        let next = match &prepared {
-                            Some(curve) => curve.position(part as f64 / parts as f64)?,
-                            None => motion.curve.end(),
-                        };
-                        let end = point(next);
-                        for coordinate in start.into_iter().chain(end) {
-                            encoded.extend_from_slice(&(coordinate as f32).to_le_bytes());
-                        }
-                        kinds.push(kind);
-                        line_map.push(line);
-                        start = end;
-                    }
-                }
-            }
-            result.push(json!({
-                "id":id, "segments":base64::engine::general_purpose::STANDARD.encode(encoded),
-                "kinds":kinds, "lineMap":line_map, "motions":playback, "toolAxis":tool_axis,
-            }));
+                    .ok_or_else(|| io::Error::other("operation motion range outside program"))?,
+                None => &[],
+            };
+            let op_lines = lines.and_then(|lines| lines.get(id)).map(Vec::as_slice);
+            writer.write_all(separator)?;
+            write_display_operation(&mut writer, id, motions, op_lines, detail, display, work)?;
+            separator = b",";
         }
     }
-    Ok(json!({"ops": result}))
+    writer.write_all(b"]}")
 }
 
-fn display_parts(curve: &Curve) -> usize {
+#[derive(Serialize)]
+struct PlaybackMotion<'a> {
+    segments: usize,
+    feed: Option<f64>,
+    tool: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arc: Option<PlaybackArc>,
+}
+
+#[derive(Serialize)]
+struct PlaybackArc {
+    center: Vec3,
+    normal: Vec3,
+    sweep: f64,
+}
+
+fn write_display_operation(
+    writer: &mut impl Write,
+    id: &str,
+    motions: &[Motion],
+    lines: Option<&[Option<u64>]>,
+    detail: usize,
+    display: Frame,
+    work: Frame,
+) -> io::Result<()> {
+    let point = |position| display.work(work.model(position));
+    let counts = motions
+        .iter()
+        .map(|motion| display_parts(&motion.curve, detail))
+        .collect::<Vec<_>>();
+    let strokes = || motions.iter().zip(counts.iter().copied());
+
+    writer.write_all(br#"{"id":"#)?;
+    serde_json::to_writer(&mut *writer, id)?;
+    writer.write_all(br#","segments":""#)?;
+    let base64 = base64::engine::general_purpose::STANDARD;
+    for (motion, parts) in strokes() {
+        let mut start = point(motion.curve.start());
+        let prepared = if parts > 1 {
+            Some(motion.curve.prepare(0.09).map_err(io::Error::other)?)
+        } else {
+            None
+        };
+        for part in 1..=parts {
+            let next = match &prepared {
+                Some(curve) if part < parts => curve
+                    .position(part as f64 / parts as f64)
+                    .map_err(io::Error::other)?,
+                _ => motion.curve.end(),
+            };
+            let end = point(next);
+            // Each line is exactly 24 bytes, so independent Base64 encoding
+            // introduces no padding between consecutive lines.
+            let mut raw = [0; 24];
+            for (slot, coordinate) in raw.chunks_exact_mut(4).zip(start.into_iter().chain(end)) {
+                slot.copy_from_slice(&(coordinate as f32).to_le_bytes());
+            }
+            let mut encoded = [0; 32];
+            base64
+                .encode_slice(raw, &mut encoded)
+                .expect("24 bytes encode to 32 Base64 bytes");
+            writer.write_all(&encoded)?;
+            start = end;
+        }
+    }
+    writer.write_all(br#"","kinds":"#)?;
+    serde_json::Serializer::new(&mut *writer).collect_seq(strokes().flat_map(
+        |(motion, parts)| {
+            let kind = match motion.kind {
+                MoveKind::Rapid | MoveKind::Shift => "rapid",
+                MoveKind::Lead | MoveKind::Link | MoveKind::Retract => "lead",
+                MoveKind::Plunge => "plunge",
+                _ => "cut",
+            };
+            std::iter::repeat_n(kind, parts)
+        },
+    ))?;
+    writer.write_all(br#","lineMap":"#)?;
+    serde_json::Serializer::new(&mut *writer).collect_seq(counts.iter().enumerate().flat_map(
+        |(index, &parts)| {
+            let line = lines.and_then(|map| map.get(index)).copied().flatten();
+            std::iter::repeat_n(line, parts)
+        },
+    ))?;
+    writer.write_all(br#","motions":"#)?;
+    serde_json::Serializer::new(&mut *writer).collect_seq(strokes().map(|(motion, parts)| {
+        let arc = match &motion.curve {
+            Curve::Arc {
+                center,
+                plane,
+                sweep_rad,
+                ..
+            }
+            | Curve::Helix {
+                center,
+                plane,
+                sweep_rad,
+                ..
+            } => Some(PlaybackArc {
+                center: point(*center),
+                normal: display.direction(work.rows[plane.axes()[2]]),
+                sweep: *sweep_rad,
+            }),
+            Curve::Line { .. } => None,
+        };
+        PlaybackMotion {
+            segments: parts,
+            feed: motion.feed_mm_min,
+            tool: &motion.tool,
+            arc,
+        }
+    }))?;
+    writer.write_all(br#","toolAxis":"#)?;
+    serde_json::to_writer(&mut *writer, &display.direction(work.rows[2]))?;
+    writer.write_all(b"}")
+}
+
+fn display_detail(motions: usize) -> usize {
+    // A display budget per setup for the extra chords of arcs and helices.
+    // Linear moves and the analytic playback records are retained at any size.
+    (100_000 / motions.max(1)).max(1)
+}
+
+fn display_parts(curve: &Curve, detail: usize) -> usize {
     match curve {
         Curve::Line { .. } => 1,
         Curve::Arc {
@@ -482,12 +549,111 @@ fn display_parts(curve: &Curve) -> usize {
         } => {
             let [u, v, _] = plane.axes();
             let radius = (start[u] - center[u]).hypot(start[v] - center[v]);
-            let span = 2. * (1. - (0.05 / radius).min(1.)).acos();
-            // Bound both visible chord error and the work for exceptionally large arcs.
-            (sweep_rad.abs() / span.min(std::f64::consts::FRAC_PI_8))
-                .ceil()
-                .clamp(1., 4096.) as usize
+            let chords = |tolerance: f64, max_angle: f64| {
+                let span = 2. * (1. - (tolerance / radius).min(1.)).acos();
+                (sweep_rad.abs() / span.min(max_angle))
+                    .ceil()
+                    .clamp(1., 4096.) as usize
+            };
+            let fine = chords(0.05, std::f64::consts::FRAC_PI_8);
+            if fine <= detail {
+                return fine;
+            }
+            let coarse = chords(0.25, std::f64::consts::FRAC_PI_2);
+            fine.min(detail.max(coarse))
         }
+    }
+}
+
+#[cfg(test)]
+mod toolpath_tests {
+    use super::*;
+    use camlib::motion::Plane;
+
+    #[test]
+    fn dense_geometry_reduces_chords_and_preserves_motion_playback() {
+        let frame = Frame {
+            origin: [0.; 3],
+            rows: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        };
+        let arc = Curve::Helix {
+            start: [10., 0., 0.],
+            end: [-10., 0., -2.],
+            center: [0.; 3],
+            plane: Plane::Xy,
+            sweep_rad: std::f64::consts::PI,
+        };
+        let detail = display_detail(456_000);
+        let parts = display_parts(&arc, detail);
+        assert!(parts < display_parts(&arc, display_detail(2)));
+        assert!(10. * (1. - (std::f64::consts::PI / (2. * parts as f64)).cos()) <= 0.25);
+        let motions = [
+            Motion {
+                id: 1,
+                operation: "adaptive".into(),
+                tool: "T1".into(),
+                kind: MoveKind::Cut,
+                curve: arc,
+                feed_mm_min: Some(750.),
+            },
+            Motion {
+                id: 2,
+                operation: "adaptive".into(),
+                tool: "T1".into(),
+                kind: MoveKind::Rapid,
+                curve: Curve::Line {
+                    start: [-10., 0., -2.],
+                    end: [-10., 0., 5.],
+                },
+                feed_mm_min: None,
+            },
+        ];
+        let mut bytes = Vec::new();
+        write_display_operation(
+            &mut bytes,
+            "adaptive",
+            &motions,
+            Some(&[Some(77), None]),
+            detail,
+            frame,
+            frame,
+        )
+        .unwrap();
+        let op: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(op["id"], "adaptive");
+        assert_eq!(op["toolAxis"], json!([0., 0., 1.]));
+        let kinds = op["kinds"].as_array().unwrap();
+        assert_eq!(kinds.len(), parts + 1);
+        assert_eq!(kinds[parts], "rapid");
+        let lines = op["lineMap"].as_array().unwrap();
+        assert_eq!(lines.len(), parts + 1);
+        assert!(lines[..parts].iter().all(|line| *line == 77));
+        assert_eq!(lines[parts], Value::Null);
+        let playback = op["motions"].as_array().unwrap();
+        assert_eq!(playback.len(), motions.len());
+        assert_eq!(playback[0]["segments"], parts);
+        assert_eq!(playback[0]["feed"], 750.);
+        assert_eq!(playback[0]["tool"], "T1");
+        assert_eq!(playback[0]["arc"]["normal"], json!([0., 0., 1.]));
+        assert_eq!(playback[0]["arc"]["sweep"], std::f64::consts::PI);
+        assert_eq!(
+            playback[1],
+            json!({"segments": 1, "feed": null, "tool": "T1"})
+        );
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(op["segments"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(raw.len(), (parts + 1) * 24);
+        let position = |offset: usize| {
+            std::array::from_fn(|i| {
+                let axis = offset + i * 4;
+                f32::from_le_bytes(raw[axis..axis + 4].try_into().unwrap())
+            })
+        };
+        assert_eq!(position(0), [10., 0., 0.]);
+        assert_eq!(position(parts * 24 - 12), [-10., 0., -2.]);
+        assert_eq!(position(parts * 24), [-10., 0., -2.]);
+        assert_eq!(position(parts * 24 + 12), [-10., 0., 5.]);
     }
 }
 
@@ -495,11 +661,12 @@ fn display_parts(curve: &Curve) -> usize {
 pub(crate) fn display_move_index(planned: &Planned, setup: &str, motion: u64) -> Option<usize> {
     let mut index = 0;
     for program in &planned.programs {
+        let detail = display_detail(program.motions.len());
         for item in &program.motions {
             if program.setup == setup && item.id == motion {
                 return Some(index);
             }
-            index += display_parts(&item.curve);
+            index += display_parts(&item.curve, detail);
         }
     }
     None

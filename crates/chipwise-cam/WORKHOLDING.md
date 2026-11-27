@@ -4,7 +4,7 @@ Use the job's `fixtures` object to configure vise jaws, clamps, and protected re
 
 ```json
 {
-  "vise": {"gripDepth": 6, "jawWidth": 150, "axis": "X", "jawThickness": 15},
+  "vise": {"gripDepth": 6, "jawWidth": 150, "axis": "X", "jawThickness": 15, "clearance": 1},
   "items": [
     {"id": "C1", "kind": "clamp", "center": [0, -40], "size": [25, 15], "height": 20},
     {"id": "datum", "kind": "keepout", "corner": "-X-Y", "size": [20, 20], "depth": "all"}
@@ -16,7 +16,7 @@ Coordinates and dimensions are in millimeters in the active setup's work frame. 
 
 A setup marked `fixture: "vise"` uses a default grip of max(6 mm, 15% of its stock height), 150 mm jaws along X, and 15 mm jaw thickness. Authored dimensions override those defaults. Use `gripDepth: 0` to plan without jaw geometry or the side-depth limit. Setup choices `clamp` and `none` also omit the vise. A legacy job-wide vise applies when a setup has no fixture selection.
 
-Camlib restricts cutter motion below each applicable box's top. Facing and roughing widen the planning footprint to account for the shank or holder when it can reach the fixture at the operation's floor. Protected hole footprints are deferred individually, with a note and a `skippedFeatures` record in the operation outcome. A hole group runs its remaining centers, and a thread waits when its pilot is deferred. The solid fixture sweep checks the flute, neck, shank, and holder against the finite boxes. The automatic clearance and retract allowance is 5 mm above the tallest fixture. The vise uses two jaw prisms outside the stock. Side cutting stops at least 0.03 mm above the jaw top to clear the closed surface and account for post tolerance. Drills and bores inside the blank remain subject to the solid fixture sweep. The effective fields and their sources are in `operations[].calculated.fixtureParams`.
+Camlib restricts cutter motion below each applicable box's top. Facing and roughing widen the planning footprint to account for the shank or holder when it can reach the fixture at the operation's floor. Protected hole footprints are deferred individually, with a note and a `skippedFeatures` record in the operation outcome. A hole group runs its remaining centers, and a thread waits when its pilot is deferred. The solid fixture sweep checks the flute, neck, shank, and holder against the finite boxes. The automatic clearance and retract allowance is 5 mm above the tallest fixture. The vise uses two jaw prisms outside the stock. Side cutting stops at the jaw top plus the job’s `clearance` in millimetres, which defaults to 1 mm. A 0.03 mm minimum clears the closed jaw surface and accounts for post tolerance. An operation may use a shallower Floor Z. Drills and bores inside the blank remain subject to the solid fixture sweep. The effective fields and their sources are in `operations[].calculated.fixtureParams`.
 
 Each setup simulates material removal, checks rapid and noncutting tool contact against evolving stock, and compares the remaining stock with the finished mesh for gouges and leftover material. Noncutting contact with the part is covered where the simulated stock encloses the finished part. The target comparison represents upper surfaces and has limited coverage for undercuts. A 180° flip puts previously removed pockets underneath the stock. A single upper height per XY cell cannot represent those voids or restore their contact evidence, so each setup starts from its configured envelope. The job includes a warning when it uses multiple envelopes.
 

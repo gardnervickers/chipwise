@@ -1,0 +1,587 @@
+diff --git a/src/finishing.rs b/src/finishing.rs
+--- a/src/finishing.rs
++++ b/src/finishing.rs
+@@ -127,6 +127,9 @@
+     pub path_error_mm: f64,
+     pub safety_margin_mm: f64,
+     pub entry_air_gap_mm: f64,
++    /// Ramp along the proven finish path if solid stock blocks vertical entry.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    pub ramp_entry: bool,
+     pub feed_mm_min: f64,
+     pub plunge_mm_min: f64,
+     pub tolerance_mm: f64,
+@@ -346,6 +349,7 @@
+             path_error_mm: self.path_error_mm,
+             safety_margin_mm: self.safety_margin_mm,
+             entry_air_gap_mm: self.entry_air_gap_mm,
++            ramp_entry: self.ramp_entry,
+             feed_mm_min: self.feed_mm_min,
+             plunge_mm_min: self.plunge_mm_min,
+             tolerance_mm: self.tolerance_mm,
+@@ -370,6 +374,8 @@
+     pub rows: usize,
+     pub row_pitch_mm: f64,
+     pub rows_completed: usize,
++    #[serde(skip_serializing_if = "crate::profiles::no_skipped_entries")]
++    pub skipped_entries: usize,
+     pub cut_segments: usize,
+     pub adaptive_splits: usize,
+     pub compacted_vertices: usize,
+@@ -396,6 +402,7 @@
+     Lift,
+     Approach,
+     Entry,
++    EntryRamp,
+     Lead,
+     Cut,
+     Exit,
+@@ -502,9 +509,10 @@
+     /// Current pass, lifted onto the surface; `cursor` is the next chord.
+     vertices: Vec<Vec3>,
+     cursor: usize,
+-    /// XY polylines of a non-raster pattern (entered by a vertical plunge).
++    /// XY polylines of a non-raster pattern.
+     passes: Vec<Pass>,
+     transition: Vec<(Vec3, MoveKind)>,
++    entry_ramp: std::vec::IntoIter<Vec3>,
+     prepared_segment: Option<(Segment, Option<f64>)>,
+     phase: Phase,
+     next_id: u64,
+@@ -1022,6 +1030,7 @@
+             rows,
+             row_pitch_mm: pitch,
+             rows_completed: 0,
++            skipped_entries: 0,
+             cut_segments: 0,
+             adaptive_splits: 0,
+             compacted_vertices: 0,
+@@ -1071,6 +1080,7 @@
+             cursor: 0,
+             passes,
+             transition: vec![],
++            entry_ramp: Vec::new().into_iter(),
+             prepared_segment: None,
+             phase: Phase::Lift,
+             next_id: first_id,
+@@ -1337,9 +1347,8 @@
+         self.report.work = work;
+         Ok(())
+     }
+-    /// A pattern pass is entered and left vertically. Above a contact the
+-    /// cutter only moves away from the protected solid, which is extruded
+-    /// downward, so those vertical moves need no further clearance proof.
++    /// Prepare a pass on the contact surface. An entry into uncleared stock
++    /// can follow a portion of this continuously checked path.
+     fn setup_pass(&mut self, cancel: &impl CancelSignal) -> Result<(), String> {
+         let mut work = self.report.work;
+         let pass = &self.passes[self.row];
+@@ -1648,17 +1657,92 @@
+             feed_mm_min: if kind == MoveKind::Rapid {
+                 None
+             } else {
+-                Some(if kind == MoveKind::Plunge {
+-                    self.op.plunge_mm_min
+-                } else {
+-                    self.op.feed_mm_min
+-                })
++                Some(
++                    if kind == MoveKind::Plunge || matches!(self.phase, Phase::EntryRamp) {
++                        self.op.plunge_mm_min
++                    } else {
++                        self.op.feed_mm_min
++                    },
++                )
+             },
+         };
+         self.position = end;
+         self.next_id += 1;
+         Ok(Some(motion))
+     }
++    fn plan_entry_ramp(
++        &self,
++        stock: &Stock,
++        cancel: &impl CancelSignal,
++    ) -> Result<crate::profiles::EntryRamp<Vec3>, String> {
++        use crate::profiles::EntryRamp;
++        if !self.op.ramp_entry {
++            return Ok(EntryRamp::Clear);
++        }
++        let a = self.air_start;
++        let depth = a[2] - self.tip_offset;
++        let pad = self.radius + 8. * self.op.tolerance_mm;
++        let top = stock.upper_height_in([a[0] - pad, a[1] - pad], [a[0] + pad, a[1] + pad]);
++        if top.is_none_or(|top| top <= depth)
++            || stock.axial_clear(&self.op.tool, [a[0], a[1]], depth)
++        {
++            return Ok(EntryRamp::Clear);
++        }
++
++        // A base chord already clears the entire protected part. Raising
++        // any point of that chord is conservative for tip clearance, and
++        // each resulting move is still swept against stock and fixtures.
++        let mut b = self.start;
++        if a == b {
++            let mut work = self.report.work;
++            let mut cursor = 0;
++            let mut stack = Vec::new();
++            let mut splits = 0;
++            let Some((segment, _)) =
++                self.next_segment(&mut stack, &mut cursor, &mut work, &mut splits, cancel)?
++            else {
++                return Ok(EntryRamp::Omit);
++            };
++            b = segment.b;
++            if !self.clear(a, b, &mut work, cancel)? {
++                b[2] = b[2].max(a[2]) + self.op.path_error_mm;
++                if !self.clear(a, b, &mut work, cancel)? {
++                    return Ok(EntryRamp::Omit);
++                }
++            }
++        }
++        let distance = (b[0] - a[0]).hypot(b[1] - a[1]);
++        if distance <= self.op.tolerance_mm {
++            return Ok(EntryRamp::Omit);
++        }
++        let length = distance.min(8. * self.radius);
++        b = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * (length / distance));
++        b[2] -= self.tip_offset;
++        let top = stock
++            .upper_height_in(
++                [a[0].min(b[0]) - pad, a[1].min(b[1]) - pad],
++                [a[0].max(b[0]) + pad, a[1].max(b[1]) + pad],
++            )
++            .ok_or("3D finish ramp has no stock envelope")?;
++        let height = (top + self.op.tolerance_mm).min(self.position[2]);
++        let lift = height - depth;
++        let rounds = (lift / (2. * length * 3_f64.to_radians().tan()))
++            .ceil()
++            .max(1.) as usize;
++        if rounds > 2_048 {
++            return Ok(EntryRamp::Omit);
++        }
++        let count = rounds * 2;
++        let moves = (1..=count)
++            .map(|i| {
++                let mut end = if i % 2 == 1 { b } else { [a[0], a[1], depth] };
++                end[2] = (end[2] + lift * (1. - i as f64 / count as f64))
++                    .min(self.position[2].max(b[2]));
++                end
++            })
++            .collect();
++        Ok(EntryRamp::Planned(height, moves))
++    }
+     pub fn next_motion_with_stock(
+         &mut self,
+         stock: &Stock,
+@@ -1716,15 +1800,35 @@
+                     result
+                 }
+                 Phase::Entry => {
++                    use crate::profiles::EntryRamp;
++                    let (height, next) = match self.plan_entry_ramp(stock, cancel)? {
++                        EntryRamp::Planned(height, ramp) => {
++                            self.entry_ramp = ramp.into_iter();
++                            (height, Phase::EntryRamp)
++                        }
++                        EntryRamp::Clear => (self.air_start[2] - self.tip_offset, Phase::Lead),
++                        EntryRamp::Omit => {
++                            self.report.skipped_entries += 1;
++                            self.phase = Phase::Rise;
++                            continue;
++                        }
++                    };
+                     let result = self.emit(
+-                        [
+-                            self.air_start[0],
+-                            self.air_start[1],
+-                            self.air_start[2] - self.tip_offset,
+-                        ],
++                        [self.air_start[0], self.air_start[1], height],
+                         MoveKind::Plunge,
+                     )?;
+-                    self.phase = Phase::Lead;
++                    self.phase = next;
++                    result
++                }
++                Phase::EntryRamp => {
++                    let point = self
++                        .entry_ramp
++                        .next()
++                        .ok_or("missing 3D finish ramp move")?;
++                    let result = self.emit(point, MoveKind::Lead)?;
++                    if self.entry_ramp.len() == 0 {
++                        self.phase = Phase::Lead;
++                    }
+                     result
+                 }
+                 Phase::Lead => {
+diff --git a/src/profiles.rs b/src/profiles.rs
+--- a/src/profiles.rs
++++ b/src/profiles.rs
+@@ -56,6 +56,7 @@
+     Lift,
+     Approach,
+     Entry,
++    EntryRamp,
+     LeadIn,
+     Cut,
+     LeadOut,
+@@ -95,6 +96,17 @@
+     /// Ramp: the first pass of each loop descends from this height to its
+     /// depth along the loop (entered at this height).
+     pub ramp_from: Option<f64>,
++    pub entry_radius: Option<f64>,
++    pub skipped_entries: usize,
++    entry_ramp: std::vec::IntoIter<crate::motion::Curve>,
++}
++pub(crate) enum EntryRamp<T> {
++    Clear,
++    Planned(f64, Vec<T>),
++    Omit,
++}
++pub(crate) fn no_skipped_entries(count: &usize) -> bool {
++    *count == 0
+ }
+ type CutMove = (crate::motion::Curve, crate::motion::MoveKind);
+ /// Holding tabs on the tool-center loops: around each center (arc length),
+@@ -343,6 +355,9 @@
+             cut: None,
+             limits: None,
+             ramp_from: None,
++            entry_radius: None,
++            skipped_entries: 0,
++            entry_ramp: Vec::new().into_iter(),
+         }
+     }
+     /// The stretches of a loop at depth z the limits block, as arc-length
+@@ -450,6 +465,91 @@
+     }
+ }
+ impl ProfileMotion {
++    fn plan_entry_ramp(
++        &self,
++        stock: &crate::stock::Stock,
++        depth: f64,
++    ) -> Result<EntryRamp<crate::motion::Curve>, String> {
++        let Some(radius) = self.entry_radius else {
++            return Ok(EntryRamp::Clear);
++        };
++        let [x, y, _] = self.position;
++        let pad = radius + 8. * self.settings.tolerance;
++        let top = stock.upper_height_in([x - pad, y - pad], [x + pad, y + pad]);
++        if top.is_none_or(|top| top <= depth)
++            || stock.axial_clear(&self.settings.tool, [x, y], depth)
++        {
++            return Ok(EntryRamp::Clear);
++        }
++
++        // Use a prefix of the proven tool-center path. Retrace it at constant
++        // ramp angle and return to its start before the actual finish pass.
++        let mut spans = Vec::new();
++        let mut length = 0.;
++        let max_length = 8. * radius;
++        let tolerance = self.settings.tolerance;
++        let mut min = [x, y];
++        let mut max = min;
++        for stroke in &self.loops[self.ring] {
++            let stroke_len = stroke_length(stroke);
++            let span = stroke_len.min(max_length - length);
++            if span <= tolerance {
++                break;
++            }
++            let end = (span / stroke_len).min(1.);
++            let bounds = sub_curve(stroke, 0., end, depth, depth)
++                .prepare(tolerance)?
++                .bounds();
++            for axis in 0..2 {
++                min[axis] = min[axis].min(bounds.min[axis]);
++                max[axis] = max[axis].max(bounds.max[axis]);
++            }
++            spans.push((stroke, end, span));
++            length += span;
++        }
++        if length <= tolerance {
++            return Ok(EntryRamp::Omit);
++        }
++        let top = stock
++            .upper_height_in(min.map(|v| v - pad), max.map(|v| v + pad))
++            .ok_or("finish ramp has no stock envelope")?;
++        let start_z = (top + tolerance).min(self.position[2]);
++        let rounds = ((start_z - depth) / (2. * length * 3_f64.to_radians().tan()))
++            .ceil()
++            .max(1.) as usize;
++        let count = rounds.saturating_mul(spans.len()).saturating_mul(2);
++        if count > 4_096 {
++            // A tiny isolated trace can require thousands of short
++            // reversals from the stock top. Leave it for residual review and
++            // continue with the remaining safe paths in this finish.
++            return Ok(EntryRamp::Omit);
++        }
++        let run = rounds as f64 * 2. * length;
++        let mut moves = Vec::with_capacity(count);
++        let mut walked = 0.;
++        let mut z = start_z;
++        for _ in 0..rounds {
++            let forward = spans
++                .iter()
++                .map(|&(stroke, end, span)| (stroke, 0., end, span));
++            let back = spans
++                .iter()
++                .rev()
++                .map(|&(stroke, end, span)| (stroke, end, 0., span));
++            for (stroke, a, b, span) in forward.chain(back) {
++                walked += span;
++                let next = if moves.len() + 1 == count {
++                    depth
++                } else {
++                    start_z + (depth - start_z) * (walked / run).min(1.)
++                };
++                moves.push(sub_curve(stroke, a, b, z, next));
++                z = next;
++            }
++        }
++        Ok(EntryRamp::Planned(start_z, moves))
++    }
++
+     pub fn next(
+         &mut self,
+         stock: &crate::stock::Stock,
+@@ -521,14 +621,37 @@
+                     MoveKind::Rapid,
+                     Phase::Entry,
+                 ),
+-                Phase::Entry => (
+-                    Curve::Line {
+-                        start: self.position,
+-                        end: lead_point(&self.loops[self.ring], entry_z, s.lead_in, false),
+-                    },
+-                    MoveKind::Plunge,
+-                    Phase::LeadIn,
+-                ),
++                Phase::Entry => {
++                    let (height, next) = match self.plan_entry_ramp(stock, entry_z)? {
++                        EntryRamp::Planned(height, ramp) => {
++                            self.entry_ramp = ramp.into_iter();
++                            (height, Phase::EntryRamp)
++                        }
++                        EntryRamp::Clear => (entry_z, Phase::LeadIn),
++                        EntryRamp::Omit => {
++                            self.skipped_entries += 1;
++                            self.phase = Phase::Rise;
++                            continue;
++                        }
++                    };
++                    (
++                        Curve::Line {
++                            start: self.position,
++                            end: lead_point(&self.loops[self.ring], height, s.lead_in, false),
++                        },
++                        MoveKind::Plunge,
++                        next,
++                    )
++                }
++                Phase::EntryRamp => {
++                    let curve = self.entry_ramp.next().ok_or("missing finish ramp move")?;
++                    let next = if self.entry_ramp.len() == 0 {
++                        Phase::LeadIn
++                    } else {
++                        Phase::EntryRamp
++                    };
++                    (curve, MoveKind::Lead, next)
++                }
+                 Phase::LeadIn => (
+                     Curve::Line {
+                         start: self.position,
+@@ -618,11 +741,13 @@
+                     feed_mm_min: if kind == MoveKind::Rapid {
+                         None
+                     } else {
+-                        Some(if kind == MoveKind::Plunge {
+-                            s.plunge
+-                        } else {
+-                            s.feed
+-                        })
++                        Some(
++                            if kind == MoveKind::Plunge || self.phase == Phase::EntryRamp {
++                                s.plunge
++                            } else {
++                                s.feed
++                            },
++                        )
+                     },
+                 };
+                 self.position = m.curve.end();
+diff --git a/src/stock.rs b/src/stock.rs
+--- a/src/stock.rs
++++ b/src/stock.rs
+@@ -596,6 +596,20 @@
+     pub fn cells(&self) -> &[HeightBounds] {
+         &self.cells
+     }
++    /// Highest possible material in cells intersecting an enclosing XY box.
++    pub(crate) fn upper_height_in(&self, min: [f64; 2], max: [f64; 2]) -> Option<f64> {
++        let rect = self.rect(min, max)?;
++        if self.initial_full_stock || self.heightfield_unproven {
++            return Some(self.spec.max_mm[2]);
++        }
++        (rect.y0..=rect.y1)
++            .flat_map(|row| {
++                self.cells[row * self.nx + rect.x0..=row * self.nx + rect.x1]
++                    .iter()
++                    .map(|cell| cell.upper_mm)
++            })
++            .reduce(f64::max)
++    }
+     pub(crate) fn request_sweep_receipts(&self) {
+         self.receipt_requested.store(true, Ordering::Relaxed);
+     }
+diff --git a/src/trace.rs b/src/trace.rs
+--- a/src/trace.rs
++++ b/src/trace.rs
+@@ -47,6 +47,10 @@
+     /// access through the recess with the complete tool and stock.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub checked_recess: bool,
++    /// Follow the trace back and forth at the entry feed when stock blocks
++    /// a direct descent to cutting height.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    pub ramp_entry: bool,
+     /// Final tool tip Z.
+     pub depth_z_mm: f64,
+     pub stepdown_mm: f64,
+@@ -81,6 +85,8 @@
+     pub depth_passes: usize,
+     pub tip_target_z_mm: f64,
+     pub cut_segments_emitted: usize,
++    #[serde(skip_serializing_if = "crate::profiles::no_skipped_entries")]
++    pub skipped_entries: usize,
+     pub machining_scope: &'static str,
+ }
+ 
+@@ -322,6 +328,7 @@
+             depth_passes: passes,
+             tip_target_z_mm: op.depth_z_mm,
+             cut_segments_emitted: 0,
++            skipped_entries: 0,
+             machining_scope: "tool center on the given paths, no radius offset; part protection only through configured checks",
+         };
+         let settings = ProfileSettings {
+@@ -346,6 +353,7 @@
+         };
+         let mut motion =
+             ProfileMotion::new(settings, spec, initial, loops, depths, passes, first_id);
++        motion.entry_radius = op.ramp_entry.then_some(cutter.diameter_mm / 2.);
+         if let Some(limits) = trace_limits {
+             motion.limits = Some(crate::limits::PreparedLimits::new(
+                 &limits,
+@@ -381,6 +389,7 @@
+     ) -> Result<Option<Motion>, String> {
+         let motion = self.motion.next(stock, cancel)?;
+         self.report.cut_segments_emitted = self.motion.cuts;
++        self.report.skipped_entries = self.motion.skipped_entries;
+         Ok(motion)
+     }
+ }
+diff --git a/src/waterline.rs b/src/waterline.rs
+--- a/src/waterline.rs
++++ b/src/waterline.rs
+@@ -590,6 +590,10 @@
+     /// (the lowest level is then cut once more flat).
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub ramp: bool,
++    /// Ramp along the contour whenever the current stock prevents a clear
++    /// vertical entry to cutting height.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    pub ramp_entry: bool,
+ }
+ impl<G> WaterlineOperation<G> {
+     pub(crate) fn map_geometry<H, E>(
+@@ -598,6 +602,7 @@
+     ) -> Result<WaterlineOperation<H>, E> {
+         Ok(WaterlineOperation {
+             ramp: self.ramp,
++            ramp_entry: self.ramp_entry,
+             limits: self.limits,
+             contour_method: self.contour_method,
+             id: self.id,
+@@ -669,6 +674,8 @@
+     pub empty_levels: usize,
+     pub cut_segments: usize,
+     pub loops_completed: usize,
++    #[serde(skip_serializing_if = "crate::profiles::no_skipped_entries")]
++    pub skipped_entries: usize,
+     pub requested_bottom_z_mm: f64,
+     pub last_level_z_mm: Option<f64>,
+     pub contour_error_mm: f64,
+@@ -940,6 +947,7 @@
+             empty_levels: 0,
+             cut_segments: 0,
+             loops_completed: 0,
++            skipped_entries: 0,
+             requested_bottom_z_mm: op.bottom_z_mm,
+             last_level_z_mm: None,
+             contour_error_mm: op.contour_error_mm,
+@@ -1091,6 +1099,7 @@
+                     return Ok(Some(motion));
+                 }
+                 self.finished_loops += profile.closed_loops;
++                self.report.skipped_entries += profile.skipped_entries;
+                 self.profile = None;
+                 self.level += 1;
+                 self.report.levels_completed += 1;
+@@ -1135,6 +1144,7 @@
+                     self.next_id,
+                 );
+                 profile.ramp_from = ramp_from;
++                profile.entry_radius = self.op.ramp_entry.then_some(self.radius);
+                 if let Some(limits) = self.op.limits.as_ref().filter(|l| !l.is_empty()) {
+                     profile.limits = Some(crate::limits::PreparedLimits::new(
+                         limits,
+@@ -1252,6 +1262,7 @@
+                 self.next_id,
+             );
+             profile.ramp_from = ramp_from;
++            profile.entry_radius = self.op.ramp_entry.then_some(self.radius);
+             self.profile = Some(profile);
+         }
+     }
+diff --git a/tests/trace.rs b/tests/trace.rs
+--- a/tests/trace.rs
++++ b/tests/trace.rs
+@@ -18,6 +18,7 @@
+         tool: m.tools[0].id.clone(),
+         paths,
+         checked_recess: false,
++        ramp_entry: false,
+         top_z_mm: m.stock.height().unwrap().max_mm[2],
+         depth_z_mm: m.stock.height().unwrap().max_mm[2] - 1.5,
+         stepdown_mm: 0.6,
+@@ -134,6 +135,27 @@
+ }
+ 
+ #[test]
++fn a_short_solid_entry_does_not_discard_the_remaining_finish() {
++    let mut paths = paths();
++    paths.insert(
++        0,
++        TracePath {
++            start_mm: [8., 8.],
++            segments: vec![TraceSegment::Line {
++                end_mm: [8.001, 8.],
++            }],
++        },
++    );
++    let mut op = operation(paths);
++    op.ramp_entry = true;
++    op.stepdown_mm = op.top_z_mm - op.depth_z_mm;
++    let (motions, _, plan) = run(op);
++    assert_eq!(plan.report().skipped_entries, 1);
++    assert_eq!(plan.report().cut_segments_emitted, 6);
++    assert!(motions.iter().any(|motion| motion.kind == MoveKind::Lead));
++}
++
++#[test]
+ fn trace_heights_and_precise_errors() {
+     let m = fixture();
+     let mut op = operation(paths());

@@ -136,6 +136,43 @@ fn check_posted(planned: &Planned, part: &str, challenge: &str) -> String {
 }
 
 #[test]
+fn default_roughing_models_deflection_with_a_long_cutter() {
+    let library = chipwise_cam::cutting::default_library();
+    let mut tool = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == "em6")
+        .unwrap()
+        .clone();
+    let roughing = json!({"kind":"roughing","top_z_mm":0,"floor_z_mm":-18,
+        "clearing":{"kind":"raster","stepover_mm":3}});
+    let calculate = |tool: &Value| {
+        chipwise_cam::cutting::calculate("aluminum", "generic-mill", tool, &roughing).unwrap()
+    };
+    tool["stickout"] = json!(22.);
+    let short = calculate(&tool);
+    tool["stickout"] = json!(42.);
+    let long = calculate(&tool);
+    let hint = |field: &str| {
+        long["explanations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hint| {
+                hint["field"] == field
+                    && hint["source"] == "Chipwise peak-force and deflection model"
+            })
+            .unwrap()
+    };
+    assert!(hint("deflection_mm")["value"].as_f64().unwrap() > 0.);
+    let peak = hint("peak_force_n")["value"].as_f64().unwrap();
+    let limit = hint("max_peak_force_n")["value"].as_f64().unwrap();
+    assert!(peak <= limit * (1. + 1e-8), "{long}");
+    assert!(long["mrr_cm3_min"].as_f64().unwrap() < short["mrr_cm3_min"].as_f64().unwrap());
+}
+
+#[test]
 fn titanium_recalculates_cutting_data_and_shortens_the_assembly() {
     let job = configured(json!({"material":"titanium","coolant":"flood"}), |op| {
         op.kind == "facing" || (op.kind == "holes" && geometry(baseline(), op)["diameter"] == 4.2)
@@ -267,6 +304,133 @@ fn delrin_posts_no_dwell_g81_drilling() {
             .lines()
             .any(|line| line.starts_with("G4 ") || line.contains("G82 "))
     );
+}
+
+#[test]
+fn short_roughing_tool_cuts_to_reach_and_reports_deeper_stock() {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let job: Job = serde_json::from_value(json!({
+        "tools":{"restrict":true,"allowed":["em2"]}
+    }))
+    .unwrap();
+    let planned = plan(&part, job).unwrap();
+    let rough = operation(&planned, "roughing");
+    assert_eq!(
+        rough.status.as_deref(),
+        Some("generated"),
+        "{:?}",
+        rough.reason
+    );
+    let floor = rough.params["floor_z_mm"]["value"].as_f64().unwrap();
+    assert!((floor + 5.99).abs() < 1e-6);
+    let deepest = planned
+        .programs
+        .iter()
+        .flat_map(|setup| &setup.motions)
+        .filter(|motion| motion.operation == rough.id && motion.kind == MoveKind::Cut)
+        .flat_map(|motion| [motion.curve.start()[2], motion.curve.end()[2]])
+        .reduce(f64::min)
+        .expect("roughing cut to a reachable depth");
+    assert!((floor..floor + 0.4).contains(&deepest));
+    assert!(
+        simulate(&planned)["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["op"] == rough.id
+                    && finding["kind"] == "left"
+                    && finding["severity"] == "note"
+                    && finding["fix"]["patch"]["kind"] == "roughing"
+            })
+    );
+}
+
+#[test]
+fn mold_restricted_carousel_exports_reachable_roughing_and_finishing() {
+    let mold = analyse_step(MOLD).unwrap();
+    let job: Job = serde_json::from_value(json!({
+        "tools":{"restrict":true,"allowed":CAROUSEL}
+    }))
+    .unwrap();
+    for fixture in [None, Some(chipwise_cam::SetupFixture::Vise)] {
+        let mut job = job.clone();
+        job.default_setup_fixture = fixture;
+        assert_restricted_mold(plan(&mold, job).unwrap());
+    }
+}
+
+fn assert_restricted_mold(planned: Planned) {
+    let rough = operation(&planned, "roughing");
+    let floor = rough.params["floor_z_mm"]["value"].as_f64().unwrap();
+    assert!((-13.2..=-13.).contains(&floor), "roughing floor Z={floor}");
+    for kind in ["roughing", "parallel_finish"] {
+        assert!(
+            planned.job.operations.iter().any(|op| op.kind == kind
+                && planned
+                    .programs
+                    .iter()
+                    .flat_map(|setup| &setup.motions)
+                    .any(|m| { m.operation == op.id && m.kind == camlib::motion::MoveKind::Cut })),
+            "{kind} did not cut. Outcomes: {:?}",
+            planned.operation_outcomes
+        );
+    }
+    let finish = operation(&planned, "parallel_finish");
+    assert_eq!(finish.calculated.as_ref().unwrap()["tool"], "bm3");
+    assert!(
+        planned
+            .programs
+            .iter()
+            .flat_map(|setup| &setup.motions)
+            .filter(|m| m.operation == finish.id && m.kind == MoveKind::Cut)
+            .all(|m| m.curve.start()[2].min(m.curve.end()[2]) >= -10.)
+    );
+    let simulation = chipwise_cam::simulate(&planned);
+    assert!(
+        planned.export.eligible,
+        "{:?}\n{:?}",
+        planned.export.blocking_reasons,
+        simulation["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|problem| problem["severity"] == "error")
+            .filter_map(|problem| problem["message"].as_str())
+            .take(12)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        simulation["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["kind"] == "left"
+                && problem["severity"] == "note"
+                && problem["fix"]["label"] == "Add op")
+    );
+    let blocked: Vec<_> = simulation["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| {
+            problem["kind"] == "left"
+                && (problem["blocksPost"] == true
+                    || problem["severity"] != "note"
+                    || problem["fix"]["label"] != "Add op")
+        })
+        .filter_map(|problem| problem["message"].as_str())
+        .collect();
+    assert!(
+        blocked.is_empty(),
+        "unaddressed stock ({} regions): {}",
+        blocked.len(),
+        json!(blocked.iter().take(12).collect::<Vec<_>>())
+    );
+    check_posted(&planned, "mold", "tool-limit");
 }
 
 #[test]

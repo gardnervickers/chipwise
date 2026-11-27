@@ -37,7 +37,7 @@ const MAX_STOCK_CELLS: f64 = 16_000_000.;
 /// How far out along a chamfer mill's cone the chamfer's lower edge is cut (mm), so the flank cuts.
 const TIP_CLEARANCE: f64 = 0.5;
 
-fn num(v: &Value, key: &str) -> Result<f64, String> {
+pub(crate) fn num(v: &Value, key: &str) -> Result<f64, String> {
     v.get(key)
         .and_then(Value::as_f64)
         .ok_or_else(|| format!("missing number {key}"))
@@ -1011,10 +1011,47 @@ fn build_jobs(
                                 &json!(bottom),
                                 Value::Null,
                             );
+                            let nominal = num(op, "floor_z")?;
+                            let feature_floor = op["feature_floor_z"].as_f64();
+                            // Exterior wall finishing relies on this pass to clear to its floor.
+                            // A separate outside profile can remove the lower exterior stock.
+                            let default_floor = if later_finish(&["wall_finish"])
+                                && !later_finish(&["outside_profile"])
+                            {
+                                nominal
+                            } else {
+                                feature_floor.unwrap_or(nominal)
+                            };
+                            let requested = job_policy::floor_override(
+                                wanted,
+                                default_floor,
+                                stock_bottom,
+                                top,
+                            )?;
+                            let reach_floor = job_policy::milling_floor(s, top)?;
+                            let floor = requested.max(reach_floor);
+                            if reach_floor
+                                > requested.max(native_tools.vise_floor.unwrap_or(stock_bottom))
+                            {
+                                details["reachLimit"] = json!({"requested":requested,"floor":floor,
+                                    "top":floor + num(&settings.values, "bottom_allowance_mm")? + 0.1});
+                                notes.push(format!("{op_id}: cutter reach limits roughing to Z {}; add a deeper roughing operation with a longer tool", show(r(floor))));
+                            }
+                            settings.set(
+                                "floor_z_mm",
+                                json!(floor),
+                                if floor > requested {
+                                    "auto"
+                                } else if wanted.get("floor_z_mm").is_some() {
+                                    "override"
+                                } else {
+                                    "calc"
+                                },
+                            );
                             let mut out = json!({
                                 "kind": "roughing", "omit_empty_cuts": true, "id": op_id, "tool": id(s), "target": surface(op)?,
                                 "clearing": {"kind": "raster", "stepover_mm": stepover, "routing": "economical"},
-                                "top_z_mm": num(op, "top_z")?.min(faced_top), "floor_z_mm": num(op, "floor_z")?,
+                                "top_z_mm": num(op, "top_z")?.min(faced_top), "floor_z_mm": floor,
                                 "stepdown_mm": num(s, "flute_length")?, "clearance_z_mm": clearance,
                                 "radial_allowance_mm": radial, "bottom_allowance_mm": bottom, "clockwise": true,
                                 "entry": {"kind": "stock_edge_or_helix", "angle_rad": 3f64.to_radians()},
@@ -1279,6 +1316,7 @@ fn build_jobs(
                             &deferred_pilots,
                             &scoped,
                             &mut notes,
+                            &mut details,
                         )?;
                         spec = tool;
                         operation
@@ -1326,7 +1364,7 @@ fn build_jobs(
                     ));
                     return Ok(None);
                 }
-                let engagement_cap = if matches!(kind, "roughing" | "slot") {
+                let mut engagement_cap = if matches!(kind, "roughing" | "slot") {
                     operation_settings::roughing(
                         &mut built,
                         kind,
@@ -1341,6 +1379,9 @@ fn build_jobs(
                 built["work_offset"] = json!(work_offset);
                 let vise_floor = crate::fixtures::limit_side_depth(setup, op, &mut built);
                 if let Some(floor) = vise_floor {
+                    if settings.values.get("floor_z_mm").is_some() {
+                        settings.set("floor_z_mm", json!(floor), "auto");
+                    }
                     notes.push(format!(
                         "{op_id}: depth limited by vise to Z {}; finish in setup 2",
                         show(r(floor))
@@ -1355,12 +1396,14 @@ fn build_jobs(
                     }
                 }
                 if kind == "wall_finish" && op["needs_roughing"] == true {
-                    let floor = num(&built, "floor_z_mm")?;
-                    if roughing_allowance.is_none_or(|(rough_floor, _)| rough_floor > floor + 1e-6)
-                    {
-                        return Err(
-                            "outside wall finish needs preceding roughing to its full depth".into(),
-                        );
+                    if let Some((rough_floor, _)) = roughing_allowance {
+                        let floor = num(&built, "floor_z_mm")?;
+                        if rough_floor > floor {
+                            built["floor_z_mm"] = json!(rough_floor);
+                            settings.set("floor_z_mm", json!(rough_floor), "auto");
+                        }
+                    } else {
+                        return Err("outside wall finish needs preceding roughing".into());
                     }
                 }
                 let reach_top =
@@ -1387,8 +1430,24 @@ fn build_jobs(
                     setup["work_offset_source"] == "job",
                 );
                 let mut engagement = built.clone();
+                let adaptive =
+                    built["clearing"]["kind"] == "adaptive" || built["kind"] == "adaptive_pocket";
+                if let Some(wall) = op["thin_wall_mm"].as_f64()
+                    && matches!(kind, "roughing" | "wall_finish" | "slot")
+                {
+                    settings.set("thin_wall_mm", json!(wall), "auto");
+                    if adaptive {
+                        // Keep the deeper adaptive cut on a light radial bite near thin walls.
+                        engagement_cap = engagement_cap.map(|cap| cap.min(wall * 0.75));
+                    } else if kind == "roughing" {
+                        engagement["axial_step_limit_mm"] = json!(wall * 0.75);
+                    }
+                }
                 if let Some(cap) = engagement_cap {
                     engagement["engagement_cap_mm"] = json!(cap);
+                    if engagement["clearing"]["kind"] == "adaptive" {
+                        engagement["clearing"]["max_radial_engagement_mm"] = json!(cap);
+                    }
                 }
                 if kind == "tap" {
                     engagement["tap_drill_mm"] = op["start_diameter"].clone();
@@ -1426,7 +1485,7 @@ fn build_jobs(
                     }
                     engagement["full_depth_finish"] = json!(plastic_finish);
                 }
-                let result = cutting::calculate_for_job(
+                let mut result = cutting::calculate_for_job(
                     material,
                     machine_profile.clone(),
                     spec,
@@ -1465,13 +1524,13 @@ fn build_jobs(
                 {
                     details["stepover_mm"] = json!(stepover.min(cap));
                 }
-                if let Some(wall) = op["thin_wall_mm"].as_f64()
+                if !adaptive
+                    && let Some(wall) = op["thin_wall_mm"].as_f64()
                     && let Some(depth) = details["stepdown_mm"].as_f64()
-                    && matches!(kind, "roughing" | "wall_finish" | "slot")
+                    && matches!(kind, "wall_finish" | "slot")
                 {
                     let limit = wall * if kind == "wall_finish" { 0.5 } else { 0.75 };
                     details["stepdown_mm"] = json!(depth.min(limit));
-                    settings.set("thin_wall_mm", json!(wall), "auto");
                 }
                 if let Some(surface) = finish_surface {
                     operation_settings::apply_ra(
@@ -1515,8 +1574,75 @@ fn build_jobs(
                             .max(details["radial_passes"].as_u64().unwrap_or(1))
                     );
                 }
-                job_policy::apply_preset(&mut built, &mut details, top, no_dwell, plastic_finish);
+                job_policy::apply_preset(
+                    &mut built,
+                    &mut details,
+                    spec,
+                    top,
+                    no_dwell,
+                    plastic_finish,
+                );
                 apply_changes(&mut built, wanted, &op_id)?;
+                if built["kind"] != "waterline"
+                    && let Some(step) = built["stepdown_mm"].as_f64()
+                    && let Some(length) = spec["flute_length"].as_f64()
+                    && step > length
+                {
+                    let suggested = details["stepdown_mm"].clone();
+                    job_policy::limit(
+                        &mut details,
+                        Some("stepdown"),
+                        "Use calculated stepdown",
+                        suggested,
+                    );
+                    return Err(format!(
+                        "stepdown_mm {step} exceeds the cutting length {length}"
+                    ));
+                }
+                if adaptive {
+                    let diameter = num(spec, "diameter")?;
+                    if let Some(width) = wanted["stepover_mm"].as_f64()
+                        && engagement_cap.is_some_and(|cap| width > cap + 1e-9)
+                    {
+                        return Err("stepover_mm exceeds max engagement".into());
+                    }
+                    if wanted.get("stepdown_mm").is_some() || wanted.get("stepover_mm").is_some() {
+                        engagement["authored_stepdown_mm"] = wanted["stepdown_mm"].clone();
+                        engagement["authored_stepover_mm"] = wanted["stepover_mm"].clone();
+                        result = cutting::calculate_for_job(
+                            material,
+                            machine_profile.clone(),
+                            spec,
+                            &engagement,
+                            coolant,
+                        )
+                        .map_err(|error| format!("stepdown_mm or stepover_mm: {error}"))?;
+                        let mut rates = result.values.clone();
+                        for key in [
+                            "spindle_rpm",
+                            "feed_mm_min",
+                            "plunge_mm_min",
+                            "stepdown_mm",
+                            "stepover_mm",
+                        ] {
+                            if wanted.get(key).is_some() {
+                                rates.as_object_mut().unwrap().remove(key);
+                            } else {
+                                details[key] = rates[key].clone();
+                            }
+                        }
+                        apply_calculated(&mut built, &rates);
+                    }
+                    let width = wanted["stepover_mm"]
+                        .as_f64()
+                        .unwrap_or(num(&details, "stepover_mm")?);
+                    if built["kind"] == "roughing" {
+                        built["clearing"]["max_radial_engagement_mm"] = json!(width);
+                    } else {
+                        built["max_engagement_deg"] =
+                            json!(operation_settings::adaptive_angle(width, diameter));
+                    }
+                }
                 if built["kind"] == "drilling" && built["peck_mm"].as_f64() == Some(0.) {
                     built["peck_mm"] = Value::Null;
                 }
@@ -1525,9 +1651,15 @@ fn build_jobs(
                     // withdrawals. The post expands pecks into their checked moves.
                     if let Some(peck) = built["peck_mm"].as_f64() {
                         built["reentry_clearance_mm"] = json!((peck / 2.).min(0.5));
-                        details.as_object_mut().unwrap().remove("cycle");
                     } else if kind == "holes" && details["peck_mm"].is_null() {
                         details["peck_mm"] = json!(0.);
+                    }
+                    if built["canned_cycle"] == true {
+                        details["cycle"] = json!(if built["peck_mm"].is_null() {
+                            "G81"
+                        } else {
+                            "G83"
+                        });
                     }
                 }
                 let limited =
@@ -1639,6 +1771,12 @@ fn build_jobs(
                     fixture_clearance,
                     limited.is_some(),
                 );
+                if built["kind"] == "waterline" {
+                    details["fixtureParams"]["floor_z_mm"] = json!({
+                        "value":settings.values["floor_z_mm"],"unit":"mm",
+                        "source":if wanted.get("floor_z_mm") == settings.values.get("floor_z_mm") { "override" } else { "auto" }
+                    });
+                }
                 if kind == "facing"
                     && let Some(safe) = setup["part_bounds"]["max"][2].as_f64()
                 {
@@ -1676,10 +1814,30 @@ fn build_jobs(
                         }
                     }
                 }
+                let effective = operation_metadata::effective_cut(&built);
+                if kind == "tap" {
+                    // Synchronized feed is derived from the final spindle speed.
+                    for key in ["feed_mm_min", "plunge_mm_min"] {
+                        details[key] = effective[key].clone();
+                    }
+                }
                 job_policy::machine_limits(&built, &mut details, &machine_profile)?;
                 let (readouts, exceeds_load) = result.readouts(&built, wanted, &machine_profile);
                 details["readouts"] = readouts;
                 if exceeds_load {
+                    if kind == "tap" {
+                        let suggested = details["spindle_rpm"].clone();
+                        job_policy::limit(
+                            &mut details,
+                            Some("rpm"),
+                            "Use a compatible tapping speed, tap or machine",
+                            suggested,
+                        );
+                        return Err(
+                            "spindle_rpm exceeds a tapping speed, feed or spindle torque limit"
+                                .into(),
+                        );
+                    }
                     let suggested = details["feed_mm_min"].clone();
                     job_policy::limit(
                         &mut details,
@@ -1692,25 +1850,12 @@ fn build_jobs(
                             .into(),
                     );
                 }
-                if let Some(cap) = engagement_cap {
+                if !adaptive && let Some(cap) = engagement_cap {
                     let step = built["clearing"]["stepover_mm"]
                         .as_f64()
                         .or_else(|| built["stepover_mm"].as_f64());
                     if step.is_some_and(|step| step > cap + 1e-9) {
                         return Err("stepover exceeds max engagement".into());
-                    }
-                }
-                let effective = operation_metadata::effective_cut(&built);
-                if kind == "tap" {
-                    // The native cycle derives feed from pitch and the final RPM.
-                    for key in ["feed_mm_min", "plunge_mm_min"] {
-                        details[key] = effective[key].clone();
-                    }
-                    if effective["feed_mm_min"]
-                        .as_f64()
-                        .is_some_and(|feed| feed > native_machine.max_feed_mm_min)
-                    {
-                        return Err("feed_mm_min exceeds the machine's maximum feed".into());
                     }
                 }
                 details["effective"] = effective;
@@ -2127,6 +2272,9 @@ fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str) -> Result<(), Str
             }
             "stepover_mm" if out["clearing"].get("stepover_mm").is_some() => {
                 "/clearing/stepover_mm".to_string()
+            }
+            "stepover_mm" if out["clearing"].get("max_radial_engagement_mm").is_some() => {
+                "/clearing/max_radial_engagement_mm".to_string()
             }
             "plunge_mm_min"
                 if out.get("plunge_mm_min").is_none() && out.get("entry_feed_mm_min").is_some() =>

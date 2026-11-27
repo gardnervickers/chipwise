@@ -124,6 +124,12 @@ pub(crate) fn run(
                 .flatten()
         }) {
             timing::reused(operation.id());
+            attempt.entry_note = prefix.and_then(|(result, _)| {
+                result
+                    .outcomes
+                    .get(index)
+                    .and_then(|(_, (_, reason))| reason.clone())
+            });
             let outcome = attempt.replay(
                 operation,
                 cached_events,
@@ -165,7 +171,7 @@ pub(crate) fn run(
                     &checkpoint,
                     DEFAULT_FRAME_LIMIT,
                 )?;
-                outcomes.push((operation.id().into(), ("generated", None)));
+                outcomes.push((operation.id().into(), ("generated", attempt.entry_note)));
             }
             Ok(()) => {
                 let end = producer.completed();
@@ -239,7 +245,7 @@ pub(crate) fn run(
                     if let Some(allowance) = job.chamfer_allowances.get(operation.id()) {
                         allowances.push(allowance.clone());
                     }
-                    ("generated", None)
+                    ("generated", attempt.entry_note)
                 };
                 if !attempt.uncertain && clear_prefix.len() == index {
                     clear_prefix.push(events.len());
@@ -406,6 +412,7 @@ struct Attempt {
     timeline: Vec<u64>,
     problems: Vec<Value>,
     uncertain: bool,
+    entry_note: Option<String>,
 }
 
 impl Attempt {
@@ -438,6 +445,11 @@ impl Attempt {
                 .ok_or("motion ID overflow")?,
             cancel,
         )?;
+        match &mut operation_plan {
+            OperationPlan::Adaptive(plan) => plan.compact_cleared_returns(),
+            OperationPlan::Roughing(plan) => plan.compact_cleared_adaptive_returns(),
+            _ => (),
+        }
         let assembly = scene.map(|_| tool.prepare()).transpose()?;
         let guard = LinkGuard::new(operation.limits(), tool, manifest.sweep.tolerance_mm)?;
         self.events.extend(operation_plan.prefix_events());
@@ -459,6 +471,17 @@ impl Attempt {
             self.events.extend(operation_plan.take_events());
         }
         operation_plan.finish_report(cancel)?;
+        let omitted = match operation_plan.report() {
+            camlib::operation::OperationReport::Trace(report) => report.skipped_entries,
+            camlib::operation::OperationReport::Parallel(report) => report.skipped_entries,
+            camlib::operation::OperationReport::Waterline(report) => report.skipped_entries,
+            _ => 0,
+        };
+        if omitted > 0 {
+            self.entry_note = Some(format!(
+                "Some finish paths ({omitted}) have insufficient room for a checked ramp. Review remaining stock for a follow-up operation."
+            ));
+        }
         self.events.extend(operation_plan.suffix_events());
         Ok(())
     }

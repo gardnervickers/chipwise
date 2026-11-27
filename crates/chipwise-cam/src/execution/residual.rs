@@ -49,6 +49,13 @@ enum DeferredArea {
         triangles: Vec<[[f64; 3]; 3]>,
         maximum_residual: f64,
     },
+    CutterReach {
+        floor: f64,
+        maximum_stock_z: f64,
+        region: Option<PreparedRegion>,
+        exterior: bool,
+    },
+    ScopedFinish(PreparedRegion),
 }
 
 #[derive(serde::Deserialize)]
@@ -123,6 +130,74 @@ impl Intent {
         let Some(design) = design else { return };
         let id = operation.id();
         let cuts = || motions.iter().filter(|motion| motion.kind == MoveKind::Cut);
+        if let Some(limit) = calculated
+            .get(id)
+            .and_then(|details| details.get("reachLimit"))
+            && let (Some(requested), Some(floor), Some(maximum_stock_z)) = (
+                limit["requested"].as_f64(),
+                limit["floor"].as_f64(),
+                limit["top"].as_f64(),
+            )
+            && cuts().next().is_some()
+        {
+            let mut region: Option<camlib::planar::PlanarRegion> =
+                serde_json::from_value(limit["region"].clone()).unwrap_or_default();
+            let exterior = matches!(operation, Operation::Contour(_));
+            if let Operation::Contour(contour) = operation {
+                let mut silhouette = contour.region.clone();
+                for component in &mut silhouette.components {
+                    component.holes.clear();
+                }
+                region = Some(silhouette);
+            }
+            let region =
+                region.and_then(|region| region.prepare(ConstructionOptions::default()).ok());
+            if !(exterior || limit["region"].is_object()) || region.is_some() {
+                let kind = limit["kind"]
+                    .as_str()
+                    .or_else(|| design["kind"].as_str())
+                    .unwrap_or("roughing");
+                let mut fix = json!({"kind":kind, "after":design["id"]});
+                if limit["faces"]
+                    .as_array()
+                    .is_some_and(|faces| !faces.is_empty())
+                {
+                    fix["targets"] = json!({"faces":limit["faces"]});
+                }
+                if requested >= stock_bottom {
+                    fix["params"] = json!({"floorZ":requested});
+                }
+                let (text, area) = if limit["kind"].is_string()
+                    && let Some(region) = region
+                {
+                    (
+                        format!(
+                            "3D finishing is limited to Z {floor:.2} mm with this cutter. Add an operation to finish the remaining stock in this region."
+                        ),
+                        DeferredArea::ScopedFinish(region),
+                    )
+                } else {
+                    (
+                        format!(
+                            "Cutter reach limits this cut to Z {floor:.2} mm. Add an operation with a longer cutter to remove stock below it."
+                        ),
+                        DeferredArea::CutterReach {
+                            floor,
+                            maximum_stock_z,
+                            region,
+                            exterior,
+                        },
+                    )
+                };
+                self.deferred.push(Deferred {
+                    owner: id.into(),
+                    feature: format!("{id}-reach"),
+                    text,
+                    fix,
+                    area,
+                });
+            }
+        }
         if opposite_side && let Operation::Roughing(roughing) = operation {
             self.opposite_exterior = Some((
                 stock_bottom,
@@ -363,6 +438,36 @@ impl Deferred {
                         let z = a[2] + s * (b[2] - a[2]) + t * (c[2] - a[2]);
                         (finding.target_height_mm[0] - 0.001..=target + 0.001).contains(&z)
                     })
+            }
+            DeferredArea::CutterReach {
+                floor,
+                maximum_stock_z,
+                region,
+                exterior,
+            } => {
+                target < *floor - Z_MARGIN_MM
+                    && actual <= *maximum_stock_z
+                    && region.as_ref().is_none_or(|region| {
+                        region.query(center).is_ok_and(|query| {
+                            query.signed_clearance_mm.is_some_and(|d| {
+                                if *exterior {
+                                    d < 0.
+                                } else {
+                                    d >= -half_diagonal
+                                }
+                            })
+                        })
+                    })
+            }
+            DeferredArea::ScopedFinish(region) => {
+                // A verified partial finish can leave stock on steep flanks as
+                // well as at its depth boundary. Only its scoped footprint
+                // carries that intent. Findings elsewhere keep their severity.
+                region.query(center).is_ok_and(|query| {
+                    query
+                        .signed_clearance_mm
+                        .is_some_and(|d| d >= -half_diagonal)
+                })
             }
         }
     }

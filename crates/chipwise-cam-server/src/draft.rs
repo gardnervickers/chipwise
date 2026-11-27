@@ -90,6 +90,17 @@ impl Draft {
         self.deleted.contains(id)
     }
 
+    pub fn ordered_operations(&self, setup: &str) -> Vec<&Operation> {
+        let mut operations = self
+            .engine
+            .operations
+            .iter()
+            .filter(|op| op.setup == setup && !self.is_deleted(&op.id))
+            .collect::<Vec<_>>();
+        operations.sort_by_key(|op| (op.order.unwrap_or(u32::MAX), &op.id));
+        operations
+    }
+
     pub fn prepare(&self, part: &Part) -> Result<Job, String> {
         let mut job = self.engine.clone();
         let settings = &self.settings;
@@ -534,25 +545,7 @@ impl Draft {
             } else {
                 for key in reset.as_array().ok_or("reset must be an array or all")? {
                     let key = client_param(string(key, "reset parameter")?);
-                    edit.params.retain(|stored, _| client_param(stored) != key);
-                    if matches!(key, "toolId" | "tool") {
-                        edit.tool_id = None;
-                        op.overrides.remove("tool");
-                    }
-                    if matches!(
-                        key,
-                        "holdingTabs"
-                            | "tabCount"
-                            | "tabWidth"
-                            | "tabHeight"
-                            | "tabPlacement"
-                            | "tabPositions"
-                    ) {
-                        op.overrides.remove("tabs");
-                    }
-                    if let Some(native) = native_param(&op.kind, key) {
-                        op.overrides.remove(native);
-                    }
+                    reset_op_param(op, edit, key);
                 }
             }
         }
@@ -562,8 +555,12 @@ impl Draft {
                 if key.len() > 80 {
                     return Err("parameter key is too long".into());
                 }
-                edit.params
-                    .insert(key.into(), value.get("value").unwrap_or(value).clone());
+                if value["source"] == "calc" && value.get("value").is_none() {
+                    reset_op_param(op, edit, key);
+                } else {
+                    edit.params
+                        .insert(key.into(), value.get("value").unwrap_or(value).clone());
+                }
             }
         }
         if let Some(enabled) = body.get("enabled") {
@@ -1029,8 +1026,8 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
     }
     if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
         object(vise, "vise")?;
-        for field in ["gripDepth", "jawWidth", "jawThickness"] {
-            let min = if field == "gripDepth" { 0. } else { 0.0001 };
+        for field in ["gripDepth", "jawWidth", "jawThickness", "clearance"] {
+            let min = if matches!(field, "gripDepth" | "clearance") { 0. } else { 0.0001 };
             if optional_number(vise, field)?.is_some_and(|value| !(min..=1e6).contains(&value)) {
                 return Err(format!("vise.{field} must be between {min} and 1000000 mm"));
             }
@@ -1088,6 +1085,23 @@ fn native_kind(kind: &str) -> &str {
         "scallop" => "scallop_finish",
         "chamfer" | "deburr" => "edge_chamfer",
         kind => kind,
+    }
+}
+
+fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
+    edit.params.retain(|stored, _| client_param(stored) != key);
+    if matches!(key, "toolId" | "tool") {
+        edit.tool_id = None;
+        op.overrides.remove("tool");
+    }
+    if matches!(
+        key,
+        "holdingTabs" | "tabCount" | "tabWidth" | "tabHeight" | "tabPlacement" | "tabPositions"
+    ) {
+        op.overrides.remove("tabs");
+    }
+    if let Some(native) = native_param(&op.kind, key) {
+        op.overrides.remove(native);
     }
 }
 

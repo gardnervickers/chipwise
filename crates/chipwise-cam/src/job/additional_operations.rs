@@ -27,6 +27,7 @@ impl<'a> SetupTools<'a, '_> {
         deferred_pilots: &HashMap<String, String>,
         scoped_fixtures: &[&Value],
         notes: &mut Vec<String>,
+        details: &mut Value,
     ) -> Result<(Value, &'a Value), String> {
         let kind = op["kind"].as_str().ok_or("missing operation kind")?;
         let op_id = id(op);
@@ -56,11 +57,13 @@ impl<'a> SetupTools<'a, '_> {
                     .as_f64()
                     .unwrap_or(num(op, "floor_z")?)
                     .max(self.stock_bottom);
-                settings.resolve("floor_z_mm", wanted, &Value::Null, json!(default_floor));
-                let floor = num(&settings.values, "floor_z_mm")?;
-                if !(self.stock_bottom..self.top).contains(&floor) {
-                    return Err("3D finish depth limit must be below the stock top and at or above the stock bottom".into());
-                }
+                let requested = crate::job_policy::floor_override(
+                    wanted,
+                    default_floor,
+                    self.stock_bottom,
+                    self.top,
+                )?;
+                let floor = requested.max(self.vise_floor.unwrap_or(self.stock_bottom));
                 let strategy = enum_value(
                     &settings.values["finish_strategy"],
                     "finish strategy",
@@ -77,7 +80,7 @@ impl<'a> SetupTools<'a, '_> {
                 let from = band("slope_from_deg", 0.);
                 let to = band("slope_to_deg", 90.);
                 let ball_rest = op["ball_rest"] == true && strategy == "parallel";
-                let containment: Option<camlib::planar::PlanarRegion> = op
+                let mut containment: Option<camlib::planar::PlanarRegion> = op
                     .get("finish_containment")
                     .cloned()
                     .map(serde_json::from_value)
@@ -93,21 +96,9 @@ impl<'a> SetupTools<'a, '_> {
                     } else {
                         &["ball_mill", "bull_mill", "end_mill"]
                     };
-                let effective_floor = |tool: &Value| {
-                    let floor = if ball_rest {
-                        let reach = num(tool, "flute_length")?.min(num(tool, "stickout")? - 1.);
-                        floor.max(self.top - reach + 0.01)
-                    } else {
-                        floor
-                    };
-                    Ok::<_, String>(self.vise_floor.map_or(floor, |limit| floor.max(limit)))
-                };
                 let fits = |tool: &Value| {
-                    let reach = self.top - effective_floor(tool)?;
-                    if num(tool, "stickout")? <= reach
-                        || num(tool, "flute_length")? <= reach + 0.001
-                    {
-                        return Err("tool does not reach the finishing floor".into());
+                    if crate::job_policy::milling_floor(tool, self.top)? >= self.top {
+                        return Err("tool has no usable cutting reach".into());
                     }
                     if let Some(boundary) = &containment {
                         crate::finish_scope::cutter_fits(boundary, num(tool, "diameter")? / 2.)?;
@@ -132,20 +123,48 @@ impl<'a> SetupTools<'a, '_> {
                         })
                         .ok_or(NO_BALL_REST_TOOL)?
                 } else {
-                    selected.or_else(|| self.library.finish_mill(types, fits))
+                    selected.or_else(|| self.library.finish_mill(types, |tool| {
+                        fits(tool)?;
+                        if crate::job_policy::milling_floor(tool, self.top)? > floor {
+                            return Err("tool does not reach the finishing floor".into());
+                        }
+                        Ok(())
+                    })).or_else(|| self.library.finish_mill(types, fits))
                         .ok_or("no finishing mill matches the strategy, depth limit, and selected faces")?
                 };
-                let floor = if ball_rest {
-                    let result = effective_floor(tool)?;
-                    settings.set("floor_z_mm", json!(result), "auto");
-                    result
-                } else {
-                    floor
-                };
+                let reach_floor = crate::job_policy::milling_floor(tool, self.top)?;
+                let floor = floor.max(reach_floor);
+                let limited_by_reach =
+                    reach_floor > requested.max(self.vise_floor.unwrap_or(self.stock_bottom));
+                if limited_by_reach
+                    && (!ball_rest || self.library.data["tools_restricted"] == true)
+                    && containment.is_none()
+                {
+                    containment =
+                        crate::finish_scope::automatic_boundary(op, num(tool, "diameter")? / 2.)?;
+                }
+                if limited_by_reach && !ball_rest {
+                    details["reachLimit"] = json!({"requested":requested,"floor":floor,
+                        "top":floor + num(tool, "diameter")? / 2., "region":containment,
+                        "faces":op["faces"],
+                        "kind":strategy});
+                    notes.push(format!("{op_id}: cutter reach limits 3D finishing to Z {:.2}; add a deeper finish with a longer tool", floor));
+                }
+                settings.set(
+                    "floor_z_mm",
+                    json!(floor),
+                    if floor > requested {
+                        "auto"
+                    } else if wanted.get("floor_z_mm").is_some() {
+                        "override"
+                    } else {
+                        "auto"
+                    },
+                );
                 let mut request = json!({
                     "id":op_id, "tool":id(tool), "surface":surface(op)?, "floor_z_mm":floor,
                     "stock_to_leave_mm":0., "safety_margin_mm":0.01, "clearance_z_mm":clearance,
-                    "retract_z_mm":retract, "feed_z_mm":retract,
+                    "retract_z_mm":retract, "feed_z_mm":retract, "ramp_entry":true,
                 });
                 if let Some(boundary) = containment {
                     request["limits"] = json!({"contain": boundary});
@@ -193,11 +212,17 @@ impl<'a> SetupTools<'a, '_> {
                     return Err("holding tabs apply to an outside profile".into());
                 }
                 let release_floor = self.stock_bottom - PROFILE_BREAKTHROUGH_MM;
-                let floor = if profile {
+                let default_floor = if profile {
                     release_floor
                 } else {
                     num(op, "floor_z")?
                 };
+                let floor = crate::job_policy::floor_override(
+                    wanted,
+                    default_floor,
+                    release_floor,
+                    self.top,
+                )?;
                 let reachable_floor = self.vise_floor.map_or(floor, |limit| floor.max(limit));
                 let (picked, floor) = match self.end_mill(op, wanted, reachable_floor, notes) {
                     Ok(tool) => (tool, floor),
@@ -213,12 +238,31 @@ impl<'a> SetupTools<'a, '_> {
                                     .total_cmp(&b["flute_length"].as_f64().unwrap_or(0.))
                             })
                             .ok_or("no end mill for outside profile")?;
-                        let limit = self.top - num(tool, "flute_length")? + 0.01;
+                        let limit = crate::job_policy::milling_floor(tool, self.top)?;
                         (tool, limit.max(self.stock_bottom))
                     }
                     Err(error) => return Err(error),
                 };
                 tool = picked;
+                if tabs.is_null() && floor > reachable_floor {
+                    details["reachLimit"] = json!({"requested":reachable_floor,"floor":floor,
+                        "top":floor + 0.1});
+                }
+                settings.set(
+                    "floor_z_mm",
+                    json!(floor.max(reachable_floor)),
+                    if floor != reachable_floor
+                        || self
+                            .vise_floor
+                            .is_some_and(|limit| limit >= reachable_floor)
+                    {
+                        "auto"
+                    } else if wanted.get("floor_z_mm").is_some() {
+                        "override"
+                    } else {
+                        "calc"
+                    },
+                );
                 let mut request = json!({
                     "kind":"contour", "id":op_id, "tool":id(tool),
                     "region":region(op_id, &op["outer"], &op["holes"]),

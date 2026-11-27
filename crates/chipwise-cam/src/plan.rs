@@ -1607,6 +1607,7 @@ fn finish_surface(
     mesh: &Value,
     triangles: &[Tri],
     frame: &Frame,
+    part: (V3, V3),
 ) -> Option<(f64, bool, Vec<u64>)> {
     let dedicated_faces: std::collections::HashSet<u64> = analysis["features"]
         .as_array()
@@ -1644,6 +1645,7 @@ fn finish_surface(
         (length > 1e-12).then(|| normal[2].abs() / length)
     };
     let mut targets = Vec::new();
+    let mut shoulders = Vec::new();
     let mut floor = f64::INFINITY;
     let mut steep = false;
     let mut shallow = false;
@@ -1663,7 +1665,7 @@ fn finish_surface(
         };
         if matches!(kind, "other" | "sphere" | "torus" | "freeform")
             || kind.contains("spline")
-            || kind == "cone" && draft()
+            || matches!(kind, "cone" | "plane") && draft()
         {
             targets.extend(face["id"].as_u64());
             for triangle in triangles {
@@ -1675,11 +1677,49 @@ fn finish_surface(
                     shallow |= component > split;
                 }
             }
+        } else if kind == "plane"
+            && let Ok(direction) = v3(&face["direction"])
+            && rotate(frame.rows, direction)[2].abs() <= 1e-6
+            && let Ok(centroid) = v3(&face["centroid"])
+        {
+            // At an internal shoulder the flat pass meets the form at a
+            // vertical riser. Include that seam in a sculpted finish's scope.
+            // The outer bounding walls are handled by the profile.
+            let xy = frame.point(centroid);
+            if (0..2).all(|axis| (part.0[axis] + 0.01..part.1[axis] - 0.01).contains(&xy[axis])) {
+                shoulders.extend(face["id"].as_u64());
+            }
         }
     }
+    targets.extend(shoulders);
     floor
         .is_finite()
         .then_some((floor, steep && shallow, targets))
+}
+
+/// Floors and upward-facing form surfaces are reachable from this tool axis.
+/// Undersides and vertical exterior walls do not set the interior roughing depth.
+fn rough_feature_floor(
+    mesh: &Value,
+    triangles: &[Tri],
+    frame: &Frame,
+    excluded: &std::collections::HashSet<u64>,
+) -> Option<f64> {
+    mesh["faces"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(face, _)| !excluded.contains(&(*face as u64)))
+        .filter_map(|(_, range)| {
+            let start = range[0].as_u64()? as usize;
+            let count = range[1].as_u64()? as usize;
+            triangles.get(start..start + count)
+        })
+        .flatten()
+        .map(|triangle| triangle.map(|p| frame.point(p)))
+        .filter(|[a, b, c]| cross(add(*b, scale(*a, -1.)), add(*c, scale(*a, -1.)))[2] > 1e-9)
+        .flat_map(|triangle| triangle.map(|p| p[2]))
+        .reduce(f64::min)
 }
 
 /// The part's box in model coordinates: quiddity gives `bounds` in its dimensioning `frame`.
@@ -2081,6 +2121,27 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                             "face_ranges": m["faces"].clone(),
                         }));
                         let roughing = ops.last_mut().expect("roughing target");
+                        if *name == rough_from {
+                            let hole_faces = all_features
+                                .iter()
+                                .filter(|feature| feature["family"] == "holes")
+                                .flat_map(|feature| {
+                                    feature["faces"].as_array().into_iter().flatten()
+                                })
+                                .filter_map(Value::as_u64)
+                                .collect();
+                            if let Some(feature_floor) = rough_feature_floor(
+                                m,
+                                triangles.as_deref().expect("qualified mesh"),
+                                frame,
+                                &hole_faces,
+                            )
+                            .filter(|z| *z < part_top - error)
+                            {
+                                roughing["feature_floor_z"] =
+                                    json!(r((feature_floor - error).max(floor)));
+                            }
+                        }
                         if *name == rough_from && !covered.is_empty() {
                             roughing["target_features"] = json!(covered);
                         } else {
@@ -2135,9 +2196,10 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                         let mut cross_finish = None;
                         let mut ball_rest = None;
                         if *name == rough_from {
-                            if let Some((z, split, targets)) = triangles
-                                .as_deref()
-                                .and_then(|triangles| finish_surface(analysis, m, triangles, frame))
+                            if let Some((z, split, targets)) =
+                                triangles.as_deref().and_then(|triangles| {
+                                    finish_surface(analysis, m, triangles, frame, part)
+                                })
                             {
                                 let mut finish = roughing.clone();
                                 finish["kind"] = json!("parallel_finish");

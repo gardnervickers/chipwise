@@ -698,6 +698,7 @@ pub(crate) fn lower(
     };
     let (paths, restricted) = clip_fixture_paths(paths, built, depth, radius)?;
     trace(built, paths, top, depth, top - depth)?;
+    built["ramp_entry"] = json!(true);
     Ok(restricted)
 }
 
