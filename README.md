@@ -15,15 +15,15 @@ The active project includes feeds and speeds, the Fusion add-ins and native STEP
 
 ## Local STEP CAM
 
-Build on Linux with Python 3.12+, a current stable Rust toolchain (cargo and rustc), Git, the system linker and network access. The dependency bootstrap verifies pinned archives or Git trees and applies the native CAM patches. The workbench and its three.js dependency are embedded in the binary.
+Build with the project Nix shell, which supplies Rust 1.98.1 and Python. On a system without Nix, use Python 3.12+, Rust 1.98.1 or newer, Git, and a system linker. The dependency bootstrap verifies pinned archives or Git trees and applies the native CAM patches. The workbench and its three.js dependency are embedded in the binary.
 
 ```sh
 python3 cam/scripts/fetch_camlib.py
-cargo build --release -p chipwise-cam-server
-target/release/chipwise-cam serve --port 8790 --workspace ./jobs
+nix develop -c cargo build --release -p chipwise-cam-server
+target/release/chipwise-cam serve --host 127.0.0.1 --port 8737 --workspace ./jobs
 ```
 
-Open `http://127.0.0.1:8790`, or add `--open` on a desktop. Upload a STEP and review the job's stock, tools, calculated cutting data, operation outcomes and simulation before exporting. The CLI uses the same job file.
+Open `http://127.0.0.1:8737`, or add `--open` on a desktop. Upload a STEP and review the job's stock, tools, calculated cutting data, operation outcomes and simulation before exporting. The CLI accepts the saved workbench job payload as well as standalone native job JSON.
 
 ```sh
 target/release/chipwise-cam plan cam/samples/bracket.step --out bracket-plan.json

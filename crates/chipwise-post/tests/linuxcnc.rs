@@ -76,6 +76,42 @@ fn linuxcnc_facing_snapshot() {
     assert_eq!(output.text, include_str!("facing.ngc"));
     assert_eq!(output.checks.readback_blocks, 3);
     assert_eq!(output.checks.nominal_span_mm, [10., 0., 5.5]);
+    let lines = output.text.lines().collect::<Vec<_>>();
+    assert_eq!(output.tool_changes[0].before_motion, 0);
+    assert!(lines[output.tool_changes[0].line - 1].ends_with(" M6"));
+    let commands = ["G1 Z-0.5 F120", "G1 X10 Y0 Z-0.5 F800", "G0 Z5"];
+    for (range, command) in output.motion_lines.iter().zip(commands) {
+        assert_eq!(range.first, range.last);
+        assert!(!range.stationary);
+        assert!(lines[range.first - 1].ends_with(command));
+    }
+}
+
+#[test]
+fn line_map_marks_stationary_rounding_only_when_the_formatted_position_is_constant() {
+    let mut program = facing();
+    let Event::Motion { motion: cut } = &mut program.events[5] else {
+        panic!("expected cut");
+    };
+    cut.curve = Curve::Line {
+        start: [0., 0., -0.5],
+        end: [0.00004, 0., -0.5],
+    };
+    let Event::Motion { motion: retract } = &mut program.events[6] else {
+        panic!("expected retract");
+    };
+    retract.curve = Curve::Line {
+        start: [0.00004, 0., -0.5],
+        end: [0.00004, 0., 5.],
+    };
+
+    let posted = lookup("linuxcnc")
+        .unwrap()
+        .post(&program, &PostOptions::default())
+        .unwrap();
+    assert!(!posted.motion_lines[0].stationary);
+    assert!(posted.motion_lines[1].stationary);
+    assert!(!posted.motion_lines[2].stationary);
 }
 
 #[test]
@@ -146,6 +182,16 @@ fn circular_checks_use_path_interior_and_can_lower_to_checked_chords() {
     assert_eq!(lowered.checks.linearized_arcs, 1);
     assert!(lowered.checks.readback_blocks > arc.checks.readback_blocks);
     assert!(!lowered.text.contains("G3 X"));
+    let (first, last) = (lowered.motion_lines[1].first, lowered.motion_lines[1].last);
+    assert!(last > first);
+    assert!(
+        lowered
+            .text
+            .lines()
+            .skip(first - 1)
+            .take(last - first + 1)
+            .all(|line| line.starts_with("G1 "))
+    );
     program.machine.travel_mm = Some([11., 4., 6.]);
     assert!(
         post.post(&program, &options)

@@ -15,7 +15,7 @@ PLANES = {17: (0, 1, 2), 18: (2, 0, 1), 19: (1, 2, 0)}
 CYCLES = range(81, 90)
 WCS_CODES = (54, 55, 56, 57, 58, 59, 59.1, 59.2, 59.3)
 G_GROUPS = (
-    (0, 1, 2, 3, 80, *CYCLES), (4, 28, 53), tuple(PLANES), (20, 21), (90, 91),
+    (0, 1, 2, 3, 80, *CYCLES), (4, 28, 53, 92.1), tuple(PLANES), (20, 21), (90, 91),
     (90.1, 91.1), WCS_CODES, (98, 99), (40,), (43, 49), (61, 61.1, 64), (94,), (97,),
 )
 M_GROUPS = ((0, 1, 2, 30), (3, 4, 5), (6,), (7,), (8,), (9,))
@@ -311,6 +311,8 @@ class Program:
         self.leg(line, tuple(target), rapid, self.mode)
 
     def execute(self, line, words, gs, ms):
+        if 92.1 in gs and set(words).intersection(AXES):
+            raise ValueError("G92.1 does not accept axis words")
         if 9 in ms and ms.intersection((7, 8)):
             raise ValueError("M9 conflicts with M7/M8")
         if "$" in words and (words["$"] != 0 or not (ms.intersection((3, 4, 5)) or gs.intersection((84, 86)))):

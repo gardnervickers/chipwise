@@ -239,7 +239,7 @@ function settings(path,value) {
         s.materialChange = { ...result?.changed, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
       }
       if (path === 'post') {
-        s.postOptions.options = {comments:true,lineNumbers:false,arcs:true,g28:true};
+        s.postOptions.options = {comments:true,lineNumbers:false,arcs:true,g28:false};
         s.fileIndex = 0;
       }
     },
@@ -271,6 +271,9 @@ function addFixture(kind, overrides) {
 }
 
 function partBounds() {
+  if (s.job.file.bounds?.min && s.job.file.bounds?.max) {
+    return [s.job.file.bounds.min,s.job.file.bounds.max];
+  }
   if (viewport.bounds && !viewport.bounds.isEmpty()) {
     const {min,max} = viewport.bounds;
     return [min.toArray(),max.toArray()];

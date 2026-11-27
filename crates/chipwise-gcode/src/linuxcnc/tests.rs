@@ -24,6 +24,47 @@ fn units_and_feed_follow_linuxcnc_block_order() {
 }
 
 #[test]
+fn checks_the_linuxcnc_preamble_and_matches_assumed_m6_reset_points() {
+    let source = "G92.1\nG97\nT1 M6\nG43 H1\nG0 X1 Z5\nT2 M6\nG43 H2\nG0 X3 Z4\nM2\n";
+    let mut machine = MachineConfig {
+        tool_change_xyz_by_line: BTreeMap::from([(3, [0.0, 0.0, 5.0]), (6, [-5.0, 0.0, 4.0])]),
+        ..MachineConfig::default()
+    };
+    let planned: PlannedProgram = serde_json::from_value(serde_json::json!({
+        "schema":PLANNED_SCHEMA,
+        "tool_changes":[
+            {"before_motion":0,"tool":1,"position_after_work":[0,0,5]},
+            {"before_motion":1,"tool":2,"position_after_work":[-5,0,4]},
+        ],
+        "motions":[
+            {"kind":"rapid","end":[1,0,5],"tool":1},
+            {"kind":"rapid","end":[3,0,4],"tool":2},
+        ],
+    }))
+    .unwrap();
+    let report = crate::verify(
+        source,
+        &machine,
+        &Limits::default(),
+        Some(&planned),
+        &Tolerances::default(),
+    );
+    assert!(report.findings.unwrap().is_empty());
+    assert_eq!(report.program.segments[1].start_work, [-5.0, 0.0, 4.0]);
+    assert!(report.comparison.unwrap().matches);
+
+    machine.tool_change_xyz_by_line.remove(&6);
+    let report = crate::verify(
+        source,
+        &machine,
+        &Limits::default(),
+        Some(&planned),
+        &Tolerances::default(),
+    );
+    assert!(!report.comparison.unwrap().matches);
+}
+
+#[test]
 fn inverse_time_uses_helical_length_and_requires_f_on_each_feed() {
     let report = interpret(
         "G0 X5 Z2\nG93 G3 I-5 J0 Z-3 P2 F2\nG1 Z-4\nM30",

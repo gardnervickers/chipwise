@@ -1,7 +1,7 @@
 //! specify-core analysis (+ mesh) -> cam plan: what to cut, per setup, independent of tools and
 //! machine. Each setup is the part turned so its tool comes down -Z, with X0 Y0 on the minimum
 //! corner and Z0 on the top of the stock (the roughing setup) or of the part's box (later ones).
-use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup};
+use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
 use camlib::surface::SurfaceMesh;
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
@@ -160,6 +160,36 @@ fn box_corners(lo: V3, hi: V3) -> [V3; 8] {
         }
     }
     out
+}
+
+/// Stock bounds and inverse-transform inputs in the primary setup's work frame.
+pub struct SetupCoordinates {
+    pub rotation: [[f64; 3]; 3],
+    pub origin_model: [f64; 3],
+    pub stock: Bounds,
+}
+
+pub fn setup_coordinates(
+    part: Bounds,
+    stock: &Stock,
+    setup: &Setup,
+) -> Result<SetupCoordinates, String> {
+    let stock = stock.bounds(part)?;
+    let side = SETUPS
+        .iter()
+        .find(|(side, _, _)| *side == setup.side)
+        .map(|(side, _, _)| *side)
+        .ok_or_else(|| format!("unknown setup side {}", setup.side))?;
+    let reference = match setup.origin.reference {
+        Reference::Stock => stock,
+        Reference::Part => part,
+    };
+    let frame = Frame::new(side, stock, reference, setup.origin);
+    Ok(SetupCoordinates {
+        rotation: *frame.rows,
+        origin_model: frame.origin_model,
+        stock: Bounds { min: frame.stock.0, max: frame.stock.1 },
+    })
 }
 fn bounds(points: &[V3]) -> (V3, V3) {
     let mut lo = points[0];

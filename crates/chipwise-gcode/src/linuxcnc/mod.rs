@@ -67,8 +67,8 @@ impl<'a> Interpreter<'a> {
             report: InterpretedProgram::default(),
             xyz: machine.initial_machine_xyz,
             work_offset: "G54",
-            tool: None,
-            selected_tool: None,
+            tool: machine.initial_tool,
+            selected_tool: machine.initial_tool,
             tool_length: None,
             spindle_rpm: 0.0,
             spindle_direction: SpindleDirection::Off,
@@ -364,6 +364,9 @@ impl<'a> Interpreter<'a> {
         let cycle_dwell = matches!(motion, Some(820 | 840 | 890));
         let dwell = block.g(NONMODAL) == Some(40);
         let blend = block.g(PATH_CONTROL) == Some(640);
+        if block.g(NONMODAL) == Some(921) && block.axes().iter().any(Option::is_some) {
+            return Err(Problem::invalid("G92.1 does not accept axis words"));
+        }
         if block.g(NONMODAL) == Some(530) && motion.is_none() {
             return Err(Problem::invalid("G53 requires an active G0 or G1 motion"));
         }
@@ -410,6 +413,9 @@ impl<'a> Interpreter<'a> {
                 self.spindle_event(line, "M6");
             }
             self.tool = (tool != 0).then_some(tool);
+            if let Some(&position) = self.machine.tool_change_xyz_by_line.get(&line) {
+                self.xyz = position;
+            }
             let mut event = self.event(EventKind::ToolChange, line, "M6");
             event.tool = self.tool;
             self.report.events.push(event);

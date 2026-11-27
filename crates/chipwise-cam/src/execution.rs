@@ -13,14 +13,14 @@ use camlib::{
 };
 use chipwise_post::{OperationRange, Program};
 use serde_json::{Value, json};
-use std::sync::atomic::AtomicBool;
+use std::sync::{OnceLock, atomic::AtomicBool};
 
 const MAX_MOTIONS: u64 = 350_000;
 
 pub(crate) struct RunResult {
     pub program: Option<SetupProgram>,
     pub outcomes: Vec<(String, (&'static str, Option<String>))>,
-    pub simulation: Value,
+    pub simulation: Simulation,
 }
 
 pub(crate) fn run(
@@ -118,13 +118,12 @@ pub(crate) fn run(
             ));
         }
     }
-    let simulation = stock_summary(
+    let simulation = Simulation::new(
         setup,
-        producer.stock()?,
+        producer.stock()?.clone(),
         surface,
         timeline,
         problems,
-        &cancel,
     );
     let program = (!motions.is_empty()).then(|| SetupProgram {
         setup: job.setup.clone(),
@@ -322,7 +321,10 @@ fn problem(
     json!({"kind":kind, "op_id":id, "move_index":motion, "xyz":xyz, "depth_mm":depth, "message":reason})
 }
 
-pub(crate) fn uncut(setup: &Value, surface: Result<SurfaceMesh, String>) -> Result<Value, String> {
+pub(crate) fn uncut(
+    setup: &Value,
+    surface: Result<SurfaceMesh, String>,
+) -> Result<Simulation, String> {
     let mut spec: StockSpec = serde_json::from_value(json!({
         "version":1, "units":"mm", "min_mm":setup["stock"]["min"], "max_mm":setup["stock"]["max"],
         "cell_size_mm":1., "max_cells":160000,
@@ -333,14 +335,68 @@ pub(crate) fn uncut(setup: &Value, surface: Result<SurfaceMesh, String>) -> Resu
         .max(1.)
         / 100.;
     let stock = Stock::new(spec)?;
-    Ok(stock_summary(
+    Ok(Simulation::new(
         setup,
-        &stock,
+        stock,
         surface,
         Vec::new(),
         Vec::new(),
-        &AtomicBool::new(false),
     ))
+}
+
+/// A final stock state and target from a checked execution. Geometry comparison
+/// is independent of path generation and can run after publication of the plan.
+pub(crate) struct Simulation {
+    report: OnceLock<Value>,
+    input: std::sync::Mutex<Option<SimulationInput>>,
+}
+
+struct SimulationInput {
+    setup: Value,
+    stock: Stock,
+    surface: Result<SurfaceMesh, String>,
+    timeline: Vec<u64>,
+    problems: Vec<Value>,
+}
+
+impl Simulation {
+    fn new(
+        setup: &Value,
+        stock: Stock,
+        surface: Result<SurfaceMesh, String>,
+        timeline: Vec<u64>,
+        problems: Vec<Value>,
+    ) -> Self {
+        Self {
+            report: OnceLock::new(),
+            input: std::sync::Mutex::new(Some(SimulationInput {
+                setup: setup["id"].clone(),
+                stock,
+                surface,
+                timeline,
+                problems,
+            })),
+        }
+    }
+
+    pub(crate) fn report(&self) -> &Value {
+        self.report.get_or_init(|| {
+            let input = self
+                .input
+                .lock()
+                .expect("simulation input")
+                .take()
+                .expect("first stock comparison");
+            stock_summary(
+                &input.setup,
+                &input.stock,
+                input.surface,
+                input.timeline,
+                input.problems,
+                &AtomicBool::new(false),
+            )
+        })
+    }
 }
 
 fn stock_summary(
@@ -451,7 +507,7 @@ fn stock_summary(
         Err(reason) => json!({"status":"unavailable", "removed_mm3": removed, "reason":reason}),
     };
     json!({
-        "setup":setup["id"], "stock":{"min":spec.min_mm, "max":spec.max_mm,
+        "setup":setup, "stock":{"min":spec.min_mm, "max":spec.max_mm,
             "width":width, "height":height, "heights_mm":heights},
         "removed_material_timeline":timeline, "problems":problems, "leftover":leftover,
     })

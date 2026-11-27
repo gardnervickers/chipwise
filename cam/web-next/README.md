@@ -1,9 +1,11 @@
 # Chipwise CAM workbench
 
+The local Rust server serves this workbench at `http://127.0.0.1:8737/`. See the [local API contract](../API.md) for current routes and native field support.
+
 ## Section 8 integration assumptions
 
 - The Rust server serves this directory and the API on the same origin. To serve the UI separately, set the `chipwise-api` meta tag in `index.html` to the Rust server’s base URL and enable CORS there. Endpoint routing and protocol adaptation live in [api.js](api.js).
-- Job revisions are monotonic, including undo and redo. Writes on one client are serialized. Each mutation either returns its snapshot as `job` or makes the new revision available on `GET /api/jobs/{id}`. One editor owns a job. The protocol sketches no idempotency key, so a lost response after a write is an ambiguous retry.
+- Job revisions are monotonic, including undo and redo. Writes on one client are serialized. Each edit sends its last displayed revision in `If-Match`. Successful edits return a snapshot or make it available on `GET /api/jobs/{id}`. The API rejects stale revisions with HTTP 409. The protocol sketches no idempotency key, so a lost response after a write is an ambiguous retry.
 - SSE uses unnamed messages with the JSON `type` discriminator in §8. Background verification runs after each plan. A completed verification has the snapshot’s exact revision and `current: true`. Explicit Verify starts a fresh check and can return an empty 202 response. Cancel stops the browser’s import and event stream. Section 8 specifies no server-side cancellation endpoint.
 - Libraries are arrays keyed by `id` with a display `name`. Materials can include `group` and `recommendedCoolant`; tools use `diameter`, `fluteLength` and `kind`; machine records supply profile defaults alongside `id` and `name`. Job settings PATCH deep-merges nested objects and replaces arrays, origin mode and explicit nulls. The full fixtures payload is replaced on PUT.
 - Settings shown in the design but omitted from the settings sketch use `machine.{rapid,travelX,travelY,travelZ,toolSlots}`, `stock.{size,diameter,height}`, `stock.mode: "body"`, `stock.perSide.{minX,maxX,minY,maxY}`, `tools.maxStickout`, `simulation.tolerance` and optional fixture `name`. A keep-out with no height or Z range spans the part. Geometry and fixtures are expressed in the selected work coordinate frame.

@@ -262,7 +262,7 @@ export class Workbench extends EventTarget {
         this.emit('paths');
       }));
     }
-    const partKey = JSON.stringify([epoch,s.job.settings.origin,s.job.settings.stock?.top,s.job.settings.stock?.bottom,s.job.settings.stock?.mode]);
+    const partKey = JSON.stringify([epoch,s.job.setups[0]?.id,s.job.settings.origin,s.job.settings.stock]);
     if (this.featureKey !== partKey) {
       work.push(api.features(id).then((features) => {
         if (!current()) return;
@@ -323,6 +323,7 @@ export class Workbench extends EventTarget {
           if (!this.apply(latest)) break;
         }
         entry.priorRev = this.s.job?.rev;
+        api.setRevision(this.jobId,entry.priorRev);
         const result = await entry.execute(this.jobId,this.s.job);
         if (epoch !== this.epoch) return;
         this.queue.shift();
@@ -443,6 +444,7 @@ export class Workbench extends EventTarget {
           ...s.postOptions, fileName:s.postOptions.fileName || s.job.file.name.replace(/\.(step|stp)$/i,''),
           post:s.job.settings.post, options:{...defaults,...s.postOptions.options},
         };
+        api.setRevision(this.jobId,rev);
         const result = await api.post(this.jobId,body);
         if (!current()) return;
         if (result.rev !== rev) throw new Error('The post result refers to a different job revision. Retry on the current program.');

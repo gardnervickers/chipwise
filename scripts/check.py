@@ -28,7 +28,8 @@ def check_distributions():
                 "fusion_addins/MymillCuttingData/dashboard.js",
                 "scripts/install_fusion_addins.py",
                 "cam/scripts/fetch_camlib.py", "cam/upstream-sources.json",
-                "cam/web/index.html", "cam/web/vendor/three.module.js",
+                "cam/web-next/index.html", "cam/web-next/vendor/three.module.min.js",
+                "cam/web-next/vendor/LICENSE",
                 "cam/tools/default-library.json",
                 "crates/chipwise-cam/Cargo.toml", "crates/chipwise-post/Cargo.toml",
                 "crates/chipwise-cam-server/Cargo.toml"}
@@ -43,7 +44,7 @@ def check_distributions():
         parts = Path(name).parts
         if ("runtime.json" in parts or ".mymill-feeds-session.yaml" in parts
                 or "archive" in parts or "stepcam" in parts
-                or "target" in parts or ".cache" in parts or parts[:2] == ("cam", "vendor")):
+                or "target" in parts or "node_modules" in parts or ".cache" in parts or parts[:2] == ("cam", "vendor")):
             raise SystemExit(f"Distribution contains excluded runtime/archive content: {name}")
 
 

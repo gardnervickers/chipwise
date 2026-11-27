@@ -240,7 +240,7 @@ export function dock(s) {
     <div class="dockbody" role="tabpanel" id="dock-panel" aria-labelledby="tab-${s.tab}" ${s.dockClosed ? 'hidden' : ''}>${panel}</div>`;
 }
 
-export const defaultPostOptions = { comments:true, lineNumbers:false, arcs:true, g28:true };
+export const defaultPostOptions = { comments:true, lineNumbers:false, arcs:true, g28:false };
 const optionLabels = { comments:'Comments with op names & tools', g28:'Tool change safe retract (G28 Z)', lineNumbers:'Line numbers', arcs:'Arcs as G2/G3' };
 
 export function postPanel(s) {

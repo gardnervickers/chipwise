@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -87,6 +88,9 @@ pub struct PostOptions {
     pub units: String,
     pub line_numbers: bool,
     pub comments: bool,
+    /// Tool records formatted by the caller for inert NC comments.
+    #[serde(skip)]
+    pub tool_comments: BTreeMap<u32, String>,
 }
 
 impl Default for PostOptions {
@@ -104,6 +108,7 @@ impl Default for PostOptions {
             units: "mm".into(),
             line_numbers: false,
             comments: true,
+            tool_comments: BTreeMap::new(),
         }
     }
 }

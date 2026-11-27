@@ -404,6 +404,9 @@ fn summarize(result: CutResult, notes: Vec<String>, stepover: f64) -> Value {
         "stepdown_mm": result.doc_mm,
         "stepover_mm": stepover,
         "power_kw": result.power_kw,
+        "chipload_mm": result.chipload_mm,
+        "surface_speed_m_min": result.surface_speed_m_min,
+        "mrr_cm3_min": result.mrr_cm3_min,
         "notes": notes,
     })
 }

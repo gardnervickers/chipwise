@@ -38,6 +38,7 @@ pub(super) const FEED_MODE: usize = 5;
 pub(super) const UNITS: usize = 6;
 pub(super) const TOOL_LENGTH: usize = 8;
 pub(super) const RETRACT: usize = 10;
+const SPINDLE_MODE: usize = 11;
 pub(super) const WORK_OFFSET: usize = 12;
 pub(super) const PATH_CONTROL: usize = 13;
 pub(super) const STOP: usize = 4;
@@ -71,7 +72,7 @@ impl Block {
             b'G' => {
                 let code = numeric_code(letter, value, 10.0)?;
                 let group = match code {
-                    40 | 280 | 300 | 530 => NONMODAL,
+                    40 | 280 | 300 | 530 | 921 => NONMODAL,
                     0 | 10 | 20 | 30 | 730 | 800 | 810 | 820 | 830 | 840 | 850 | 890 => MOTION,
                     170 | 180 | 190 => PLANE,
                     900 | 910 => DISTANCE,
@@ -81,6 +82,7 @@ impl Block {
                     400 => 7,
                     430 | 490 => TOOL_LENGTH,
                     980 | 990 => RETRACT,
+                    970 => SPINDLE_MODE,
                     540 | 550 | 560 | 570 | 580 | 590..=593 => WORK_OFFSET,
                     610 | 611 | 640 => PATH_CONTROL,
                     410 | 411 | 420 | 421 => {

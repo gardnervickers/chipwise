@@ -11,15 +11,22 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
+camlib = { path = "../../cam/vendor/camlib" }
 chipwise-cam = { path = "../chipwise-cam" }
+chipwise-gcode = { path = "../chipwise-gcode" }
+chipwise-report = { path = "../chipwise-report" }
 chipwise-post = { path = "../chipwise-post" }
 clap = { version = "4.6", features = ["derive"] }
-include_dir = "0.7"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 mime_guess = "2.0"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -45,6 +45,12 @@ pub struct MachineConfig {
     pub rapid_rate_mm_min: f64,
     pub block_delete: bool,
     pub initial_machine_xyz: Xyz,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_tool: Option<u32>,
+    /// Assumed machine positions at the end of controller-managed M6s,
+    /// keyed by the one-based physical line containing M6.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_change_xyz_by_line: BTreeMap<usize, Xyz>,
 }
 
 impl Default for MachineConfig {
@@ -58,6 +64,8 @@ impl Default for MachineConfig {
             rapid_rate_mm_min: 3000.0,
             block_delete: false,
             initial_machine_xyz: [0.0; 3],
+            initial_tool: None,
+            tool_change_xyz_by_line: BTreeMap::new(),
         }
     }
 }
@@ -70,10 +78,11 @@ impl MachineConfig {
         if !self.rapid_rate_mm_min.is_finite() || self.rapid_rate_mm_min <= 0.0 {
             return Some("Machine rapid rate must be finite and positive.".into());
         }
-        let coordinates =
-            self.work_offsets
-                .values()
-                .chain([&self.g28, &self.g30, &self.initial_machine_xyz]);
+        let coordinates = self
+            .work_offsets
+            .values()
+            .chain(self.tool_change_xyz_by_line.values())
+            .chain([&self.g28, &self.g30, &self.initial_machine_xyz]);
         if !coordinates
             .flatten()
             .all(|coordinate| coordinate.is_finite())
@@ -97,6 +106,14 @@ impl MachineConfig {
                     "Tool {number} needs a finite length and nonnegative diameter."
                 ));
             }
+        }
+        if self.initial_tool.is_some_and(|tool| {
+            tool == 0 || (!self.tools.is_empty() && !self.tools.contains_key(&tool))
+        }) {
+            return Some("The initial tool must be a known positive tool number.".into());
+        }
+        if self.tool_change_xyz_by_line.contains_key(&0) {
+            return Some("Tool-change positions must name one-based source lines.".into());
         }
         None
     }
@@ -427,11 +444,14 @@ pub enum PlannedKind {
     Arc,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlannedToolChange {
     pub before_motion: usize,
     pub tool: u32,
+    /// Work position when the controller has completed its tool-change route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_after_work: Option<Xyz>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

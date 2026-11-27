@@ -122,6 +122,10 @@ export class Viewport {
   setMesh(layer, scene, color, opacity = 1) {
     const group = this.layers[layer];
     clear(group);
+    let hasPartEdges = false;
+    if (layer === 'Part') scene.traverse((object) => {
+      if (object.isLine && object.userData.edgeId) hasPartEdges = true;
+    });
     scene.traverse((object) => {
       if (!object.isMesh || !color) return;
       for (const material of [object.material].flat()) material.dispose();
@@ -129,7 +133,7 @@ export class Viewport {
         color, transparent:opacity < 1, opacity, depthWrite:opacity === 1,
         polygonOffset:opacity < 1, polygonOffsetFactor:1,
       });
-      if (layer === 'Part') object.add(new THREE.LineSegments(
+      if (layer === 'Part' && !hasPartEdges) object.add(new THREE.LineSegments(
         new THREE.EdgesGeometry(object.geometry, 24), new THREE.LineBasicMaterial({ color:0x333e4b })
       ));
     });
@@ -170,8 +174,25 @@ export class Viewport {
 
   pick(point, extend) {
     const ray = this.ray(point);
-    const hit = ray.intersectObject(this.layers.Part, true).find((item) => item.object.isMesh);
-    if (!hit) return;
+    const threshold = this.span * 0.003;
+    ray.params.Line.threshold = threshold;
+    const hits = ray.intersectObject(this.layers.Part, true);
+    const hit = hits.find((item) => item.object.isMesh);
+    let edgeHit;
+    let edgeDistance = Infinity;
+    for (const item of hits) {
+      if (!item.object.isLine || !item.object.userData.edgeId) continue;
+      if (hit && item.distance > hit.distance + threshold) continue;
+      const distance = ray.ray.distanceSqToPoint(item.point);
+      if (distance < edgeDistance) {
+        edgeHit = item;
+        edgeDistance = distance;
+      }
+    }
+    if (!hit) {
+      if (edgeHit) this.onPick({edge:edgeHit.object.userData.edgeId,xyz:edgeHit.point.toArray()},extend);
+      return;
+    }
     const data = hit.object.userData;
     const geometry = hit.object.geometry;
     const primitiveIds = geometry.userData;
@@ -180,7 +201,7 @@ export class Viewport {
       .sort((a,b) => a.distanceToSquared(hit.point)-b.distanceToSquared(hit.point))[0];
     this.onPick({
       face: (data.faceIds || primitiveIds.faceIds)?.[hit.faceIndex] ?? data.faceId,
-      edge: (data.edgeIds || primitiveIds.edgeIds)?.[hit.faceIndex] ?? data.edgeId,
+      edge: edgeHit?.object.userData.edgeId ?? (data.edgeIds || primitiveIds.edgeIds)?.[hit.faceIndex] ?? data.edgeId,
       feature: data.featureId,
       xyz: hit.point.toArray(), vertex: vertex.distanceTo(hit.point) < this.span * 0.012 ? vertex.toArray() : undefined,
     }, extend);
@@ -189,6 +210,12 @@ export class Viewport {
   highlight(selection) {
     clear(this.layers.Selection);
     this.layers.Part.traverse((object) => {
+      if (object.isLine && selection.edges?.includes(object.userData.edgeId)) {
+        const geometry = object.geometry.clone().applyMatrix4(object.matrixWorld);
+        const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color:0x5aa9ff,depthTest:false }));
+        line.renderOrder = 1;
+        this.layers.Selection.add(line);
+      }
       if (!object.isMesh) return;
       const { faceId, faceIds, featureId, edgeId, edgeIds } = object.userData;
       const faces = faceIds || object.geometry.userData.faceIds;

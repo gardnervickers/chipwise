@@ -1,65 +1,97 @@
-# Chipwise CAM API
+# Chipwise CAM local API
 
-The server binds to `127.0.0.1`. It serves the workbench at `/` and the following JSON endpoints under `/api`. Numeric dimensions are in millimetres, spindle speeds in RPM, and linear feeds in mm/min. The API receives STEP bytes by upload and keeps a bounded cache of analyzed parts. Re-upload a STEP to restore it to the cache after a restart or eviction.
+Start the workbench with `chipwise-cam serve --host 127.0.0.1 --port 8737`. The browser UI at `/` and the JSON API use the same loopback origin. Lengths are millimetres, angles are degrees, feeds are mm/min, and cycle times are seconds.
+
+A job identifies one editable document. Two jobs created from the same STEP have independent revisions, settings, and history. The server reuses STEP recognition and its mesh by SHA-256. The planner can reuse recognition and checked execution for an unchanged setup. Operations in one setup share stock and machine state and are planned together when one of their inputs changes. The final comparison of the machined stock with the part mesh runs after the plan is published.
+
+## Revisions and failures
+
+Send the last observed revision in `If-Match: "3"` on a write. JSON writes also accept a top-level `rev` field. A supplied stale revision returns **409** with `details.rev` set to the current revision. Omitting both is an unconditional write. A write never publishes a plan, verification report, or post for a superseded revision. Retry a conflict only after reading the current snapshot and reviewing the intended edit.
+
+Successful authoring mutations advance the revision, including undo and redo. Verify and post respond with the revision they consume. They update derived results without creating a new authoring revision. Mutations include a `changed` summary. For authoring mutations it includes the recalculated operation count, operations with no tool, and before/after cycle estimates. Invalid operation parameters can be saved and appear with an explanation in the snapshot.
+
+Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor rejects the request before routing. **404** means the job or resource is unknown, **422** means invalid input, and **425** means the dependent plan or verification is still in progress. Internal errors use **500**. Uploads are limited to 32 MiB per STEP and JSON requests to 2 MiB.
+
+## Jobs, events, and geometry
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `POST /api/parts` | Raw STEP with `Content-Type: application/step` and optional `X-Filename` header or `filename` query parameter. Also accepts multipart form data with a `file` field. | `part_id`, `sha256`, `filename`, bounding box, feature summary, and mesh positions, indices and face ranges. |
-| `GET /api/catalog` | None | `materials`, `machines`, `postprocessors` with their option schemas, `tool_library` and `operation_kinds`. |
-| `POST /api/plan` | `{part_id, job?}` | Updated `job`, `plan`, setup `programs` with display motions, `operation_outcomes`, `warnings`, and `export` with `eligible` and `blocking_reasons`. |
-| `POST /api/simulate` | `{part_id, job?}` | Per-setup stock summary, removal timeline, problems and leftover information. |
-| `POST /api/post` | `{part_id, job?, postprocessor?, options?}` | `files` with `name` and `text` for each setup, plus `warnings` and per-setup `checks`. Explicit options take precedence over the job options and are applied before recalculating and checking. |
-| `GET /api/jobs/{part_id}` | None | Saved job or HTTP 404. |
-| `PUT /api/jobs/{part_id}` | Job object | The saved job, with its STEP fingerprint filled in. |
+| `POST /api/jobs` | Multipart with a STEP `file`, or JSON `{"sample":"bracket"}`. Samples are `bracket`, `manifold`, and `mold`. | **202** `{jobId,rev:1,progress,changed}` |
+| `GET /api/jobs/{id}` | | Current job snapshot |
+| `GET /api/jobs/{id}/events` | | SSE carrying unnamed JSON messages |
+| `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
+| `GET /api/jobs/{id}/features` | | Array of `{id,kind,faces,z,size,dia,depth,tags}` records, with geometric properties where available |
+| `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers. | `{ops:[{id,segments,kinds,lineMap}]}` |
 
-`part_id` is the lowercase SHA-256 of the original STEP bytes. Uploads are limited to 32 MiB and JSON requests to 2 MiB. CAM calculations are serialized and a concurrent calculation can receive HTTP 503. Validation or blocked export returns HTTP 422 with an `error` string and an optional `details` value. A blocked plan can still be previewed and simulated. Export eligibility covers both the geometry checks and the selected post's readback. A post error returns no files.
+A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. Each setup has `id,name,side,time,ops`. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,time,targets,params,readouts`. Status values include `planning`, `generated`, `uncertain`, `refused`, `blocked`, and `noTool`. Each parameter appears as `{value,source,calc,valid,unit,message,suggested}`, with optional values where available. Sources are `calc`, `override`, `job`, and `auto`. Readouts include chip load, surface speed, material removal rate, and power when the calculator supplies them. Operation time estimates use the planned distances and programmed rates. Controller acceleration, spindle startup, and operator work are outside the estimate.
 
-With `serve --workspace DIR`, jobs are saved atomically as `DIR/<part_id>.job.json`. With no workspace they are kept in memory for the life of the server. Keep the original STEP alongside your downloaded `<part>.job.json` for the CLI.
+Readiness is `working`, `ready`, or `blocked`. Blockers carry a `kind`, `text`, and a `target` that can point to an operation, field, or verification problem. Check post export eligibility as well as readiness before downloading a program.
 
-## Job JSON
+The event stream replays a bounded history for the current revision and then follows live changes. Events are `{type:"phase",rev,phase,pct}` for `reading`, `features`, `planning`, `feeds`, `verifying`, or `posting`, `{type:"rev",rev,state}` for `planning`, `ready`, or `error`, and `{type:"verify",rev,pct}`. A ready revision event means the plan is available. Clients can read the completed verification result after the verification event reaches 100. Re-read the snapshot after reconnecting and ignore events older than the last applied revision.
 
-Omit `job` or pass an empty object to use the default job. It uses 6061 aluminum, the generic LinuxCNC mill and LinuxCNC post, stock extending 2 mm on each X/Y side and 1 mm on each Z side of the part, and automatic setups starting from the top. A saved job can be used by both the HTTP API and the CLI. Supplying its STEP hash checks the association before planning.
+The meshes and display toolpaths share the first setup's work frame, including when another setup's motions are displayed. The posted files use each setup’s own work coordinates. Toolpaths encode six little-endian float32 values per line segment, in order `x0,y0,z0,x1,y1,z1`, as standard Base64. `kinds` contains `cut`, `rapid`, `lead`, or `plunge`. `lineMap` contains physical one-based program line numbers after a post, or nulls where unavailable. Display arcs are tessellated into line segments. Playback uses the client-side heightfield from these segments.
 
-```json
-{
-  "step": {"filename": "bracket.step"},
-  "units": "mm",
-  "material": "aluminum",
-  "machine": "generic-vmc-linuxcnc",
-  "postprocessor": "linuxcnc",
-  "post_options": {"program_name": "Bracket", "comments": true},
-  "stock": {"kind": "offsets", "min": [1, 1, 0], "max": [1, 1, 1]},
-  "setups": [
-    {"id": "top", "side": "top", "work_offset": "G54",
-     "origin": {"reference": "part", "xy": "center", "z": "top"}}
-  ],
-  "fixtures": [],
-  "operations": [],
-  "coolant": "off"
-}
-```
+## Editing routes
 
-- Stock can use six offsets from the part bounding box, a size vector, or explicit minimum and maximum vectors. Offset values are positive quantities extending out from their respective stock face.
-- A setup references part or stock, one of the four XY corners or the XY center, and its top or bottom Z. A top/bottom setup pair is posted as separate programs.
-- Fixture boxes use part coordinates and carry `min`, `max`, `label`, and a `kind` of `clamp`, `vise`, or `keepout`.
-- `tool_library` supplies tools and an `only_use_these` flag. The catalog returns the default library.
-- Operations are keyed by stable `id`. `calculated` and outcome data are refreshed when a job is planned. Edit changed cutting fields in `overrides` and delete those keys to reset them. Preserve `enabled` and `order` for a reproducible plan.
-- The catalog describes LinuxCNC's program label, work offset, coolant, retract, tool-change policy, line numbering and comments. The checked machine clearance remains in work coordinates.
+All paths in this table are relative to `/api/jobs/{id}`, except the history routes.
 
-## Simulation and export
+| Method and path | Request | Additional response fields |
+| --- | --- | --- |
+| `PATCH /settings` | Partial settings, with nested objects merged and arrays replaced. `origin.custom` replaces axis-based origin selection. | `job` |
+| `PUT /fixtures` | Entire `{vise?,items:[...]}` payload. | `job` |
+| `POST /ops` | `{kind,setup,after?,targets?,params?}` | `op,job` |
+| `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?}`. Reset accepts an array of fields or `"all"`. | `op,job` |
+| `DELETE /ops/{opId}` | | `job` |
+| `POST /ops/{opId}/duplicate` | Optional empty object | `op,job` |
+| `POST /ops/reorder` | `{setup,order:[opIds]}` | `job` |
+| `POST /suggest` | `{setup,keepEdited:true}` | `diff:{added,removed,changed},job` |
+| `POST /setups` | `{side:"bottom",fixture:"vise"}` | `setup,job` |
+| `POST /api/undo`, `POST /api/redo` | `{jobId}` | `label,job` |
+| `GET /file` | | Opaque workbench job JSON |
+| `PUT /file` | The JSON returned by `GET /file` for the same STEP fingerprint. | `job` |
 
-Each simulation setup contains its `setup` ID, the final `stock` heightfield, `removed_material_timeline` motion IDs, `leftover` statistics and `problems`. Each problem carries `kind`, `op_id`, `move_index`, `xyz`, `depth_mm`, and `message`. The move, position, and depth can be null for a finding that spans a region or refers to an operation refusal. Positions are in the setup's work frame. The stock summary reports a height range where the sweep and target geometry cannot determine a single exact height.
+Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces`, `allHoleEdges`, or `allOuterTopEdges`. Pass raw values or `{value,source}` in `params`. For example, `{"params":{"feed":2400},"reset":["plunge"]}` replaces the feed and resets plunge on that operation. The server retains failed edits so clients can display the original value and its validation result.
 
-Gouge and leftover summaries compare final stock against the part mesh's height envelope in each setup, including setups with no generated operations. These setup-level findings have an empty `op_id`. A comparison that exhausts its work budget reports `partial`.
+Fixtures are in the first setup's work frame. Use `{id,kind,center:[x,y],size:[sx,sy],height,appliesTo:"all"}` for an above-stock clamp, or use `zMin,zMax` for explicit Z bounds. A keep-out without a height spans the part. The accepted fixture kinds are `clamp`, `keepout`, and `box`. `vise` carries `{gripDepth,jawWidth,axis}`.
 
-Refused operations retain their stable ID and reason. The planner continues with the other operations and blocks export until active refusals and any other blockers are resolved. A LinuxCNC file gets a separate readback check for its rounded motion blocks. Machine-specific work offsets, tool lengths, workholding and changer travel still require controller-side verification.
+The workbench JSON carries the native `engine` job, workbench settings, fixture definitions and operation edits. Keep the original STEP to reopen the file. `--workspace DIR` additionally persists the authoring revision and draft in `<uuid>.job.json` and the STEP in `<sha256>.step`. An existing job ID can be opened after a restart. Plans and checks are regenerated. History and posted file URLs are scoped to the running server.
 
-## Local example
+## Verify, post, and report
 
-```sh
-base=http://127.0.0.1:8790
-curl -fsS -F file=@cam/samples/bracket.step "$base/api/parts" > part.json
-python3 -c 'import json; print(json.dumps({"part_id": json.load(open("part.json"))["part_id"]}))' > request.json
-curl -fsS -H 'Content-Type: application/json' --data-binary @request.json "$base/api/plan" > result.json
-curl -fsS -H 'Content-Type: application/json' --data-binary @request.json "$base/api/post" > posted.json
-```
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `POST /verify` | Optional empty object | **202** `{rev,changed}`; completion on the event stream |
+| `GET /verify` | | `{rev,current,problems,deviationMesh?}` |
+| `GET /verify/stock?rev=N` | Optional revision bound | Binary GLB of the sampled verification stock |
+| `POST /verify/problems/{pid}/accept` | Optional empty object | `{rev,changed,job}` for a review note |
+| `POST /post` | `{post,programNumber,fileName,split,options}` | `{rev,changed,files,sections,checks,export}` |
+| `GET /posted/{key}/{name}` | Use the URL from post. | Program text |
+| `GET /summary.txt` | | Plain-text setup sheet |
+| `GET /api/materials`, `/api/machines`, `/api/tools`, `/api/posts` | | Picker arrays keyed by `id` with a display `name` |
+
+Verify problems include `id,kind,severity,op,line,moveIndex,xyz,what,with,depth,accepted` when available. Kinds are `collision`, `gouge`, `left`, and `limit`. Move indexes are zero-based and program lines are one-based. Accept records review of a specific note. Errors require a new checked plan. The deviation mesh shows sampled stock heights and is a visualization of the comparison input.
+
+Post accepts `split:"perSetup"` or `"single"`. Common options are `comments`, `lineNumbers`, and `arcs`. Plugin options are described by each post's `optionsSchema`. `files` entries include `name`, `lines`, and an immutable preview URL. Each section identifies its operation and inclusive physical line range in a file. Checks report `pass`, `note`, `fail`, or `info`, including LinuxCNC interpretation and motion comparison against the plan. A blocked revision may return a preview. Export requires `export.eligible:true`; otherwise read `blockedReasons` and `limitations`. URL contents are immutable while retained. The server keeps the last eight post results per job.
+
+## Field support at the phase-one engine checkpoint
+
+The API saves the complete authoring payload. Active unsupported machining constraints appear in readiness with the affected field or operation. This table reflects the engine at the E4 base; sibling tracks can extend the native projection as they land.
+
+| Field | Engine status |
+| --- | --- |
+| `material` | Native material profiles and per-operation recalculation. The material picker recommends flood for titanium. Acetal selects its material data. |
+| `coolant` | Job-wide off, mist, flood or air. Air posts through M7 on the built-in LinuxCNC profile. |
+| `machine.profileId` | Native profile picker and calculator/post limits. |
+| `machine.powerKw/rpmMin/rpmMax/maxFeed/rapid/travelX/travelY/travelZ/toolSlots/rigidTap` | Saved in the workbench job; custom profile and capability enforcement depends on E3. |
+| `stock.mode:offset/box`, per-side extents | Native rectangular stock. Facing and stock verification operate on the updated bounds. |
+| `stock.mode:cylinder/body` | Shape is saved; exact curved and arbitrary stock removal depends on the engine. |
+| `wcs`, corners/center origin | Native work offset and supported origin combinations. Independent mixed-axis selection, custom coordinates, and mixed stock/part origins need the E3 origin fields. |
+| `fixtures.items` | Global physical boxes and toolpath avoidance, with fixture findings based on swept geometry. |
+| `fixtures.items[].appliesTo`, `vise` | Saved scope and vise settings. Per-operation scope and full vise-depth machining behavior depend on E1. |
+| `tools.restrict/allowed` | Native restricted tool library, with stable library IDs or T-number aliases. |
+| `tools.shortestStickout/maxStickout` | Saved. Native tool geometry and reach checks still apply. Per-op stickout optimization and max-stickout policy depend on E3. |
+| `prefs.pocketRoughing`, `maxEngagementPct`, `finishAllowance`, `cutDirection`, `autoChamfer`, `plasticFinish` | Saved. Native allowances and roughing strategy edits are usable where the selected operation implements them. Job-wide propagation and geometry strategies depend on E2/E3. |
+| Basic op edits, tool, feed, RPM, plunge, stepdown, stepover, peck, allowances | Bound to native operations where supported; invalid or incompatible values remain visible with blockers. |
+| Targets, finish Ra/pattern, chamfer width, containment, tabs, and extra operation kinds | Saved. Compatible geometry templates can be duplicated and restricted by recognized features. Broader authoring and strategy parameters depend on E2. |
+| `simulation.tolerance` | Saved. The checked stock comparison currently uses its native tolerance. |
+| `post.options.g28` | Blocked until the controller home position is modeled for the job. |

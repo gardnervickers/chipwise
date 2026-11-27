@@ -3,6 +3,7 @@ const base = new URL(document.querySelector('meta[name="chipwise-api"]')?.conten
 const url = (path) => new URL(path, base).href;
 const jobPath = (id, tail = '') => `/api/jobs/${encodeURIComponent(id)}${tail}`;
 const opPath = (id, op) => jobPath(id, `/ops/${encodeURIComponent(op)}`);
+const revisions = new Map();
 
 export class ApiError extends Error {
   constructor(message, status = 0) {
@@ -13,11 +14,17 @@ export class ApiError extends Error {
 
 async function request(path, { method = 'GET', body, format = 'json', signal } = {}) {
   const multipart = body instanceof FormData;
+  const headers = {};
+  if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json';
+  const jobId = path.match(/^\/api\/jobs\/([^/]+)/)?.[1] || body?.jobId;
+  if (method !== 'GET' && jobId && revisions.has(decodeURIComponent(jobId))) {
+    headers['If-Match'] = String(revisions.get(decodeURIComponent(jobId)));
+  }
   let response;
   try {
     response = await fetch(url(path), {
       method, signal, cache: 'no-store',
-      headers: body === undefined || multipart ? undefined : { 'Content-Type': 'application/json' },
+      headers,
       body: body === undefined || multipart ? body : JSON.stringify(body),
     });
   } catch (error) {
@@ -56,6 +63,7 @@ export function readToolpaths({ ops }) {
 }
 
 export const api = {
+  setRevision(id, rev) { if (id && rev != null) revisions.set(id,rev); },
   create(input, signal) {
     if (typeof input === 'string') return request('/api/jobs', { method:'POST', body:{ sample:input }, signal });
     const form = new FormData();

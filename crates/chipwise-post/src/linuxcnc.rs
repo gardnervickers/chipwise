@@ -2,8 +2,8 @@
 //! LinuxCNC dialect. The formatted motion blocks go through camlib's decoder.
 
 use crate::{
-    Machine, PostChecks, PostCoolant, PostError, PostOptions, PostedProgram, Postprocessor,
-    Program, ToolChangePolicy, WorkOffset,
+    Machine, MotionLines, PostChecks, PostCoolant, PostError, PostOptions, PostedProgram, Postprocessor,
+    Program, ToolChangeLine, ToolChangePolicy, WorkOffset,
 };
 use camlib::{
     motion::{Bounds3, Coolant, Curve, Event, Motion, MoveKind, Plane, SpindleDirection, Vec3},
@@ -110,6 +110,8 @@ struct Post<'a> {
     motions: u64,
     readback_blocks: u64,
     linearized_arcs: u64,
+    motion_lines: Vec<MotionLines>,
+    tool_changes: Vec<ToolChangeLine>,
 }
 
 #[derive(Clone, Copy)]
@@ -176,6 +178,8 @@ impl<'a> Post<'a> {
             motions: 0,
             readback_blocks: 0,
             linearized_arcs: 0,
+            motion_lines: Vec::new(),
+            tool_changes: Vec::new(),
         };
         post.check_clearance(position)?;
         if let Some(number) = options.program_number {
@@ -228,7 +232,7 @@ impl<'a> Post<'a> {
                 .chars()
                 .take(120)
                 .map(|c| {
-                    if c.is_ascii_alphanumeric() || " ._+-/".contains(c) {
+                    if c.is_ascii_alphanumeric() || " ._+-/=".contains(c) {
                         c
                     } else {
                         ' '
@@ -332,8 +336,16 @@ impl<'a> Post<'a> {
                 if !self.machine.tool_changes {
                     return Err("the machine profile disallows M6 tool changes".into());
                 }
+                if let Some(description) = self.options.tool_comments.get(&number) {
+                    self.comment(description);
+                }
                 self.block(format!("T{number}"));
                 self.block("M6");
+                self.tool_changes.push(ToolChangeLine {
+                    line: self.lines.len(),
+                    before_motion: self.motion_lines.len(),
+                    number,
+                });
                 self.position = position;
             }
             ToolChangePolicy::Preloaded => {
@@ -449,6 +461,8 @@ impl<'a> Post<'a> {
             }
         }
 
+        let previous_blocks = self.readback_blocks;
+        let previous_position = self.position;
         match &motion.curve {
             Curve::Line { start, end } => self.line(motion, *start, *end)?,
             Curve::Arc {
@@ -478,6 +492,12 @@ impl<'a> Post<'a> {
             }
         }
         self.motion_bounds = Some(combined);
+        let blocks = (self.readback_blocks - previous_blocks) as usize;
+        self.motion_lines.push(MotionLines {
+            first: self.lines.len() - blocks + 1,
+            last: self.lines.len(),
+            stationary: matches!(motion.curve, Curve::Line { .. }) && self.position == previous_position,
+        });
         self.motions += 1;
         Ok(())
     }
@@ -670,6 +690,8 @@ impl<'a> Post<'a> {
             text: self.lines.join("\n") + "\n",
             warnings,
             checks,
+            motion_lines: self.motion_lines,
+            tool_changes: self.tool_changes,
         })
     }
 }

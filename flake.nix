@@ -23,7 +23,7 @@
     in {
       devShells = each (system: let
         pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
-        rust = pkgs.rust-bin.stable."1.91.1".default;
+        rust = pkgs.rust-bin.stable."1.98.1".default;
       in {
         default = pkgs.mkShell {
           packages = [ (environment pkgs) pkgs.nodejs rust ];

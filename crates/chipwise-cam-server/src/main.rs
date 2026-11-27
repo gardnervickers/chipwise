@@ -6,7 +6,7 @@ use std::{
 };
 
 use chipwise_cam::{Job, Part, analyse_step};
-use chipwise_cam_server::{plan_for_part, post_for_part, router, write_atomic};
+use chipwise_cam_server::{plan_for_part, post_for_part, read_job_file, router, write_atomic};
 use clap::{Parser, Subcommand};
 
 const DEFAULT_JOB_HELP: &str = "Path to a Chipwise job JSON file. If omitted, use 6061 aluminum, \
@@ -31,8 +31,10 @@ struct Cli {
 enum Action {
     /// Serve the CAM workbench and API on localhost.
     Serve {
-        #[arg(long, default_value_t = 8790)]
+        #[arg(long, default_value_t = 8737)]
         port: u16,
+        #[arg(long, default_value = "127.0.0.1", value_parser = ["127.0.0.1", "localhost"])]
+        host: String,
         #[arg(long)]
         open: bool,
         /// Save jobs to this directory.
@@ -83,11 +85,11 @@ fn read_job(step: &Path, job: Option<&Path>) -> Result<(Part, String, Job), Box<
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("Expected a UTF-8 STEP filename")?;
+    let part = analyse_step(&fs::read(step)?)?;
     let job = match job {
-        Some(path) => serde_json::from_slice(&fs::read(path)?)?,
+        Some(path) => read_job_file(&part, &fs::read(path)?)?,
         None => Job::default(),
     };
-    let part = analyse_step(&fs::read(step)?)?;
     Ok((part, filename.into(), job))
 }
 
@@ -107,11 +109,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     match Cli::parse().action {
         Action::Serve {
             port,
+            host,
             open,
             workspace,
         } => {
             let routes = router(workspace)?;
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+            let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
             let url = format!("http://{}", listener.local_addr()?);
             println!("Chipwise CAM at {url}");
             if open {

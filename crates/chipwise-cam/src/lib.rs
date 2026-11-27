@@ -5,6 +5,7 @@ mod execution;
 pub mod job;
 mod model;
 pub mod plan;
+mod planner_cache;
 pub mod strategy;
 
 pub use model::{
@@ -14,11 +15,15 @@ pub use model::{
 
 use camlib::motion::{Motion, WorkFrame};
 use chipwise_post::{OperationRange, PostCoolant, PostOptions, Program};
+pub use planner_cache::Planner;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use specify_core::{api, mesh, part};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 use uuid::Uuid;
 
 pub struct Part {
@@ -76,7 +81,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     })
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct SetupProgram {
     pub setup: String,
     pub work_offset: String,
@@ -103,11 +108,16 @@ pub struct Planned {
     #[serde(skip)]
     pub effective_post_options: PostOptions,
     #[serde(skip)]
-    simulations: Vec<Value>,
+    simulations: Vec<Arc<execution::RunResult>>,
 }
 
 pub fn simulate(planned: &Planned) -> Value {
-    json!({ "setups": planned.simulations, "export": planned.export })
+    let reports: Vec<_> = planned
+        .simulations
+        .iter()
+        .map(|result| result.simulation.report())
+        .collect();
+    json!({ "setups": reports, "export": planned.export })
 }
 
 pub fn operation_catalog() -> Value {
@@ -181,7 +191,26 @@ pub fn operation_catalog() -> Value {
     }).collect())
 }
 
-pub fn plan(part: &Part, mut job: Job) -> Result<Planned, String> {
+pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
+    let mut planned = Planner::default().plan_preview(part, job)?;
+    for result in &planned.simulations {
+        let report = result.simulation.report();
+        if report["leftover"]["gouge"]["definite_cells"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+        {
+            planned.export.blocking_reasons.push(format!(
+                "setup {}: target comparison found definite gouging",
+                report["setup"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    planned.export.eligible = planned.export.blocking_reasons.is_empty();
+    Ok(planned)
+}
+
+fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned, String> {
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
     let mut effective_post_options = job.post_options.clone();
@@ -207,7 +236,8 @@ pub fn plan(part: &Part, mut job: Job) -> Result<Planned, String> {
         setups: job.setups.clone(),
         ..plan::Options::default()
     };
-    let mut geometry = plan::plan(&part.analysis, Some(&part.mesh), &options)?;
+    let mut geometry = cache.geometry(part, &options)?;
+    cache.retain_setups(&geometry);
     let mut warnings = geometry["warnings"]
         .as_array()
         .into_iter()
@@ -250,18 +280,14 @@ pub fn plan(part: &Part, mut job: Job) -> Result<Planned, String> {
     warnings.extend(notes);
     let mut programs = Vec::new();
     let mut simulations = Vec::new();
-    let part_triangles = plan::part_triangles(&part.mesh);
     for setup in geometry["setups"]
         .as_array_mut()
         .ok_or("invalid setup geometry")?
     {
         let setup_id = setup["id"].as_str().ok_or("setup has no id")?.to_owned();
         let offset = setup["work_offset"].as_str().unwrap_or("G54").to_owned();
-        let surface = part_triangles
-            .as_deref()
-            .map_err(String::clone)
-            .and_then(|triangles| plan::setup_surface(triangles, setup));
-        if let Some(native) = native_jobs.iter().find(|native| native.setup == setup_id) {
+        let native = native_jobs.iter().find(|native| native.setup == setup_id);
+        if let Some(native) = native {
             for operation in native.manifest["operations"]
                 .as_array()
                 .into_iter()
@@ -272,19 +298,17 @@ pub fn plan(part: &Part, mut job: Job) -> Result<Planned, String> {
                 }
             }
             warnings.extend(native.notes.iter().cloned());
-            let result = execution::run(native, setup, offset, surface)?;
-            for (id, (status, reason)) in result.outcomes {
-                let outcome = operations.get_mut(&id).expect("known operation");
-                outcome["status"] = json!(status);
-                outcome["reason"] = json!(reason);
-            }
-            if let Some(program) = result.program {
-                programs.push(program);
-            }
-            simulations.push(result.simulation);
-        } else {
-            simulations.push(execution::uncut(setup, surface)?);
         }
+        let result = cache.execute(native, setup, offset)?;
+        for (id, (status, reason)) in &result.outcomes {
+            let outcome = operations.get_mut(id).expect("known operation");
+            outcome["status"] = json!(status);
+            outcome["reason"] = json!(reason);
+        }
+        if let Some(program) = &result.program {
+            programs.push(program.clone());
+        }
+        simulations.push(result);
         setup.as_object_mut().expect("setup object").remove("avoid");
         setup.as_object_mut().expect("setup object").remove("scene");
         for op in setup["operations"].as_array_mut().into_iter().flatten() {
@@ -324,18 +348,6 @@ pub fn plan(part: &Part, mut job: Job) -> Result<Planned, String> {
             ));
         }
         operation_outcomes.push(outcome);
-    }
-    for report in &simulations {
-        if report["leftover"]["gouge"]["definite_cells"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0
-        {
-            blocking_reasons.push(format!(
-                "setup {}: target comparison found definite gouging",
-                report["setup"].as_str().unwrap_or("")
-            ));
-        }
     }
     if programs.is_empty() {
         blocking_reasons.push("no checked program contains motions".into());
@@ -440,6 +452,21 @@ fn normalize_operations(plan: &mut Value, job: &mut Job) -> Result<HashMap<Strin
             .as_array_mut()
             .ok_or("setup has no operations")?;
         let roughing = ops.iter().find(|op| op["kind"] == "roughing").cloned();
+        let requested_templates: std::collections::BTreeSet<&str> = authored
+            .values()
+            .filter(|op| op.setup == id)
+            .filter_map(|op| op.geometry.as_ref()?.get("template")?.as_str())
+            .collect();
+        let templates: HashMap<_, _> = ops
+            .iter()
+            .filter_map(|geometry| {
+                let kind = geometry["kind"].as_str()?;
+                let id = operation_id(&id, kind, geometry);
+                requested_templates
+                    .contains(id.as_str())
+                    .then(|| (id, geometry.clone()))
+            })
+            .collect();
         let mut entries = Vec::new();
         for (index, mut geometry) in std::mem::take(ops).into_iter().enumerate() {
             let kind = geometry["kind"]
@@ -452,6 +479,7 @@ fn normalize_operations(plan: &mut Value, job: &mut Job) -> Result<HashMap<Strin
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
+            apply_workbench_targets(&mut geometry, &mut operation);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
         }
@@ -466,10 +494,11 @@ fn normalize_operations(plan: &mut Value, job: &mut Job) -> Result<HashMap<Strin
                 .remove(&operation_id)
                 .expect("known user operation");
             operation.order.get_or_insert(entries.len() as u32);
-            let mut geometry = match user_geometry(&operation, roughing.as_ref()) {
+            let mut geometry = match user_geometry(&operation, roughing.as_ref(), &templates) {
                 Ok(geometry) => geometry,
                 Err(error) => json!({"refusal": error}),
             };
+            apply_workbench_targets(&mut geometry, &mut operation);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
         }
@@ -526,12 +555,28 @@ fn bind_operation(geometry: &mut Value, operation: &Operation) {
     }
 }
 
-fn user_geometry(operation: &Operation, roughing: Option<&Value>) -> Result<Value, String> {
+fn user_geometry(
+    operation: &Operation,
+    roughing: Option<&Value>,
+    templates: &HashMap<String, Value>,
+) -> Result<Value, String> {
     let object = operation
         .geometry
         .as_ref()
         .and_then(Value::as_object)
         .ok_or("user operation geometry must be an object")?;
+    if let Some(template) = object.get("template").and_then(Value::as_str) {
+        return templates
+            .get(template)
+            .filter(|geometry| geometry["kind"] == operation.kind)
+            .cloned()
+            .ok_or_else(|| {
+                "Operation template no longer matches the recognized setup geometry".into()
+            });
+    }
+    if let Some(refusal) = object.get("refusal").and_then(Value::as_str) {
+        return Err(refusal.to_owned());
+    }
     let mut geometry = json!({});
     let keys: &[&str] = match operation.kind.as_str() {
         "facing" => &["floor_z"],
@@ -567,6 +612,52 @@ fn user_geometry(operation: &Operation, roughing: Option<&Value>) -> Result<Valu
     Ok(geometry)
 }
 
+fn apply_workbench_targets(geometry: &mut Value, operation: &mut Operation) {
+    let Some(targets) = operation.overrides.remove("__workbench_targets") else {
+        return;
+    };
+    if geometry.get("refusal").is_some() {
+        return;
+    }
+    if let Some(refusal) = targets["refusal"].as_str() {
+        geometry["refusal"] = json!(refusal);
+        return;
+    }
+    let Some(selected) = targets["features"]
+        .as_array()
+        .filter(|selected| !selected.is_empty())
+    else {
+        return;
+    };
+    let Some(features) = geometry["features"].as_array() else {
+        geometry["refusal"] = json!("This operation cannot isolate the selected features.");
+        return;
+    };
+    if !selected.iter().all(|id| features.contains(id)) {
+        geometry["refusal"] =
+            json!("The selected features do not match this setup's operation geometry.");
+        return;
+    }
+    if selected.len() == features.len() {
+        return;
+    }
+    let Some(centers) = geometry["centers"]
+        .as_array()
+        .filter(|centers| centers.len() == features.len())
+    else {
+        geometry["refusal"] = json!("This operation cannot isolate a subset of its features.");
+        return;
+    };
+    let (features, centers): (Vec<_>, Vec<_>) = features
+        .iter()
+        .zip(centers)
+        .filter(|(feature, _)| selected.contains(feature))
+        .map(|(feature, center)| (feature.clone(), center.clone()))
+        .unzip();
+    geometry["features"] = json!(features);
+    geometry["centers"] = json!(centers);
+}
+
 fn add_fixtures(setup: &mut Value, fixtures: &[Fixture]) -> Result<(), String> {
     if fixtures.is_empty() {
         return Ok(());
@@ -575,19 +666,28 @@ fn add_fixtures(setup: &mut Value, fixtures: &[Fixture]) -> Result<(), String> {
     let mut avoid = Vec::with_capacity(fixtures.len());
     let mut bodies = Vec::with_capacity(fixtures.len());
     let mut fixture_ids = BTreeMap::new();
+    let verification = camlib::verification::Options::default();
+    let margin = verification.spatial_resolution_mm + 2. * verification.tolerance_mm;
     for (index, fixture) in fixtures.iter().enumerate() {
         let a = transform(fixture.min);
         let b = transform(fixture.max);
         let [x0, y0, z0] = std::array::from_fn(|i| a[i].min(b[i]));
         let [x1, y1, z1] = std::array::from_fn(|i| a[i].max(b[i]));
         let id = format!("fixture-{index}");
-        let footprint = json!({
-            "version":1, "units":"mm", "name":id, "boundary_error_mm":0.,
-            "components":[{"outer":{"vertices":[[x0,y0,0.],[x1,y0,0.],[x1,y1,0.],[x0,y1,0.]]},"holes":[]}],
-            "source":{"label":fixture.label, "kind":fixture.kind},
-        });
-        avoid.push(json!({"region":footprint, "top_z_mm":z1}));
-        bodies.push(json!({"id":id, "role":"fixture", "footprint":footprint, "z_min_mm":z0, "z_max_mm":z1, "z_error_mm":0.}));
+        let footprint = |pad: f64| {
+            json!({
+                "version":1, "units":"mm", "name":id, "boundary_error_mm":0.,
+                "components":[{"outer":{"vertices":[
+                    [x0-pad,y0-pad,0.],[x1+pad,y0-pad,0.],[x1+pad,y1+pad,0.],[x0-pad,y1+pad,0.]
+                ]},"holes":[]}],
+                "source":{"label":fixture.label, "kind":fixture.kind},
+            })
+        };
+        // Facing clips only avoid areas strictly above its floor, while the swept
+        // verifier treats coincident surfaces as contact. Leave clearance in the
+        // planner and check the resulting sweep against the authored geometry.
+        avoid.push(json!({"region":footprint(margin), "top_z_mm":z1 + margin}));
+        bodies.push(json!({"id":id, "role":"fixture", "footprint":footprint(0.), "z_min_mm":z0, "z_max_mm":z1, "z_error_mm":0.}));
         fixture_ids.insert(id, fixture.label.clone());
     }
     setup["avoid"] = json!(avoid);

@@ -169,15 +169,19 @@ impl Walk {
                 }
             };
 
-            if self.expected.fresh() && self.actual.fresh() && self.actual.index > 0 {
-                // Coordinate changes can re-express the same physical position
-                // between motion blocks. Carry the planned endpoint into the
-                // new coordinate frame before matching the next start.
-                let previous = posted[self.actual.index - 1].1;
-                for (axis, coordinate) in planned_start.iter_mut().enumerate() {
-                    let current_origin = actual.start_machine[axis] - actual.start_work[axis];
-                    let previous_origin = previous.end_machine[axis] - previous.end_work[axis];
-                    *coordinate += previous_origin - current_origin;
+            if self.expected.fresh() && self.actual.fresh() {
+                if let Some(start) = tool_changes.work_start(self.expected.index) {
+                    planned_start = *start;
+                } else if self.actual.index > 0 {
+                    // Coordinate changes can re-express the same physical position
+                    // between motion blocks. Carry the planned endpoint into the
+                    // new coordinate frame before matching the next start.
+                    let previous = posted[self.actual.index - 1].1;
+                    for (axis, coordinate) in planned_start.iter_mut().enumerate() {
+                        let current_origin = actual.start_machine[axis] - actual.start_work[axis];
+                        let previous_origin = previous.end_machine[axis] - previous.end_work[axis];
+                        *coordinate += previous_origin - current_origin;
+                    }
                 }
             }
 
@@ -245,14 +249,15 @@ fn validate_inputs(planned: &PlannedProgram, tol: &Tolerances) -> Result<(), Mis
             "Planned start coordinates must be finite.",
         ));
     }
-    if planned
+    if planned.tool_changes.iter().any(|change| {
+        change.before_motion > planned.motions.len()
+            || change
+                .position_after_work
+                .is_some_and(|point| !finite_point(point))
+    }) || planned
         .tool_changes
-        .iter()
-        .any(|change| change.before_motion > planned.motions.len())
-        || planned
-            .tool_changes
-            .windows(2)
-            .any(|pair| pair[0].before_motion > pair[1].before_motion)
+        .windows(2)
+        .any(|pair| pair[0].before_motion > pair[1].before_motion)
     {
         return Err(Mismatch::new(
             "invalid_planned_tool_change",
@@ -265,7 +270,7 @@ fn validate_inputs(planned: &PlannedProgram, tol: &Tolerances) -> Result<(), Mis
 #[derive(Default)]
 struct ToolChanges {
     actual: BTreeMap<usize, Vec<(u32, usize)>>,
-    expected: BTreeMap<usize, Vec<u32>>,
+    expected: BTreeMap<usize, Vec<(u32, Option<Xyz>)>>,
 }
 
 impl ToolChanges {
@@ -293,7 +298,7 @@ impl ToolChanges {
                 .expected
                 .entry(change.before_motion)
                 .or_default()
-                .push(change.tool);
+                .push((change.tool, change.position_after_work));
         }
         changes
     }
@@ -320,7 +325,7 @@ impl ToolChanges {
         let mismatch = actual
             .iter()
             .map(|(tool, _)| *tool)
-            .zip(expected.iter().copied())
+            .zip(expected.iter().map(|(tool, _)| *tool))
             .position(|(actual, expected)| actual != expected);
         if mismatch.is_none() && actual.len() == expected.len() {
             return Ok(());
@@ -333,6 +338,10 @@ impl ToolChanges {
             ),
             actual.get(index).map(|(_, line)| *line),
         ))
+    }
+
+    fn work_start(&self, motion: usize) -> Option<&Xyz> {
+        self.expected.get(&motion)?.last()?.1.as_ref()
     }
 }
 
@@ -587,10 +596,32 @@ impl Pair<'_> {
             .max(actual.end_radius)
             .min(expected.start_radius.max(expected.end_radius))
             * (2.0 * (angle_error / 2.0).sin());
+        // For a short arc, endpoint rounding can shift the recovered center
+        // without appreciably moving the interpolated path. Use a second
+        // bound anchored at the starts, where the center difference cancels.
+        // For every fraction t, separate rotation of the start-vector
+        // difference, difference of rotation angles and radial drift.
+        let start_delta = (self.actual.start_work[u] - self.planned_start[u])
+            .hypot(self.actual.start_work[v] - self.planned_start[v]);
+        let vector_delta = (self.actual.start_work[u]
+            - actual.center[u]
+            - (self.planned_start[u] - expected.center[u]))
+            .hypot(
+                self.actual.start_work[v]
+                    - actual.center[v]
+                    - (self.planned_start[v] - expected.center[v]),
+            );
+        let rotation_bound = |angle: f64| 2.0 * (angle.abs().min(PI) / 2.0).sin();
+        let anchored_bound = start_delta
+            + rotation_bound(expected.sweep) * vector_delta
+            + rotation_bound(actual.sweep - expected.sweep) * actual.start_radius
+            + (actual.end_radius - actual.start_radius).abs()
+            + (expected.end_radius - expected.start_radius).abs();
         let height_error = (self.actual.start_work[w] - self.planned_start[w])
             .abs()
             .max((self.actual.end_work[w] - self.expected.end[w]).abs());
         let deviation = (center_error + radius_error + angle_displacement)
+            .min(anchored_bound)
             .hypot(height_error)
             .max(start_error)
             .max(end_error);
@@ -946,6 +977,40 @@ mod tests {
     }
 
     #[test]
+    fn short_arcs_compare_the_trace_when_rounded_endpoints_shift_the_center() {
+        let start = [0., 0., 0.];
+        let end = [0.04, 0., 0.];
+        let center = [0.02, 4.02, 0.];
+        let mut posted_arc = segment(SegmentKind::ArcCcw, start, end);
+        posted_arc.arc = Some(Arc {
+            center_work: center,
+            center_machine: center,
+            plane: Plane::Xy,
+            turns: 1,
+            sweep_radians: ArcPath::new(start, end, center, Plane::Xy, false, 1)
+                .unwrap()
+                .sweep,
+        });
+        let actual = InterpretedProgram {
+            segments: vec![posted_arc],
+            ..Default::default()
+        };
+        let plan = PlannedProgram {
+            start_work: Some(start),
+            motions: vec![PlannedMotion {
+                center: Some([0.02, 4., 0.]),
+                plane: Some(Plane::Xy),
+                direction: Some(ArcDirection::Ccw),
+                ..motion(PlannedKind::Arc, end)
+            }],
+            ..Default::default()
+        };
+        let result = compare(&actual, &plan, &Tolerances::default());
+        assert!(result.matches, "{result:?}");
+        assert!(result.max_deviation_mm < 0.001);
+    }
+
+    #[test]
     fn matches_a_helical_arc_and_its_linearization_in_both_directions() {
         let start = [0.0, 0.0, 2.0];
         let end = [2.0, -1.0, 0.0];
@@ -1090,10 +1155,12 @@ mod tests {
                 PlannedToolChange {
                     before_motion: 1,
                     tool: 3,
+                    position_after_work: None,
                 },
                 PlannedToolChange {
                     before_motion: 2,
                     tool: 0,
+                    position_after_work: None,
                 },
             ],
             ..Default::default()

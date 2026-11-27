@@ -147,6 +147,26 @@ pub struct PostedProgram {
     pub text: String,
     pub warnings: Vec<String>,
     pub checks: PostChecks,
+    /// Physical line range for each planned motion, including lowered arcs.
+    #[serde(skip)]
+    pub motion_lines: Vec<MotionLines>,
+    #[serde(skip)]
+    pub tool_changes: Vec<ToolChangeLine>,
+}
+
+#[derive(Debug)]
+pub struct MotionLines {
+    pub first: usize,
+    pub last: usize,
+    /// One linear block whose formatted coordinates do not change position.
+    pub stationary: bool,
+}
+
+#[derive(Debug)]
+pub struct ToolChangeLine {
+    pub line: usize,
+    pub before_motion: usize,
+    pub number: u32,
 }
 
 #[derive(Debug, Serialize)]

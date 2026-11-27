@@ -82,6 +82,43 @@ fn facing_works_around_a_clamp_and_rapids_clear_it() {
     );
 }
 
+#[test]
+fn facing_clears_a_keepout_that_ends_at_the_facing_floor() {
+    let part = analyse_step(CUBE).unwrap();
+    let keepout = Fixture {
+        min: [1., 1., part.bbox.min[2]],
+        max: [7., 7., part.bbox.max[2]],
+        label: "Corner keep-out".into(),
+        kind: FixtureKind::Keepout,
+    };
+    let job = Job {
+        setups: vec![Setup::default()],
+        fixtures: vec![keepout.clone()],
+        ..Job::default()
+    };
+    let planned = plan(&part, job).unwrap();
+    let facing = planned
+        .operation_outcomes
+        .iter()
+        .find(|op| op["kind"] == "facing")
+        .unwrap();
+    assert_eq!(facing["status"], "generated", "{facing}");
+    let origin: [f64; 3] =
+        serde_json::from_value(planned.plan["setups"][0]["origin_model"].clone()).unwrap();
+    let bounds = Bounds {
+        min: std::array::from_fn(|i| keepout.min[i] - origin[i]),
+        max: std::array::from_fn(|i| keepout.max[i] - origin[i]),
+    };
+    assert!(
+        planned.programs[0]
+            .motions
+            .iter()
+            .filter(|motion| facing["id"] == motion.operation)
+            .all(|motion| !line_crosses_box(motion.curve.start(), motion.curve.end(), bounds)),
+        "facing must stay clear of the authored box even at its top plane"
+    );
+}
+
 fn line_crosses_box(start: [f64; 3], end: [f64; 3], bounds: Bounds) -> bool {
     let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
     for i in 0..3 {
