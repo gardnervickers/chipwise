@@ -121,6 +121,14 @@ try {
     await ready();
     await page.getByRole('complementary',{name:'Inspector'}).getByText('Accepted',{exact:true}).waitFor();
   }
+  const group = page.getByRole('complementary',{name:'Inspector'})
+    .locator('.problem-group').filter({hasText:/Material left · [2-9][0-9]* locations/}).first();
+  if (await group.count()) {
+    await group.locator('summary').click();
+    const location = group.getByRole('button',{name:'Show location',exact:true}).first();
+    await location.click();
+    await group.locator('li.sel').getByText(/^XYZ /).waitFor();
+  }
   await control('Show verified stock').click();
   await screenshot('04-simulate');
   await ready();

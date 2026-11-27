@@ -91,6 +91,12 @@ pub struct PostOptions {
     /// Tool records formatted by the caller for inert NC comments.
     #[serde(skip)]
     pub tool_comments: BTreeMap<u32, String>,
+    /// Setup identification stays in CAM output when optional prose is off.
+    #[serde(skip)]
+    pub setup_comments: Vec<String>,
+    /// Inert operation labels keyed by native operation identity.
+    #[serde(skip)]
+    pub operation_comments: BTreeMap<String, String>,
 }
 
 impl Default for PostOptions {
@@ -109,6 +115,8 @@ impl Default for PostOptions {
             line_numbers: false,
             comments: true,
             tool_comments: BTreeMap::new(),
+            setup_comments: Vec::new(),
+            operation_comments: BTreeMap::new(),
         }
     }
 }

@@ -120,6 +120,33 @@ def test_work_offset_on_every_move_and_batch_failure_precedence(tmp_path):
     assert 7 in get_check(report, "wcs-g55", file_index=1)["lines"]
 
 
+@pytest.mark.parametrize("wcs", ["G54", "G55", "G56", "G57", "G58", "G59", "G59.1", "G59.2", "G59.3"])
+@pytest.mark.parametrize("cancel", ["G92.1", "G92.2"])
+def test_linuxcnc_preamble_preserves_work_offset_and_does_not_add_motion(tmp_path, cancel, wcs):
+    program = PROGRAM.replace(
+        "N10 G21 G90 G17 G55 G94",
+        f"N1 G17 G21 G90 G94 {wcs}\nN2 G40 G49 G80\nN3 {cancel}\nN4 G64 P0.01",
+    )
+    code, report = run_checker(tmp_path, "wcs-g55", program)
+
+    assert get_check(report, "parse")["status"] == "PASS"
+    assert get_check(report, "motion")["lines"] == [6, 7, 8, 10]
+    assert report["results"][0]["stats"]["estimated_cut_seconds"] == pytest.approx(6)
+    assert code == (0 if wcs == "G55" else 1)
+
+
+@pytest.mark.parametrize("block", [
+    "G52 X1", "G92 X1", "G92.3", "G92.1 X1", "G92.2 X1",
+    "G92.1 G92.2", "G64 P-0.01", "G80 X1", "G59.4",
+])
+def test_preamble_support_does_not_admit_offset_setting_or_bad_motion_blocks(tmp_path, block):
+    code, report = run_checker(tmp_path, "no-coolant", f"{block}\n{PROGRAM}")
+
+    assert code == 1
+    assert get_check(report, "parse")["status"] == "FAIL"
+    assert 1 in get_check(report, "parse")["lines"]
+
+
 def test_machine_move_is_not_a_g55_work_move(tmp_path):
     code, report = run_checker(tmp_path, "wcs-g55", PROGRAM.replace("M5 M9", "G53 G0 Z25"))
 

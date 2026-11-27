@@ -136,3 +136,53 @@ fn line_crosses_box(start: [f64; 3], end: [f64; 3], bounds: Bounds) -> bool {
     }
     enter <= leave
 }
+
+#[test]
+fn short_stickout_reports_a_holder_clash_with_fixture() {
+    use chipwise_cam::{ToolLibrary, simulate};
+    use serde_json::json;
+
+    let part = analyse_step(CUBE).unwrap();
+    let fixture = Fixture {
+        min: [10., 7., 25.4],
+        max: [15., 18., 29.4],
+        label: "Center clamp".into(),
+        kind: FixtureKind::Clamp,
+    };
+    let make_job = |stickout| Job {
+        fixtures: vec![fixture.clone()],
+        setups: vec![Setup::default()],
+        tool_library: ToolLibrary {
+            only_use_these: true,
+            tools: vec![json!({
+                "id":"fixture-test-mill", "type":"end_mill", "number":1,
+                "diameter":6.0, "flute_length":1.5, "flutes":3,
+                "overall_length":25.0, "stickout":stickout,
+                "holder_length":30.0, "holder_diameter":20.0,
+            })],
+        },
+        ..Job::default()
+    };
+    let clear = plan(&part, make_job(12.)).unwrap();
+    let clear_facing = clear
+        .operation_outcomes
+        .iter()
+        .find(|op| op["kind"] == "facing")
+        .unwrap();
+    assert_eq!(clear_facing["status"], "generated", "{clear_facing}");
+
+    let short = plan(&part, make_job(2.)).unwrap();
+    let simulation = simulate(&short);
+    let clashes = simulation["setups"][0]["problems"].as_array().unwrap();
+    assert!(
+        clashes.iter().any(|issue| {
+            issue["tool_part"] == "holder"
+                && issue["contact_body"] == "fixture"
+                && issue["status"] == "violation"
+                && issue["object_label"] == "Center clamp"
+                && issue["xyz"].is_array()
+        }),
+        "{simulation}"
+    );
+    assert!(!short.export.eligible);
+}

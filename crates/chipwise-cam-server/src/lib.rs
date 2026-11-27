@@ -24,6 +24,7 @@ mod geometry;
 mod output;
 mod presentation;
 mod sessions;
+mod setup_context;
 
 pub use api::router;
 
@@ -178,7 +179,15 @@ fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiErro
     let planned = prepare_plan(part, filename, job).map_err(ApiError::invalid)?;
     if !planned.export.eligible {
         let mut blocked = ApiError::invalid("Export is blocked by the plan");
-        blocked.details = Some(json!(planned.export.blocking_reasons));
+        let labels = presentation::DiagnosticLabels::new(None, Some(&planned));
+        blocked.details = Some(json!(
+            planned
+                .export
+                .blocking_reasons
+                .iter()
+                .map(|reason| labels.text(reason))
+                .collect::<Vec<_>>()
+        ));
         return Err(blocked);
     }
     write_posts(&planned).map_err(ApiError::invalid)
@@ -187,15 +196,23 @@ fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiErro
 fn write_posts(planned: &Planned) -> Result<PostResult, String> {
     let post = lookup(&planned.job.postprocessor)
         .ok_or_else(|| format!("Unknown postprocessor {}", planned.job.postprocessor))?;
+    let labels = presentation::DiagnosticLabels::new(None, Some(planned));
     let mut results = PostResult {
         files: vec![],
-        warnings: planned.warnings.clone(),
+        warnings: planned
+            .warnings
+            .iter()
+            .map(|warning| labels.text(warning))
+            .collect(),
         checks: vec![],
     };
+    let tools = output::effective_tools(planned);
     for setup in &planned.programs {
-        let posted = post
-            .post(&setup.program, &planned.effective_post_options)
-            .map_err(|error| format!("Setup {}: {error}", setup.setup))?;
+        let mut options = planned.effective_post_options.clone();
+        output::configure_setup_post(planned, setup, None, &tools, &mut options);
+        let posted = post.post(&setup.program, &options).map_err(|error| {
+            format!("Setup {}: {}", setup.setup, labels.text(&error.to_string()))
+        })?;
         let name = output_name(
             &planned.job.step.filename,
             &setup.setup,
@@ -205,7 +222,9 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
             name,
             text: posted.text,
         });
-        results.warnings.extend(posted.warnings);
+        results
+            .warnings
+            .extend(posted.warnings.iter().map(|warning| labels.text(warning)));
         results
             .checks
             .push(json!({"setup": setup.setup, "checks": posted.checks}));

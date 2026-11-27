@@ -8,10 +8,70 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Job, Part, Planned, execution, job, plan};
+use crate::{Job, Part, Planned, execution, job, plan, timing};
 
 type Triangle = [[f64; 3]; 3];
-type SetupResult = ([u8; 32], Arc<execution::RunResult>);
+type DigestKey = [u8; 32];
+
+struct SetupResult {
+    key: DigestKey,
+    prefix: Option<PrefixKey>,
+    result: Arc<execution::RunResult>,
+}
+
+struct PrefixKey {
+    context: DigestKey,
+    operations: Vec<DigestKey>,
+}
+
+impl PrefixKey {
+    fn from_native(native: &job::Job, setup: &Value, offset: &str) -> Result<Self, String> {
+        // The starting pose, stock grid, tool-change gauge, sweep and verification
+        // configuration apply to the whole prefix. Match each operation's tool
+        // separately so an unrelated tool entry can change in the suffix.
+        let mut hash = setup_context(setup, offset)?;
+        hash_value(&mut hash, &native.machine)?;
+        for (field, value) in native.manifest.as_object().into_iter().flatten() {
+            if !matches!(field.as_str(), "operations" | "tools") {
+                hash_value(&mut hash, field)?;
+                hash_value(&mut hash, value)?;
+            }
+        }
+        let mut operations = Vec::new();
+        for operation in native.manifest["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let mut op_hash = Sha256::new();
+            hash_value(&mut op_hash, operation)?;
+            let tool = native.manifest["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|tool| tool["id"] == operation["tool"])
+                .ok_or("operation tool missing from the CAM manifest")?;
+            hash_value(&mut op_hash, tool)?;
+            operations.push(op_hash.finalize().into());
+        }
+        Ok(Self {
+            context: hash.finalize().into(),
+            operations,
+        })
+    }
+
+    fn common_length(&self, prior: &Self) -> usize {
+        if self.context != prior.context {
+            return 0;
+        }
+        self.operations
+            .iter()
+            .zip(&prior.operations)
+            .take_while(|(a, b)| a == b)
+            .count()
+    }
+}
+
 const SETUP_VARIANTS: usize = 3;
 
 /// A reusable planner for edits to one part. Final target/stock comparison
@@ -75,28 +135,35 @@ impl Planner {
         let id = setup["id"].as_str().ok_or("setup has no ID")?;
         // A setup's stock evolution is sequential and begins from the manifest's stock.
         // Unchanged setups are independent, including their tool-change positions and scene.
-        let mut hash = Sha256::new();
+        let mut hash = setup_context(setup, &offset)?;
         if let Some(native) = native {
-            // Stream the key into the digest to avoid a second serialized mesh allocation.
-            serde_json::to_writer(DigestWriter(&mut hash), &native.manifest)
-                .map_err(|error| error.to_string())?;
-            serde_json::to_writer(DigestWriter(&mut hash), &native.machine)
-                .map_err(|error| error.to_string())?;
+            hash_value(&mut hash, &native.manifest)?;
+            hash_value(&mut hash, &native.machine)?;
         }
-        for field in ["origin_model", "rotation", "stock", "fixture_labels"] {
-            serde_json::to_writer(DigestWriter(&mut hash), &setup[field])
-                .map_err(|error| error.to_string())?;
-        }
-        hash.update(offset.as_bytes());
         let key = hash.finalize().into();
         let variants = self.setups.entry(id.into()).or_default();
-        if let Some(index) = variants.iter().position(|(last, _)| *last == key) {
+        if let Some(index) = variants.iter().position(|entry| entry.key == key) {
             let entry = variants.remove(index).expect("cached setup index");
-            let result = entry.1.clone();
+            let result = entry.result.clone();
             variants.push_front(entry);
+            timing::reused(id);
             return Ok(result);
         }
 
+        let prefix_key = native
+            .map(|job| PrefixKey::from_native(job, setup, &offset))
+            .transpose()?;
+        let prefix = prefix_key.as_ref().and_then(|key| {
+            variants
+                .iter()
+                .filter_map(|prior| {
+                    let common = key.common_length(prior.prefix.as_ref()?);
+                    let length = common.min(prior.result.clear_prefix.len());
+                    (length > 0 && prior.result.program.is_some())
+                        .then_some((prior.result.as_ref(), length))
+                })
+                .max_by_key(|(_, length)| *length)
+        });
         let surface = self
             .triangles
             .as_ref()
@@ -105,16 +172,23 @@ impl Planner {
             .map_err(String::clone)
             .and_then(|mesh| plan::setup_surface(mesh, setup));
         let result = if let Some(native) = native {
-            execute_setup(native, setup, offset, surface)?
+            execute_setup(native, setup, offset, surface, prefix)?
         } else {
             execution::RunResult {
                 program: None,
                 outcomes: Vec::new(),
                 simulation: execution::uncut(setup, surface)?,
+                clear_prefix: Vec::new(),
+                #[cfg(test)]
+                replayed: 0,
             }
         };
         let result = Arc::new(result);
-        variants.push_front((key, result.clone()));
+        variants.push_front(SetupResult {
+            key,
+            prefix: prefix_key,
+            result: result.clone(),
+        });
         variants.truncate(SETUP_VARIANTS);
         Ok(result)
     }
@@ -126,10 +200,12 @@ fn execute_setup(
     setup: &Value,
     offset: String,
     surface: Result<camlib::surface::SurfaceMesh, String>,
+    prefix: Option<(&execution::RunResult, usize)>,
 ) -> Result<execution::RunResult, String> {
     if crate::timing::enabled() {
-        let (result, measurements) =
-            camlib::planning_profile::capture(|| execution::run(native, setup, offset, surface));
+        let (result, measurements) = camlib::planning_profile::capture(|| {
+            execution::run(native, setup, offset, surface, prefix)
+        });
         for (stage, measurement) in measurements {
             eprintln!(
                 "chipwise-cam timing: {stage} {:.3} ms self ({:.3} ms inclusive, {} calls)",
@@ -140,12 +216,25 @@ fn execute_setup(
         }
         result
     } else {
-        execution::run(native, setup, offset, surface)
+        execution::run(native, setup, offset, surface, prefix)
     }
 }
 
 #[cfg(not(feature = "profile-planning"))]
 use execution::run as execute_setup;
+
+fn setup_context(setup: &Value, offset: &str) -> Result<Sha256, String> {
+    let mut hash = Sha256::new();
+    for field in ["origin_model", "rotation", "stock", "fixture_labels"] {
+        hash_value(&mut hash, &setup[field])?;
+    }
+    hash_value(&mut hash, &offset)?;
+    Ok(hash)
+}
+
+fn hash_value(hash: &mut Sha256, value: &impl serde::Serialize) -> Result<(), String> {
+    serde_json::to_writer(DigestWriter(hash), value).map_err(|error| error.to_string())
+}
 
 struct DigestWriter<'a>(&'a mut Sha256);
 
@@ -157,5 +246,74 @@ impl std::io::Write for DigestWriter<'_> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Operation, analyse_step, simulate};
+
+    #[test]
+    fn last_operation_edit_replays_the_checked_prefix() {
+        let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
+        let mut planner = Planner::default();
+        let initial = planner.plan_preview(&part, Job::default()).unwrap();
+        let top = &initial.simulations[0];
+        assert!(top.clear_prefix.len() > 3);
+        let mut edit = initial.job.clone();
+        let last = edit.operations.last_mut().unwrap();
+        let feed = last.calculated.as_ref().unwrap()["feed_mm_min"]
+            .as_f64()
+            .unwrap();
+        last.overrides
+            .insert("feed_mm_min".into(), json!(feed * 0.95));
+        let changed = planner.plan_preview(&part, edit.clone()).unwrap();
+        let new_top = &changed.simulations[0];
+        assert_eq!(new_top.replayed, top.clear_prefix.len() - 1);
+
+        let fresh = Planner::default().plan_preview(&part, edit).unwrap();
+        assert_eq!(
+            serde_json::to_value(&changed.programs[0].program).unwrap(),
+            serde_json::to_value(&fresh.programs[0].program).unwrap()
+        );
+        assert_eq!(simulate(&changed), simulate(&fresh));
+
+        let mut first = changed.job.clone();
+        let Operation { overrides, .. } = first.operations.first_mut().unwrap();
+        overrides.insert("feed_mm_min".into(), json!(350.));
+        let changed_first = planner.plan_preview(&part, first).unwrap();
+        assert_eq!(changed_first.simulations[0].replayed, 0);
+    }
+
+    #[test]
+    fn editing_the_bottom_setup_reuses_the_top_program() {
+        let part = analyse_step(include_bytes!("../../../cam/samples/manifold.step")).unwrap();
+        let mut planner = Planner::default();
+        let initial = planner.plan_preview(&part, Job::default()).unwrap();
+        assert_eq!(initial.programs[0].setup, "top");
+        assert_eq!(initial.programs[1].setup, "bottom");
+
+        let mut edited = initial.job.clone();
+        let op = edited
+            .operations
+            .iter_mut()
+            .rev()
+            .find(|op| op.setup == "bottom" && op.calculated.is_some())
+            .unwrap();
+        let feed = op.calculated.as_ref().unwrap()["feed_mm_min"]
+            .as_f64()
+            .unwrap();
+        op.overrides
+            .insert("feed_mm_min".into(), json!(feed * 0.95));
+        let changed = planner.plan_preview(&part, edited).unwrap();
+        assert!(Arc::ptr_eq(
+            &initial.simulations[0],
+            &changed.simulations[0]
+        ));
+        assert!(!Arc::ptr_eq(
+            &initial.simulations[1],
+            &changed.simulations[1]
+        ));
     }
 }

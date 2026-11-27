@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::diagram::{self, Bounds, DiagramInput, FeatureGeometry};
 use crate::format::{
-    compact, dimensions, integer, length, opt, sentence, shown, signed, time, MISSING,
+    MISSING, compact, dimensions, integer, length, opt, sentence, shown, signed, time,
 };
 use crate::input::ProgramParam as P;
 use crate::input::{
@@ -470,7 +470,7 @@ impl ToolKey {
     fn label(&self) -> String {
         match self {
             Self::Number(number) => format!("T{number}"),
-            Self::Id(id) => id.clone(),
+            Self::Id(_) => "Unlisted cutter".into(),
         }
     }
 }
@@ -1068,6 +1068,11 @@ fn origin_words(origin: &Origin, piece: Piece, finished: bool, later: bool) -> O
         ),
         "stockTop" => ("top of stock", "stock top", piece.stock.map(|b| b.max[2])),
         "partTop" => ("top of part", "part top", piece.part.map(|b| b.max[2])),
+        "bottom" if reference == "part" => (
+            "bottom of part",
+            "part bottom",
+            piece.part.map(|b| b.min[2]),
+        ),
         "bottom" => (
             "bottom of stock",
             "stock bottom",
@@ -1433,7 +1438,7 @@ fn setup_page(
         .count();
     let wcs = shown(first(&setup.wcs, &job.settings.wcs)).to_owned();
     let piece = setup_piece(job, setup, index, axis);
-    let stock_size = piece.stock.map(size);
+    let stock_size = setup.stock_size.or_else(|| piece.stock.map(size));
     let proud = stock_size.zip(grip).map(|(size, grip)| size[2] - grip);
     let origin = origin_words(
         setup.origin.as_ref().unwrap_or(&job.settings.origin),
@@ -1578,7 +1583,9 @@ fn setup_page(
         Fact::new("Work offset", &wcs, ""),
         Fact::new(
             "Touch off",
-            if origin.custom.is_empty() {
+            if !setup.touch_off.is_empty() {
+                setup.touch_off.clone()
+            } else if origin.custom.is_empty() {
                 format!("X0 {}\nY0 {}\nZ0 {}", origin.x, origin.y, origin.z)
             } else {
                 origin.custom.clone()
@@ -1671,7 +1678,12 @@ fn setup_page(
             ));
         }
     }
-    if origin.short != MISSING || wcs != MISSING {
+    if !setup.touch_off.is_empty() {
+        steps.push(format!("Set {wcs}. {}.", setup.touch_off));
+        if !origin.stock_top.is_empty() {
+            steps.push(origin.stock_top.clone());
+        }
+    } else if origin.short != MISSING || wcs != MISSING {
         let reference = if origin.custom.is_empty() {
             format!("X0 {}, Y0 {}, Z0 {}", origin.x, origin.y, origin.z)
         } else {

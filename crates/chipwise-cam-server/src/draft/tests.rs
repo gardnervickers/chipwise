@@ -77,9 +77,12 @@ fn invalid_overrides_are_preserved_without_reaching_native_cutting() {
         )
         .unwrap();
     assert!(
-        !draft.prepare(&part).unwrap().operations[0]
-            .overrides
-            .contains_key("feed_mm_min")
+        draft
+            .prepare(&part)
+            .unwrap()
+            .operations
+            .iter()
+            .all(|op| !op.overrides.contains_key("feed_mm_min"))
     );
 }
 

@@ -150,6 +150,9 @@ pub struct PostedProgram {
     /// Physical line range for each planned motion, including lowered arcs.
     #[serde(skip)]
     pub motion_lines: Vec<MotionLines>,
+    /// Physical source line for the operation's display comment, when enabled.
+    #[serde(skip)]
+    pub operation_lines: std::collections::BTreeMap<String, usize>,
     #[serde(skip)]
     pub tool_changes: Vec<ToolChangeLine>,
 }

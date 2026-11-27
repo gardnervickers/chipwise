@@ -21,6 +21,9 @@ pub(crate) struct RunResult {
     pub program: Option<SetupProgram>,
     pub outcomes: Vec<(String, (&'static str, Option<String>))>,
     pub simulation: Simulation,
+    pub clear_prefix: Vec<usize>,
+    #[cfg(test)]
+    pub replayed: usize,
 }
 
 pub(crate) fn run(
@@ -28,6 +31,7 @@ pub(crate) fn run(
     setup: &Value,
     work_offset: String,
     surface: Result<SurfaceMesh, String>,
+    prefix: Option<(&RunResult, usize)>,
 ) -> Result<RunResult, String> {
     let manifest: StreamManifest = serde_json::from_value(job.manifest.clone())
         .map_err(|error| format!("setup {}: invalid CAM manifest: {error}", job.setup))?;
@@ -42,20 +46,46 @@ pub(crate) fn run(
     let mut timeline = Vec::new();
     let mut problems = Vec::new();
     let mut active_tool: Option<&str> = None;
+    let mut clear_prefix = Vec::new();
 
-    for operation in &manifest.operations {
-        let _timing = timing::stage(operation.id());
-        let checkpoint = producer.checkpoint(DEFAULT_FRAME_LIMIT)?;
+    for (index, operation) in manifest.operations.iter().enumerate() {
         let start = producer.completed();
         let mut attempt = Attempt::default();
-        match attempt.generate(
-            operation,
-            &mut producer,
-            &manifest,
-            &binding,
-            &cancel,
-            active_tool,
-        ) {
+        let mut checkpoint = None;
+        let outcome = if let Some(cached_events) = prefix.and_then(|(result, length)| {
+            (index < length)
+                .then(|| result.operation_events(index))
+                .flatten()
+        }) {
+            timing::reused(operation.id());
+            let outcome = attempt.replay(
+                operation,
+                cached_events,
+                &mut producer,
+                &manifest,
+                &binding,
+                &cancel,
+                active_tool,
+            );
+            if outcome.is_err() || attempt.uncertain {
+                // Rechecking is authoritative. If the retained prefix no longer
+                // reproduces clear motions, regenerate from the original stock.
+                return run(job, setup, work_offset, surface, None);
+            }
+            outcome
+        } else {
+            let _timing = timing::stage(operation.id());
+            checkpoint = Some(producer.checkpoint(DEFAULT_FRAME_LIMIT)?);
+            attempt.generate(
+                operation,
+                &mut producer,
+                &manifest,
+                &binding,
+                &cancel,
+                active_tool,
+            )
+        };
+        match outcome {
             Ok(()) => {
                 let end = producer.completed();
                 active_tool = Some(operation.tool());
@@ -76,6 +106,9 @@ pub(crate) fn run(
                 } else {
                     ("generated", None)
                 };
+                if !attempt.uncertain && clear_prefix.len() == index {
+                    clear_prefix.push(events.len());
+                }
                 outcomes.push((operation.id().into(), (status, reason)));
             }
             Err(reason) => {
@@ -83,7 +116,7 @@ pub(crate) fn run(
                 // stock and machine state to the last complete operation before trying the next.
                 producer = StreamProducer::from_checkpoint(
                     manifest.clone(),
-                    &checkpoint,
+                    &checkpoint.expect("generated operation checkpoint"),
                     DEFAULT_FRAME_LIMIT,
                 )?;
                 if attempt.problems.is_empty() {
@@ -113,6 +146,7 @@ pub(crate) fn run(
             .and_then(|id| setup["fixture_labels"].get(id))
             .and_then(Value::as_str)
         {
+            issue["object_label"] = json!(label);
             issue["message"] = json!(format!(
                 "{label}: {}",
                 issue["message"].as_str().unwrap_or("fixture contact")
@@ -142,7 +176,20 @@ pub(crate) fn run(
         program,
         outcomes,
         simulation,
+        clear_prefix,
+        #[cfg(test)]
+        replayed: prefix.map_or(0, |(_, length)| length),
     })
+}
+
+impl RunResult {
+    fn operation_events(&self, index: usize) -> Option<&[Event]> {
+        let end = *self.clear_prefix.get(index)?;
+        let start = index
+            .checked_sub(1)
+            .map_or(0, |prior| self.clear_prefix[prior]);
+        self.program.as_ref()?.program.events.get(start..end)
+    }
 }
 
 #[derive(Default)]
@@ -187,59 +234,101 @@ impl Attempt {
         self.events.extend(operation_plan.prefix_events());
         self.events.extend(operation_plan.take_events());
         while let Some(motion) = operation_plan.next_motion_with_stock(producer.stock()?, cancel)? {
-            if producer.completed() >= MAX_MOTIONS {
-                return Err("setup exceeded the maximum checked motion count".into());
-            }
             let motion = manifest.retract_policy(
                 motion,
                 producer.stock()?,
                 operation.declares_retract_feed(),
             );
-            if let Some(guard) = &guard {
-                if let Err(reason) = guard.check(&motion) {
-                    self.problems.push(problem(
-                        "fixture",
-                        &motion.operation,
-                        Some(motion.id),
-                        Some(motion.curve.end()),
-                        None,
-                        &reason,
-                    ));
-                    return Err(reason);
-                }
-            }
-            let (_, report, delta) =
-                producer.push_recorded_motion(motion.clone(), None, DEFAULT_FRAME_LIMIT, cancel)?;
-            if let Some(raw) = report {
-                let check = binding
-                    .decode(&raw, producer.completed(), Some(&motion))?
-                    .check;
-                let status = check.motion_status();
-                if !matches!(status, None | Some(Status::Clear)) {
-                    self.add_findings(check, &motion);
-                }
-                match status {
-                    Some(Status::Violation) => {
-                        return Err(format!(
-                            "camlib found a contact violation at motion {}",
-                            motion.id
-                        ));
-                    }
-                    Some(Status::Uncertain) => self.uncertain = true,
-                    _ => {}
-                }
-            }
-            if !delta.changes().is_empty() {
-                self.timeline.push(motion.id);
-            }
-            self.events.push(Event::Motion {
-                motion: motion.clone(),
-            });
-            self.motions.push(motion);
+            self.record_motion(motion, producer, binding, guard.as_ref(), cancel)?;
             self.events.extend(operation_plan.take_events());
         }
         operation_plan.finish_report(cancel)?;
         self.events.extend(operation_plan.suffix_events());
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn replay(
+        &mut self,
+        operation: &Operation,
+        events: &[Event],
+        producer: &mut StreamProducer,
+        manifest: &StreamManifest,
+        binding: &Binding,
+        cancel: &AtomicBool,
+        active_tool: Option<&str>,
+    ) -> Result<(), String> {
+        if active_tool != Some(operation.tool()) {
+            producer.change_tool(operation.tool())?;
+        }
+        let tool = manifest
+            .tools
+            .iter()
+            .find(|tool| tool.id == operation.tool())
+            .ok_or("operation tool missing")?;
+        let guard = LinkGuard::new(operation.limits(), tool, manifest.sweep.tolerance_mm)?;
+        for event in events {
+            if let Event::Motion { motion } = event {
+                self.record_motion(motion.clone(), producer, binding, guard.as_ref(), cancel)?;
+            } else {
+                self.events.push(event.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn record_motion(
+        &mut self,
+        motion: Motion,
+        producer: &mut StreamProducer,
+        binding: &Binding,
+        guard: Option<&LinkGuard>,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        if producer.completed() >= MAX_MOTIONS {
+            return Err("setup exceeded the maximum checked motion count".into());
+        }
+        if let Some(guard) = guard {
+            if let Err(reason) = guard.check(&motion) {
+                self.problems.push(problem(
+                    "fixture",
+                    &motion.operation,
+                    Some(motion.id),
+                    Some(motion.curve.end()),
+                    None,
+                    &reason,
+                ));
+                return Err(reason);
+            }
+        }
+        let (_, report, delta) =
+            producer.push_recorded_motion(motion.clone(), None, DEFAULT_FRAME_LIMIT, cancel)?;
+        if let Some(raw) = report {
+            let check = binding
+                .decode(&raw, producer.completed(), Some(&motion))?
+                .check;
+            let status = check.motion_status();
+            if !matches!(status, None | Some(Status::Clear)) {
+                self.add_findings(check, &motion);
+            }
+            match status {
+                Some(Status::Violation) => {
+                    return Err(format!(
+                        "camlib found a contact violation at motion {}",
+                        motion.id
+                    ));
+                }
+                Some(Status::Uncertain) => self.uncertain = true,
+                _ => {}
+            }
+        }
+        if !delta.changes().is_empty() {
+            self.timeline.push(motion.id);
+        }
+        self.events.push(Event::Motion {
+            motion: motion.clone(),
+        });
+        self.motions.push(motion);
         Ok(())
     }
 
@@ -278,17 +367,28 @@ impl Attempt {
         if self.problems.len() >= 128 {
             return;
         }
+        let noncutter = matches!(
+            finding.part,
+            Some(ToolPart::Holder | ToolPart::Shank | ToolPart::Neck)
+        );
         let kind = match finding.kind {
+            FindingKind::Gouge if noncutter => "holder",
             FindingKind::Gouge => "gouge",
-            FindingKind::FixtureContact if finding.part != Some(ToolPart::Cutter) => "holder",
+            FindingKind::FixtureContact if noncutter => "holder",
             FindingKind::FixtureContact => "fixture",
             FindingKind::StockContact
                 if motion.kind.is_rapid() && finding.part == Some(ToolPart::Cutter) =>
             {
                 "rapid_into_stock"
             }
-            FindingKind::StockContact if finding.part != Some(ToolPart::Cutter) => "holder",
+            FindingKind::StockContact if noncutter => "holder",
             _ => "collision",
+        };
+        let body = match finding.kind {
+            FindingKind::FixtureContact => "fixture",
+            FindingKind::Gouge => "part",
+            FindingKind::StockContact => "stock",
+            _ => "machine",
         };
         let xyz = contact
             .or_else(|| finding.witness.as_ref().map(|witness| witness.tip_mm))
@@ -307,6 +407,8 @@ impl Attempt {
         );
         issue["status"] = json!(finding.status);
         issue["object_id"] = json!(finding.object_id);
+        issue["tool_part"] = json!(finding.part);
+        issue["contact_body"] = json!(body);
         self.problems.push(issue);
     }
 }
@@ -513,4 +615,99 @@ fn stock_summary(
             "width":width, "height":height, "heights_mm":heights},
         "removed_material_timeline":timeline, "problems":problems, "leftover":leftover,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use camlib::{
+        motion::{Curve, MoveKind},
+        stock_contact,
+        tool::{Cutter, CutterShape, HolderSection, ToolAssembly},
+    };
+
+    #[test]
+    fn short_stickout_holder_hit_names_stock_and_keeps_its_witness() {
+        let cancel = AtomicBool::new(false);
+        let mut stock = Stock::new(StockSpec {
+            version: 1,
+            units: "mm".into(),
+            min_mm: [0., 0., 0.],
+            max_mm: [20., 20., 10.],
+            cell_size_mm: 0.25,
+            max_cells: 10_000,
+        })
+        .unwrap();
+        stock.enable_contact_queries(&cancel).unwrap();
+        let motion = Motion {
+            id: 1,
+            operation: "side-cut".into(),
+            tool: "mill".into(),
+            kind: MoveKind::Cut,
+            curve: Curve::Line {
+                start: [-1.5, 5., 6.],
+                end: [-1.5, 12., 6.],
+            },
+            feed_mm_min: Some(100.),
+        };
+        let assembly = |stickout: f64| {
+            ToolAssembly {
+                id: "mill".into(),
+                cutter: Cutter {
+                    id: "mill".into(),
+                    name: "Test flat mill".into(),
+                    shape: CutterShape::Flat,
+                    diameter_mm: 2.,
+                    cutting_length_mm: 2.,
+                    overall_length_mm: 15.,
+                    shank_diameter_mm: 2.,
+                    flutes: 2,
+                    center_cutting: true,
+                    material: "carbide".into(),
+                    neck: None,
+                },
+                stickout_mm: stickout,
+                gauge_length_mm: stickout + 10.,
+                holders: vec![HolderSection {
+                    z_min_mm: stickout,
+                    z_max_mm: stickout + 10.,
+                    radius_min_mm: 3.,
+                    radius_max_mm: 3.,
+                }],
+            }
+            .prepare()
+            .unwrap()
+        };
+        let check = |stickout| {
+            stock_contact::check(
+                &stock,
+                &assembly(stickout),
+                &motion,
+                stock_contact::Options::default(),
+                &cancel,
+            )
+            .unwrap()
+        };
+        assert_eq!(check(6.).status, Status::Clear);
+        let report = check(3.);
+        assert_eq!(report.status, Status::Violation);
+        let mut attempt = Attempt::default();
+        attempt.add_findings(
+            Check::Motion {
+                report: None,
+                stock_contact: Some(Box::new(report)),
+            },
+            &motion,
+        );
+        assert!(
+            attempt.problems.iter().any(|problem| {
+                problem["contact_body"] == "stock"
+                    && problem["tool_part"] == "holder"
+                    && problem["status"] == "violation"
+                    && problem["xyz"].is_array()
+            }),
+            "{:?}",
+            attempt.problems
+        );
+    }
 }

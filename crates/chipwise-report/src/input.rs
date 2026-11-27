@@ -306,6 +306,9 @@ pub struct Setup {
     pub origin: Option<Origin>,
     pub fixtures: Option<Fixtures>,
     pub remaining_stock: Option<[f64; 3]>,
+    /// Native stock envelope size in this setup's work axes, when available.
+    pub stock_size: Option<[f64; 3]>,
+    pub touch_off: String,
     pub finished_faces: Option<bool>,
     pub parallels: Option<bool>,
     pub features: Vec<Feature>,

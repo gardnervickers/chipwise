@@ -136,7 +136,7 @@ export function setupPanel(s) {
   const toolsPanel = section('Tools available',
     settingCheck('tools.restrict','Use only checked tools (machine carousel)',tools.restrict) +
     field('tool-search','Search tools',s.toolSearch,{bind:'ui:toolSearch'}) +
-    `<div class="tool-list">${s.tools.filter((tool) => toolName(tool).toLowerCase().includes(s.toolSearch.toLowerCase())).map((tool) =>
+    `<div class="tool-list">${s.tools.filter((tool) => `${toolName(tool)} ${tool.id}`.toLowerCase().includes(s.toolSearch.toLowerCase())).map((tool) =>
       check(`allowed-${tool.id}`,toolName(tool),(tools.allowed ?? s.tools.map(({id}) => id)).includes(tool.id),`allow-tool:${tool.id}`)).join('') || hint('No matching tools.')}</div>` +
     number('tools.maxStickout','Max stickout',tools.maxStickout,'mm') +
     (noTools.length ? `<div class="note warn">${tag('No tool','warn')} ${h(noTools.map((op) => `Op ${op.n}`).join(', '))} ${link('Show ops','op',{value:noTools[0].id})}</div>` : '') +

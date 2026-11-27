@@ -55,7 +55,19 @@ export function segmented(label, items, value, action) {
 
 export const allOps = (job) => (job?.setups || []).flatMap((setup) => setup.ops);
 export const activeOp = (s) => allOps(s.job).find(({id}) => id === s.op);
-export const toolName = (tool) => tool ? `${tool.id} · ${tool.name}${tool.fluteLength != null ? ` · ${tool.fluteLength} mm flute` : ''}` : 'No tool';
+export function toolName(tool) {
+  if (!tool) return 'No tool';
+  const label = tool.description || tool.name || 'Cutter';
+  return [tool.number == null ? '' : `T${tool.number}`,label,
+    tool.fluteLength == null ? '' : `${tool.fluteLength} mm flute`].filter(Boolean).join(' · ');
+}
+export function operationTool(s, op) {
+  if (!op?.toolId) return 'No tool';
+  const tool = s.tools.find(({id}) => id === op.toolId);
+  const description = op.toolDescription || tool?.description || tool?.name || 'Unlisted cutter';
+  const number = op.toolNumber ?? tool?.number;
+  return number == null ? description : `T${number} · ${description}`;
+}
 export const nameFor = (entries, id) => entries.find((entry) => entry.id === id)?.name || id || '—';
 export const coolantModes = choices(['flood','Flood (M8)'],['mist','Mist (M7)'],['air','Air blast (M7)'],['off','Off']);
 export const directions = choices(['climb','Climb'],['conventional','Conventional']);
@@ -81,24 +93,51 @@ export function featureTargets(feature) {
   return 'features';
 }
 
-export function problemList(s) {
-  const problems = [...s.verification?.problems || []].sort((a,b) =>
-    Number(b.severity === 'error') - Number(a.severity === 'error') || a.moveIndex - b.moveIndex);
+export function problemList(s, scope = 'inspector') {
+  const problems = s.verification?.problems || [];
+  const byId = new Map(problems.map((problem) => [problem.id,problem]));
+  const groups = s.verification?.problemGroups || problems.map(({id,severity}) => ({id,severity,locations:[{problem:id}]}));
   const stale = s.verification && !s.verified;
+  const priority = (group) => Number(group.severity === 'error');
+  const entries = [...groups].sort((a,b) => priority(b) - priority(a) || a.id - b.id)
+    .map((group) => ({...group,problems:group.locations.map(({problem}) => byId.get(problem)).filter(Boolean)}))
+    .filter((group) => group.problems.length);
+  const state = (p) => p.accepted ? 'ok' : p.severity === 'error' ? 'bad' : 'warn';
+  const name = (p) => {
+    if (p.title) return p.title;
+    if (p.kind === 'left') return 'Material left';
+    if (p.what && p.with) return `${titleCase(p.what)} ${p.contactStatus === 'uncertain' ? 'may hit' : 'hits'} ${p.with}`;
+    return titleCase(p.kind);
+  };
+  const selected = (p) => String(p.id) === String(s.problem);
+  const location = (p, grouped = false) => {
+    const opId = p.op || p.nearestOp?.id;
+    const op = allOps(s.job).find(({id}) => id === opId);
+    const depth = p.depth != null ? `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,2)} mm` : '';
+    const xyz = p.xyz?.length ? `XYZ ${p.xyz.map((value) => displayNumber(value,2)).join(', ')}` : '';
+    const feature = p.nearestFeature?.name && `Near ${p.nearestFeature.name}`;
+    const opName = op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name;
+    const detail = [!grouped && xyz,depth,feature,opName,p.line != null && `line ${p.line}`,p.detail].filter(Boolean).join(' · ');
+    return `<li class="${selected(p) ? 'sel' : ''}">
+      ${tag(p.accepted ? 'Accepted' : grouped ? 'Location' : titleCase(p.kind),state(p))}
+      <strong>${h(grouped ? xyz || 'Location unavailable' : name(p))}</strong><span class="mono">#${h(p.id)}</span>
+      <div class="d">${h(detail)}${!grouped && p.text ? `<br>${h(p.text)}` : ''}</div>
+      <div class="acts">
+        ${Number.isInteger(p.moveIndex) ? button('Jump to move','problem',{value:p.id}) : xyz ? button('Show location','problem',{value:p.id}) : ''}
+        ${op ? button(`Open op ${op.n}`,'op',{value:op.id}) : ''}
+        ${p.fix ? button(`Fix: ${p.fix.label}`,'fix',{value:p.id,disabled:stale}) : ''}
+        ${p.severity !== 'error' && !p.accepted ? button('Accept (mark OK)','accept',{value:p.id,disabled:stale}) : ''}
+      </div></li>`;
+  };
   return `${stale ? note('Problems from the previous program.', 'warn') : ''}
-    ${problems.length ? `<ol class="problems ${stale ? 'stale' : ''}">${problems.map((p) => {
-      const op = allOps(s.job).find(({id}) => id === p.op);
-      const depth = p.depth == null ? '' : ` · ${displayNumber(p.depth,2)} mm`;
-      const title = p.title || (p.kind === 'left' ? `Material left${depth}` :
-        p.what && p.with ? `${titleCase(p.what)} hits ${p.with}` : `${titleCase(p.kind)}${depth}`);
-      return `<li class="${String(p.id) === String(s.problem) ? 'sel' : ''}">${tag(p.accepted ? 'Accepted' : titleCase(p.kind),p.accepted ? 'ok' : p.severity === 'error' ? 'bad' : 'warn')}
-        <strong>${h(title)}</strong><span class="mono">#${h(p.id)}</span>
-        <div class="d">${h([op && `Op ${op.n} ${op.name}`, p.line != null && `line ${p.line}`, p.xyz?.length && `XYZ ${p.xyz.map((value) => displayNumber(value,2)).join(', ')}`,p.detail].filter(Boolean).join(' · '))}</div>
-        <div class="acts">
-          ${button('Jump to move','problem',{ value:p.id })}
-          ${p.op ? button(`Open op ${op?.n ?? p.op}`,'op',{ value:p.op }) : ''}
-          ${p.fix ? button(`Fix: ${p.fix.label}`,'fix',{ value:p.id, disabled:stale }) : ''}
-          ${p.severity !== 'error' && !p.accepted ? button('Accept (mark OK)','accept',{value:p.id, disabled:stale}) : ''}
-        </div></li>`;
+    ${entries.length ? `<ol class="problems ${stale ? 'stale' : ''}">${entries.map((group) => {
+      if (group.problems.length === 1) return location(group.problems[0]);
+      const first = group.problems[0];
+      const accepted = group.problems.every((problem) => problem.accepted);
+      return `<li class="problem-group"><details id="${h(scope)}-problem-group-${h(group.id)}" ${group.problems.some(selected) ? 'open' : ''}>
+        <summary>${tag(accepted ? 'Accepted' : titleCase(first.kind),accepted ? 'ok' : state({...first,accepted:false}))} <strong>${h(name(first))} · ${group.problems.length} locations</strong></summary>
+        ${first.text ? `<p class="hint">${h(first.text)}</p>` : ''}
+        <ol class="problems">${group.problems.map((problem) => location(problem,true)).join('')}</ol>
+      </details></li>`;
     }).join('')}</ol>` : note(s.verified ? 'OK · No verification problems.' : 'Waiting for current verification.',s.verified ? 'ok' : '')}`;
 }

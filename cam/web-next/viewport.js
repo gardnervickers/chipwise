@@ -42,6 +42,13 @@ export class Viewport {
       this.layers[name] = new THREE.Group();
       this.scene.add(this.layers[name]);
     }
+    this.finding = new THREE.Mesh(
+      new THREE.SphereGeometry(1,12,8),
+      new THREE.MeshBasicMaterial({color:0xffbd60,depthTest:false,depthWrite:false}),
+    );
+    this.finding.visible = false;
+    this.finding.renderOrder = 10;
+    this.scene.add(this.finding);
     this.camera = new THREE.OrthographicCamera();
     this.center = new THREE.Vector3();
     this.span = 180;
@@ -106,6 +113,7 @@ export class Viewport {
     this.pathMaterials = [];
     this.stockIndex = -1;
     this.atEnd = false;
+    this.finding.visible = false;
     this.render();
   }
 
@@ -273,6 +281,15 @@ export class Viewport {
     axes.renderOrder = 8;
     axes.userData.label = label;
     this.layers.Origin.add(axes);
+  }
+
+  showFinding(xyz, danger) {
+    this.finding.visible = Array.isArray(xyz) && xyz.length === 3 && xyz.every(Number.isFinite);
+    if (this.finding.visible) {
+      this.finding.position.set(...xyz);
+      this.finding.scale.setScalar(this.span * .007);
+      this.finding.material.color.setHex(danger ? 0xff6b6b : 0xffbd60);
+    }
   }
 
   visibility(layers, selected, { sim, simulation, colour, drawing }) {

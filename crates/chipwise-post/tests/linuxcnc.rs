@@ -200,3 +200,41 @@ fn circular_checks_use_path_interior_and_can_lower_to_checked_chords() {
             .contains("span on Y")
     );
 }
+
+#[test]
+fn linuxcnc_keeps_setup_identification_and_labels_operation_lines() {
+    let mut options = PostOptions::default();
+    options
+        .setup_comments
+        .push("Z0 = stock top, X0 Y0 = front-left corner of stock".into());
+    options.setup_comments.push("D E B U G, G0 Z-50".into());
+    options.operation_comments.insert(
+        "face-top".into(),
+        "OP 1: Face stock - T1 25 mm face mill".into(),
+    );
+    let post = lookup("linuxcnc").unwrap();
+    let program = facing();
+    let annotated = post.post(&program, &options).unwrap();
+    let label_line = annotated.operation_lines["face-top"];
+    assert_eq!(
+        annotated.text.lines().nth(label_line - 1),
+        Some("(OP 1: Face stock - T1 25 mm face mill)")
+    );
+    assert!(
+        annotated
+            .text
+            .starts_with("(Z0 = stock top, X0 Y0 = front-left corner of stock)\n")
+    );
+    assert!(label_line < annotated.motion_lines[0].first);
+    assert!(annotated.text.contains("(CAM D E B U G, G0 Z-50)"));
+
+    options.comments = false;
+    let minimal = post.post(&program, &options).unwrap();
+    assert!(
+        minimal
+            .text
+            .starts_with("(Z0 = stock top, X0 Y0 = front-left corner of stock)\n")
+    );
+    assert!(minimal.operation_lines.is_empty());
+    assert!(!minimal.text.contains("OP 1"));
+}

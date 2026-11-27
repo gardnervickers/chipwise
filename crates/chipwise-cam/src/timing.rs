@@ -30,3 +30,9 @@ impl Drop for Stage<'_> {
         }
     }
 }
+
+pub(crate) fn reused(id: &str) {
+    if enabled() {
+        eprintln!("chipwise-cam reuse: {id}");
+    }
+}

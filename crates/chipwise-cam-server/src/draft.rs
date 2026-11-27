@@ -174,8 +174,8 @@ impl Draft {
                 })
                 .cloned()
                 .collect();
-            if let Some(unknown) = requested.difference(&seen).next() {
-                return Err(format!("unknown allowed tool {unknown:?}"));
+            if !requested.is_subset(&seen) {
+                return Err("The tool selection includes a cutter outside the library.".into());
             }
             job.tool_library.only_use_these = true;
         } else {
@@ -192,10 +192,16 @@ impl Draft {
                 apply_op_edit(op, edit, settings, part)?;
             }
         }
-        // Unedited suggestions can be regenerated from geometry. Keep every explicit
-        // edit and tombstone, including suggestions reordered by the user.
+        // A name or a saved, unsupported display parameter does not change the CAM inputs.
+        // Keep authored operations, disabled suggestions, and actual native edits.
         job.operations.retain(|op| {
-            op.geometry.is_some() || self.deleted.contains(&op.id) || self.ops.contains_key(&op.id)
+            !op.enabled
+                || op.geometry.is_some()
+                || !op.overrides.is_empty()
+                || self
+                    .ops
+                    .get(&op.id)
+                    .is_some_and(|edit| edit.ordered || edit.targets.is_some())
         });
         compat::apply_job_settings(job, settings)
     }
@@ -418,7 +424,7 @@ impl Draft {
         {
             return Ok(index);
         }
-        Err(format!("unknown operation {id:?}"))
+        Err("That operation is no longer available in this job.".into())
     }
 
     fn visible_in_setup(&self, setup: &str) -> Vec<String> {

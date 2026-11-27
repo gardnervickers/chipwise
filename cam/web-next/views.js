@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { activeOp, allOps, button, check, choices, coolantModes, displayNumber, field, fmt, h, hint, link, nameFor, note, opState, problemList, section, segmented, tag, time, titleCase } from './ui.js';
+import { activeOp, allOps, button, check, choices, coolantModes, displayNumber, field, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, section, segmented, tag, time, titleCase } from './ui.js';
 import { jobSettings } from './setup.js';
 import { pathColor } from './viewport.js';
 
@@ -73,8 +73,7 @@ export function tree(s) {
           const selected = index === selectedIndex;
           const [status, color, words] = opState(op,s.planning);
           const violations = activeProblems(s).filter((p) => p.op === op.id);
-          const tool = s.tools.find(({id}) => id === op.toolId);
-          const meta = op.meta || [tool?.id || op.toolId, tool?.name, op.params?.radialEngagementPct?.value != null ? `${op.params.radialEngagementPct.value}% eng.` : ''].filter(Boolean).join(' · ');
+          const meta = op.meta || [op.toolId ? operationTool(s,op) : '', op.params?.radialEngagementPct?.value != null ? `${op.params.radialEngagementPct.value}% eng.` : ''].filter(Boolean).join(' · ');
           const edge = color === 'bad' || violations.some((p) => p.severity === 'error') ? 'bad' : color === 'warn' || violations.length ? 'warn' : color === 'info' ? 'new' : '';
           return `<li role="presentation"><button type="button" role="option" aria-selected="${selected}" tabindex="${selected || (selectedIndex < 0 && index === 0) ? '0' : '-1'}"
             class="op ${selected ? 'sel' : ''} ${edge} ${op.enabled === false ? 'disabled' : ''}" data-action="op" data-value="${h(op.id)}" id="tree-${h(op.id)}">
@@ -184,7 +183,7 @@ export function nowAt(s) {
     ['Time',move ? time(s.playbackTime?.[s.cursor]) : '—'],
     ['Op',op ? `${op.n} ${op.name}` : '—'],
     ['Line',move ? `${move.line ?? '—'}${s.programLine ? ' · '+s.programLine : ''}` : '—'],
-    ['Tool',op?.toolId || '—'],
+    ['Tool',operationTool(s,op)],
   ];
   return details.map(([label,value]) => `<dt>${h(label)}</dt><dd>${h(value)}</dd>`).join('');
 }
@@ -222,7 +221,7 @@ export function timelineStatus(s) {
   const feed = op?.params?.feed?.value;
   const engagement = op?.params?.radialEngagementPct?.value;
   const details = [
-    fmt(op?.toolId), move.kind,
+    op?.toolId ? operationTool(s,op) : '', move.kind,
     Number.isFinite(spindle) ? `S ${Math.round(spindle)} rpm` : '',
     Number.isFinite(feed) ? `F ${Math.round(feed)} mm/min` : '',
     'XYZ ' + move.xyz.map((value) => displayNumber(value,2)).join(', '),
@@ -235,7 +234,7 @@ export function timelineStatus(s) {
 
 export function dock(s) {
   const count = activeProblems(s).length;
-  const panel = s.tab === 'timeline' ? timeline(s) : s.tab === 'problems' ? problemList(s) :
+  const panel = s.tab === 'timeline' ? timeline(s) : s.tab === 'problems' ? problemList(s,'dock') :
     s.tab === 'summary' ? `<pre class="summary" id="job-summary" aria-label="Job summary as text">${h(s.summary || (s.job ? 'Loading job summary…' : 'Open a STEP file to load the job summary.'))}</pre>` :
     s.tab === 'gcode' ? s.postFiles.length ? code(s, s.postFiles[s.fileIndex] || s.postFiles[0]) : note('Open Post to generate a program preview.') :
     `<pre class="summary" aria-label="Workbench log">${h(s.log.join('\n') || 'No activity yet.')}</pre>`;
@@ -317,7 +316,7 @@ function sectionsFor(s,file) {
   const relevant = (s.postResult?.sections || []).filter((section) =>
     section.file == null ? file === s.postFiles[0] : section.file === file.name || section.file === s.postFiles.indexOf(file));
   const sections = [{startLine:1,name:'Header & tool list'}, ...relevant.map((section) => ({
-    ...section, name:allOps(s.job).find((op) => op.id === section.op)?.name || section.op || 'Section',
+    ...section, name:allOps(s.job).find((op) => op.id === section.op)?.name || 'Section',
   }))].sort((a,b) => a.startLine - b.startLine).filter((section,i,entries) => section.startLine >= 1 &&
     section.startLine <= file.textLines.length && entries[i+1]?.startLine !== section.startLine);
   return sections.map((section,i) => ({

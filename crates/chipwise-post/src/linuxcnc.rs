@@ -2,8 +2,8 @@
 //! LinuxCNC dialect. The formatted motion blocks go through camlib's decoder.
 
 use crate::{
-    Machine, MotionLines, PostChecks, PostCoolant, PostError, PostOptions, PostedProgram, Postprocessor,
-    Program, ToolChangeLine, ToolChangePolicy, WorkOffset,
+    Machine, MotionLines, PostChecks, PostCoolant, PostError, PostOptions, PostedProgram,
+    Postprocessor, Program, ToolChangeLine, ToolChangePolicy, WorkOffset,
 };
 use camlib::{
     motion::{Bounds3, Coolant, Curve, Event, Motion, MoveKind, Plane, SpindleDirection, Vec3},
@@ -11,6 +11,7 @@ use camlib::{
     post_rounding::{RadiusTolerance, circular_words},
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const GEOMETRY_TOLERANCE: f64 = 1e-5;
 const CHORD_TOLERANCE: f64 = 0.0025;
@@ -66,6 +67,7 @@ impl Postprocessor for LinuxCnc {
     fn post(&self, program: &Program, options: &PostOptions) -> Result<PostedProgram, PostError> {
         let mut post = Post::new(&program.machine, options, program.initial_position_mm)?;
         let mut previous_operation = None;
+        let mut operation_number = 0;
         for event in &program.events {
             let operation = match event {
                 Event::Motion { motion } => Some(motion.operation.as_str()),
@@ -73,7 +75,17 @@ impl Postprocessor for LinuxCnc {
             };
             if let Some(id) = operation {
                 if previous_operation != Some(id) {
-                    post.comment(&format!("Operation {id}"));
+                    operation_number += 1;
+                    if options.comments {
+                        let line = post.lines.len() + 1;
+                        let label = options
+                            .operation_comments
+                            .get(id)
+                            .cloned()
+                            .unwrap_or_else(|| format!("OP {operation_number}"));
+                        post.comment(&label);
+                        post.operation_lines.entry(id.into()).or_insert(line);
+                    }
                     previous_operation = Some(id);
                 }
             }
@@ -111,6 +123,7 @@ struct Post<'a> {
     readback_blocks: u64,
     linearized_arcs: u64,
     motion_lines: Vec<MotionLines>,
+    operation_lines: BTreeMap<String, usize>,
     tool_changes: Vec<ToolChangeLine>,
 }
 
@@ -179,6 +192,7 @@ impl<'a> Post<'a> {
             readback_blocks: 0,
             linearized_arcs: 0,
             motion_lines: Vec::new(),
+            operation_lines: BTreeMap::new(),
             tool_changes: Vec::new(),
         };
         post.check_clearance(position)?;
@@ -187,6 +201,9 @@ impl<'a> Post<'a> {
         }
         if let Some(name) = &options.program_name {
             post.comment(&format!("Name {name}"));
+        }
+        for comment in &options.setup_comments {
+            post.inert_comment(comment);
         }
         for block in [
             "G21", "G90", "G91.1", "G17", "G94", "G97", "G40", "G49", "G80", "G92.1", "G61.1",
@@ -227,18 +244,48 @@ impl<'a> Post<'a> {
 
     fn comment(&mut self, text: &str) {
         if self.options.comments {
-            // User text never reaches active-comment or block syntax.
-            let safe: String = text
-                .chars()
-                .take(120)
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || " ._+-/=".contains(c) {
-                        c
-                    } else {
-                        ' '
-                    }
-                })
-                .collect();
+            self.inert_comment(text);
+        }
+    }
+
+    fn inert_comment(&mut self, text: &str) {
+        // Fixed labels precede user text. Keep active-comment and block syntax out.
+        let safe: String = text
+            .chars()
+            .take(120)
+            .map(|c| match c {
+                'Ø' | 'ø' => 'D',
+                c if c.is_ascii_alphanumeric() || " ._+-/=:,".contains(c) => c,
+                _ => ' ',
+            })
+            .collect();
+        let safe = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+        let leader = safe
+            .split_once(',')
+            .map_or(safe.as_str(), |(keyword, _)| keyword);
+        let directive = leader
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .map(|byte| byte.to_ascii_uppercase())
+            .collect::<Vec<_>>();
+        // Commas are useful in the touch-off text, but would otherwise allow
+        // a supplied label to be interpreted as an active LinuxCNC comment.
+        if matches!(
+            directive.as_slice(),
+            b"MSG"
+                | b"DEBUG"
+                | b"PRINT"
+                | b"LOG"
+                | b"LOGOPEN"
+                | b"LOGAPPEND"
+                | b"LOGCLOSE"
+                | b"PROBEOPEN"
+                | b"PROBECLOSE"
+                | b"PY"
+                | b"PYTHON"
+        ) {
+            self.block(format!("(CAM {safe})"));
+        } else {
             self.block(format!("({safe})"));
         }
     }
@@ -412,7 +459,10 @@ impl<'a> Post<'a> {
     }
 
     fn air(&mut self, on: bool) -> Result<(), String> {
-        match self.air_control.ok_or("air coolant needs a configured output")? {
+        match self
+            .air_control
+            .ok_or("air coolant needs a configured output")?
+        {
             AirControl::DigitalOutput(pin) => {
                 let code = if on { "M64" } else { "M65" };
                 self.block(format!("{code} P{pin}"));
@@ -496,7 +546,8 @@ impl<'a> Post<'a> {
         self.motion_lines.push(MotionLines {
             first: self.lines.len() - blocks + 1,
             last: self.lines.len(),
-            stationary: matches!(motion.curve, Curve::Line { .. }) && self.position == previous_position,
+            stationary: matches!(motion.curve, Curve::Line { .. })
+                && self.position == previous_position,
         });
         self.motions += 1;
         Ok(())
@@ -672,7 +723,9 @@ impl<'a> Post<'a> {
         }
         match self.air_control {
             Some(AirControl::DigitalOutput(pin)) => {
-                warnings.push(format!("Air expects LinuxCNC digital output P{pin} wired in HAL."));
+                warnings.push(format!(
+                    "Air expects LinuxCNC digital output P{pin} wired in HAL."
+                ));
             }
             Some(AirControl::MistRelay) => {
                 warnings.push("Air expects the M7 mist output wired for air in HAL.".into());
@@ -691,6 +744,7 @@ impl<'a> Post<'a> {
             warnings,
             checks,
             motion_lines: self.motion_lines,
+            operation_lines: self.operation_lines,
             tool_changes: self.tool_changes,
         })
     }

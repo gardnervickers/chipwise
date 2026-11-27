@@ -473,6 +473,13 @@ pub(crate) fn display_move_index(planned: &Planned, setup: &str, motion: u64) ->
     None
 }
 
+/// Translate STEP-model coordinates into the viewport's work frame.
+pub(crate) fn display_model_point(planned: &Planned, xyz: Vec3) -> Option<Vec3> {
+    Frame::from_setup(display_setup(planned).ok()?)
+        .ok()
+        .map(|frame| frame.work(xyz))
+}
+
 /// Translate a setup-local verification witness into the viewport's work frame.
 pub(crate) fn display_point(planned: &Planned, setup: &str, xyz: Vec3) -> Option<Vec3> {
     let display = Frame::from_setup(display_setup(planned).ok()?).ok()?;

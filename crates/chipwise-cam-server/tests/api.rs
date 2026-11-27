@@ -456,6 +456,37 @@ async fn sample_plan_verify_post_and_download() {
     )
     .await;
     let checked = job.verify(1).await;
+    let leftover_count = checked["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kind"] == "left")
+        .count();
+    assert!(leftover_count > 1);
+    let leftover: Vec<_> = checked["problemGroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|group| group["kind"] == "left")
+        .collect();
+    assert_eq!(leftover.len(), 1, "{leftover:?}");
+    assert_eq!(leftover[0]["count"], leftover_count);
+    let locations = leftover[0]["locations"].as_array().unwrap();
+    assert_eq!(locations.len(), leftover_count);
+    for location in locations {
+        let witness = location["xyz"].as_array().unwrap();
+        assert_eq!(witness.len(), 3);
+        assert!(location["nearestFeature"]["name"].is_string());
+        let op = op_by_id(&snapshot, location["nearestOp"]["id"].as_str().unwrap());
+        assert_eq!(location["nearestOp"]["name"], op["name"]);
+        assert!(
+            checked["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == location["problem"] && p["xyz"] == location["xyz"])
+        );
+    }
     let deviation_mesh = checked["deviationMesh"].as_str().unwrap();
     let response = request(
         "GET",
@@ -1160,4 +1191,164 @@ async fn challenge_wcs_g55() {
     assert_eq!(snapshot["settings"]["origin"]["z"], "stockTop");
     let post = job.post(rev(&snapshot)).await;
     check_ngc(&post, "wcs-g55", None).await;
+}
+
+#[tokio::test]
+async fn setup_sheet_and_program_name_the_checked_work_frame_and_operations() {
+    let (job, snapshot) = bracket().await;
+    let snapshot = job
+        .settings(
+            json!({
+                "wcs":"G55", "origin":{"x":"min","y":"min","z":"stockTop"},
+                "coolant":"mist"
+            }),
+            rev(&snapshot),
+        )
+        .await;
+    let face = ops(&snapshot)
+        .find(|operation| operation["kind"] == "facing")
+        .expect("planned facing operation");
+    let id = face["id"].as_str().unwrap();
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"name":"Level stock"}),
+            rev(&snapshot),
+        )
+        .await;
+    let post = job.post(rev(&edit)).await;
+    let text = String::from_utf8(program(&post["files"][0]).await).unwrap();
+    let touch_off = "Z0 = stock top, X0 Y0 = front-left corner of stock";
+    for expected in [
+        "(Work offset = G55)",
+        touch_off,
+        "(Stock = 124 x 84 x 27 mm)",
+        "(Material = Aluminum 6061)",
+        "(Coolant = mist - M7)",
+    ] {
+        assert!(text.contains(expected), "G-code missing {expected}");
+    }
+    let section = post["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|section| section["op"] == id)
+        .unwrap();
+    let line = section["startLine"].as_u64().unwrap() as usize;
+    assert!(
+        text.lines()
+            .nth(line - 1)
+            .is_some_and(|line| line.contains("(OP 1: Level stock - T") && line.contains("25 mm"))
+    );
+    assert!(!text.contains(id));
+
+    let rendered = request(
+        "GET",
+        &job.path("/setup-sheet.txt"),
+        "text/plain",
+        Body::empty(),
+        None,
+    )
+    .await;
+    let sheet = String::from_utf8(response_bytes(rendered, StatusCode::OK).await).unwrap();
+    for expected in [
+        touch_off,
+        "G55",
+        "124 x 84 x 27 mm",
+        "Aluminum (6061)",
+        "Mist (M7)",
+        "Level stock",
+    ] {
+        assert!(sheet.contains(expected), "setup sheet missing {expected}");
+    }
+}
+
+#[tokio::test]
+async fn authored_refusal_names_survive_every_diagnostic_surface() {
+    let job = Job::sample("bracket").await;
+    let snapshot = job.plan(1).await;
+    let operation = ops(&snapshot)
+        .find(|operation| operation["kind"] == "drill")
+        .expect("bracket drill");
+    let template = operation["id"].as_str().unwrap();
+    let duplicate = job
+        .edit("POST", &format!("/ops/{template}/duplicate"), json!({}), 1)
+        .await;
+    let id = duplicate["op"]["id"].as_str().unwrap();
+    let display = "Finish floor Z-8";
+    let cutter = "10 mm 3-flute flat end mill";
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"name":display, "toolId":"em10"}),
+            rev(&duplicate),
+        )
+        .await;
+    let revision = rev(&edit);
+    let verified = job.verify(revision).await;
+    let snapshot = job.plan(revision).await;
+    let operation = op_by_id(&snapshot, id);
+    assert_eq!(operation["status"], "refused");
+    assert_eq!(operation["toolId"], "em10");
+    assert_eq!(operation["toolDescription"], cutter);
+    let readable = |message: &str| {
+        assert!(message.contains(display), "{message}");
+        assert!(message.contains(cutter), "{message}");
+        assert!(
+            !message.contains(id) && !message.contains("em10"),
+            "{message}"
+        );
+    };
+    readable(operation["reason"].as_str().unwrap());
+    let scoped = |entry: &&Value| entry["target"]["op"] == id;
+    let blockers = snapshot["readiness"]["blockers"].as_array().unwrap();
+    assert!(blockers.iter().any(|entry| scoped(&entry)));
+    for blocker in blockers.iter().filter(scoped) {
+        readable(blocker["text"].as_str().unwrap());
+    }
+    let verification_problem = verified["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["op"] == id)
+        .expect("refused operation finding");
+    readable(verification_problem["text"].as_str().unwrap());
+
+    let posted = job.post(revision).await;
+    let reasons = posted["export"]["blockedReasons"].as_array().unwrap();
+    assert!(
+        reasons
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|text| text.contains(display) && text.contains(cutter))
+    );
+    assert!(
+        reasons
+            .iter()
+            .filter_map(Value::as_str)
+            .all(|text| !text.contains(id) && !text.contains("em10"))
+    );
+
+    let response = request(
+        "GET",
+        &job.path("/setup-sheet.txt"),
+        "text/plain",
+        Body::empty(),
+        None,
+    )
+    .await;
+    let sheet = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+    let wrapped = sheet.split_whitespace().collect::<Vec<_>>().join(" ");
+    readable(&wrapped);
+}
+
+#[tokio::test]
+async fn overlapping_imports_are_accepted_and_each_job_finishes() {
+    let (bracket, cube) = tokio::join!(Job::sample("bracket"), Job::cube());
+    assert_ne!(bracket.id, cube.id);
+    let (bracket_plan, cube_plan) = tokio::join!(bracket.plan(1), cube.plan(1));
+    assert_eq!(bracket_plan["file"]["name"], "bracket.step");
+    assert_eq!(cube_plan["file"]["name"], "test-cube.step");
 }

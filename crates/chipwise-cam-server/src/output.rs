@@ -10,6 +10,11 @@ use chipwise_post::{PostCoolant, PostOptions, PostedProgram, ToolChangePolicy};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, f64::consts::TAU};
 
+use crate::{
+    presentation::{self, DiagnosticLabels},
+    setup_context::SetupContext,
+};
+
 pub fn posts() -> Value {
     json!(chipwise_post::registry()
         .iter()
@@ -43,69 +48,9 @@ pub fn posts() -> Value {
         .collect::<Vec<_>>())
 }
 
-pub fn verification(planned: &Planned, rev: u64, deviation_mesh: &str) -> Value {
-    let simulation = chipwise_cam::simulate(planned);
-    let mut problems = Vec::new();
-    for setup in simulation["setups"].as_array().into_iter().flatten() {
-        let setup_id = setup["setup"].as_str().unwrap_or_default();
-        for issue in setup["problems"].as_array().into_iter().flatten() {
-            let raw_kind = issue["kind"].as_str().unwrap_or_default();
-            let kind = match raw_kind {
-                "gouge" => "gouge",
-                "leftover" => "left",
-                _ => "collision",
-            };
-            let move_index = issue["move_index"]
-                .as_u64()
-                .and_then(|id| crate::geometry::display_move_index(planned, setup_id, id));
-            let xyz = serde_json::from_value(issue["xyz"].clone())
-                .ok()
-                .and_then(|xyz| crate::geometry::display_point(planned, setup_id, xyz));
-            let text = issue["message"]
-                .as_str()
-                .unwrap_or("Setup verification found a problem");
-            let fixture_name = text.split_once(": ").map(|(fixture, _)| fixture);
-            problems.push(json!({
-                "id":problems.len() + 1, "kind":kind,
-                "severity":if kind == "left" {"note"} else {"error"},
-                "setup":setup["setup"], "op":issue["op_id"], "line":null, "moveIndex":move_index,
-                "xyz":xyz, "depth":issue["depth_mm"], "text":text,
-                "what":if raw_kind == "holder" {"holder"} else {"tool"},
-                "with":match raw_kind {
-                    "holder" | "fixture" => fixture_name.unwrap_or("workholding"),
-                    "gouge" => "part",
-                    _ => "stock",
-                },
-                "accepted":false,
-            }));
-        }
-        if setup["leftover"]["status"] == "partial" || setup["leftover"]["status"] == "unavailable"
-        {
-            problems.push(json!({
-                "id":problems.len() + 1, "kind":"limit", "severity":"note", "setup":setup["setup"],
-                "text":setup["leftover"]["reason"].as_str().unwrap_or("Stock comparison reached its work budget"),
-                "accepted":false,
-            }));
-        }
-    }
-    for outcome in &planned.operation_outcomes {
-        if !matches!(
-            outcome["status"].as_str(),
-            Some("refused" | "uncertain" | "pending")
-        ) || problems.iter().any(|issue| issue["op"] == outcome["id"])
-        {
-            continue;
-        }
-        problems.push(json!({
-            "id":problems.len() + 1, "kind":"limit", "severity":"error",
-            "setup":outcome["setup"], "op":outcome["id"], "text":outcome["reason"],
-            "accepted":false,
-        }));
-    }
-    json!({
-        "rev":rev, "current":true, "problems":problems, "deviationMesh":deviation_mesh,
-    })
-}
+#[path = "output/verification.rs"]
+mod verification;
+pub use verification::verification;
 
 pub struct Posted {
     pub response: Value,
@@ -115,6 +60,7 @@ pub struct Posted {
 
 pub fn post(
     planned: &Planned,
+    snapshot: &Value,
     request: &Value,
     rev: u64,
     file_base: &str,
@@ -143,15 +89,19 @@ pub fn post(
     let extension = processor.file_extension();
     let (options, arcs, g28) = selected_options(planned, request)?;
     let tools = effective_tools(planned);
-    let mut options = options;
-    options.tool_comments = tool_comments(&tools);
+    let labels = DiagnosticLabels::from_snapshot(snapshot, planned);
     let mut files = Vec::new();
     let mut file_infos = Vec::new();
     let mut sections = Vec::new();
     let mut checks = Vec::new();
     let mut line_maps = BTreeMap::new();
     let mut limitations = Vec::new();
-    let mut blockers = planned.export.blocking_reasons.clone();
+    let mut blockers = planned
+        .export
+        .blocking_reasons
+        .iter()
+        .map(|reason| labels.text(reason))
+        .collect::<Vec<_>>();
 
     if !verification.is_some_and(|report| report["current"] == true && report["rev"] == rev) {
         blockers.push("Run verification for the current job revision".into());
@@ -194,6 +144,7 @@ pub fn post(
             &program
         };
         let mut setup_options = options.clone();
+        configure_setup_post(planned, setup, Some(snapshot), &tools, &mut setup_options);
         if let Some(number) = options.program_number {
             setup_options.program_number = Some(
                 number
@@ -204,7 +155,7 @@ pub fn post(
         let posted = match processor.post(source, &setup_options) {
             Ok(posted) => posted,
             Err(error) => {
-                let text = format!("Setup {}: {error}", setup.setup);
+                let text = format!("Setup {}: {}", setup.setup, labels.text(&error.to_string()));
                 checks.push(json!({
                     "id":format!("{}-post", setup.setup), "status":"fail", "text":text,
                     "op":error.operation, "setup":setup.setup,
@@ -307,6 +258,14 @@ pub fn post(
     }
     if files.is_empty() && blockers.is_empty() {
         blockers.push("No checked program contains motions".into());
+    }
+    for blocker in &mut blockers {
+        *blocker = labels.text(blocker);
+    }
+    for check in &mut checks {
+        if let Some(text) = check["text"].as_str() {
+            check["text"] = json!(labels.text(text));
+        }
     }
     blockers.sort();
     blockers.dedup();
@@ -428,7 +387,12 @@ fn collect_sections(
         else {
             continue;
         };
-        let start = offset + lines[0].first;
+        let start = offset
+            + posted
+                .operation_lines
+                .get(&range.id)
+                .copied()
+                .unwrap_or(lines[0].first);
         let end = offset + lines[lines.len() - 1].last;
         sections.push(json!({"op":range.id, "setup":setup.setup, "file":file, "startLine":start, "endLine":end}));
         line_maps.insert(
@@ -441,7 +405,7 @@ fn collect_sections(
     }
 }
 
-fn effective_tools(planned: &Planned) -> BTreeMap<u32, Value> {
+pub(crate) fn effective_tools(planned: &Planned) -> BTreeMap<u32, Value> {
     let mut tools = BTreeMap::new();
     if !planned.job.tool_library.only_use_these {
         let defaults = chipwise_cam::cutting::default_library();
@@ -457,6 +421,112 @@ fn effective_tools(planned: &Planned) -> BTreeMap<u32, Value> {
         }
     }
     tools
+}
+
+pub(crate) fn configure_setup_post(
+    planned: &Planned,
+    setup: &SetupProgram,
+    snapshot: Option<&Value>,
+    tools: &BTreeMap<u32, Value>,
+    options: &mut PostOptions,
+) {
+    let offset = match options.work_offset {
+        Some(offset) => offset.code(),
+        None => &setup.work_offset,
+    };
+    let material = presentation::libraries()["materials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|material| material["id"] == planned.job.material)
+        .and_then(|material| material["name"].as_str())
+        .unwrap_or(&planned.job.material);
+    let coolant = match options.coolant {
+        Some(PostCoolant::Flood) => "flood - M8",
+        Some(PostCoolant::Mist) => "mist - M7",
+        Some(PostCoolant::Air) if options.air_via_m7 => "air blast - M7",
+        Some(PostCoolant::Air) => "air blast",
+        Some(PostCoolant::Off) | None => "off - M9",
+    };
+    options.setup_comments = vec![format!("Work offset = {offset}")];
+    if let Some(context) = SetupContext::find(planned, &setup.setup) {
+        options.setup_comments.push(context.touch_off());
+        let size = context.stock_size.map(|value| {
+            format!("{value:.2}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        });
+        options
+            .setup_comments
+            .push(format!("Stock = {} mm", size.join(" x ")));
+    }
+    options.setup_comments.extend([
+        format!("Material = {material}"),
+        format!("Coolant = {coolant}"),
+    ]);
+    options.tool_comments = tool_comments(tools);
+
+    let tool_numbers = setup
+        .program
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolChange { tool, number, .. } => Some((tool.as_str(), *number)),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    let snapshot_ops = snapshot.and_then(|snapshot| {
+        snapshot["setups"]
+            .as_array()?
+            .iter()
+            .find(|s| s["id"] == setup.setup)?["ops"]
+            .as_array()
+    });
+    let geometry = planned.plan["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["id"] == setup.setup)
+        .and_then(|s| s["operations"].as_array());
+    options.operation_comments = setup
+        .operations
+        .iter()
+        .enumerate()
+        .map(|(index, range)| {
+            let op = snapshot_ops.and_then(|ops| ops.iter().find(|op| op["id"] == range.id));
+            let number = op
+                .and_then(|op| op["n"].as_u64())
+                .unwrap_or(index as u64 + 1);
+            let name = op
+                .and_then(|op| op["name"].as_str())
+                .map(str::to_owned)
+                .or_else(|| {
+                    let op = planned.job.operations.iter().find(|op| op.id == range.id)?;
+                    let geometry =
+                        geometry.and_then(|ops| ops.iter().find(|op| op["id"] == range.id));
+                    Some(presentation::operation_display_name(
+                        None,
+                        op,
+                        geometry.unwrap_or(&Value::Null),
+                    ))
+                })
+                .unwrap_or_else(|| "Machining pass".into());
+            let mut label = format!("OP {number}: {}", name.chars().take(60).collect::<String>());
+            if let Some(tool) = setup
+                .motions
+                .get(range.start as usize)
+                .and_then(|motion| tool_numbers.get(motion.tool.as_str()))
+            {
+                label.push_str(&format!(" - T{tool}"));
+                if let Some(record) = tools.get(tool) {
+                    label.push(' ');
+                    label.extend(presentation::tool_description(record).chars().take(42));
+                }
+            }
+            (range.id.clone(), label)
+        })
+        .collect();
 }
 
 fn tool_number(tool: &Value) -> Option<u32> {
@@ -791,7 +861,7 @@ pub fn setup_sheet(
         }
     }
     let tools: Vec<_> = libraries["tools"].as_array().into_iter().flatten().map(|tool| json!({
-        "id":tool["id"], "number":tool["number"], "description":tool["name"], "kind":tool["kind"],
+        "id":tool["id"], "number":tool["number"], "description":presentation::tool_description(tool), "kind":tool["kind"],
         "dia":tool["diameter"], "flutes":tool["flutes"], "fluteLen":tool["fluteLength"],
         "oal":tool["overall_length"], "stickout":tool["stickout"],
     })).collect();

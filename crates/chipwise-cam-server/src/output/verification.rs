@@ -1,0 +1,251 @@
+//! Locate and group verification findings while retaining their individual IDs.
+
+use camlib::motion::{Curve, MoveKind, Vec3};
+use chipwise_cam::{Part, Planned};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+
+use crate::{draft::Draft, geometry, presentation::DiagnosticLabels};
+
+pub fn verification(
+    part: &Part,
+    planned: &Planned,
+    draft: &Draft,
+    rev: u64,
+    deviation_mesh: &str,
+) -> Value {
+    let simulation = chipwise_cam::simulate(planned);
+    let labels = DiagnosticLabels::new(Some(draft), Some(planned));
+    let features = feature_anchors(part, planned);
+    let mut problems = Vec::new();
+    for setup in values(&simulation["setups"]) {
+        let setup_id = setup["setup"].as_str().unwrap_or_default();
+        let program = planned
+            .programs
+            .iter()
+            .find(|entry| entry.setup == setup_id);
+        for issue in values(&setup["problems"]) {
+            let raw_kind = issue["kind"].as_str().unwrap_or_default();
+            let (kind, severity) = match raw_kind {
+                "gouge" => ("gouge", "error"),
+                "leftover" => ("left", "note"),
+                _ => ("collision", "error"),
+            };
+            let move_index = issue["move_index"]
+                .as_u64()
+                .and_then(|id| geometry::display_move_index(planned, setup_id, id));
+            let witness: Option<Vec3> = serde_json::from_value(issue["xyz"].clone()).ok();
+            let xyz = witness.and_then(|xyz| geometry::display_point(planned, setup_id, xyz));
+            let text = issue["message"]
+                .as_str()
+                .unwrap_or("Setup verification found a problem");
+            let text = labels.text(text);
+            let body = issue["contact_body"].as_str().unwrap_or(match raw_kind {
+                "gouge" => "part",
+                "holder" | "fixture" => "fixture",
+                _ => "stock",
+            });
+            let tool_part = issue["tool_part"].as_str().unwrap_or(match raw_kind {
+                "holder" if text.contains("shank") => "shank",
+                "holder" => "holder",
+                _ => "tool",
+            });
+            let target = if body == "fixture" {
+                issue["object_label"].as_str().unwrap_or("workholding")
+            } else {
+                body
+            };
+            let nearest_feature = xyz.and_then(|xyz| nearest_feature(&features, xyz));
+            let nearest_op = issue["op_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .or_else(|| nearest_cut(program?, witness?))
+                .and_then(|id| {
+                    labels
+                        .operation(id)
+                        .map(|name| json!({"id":id, "name":name}))
+                });
+            problems.push(json!({
+                "id":problems.len() + 1, "kind":kind, "severity":severity,
+                "setup":setup_id, "op":issue["op_id"], "line":null, "moveIndex":move_index,
+                "xyz":xyz, "depth":issue["depth_mm"], "text":text,
+                "what":tool_part, "with":target, "contactBody":issue["contact_body"],
+                "contactStatus":issue["status"], "nearestFeature":nearest_feature, "nearestOp":nearest_op,
+                "accepted":false,
+            }));
+        }
+        if setup["leftover"]["status"] == "partial" || setup["leftover"]["status"] == "unavailable"
+        {
+            let text = setup["leftover"]["reason"]
+                .as_str()
+                .unwrap_or("Stock comparison reached its work budget");
+            problems.push(json!({
+                "id":problems.len() + 1, "kind":"limit", "severity":"note", "setup":setup["setup"],
+                "text":labels.text(text), "accepted":false,
+            }));
+        }
+    }
+    for outcome in &planned.operation_outcomes {
+        if !matches!(
+            outcome["status"].as_str(),
+            Some("refused" | "uncertain" | "pending")
+        ) || problems.iter().any(|issue| issue["op"] == outcome["id"])
+        {
+            continue;
+        }
+        let text = outcome["reason"]
+            .as_str()
+            .unwrap_or("Operation verification was incomplete");
+        problems.push(json!({
+            "id":problems.len() + 1, "kind":"limit", "severity":"error",
+            "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text),
+            "accepted":false,
+        }));
+    }
+    json!({
+        "rev":rev, "current":true, "problemGroups":groups(&problems), "problems":problems,
+        "deviationMesh":deviation_mesh,
+    })
+}
+
+fn values(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+struct Feature<'a> {
+    id: &'a str,
+    name: &'a str,
+    anchors: Vec<Vec3>,
+}
+
+fn feature_anchors<'a>(part: &'a Part, planned: &Planned) -> Vec<Feature<'a>> {
+    let face_centroids: HashMap<_, _> = values(&part.analysis["faces"])
+        .iter()
+        .filter_map(|face| {
+            let xyz = serde_json::from_value(face["centroid"].clone()).ok()?;
+            Some((
+                face["id"].as_u64()?,
+                geometry::display_model_point(planned, xyz)?,
+            ))
+        })
+        .collect();
+    values(&part.analysis["features"])
+        .iter()
+        .filter_map(|feature| {
+            let kind = geometry::feature_kind(feature["family"].as_str()?)?;
+            let id = feature["id"].as_str()?;
+            let name = feature["description"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(kind);
+            let mut anchors: Vec<_> = values(&feature["faces"])
+                .iter()
+                .filter_map(|face| face_centroids.get(&face.as_u64()?).copied())
+                .collect();
+            let record = &feature["record"];
+            for key in ["location", "center", "origin", "at"] {
+                if let Ok(xyz) = serde_json::from_value(record[key].clone())
+                    && let Some(point) = geometry::display_model_point(planned, xyz)
+                {
+                    anchors.push(point);
+                }
+            }
+            (!anchors.is_empty()).then_some(Feature { id, name, anchors })
+        })
+        .collect()
+}
+
+fn nearest_feature(features: &[Feature<'_>], xyz: Vec3) -> Option<Value> {
+    features
+        .iter()
+        .flat_map(|feature| {
+            feature
+                .anchors
+                .iter()
+                .map(move |&point| (feature, distance_sq(xyz, point)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(feature, _)| json!({"id":feature.id, "name":feature.name}))
+}
+
+fn nearest_cut(program: &chipwise_cam::SetupProgram, xyz: Vec3) -> Option<&str> {
+    program
+        .motions
+        .iter()
+        .filter(|motion| matches!(motion.kind, MoveKind::Cut | MoveKind::Plunge))
+        .map(|motion| {
+            (
+                motion.operation.as_str(),
+                curve_distance_sq(xyz, &motion.curve),
+            )
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(op, _)| op)
+}
+
+fn curve_distance_sq(xyz: Vec3, curve: &Curve) -> f64 {
+    let sweep = match curve {
+        Curve::Line { start, end } => return segment_distance_sq(xyz, *start, *end),
+        Curve::Arc { sweep_rad, .. } | Curve::Helix { sweep_rad, .. } => sweep_rad.abs(),
+    };
+    let Ok(prepared) = curve.prepare(0.09) else {
+        return distance_sq(xyz, curve.end());
+    };
+    // This is a display association. Keep work bounded for multi-turn helices.
+    let pieces = (sweep / std::f64::consts::FRAC_PI_8).ceil().clamp(2., 32.) as usize;
+    let mut best = f64::INFINITY;
+    let mut start = curve.start();
+    for index in 1..=pieces {
+        let Ok(end) = prepared.position(index as f64 / pieces as f64) else {
+            break;
+        };
+        best = best.min(segment_distance_sq(xyz, start, end));
+        start = end;
+    }
+    best
+}
+
+fn segment_distance_sq(point: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let delta: Vec3 = std::array::from_fn(|i| b[i] - a[i]);
+    let length_sq = distance_sq(a, b);
+    if length_sq == 0. {
+        return distance_sq(point, a);
+    }
+    let fraction =
+        ((0..3).map(|i| (point[i] - a[i]) * delta[i]).sum::<f64>() / length_sq).clamp(0., 1.);
+    distance_sq(point, std::array::from_fn(|i| a[i] + fraction * delta[i]))
+}
+
+fn distance_sq(a: Vec3, b: Vec3) -> f64 {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum()
+}
+
+fn groups(problems: &[Value]) -> Vec<Value> {
+    let mut by_message = BTreeMap::<_, Vec<_>>::new();
+    for problem in problems {
+        let key = [
+            "setup",
+            "kind",
+            "severity",
+            "text",
+            "what",
+            "with",
+            "contactStatus",
+        ]
+        .map(|field| problem[field].as_str().unwrap_or_default());
+        by_message.entry(key).or_default().push(problem);
+    }
+    let mut grouped: Vec<_> = by_message.into_values().collect();
+    grouped.sort_by_key(|members| members[0]["id"].as_u64());
+    grouped.into_iter().map(|members| {
+        let first = members[0];
+        let locations: Vec<_> = members.iter().map(|problem| json!({
+            "problem":problem["id"], "xyz":problem["xyz"], "nearestFeature":problem["nearestFeature"],
+            "nearestOp":problem["nearestOp"],
+        })).collect();
+        json!({
+            "id":first["id"], "setup":first["setup"], "kind":first["kind"], "severity":first["severity"],
+            "text":first["text"], "count":members.len(), "locations":locations,
+        })
+    }).collect()
+}

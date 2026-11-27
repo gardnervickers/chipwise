@@ -475,7 +475,11 @@ async fn mutate(
                     state.current_plan(),
                     &part,
                 )
-                .map_err(ApiError::invalid)?,
+                .map_err(|error| {
+                    let labels =
+                        presentation::DiagnosticLabels::new(Some(&draft), state.current_plan());
+                    ApiError::invalid(labels.text(&error))
+                })?,
         };
         app.persist(&id, rev, &draft)?;
         let prior_draft = state.draft.clone();
@@ -753,8 +757,16 @@ async fn post_program(
         (rev, planned, verification, snapshot, key)
     };
     let base = format!("/api/jobs/{id}/posted/{key}");
+    let post_snapshot = snapshot.clone();
     let mut posted = tokio::task::spawn_blocking(move || {
-        output::post(&planned, &body, rev, &base, verification.as_ref())
+        output::post(
+            &planned,
+            &post_snapshot,
+            &body,
+            rev,
+            &base,
+            verification.as_ref(),
+        )
     })
     .await
     .map_err(ApiError::internal)?
@@ -814,8 +826,19 @@ async fn setup_sheet(
     let job = app.find(&id)?;
     let (job, verification, post) = {
         let state = job.lock()?;
+        let mut snapshot = state.snapshot(&id);
+        if let Some(planned) = state.current_plan() {
+            for setup in snapshot["setups"].as_array_mut().into_iter().flatten() {
+                if let Some(context) = setup["id"]
+                    .as_str()
+                    .and_then(|id| crate::setup_context::SetupContext::find(planned, id))
+                {
+                    context.add_sheet_fields(setup);
+                }
+            }
+        }
         (
-            state.snapshot(&id),
+            snapshot,
             state.verification.clone(),
             state.latest_post().map(|post| post.response.clone()),
         )

@@ -242,7 +242,7 @@ impl App {
         if state.rev != rev || state.working || state.error.is_some() {
             return false;
         }
-        let Some(plan) = state.plan.clone() else {
+        let (Some(plan), Some(part)) = (state.plan.clone(), state.part.clone()) else {
             return false;
         };
         if state.verifying {
@@ -252,6 +252,7 @@ impl App {
         state.verification = None;
         job.phase(&mut state, "verifying", 0);
         job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":0}));
+        let draft = state.draft.clone();
         drop(state);
 
         let permits = self.verifiers.clone();
@@ -261,7 +262,7 @@ impl App {
             let permit = permits.acquire_owned().await.expect("verifier open");
             let result = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                output::verification(&plan, rev, &mesh_url)
+                output::verification(&part, &plan, &draft, rev, &mesh_url)
             })
             .await;
             let Ok(mut state) = job.lock() else {
@@ -407,6 +408,16 @@ impl JobState {
 pub(crate) fn problem_key(problem: &Value) -> String {
     let mut value = problem.clone();
     if let Some(fields) = value.as_object_mut() {
+        // Keep locators and clearer contact labels out of the persisted identity.
+        // Remove these first so the original note encoding remains compatible.
+        for field in [
+            "nearestFeature",
+            "nearestOp",
+            "contactBody",
+            "contactStatus",
+        ] {
+            fields.shift_remove(field);
+        }
         fields.remove("id");
         fields.remove("accepted");
         fields.remove("line");
@@ -465,7 +476,10 @@ impl Session {
             && state.rev == rev
         {
             state.working = false;
-            state.error = Some(reason.into());
+            let reason =
+                presentation::DiagnosticLabels::new(Some(&state.draft), state.current_plan())
+                    .text(reason);
+            state.error = Some(reason.clone());
             self.event(
                 &mut state,
                 json!({"type":"rev","rev":rev,"state":"error","message":reason}),
@@ -491,5 +505,28 @@ impl Session {
     pub fn subscribe(&self) -> Result<(VecDeque<Value>, broadcast::Receiver<Value>), ApiError> {
         let state = self.lock()?;
         Ok((state.events.clone(), self.channel.subscribe()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_note_acceptances_survive_new_location_fields() {
+        let before = json!({
+            "id":1, "kind":"left", "severity":"note", "setup":"top", "op":"",
+            "line":null, "moveIndex":null, "xyz":[5.,10.,0.], "depth":1.,
+            "text":"stock remains above the part mesh target surface", "what":"tool",
+            "with":"stock", "accepted":false,
+        });
+        let mut after = before.clone();
+        after.as_object_mut().unwrap().shift_remove("accepted");
+        after["contactBody"] = Value::Null;
+        after["contactStatus"] = Value::Null;
+        after["nearestFeature"] = json!({"id":"holes:1","name":"Hole"});
+        after["nearestOp"] = json!({"id":"top-roughing","name":"Roughing"});
+        after["accepted"] = json!(false);
+        assert_eq!(problem_key(&before), problem_key(&after));
     }
 }

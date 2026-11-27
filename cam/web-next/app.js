@@ -110,6 +110,8 @@ function reflectScene(reason) {
   }
   const sim = s.step === 'sim';
   if (sim) updateCutter();
+  const finding = sim && s.verified && s.verification?.problems?.find(({id}) => String(id) === String(s.problem));
+  viewport.showFinding(finding?.xyz,finding?.severity === 'error');
   viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{ sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing });
 }
 
@@ -490,6 +492,7 @@ function jumpProblem(id) {
   if (problem.op) s.op = problem.op;
   setStep('sim');
   if (Number.isInteger(problem.moveIndex)) cursor(problem.moveIndex);
+  else if (problem.kind === 'left' || problem.kind === 'gouge') cursor(s.moves.length-1);
   else if (problem.op) lane(problem.op);
   byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
 }

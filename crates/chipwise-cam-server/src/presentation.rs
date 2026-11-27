@@ -13,6 +13,10 @@ use crate::{
     geometry, output,
 };
 
+mod diagnostics;
+use diagnostics::tool_entry;
+pub(crate) use diagnostics::{DiagnosticLabels, tool_description};
+
 pub fn libraries() -> &'static Value {
     static LIBRARIES: OnceLock<Value> = OnceLock::new();
     LIBRARIES.get_or_init(|| {
@@ -73,6 +77,7 @@ pub fn libraries() -> &'static Value {
                 };
                 let mut item = tool.clone();
                 item["kind"] = json!(kind);
+                item["description"] = json!(tool_description(tool));
                 item["fluteLength"] = tool["flute_length"].clone();
                 item
             })
@@ -101,6 +106,7 @@ pub fn snapshot(
     } else {
         operation_times(planned, profile["rapid"].as_f64())
     };
+    let labels = DiagnosticLabels::new(Some(draft), planned);
     let mut blockers = Vec::new();
     let mut notes = Vec::new();
     let mut n = 0;
@@ -146,6 +152,7 @@ pub fn snapshot(
                         n,
                         seconds,
                         working,
+                        &labels,
                         &mut blockers,
                     )
                 })
@@ -160,15 +167,18 @@ pub fn snapshot(
         .collect::<Vec<_>>();
 
     if let Some(error) = error {
-        blockers.push(issue("plan", error, json!({})));
+        blockers.push(issue("plan", &labels.text(error), json!({})));
     }
 
     for limitation in draft.limitations_details() {
         let mut target = json!({"field":limitation.field});
-        if let Some(op) = limitation.op {
+        let text = if let Some(op) = limitation.op {
             target["op"] = json!(op);
-        }
-        blockers.push(issue("limitation", &limitation.text, target));
+            labels.for_operation(&op, &limitation.text)
+        } else {
+            labels.text(&limitation.text)
+        };
+        blockers.push(issue("limitation", &text, target));
     }
 
     if !working {
@@ -186,7 +196,7 @@ pub fn snapshot(
                         .iter()
                         .any(|blocker| blocker["text"] == reason.as_str())
                 {
-                    blockers.push(issue("plan", reason, json!({})));
+                    blockers.push(issue("plan", &labels.text(reason), json!({})));
                 }
             }
             let mut skipped_warnings = HashSet::new();
@@ -201,7 +211,11 @@ pub fn snapshot(
                     .and_then(|(family, _)| geometry::feature_kind(family))
                     .unwrap_or("feature");
                 skipped_warnings.insert(format!("{feature}: {reason}"));
-                notes.push(issue(kind, reason, json!({"feature":feature})));
+                notes.push(issue(
+                    kind,
+                    &labels.text(reason),
+                    json!({"feature":feature}),
+                ));
             }
             for warning in &plan.warnings {
                 if skipped_warnings.contains(warning) {
@@ -214,10 +228,14 @@ pub fn snapshot(
                         && op.enabled
                         && !blockers.iter().any(|issue| issue["target"]["op"] == id)
                     {
-                        notes.push(issue("operation", message, json!({"op":id})));
+                        notes.push(issue(
+                            "operation",
+                            &labels.for_operation(id, message),
+                            json!({"op":id}),
+                        ));
                     }
                 } else {
-                    notes.push(issue("plan", warning, json!({})));
+                    notes.push(issue("plan", &labels.text(warning), json!({})));
                 }
             }
         }
@@ -315,6 +333,7 @@ fn operation_view(
     n: usize,
     time: f64,
     working: bool,
+    labels: &DiagnosticLabels,
     blockers: &mut Vec<Value>,
 ) -> Value {
     let edit = draft.ops.get(&op.id);
@@ -323,9 +342,7 @@ fn operation_view(
     let kind = edit
         .and_then(|edit| edit.kind.as_deref())
         .unwrap_or_else(|| display_kind(op, calculated));
-    let name = edit
-        .and_then(|edit| edit.name.clone())
-        .unwrap_or_else(|| operation_name(kind, geometry));
+    let name = operation_display_name(Some(draft), op, geometry);
     let targets = edit
         .and_then(|edit| edit.targets.clone())
         .unwrap_or_else(|| geometry_targets(geometry));
@@ -334,8 +351,15 @@ fn operation_view(
         .or_else(|| op.overrides.get("tool").and_then(Value::as_str))
         .or_else(|| calculated["tool"].as_str());
     let tool = tool_id
-        .and_then(|id| rows(&libraries()["tools"]).find(|tool| tool["id"] == id))
+        .and_then(|id| tool_entry(&draft.engine, id))
         .unwrap_or(&empty);
+    let description = tool_id.map(|_| {
+        if tool.is_null() {
+            "Unlisted cutter".into()
+        } else {
+            tool_description(tool)
+        }
+    });
     let tool_source = if edit.and_then(|edit| edit.tool_id.as_ref()).is_some()
         || op.overrides.contains_key("tool")
     {
@@ -369,12 +393,16 @@ fn operation_view(
         }
         if let Some(message) = message {
             param["valid"] = json!(false);
-            param["message"] = json!(message);
+            param["message"] = json!(labels.text(&message));
             if let Some(default) = default {
                 param["suggested"] = default.clone();
             }
             if op.enabled {
-                blockers.push(issue("limit", &message, json!({"op":op.id,"field":key})));
+                blockers.push(issue(
+                    "limit",
+                    &labels.for_operation(&op.id, &message),
+                    json!({"op":op.id,"field":key}),
+                ));
             }
         }
         params.insert(key.clone(), param);
@@ -406,7 +434,10 @@ fn operation_view(
                 "uncertain" => "verification",
                 _ => "operation",
             },
-            reason.unwrap_or("Review the operation before posting"),
+            &labels.for_operation(
+                &op.id,
+                reason.unwrap_or("Review the operation before posting"),
+            ),
             json!({"op":op.id}),
         ));
     }
@@ -435,9 +466,17 @@ fn operation_view(
                 || edit.duplicate_of.is_some()
                 || !edit.params.is_empty()
         });
+    let calculation_notes = calculated["notes"].as_array().map(|notes| {
+        notes
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|note| labels.text(note))
+            .collect::<Vec<_>>()
+    });
     json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
-        "status":status, "reason":reason, "toolId":tool_id, "toolSource":tool_source, "time":time.round(),
-        "targets":targets, "params":params, "readouts":readouts, "calculationNotes":calculated["notes"]})
+        "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
+        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time.round(),
+        "targets":targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes})
 }
 
 fn missing_tool(reason: &str) -> bool {
@@ -664,6 +703,21 @@ fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
     }
 }
 
+pub(crate) fn operation_display_name(
+    draft: Option<&Draft>,
+    op: &Operation,
+    geometry: &Value,
+) -> String {
+    let edit = draft.and_then(|draft| draft.ops.get(&op.id));
+    if let Some(name) = edit.and_then(|edit| edit.name.as_ref()) {
+        return name.clone();
+    }
+    let kind = edit
+        .and_then(|edit| edit.kind.as_deref())
+        .unwrap_or_else(|| display_kind(op, op.calculated.as_ref().unwrap_or(&Value::Null)));
+    operation_name(kind, geometry)
+}
+
 fn operation_name(kind: &str, geometry: &Value) -> String {
     match kind {
         "facing" => "Face stock".into(),
@@ -819,6 +873,7 @@ mod tests {
             1,
             0.,
             false,
+            &DiagnosticLabels::new(Some(&draft), None),
             &mut Vec::new(),
         );
         assert_eq!(view["params"]["rpm"]["value"], 8092);
@@ -830,6 +885,55 @@ mod tests {
         assert_eq!(
             view["targets"]["features"],
             json!(["pockets:3.4", "fillets:7"])
+        );
+    }
+
+    #[test]
+    fn refusal_uses_authored_op_name_and_cutter_description_in_prose() {
+        use crate::draft::OpEdit;
+
+        let mut draft = Draft::new("part.step", "");
+        let id = "099b0bb0-3a35-4d6d-be71-70440d9cd175";
+        let operation = Operation {
+            id: id.into(),
+            kind: "holes".into(),
+            ..Operation::default()
+        };
+        draft.engine.operations.push(operation.clone());
+        let mut edit = OpEdit::default();
+        edit.name = Some("Finish floor Z-8".into());
+        edit.tool_id = Some("em10".into());
+        draft.ops.insert(id.into(), edit);
+        let labels = DiagnosticLabels::new(Some(&draft), None);
+        let outcome = json!({
+            "status":"refused",
+            "reason":format!("{id}: selected tool em10: the cutter does not fit."),
+        });
+        let mut blockers = Vec::new();
+        let op = operation_view(
+            &draft,
+            &Value::Null,
+            &operation,
+            &Value::Null,
+            &Value::Null,
+            &outcome,
+            3,
+            0.,
+            false,
+            &labels,
+            &mut blockers,
+        );
+        let reason =
+            "Finish floor Z-8: selected tool 10 mm 3-flute flat end mill: the cutter does not fit.";
+        assert_eq!(op["reason"], reason);
+        assert_eq!(op["id"], id);
+        assert_eq!(op["toolId"], "em10");
+        assert_eq!(op["toolDescription"], "10 mm 3-flute flat end mill");
+        assert_eq!(blockers[0]["text"], reason);
+        assert_eq!(blockers[0]["target"]["op"], id);
+        assert_eq!(
+            labels.text("em10, em100, pre-em10; drill4.2."),
+            "10 mm 3-flute flat end mill, em100, pre-em10; 4.2 mm twist drill.",
         );
     }
 
