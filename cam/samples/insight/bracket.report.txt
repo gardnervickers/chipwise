@@ -1,0 +1,74 @@
+bracket.step — WARNINGS
+- The thinnest sampled wall is 2.002 mm. Plan for deflection.
+- The deepest pocket is 10 mm deep and 12 mm wide at its +Z opening.
+- The smallest vertical inside radius is 3 mm. Use a cutter no larger than 6 mm there.
+- 1 cutter fits need a check for corner cleanup, approach, or reach.
+- The part measures 120 × 80 × 25 mm.
+
+Import and health
+  120 × 80 × 25 mm · 1 solid(s) · closed true · manifold true
+  STEP units MILLIMETRE (1 mm per unit)
+  Volume 196899.01 mm³
+  The thinnest sampled wall is 2.002 mm. Plan for deflection. [(57.999, -25.034, 2.933) faces [15, 18]]
+  1 cutter fits need a check for corner cleanup, approach, or reach. [(-44.5, 0, 25) faces [4, 6, 8]]
+
+Inside corners and pocket depth
+  Vertical R3 mm · cutter ≤6 mm · (-19.159, 26.168, 23) faces [30]
+  Vertical R3 mm · cutter ≤6 mm · (-17.53, 22.063, 23) faces [31]
+  Vertical R3 mm · cutter ≤6 mm · (18.91, 25, 23) faces [34]
+  Floor: none measured
+  Deepest pocket 10 mm deep × 12 mm wide from +Z · L/D 0.833 · (-44.5, 0, 25) faces [4, 6, 8]
+
+Sampled thickness
+  Wall 2.002 mm (warning below 3 mm) · (57.999, -25.034, 2.933) faces [15, 18]
+  Floor 3 mm (warning below 2 mm) · (35.914, -19.898, 3) faces [3, 43]
+
+Holes and circular pockets
+  3 × Ø4.2 mm, 12 mm deep, blind · axis [0.0, 0.0, -1.0]
+    M5×0.8? Matches a common metric coarse tap drill. Check the drawing for thread and usable depth.
+    (38, -20, 15) faces [40, 43]
+    (38, 0, 15) faces [41, 44]
+    (38, 20, 15) faces [42, 45]
+  2 × Ø6 mm, 8 mm deep, through · axis [0.0, 0.0, -1.0]
+    M6×1? Matches a nominal major diameter. It may be a plain bore or represent a modelled or cosmetic thread.
+    Near a nominal metric size. Check the drawing for reaming, a pin fit, or an interference fit.
+    (55, -25, 8) faces [18]
+    (55, 25, 8) faces [19]
+  2 × Ø9 mm, 17 mm deep, through · axis [0.0, 0.0, -1.0]
+    counterbore Ø15 × 8 mm
+    (-30, -25, 25) faces [16, 35]
+    (10, -25, 25) faces [17, 36]
+  1 × Ø20 mm, 6 mm deep, blind · axis [0.0, 0.0, -1.0] · circular pocket
+    (-25, 15, 25) faces [20, 21]
+
+Reach and setups
+  +Z  62.38% · 28 full faces, 17 partial
+  -Z  53.15% · 5 full faces, 8 partial
+  +X  76.92% · 13 full faces, 0 partial
+  -X  73.43% · 17 full faces, 2 partial
+  +Y  74.75% · 15 full faces, 0 partial
+  -Y  74.75% · 15 full faces, 0 partial
+  Start from +Z with 62.4% of the surface in reach and 97.5% flat support on the opposite face.
+
+Tool fit
+  pocket (-25, 15, 25) faces [20, 21] · fits (flat-12) · Tool fits the measured diameter or width and axial reach.
+  pocket (-44.5, 0, 25) faces [4, 6, 8] · review (flat-12) · Tool fits the measured envelope. Check residual stock in square or unmeasured corners and verify reach.
+  slot (0, 25, 25) faces [30, 31, 32, 33, 34, 39] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
+  corner (-19.159, 26.168, 23) faces [30] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
+  corner (-17.53, 22.063, 23) faces [31] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
+  corner (18.91, 25, 23) faces [34] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
+  hole (38, -20, 15) faces [40, 43] · fits (drill-4.2) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (38, 0, 15) faces [41, 44] · fits (drill-4.2) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (38, 20, 15) faces [42, 45] · fits (drill-4.2) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (-30, -25, 25) faces [16, 35] · fits (drill-9) · Tool fits the measured diameter or width and axial reach.
+    Ø15 × 8 mm mouth · flat-12
+  hole (10, -25, 25) faces [17, 36] · fits (drill-9) · Tool fits the measured diameter or width and axial reach.
+    Ø15 × 8 mm mouth · flat-12
+  hole (55, -25, 8) faces [18] · fits (drill-6) · Tool fits the measured diameter or width and axial reach.
+  hole (55, 25, 8) faces [19] · fits (drill-6) · Tool fits the measured diameter or width and axial reach.
+  chamfer (-59.5, -19, 24.5) faces [7] · fits (chamfer-10) · Tool fits the measured diameter or width and axial reach.
+  chamfer (-59.5, 19, 24.5) faces [2] · fits (chamfer-10) · Tool fits the measured diameter or width and axial reach.
+  chamfer (-57.303, -37.303, 24.5) faces [23] · fits (chamfer-10) · Tool fits the measured diameter or width and axial reach.
+  chamfer (-57.303, 37.303, 24.5) faces [9] · fits (chamfer-10) · Tool fits the measured diameter or width and axial reach.
+  chamfer (-11, -39.5, 24.5) faces [29] · fits (chamfer-10) · Tool fits the measured diameter or width and axial reach.
+  chamfer (-11, 39.5, 24.5) faces [24] · fits (chamfer-10) · Tool fits the measured diameter or width and axial reach.
