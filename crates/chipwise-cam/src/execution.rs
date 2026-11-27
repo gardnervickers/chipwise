@@ -20,6 +20,10 @@ use chipwise_post::{OperationRange, Program};
 use serde_json::{Value, json};
 use std::sync::{OnceLock, atomic::AtomicBool};
 
+mod evidence;
+
+pub(crate) use evidence::Evidence;
+
 const MAX_MOTIONS: u64 = 350_000;
 
 pub(crate) struct RunResult {
@@ -37,6 +41,7 @@ pub(crate) fn run(
     work_offset: String,
     surface: Result<SurfaceMesh, String>,
     prefix: Option<(&RunResult, usize)>,
+    evidence: Evidence<'_>,
 ) -> Result<RunResult, String> {
     let manifest: StreamManifest = serde_json::from_value(job.manifest.clone())
         .map_err(|error| format!("setup {}: invalid CAM manifest: {error}", job.setup))?;
@@ -52,8 +57,37 @@ pub(crate) fn run(
     let mut problems = Vec::new();
     let mut active_tool: Option<&str> = None;
     let mut clear_prefix = Vec::new();
+    let mut verified_rough_floor: Option<f64> = None;
+    let mut header = evidence::Header::new(evidence, &manifest);
 
-    for (index, operation) in manifest.operations.iter().enumerate() {
+    let native_operations = job.manifest["operations"]
+        .as_array()
+        .ok_or("missing operations")?;
+    for (index, (operation, source)) in manifest
+        .operations
+        .iter()
+        .zip(native_operations)
+        .enumerate()
+    {
+        let design = setup["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|op| op["id"] == operation.id());
+        let needs_roughing = design.is_some_and(|op| op["needs_roughing"] == true);
+        if needs_roughing
+            && let Operation::Contour(contour) = operation
+            && verified_rough_floor.is_none_or(|floor| floor > contour.floor_z_mm + 1e-6)
+        {
+            outcomes.push((
+                operation.id().into(),
+                (
+                    "refused",
+                    Some("outside finish needs a verified preceding roughing cut".into()),
+                ),
+            ));
+            continue;
+        }
         let start = producer.completed();
         let scoped: Vec<_> = fixtures::applicable(setup, operation.id()).collect();
         let scene = if scoped.is_empty() {
@@ -86,7 +120,7 @@ pub(crate) fn run(
             if outcome.is_err() || attempt.uncertain {
                 // Rechecking is authoritative. If the retained prefix no longer
                 // reproduces clear motions, regenerate from the original stock.
-                return run(job, setup, work_offset, surface, None);
+                return run(job, setup, work_offset, surface, None, evidence);
             }
             outcome
         } else {
@@ -105,6 +139,19 @@ pub(crate) fn run(
         match outcome {
             Ok(()) => {
                 let end = producer.completed();
+                if let Operation::Roughing(roughing) = operation
+                    && !attempt.uncertain
+                {
+                    verified_rough_floor = Some(roughing.floor_z_mm);
+                }
+                if !attempt.uncertain {
+                    header.checked_cut(
+                        operation,
+                        source,
+                        &attempt.motions,
+                        design.is_some_and(|op| op["user_authored"] != true),
+                    );
+                }
                 active_tool = Some(operation.tool());
                 events.extend(attempt.events);
                 motions.extend(attempt.motions);
@@ -220,6 +267,7 @@ pub(crate) fn run(
         program: Program {
             initial_position_mm: initial_position,
             machine: job.machine.clone(),
+            header_comments: header.comments(),
             events,
             operations,
         },

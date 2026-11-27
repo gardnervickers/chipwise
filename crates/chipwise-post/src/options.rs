@@ -94,6 +94,9 @@ pub struct PostOptions {
     /// Setup identification stays in CAM output when optional prose is off.
     #[serde(skip)]
     pub setup_comments: Vec<String>,
+    /// Optional projection of the program's planned evidence into UI labels.
+    #[serde(skip)]
+    pub evidence_comments: Option<Vec<String>>,
     /// Inert operation labels keyed by native operation identity.
     #[serde(skip)]
     pub operation_comments: BTreeMap<String, String>,
@@ -116,6 +119,7 @@ impl Default for PostOptions {
             comments: true,
             tool_comments: BTreeMap::new(),
             setup_comments: Vec::new(),
+            evidence_comments: None,
             operation_comments: BTreeMap::new(),
         }
     }

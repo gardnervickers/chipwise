@@ -11,7 +11,10 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chipwise_cam::{Job, Part, Planned, plan, verification::ProgramVerification};
+use chipwise_cam::{
+    Job, Part, Planned, plan,
+    verification::{ProgramVerification, restricted_tool_numbers},
+};
 use chipwise_post::lookup;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -200,6 +203,7 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
         checks: vec![],
     };
     let tools = output::effective_tools(planned);
+    let allowed_tools = restricted_tool_numbers(planned);
     for setup in &planned.programs {
         let mut options = planned.effective_post_options.clone();
         output::configure_setup_post(planned, setup, None, &tools, &mut options);
@@ -213,16 +217,8 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
         );
         let mut readback = Vec::new();
         if post.id() == "linuxcnc" {
-            let verification = ProgramVerification::new(
-                setup,
-                &posted,
-                &options,
-                planned
-                    .job
-                    .tool_library
-                    .only_use_these
-                    .then(|| tools.keys().copied().collect()),
-            );
+            let verification =
+                ProgramVerification::new(setup, &posted, &options, allowed_tools.clone());
             let mut blockers = Vec::new();
             output::collect_post_checks(
                 &verification,

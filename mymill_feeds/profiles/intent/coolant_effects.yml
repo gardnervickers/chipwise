@@ -6,7 +6,7 @@ tool_materials:
 families:
   aluminum:
     names: ["aluminum", "aluminium", "aluminum_cast_high_silicon", "aluminum_6061", "aluminum_7075"]
-    recommended: "air"
+    recommended: "flood"
     tools:
       carbide:
         mist: [1.0, 1.0]

@@ -8,9 +8,32 @@ use chipwise_gcode::contract::{
     ArcDirection, Limits, MachineConfig, Plane, PlannedKind, PlannedMotion, PlannedProgram,
     PlannedToolChange, Report, Severity, Tolerances,
 };
-use chipwise_post::{PostCoolant, PostOptions, PostedProgram, ToolChangePolicy};
+use chipwise_post::{
+    PostCoolant, PostOptions, PostedProgram, ToolChangePolicy, linuxcnc_verification_source,
+};
 use serde_json::{Value, json};
-use std::{collections::HashMap, f64::consts::TAU, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    f64::consts::TAU,
+    sync::Arc,
+};
+
+pub fn restricted_tool_numbers(planned: &Planned) -> Option<Vec<u32>> {
+    let job = &planned.job;
+    (job.tool_library.only_use_these || job.tools.restrict).then(|| {
+        let library = crate::effective_tool_library(job).expect("validated CAM tool library");
+        library["tools"]
+            .as_array()
+            .expect("CAM tool rows")
+            .iter()
+            .filter_map(|tool| {
+                tool["number"]
+                    .as_u64()
+                    .and_then(|number| u32::try_from(number).ok())
+            })
+            .collect()
+    })
+}
 
 impl ProgramVerification {
     pub fn new(
@@ -34,12 +57,19 @@ impl ProgramVerification {
         let mut tool = None;
         let mut motions = 0;
         let mut motion_ids = Vec::new();
+        let mut fed_clearance = BTreeSet::new();
         let mut changes = posted.tool_changes.iter().peekable();
         for event in &setup.program.events {
             match event {
                 Event::Motion { motion } => {
                     let source_line = posted.motion_lines.get(motions);
                     motions += 1;
+                    if motion.kind.is_rapid()
+                        && motion.feed_mm_min.is_some()
+                        && let Some(line) = source_line
+                    {
+                        fed_clearance.extend(line.first..=line.last);
+                    }
                     let (kind, center, plane, direction, turns) = match &motion.curve {
                         Curve::Line { start, end } => {
                             let distance = (start[0] - end[0])
@@ -170,12 +200,19 @@ impl ProgramVerification {
             chord_mm: setup.program.machine.tolerance_mm,
             ..Tolerances::default()
         };
+        let digital_air = if options.coolant == Some(PostCoolant::Air) {
+            options.air_output
+        } else {
+            None
+        };
         ProgramVerification {
             machine,
             limits,
             intended,
             tolerances,
             motion_ids,
+            fed_clearance,
+            digital_air,
         }
     }
 }
@@ -186,11 +223,18 @@ pub struct ProgramVerification {
     intended: PlannedProgram,
     tolerances: Tolerances,
     motion_ids: Vec<u64>,
+    fed_clearance: BTreeSet<usize>,
+    digital_air: Option<u32>,
 }
 
 impl ProgramVerification {
     pub fn append(&mut self, mut next: Self, line_offset: usize) {
         let motion_offset = self.intended.motions.len();
+        self.fed_clearance.extend(
+            next.fed_clearance
+                .into_iter()
+                .map(|line| line_offset + line),
+        );
         self.machine.tool_change_xyz_by_line.extend(
             next.machine
                 .tool_change_xyz_by_line
@@ -213,13 +257,26 @@ impl ProgramVerification {
     }
 
     pub fn verify(&self, source: &str) -> Report {
-        chipwise_gcode::verify(
-            source,
+        let source = linuxcnc_verification_source(source, self.digital_air);
+        let mut report = chipwise_gcode::verify(
+            &source,
             &self.machine,
             &self.limits,
             Some(&self.intended),
             &self.tolerances,
-        )
+        );
+        if let Some(findings) = &mut report.findings {
+            // The native plan can feed a G1 clearance move with the spindle and coolant off.
+            findings.retain(|finding| {
+                !matches!(
+                    finding.code.as_str(),
+                    "cut_with_spindle_off" | "cut_without_coolant"
+                ) || !finding
+                    .line
+                    .is_some_and(|line| self.fed_clearance.contains(&line))
+            });
+        }
+        report
     }
 }
 
@@ -247,6 +304,7 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
     }
     let post = chipwise_post::lookup(&planned.job.postprocessor);
     let options = &planned.effective_post_options;
+    let allowed_tools = restricted_tool_numbers(planned);
     for setup in &planned.programs {
         let report = reports
             .iter_mut()
@@ -274,17 +332,13 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
                     }
                 }
                 if planned.job.postprocessor == "linuxcnc" {
-                    let tools = &planned.job.tool_library;
-                    let allowed = tools.only_use_these.then(|| {
-                        tools
-                            .tools
-                            .iter()
-                            .filter_map(|tool| {
-                                tool["number"].as_u64().and_then(|n| u32::try_from(n).ok())
-                            })
-                            .collect()
-                    });
-                    let check = append_post_problems(setup, &posted, options, allowed, problems);
+                    let check = append_post_problems(
+                        setup,
+                        &posted,
+                        options,
+                        allowed_tools.clone(),
+                        problems,
+                    );
                     report["postedVerification"] = check;
                 }
                 posts.insert(setup.setup.clone(), Arc::new(posted));

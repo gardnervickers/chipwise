@@ -880,6 +880,28 @@ async fn libraries_assets_and_local_host_are_available() {
                 .all(|record| record["id"].is_string() && record["name"].is_string())
         );
     }
+    let machines = get("/api/machines").await;
+    let machines = machines.as_array().unwrap();
+    let mill = machines
+        .iter()
+        .find(|machine| machine["id"] == "generic-mill")
+        .unwrap();
+    assert_eq!(mill["rpmMin"], 300.);
+    assert_eq!(mill["travelX"], 600.);
+    assert_eq!(mill["travelY"], 400.);
+    assert_eq!(mill["travelZ"], 400.);
+    for id in ["compact-er11-router", "bt30-carousel-vmc"] {
+        assert!(machines.iter().any(|machine| machine["id"] == id));
+    }
+    assert!(
+        !machines
+            .iter()
+            .any(|machine| machine["id"] == "generic-vmc-linuxcnc")
+    );
+    let tools = get("/api/tools").await;
+    assert!(tools.as_array().unwrap().iter().any(|tool| {
+        tool["id"] == "em6-2fl" && tool["flutes"] == 2 && tool["holder_length"] == 35.
+    }));
     let posts = get("/api/posts").await;
     let linuxcnc = posts
         .as_array()
@@ -915,6 +937,58 @@ async fn libraries_assets_and_local_host_are_available() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn automatic_coolant_replans_when_the_machine_or_override_changes() {
+    let job = Job::cube().await;
+    let mut snapshot = job.plan(1).await;
+    for (patch, expected, source, command, rigid_tap) in [
+        (None, "flood", "auto", Some("M8"), false),
+        (
+            Some(json!({"machine":{"profileId":"compact-er11-router","rigidTap":true}})),
+            "air",
+            "auto",
+            Some("M7"),
+            true,
+        ),
+        (Some(json!({"coolant":"off"})), "off", "job", None, true),
+    ] {
+        if let Some(patch) = patch {
+            snapshot = job.settings(patch, rev(&snapshot)).await;
+        }
+        let setting = &snapshot["settings"]["coolantStatus"];
+        assert_eq!(
+            snapshot["settings"]["coolant"],
+            if source == "auto" { "auto" } else { "off" }
+        );
+        assert_eq!(setting["value"], expected);
+        assert_eq!(setting["source"], source);
+        assert_eq!(setting["recommended"], "flood");
+        let op = facing(&snapshot);
+        assert_eq!(op["params"]["coolant"]["value"], expected);
+        assert_eq!(op["params"]["coolant"]["source"], source);
+        assert_eq!(op["params"]["rigidTap"]["value"], rigid_tap);
+        assert_eq!(op["params"]["rigidTap"]["source"], "job");
+        if source == "auto" {
+            let reason = setting["reason"]
+                .as_str()
+                .expect("explanation of automatic coolant");
+            assert!(reason.contains("material profile"));
+            if expected == "air" {
+                assert!(reason.contains("compact-er11-router"));
+            }
+            assert_eq!(op["params"]["coolant"]["reason"], reason);
+        }
+        let posted = job.post(rev(&snapshot)).await;
+        let code = String::from_utf8(program(&posted["files"][0]).await).unwrap();
+        let relay = |word| {
+            code.lines()
+                .any(|line| line.split_ascii_whitespace().last() == Some(word))
+        };
+        assert_eq!(relay("M7"), command == Some("M7"));
+        assert_eq!(relay("M8"), command == Some("M8"));
+    }
 }
 
 #[tokio::test]
@@ -1219,9 +1293,7 @@ async fn fixture_put_replans_and_restores_the_scoped_operation() {
 #[tokio::test]
 async fn challenge_tool_limit() {
     let (job, snapshot) = bracket().await;
-    // Phase 1 has no 6 mm two-flute tool. Limit the carousel to the four
-    // exact catalog matches rather than using its 6 mm three-flute end mill.
-    let allowed = json!(["em10", "bm3", "drill5", "spot1"]);
+    let allowed = json!(["em10", "em6-2fl", "bm3", "drill5", "spot1"]);
     let snapshot = job
         .settings(
             json!({"tools":{"restrict":true,"allowed":allowed}}),
@@ -1252,10 +1324,7 @@ async fn challenge_low_power() {
     assert_eq!(snapshot["settings"]["machine"]["rpmMin"], 6000);
     assert_eq!(snapshot["settings"]["machine"]["rpmMax"], 24000);
     let post = job.post(rev(&snapshot)).await;
-    // Phase 1 has profile limits. Check the RPM once E3 applies the per-job settings.
-    if !has_readiness_message(&snapshot, "Per-job machine limits") {
-        check_ngc(&post, "low-hp", None).await;
-    }
+    check_ngc(&post, "low-hp", None).await;
 }
 
 #[tokio::test]

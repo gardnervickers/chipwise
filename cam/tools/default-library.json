@@ -534,6 +534,21 @@
       "shank_diameter": 6,
       "min_pitch_mm": 1,
       "max_pitch_mm": 2
+    },
+    {
+      "id": "em6-2fl",
+      "name": "6 mm 2-flute flat end mill",
+      "type": "end_mill",
+      "number": 34,
+      "diameter": 6,
+      "flute_length": 22,
+      "overall_length": 57,
+      "stickout": 28,
+      "holder_length": 35,
+      "holder_diameter": 20,
+      "flutes": 2,
+      "tool_material": "carbide",
+      "shank_diameter": 6
     }
   ]
 }

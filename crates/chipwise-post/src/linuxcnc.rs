@@ -13,6 +13,11 @@ use camlib::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod g81;
+mod readback;
+
+pub use readback::verification_source;
+
 const GEOMETRY_TOLERANCE: f64 = 1e-5;
 const CHORD_TOLERANCE: f64 = 0.0025;
 const RADIUS_TOLERANCE: RadiusTolerance = RadiusTolerance {
@@ -65,12 +70,24 @@ impl Postprocessor for LinuxCnc {
     }
 
     fn post(&self, program: &Program, options: &PostOptions) -> Result<PostedProgram, PostError> {
-        let mut post = Post::new(&program.machine, options, program.initial_position_mm)?;
+        let mut post = Post::new(
+            &program.machine,
+            options,
+            program.initial_position_mm,
+            options
+                .evidence_comments
+                .as_deref()
+                .unwrap_or(&program.header_comments),
+        )?;
         let mut previous_operation = None;
         let mut operation_number = 0;
-        for event in &program.events {
-            let operation = match event {
-                Event::Motion { motion } => Some(motion.operation.as_str()),
+        let mut events = program.events.iter().peekable();
+        while let Some(event) = events.next() {
+            let operation = match (event, events.peek()) {
+                (Event::Motion { motion }, _)
+                | (Event::Cycle { .. }, Some(Event::Motion { motion })) => {
+                    Some(motion.operation.as_str())
+                }
                 _ => None,
             };
             if let Some(id) = operation {
@@ -89,12 +106,19 @@ impl Postprocessor for LinuxCnc {
                     previous_operation = Some(id);
                 }
             }
-            post.event(event).map_err(|message| PostError {
+            let operation_error = |message| PostError {
                 operation: operation.map(str::to_owned),
                 message,
-            })?;
+            };
+            if let Some(covers) = post.g81(event, events.clone()).map_err(operation_error)? {
+                for _ in 0..covers {
+                    events.next();
+                }
+            } else {
+                post.event(event).map_err(operation_error)?;
+            }
         }
-        post.finish().map_err(PostError::from)
+        post.finish(program).map_err(PostError::from)
     }
 }
 
@@ -118,6 +142,8 @@ struct Post<'a> {
     air_control: Option<AirControl>,
     source_offset: Option<WorkOffset>,
     active_tool: Option<(String, u32, u32)>,
+    coolant_transitions: Vec<(usize, PostCoolant)>,
+    fed_clearance_lines: Vec<usize>,
     motion_bounds: Option<Bounds3>,
     motions: u64,
     readback_blocks: u64,
@@ -134,7 +160,12 @@ enum AirControl {
 }
 
 impl<'a> Post<'a> {
-    fn new(machine: &'a Machine, options: &'a PostOptions, position: Vec3) -> Result<Self, String> {
+    fn new(
+        machine: &'a Machine,
+        options: &'a PostOptions,
+        position: Vec3,
+        header_comments: &[String],
+    ) -> Result<Self, String> {
         machine.validate()?;
         options.validate()?;
         if !finite_pose(position) {
@@ -187,6 +218,8 @@ impl<'a> Post<'a> {
             air_control,
             source_offset: None,
             active_tool: None,
+            coolant_transitions: Vec::new(),
+            fed_clearance_lines: Vec::new(),
             motion_bounds: None,
             motions: 0,
             readback_blocks: 0,
@@ -204,6 +237,9 @@ impl<'a> Post<'a> {
         }
         for comment in &options.setup_comments {
             post.inert_comment(comment);
+        }
+        for comment in header_comments {
+            post.comment(comment);
         }
         for block in [
             "G21", "G90", "G91.1", "G17", "G94", "G97", "G40", "G49", "G80", "G92.1", "G61.1",
@@ -255,7 +291,8 @@ impl<'a> Post<'a> {
             .take(120)
             .map(|c| match c {
                 'Ø' | 'ø' => 'D',
-                c if c.is_ascii_alphanumeric() || " ._+-/=:,".contains(c) => c,
+                '–' | '—' => '-',
+                c if c.is_ascii_alphanumeric() || " ._+-/=,:;".contains(c) => c,
                 _ => ' ',
             })
             .collect();
@@ -455,6 +492,7 @@ impl<'a> Post<'a> {
             }
         }
         self.coolant = mode;
+        self.coolant_transitions.push((self.lines.len(), mode));
         Ok(())
     }
 
@@ -472,7 +510,12 @@ impl<'a> Post<'a> {
         Ok(())
     }
 
-    fn motion(&mut self, motion: &Motion) -> Result<(), String> {
+    fn checked_motion_bounds(
+        &self,
+        motion: &Motion,
+        position: Vec3,
+        previous_bounds: Option<Bounds3>,
+    ) -> Result<Bounds3, String> {
         if self.source_offset.is_none()
             || self.active_tool.as_ref().map(|(tool, _, _)| tool) != Some(&motion.tool)
         {
@@ -489,14 +532,13 @@ impl<'a> Post<'a> {
         }
         motion.validate_feed(Some(self.machine.max_feed_mm_min))?;
         let start = motion.curve.start();
-        if distance(start, self.position) > self.machine.tolerance_mm {
+        if distance(start, position) > self.machine.tolerance_mm {
             return Err(format!(
-                "posted position {:?} differs from planned motion start {start:?}",
-                self.position
+                "posted position {position:?} differs from planned motion start {start:?}",
             ));
         }
         let bounds = motion.curve.prepare(GEOMETRY_TOLERANCE)?.bounds();
-        let combined = self.motion_bounds.map_or(bounds, |old| Bounds3 {
+        let combined = previous_bounds.map_or(bounds, |old| Bounds3 {
             min: std::array::from_fn(|axis| old.min[axis].min(bounds.min[axis])),
             max: std::array::from_fn(|axis| old.max[axis].max(bounds.max[axis])),
         });
@@ -511,6 +553,11 @@ impl<'a> Post<'a> {
             }
         }
 
+        Ok(combined)
+    }
+
+    fn motion(&mut self, motion: &Motion) -> Result<(), String> {
+        let combined = self.checked_motion_bounds(motion, self.position, self.motion_bounds)?;
         let previous_blocks = self.readback_blocks;
         let previous_position = self.position;
         match &motion.curve {
@@ -579,7 +626,11 @@ impl<'a> Post<'a> {
         let vertical = start[..2] == end[..2]
             && distance(self.position, [end[0], end[1], self.position[2]])
                 <= self.machine.tolerance_mm / 2.;
-        self.write_line(end, motion.feed_mm_min, vertical, self.machine.tolerance_mm)
+        self.write_line(end, motion.feed_mm_min, vertical, self.machine.tolerance_mm)?;
+        if motion.kind.is_rapid() && motion.feed_mm_min.is_some() {
+            self.fed_clearance_lines.push(self.lines.len());
+        }
+        Ok(())
     }
 
     fn write_line(
@@ -701,7 +752,7 @@ impl<'a> Post<'a> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<PostedProgram, String> {
+    fn finish(mut self, program: &Program) -> Result<PostedProgram, String> {
         let bounds = self.motion_bounds.ok_or("program has no motion to post")?;
         self.check_clearance(self.position)?;
         if self.spindle_on {
@@ -732,15 +783,18 @@ impl<'a> Post<'a> {
             }
             None => {}
         }
+        let text = self.lines.join("\n") + "\n";
+        let verified_segments = self.verify_output(&text, program)?;
         let checks = PostChecks {
             motions: self.motions,
             readback_blocks: self.readback_blocks,
+            verified_segments,
             linearized_arcs: self.linearized_arcs,
             tolerance_mm: self.machine.tolerance_mm,
             nominal_span_mm: std::array::from_fn(|axis| bounds.max[axis] - bounds.min[axis]),
         };
         Ok(PostedProgram {
-            text: self.lines.join("\n") + "\n",
+            text,
             warnings,
             checks,
             motion_lines: self.motion_lines,

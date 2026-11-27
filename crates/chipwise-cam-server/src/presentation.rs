@@ -24,23 +24,23 @@ pub fn libraries() -> &'static Value {
         let materials = rows(&catalog["materials"])
             .map(|material| {
                 let id = material["name"].as_str().unwrap_or_default();
-                let (name, group, coolant) = match id {
-                    "aluminum" => ("Aluminum (6061)", "Aluminum", "flood"),
+                let (name, group) = match id {
+                    "aluminum" => ("Aluminum (6061)", "Aluminum"),
                     "aluminum_cast_high_silicon" => {
-                        ("High-silicon cast aluminum", "Aluminum", "flood")
+                        ("High-silicon cast aluminum", "Aluminum")
                     }
-                    "a36_hot_rolled" => ("A36 hot rolled steel", "Steel", "flood"),
-                    "steel_1018" => ("1018 mild steel", "Steel", "flood"),
-                    "steel_4140" => ("4140 alloy steel", "Steel", "flood"),
-                    "stainless_steel" => ("Austenitic stainless steel", "Stainless", "flood"),
-                    "titanium" => ("Ti-6Al-4V (titanium)", "Titanium", "flood"),
-                    "acetal" => ("Acetal / Delrin (POM)", "Plastics", "air"),
-                    "brass" => ("Free-machining brass", "Copper alloys", "off"),
-                    "cast_iron" => ("Gray cast iron", "Cast iron", "off"),
-                    "machinable_wax" => ("Machinable wax", "Wax", "off"),
-                    _ => (id, "Other", "off"),
+                    "a36_hot_rolled" => ("A36 hot rolled steel", "Steel"),
+                    "steel_1018" => ("1018 mild steel", "Steel"),
+                    "steel_4140" => ("4140 alloy steel", "Steel"),
+                    "stainless_steel" => ("Austenitic stainless steel", "Stainless"),
+                    "titanium" => ("Ti-6Al-4V (titanium)", "Titanium"),
+                    "acetal" => ("Acetal / Delrin (POM)", "Plastics"),
+                    "brass" => ("Free-machining brass", "Copper alloys"),
+                    "cast_iron" => ("Gray cast iron", "Cast iron"),
+                    "machinable_wax" => ("Machinable wax", "Wax"),
+                    _ => (id, "Other"),
                 };
-                json!({"id":id, "name":name, "group":group, "recommendedCoolant":coolant,
+                json!({"id":id, "name":name, "group":group, "recommendedCoolant":material["recommendedCoolant"],
                 "description":material["description"]})
             })
             .collect::<Vec<_>>();
@@ -48,7 +48,9 @@ pub fn libraries() -> &'static Value {
             .map(|machine| {
                 let id = machine["name"].as_str().unwrap_or_default();
                 let name = match id {
-                    "generic-vmc-linuxcnc" => "Generic LinuxCNC mill",
+                    "generic-mill" => "Generic LinuxCNC mill",
+                    "compact-er11-router" => "Compact ER11 router",
+                    "bt30-carousel-vmc" => "BT30 carousel VMC",
                     "pm728vt" => "Precision Matthews PM-728VT",
                     "tormach_770" | "tormach-770" => "Tormach 770",
                     _ => id,
@@ -59,7 +61,8 @@ pub fn libraries() -> &'static Value {
                 "rpmMax":machine["max_rpm"], "maxFeed":machine["max_feed_mm_min"],
                 "rapid":motion["rapid_mm_min"],
                 "travelX":motion["travel_mm"][0], "travelY":motion["travel_mm"][1],
-                "travelZ":motion["travel_mm"][2], "rigidTap":false})
+                "travelZ":motion["travel_mm"][2],
+                "toolSlots":machine["tool_changer"]["capacity"], "coolant":machine["coolant"], "rigidTap":false})
             })
             .collect::<Vec<_>>();
         let tools = rows(&catalog["tool_library"]["tools"])
@@ -298,10 +301,16 @@ pub fn snapshot(
     let bounds = part
         .zip(planned)
         .and_then(|(part, plan)| geometry::display_bounds(part, plan).ok());
+    let mut settings = draft.settings.clone();
+    if !working && let Some(plan) = planned {
+        settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
+        settings["stockResult"] = plan.plan["stock_result"].clone();
+    }
     json!({"jobId":id, "rev":rev,
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
+            "modelBounds":part.map(|part| part.bbox),
             "featureCount":part.map(geometry::feature_count)},
-        "settings":draft.settings, "fixtures":draft.fixtures, "setups":setups,
+        "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes)}})
 }
 
@@ -389,46 +398,92 @@ fn operation_view(
     };
 
     let mut params = calculated_params(op, setup, geometry, calculated, tool);
-    if let Some(coolant) = draft.settings["coolant"].as_str() {
-        params.insert("coolant".into(), parameter(json!(coolant), "job", ""));
+    if let Some(engine_params) = op.params.as_object() {
+        params.extend(engine_params.clone());
+    }
+    // Tool selection already has dedicated ID, source and description fields.
+    // Keeping the native tool parameter here leaks the ID into report overrides.
+    params.remove("tool");
+    if let Some(coolant) = draft.settings["coolant"]
+        .as_str()
+        .filter(|mode| *mode != "auto")
+    {
+        params
+            .entry("coolant")
+            .or_insert_with(|| parameter(json!(coolant), "job", ""));
     }
     let reason = outcome["reason"].as_str();
     for (key, value) in edit.into_iter().flat_map(|edit| &edit.params) {
         let engine_key = native_param(&op.kind, key);
-        let default = params
-            .get(key)
-            .map(|param| &param["value"])
+        let prior = params.get(key);
+        let default = prior
+            .and_then(|param| {
+                let field = if param["source"] == "override" {
+                    "calc"
+                } else {
+                    "value"
+                };
+                param.get(field)
+            })
             .or_else(|| engine_key.and_then(|key| calculated.get(key)));
-        let message = param_error(key, value, &draft.settings).or_else(|| {
-            if outcome["status"] != "refused" {
-                return None;
-            }
-            let engine_key = engine_key?;
-            let reason = reason?;
-            reason.contains(engine_key).then(|| reason.to_string())
-        });
-        let mut param = parameter(value.clone(), "override", unit(key));
+        let message = param_error(key, value, &draft.settings)
+            .or_else(|| {
+                prior
+                    .filter(|param| param["valid"] == false)
+                    .and_then(|param| param["message"].as_str())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                if outcome["status"] != "refused" {
+                    return None;
+                }
+                let engine_key = engine_key?;
+                let reason = reason?;
+                reason.contains(engine_key).then(|| reason.to_string())
+            });
+        let mut param = prior
+            .cloned()
+            .unwrap_or_else(|| parameter(Value::Null, "override", unit(key)));
+        param["value"] = value.clone();
+        param["source"] = json!("override");
         if let Some(default) = default {
             param["calc"] = default.clone();
         }
         if let Some(message) = message {
             param["valid"] = json!(false);
             param["message"] = json!(labels.text(&message));
-            if let Some(default) = default {
+            if param["suggested"].is_null()
+                && let Some(default) = default
+            {
                 param["suggested"] = default.clone();
-            }
-            if op.enabled {
-                blockers.push(issue(
-                    "limit",
-                    &labels.for_operation(&op.id, &message),
-                    json!({"op":op.id,"field":key}),
-                ));
             }
         }
         params.insert(key.clone(), param);
     }
 
     let invalid = params.values().any(|value| value["valid"] == false);
+    if op.enabled && !working {
+        for (field, param) in params.iter().filter(|(_, param)| param["valid"] == false) {
+            let message = param["message"]
+                .as_str()
+                .unwrap_or("Review the operation limit");
+            let mut blocker = issue(
+                "limit",
+                &labels.for_operation(&op.id, message),
+                json!({"op":op.id,"field":field}),
+            );
+            if !outcome["fix"].is_null() {
+                blocker["fix"] = outcome["fix"].clone();
+            } else if let Some(suggested) = param.get("suggested").filter(|value| !value.is_null())
+            {
+                blocker["fix"] = json!({
+                    "label":format!("Use calculated {field}"),
+                    "patch":{"op":op.id,"params":{field:suggested}}
+                });
+            }
+            blockers.push(blocker);
+        }
+    }
     let status = if !op.enabled {
         // The independent enabled field carries the user's decision.
         "generated"
@@ -441,7 +496,9 @@ fn operation_view(
             Some("generated") => "generated",
             Some("skipped") => "skipped",
             Some("uncertain") => "uncertain",
+            Some("noTool") => "noTool",
             Some("refused") if reason.is_some_and(missing_tool) => "noTool",
+            Some("refused") if outcome["issue"] == "limit" => "blocked",
             Some("refused") => "refused",
             _ => "blocked",
         }
@@ -449,10 +506,11 @@ fn operation_view(
     let reason = reason
         .or_else(|| (status == "blocked").then_some("This operation has no current toolpath"));
     if op.enabled && matches!(status, "noTool" | "refused" | "uncertain" | "blocked") && !invalid {
-        blockers.push(issue(
+        let mut blocker = issue(
             match status {
                 "noTool" => "tool",
                 "uncertain" => "verification",
+                _ if outcome["issue"] == "limit" => "limit",
                 _ => "operation",
             },
             &labels.for_operation(
@@ -460,9 +518,29 @@ fn operation_view(
                 reason.unwrap_or("Review the operation before posting"),
             ),
             json!({"op":op.id}),
-        ));
+        );
+        if !outcome["fix"].is_null() {
+            blocker["fix"] = outcome["fix"].clone();
+        }
+        blockers.push(blocker);
     }
-    let readouts = readouts(profile, &draft.settings, calculated, tool, &params);
+    let readouts = if invalid || op.readouts.is_null() {
+        readouts(profile, &draft.settings, calculated, tool, &params)
+    } else {
+        let mut values = op.readouts.clone();
+        for (key, scale) in [
+            ("chipLoad", 10_000.),
+            ("surfaceSpeed", 100.),
+            ("mrr", 100.),
+            ("powerKw", 100.),
+            ("powerPct", 10.),
+        ] {
+            if let Some(value) = values.get_mut(key) {
+                round_quantity(value, scale);
+            }
+        }
+        values
+    };
     for (key, param) in &mut params {
         let scale = match unit(key) {
             "rpm" | "mm/min" => 1.,

@@ -193,7 +193,7 @@ mod tests {
         assert!(ti.explanations[0].text.contains("Heat concentrates"));
         let al = coolant_effect("aluminum", "carbide", CoolantMode::Off);
         assert!(al.explanations[0].text.contains("weld"));
-        assert_eq!(al.recommended, CoolantMode::Air);
+        assert_eq!(al.recommended, CoolantMode::Flood);
         assert!(coolant_effect("aluminum", "HSS", CoolantMode::Off).speed_scale < al.speed_scale);
         let acetal = coolant_effect("acetal", "HSS", CoolantMode::Flood);
         assert_eq!(acetal.recommended, CoolantMode::Air);

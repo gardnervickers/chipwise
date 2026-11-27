@@ -1,4 +1,6 @@
-use camlib::motion::{Coolant, Curve, Event, Motion, MoveKind, Plane, SpindleDirection};
+use camlib::motion::{
+    Coolant, Curve, DrillCycle, Event, Motion, MoveKind, Plane, SpindleDirection,
+};
 use chipwise_post::{Machine, OperationRange, PostOptions, Program, lookup, registry};
 use serde_json::json;
 
@@ -20,6 +22,7 @@ fn facing() -> Program {
     Program {
         initial_position_mm: start,
         machine: Machine::default(),
+        header_comments: Vec::new(),
         operations: vec![OperationRange {
             id: "face-top".into(),
             start: 0,
@@ -75,6 +78,7 @@ fn linuxcnc_facing_snapshot() {
         .unwrap();
     assert_eq!(output.text, include_str!("facing.ngc"));
     assert_eq!(output.checks.readback_blocks, 3);
+    assert_eq!(output.checks.verified_segments, 3);
     assert_eq!(output.checks.nominal_span_mm, [10., 0., 5.5]);
     let lines = output.text.lines().collect::<Vec<_>>();
     assert_eq!(output.tool_changes[0].before_motion, 0);
@@ -112,6 +116,159 @@ fn line_map_marks_stationary_rounding_only_when_the_formatted_position_is_consta
     assert!(!posted.motion_lines[0].stationary);
     assert!(posted.motion_lines[1].stationary);
     assert!(!posted.motion_lines[2].stationary);
+}
+
+#[test]
+fn setup_header_comments_are_passive_numbered_and_optional() {
+    let mut program = facing();
+    program.header_comments = vec![
+        "Facing removes 3 mm top; contour clears 5 mm sides".into(),
+        "DEBUG,custom)\nM0 (".into(),
+    ];
+    let post = lookup("linuxcnc").unwrap();
+    let mut options = PostOptions {
+        line_numbers: true,
+        ..PostOptions::default()
+    };
+    let output = post.post(&program, &options).unwrap();
+    assert!(output.text.starts_with(concat!(
+        "N1 (Facing removes 3 mm top; contour clears 5 mm sides)\n",
+        "N2 (CAM DEBUG,custom M0)\n",
+        "N3 G21\n",
+    )));
+    assert_eq!(output.checks.verified_segments, 3);
+    options.comments = false;
+    let output = post.post(&program, &options).unwrap();
+    assert!(output.text.starts_with("N1 G21\n"));
+    assert!(!output.text.contains('('));
+}
+
+#[test]
+fn drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion() {
+    let mut program = facing();
+    program.events.truncate(4);
+    program.events.push(Event::Cycle {
+        cycle: DrillCycle::Drill,
+        center_mm: [2., 3.],
+        z_mm: -5.,
+        r_mm: 1.,
+        initial_z_mm: 5.,
+        feed_mm_min: 120.,
+        peck_mm: None,
+        dwell_s: None,
+        reentry_mm: None,
+        lift_mm: None,
+        shift_mm: None,
+        covers: 4,
+    });
+    let path = [
+        [0., 0., 5.],
+        [2., 3., 5.],
+        [2., 3., 1.],
+        [2., 3., -5.],
+        [2., 3., 5.],
+    ];
+    for (index, points) in path.windows(2).enumerate() {
+        program.events.push(Event::Motion {
+            motion: Motion {
+                id: index as u64 + 1,
+                tool: "flat-6".into(),
+                operation: "drill".into(),
+                kind: if index == 2 {
+                    MoveKind::Plunge
+                } else {
+                    MoveKind::Rapid
+                },
+                feed_mm_min: (index == 2).then_some(120.),
+                curve: Curve::Line {
+                    start: points[0],
+                    end: points[1],
+                },
+            },
+        });
+    }
+    program.operations = vec![OperationRange {
+        id: "drill".into(),
+        start: 0,
+        end: 4,
+    }];
+    let post = lookup("linuxcnc").unwrap();
+    let output = post.post(&program, &PostOptions::default()).unwrap();
+    assert!(output.text.contains("G98 G81 X2 Y3 Z-5 R1 F120\nG80\n"));
+    assert_eq!(output.checks.motions, 4);
+    assert_eq!(output.checks.readback_blocks, 1);
+    assert_eq!(output.checks.verified_segments, 4);
+    assert_eq!(output.checks.nominal_span_mm, [2., 3., 10.]);
+    let cycle_line = output
+        .text
+        .lines()
+        .position(|line| line.contains("G81"))
+        .unwrap()
+        + 1;
+    assert_eq!(output.motion_lines.len(), 4);
+    assert!(output.motion_lines.iter().all(|range| {
+        range.first == cycle_line && range.last == cycle_line && !range.stationary
+    }));
+    assert!(output.operation_lines["drill"] < cycle_line);
+
+    let Event::Cycle { z_mm, .. } = &mut program.events[4] else {
+        unreachable!()
+    };
+    *z_mm = -5.05;
+    let output = post.post(&program, &PostOptions::default()).unwrap();
+    assert!(!output.text.contains("G81"));
+    assert!(output.text.contains("G1 Z-5 F120"));
+    assert_eq!(output.checks.verified_segments, 4);
+}
+
+#[test]
+fn post_readback_keeps_feed_controlled_clearance_traverses() {
+    let mut program = facing();
+    let start = program.initial_position_mm;
+    let end = [-2., 0., 5.];
+    program.events.insert(
+        2,
+        Event::Motion {
+            motion: Motion {
+                id: 0,
+                tool: "flat-6".into(),
+                operation: "face-top".into(),
+                kind: MoveKind::Rapid,
+                feed_mm_min: Some(120.),
+                curve: Curve::Line { start, end },
+            },
+        },
+    );
+    program.events.insert(
+        3,
+        Event::Motion {
+            motion: Motion {
+                id: 1,
+                tool: "flat-6".into(),
+                operation: "face-top".into(),
+                kind: MoveKind::Rapid,
+                feed_mm_min: None,
+                curve: Curve::Line {
+                    start: end,
+                    end: start,
+                },
+            },
+        },
+    );
+    let mut motion_count = 0;
+    for event in &mut program.events {
+        if let Event::Motion { motion } = event {
+            motion_count += 1;
+            motion.id = motion_count;
+        }
+    }
+    program.operations[0].end = motion_count;
+    let output = lookup("linuxcnc")
+        .unwrap()
+        .post(&program, &PostOptions::default())
+        .unwrap();
+    assert!(output.text.contains("G1 X-2 Y0 Z5 F120"));
+    assert_eq!(output.checks.verified_segments, 5);
 }
 
 #[test]

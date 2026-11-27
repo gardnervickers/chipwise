@@ -25,11 +25,17 @@ struct PrefixKey {
 }
 
 impl PrefixKey {
-    fn from_native(native: &job::Job, setup: &Value, offset: &str) -> Result<Self, String> {
+    fn from_native(
+        native: &job::Job,
+        setup: &Value,
+        offset: &str,
+        evidence: execution::Evidence<'_>,
+    ) -> Result<Self, String> {
         // The starting pose, stock grid, tool-change gauge, sweep and verification
         // configuration apply to the whole prefix. Match each operation's tool
         // separately so an unrelated tool entry can change in the suffix.
         let mut hash = setup_context(setup, offset)?;
+        hash_evidence_context(&mut hash, evidence)?;
         hash_value(&mut hash, &native.machine)?;
         for (field, value) in native.manifest.as_object().into_iter().flatten() {
             if !matches!(field.as_str(), "operations" | "tools") {
@@ -45,6 +51,7 @@ impl PrefixKey {
         {
             let mut op_hash = Sha256::new();
             hash_value(&mut op_hash, operation)?;
+            hash_operation_policy(&mut op_hash, setup, operation)?;
             let id = operation["id"].as_str().ok_or("operation has no ID")?;
             // The exact scene can change without changing the planner's avoid areas.
             // Bind it to the operation that checks it so earlier work stays reusable.
@@ -110,7 +117,9 @@ impl Planner {
             options.stock,
             options.rough_from,
             options.second_side,
-            options.setups
+            options.setups,
+            options.origin,
+            options.finish_outer
         ]);
         if let Some((prior_key, geometry)) = &self.geometry
             && *prior_key == key
@@ -137,17 +146,43 @@ impl Planner {
         native: Option<&job::Job>,
         setup: &Value,
         offset: String,
+        evidence: execution::Evidence<'_>,
     ) -> Result<Arc<execution::RunResult>, String> {
         let id = setup["id"].as_str().ok_or("setup has no ID")?;
         // A setup's stock evolution is sequential and begins from the manifest's stock.
         // Unchanged setups are independent, including their tool-change positions and scene.
         let prefix_key = native
-            .map(|job| PrefixKey::from_native(job, setup, &offset))
+            .map(|job| PrefixKey::from_native(job, setup, &offset, evidence))
             .transpose()?;
         let mut hash = setup_context(setup, &offset)?;
         if let Some(native) = native {
+            hash_evidence_context(&mut hash, evidence)?;
             hash_value(&mut hash, &native.manifest)?;
             hash_value(&mut hash, &native.machine)?;
+            for operation in native.manifest["operations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                hash_operation_policy(&mut hash, setup, operation)?;
+                if let Some(values) = operation["id"]
+                    .as_str()
+                    .and_then(|id| evidence.calculated.get(id))
+                {
+                    hash_value(
+                        &mut hash,
+                        &[
+                            &values["tool_kind"],
+                            &values["readouts"]["chipLoad"],
+                            &values["cycle"],
+                            &values["dwell"],
+                            &values["finish_stepdown_mode"],
+                            &values["passes"],
+                            &values["spring_passes"],
+                        ],
+                    )?;
+                }
+            }
         }
         if let Some(prefix_key) = &prefix_key {
             hash_value(&mut hash, &prefix_key.operations)?;
@@ -181,7 +216,7 @@ impl Planner {
             .map_err(String::clone)
             .and_then(|mesh| plan::setup_surface(mesh, setup));
         let result = if let Some(native) = native {
-            execute_setup(native, setup, offset, surface, prefix)?
+            execute_setup(native, setup, offset, surface, prefix, evidence)?
         } else {
             execution::RunResult {
                 program: None,
@@ -210,10 +245,11 @@ fn execute_setup(
     offset: String,
     surface: Result<camlib::surface::SurfaceMesh, String>,
     prefix: Option<(&execution::RunResult, usize)>,
+    evidence: execution::Evidence<'_>,
 ) -> Result<execution::RunResult, String> {
     if crate::timing::enabled() {
         let (result, measurements) = camlib::planning_profile::capture(|| {
-            execution::run(native, setup, offset, surface, prefix)
+            execution::run(native, setup, offset, surface, prefix, evidence)
         });
         for (stage, measurement) in measurements {
             eprintln!(
@@ -225,7 +261,7 @@ fn execute_setup(
         }
         result
     } else {
-        execution::run(native, setup, offset, surface, prefix)
+        execution::run(native, setup, offset, surface, prefix, evidence)
     }
 }
 
@@ -239,6 +275,37 @@ fn setup_context(setup: &Value, offset: &str) -> Result<Sha256, String> {
     }
     hash_value(&mut hash, &offset)?;
     Ok(hash)
+}
+
+fn hash_evidence_context(
+    hash: &mut Sha256,
+    evidence: execution::Evidence<'_>,
+) -> Result<(), String> {
+    hash_value(
+        hash,
+        &(evidence.material, evidence.coolant, evidence.stock_result),
+    )
+}
+
+fn hash_operation_policy(
+    hash: &mut Sha256,
+    setup: &Value,
+    operation: &Value,
+) -> Result<(), String> {
+    let design = setup["operations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|design| design["id"] == operation["id"])
+        .unwrap_or(&Value::Null);
+    hash_value(
+        hash,
+        &[
+            &design["needs_roughing"],
+            &design["user_authored"],
+            &design["params"]["rigidTap"],
+        ],
+    )
 }
 
 fn hash_value(hash: &mut Sha256, value: &impl serde::Serialize) -> Result<(), String> {
@@ -293,6 +360,50 @@ mod tests {
         overrides.insert("feed_mm_min".into(), json!(350.));
         let changed_first = planner.plan_preview(&part, first).unwrap();
         assert_eq!(changed_first.simulations[0].replayed, 0);
+    }
+
+    #[test]
+    fn origin_and_coolant_evidence_invalidate_the_cached_setup() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let mut planner = Planner::default();
+        let air: Job = serde_json::from_value(json!({
+            "material":"acetal","coolant":"air","prefs":{"plasticFinish":false}
+        }))
+        .unwrap();
+        let original = planner.plan_preview(&part, air.clone()).unwrap();
+        assert!(
+            original.programs[0]
+                .program
+                .header_comments
+                .contains(&"Planned coolant - air".into())
+        );
+
+        let mut mist = air;
+        mist.coolant = crate::Coolant::Mist;
+        let changed = planner.plan_preview(&part, mist.clone()).unwrap();
+        assert!(!Arc::ptr_eq(
+            &original.simulations[0],
+            &changed.simulations[0]
+        ));
+        assert!(
+            changed.programs[0]
+                .program
+                .header_comments
+                .contains(&"Planned coolant - mist".into())
+        );
+
+        mist.origin = Some(crate::Origin {
+            x: Some(crate::OriginAxis::Center),
+            ..Default::default()
+        });
+        let rezeroed = planner.plan_preview(&part, mist).unwrap();
+        assert_ne!(
+            changed.plan["setups"][0]["origin_model"],
+            rezeroed.plan["setups"][0]["origin_model"]
+        );
     }
 
     #[test]

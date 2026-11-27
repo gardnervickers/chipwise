@@ -1,6 +1,8 @@
 //! specify-core analysis (+ mesh) -> cam plan: what to cut, per setup, independent of tools and
 //! machine. Each setup is the part turned so its tool comes down -Z, with X0 Y0 on the minimum
 //! corner and Z0 on the top of the stock (the roughing setup) or of the part's box (later ones).
+mod outside_profile;
+
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
 use camlib::surface::SurfaceMesh;
 use serde_json::{Map, Value, json};
@@ -68,6 +70,8 @@ pub struct Options {
     /// rough-from setup. That setup faces off the bottom stock and the web as well.
     pub second_side: bool,
     pub stock: Option<Bounds>,
+    pub origin: Option<Origin>,
+    pub finish_outer: bool,
     pub setups: Vec<Setup>,
 }
 
@@ -81,6 +85,8 @@ impl Default for Options {
             rough_from: "top".into(),
             second_side: false,
             stock: None,
+            origin: None,
+            finish_outer: false,
             setups: Vec::new(),
         }
     }
@@ -180,15 +186,14 @@ pub fn setup_coordinates(
         .find(|(side, _, _)| *side == setup.side)
         .map(|(side, _, _)| *side)
         .ok_or_else(|| format!("unknown setup side {}", setup.side))?;
-    let reference = match setup.origin.reference {
-        Reference::Stock => stock,
-        Reference::Part => part,
-    };
-    let frame = Frame::new(side, stock, reference, setup.origin);
+    let frame = Frame::new(side, stock, stock, part, setup.origin);
     Ok(SetupCoordinates {
         rotation: *frame.rows,
         origin_model: frame.origin_model,
-        stock: Bounds { min: frame.stock.0, max: frame.stock.1 },
+        stock: Bounds {
+            min: frame.stock.0,
+            max: frame.stock.1,
+        },
     })
 }
 fn bounds(points: &[V3]) -> (V3, V3) {
@@ -214,30 +219,50 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(name: &str, stock_box: Bounds, origin_box: Bounds, origin: Origin) -> Self {
+    fn new(
+        name: &str,
+        stock_box: Bounds,
+        model_stock: Bounds,
+        part: Bounds,
+        origin: Origin,
+    ) -> Self {
         let rows = rows_of(name);
-        let (lo, hi) =
-            bounds(&box_corners(origin_box.min, origin_box.max).map(|p| rotate(rows, p)));
-        let xy = match origin.xy {
+        let rotated = |b: Bounds| bounds(&box_corners(b.min, b.max).map(|p| rotate(rows, p)));
+        let (lo, hi) = rotated(if origin.reference == Reference::Stock {
+            model_stock
+        } else {
+            part
+        });
+        let mut xy = match origin.xy {
             OriginXY::Center => [(lo[0] + hi[0]) / 2., (lo[1] + hi[1]) / 2.],
             OriginXY::MinMin => [lo[0], lo[1]],
             OriginXY::MaxMin => [hi[0], lo[1]],
             OriginXY::MinMax => [lo[0], hi[1]],
             OriginXY::MaxMax => [hi[0], hi[1]],
         };
-        let zeroed_on = if origin.reference == Reference::Stock {
-            "stock"
+        for (i, axis) in [origin.x, origin.y].into_iter().enumerate() {
+            if let Some(axis) = axis {
+                xy[i] = axis.pick(lo[i], hi[i]);
+            }
+        }
+        let (zeroed_on, zero) = if let Some(custom) = origin.custom {
+            ("custom", rotate(rows, custom))
         } else {
-            "part"
-        };
-        let shift = [
-            -xy[0],
-            -xy[1],
-            -match origin.z {
-                OriginZ::Top => hi[2],
+            let z = match origin.z {
+                OriginZ::Top | OriginZ::Custom => hi[2],
                 OriginZ::Bottom => lo[2],
-            },
-        ];
+                OriginZ::StockTop => rotated(model_stock).1[2],
+                OriginZ::PartTop => rotated(part).1[2],
+            };
+            let reference = match origin.z {
+                OriginZ::StockTop => "stock",
+                OriginZ::PartTop => "part",
+                _ if origin.reference == Reference::Stock => "stock",
+                _ => "part",
+            };
+            (reference, [xy[0], xy[1], z])
+        };
+        let shift = zero.map(|v| -v);
         let point = |p: V3| add(rotate(rows, p), shift);
         let stock = bounds(&box_corners(stock_box.min, stock_box.max).map(point));
         // The rows are orthonormal, so the inverse is the transpose.
@@ -1498,7 +1523,7 @@ fn edge_operations(
         let targets: std::collections::BTreeSet<_> =
             outer.iter().map(|segment| segment.2).collect();
         ops.push(json!({
-            "kind": "wall_finish", "outer": outline, "floor_z": r(floor), "target_faces": targets
+            "kind": "wall_finish", "outer": outline, "floor_z": r(floor), "target_faces": targets, "needs_roughing": true
         }));
     }
     ops.push(json!({
@@ -1710,14 +1735,9 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                 .setups
                 .iter()
                 .find(|s| s.side == *name)
-                .map_or(default_origin, |s| s.origin);
-            let origin_box = if origin.reference == Reference::Stock {
-                stock
-            } else {
-                part
-            };
+                .map_or(options.origin.unwrap_or(default_origin), |s| s.origin);
             let stock_box = if primary { stock } else { part };
-            (*name, Frame::new(name, stock_box, origin_box, origin))
+            (*name, Frame::new(name, stock_box, stock, part, origin))
         })
         .collect();
     let part_faces: HashMap<&'static str, f64> = frames
@@ -2020,7 +2040,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         ) {
             let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
             let floor = (part.0[2] + options.skin).min(part.1[2]);
-            let (edges, chamfered) = edge_operations(
+            let (mut edges, chamfered) = edge_operations(
                 m,
                 all,
                 &cx,
@@ -2031,6 +2051,16 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                 holes,
                 &setup_slots,
             )?;
+            if options.finish_outer
+                && !edges.iter().any(|op| op["kind"] == "wall_finish")
+                && let Some(error) = ops
+                    .iter()
+                    .find(|op| op["kind"] == "roughing")
+                    .and_then(|op| op["surface_error_mm"].as_f64())
+                && let Some(profile) = outside_profile::finish(m, all, frame, &faces, floor, error)?
+            {
+                edges.insert(0, profile);
+            }
             ops.extend(setup_slots);
             ops.extend(edges);
             skipped.retain(|s: &Value| {

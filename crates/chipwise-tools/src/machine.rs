@@ -1,4 +1,8 @@
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +46,9 @@ pub struct Machine {
     pub default_post: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_offsets: Vec<String>,
+    /// Preserve calculator-specific fields while sharing one profile parser.
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_yaml::Value>,
 }
 
 fn one() -> f64 {
@@ -92,6 +99,22 @@ impl Machine {
     }
 }
 
+/// Profiles embedded for callers that run without a source checkout.
+pub fn bundled_machines() -> Result<Vec<Machine>> {
+    let mut machines = [
+        include_str!("../../../mymill_feeds/profiles/machines/bt30-carousel-vmc.yaml"),
+        include_str!("../../../mymill_feeds/profiles/machines/compact-er11-router.yaml"),
+        include_str!("../../../mymill_feeds/profiles/machines/generic-mill.yaml"),
+        include_str!("../../../mymill_feeds/profiles/machines/pm728vt.yaml"),
+        include_str!("../../../mymill_feeds/profiles/machines/tormach_770.yaml"),
+    ]
+    .into_iter()
+    .map(Machine::from_yaml)
+    .collect::<std::result::Result<Vec<_>, _>>()?;
+    machines.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(machines)
+}
+
 pub fn load_machine(path: &Path) -> Result<Machine> {
     let yaml = fs::read_to_string(path)
         .map_err(|error| Error::Invalid(format!("Could not read {} ({error})", path.display())))?;
@@ -103,12 +126,22 @@ pub fn load_machine(path: &Path) -> Result<Machine> {
     })
 }
 
+/// Migrate the former generic LinuxCNC job and CLI profile ID.
+pub fn canonical_machine_id(name: &str) -> &str {
+    if name == "generic-vmc-linuxcnc" {
+        "generic-mill"
+    } else {
+        name
+    }
+}
+
 /// Load an explicit file or a profile by filename stem or profile name.
 pub fn find_machine(name_or_path: &str, dir: &Path) -> Result<Machine> {
     let path = Path::new(name_or_path);
     if path.is_absolute() || path.components().count() > 1 || path.is_file() {
         return load_machine(path);
     }
+    let name_or_path = canonical_machine_id(name_or_path);
     if is_yaml(path) {
         return load_machine(&dir.join(path));
     }

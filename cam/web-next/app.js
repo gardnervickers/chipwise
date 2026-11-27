@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
 import { activeOp, allOps, button, check, choices, featureTargets, field, fmt, h, hasProblemMove, hint, nameFor, note, time, titleCase } from './ui.js';
-import { keepoutDialog, setupPanel, stockSize } from './setup.js';
+import { keepoutDialog, setupPanel, stockModelBounds, stockSize } from './setup.js';
 import { featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
 import { activeProblems, canDownload, dock, moveOp, nowAt, postPanel, readiness, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
 
@@ -232,6 +232,7 @@ function settings(path,value) {
   if (group === 'stock' && field === 'mode') {
     const size = stockSize(s.job);
     if (value === 'box') patch.stock.size = size;
+    if (value === 'explicit') Object.assign(patch.stock,stockModelBounds(s.job));
     if (value === 'cylinder') { patch.stock.diameter = Math.max(size[0],size[1]); patch.stock.height = size[2]; }
   }
   model.enqueue(`Change ${titleCase(path.split('.').at(-1)).toLowerCase()}`,(id) => api.settings(id,patch),{
@@ -685,6 +686,10 @@ const actions = {
   retry:() => model.retry(),
   op:(id,element) => selectOp(id,element?.matches('[role=option]')),
   blocker:(index) => focusIssue(s.job.readiness?.blockers?.[index]),
+  'fix-blocker':(index) => {
+    const fix = s.job.readiness?.blockers?.[index]?.fix;
+    if (fix?.patch?.op && fix.patch.params) editOp(fix.patch.op,{params:fix.patch.params},fix.label);
+  },
   'readiness-note':(index) => focusIssue(s.job.readiness?.notes?.filter((item) => !item.accepted)[index]),
   'dialog-readiness-target':(index) => {
     const target = modal?.noteTargets?.[index];
@@ -888,6 +893,12 @@ function handleBinding(el, typing = false) {
       size[Number(first)] = value;
       return api.settings(id,{stock:{size}});
     });
+  } else if (type === 'stock-bound') {
+    model.enqueue('Change stock bounds',(id,job) => {
+      const bound = [...stockModelBounds(job)[first]];
+      bound[Number(second)] = value;
+      return api.settings(id,{stock:{[first]:bound}});
+    });
   } else if (type === 'op') editOp(first,{[second]:value},`Change ${second === 'toolId' ? 'tool' : 'operation name'}`);
   else if (type === 'param') editOp(first,{params:{[second]:value}},`Change ${titleCase(second).toLowerCase()}`);
   else if (type === 'tab') tabPosition((positions) => { positions[Number(first)][Number(second)] = value; });
@@ -923,7 +934,11 @@ function handleBinding(el, typing = false) {
   else if (type === 'allow-tool') model.enqueue(`${value ? 'Allow' : 'Remove'} ${first}`,(id,job) => {
     const ids = new Set(job.settings.tools?.allowed || s.tools.map(({id}) => id));
     if (value) ids.add(first);
-    else ids.delete(first);
+    else {
+      ids.delete(first);
+      const number = s.tools.find(({id}) => id === first)?.number;
+      if (number != null) ids.delete(`T${number}`);
+    }
     return api.settings(id,{tools:{allowed:[...ids]}});
   });
   else if (type === 'chamfer') {

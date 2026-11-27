@@ -2,7 +2,7 @@
 
 Start the workbench with `chipwise-cam serve --host 127.0.0.1 --port 8737`. The browser UI at `/` and the JSON API use the same loopback origin. Lengths are millimetres, angles are degrees, feeds are mm/min, and cycle times are seconds.
 
-A job identifies one editable document. Two jobs created from the same STEP have independent revisions, settings, and history. The server reuses STEP recognition and its mesh by SHA-256. The planner reuses unchanged setup results. During an operation edit it replays and checks the unchanged operation prefix, then plans the affected operation and the stock-dependent suffix. Setup-wide inputs such as stock, the work frame and fixture geometry invalidate the affected setup. Display-only edits can reuse the current plan. The final comparison of the machined stock with the part mesh runs after the plan is published.
+A job identifies one editable document. Two jobs created from the same STEP have independent revisions, settings, and history. The server reuses STEP recognition and its mesh by SHA-256. The planner reuses unchanged setup results. During an operation edit it replays and checks the unchanged operation prefix, then plans the affected operation and the stock-dependent suffix. Setup-wide changes to stock, the work frame, fixture geometry or tool assemblies invalidate the affected setup. Material, coolant, machine limits and other cutting settings invalidate operations when their effective native inputs change. Display-only edits can reuse the current plan. The final comparison of the machined stock with the part mesh runs after the plan is published.
 
 ## Revisions and failures
 
@@ -25,11 +25,11 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
-A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops`. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
+A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops`. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
 
 Status values include `planning`, `generated`, `skipped`, `uncertain`, `refused`, `blocked`, and `noTool`. A hole operation can report `skippedFeatures` with the protected feature IDs, centers, and reasons. It still generates paths for the remaining centers. A group with every center protected has status `skipped`.
 
-Each parameter appears as `{value,source,calc,valid,unit,message,suggested}`, with optional values where available. Sources are `calc`, `override`, `job`, and `auto`. Display parameters use whole rpm and mm/min, hundredths of a millimetre for lengths, and tenths of a percent. Calculations and saved edits retain full precision. Readouts include chip load, surface speed, material removal rate, and power when the calculator supplies them. Operation time estimates use the planned distances and programmed rates. Controller acceleration, spindle startup, and operator work are outside the estimate.
+Each parameter appears as `{value,source,calc,valid,unit,message,suggested,reason,explanations}`, with optional values where available. Sources are `calc`, `override`, `job`, and `auto`. Display parameters use whole rpm and mm/min, hundredths of a millimetre for lengths, and tenths of a percent. Calculations and saved edits retain full precision. Readouts report chip load in mm/tooth for milling or mm/rev for drilling, surface speed in m/min, material removal rate in cm³/min, and power in kW and percent of the rated spindle power when the calculator supplies them. Operation time estimates use the planned distances and programmed rates. Controller acceleration, spindle startup, and operator work are outside the estimate.
 
 Readiness is `working`, `ready`, or `blocked`. Blockers carry a `kind`, `text`, and a `target` that can point to an operation, field, or verification problem. Notes are grouped by kind with a `count` and `targets` list so clients can display one summary per kind and keep the individual locations. Check post export eligibility as well as readiness before downloading a program.
 
@@ -57,6 +57,12 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 | `PUT /file` | The JSON returned by `GET /file` for the same STEP fingerprint. | `job` |
 
 Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces`, `allHoleEdges`, or `allOuterTopEdges`. Pass raw values or `{value,source}` in `params`. For example, `{"params":{"feed":2400},"reset":["plunge"]}` replaces the feed and resets plunge on that operation. The server retains failed edits so clients can display the original value and its validation result.
+
+Machine IDs come from the shared chipwise-tools catalog. Saved jobs with the `generic-vmc-linuxcnc` profile use `generic-mill`, which retains the former CAM default's 300–24000 RPM range. The `machine.rigidTap` setting defaults to `false` and reaches native operation dispatch and the planned operation parameter `params.rigidTap.value` with source `job`.
+
+Coolant defaults to `auto`. The material profile recommends flood for aluminium and titanium, air for acetal, and dry cutting for cast iron. Automatic selection falls back to an available machine mode when the profile lacks the recommended mode. The snapshot exposes effective coolant in `settings.coolantStatus` with `value`, `source`, `recommended` and, for automatic selection, `reason`. `settings.coolant` keeps the authored selection so material and machine edits can recalculate it. Explicit `off`, `flood`, `mist`, and `air` settings stay explicit choices. LinuxCNC air defaults to M7. A configured `air_output` uses the selected digital output.
+
+Stock offsets use `sides`, `top`, `bottom` and optional `perSide` values `minX`, `maxX`, `minY` and `maxY`. A centered box uses `size:[x,y,z]`. Explicit stock uses `mode:"explicit"` with model-coordinate `min` and `max` vectors. The snapshot reports the allowances in `settings.stockResult` once planned. The work offset can be G54 through G59.3. Origin supports independent X and Y picks of `min`, `center` and `max`, with Z of `stockTop`, `partTop`, `bottom` or a custom XYZ point in model coordinates.
 
 Fixture definitions resolve in each active setup's work frame. The fixture mesh shows the first setup. The accepted item kinds are `clamp`, `keepout`, and `box`. Every item has an `id` and may have a display `name`. `appliesTo` defaults to `"all"` and also accepts an array of operation IDs to limit which toolpaths avoid the box.
 
@@ -91,7 +97,7 @@ When a problem has `fix:{label,patch}`, send the patch fields other than `op` to
 
 During path generation the swept verifier checks the tool assembly against authored fixture prisms and the evolving stock, including material left in the retained part. The final stock comparison checks the STEP target for gouging and leftover material. Collision findings can include `what` naming the cutter, shank, neck or holder, `with` naming the contact object, and `contactStatus` distinguishing confirmed violations from unresolved contact. This verification uses the stock envelope for tool contacts with the retained part.
 
-Post accepts `split:"perSetup"` or `"single"`. Common options are `comments`, `lineNumbers`, and `arcs`. Plugin options are described by each post's `optionsSchema`. `files` entries include `name`, `lines`, and an immutable preview URL. Each section identifies its operation and inclusive physical line range in a file. The LinuxCNC setup header states the work offset, touch-off, stock dimensions, material, and coolant. With comments enabled, each operation section starts with its numbered display name and loaded cutter description. Checks report `pass`, `note`, `fail`, or `info`, including LinuxCNC interpretation and motion comparison against the plan. A blocked revision may return a preview. Export requires `export.eligible:true`; otherwise read `blockedReasons` and `limitations`. URL contents are immutable while retained. The server keeps the last eight post results per job.
+Post accepts `split:"perSetup"` or `"single"`. Common options are `comments`, `lineNumbers`, and `arcs`. Plugin options are described by each post's `optionsSchema`. `files` entries include `name`, `lines`, and an immutable preview URL. Each section identifies its operation and inclusive physical line range in a file. The LinuxCNC setup header states the work offset, touch-off, stock dimensions, material, and coolant. With comments enabled, each operation section starts with its numbered display name and loaded cutter description. Checked setup comments also carry tool geometry and stickout, programmed RPM and feed, modeled chip load, and the stock allowance when verified facing, roughing and outside contour cover it. Checks report `pass`, `note`, `fail`, or `info`, including LinuxCNC interpretation and motion comparison against the plan. A blocked revision may return a preview. Export requires `export.eligible:true`; otherwise read `blockedReasons` and `limitations`. URL contents are immutable while retained. The server keeps the last eight post results per job.
 
 The three setup sheet formats use the same [report model](report/README.md). Each request reads the current job revision together with its available verification and most recent post. Jobs without a current post still have a draft sheet, and the sheet identifies blockers. The printable HTML links to the text route.
 
@@ -101,24 +107,28 @@ Set `CHIPWISE_CAM_TIMINGS=1` when starting the server to log STEP parsing, recog
 
 ## Engine status
 
-The API saves the complete authoring payload. Active unsupported machining constraints appear in readiness with the affected field or operation. This table reflects the integrated E1 workholding and E4 API engine.
+The API saves the complete authoring payload. Active unsupported machining constraints appear in readiness with the affected field or operation.
 
 | Field | Engine status |
 | --- | --- |
-| `material` | Native material profiles and per-operation recalculation. The material picker recommends flood for titanium. Acetal selects its material data. |
-| `coolant` | Job-wide off, mist, flood or air. Air posts through M7 on the built-in LinuxCNC profile. |
-| `machine.profileId` | Native profile picker and calculator/post limits. |
-| `machine.powerKw/rpmMin/rpmMax/maxFeed/rapid/travelX/travelY/travelZ/toolSlots/rigidTap` | Saved in the workbench job; custom profile and capability enforcement depends on E3. |
-| `stock.mode:offset/box`, per-side extents | Native rectangular stock. Facing and stock verification operate on the updated bounds. |
+| `material` | Native material profiles, source-tagged per-operation recalculation, and profile-specific coolant recommendations. Acetal selects dwell-free G81 drilling. Titanium defaults to the shortest planned stickout. |
+| `coolant` | Automatic material- and machine-based selection, or explicit off, mist, flood or air. Effective mode affects feeds and the LinuxCNC program. |
+| `machine.profileId` | Shared machine profile picker and native calculator/post limits. |
+| `machine.powerKw/rpmMin/rpmMax/maxFeed` | Per-job limits used for cutting calculations, load readouts, readiness and posting. |
+| `machine.rigidTap` | Capability passed to native operation parameters. |
+| `machine.rapid/travelX/travelY/travelZ/toolSlots` | Machine profile values are available to the workbench. Per-job overrides remain saved pending native support. |
+| `stock.mode:offset/box/explicit`, per-side extents | Native rectangular stock. Facing, roughing, outer-contour planning and stock verification use the updated bounds. |
 | `stock.mode:cylinder/body` | Shape is saved; exact curved and arbitrary stock removal depends on the engine. |
-| `wcs`, corners/center origin | Native work offset and supported origin combinations. Independent mixed-axis selection, custom coordinates, and mixed stock/part origins need the E3 origin fields. |
+| `wcs`, `origin` | Native work offset through G59.3, independent XY choices, stock/part Z origins and custom model coordinates. The post uses the planned setup frame. |
 | `fixtures.items`, `items[].appliesTo` | Native physical boxes, scoped avoidance, and swept collision checks. Facing and roughing allow for the cutter, shank, and holder at reachable fixture heights. Fixture edits replan setups whose resolved workholding changed. |
 | `fixtures.items[].corner/depth` | Native part-corner keep-outs. Protected hole centers are deferred individually so their groups can cut the remaining centers. |
 | `fixtures.vise` | Native jaw geometry with default thickness, automatic clearance, and a lower bound on side cuts from grip depth. |
 | `verify.problems`, `verify.problemGroups`, `verify/problems/{pid}/accept` | Native severity, grouped findings with individual locations, depth, and repair patches when available. Review notes can be accepted. Posted LinuxCNC motion is checked against the plan. |
 | `tools.restrict/allowed` | Native restricted tool library, with stable library IDs or T-number aliases. |
-| `tools.shortestStickout/maxStickout` | Saved. Native tool geometry and reach checks still apply. Per-op stickout optimization and max-stickout policy depend on E3. |
-| `prefs.pocketRoughing`, `maxEngagementPct`, `finishAllowance`, `cutDirection`, `autoChamfer`, `plasticFinish` | Saved. Native allowances and roughing strategy edits are usable where the selected operation implements them. Job-wide propagation and geometry strategies depend on E2/E3. |
+| `tools.shortestStickout` | Calculates a shared stickout for each tool number. Hole operations account for scoped fixtures that the holder passes over. |
+| `tools.maxStickout` | Saved pending native support. |
+| `prefs.plasticFinish` | Applies a full-depth, springless contour finish when geometry and prior roughing permit it. Enabled by default for acetal. |
+| `prefs.pocketRoughing`, `maxEngagementPct`, `finishAllowance`, `cutDirection`, `autoChamfer` | Saved. Native allowances and roughing strategy edits apply where supported by the selected operation. Job-wide propagation and additional strategies depend on E2. |
 | Basic op edits, tool, feed, RPM, plunge, stepdown, stepover, peck, allowances | Bound to native operations where supported; invalid or incompatible values remain visible with blockers. |
 | Targets, finish Ra/pattern, chamfer width, containment, tabs, and extra operation kinds | Saved. Compatible geometry templates can be duplicated and restricted by recognized features. Broader authoring and strategy parameters depend on E2. |
 | `simulation.tolerance` | Saved. The checked stock comparison currently uses its native tolerance. |

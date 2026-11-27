@@ -1,9 +1,10 @@
 //! Cam plan + tool library -> camlib jobs: which tool cuts each operation, and how deep.
 //! A job is camlib's manifest, plain JSON, one per setup.
 use crate::{
-    cutting,
+    cutting, job_policy,
     plan::{PLAN_FORMAT, r, show},
 };
+use chipwise_feeds::{CoolantMode, MachineProfile, ReachPlan};
 use chipwise_post::Machine;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -157,6 +158,7 @@ impl<'a> Library<'a> {
                 .as_f64()
                 .unwrap_or(0.)
                 .total_cmp(&b["diameter"].as_f64().unwrap_or(0.))
+                .then_with(|| b["number"].as_u64().cmp(&a["number"].as_u64()))
         });
         mills
     }
@@ -178,7 +180,25 @@ impl<'a> Library<'a> {
         if name == "facing" {
             let material = self.data["material"].as_str().unwrap_or("");
             if let Some(tool) = self.tools.iter().copied().find(|tool| {
-                tool["type"] == "face_mill" && tool["material_overrides"].get(material).is_some()
+                tool["type"] == "face_mill"
+                    && tool["material_overrides"].get(material).is_some()
+                    && tool["material_overrides"][material]["surface_speed_m_min"]["maximum"]
+                        .as_f64()
+                        .is_none_or(|max| {
+                            let rpm = self.data["machine"]["min_spindle_rpm"]
+                                .as_f64()
+                                .unwrap_or(0.);
+                            let mode = serde_json::from_value(self.data["coolant"].clone())
+                                .unwrap_or_default();
+                            let effect = chipwise_feeds::coolant_effect(
+                                material,
+                                tool["tool_material"].as_str().unwrap_or("carbide"),
+                                mode,
+                            );
+                            rpm * tool["diameter"].as_f64().unwrap_or(0.) * std::f64::consts::PI
+                                / 1000.
+                                <= max * effect.speed_scale
+                        })
             }) {
                 return Ok(Some(tool));
             }
@@ -586,6 +606,23 @@ pub fn jobs(
     plan: &Value,
     library_data: &Value,
 ) -> Result<(Vec<Job>, Vec<String>, HashMap<String, Value>), String> {
+    let mut library = library_data.clone();
+    let reach = if library["shortest_stickout"] == true {
+        let mut probe = job_policy::ReachSelection::default();
+        build_jobs(plan, library_data, &HashMap::new(), Some(&mut probe))?;
+        probe.resolve(&mut library)?
+    } else {
+        HashMap::new()
+    };
+    build_jobs(plan, &library, &reach, None)
+}
+
+fn build_jobs(
+    plan: &Value,
+    library_data: &Value,
+    reach: &HashMap<String, ReachPlan>,
+    mut probe: Option<&mut job_policy::ReachSelection>,
+) -> Result<(Vec<Job>, Vec<String>, HashMap<String, Value>), String> {
     if plan["format"] != PLAN_FORMAT {
         return Err("not a step2cam plan".into());
     }
@@ -594,9 +631,26 @@ pub fn jobs(
     let material = library_data["material"]
         .as_str()
         .ok_or("job material is missing")?;
-    let machine_id = library_data["machine_id"]
-        .as_str()
-        .ok_or("job machine is missing")?;
+    let machine_profile: MachineProfile =
+        if let Some(profile) = library_data.get("calculator_machine") {
+            serde_json::from_value(profile.clone())
+                .map_err(|error| format!("selected machine profile: {error}"))?
+        } else {
+            cutting::machine_profile(
+                library_data["machine_id"]
+                    .as_str()
+                    .ok_or("job machine is missing")?,
+            )?
+        };
+    let coolant: CoolantMode =
+        serde_json::from_value(library_data["coolant"].clone()).unwrap_or_default();
+    let legacy_coolant = json!({"value":coolant,"source":"job"});
+    let coolant_setting = library_data
+        .get("coolant_setting")
+        .unwrap_or(&legacy_coolant);
+    let restricted = library_data["tools_restricted"] == true;
+    let plastic_finish = library_data["plastic_finish"] == true;
+    let no_dwell = library_data["no_dwell_drill"] == true;
     let mut calculated = HashMap::new();
     let (mut jobs, mut log) = (vec![], vec![]);
     for setup in plan["setups"].as_array().ok_or("plan has no setups")? {
@@ -633,6 +687,8 @@ pub fn jobs(
 
         let (mut operations, mut used, mut notes): (Vec<Value>, Vec<&Value>, Vec<String>) =
             (vec![], vec![], vec![]);
+        let mut faced_top = top;
+        let mut roughing_allowance = None;
         // How deep each hole is open at its full diameter, once cut: a thread must not go lower.
         let mut full_diameter_z: HashMap<String, f64> = HashMap::new();
         let mut deferred_pilots = HashMap::new();
@@ -666,7 +722,18 @@ pub fn jobs(
             let wanted = overrides.get(&op_id).unwrap_or(&empty);
             let mut opened_holes = Vec::new();
             let mut requested_cell: Option<f64> = None;
+            let mut details = json!({});
+            let mut missing_tool = false;
             let result = (|| -> Result<Option<(Value, &Value)>, String> {
+                if restricted
+                    && let Some(name) = wanted["tool"].as_str()
+                    && !library.tools.iter().any(|tool| id(tool) == name)
+                {
+                    missing_tool = true;
+                    return Err(format!(
+                        "selected tool {name} is excluded by the job's tool library"
+                    ));
+                }
                 let any = |_: &Value| Ok(());
                 let narrower = |d: f64| {
                     move |t: &Value| {
@@ -692,6 +759,7 @@ pub fn jobs(
                         let Some(s) = chosen(&library, wanted, &op_id, types, any, &mut notes)?
                             .or(library.clearing(kind)?)
                         else {
+                            missing_tool = true;
                             notes.push(format!(
                                 "{op_id}: no end mill to {} with",
                                 if kind == "facing" { "face" } else { "rough" }
@@ -723,7 +791,7 @@ pub fn jobs(
                             let mut out = json!({
                                 "kind": "roughing", "omit_empty_cuts": true, "id": op_id, "tool": id(s), "target": surface(op)?,
                                 "clearing": {"kind": "raster", "stepover_mm": stepover, "routing": "economical"},
-                                "top_z_mm": num(op, "top_z")?, "floor_z_mm": num(op, "floor_z")?,
+                                "top_z_mm": num(op, "top_z")?.min(faced_top), "floor_z_mm": num(op, "floor_z")?,
                                 "stepdown_mm": num(s, "flute_length")?, "clearance_z_mm": clearance,
                                 "radial_allowance_mm": radial, "bottom_allowance_mm": bottom, "clockwise": true,
                                 "entry": {"kind": "stock_edge_or_helix", "angle_rad": 3f64.to_radians()},
@@ -739,6 +807,7 @@ pub fn jobs(
                             chosen(&library, wanted, &op_id, &["ball_mill"], any, &mut notes)?
                                 .or(library.finish_mill(top - floor))
                         else {
+                            missing_tool = true;
                             return Err("no ball end mill reaches the finishing floor".into());
                         };
                         spec = mill;
@@ -806,6 +875,10 @@ pub fn jobs(
                             cutting(&mut out, drill, false)?;
                             out
                         } else if let Some(mill) = mill_pick {
+                            notes.push(format!(
+                                "{op_id}: no matching drill selected, using a helical bore with {}",
+                                id(mill)
+                            ));
                             spec = mill;
                             let floor = bore_floor(op, &library, stock_bottom, &op_id, &mut notes)?;
                             opened_holes.extend(features_of(op).into_iter().map(|f| (f, floor)));
@@ -817,6 +890,7 @@ pub fn jobs(
                                 .flatten()
                                 .filter_map(Value::as_str)
                                 .collect();
+                            missing_tool = true;
                             notes.push(format!("{op_id}: no drill of ⌀{} and no end mill small enough to bore it ({})", show(d), features.join(", ")));
                             return Ok(None);
                         }
@@ -832,6 +906,7 @@ pub fn jobs(
                             &mut notes,
                         )?
                         .or(library.bore_mill(d)) else {
+                            missing_tool = true;
                             notes.push(format!(
                                 "{op_id}: no end mill small enough for the ⌀{} counterbore",
                                 show(d)
@@ -858,6 +933,7 @@ pub fn jobs(
                         let bottom_z = num(op, "bottom_z")?;
                         let (mill, why) = library.thread_mill(op, top)?;
                         let Some(mill) = mill else {
+                            missing_tool = true;
                             let reasons = if why.is_empty() {
                                 String::new()
                             } else {
@@ -910,6 +986,7 @@ pub fn jobs(
                             &mut notes,
                         )?
                         .or(library.bore_mill(width)) else {
+                            missing_tool = true;
                             notes.push(format!(
                                 "{op_id}: no end mill small enough for the {} mm slot ({})",
                                 show(width),
@@ -943,29 +1020,20 @@ pub fn jobs(
                         out
                     }
                     "wall_finish" => {
-                        // Only for a chamfer: other walls keep the roughing allowance, as ever.
-                        let width_needed = setup["operations"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .find(|o| o["kind"] == "edge_chamfer")
-                            .map_or(Ok(0.), |o| num(o, "width"))?;
-                        if library.chamfer_mill(width_needed).is_none() {
-                            notes.push(format!("{op_id}: no chamfer mill for the edges, so the wall keeps its roughing allowance"));
-                            return Ok(None);
-                        }
+                        let floor = num(op, "floor_z")?;
                         let Some(mill) =
                             chosen(&library, wanted, &op_id, &["end_mill"], any, &mut notes)?
                                 .or(library.clearing("roughing")?)
                         else {
+                            missing_tool = true;
                             notes.push(format!("{op_id}: no end mill to finish the wall with"));
                             return Ok(None);
                         };
                         spec = mill;
                         let mut out = json!({
                             "kind": "contour", "id": op_id, "tool": id(mill), "region": region(&op_id, &op["outer"], &json!([])),
-                            "boundaries": "outer", "floor_z_mm": num(op, "floor_z")?, "stepdown_mm": num(mill, "flute_length")?,
-                            "clearance_z_mm": clearance, "radial_allowance_mm": 0.0, "bottom_allowance_mm": 0.0,
+                            "boundaries": "outer", "floor_z_mm": floor, "stepdown_mm": num(mill, "flute_length")?,
+                            "clearance_z_mm": clearance, "radial_allowance_mm": op["profile_stock_mm"].as_f64().unwrap_or(0.), "bottom_allowance_mm": 0.0,
                             "boundary_tolerance_mm": 0.01, "reverse": false, "lead_in_mm": 0.0, "lead_out_mm": 0.0,
                             "retract_z_mm": retract, "feed_z_mm": retract,
                         });
@@ -975,6 +1043,7 @@ pub fn jobs(
                     "edge_chamfer" => {
                         let width = num(op, "width")?;
                         let Some(mill) = library.chamfer_mill(width) else {
+                            details["issue"] = json!("note");
                             notes.push(format!("{op_id}: no 90° chamfer mill wide enough for the r{} edges, so they stay sharp", show(num(op, "radius")?)));
                             return Ok(None);
                         };
@@ -1002,7 +1071,6 @@ pub fn jobs(
                     ));
                 }
                 built["work_offset"] = json!(work_offset);
-                built["coolant"] = selected["coolant"].clone();
                 let vise_floor = crate::fixtures::limit_side_depth(setup, op, &mut built);
                 if let Some(floor) = vise_floor {
                     notes.push(format!(
@@ -1010,6 +1078,38 @@ pub fn jobs(
                         show(r(floor))
                     ));
                 }
+                if kind == "wall_finish" && (plastic_finish || op["needs_roughing"] == true) {
+                    let floor = num(&built, "floor_z_mm")?;
+                    if roughing_allowance.is_none_or(|(rough_floor, _)| rough_floor > floor + 1e-6)
+                    {
+                        return Err(
+                            "outside wall finish needs preceding roughing to its full depth".into(),
+                        );
+                    }
+                }
+                let reach_top =
+                    crate::fixture_planning::hole_holder_clearance_top(setup, &built, spec, top);
+                let required_reach = job_policy::required_reach(&built, spec, reach_top);
+                if let Some(probe) = probe.as_deref_mut() {
+                    probe.record(spec, required_reach);
+                    return Ok(Some((built, spec)));
+                }
+                if reach.contains_key(id(spec)) && !job_policy::reaches(spec, required_reach) {
+                    missing_tool = true;
+                    return Err(format!(
+                        "{} cannot reach {} mm with the required holder clearance",
+                        id(spec),
+                        show(r(required_reach))
+                    ));
+                }
+                job_policy::configured_values(
+                    &mut details,
+                    &mut built,
+                    material,
+                    coolant_setting,
+                    &setup["work_offset"],
+                    setup["work_offset_source"] == "job",
+                );
                 let mut engagement = built.clone();
                 if engagement["top_z_mm"].is_null() {
                     engagement["top_z_mm"] = op.get("top_z").cloned().unwrap_or(json!(top));
@@ -1017,17 +1117,78 @@ pub fn jobs(
                 if kind == "parallel_finish" {
                     engagement["engagement_doc_mm"] = json!(0.3);
                 }
-                let mut values = cutting::calculate(material, machine_id, spec, &engagement)?;
-                apply_calculated(&mut built, &values);
-                values["tool"] = json!(id(spec));
-                values["operation_kind"] = built["kind"].clone();
-                for key in ["radial_allowance_mm", "bottom_allowance_mm"] {
+                if kind == "wall_finish" {
+                    engagement["engagement_doc_mm"] = json!(faced_top - num(&built, "floor_z_mm")?);
+                    engagement["engagement_woc_mm"] = json!(
+                        roughing_allowance.map_or(num(spec, "diameter")?, |(_, width)| width)
+                    );
+                    engagement["full_depth_finish"] = json!(plastic_finish);
+                }
+                let result = cutting::calculate_for_job(
+                    material,
+                    machine_profile.clone(),
+                    spec,
+                    &engagement,
+                    coolant,
+                )
+                .map_err(|error| {
+                    job_policy::limit(
+                        &mut details,
+                        None,
+                        "Choose a compatible tool or machine, or reduce engagement",
+                        Value::Null,
+                    );
+                    error
+                })?;
+                let mut values = result.values.clone();
+                values
+                    .as_object_mut()
+                    .unwrap()
+                    .append(details.as_object_mut().unwrap());
+                details = values;
+                apply_calculated(&mut built, &details);
+                details["tool"] = json!(id(spec));
+                details["tool_kind"] = spec["type"].clone();
+                details["operation_kind"] = built["kind"].clone();
+                details["stickout_mm"] = spec["stickout"].clone();
+                if let Some(reach) = reach.get(id(spec)) {
+                    details["explanations"]
+                        .as_array_mut()
+                        .unwrap()
+                        .extend(reach.explanations.iter().map(|hint| json!(hint)));
+                } else {
+                    details["sources"]["stickout_mm"] = json!("auto");
+                }
+                for key in [
+                    "radial_allowance_mm",
+                    "bottom_allowance_mm",
+                    "spring_passes",
+                ] {
                     if let Some(value) = built.get(key) {
-                        values[key] = value.clone();
+                        details[key] = value.clone();
                     }
                 }
-                calculated.insert(op_id.clone(), values.clone());
+                if kind == "facing" || kind == "wall_finish" {
+                    details["total_depth_mm"] = json!(r(top - num(&built, "floor_z_mm")?));
+                }
+                if built["kind"] == "thread_mill" {
+                    built["radial_passes"] = json!(
+                        built["radial_passes"]
+                            .as_u64()
+                            .unwrap_or(1)
+                            .max(details["radial_passes"].as_u64().unwrap_or(1))
+                    );
+                }
+                job_policy::apply_preset(&mut built, &mut details, top, no_dwell, plastic_finish);
                 apply_changes(&mut built, wanted, &op_id)?;
+                if built["kind"] == "drilling" && built["peck_mm"].as_f64() == Some(0.) {
+                    built["peck_mm"] = Value::Null;
+                }
+                // An explicit peck uses the checked expanded cycle.
+                if built["canned_cycle"] == true && truthy_number(&built["peck_mm"]) {
+                    built["canned_cycle"] = json!(false);
+                    details.as_object_mut().unwrap().remove("cycle");
+                }
                 let limited =
                     crate::fixtures::limit_side_depth(setup, op, &mut built).or(vise_floor);
                 if limited.is_some() && vise_floor.is_none() {
@@ -1077,15 +1238,14 @@ pub fn jobs(
                             deferred_pilots.insert(feature, skip.reason);
                         }
                     }
-                    values["skippedFeatures"] = skipped_features;
+                    details["skippedFeatures"] = skipped_features;
                     if built["centers_mm"].as_array().is_some_and(Vec::is_empty) {
-                        values["status"] = json!("skipped");
-                        calculated.insert(op_id.clone(), values);
+                        details["status"] = json!("skipped");
                         return Ok(None);
                     }
                 }
                 if kind == "thread" {
-                    let omitted = values["skippedFeatures"].as_array().into_iter().flatten();
+                    let omitted = details["skippedFeatures"].as_array().into_iter().flatten();
                     let available = features_of(op)
                         .into_iter()
                         .filter(|feature| !omitted.clone().any(|skip| skip["feature"] == *feature));
@@ -1102,7 +1262,7 @@ pub fn jobs(
                         }
                     }
                 }
-                values["fixtureParams"] = crate::fixtures::operation_params(
+                details["fixtureParams"] = crate::fixtures::operation_params(
                     &built,
                     wanted,
                     fixture_clearance,
@@ -1112,41 +1272,66 @@ pub fn jobs(
                     && let Some(safe) = setup["part_bounds"]["max"][2].as_f64()
                 {
                     let floor = num(&built, "floor_z_mm")?;
-                    values["floor_z_mm"] = json!(r(safe));
+                    details["floor_z_mm"] = json!(r(safe));
                     if floor < safe - 0.001 {
-                        values["verificationProblem"] =
+                        details["verificationProblem"] =
                             crate::problems::facing_gouge(&op_id, top, floor, safe);
                     }
                 }
-                calculated.insert(op_id.clone(), values);
-                for key in [
-                    "feed_mm_min",
-                    "plunge_mm_min",
-                    "entry_feed_mm_min",
-                    "retract_feed_mm_min",
-                ] {
-                    if built[key]
-                        .as_f64()
-                        .is_some_and(|feed| feed > native_machine.max_feed_mm_min)
-                    {
-                        return Err(format!("{key} exceeds the machine's maximum feed"));
+                if kind == "wall_finish" {
+                    let passes = ((top - num(&built, "floor_z_mm")?) / num(&built, "stepdown_mm")?)
+                        .ceil() as u64;
+                    details["passes"] = json!(passes);
+                    if plastic_finish && passes > 1 {
+                        details["finish_stepdown_mode"] = json!("value");
+                        details["finish_passes"] = json!(passes);
+                        details["finish_stepdown"] = built["stepdown_mm"].clone();
+                        for field in [
+                            "finish_stepdown_mode",
+                            "finish_passes",
+                            "finish_stepdown",
+                            "passes",
+                        ] {
+                            details["sources"][field] = json!("override");
+                        }
                     }
                 }
-                let rpm = num(&built, "spindle_rpm")?;
-                if rpm > native_machine.max_spindle_rpm || rpm < native_machine.min_spindle_rpm {
-                    return Err("spindle_rpm is outside the machine's running range".into());
+                job_policy::machine_limits(&built, &mut details, &machine_profile)?;
+                let (readouts, exceeds_load) = result.readouts(&built, wanted, &machine_profile);
+                details["readouts"] = readouts;
+                if exceeds_load {
+                    let suggested = details["feed_mm_min"].clone();
+                    job_policy::limit(
+                        &mut details,
+                        Some("feed"),
+                        "Reset cutting overrides or choose a stronger spindle",
+                        suggested,
+                    );
+                    return Err(
+                        "modeled cutting load exceeds the machine's power, torque or thrust limit"
+                            .into(),
+                    );
                 }
                 Ok(Some((built, spec)))
             })();
             match result {
                 Ok(Some((built, spec))) => {
-                    if op["user_authored"] == true {
+                    if probe.is_none() && op["user_authored"] == true {
                         if let Err(error) =
                             serde_json::from_value::<camlib::pocket::Operation>(built.clone())
                         {
                             notes.push(format!("{op_id}: invalid operation geometry: {error}"));
                             continue;
                         }
+                    }
+                    // Facing with an avoid area can leave stock at its original height.
+                    if kind == "facing" && built.pointer("/limits/avoid").is_none() {
+                        faced_top = num(&built, "floor_z_mm")?;
+                    } else if kind == "roughing" {
+                        roughing_allowance = Some((
+                            num(&built, "floor_z_mm")?,
+                            num(&built, "radial_allowance_mm")?,
+                        ));
                     }
                     operations.push(built);
                     full_diameter_z.extend(opened_holes);
@@ -1160,6 +1345,17 @@ pub fn jobs(
                 Ok(None) => {}
                 Err(error) => notes.push(format!("{op_id}: {error}")),
             }
+            if missing_tool {
+                details["issue"] = json!("noTool");
+                details["fix"] = json!({"label":"Allow a compatible tool, change strategy, or disable the operation"});
+                details["field"] = json!("tool");
+            }
+            if !details.as_object().expect("calculated fields").is_empty() {
+                calculated.insert(op_id, details);
+            }
+        }
+        if probe.is_some() {
+            continue;
         }
         if operations.is_empty() {
             log.extend(notes);
@@ -1379,9 +1575,6 @@ fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str) -> Result<(), Str
                     }
                 )
             })?;
-        if key == "spindle_rpm" && number.round() < 1. {
-            return Err(format!("{op_id}: spindle_rpm rounds below one RPM"));
-        }
         if key.ends_with("_passes") && number.fract() != 0. {
             return Err(format!("{op_id}: {key} must be an integer"));
         }
@@ -1414,7 +1607,7 @@ fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str) -> Result<(), Str
         let slot = out
             .pointer_mut(&target)
             .ok_or_else(|| format!("{op_id}: this operation does not support {key}"))?;
-        *slot = if key.ends_with("_passes") || key == "spindle_rpm" {
+        *slot = if key.ends_with("_passes") {
             json!(number.round() as u64)
         } else {
             json!(number)

@@ -1,6 +1,6 @@
 //! The checked work frame and stock envelope, displayed on posted artifacts.
 
-use chipwise_cam::{Origin, OriginXY, OriginZ, Planned, Reference};
+use chipwise_cam::{Origin, OriginAxis, OriginXY, OriginZ, Planned, Reference};
 use serde_json::{Value, json};
 
 pub(crate) struct SetupContext {
@@ -39,33 +39,50 @@ impl SetupContext {
             OriginXY::MinMax => ("min", "max"),
             OriginXY::MaxMax => ("max", "max"),
         };
-        let z = match (self.origin.reference, self.origin.z) {
-            (Reference::Stock, OriginZ::Top) => "stockTop",
-            (Reference::Part, OriginZ::Top) => "partTop",
-            (_, OriginZ::Bottom) => "bottom",
+        let axis = |pick, fallback| match pick {
+            Some(OriginAxis::Min) => "min",
+            Some(OriginAxis::Center) => "center",
+            Some(OriginAxis::Max) => "max",
+            None => fallback,
         };
-        (x, y, z)
+        let z = match (self.origin.reference, self.origin.z) {
+            (Reference::Stock, OriginZ::Top) | (_, OriginZ::StockTop) => "stockTop",
+            (Reference::Part, OriginZ::Top) | (_, OriginZ::PartTop) => "partTop",
+            (_, OriginZ::Bottom) => "bottom",
+            (_, OriginZ::Custom) => "custom",
+        };
+        (axis(self.origin.x, x), axis(self.origin.y, y), z)
     }
 
     pub(crate) fn touch_off(&self) -> String {
+        if let Some([x, y, z]) = self.origin.custom {
+            return format!("Work zero at STEP model X{x} Y{y} Z{z} mm");
+        }
         let reference = self.reference();
-        let z = match self.origin.z {
-            OriginZ::Top => "top",
-            OriginZ::Bottom => "bottom",
+        let (x, y, selected_z) = self.selectors();
+        let z = match selected_z {
+            "stockTop" => "stock top".into(),
+            "partTop" => "part top".into(),
+            "bottom" => format!("{reference} bottom"),
+            _ => format!("{reference} top"),
         };
-        let xy = match self.origin.xy {
-            OriginXY::Center => "center",
-            OriginXY::MinMin => "front-left corner",
-            OriginXY::MaxMin => "front-right corner",
-            OriginXY::MinMax => "back-left corner",
-            OriginXY::MaxMax => "back-right corner",
+        let xy = match (x, y) {
+            ("center", "center") => "center",
+            ("min", "min") => "front-left corner",
+            ("max", "min") => "front-right corner",
+            ("min", "max") => "back-left corner",
+            ("max", "max") => "back-right corner",
+            _ => return format!("Z0 = {z}, X0 = {x} X and Y0 = {y} Y of {reference}"),
         };
-        format!("Z0 = {reference} {z}, X0 Y0 = {xy} of {reference}")
+        format!("Z0 = {z}, X0 Y0 = {xy} of {reference}")
     }
 
     pub(crate) fn add_sheet_fields(&self, setup: &mut Value) {
         let (x, y, z) = self.selectors();
         setup["origin"] = json!({"reference":self.reference(), "x":x, "y":y, "z":z});
+        if let Some(custom) = self.origin.custom {
+            setup["origin"]["custom"] = json!(custom);
+        }
         setup["stockSize"] = json!(self.stock_size);
         setup["touchOff"] = json!(self.touch_off());
     }

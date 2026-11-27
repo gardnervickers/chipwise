@@ -14,9 +14,9 @@ camlib = { path = "../../cam/vendor/camlib" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-post = { path = "../chipwise-post" }
+chipwise-tools = { path = "../chipwise-tools" }
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml = "0.9"
 sha2.workspace = true
 specify-core = { path = "../../cam/vendor/specify-core", default-features = false }
 uuid = { version = "1", features = ["v4"] }

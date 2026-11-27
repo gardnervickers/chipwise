@@ -1,7 +1,10 @@
 //! Translate planned CAM results into the workbench's verification and post views.
 
 use camlib::motion::Event;
-use chipwise_cam::{Planned, SetupProgram, verification::ProgramVerification};
+use chipwise_cam::{
+    Planned, SetupProgram,
+    verification::{ProgramVerification, restricted_tool_numbers},
+};
 use chipwise_gcode::contract::Severity;
 use chipwise_post::{PostCoolant, PostOptions, PostedProgram, ToolChangePolicy};
 use serde_json::{Value, json};
@@ -86,6 +89,7 @@ pub fn post(
     let extension = processor.file_extension();
     let (options, arcs, g28) = selected_options(planned, request)?;
     let tools = effective_tools(planned);
+    let allowed_tools = restricted_tool_numbers(planned);
     let labels = DiagnosticLabels::from_snapshot(snapshot, planned);
     let mut files = Vec::new();
     let mut file_infos = Vec::new();
@@ -164,16 +168,8 @@ pub fn post(
         };
         let base = if single { joined.len() } else { 0 };
         collect_sections(setup, &posted, &name, base, &mut sections, &mut line_maps);
-        let verification = ProgramVerification::new(
-            setup,
-            &posted,
-            &setup_options,
-            planned
-                .job
-                .tool_library
-                .only_use_these
-                .then(|| tools.keys().copied().collect()),
-        );
+        let verification =
+            ProgramVerification::new(setup, &posted, &setup_options, allowed_tools.clone());
         checks.push(json!({
             "id":format!("{}-readback",setup.setup), "status":"pass", "setup":setup.setup, "file":name,
             "text":format!("Native post checked {} motion blocks", posted.checks.readback_blocks),
@@ -414,21 +410,14 @@ fn collect_sections(
 }
 
 pub(crate) fn effective_tools(planned: &Planned) -> BTreeMap<u32, Value> {
-    let mut tools = BTreeMap::new();
-    if !planned.job.tool_library.only_use_these {
-        let defaults = chipwise_cam::cutting::default_library();
-        for tool in defaults["tools"].as_array().into_iter().flatten() {
-            if let Some(number) = tool_number(tool) {
-                tools.insert(number, tool.clone());
-            }
-        }
-    }
-    for tool in &planned.job.tool_library.tools {
-        if let Some(number) = tool_number(tool) {
-            tools.insert(number, tool.clone());
-        }
-    }
-    tools
+    let library = chipwise_cam::effective_tool_library(&planned.job)
+        .expect("planned job has a validated tool library");
+    library["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| Some((tool_number(tool)?, tool.clone())))
+        .collect()
 }
 
 pub(crate) fn configure_setup_post(
@@ -497,6 +486,7 @@ pub(crate) fn configure_setup_post(
         .flatten()
         .find(|s| s["id"] == setup.setup)
         .and_then(|s| s["operations"].as_array());
+    let mut evidence_names = BTreeMap::new();
     options.operation_comments = setup
         .operations
         .iter()
@@ -520,7 +510,9 @@ pub(crate) fn configure_setup_post(
                     ))
                 })
                 .unwrap_or_else(|| "Machining pass".into());
-            let mut label = format!("OP {number}: {}", name.chars().take(60).collect::<String>());
+            let name: String = name.chars().take(60).collect();
+            let mut label = format!("OP {number}: {name}");
+            evidence_names.insert(range.id.as_str(), name);
             if let Some(tool) = setup
                 .motions
                 .get(range.start as usize)
@@ -535,6 +527,28 @@ pub(crate) fn configure_setup_post(
             (range.id.clone(), label)
         })
         .collect();
+    options.evidence_comments = Some(
+        setup
+            .program
+            .header_comments
+            .iter()
+            .map(|comment| {
+                let Some((id, evidence)) = comment
+                    .strip_prefix("Cut ")
+                    .and_then(|cut| cut.split_once(" - "))
+                else {
+                    return comment.clone();
+                };
+                let Some(name) = evidence_names.get(id) else {
+                    return comment.clone();
+                };
+                // Give the numeric evidence priority over long authored names.
+                let room = 120usize.saturating_sub("Cut  - ".len() + evidence.chars().count());
+                let label: String = name.chars().take(room).collect();
+                format!("Cut {label} - {evidence}")
+            })
+            .collect(),
+    );
 }
 
 fn tool_number(tool: &Value) -> Option<u32> {
@@ -614,6 +628,13 @@ pub fn setup_sheet(
     post: Option<&Value>,
     libraries: &Value,
 ) -> Result<chipwise_report::SheetModel, serde_json::Error> {
+    // The editor stores the authored choice. The report describes what ran.
+    if let Some(coolant) = job
+        .pointer("/settings/coolantStatus/value")
+        .and_then(Value::as_str)
+    {
+        job["settings"]["coolant"] = json!(coolant);
+    }
     // The snapshot can clear optional controls with null. The report uses
     // defaults when those fields are absent.
     if let Some(origin) = job.pointer_mut("/settings/origin") {

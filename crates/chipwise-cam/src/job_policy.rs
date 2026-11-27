@@ -1,0 +1,215 @@
+//! Policy applied at the point where recognized geometry meets a selected tool.
+use crate::cutting;
+use chipwise_feeds::{MachineProfile, ReachPlan, ReachRequest, reach_plan};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(crate) struct ReachSelection {
+    needs: HashMap<String, (Value, f64)>,
+}
+
+impl ReachSelection {
+    pub fn record(&mut self, tool: &Value, needed: f64) {
+        let id = tool["id"].as_str().expect("validated tool");
+        let current = self
+            .needs
+            .entry(id.into())
+            .or_insert_with(|| (tool.clone(), 0.));
+        current.1 = current.1.max(needed);
+    }
+
+    /// A T/H pair keeps one physical length even when several cuts share it.
+    pub fn resolve(self, library: &mut Value) -> Result<HashMap<String, ReachPlan>, String> {
+        let mut result = HashMap::new();
+        for tool in library["tools"].as_array_mut().into_iter().flatten() {
+            let id = tool["id"].as_str().unwrap_or("").to_owned();
+            if let Some((original, depth)) = self.needs.get(&id) {
+                let (_, _, profile) = cutting::resolve_tool(original)?;
+                let requested = reach_plan(&ReachRequest {
+                    required_reach_mm: *depth,
+                    holder_clearance_mm: holder_clearance(original, *depth),
+                    max_deflection_mm: profile.max_deflection_mm,
+                    max_stickout_mm: Some(profile.stickout_mm),
+                    tool: profile,
+                })
+                .map_err(|error| format!("tool {id}: {error}"))?;
+                tool["stickout"] = json!(requested.stickout_mm);
+                result.insert(id, requested);
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn number(v: &Value, key: &str) -> f64 {
+    v[key].as_f64().unwrap_or(0.)
+}
+
+fn holder_clearance(tool: &Value, reach: f64) -> f64 {
+    let shoulder = if tool["type"] == "thread_mill" {
+        number(tool, "tooth_height") + number(tool, "neck_length")
+    } else {
+        number(tool, "flute_length")
+    };
+    1.0f64.max(shoulder - reach)
+}
+
+pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) -> f64 {
+    let lowest = match operation["kind"].as_str() {
+        Some("drilling") => {
+            let depth = number(operation, "depth_z_mm");
+            if operation["depth_reference"] == "full_diameter" {
+                depth
+                    - 0.5 * number(tool, "diameter")
+                        / (0.5 * number(tool, "point_angle").to_radians()).tan()
+            } else {
+                depth
+            }
+        }
+        Some("thread_mill" | "tapping") => number(operation, "bottom_z_mm"),
+        Some("chamfer") => {
+            let tangent = (0.5 * number(tool, "angle").to_radians()).tan();
+            number(operation, "top_z_mm")
+                - (number(operation, "width_mm") + number(operation, "tip_clearance_mm")) / tangent
+        }
+        _ => operation["floor_z_mm"].as_f64().unwrap_or(stock_top),
+    };
+    (stock_top - lowest).max(0.)
+}
+
+pub(crate) fn reaches(tool: &Value, depth: f64) -> bool {
+    number(tool, "stickout") + 1e-7 >= depth + holder_clearance(tool, depth)
+}
+
+pub(crate) fn limit(values: &mut Value, field: Option<&str>, message: &str, suggested: Value) {
+    values["issue"] = json!("limit");
+    values["field"] = json!(field);
+    values["fix"] = json!({"label":message});
+    values["suggested"] = suggested;
+}
+
+pub(crate) fn configured_values(
+    values: &mut Value,
+    operation: &mut Value,
+    material: &str,
+    coolant_setting: &Value,
+    offset: &Value,
+    have_job_offset: bool,
+) {
+    let coolant = &coolant_setting["value"];
+    values["material"] = json!(material);
+    values["coolant"] = coolant.clone();
+    if let Some(reason) = coolant_setting.get("reason") {
+        values["coolant_reason"] = reason.clone();
+    }
+    values["work_offset"] = offset.clone();
+    values["sources"]["material"] = json!("job");
+    values["sources"]["coolant"] = coolant_setting["source"].clone();
+    values["sources"]["tool"] = json!("auto");
+    values["sources"]["work_offset"] = json!(if have_job_offset { "job" } else { "auto" });
+    // Camlib's intent enums carry the relay states. The post maps the wet
+    // state used here for air to M7 or the configured digital output.
+    operation["coolant"] = if coolant == "air" {
+        json!("mist")
+    } else {
+        coolant.clone()
+    };
+}
+
+pub(crate) fn apply_preset(
+    operation: &mut Value,
+    values: &mut Value,
+    stock_top: f64,
+    no_dwell: bool,
+    full_depth: bool,
+) {
+    if operation["kind"] == "drilling" && no_dwell {
+        operation["canned_cycle"] = json!(true);
+        operation["peck_mm"] = Value::Null;
+        values["peck_mm"] = Value::Null;
+        values["dwell"] = json!(0.);
+        values["cycle"] = json!("G81");
+        values["sources"]["cycle"] = json!("job");
+        values["sources"]["peck_mm"] = json!("job");
+        values["sources"]["dwell"] = json!("job");
+    }
+    if operation["kind"] == "thread_mill" && full_depth {
+        operation["spring_passes"] = json!(0);
+        values["spring_passes"] = json!(0);
+        values["sources"]["spring_passes"] = json!("job");
+    }
+    if full_depth
+        && matches!(
+            operation["kind"].as_str(),
+            Some("contour" | "parallel" | "flat" | "waterline" | "scallop")
+        )
+    {
+        if operation["kind"] == "contour" {
+            let depth = stock_top - number(operation, "floor_z_mm");
+            operation["stepdown_mm"] = json!(depth);
+            values["stepdown_mm"] = json!(depth);
+            values["sources"]["stepdown_mm"] = json!("job");
+        }
+        for (key, value) in [
+            ("passes", json!(1)),
+            ("spring_passes", json!(0)),
+            ("finish_stepdown_mode", json!("full")),
+        ] {
+            values[key] = value;
+            values["sources"][key] = json!("job");
+        }
+        if operation["kind"] == "contour" {
+            values["finish_passes"] = json!(1);
+            values["sources"]["finish_passes"] = json!("job");
+        }
+    }
+}
+
+pub(crate) fn machine_limits(
+    operation: &Value,
+    values: &mut Value,
+    machine: &MachineProfile,
+) -> Result<(), String> {
+    for (key, field) in [
+        ("feed_mm_min", "feed"),
+        ("plunge_mm_min", "plunge"),
+        ("entry_feed_mm_min", "plunge"),
+        ("retract_feed_mm_min", "retractFeed"),
+    ] {
+        if number(operation, key) > machine.max_feed_mm_min {
+            let message = format!(
+                "{key} exceeds the machine's maximum of {} mm/min",
+                machine.max_feed_mm_min
+            );
+            let recommended = if values[key].is_null() {
+                json!(machine.max_feed_mm_min)
+            } else {
+                values[key].clone()
+            };
+            limit(
+                values,
+                Some(field),
+                "Reset the feed to its calculated value or increase the machine feed limit",
+                recommended,
+            );
+            return Err(message);
+        }
+    }
+    let rpm = number(operation, "spindle_rpm");
+    if rpm < machine.min_rpm || rpm > machine.max_rpm {
+        let message = format!(
+            "spindle RPM must be between {} and {}",
+            machine.min_rpm, machine.max_rpm
+        );
+        let recommended = values["spindle_rpm"].clone();
+        limit(
+            values,
+            Some("rpm"),
+            "Reset RPM to its calculated value or select a compatible spindle range",
+            recommended,
+        );
+        return Err(message);
+    }
+    Ok(())
+}

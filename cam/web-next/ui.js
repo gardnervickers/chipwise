@@ -69,7 +69,8 @@ export function operationTool(s, op) {
   return number == null ? description : `T${number} · ${description}`;
 }
 export const nameFor = (entries, id) => entries.find((entry) => entry.id === id)?.name || id || '—';
-export const coolantModes = choices(['flood','Flood (M8)'],['mist','Mist (M7)'],['air','Air blast (M7)'],['off','Off']);
+export const coolantModes = choices(['auto','Auto'],['flood','Flood (M8)'],['mist','Mist (M7)'],['air','Air blast (M7)'],['off','Off']);
+export const toolAllowed = (tool, allowed) => !Array.isArray(allowed) || allowed.includes(tool.id) || (tool.number != null && allowed.includes(`T${tool.number}`));
 export const directions = choices(['climb','Climb'],['conventional','Conventional']);
 
 export function opState(op, pending) {
@@ -78,7 +79,7 @@ export function opState(op, pending) {
   if (Object.values(op.params || {}).some((param) => param?.valid === false)) return ['Problem','bad','Invalid field'];
   return ({
     generated:['OK','ok','generated'], uncertain:['Note','warn',op.reason || 'uncertain'],
-    skipped:['Skipped','warn',op.reason || 'Protected by a keep-out'],
+    skipped:['Skipped','warn',op.reason || 'Skipped'],
     noTool:['No tool','bad',op.reason || 'No available tool'], refused:['Refused','bad',op.reason || 'Planning refused'],
     blocked:['Problem','bad',op.reason || 'Blocked'],
   })[op.status] || [titleCase(op.status),'off',op.reason || ''];

@@ -1,0 +1,157 @@
+//! Shared catalog data, adapted to the legacy flat CAM tool and job formats.
+
+use crate::{Job, settings};
+use chipwise_tools::{Library, Machine, Tool, ToolKind, import_default};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::OnceLock};
+
+const DEFAULT_LIBRARY: &str = include_str!("../../../cam/tools/default-library.json");
+
+pub(crate) fn machines() -> &'static BTreeMap<String, Machine> {
+    static MACHINES: OnceLock<BTreeMap<String, Machine>> = OnceLock::new();
+    MACHINES.get_or_init(|| {
+        chipwise_tools::bundled_machines()
+            .expect("valid bundled machine profiles")
+            .into_iter()
+            .map(|machine| (machine.name.clone(), machine))
+            .collect()
+    })
+}
+
+pub(crate) fn machine_profile(id: &str) -> Result<&'static Machine, String> {
+    machines()
+        .get(chipwise_tools::canonical_machine_id(id))
+        .ok_or_else(|| format!("unknown machine profile {id:?}"))
+}
+
+pub fn default_library() -> Value {
+    static LIBRARY: OnceLock<Value> = OnceLock::new();
+    LIBRARY
+        .get_or_init(|| {
+            let raw = serde_json::from_str(DEFAULT_LIBRARY).expect("valid CAM library settings");
+            let catalog = import_default(DEFAULT_LIBRARY, Some("cam/tools/default-library.json"))
+                .expect("valid bundled tool catalog")
+                .library;
+            cam_library(raw, &catalog)
+        })
+        .clone()
+}
+
+pub fn job_library(job: &Job) -> Result<Value, String> {
+    let mut library = default_library();
+    let raw = json!({"tools":job.tool_library.tools});
+    let user = import_default(&raw.to_string(), None)
+        .map_err(|e| e.to_string())?
+        .library;
+    let mut tools = cam_library(raw, &user)["tools"].as_array().unwrap().clone();
+    if !job.tool_library.only_use_these {
+        for tool in library["tools"].as_array().expect("bundled tools") {
+            if !tools.iter().any(|user_tool| {
+                user_tool["id"] == tool["id"] || user_tool["number"] == tool["number"]
+            }) {
+                tools.push(tool.clone());
+            }
+        }
+    }
+    if job.tools.restrict {
+        tools.retain(|tool| settings::matches_tool(tool, &job.tools.allowed));
+    }
+    library["tools"] = json!(tools);
+    Ok(library)
+}
+
+fn cam_library(mut document: Value, library: &Library) -> Value {
+    let rows = document["tools"].as_array().expect("imported tool rows");
+    document["tools"] = Value::Array(
+        library
+            .tools
+            .iter()
+            .zip(rows)
+            .map(|(tool, row)| flat_tool(tool, library, row))
+            .collect(),
+    );
+    document
+}
+
+fn flat_tool(tool: &Tool, library: &Library, row: &Value) -> Value {
+    // Preserve native CAM settings such as H overrides and peck, along with
+    // the fields owned by the shared catalog importer.
+    let mut flat = row.as_object().expect("imported tool object").clone();
+    let g = &tool.geometry;
+    let kind = match tool.kind {
+        ToolKind::FlatEndmill | ToolKind::SingleFluteEndmill => "end_mill",
+        ToolKind::BallEndmill => "ball_mill",
+        ToolKind::BullnoseEndmill => "bull_mill",
+        ToolKind::FaceMill => "face_mill",
+        ToolKind::ChamferMill => "chamfer_mill",
+        ToolKind::Drill => "drill",
+        ToolKind::SpotDrill => "spot_drill",
+        ToolKind::Tap => "tap",
+        ToolKind::ThreadMill => "thread_mill",
+        _ => tool.source.original_type.as_deref().unwrap_or("other"),
+    };
+    flat.insert("type".into(), json!(kind));
+    flat.insert("name".into(), json!(tool.name));
+    if tool.material != "unknown" {
+        flat.insert("tool_material".into(), json!(tool.material));
+    }
+    let numeric_fields = [
+        ("number", json!(tool.number)),
+        ("diameter", json!(g.diameter)),
+        ("flute_length", json!(g.flute_length)),
+        ("overall_length", json!(g.overall_length)),
+        ("shank_diameter", json!(g.shank_diameter)),
+        ("corner_radius", json!(g.corner_radius)),
+        ("tip_diameter", json!(g.tip_diameter)),
+        ("neck_length", json!(g.neck_length)),
+        ("neck_diameter", json!(g.neck_diameter)),
+        ("flutes", json!(g.flutes)),
+        ("helix_angle_deg", json!(g.helix_angle)),
+        ("pitch_mm", json!(g.pitch)),
+        ("min_pitch_mm", json!(g.min_pitch)),
+        ("max_pitch_mm", json!(g.max_pitch)),
+        ("stickout", json!(tool.stickout)),
+    ];
+    flat.extend(
+        numeric_fields
+            .into_iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(key, value)| (key.into(), value)),
+    );
+    if let Some(angle) = g.tip_angle {
+        match tool.kind {
+            ToolKind::Drill | ToolKind::SpotDrill => {
+                flat.insert("point_angle".into(), json!(angle));
+            }
+            ToolKind::ChamferMill => {
+                flat.insert("angle".into(), json!(angle));
+            }
+            _ => {}
+        }
+    }
+    if let Some(holder) = library.holder_for(tool) {
+        // The legacy CAM adapter models a cylinder enclosing the catalog holder.
+        let length: f64 = holder.segments.iter().map(|s| s.height).sum();
+        let diameter = holder
+            .segments
+            .iter()
+            .flat_map(|s| [s.lower_diameter, s.upper_diameter])
+            .reduce(f64::max);
+        if let Some(diameter) = diameter {
+            flat.insert("holder_length".into(), json!(length));
+            flat.insert("holder_diameter".into(), json!(diameter));
+        }
+    }
+    if let Some(overrides) = tool
+        .cutting_data_overrides
+        .as_ref()
+        .and_then(Value::as_object)
+    {
+        for key in ["material_overrides", "facing_limits", "tooth_height"] {
+            if let Some(value) = overrides.get(key) {
+                flat.insert(key.into(), value.clone());
+            }
+        }
+    }
+    Value::Object(flat)
+}

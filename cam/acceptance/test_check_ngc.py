@@ -147,6 +147,14 @@ def test_preamble_support_does_not_admit_offset_setting_or_bad_motion_blocks(tmp
     assert 1 in get_check(report, "parse")["lines"]
 
 
+def test_preamble_can_clear_persisted_g92_shift(tmp_path):
+    code, report = run_checker(tmp_path, "wcs-g55", PROGRAM.replace("N20", "N15 G92.1\nN20"))
+
+    assert code == 0
+    assert get_check(report, "parse")["status"] == "PASS"
+    assert get_check(report, "wcs-g55")["status"] == "PASS"
+
+
 def test_machine_move_is_not_a_g55_work_move(tmp_path):
     code, report = run_checker(tmp_path, "wcs-g55", PROGRAM.replace("M5 M9", "G53 G0 Z25"))
 

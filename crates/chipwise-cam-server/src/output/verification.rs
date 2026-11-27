@@ -91,7 +91,7 @@ pub fn verification(
     for outcome in &planned.operation_outcomes {
         if !matches!(
             outcome["status"].as_str(),
-            Some("refused" | "uncertain" | "pending")
+            Some("refused" | "uncertain" | "pending" | "noTool")
         ) || problems.iter().any(|issue| issue["op"] == outcome["id"])
         {
             continue;

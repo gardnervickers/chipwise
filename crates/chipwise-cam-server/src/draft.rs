@@ -61,7 +61,7 @@ impl Draft {
                 "material":engine.material,
                 "machine":{"profileId":engine.machine},
                 "post":engine.postprocessor,
-                "coolant":"off",
+                "coolant":engine.coolant,
                 "wcs":"G54",
                 "origin":{"x":"min","y":"min","z":"stockTop"},
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
@@ -89,26 +89,34 @@ impl Draft {
         let settings = &self.settings;
         validate_settings(settings)?;
         job.material = string(&settings["material"], "material")?.into();
-        job.machine = string(&settings["machine"]["profileId"], "machine.profileId")?.into();
-        cutting::machine_profile(&job.machine)?;
+        job.machine = cutting::machine_profile(string(
+            &settings["machine"]["profileId"],
+            "machine.profileId",
+        )?)?
+        .name;
         job.postprocessor = string(&settings["post"], "post")?.into();
         if chipwise_post::lookup(&job.postprocessor).is_none() {
             return Err(format!("unknown post {}", job.postprocessor));
         }
-        job.coolant = serde_json::from_value::<Coolant>(settings["coolant"].clone())
-            .map_err(|_| "coolant must be flood, mist, air or off")?;
+        job.coolant = if settings["coolant"].is_null() {
+            Coolant::default()
+        } else {
+            serde_json::from_value(settings["coolant"].clone())
+                .map_err(|_| "coolant must be auto, flood, mist, air or off")?
+        };
+        // Job settings own the coolant mode and manual output mappings are
+        // preserved in the post settings. Resolve automatic M7 in the engine.
         job.post_options.coolant = None;
-        if matches!(job.coolant, Coolant::Air) && job.post_options.air_output.is_none() {
-            job.post_options.air_via_m7 = true;
-        }
 
         let wcs = string(&settings["wcs"], "wcs")?;
         if !WorkOffset::CODES.contains(&wcs) {
             return Err("work offset must be G54 through G59.3".into());
         }
         job.post_options.work_offset = None;
+        job.wcs = Some(serde_json::from_value(json!(wcs)).map_err(|error| error.to_string())?);
         let origin =
             compat::configure_origin(native_origin(&settings["origin"])?, &settings["origin"])?;
+        job.origin = None; // The workbench owns the primary setup origin and preserves each side's frame.
         job.stock = native_stock(&settings["stock"], part.bbox)?;
         for setup in &mut job.setups {
             setup.work_offset = wcs.into();
@@ -127,45 +135,33 @@ impl Draft {
         job.fixtures = native_fixtures(&self.fixtures)?;
         job.fixtures.validate_for_setup(part.bbox, &frame)?;
 
-        if settings["tools"]["restrict"] == true {
-            let available = cutting::default_library();
-            let allowed = settings["tools"]["allowed"]
-                .as_array()
-                .ok_or("tools.allowed must be an array")?;
-            let requested: BTreeSet<&str> = allowed
-                .iter()
-                .map(|value| string(value, "tools.allowed entry"))
-                .collect::<Result<_, _>>()?;
-            let mut seen = BTreeSet::new();
-            job.tool_library.tools = available["tools"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|tool| {
-                    let id = tool["id"].as_str().unwrap_or_default();
-                    let alias = format!("T{}", tool["number"]);
-                    let mut selected = false;
-                    for key in [id, alias.as_str()] {
-                        if let Some(key) = requested.get(key) {
-                            seen.insert(*key);
-                            selected = true;
-                        }
-                    }
-                    selected
-                })
-                .cloned()
-                .collect();
-            if !requested.is_subset(&seen) {
-                return Err("The tool selection includes a cutter outside the library.".into());
+        let mut job = compat::apply_job_settings(job, settings)?;
+        if job.tools.restrict {
+            let available = chipwise_cam::effective_tool_library(&job)?;
+            for id in &job.tools.allowed {
+                let number = id
+                    .strip_prefix('T')
+                    .and_then(|text| text.parse::<u64>().ok());
+                if !available["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|tool| {
+                        tool["id"] == *id
+                            || number.is_some_and(|n| tool["number"].as_u64() == Some(n))
+                    })
+                {
+                    return Err("The tool selection includes a cutter outside the library.".into());
+                }
             }
-            job.tool_library.only_use_these = true;
-        } else {
-            job.tool_library.only_use_these = false;
-            job.tool_library.tools.clear();
         }
 
         for op in &mut job.operations {
             op.calculated = None;
+            op.params = Value::Null;
+            op.readouts = Value::Null;
+            op.status = None;
+            op.reason = None;
             if self.is_deleted(&op.id) {
                 op.enabled = false;
             }
@@ -184,7 +180,7 @@ impl Draft {
                     .get(&op.id)
                     .is_some_and(|edit| edit.ordered || edit.targets.is_some())
         });
-        compat::apply_job_settings(job, settings)
+        Ok(job)
     }
 
     pub fn reconcile(&mut self, planned: &Planned) {
@@ -212,6 +208,7 @@ impl Draft {
                 op
             })
             .collect();
+        self.settings["machine"]["profileId"] = json!(engine.machine);
         self.engine = engine;
         for setup in &planned.job.setups {
             self.setup_fixtures
@@ -303,6 +300,7 @@ impl Draft {
                     && let Some(edit) = self.ops.get(id).filter(|edit| edit.duplicate_of.is_none())
                 {
                     let operation = &mut self.engine.operations[index];
+                    operation.geometry_frame = None;
                     operation.geometry = Some(suggested_template(
                         prior,
                         &operation.setup,
@@ -751,7 +749,7 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
             let Some(value) = optional_number(&settings[group], field)? else {
                 continue;
             };
-            let zero = matches!(*field, "rpmMin" | "finishAllowance");
+            let zero = *field == "finishAllowance";
             if if zero { value < 0. } else { value <= 0. } {
                 return Err(format!(
                     "{group}.{field} must be {}",
@@ -878,6 +876,10 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
         "box" => Stock::Size {
             size: array_numbers(&value["size"], "stock.size")?,
         },
+        "explicit" => Stock::Explicit {
+            min: array_numbers(&value["min"], "stock.min")?,
+            max: array_numbers(&value["max"], "stock.max")?,
+        },
         "cylinder" => {
             // Provide a preview with an enclosing box. Readiness carries the
             // shape limitation so the rectangular preview cannot be exported.
@@ -891,7 +893,7 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
             min: part.min,
             max: part.max,
         },
-        _ => return Err("stock mode must be offset, box, cylinder or body".into()),
+        _ => return Err("stock mode must be offset, box, explicit, cylinder or body".into()),
     })
 }
 
@@ -1341,7 +1343,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             .as_f64()
             .or_else(|| profile.as_ref().map(|p| p.max_rpm))
             .unwrap_or(f64::MAX);
-        if value.round() < min.max(1.) || value.round() > max {
+        if value < min.max(1.) || value > max {
             return Some(format!(
                 "Enter a spindle speed between {} and {max} RPM.",
                 min.max(1.)

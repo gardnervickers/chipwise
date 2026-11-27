@@ -56,6 +56,56 @@ fn assembly_pad(tool: &ToolAssembly, reach: f64) -> f64 {
     widest - radius
 }
 
+pub(crate) fn hole_holder_clearance_top(
+    setup: &Value,
+    operation: &Value,
+    tool: &Value,
+    stock_top: f64,
+) -> f64 {
+    let Some(centers) = operation["centers_mm"].as_array() else {
+        return stock_top;
+    };
+    let (Some(diameter), Some(holder_diameter)) =
+        (tool["diameter"].as_f64(), tool["holder_diameter"].as_f64())
+    else {
+        return stock_top;
+    };
+    let orbit = operation["diameter_mm"]
+        .as_f64()
+        .map_or(0., |hole| (hole - diameter).max(0.) / 2.);
+    let holder_radius = holder_diameter / 2.;
+    let id = operation["id"].as_str().expect("built operation id");
+    let margin = verification_margin();
+    // The holder follows each hole center or its helical orbit. Extend only
+    // tools whose holders project over a fixture in the operation's scope.
+    fixtures::applicable(setup, id)
+        .filter_map(|fixture| {
+            let top = fixture["max"][2].as_f64().expect("resolved fixture top") + margin;
+            if top <= stock_top {
+                return None;
+            }
+            centers
+                .iter()
+                .filter_map(|center| Some([center[0].as_f64()?, center[1].as_f64()?]))
+                .any(|xy| xy_box_distance(fixture, xy, margin) <= holder_radius + orbit)
+                .then_some(top)
+        })
+        .fold(stock_top, f64::max)
+}
+
+fn xy_box_distance(fixture: &Value, xy: [f64; 2], margin: f64) -> f64 {
+    let [dx, dy] = std::array::from_fn(|axis| {
+        let lo = fixture["min"][axis]
+            .as_f64()
+            .expect("resolved fixture minimum");
+        let hi = fixture["max"][axis]
+            .as_f64()
+            .expect("resolved fixture maximum");
+        (lo - margin - xy[axis]).max(xy[axis] - hi - margin).max(0.)
+    });
+    dx.hypot(dy)
+}
+
 pub(crate) struct SkippedHole {
     pub feature: Option<String>,
     center: [f64; 2],
@@ -139,17 +189,8 @@ pub(crate) fn filter_holes(
                 if floor > top + tolerance {
                     return None;
                 }
-                let [dx, dy] = std::array::from_fn(|axis| {
-                    let lo = fixture["min"][axis]
-                        .as_f64()
-                        .expect("resolved fixture minimum");
-                    let hi = fixture["max"][axis]
-                        .as_f64()
-                        .expect("resolved fixture maximum");
-                    (lo - margin - xy[axis]).max(xy[axis] - hi - margin).max(0.)
-                });
                 let label = fixture["label"].as_str().expect("resolved fixture label");
-                (dx.hypot(dy) <= radius + 2. * tolerance)
+                (xy_box_distance(fixture, xy, margin) <= radius + 2. * tolerance)
                     .then(|| format!("Hole footprint intersects keep-out {label}"))
             })
         });

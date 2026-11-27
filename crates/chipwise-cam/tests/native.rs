@@ -227,3 +227,96 @@ fn deep_user_facing_reports_gouge_in_setup_without_roughing() {
     );
     assert_eq!(uncut["leftover"]["gouge"]["definite_cells"], 0);
 }
+
+#[test]
+fn saved_machine_alias_migrates_and_rigid_tap_reaches_operation_params() {
+    let part = analyse_step(MM).unwrap();
+    for rigid_tap in [false, true] {
+        let job = serde_json::from_value(json!({
+            "machine":"generic-vmc-linuxcnc",
+            "machine_overrides":{"rigidTap":rigid_tap}
+        }))
+        .unwrap();
+        let planned = plan(&part, job).unwrap();
+        assert_eq!(planned.job.machine, "generic-mill");
+        let facing = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.kind == "facing")
+            .unwrap();
+        let expected = json!({"value":rigid_tap,"source":"job","valid":true});
+        assert_eq!(facing.params["rigidTap"], expected);
+        assert_eq!(
+            planned.plan["setups"][0]["operations"][0]["params"]["rigidTap"],
+            expected
+        );
+    }
+}
+
+#[test]
+fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() {
+    let part = analyse_step(MM).unwrap();
+    let initial = plan(&part, Job::default()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&initial.job).unwrap()["coolant"],
+        "auto"
+    );
+    let mut job = initial.job;
+    for op in &mut job.operations {
+        op.enabled = op.kind == "facing";
+    }
+    for (settings, expected_mode, source, command) in [
+        (json!({}), "flood", "auto", Some("M8")),
+        (
+            json!({"machine":"compact-er11-router"}),
+            "air",
+            "auto",
+            Some("M7"),
+        ),
+        (json!({"material":"acetal"}), "air", "auto", Some("M7")),
+        (json!({"coolant":"off"}), "off", "job", None),
+    ] {
+        let mut request = serde_json::to_value(&job).unwrap();
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(settings.as_object().unwrap().clone());
+        let result = plan(&part, serde_json::from_value(request).unwrap()).unwrap();
+        let setting = &result.plan["job_settings"]["coolant"];
+        assert_eq!(setting["value"], expected_mode);
+        assert_eq!(setting["source"], source);
+        let facing = result
+            .job
+            .operations
+            .iter()
+            .find(|op| op.kind == "facing")
+            .unwrap();
+        assert_eq!(
+            facing.params["coolant"]["value"], expected_mode,
+            "{:?}",
+            result.operation_outcomes
+        );
+        assert_eq!(facing.params["coolant"]["source"], source);
+        if source == "auto" {
+            let reason = setting["reason"].as_str().unwrap();
+            assert!(reason.contains("material profile"));
+            if settings["machine"] == "compact-er11-router" {
+                assert_eq!(setting["recommended"], "flood");
+                assert!(reason.contains("compact-er11-router"));
+            }
+            assert_eq!(facing.params["coolant"]["reason"], reason);
+        }
+        let post = chipwise_post::lookup("linuxcnc").unwrap();
+        let program = result.programs.first().expect("facing was generated");
+        let code = post
+            .post(&program.program, &result.effective_post_options)
+            .unwrap();
+        let activations: Vec<_> = code
+            .text
+            .lines()
+            .filter(|line| matches!(*line, "M7" | "M8"))
+            .collect();
+        assert_eq!(activations, command.into_iter().collect::<Vec<_>>());
+    }
+}

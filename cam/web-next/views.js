@@ -53,7 +53,8 @@ export function readiness(s) {
   ];
   return [color,`<strong class="state">${label}</strong><div class="readiness-issues" aria-label="Readiness details">
     ${!s.planning && s.verified && !s.blocked ? `<span>${allOps(s.job).filter((op) => op.enabled !== false).length} operations · verified</span>` : ''}
-    ${issues.map(([issue,action,index,text,variant]) => `<button type="button" class="issue" data-action="${action}" data-value="${index}">${tag(text,variant)} ${h(issue.text || issue)}</button>`).join('')}
+    ${issues.map(([issue,action,index,text,variant]) => `<button type="button" class="issue" data-action="${action}" data-value="${index}">${tag(text,variant)} ${h(issue.text || issue)}</button>
+      ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(`Fix: ${issue.fix.label}`,'fix-blocker',{value:index,style:'small',disabled:s.pending || !s.verified}) : ''}`).join('')}
     ${s.pending || !s.verified ? '<span>Waiting for current program</span>' : ''}</div><span class="spacer"></span>
     ${button(s.blocked ? 'Post anyway…' : 'Post G-code →','go-post',{style:s.blocked ? 'small ghost' : 'small primary',disabled:s.pending || !s.verified})}`];
 }

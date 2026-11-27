@@ -41,7 +41,7 @@ All functions and model types are exported at the crate root. `Result<T>` contai
 | `export_linuxcnc(&library)` | `Result<String>` with metric tool table text. |
 | `validate(&library)`, `validate_machine(&machine)` | `Vec<Issue>`. |
 | `candidates(&library, &query, machine.as_ref())` | `QueryReport` with ranked candidates and per-tool rejections. Call `FeatureQuery::validate()` to report malformed query parameters before selection. |
-| `Machine::from_yaml(yaml)`, `load_machine(path)`, `find_machine(name_or_path, dir)`, `load_machines(dir)` | Parsed profile or list. Run `validate_machine` for numeric and semantic checks. |
+| `Machine::from_yaml(yaml)`, `load_machine(path)`, `find_machine(name_or_path, dir)`, `load_machines(dir)`, `bundled_machines()` | Parsed profile or list. Bundled profiles are available without the source tree. Run `validate_machine` for numeric and semantic checks. |
 | `tool_fits_machine(&tool, &machine)` | `Vec<Issue>`, resolving an inline holder when present. |
 | `tool_fits_machine_with_holder(&tool, library.holder_for(&tool), &machine)` | The same checks with a holder resolved from the library. |
 | `Tool::effective_cutting_length()` | The smaller of flute length and stickout, when both are known. |

@@ -48,7 +48,7 @@ async function makeJob(id, data) {
   if (!bytes.subarray(0,64).toString().includes('ISO-10303-21')) throw new Error('This file is not a readable STEP document.');
   const file = {name:filename,sha256:createHash('sha256').update(bytes).digest('hex'),size:sampleSizes[sample] || sampleSizes.bracket,featureCount:14};
   const settings = {
-    material:'al-6061-t6',machine:{...machines[0],profileId:machines[0].id},post:'linuxcnc',coolant:'flood',
+    material:'al-6061-t6',machine:{...machines[0],profileId:machines[0].id},post:'linuxcnc',coolant:'auto',
     wcs:'G54',origin:{x:'center',y:'center',z:'stockTop'},stock:{mode:'offset',sides:2,top:2,bottom:0},
     prefs:{pocketRoughing:'adaptive',maxEngagementPct:10,finishAllowance:.2,cutDirection:'climb',autoChamfer:false,plasticFinish:false},
     tools:{restrict:false,allowed:tools.map(({id}) => id),shortestStickout:true},simulation:{tolerance:.02},
@@ -74,6 +74,14 @@ function calculate(job) {
   const titanium = job.settings.material === 'ti-6al-4v';
   const plastics = job.settings.material === 'pom';
   const active = job.settings.tools;
+  const preferred = materials.find(({id}) => id === job.settings.material)?.recommendedCoolant || 'flood';
+  const coolant = job.settings.coolant;
+  const stock = job.settings.stock;
+  job.settings.coolantStatus = coolant === 'auto'
+    ? { value:preferred, source:'auto', reason:`The material profile recommends ${preferred}.` }
+    : { value:coolant, source:'job' };
+  job.settings.stockResult = stock.mode === 'offset'
+    ? `Facing removes ${stock.top} mm top; contour clears ${stock.sides} mm sides` : null;
   const feed = titanium ? 840 : plastics ? 3200 : 2130;
   let sequence = 0;
   for (const setup of job.setups) {
@@ -90,7 +98,8 @@ function calculate(job) {
       calculated('feed',Math.min(feed,job.settings.machine.maxFeed),'calc','mm/min');
       calculated('rpm',Math.min(job.settings.machine.rpmMax, Math.max(job.settings.machine.rpmMin,titanium ? 4800 : 10000)),'calc','rpm');
       calculated('clearance',Math.max(8,...job.fixtures.items.filter((item) => item.kind === 'clamp').map((item) => item.height+5)),'auto','mm');
-      calculated('coolant','job','job');
+      calculated('coolant',job.settings.coolantStatus.value,job.settings.coolantStatus.source);
+      p.coolant.reason = job.settings.coolantStatus.reason;
       calculated('cutDirection',job.settings.prefs.cutDirection,'job');
       if(op.kind === 'adaptive' || op.kind === 'pocket') {
         calculated('strategy',job.settings.prefs.pocketRoughing,'job');
@@ -273,7 +282,7 @@ function postJob(record, input) {
   function formatted(value) { return Number(value.toFixed(3)); }
   for (const [i,setup] of split.entries()) {
     const name = base + (split.length > 1 ? '_setup'+(i+1) : '') + post.ext;
-    const coolant = {flood:'M8',mist:'M7',air:'M7',off:'M9'}[job.settings.coolant];
+    const coolant = {flood:'M8',mist:'M7',air:'M7',off:'M9'}[job.settings.coolantStatus.value];
     const lines = ['%',input.programNumber || 'O1001','(Chipwise canned UI fixture; not for machining)','G21 G17 G90 G94','G40 G49 G80',job.settings.wcs,coolant];
     for (const {op,moves} of samplesFor(job,setup.ops)) {
       const startLine = lines.length + 1;

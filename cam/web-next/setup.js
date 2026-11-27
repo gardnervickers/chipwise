@@ -1,4 +1,4 @@
-import { allOps, button, check, choices, control, coolantModes, directions, field, fmt, h, hint, link, nameFor, note, section, tag, time, toolName } from './ui.js';
+import { allOps, button, check, choices, control, coolantModes, directions, field, fmt, h, hint, link, nameFor, note, section, tag, time, toolAllowed, toolName } from './ui.js';
 
 function setting(path, label, value, options) {
   return field(path.split('.').at(-1), label, value, { ...options, bind:`settings:${path}` });
@@ -8,18 +8,39 @@ function number(path, label, value, unit) {
 }
 const settingCheck = (path, label, value) => check(path.split('.').at(-1), label, value, `settings:${path}`);
 const wcs = choices(...Array.from({ length:6 }, (_,i) => `G${54+i}`), 'G59.1','G59.2','G59.3');
-const stocks = choices(['offset','Box: offset from part'],['box','Box: fixed size'],['cylinder','Cylinder'],['body','From STEP body']);
+const stocks = choices(['offset','Box: offset from part'],['box','Box: fixed size'],['explicit','Box: explicit bounds'],['cylinder','Cylinder'],['body','From STEP body']);
 
 export function stockSize(job) {
   const stock = job.settings.stock || {};
   const size = job.file.size || [0,0,0];
   if (stock.mode === 'box') return stock.size || size;
+  if (stock.mode === 'explicit' && stock.min && stock.max) return stock.max.map((max,i) => max-stock.min[i]);
   if (stock.mode === 'cylinder') return [stock.diameter ?? size[0],stock.diameter ?? size[0],stock.height ?? size[2]];
   if (stock.mode === 'body') return size;
   const side = stock.sides ?? 0;
   const per = stock.perSide || {};
   return [size[0]+(per.minX ?? side)+(per.maxX ?? side), size[1]+(per.minY ?? side)+(per.maxY ?? side), size[2]+(stock.top ?? 0)+(stock.bottom ?? 0)];
 }
+
+export function stockModelBounds(job) {
+  const stock = job.settings.stock || {};
+  const size = job.file.size || [0,0,0];
+  const part = job.file.modelBounds || { min:size.map((d) => -d/2), max:size.map((d) => d/2) };
+  if (stock.mode === 'explicit' && stock.min && stock.max) return {min:stock.min,max:stock.max};
+  const side = stock.sides ?? 0;
+  const per = stock.perSide || {};
+  if (!stock.mode || stock.mode === 'offset') {
+    const lower = [per.minX ?? side,per.minY ?? side,stock.bottom ?? 0];
+    const upper = [per.maxX ?? side,per.maxY ?? side,stock.top ?? 0];
+    return { min:part.min.map((v,i) => v-lower[i]), max:part.max.map((v,i) => v+upper[i]) };
+  }
+  const dims = stockSize(job);
+  const center = part.min.map((min,i) => (min+part.max[i])/2);
+  return { min:center.map((v,i) => v-dims[i]/2), max:center.map((v,i) => v+dims[i]/2) };
+}
+
+const titleCaseBound = (bound) => bound === 'min' ? 'Minimum model' : 'Maximum model';
+const coolantName = (mode) => nameFor(coolantModes.map(([id,name]) => ({id,name})),mode);
 
 function materialGroups(s) {
   const groups = new Map();
@@ -99,6 +120,8 @@ export function setupPanel(s) {
   const viseLimit = job.setups?.[0]?.viseLowestSideZ?.value;
   const items = fixtures?.items || [];
   const size = stockSize(job);
+  const stockBounds = stockModelBounds(job);
+  const coolantStatus = settings.coolantStatus;
   const overrides = allOps(job).reduce((count, op) => count + Object.values(op.params || {}).filter((p) => p?.source === 'override').length, 0);
   const changed = s.materialChange;
   const noTools = allOps(job).filter((op) => op.status === 'noTool');
@@ -130,8 +153,12 @@ export function setupPanel(s) {
         number(`stock.perSide.${key}`,label,stock.perSide?.[key] ?? stock.sides ?? 0,'mm')).join('')}</details>`,
     ].join('') : stock.mode === 'box' ? ['X','Y','Z'].map((axis,i) => field(`stock-size-${i}`,`Stock size ${axis}`,size[i],{
       type:'number',unit:'mm',bind:`stock-size:${i}`,
-    })).join('') : stock.mode === 'cylinder' ? number('stock.diameter','Diameter',size[0],'mm') + number('stock.height','Height',size[2],'mm') : '') +
-    hint(`${size.map((n) => Number(n.toFixed(2))).join(' × ')} mm.${(stock.mode ?? 'offset') === 'offset' ? ` Facing removes ${stock.top ?? 0} mm top. Contour clears ${stock.sides ?? 0} mm sides.` : ''}`),{id:'setup-stock'});
+    })).join('') : stock.mode === 'explicit' ? ['min','max'].flatMap((bound) => ['X','Y','Z'].map((axis,i) =>
+      field(`stock-${bound}-${i}`,`${titleCaseBound(bound)} ${axis}`,stockBounds[bound][i],{
+        type:'number',unit:'mm',bind:`stock-bound:${bound}:${i}`,
+      }))).join('') : stock.mode === 'cylinder' ? number('stock.diameter','Diameter',size[0],'mm') + number('stock.height','Height',size[2],'mm') : '') +
+    hint(`${size.map((n) => Number(n.toFixed(2))).join(' × ')} mm`) +
+    (settings.stockResult ? hint(settings.stockResult) : ''),{id:'setup-stock'});
   const workOffset = section('Work offset & origin',
     setting('wcs','Work offset',settings.wcs || 'G54',{ options:wcs }) +
     ['x','y','z'].map((axis) => {
@@ -145,8 +172,10 @@ export function setupPanel(s) {
     (origin.custom ? ['X','Y','Z'].map((axis, i) => field(`custom-origin-${i}`,`Custom origin ${axis}`,origin.custom[i],{type:'number',unit:'mm',bind:`custom-origin:${i}`})).join('') : '') +
     hint('Origin referenced to stock unless Part top is selected.'),{id:'setup-origin'});
   const coolant = section('Coolant',
-    setting('coolant','Coolant',settings.coolant,{options:coolantModes}) +
-    hint(settings.coolant === 'air' || settings.coolant === 'off' ? 'Feeds use dry-cutting factors.' : 'Coolant applies to all operations using the job setting.'),{id:'setup-coolant'});
+    setting('coolant','Coolant',settings.coolant ?? 'auto',{options:coolantModes}) +
+    (coolantStatus?.source === 'auto'
+      ? `<p>${tag('Auto','info')} ${h(coolantName(coolantStatus.value))}</p>${hint(coolantStatus.reason)}`
+      : hint('Coolant applies to all operations using the job setting.')),{id:'setup-coolant'});
   const preferences = section('Machining preferences',
     setting('prefs.pocketRoughing','Pocket roughing',prefs.pocketRoughing ?? 'adaptive',{options:choices(['adaptive','Adaptive'],['offset','Offset'],['zigzag','Zig-zag'])}) +
     number('prefs.maxEngagementPct','Max engagement',prefs.maxEngagementPct,'%') +
@@ -169,7 +198,7 @@ export function setupPanel(s) {
     settingCheck('tools.restrict','Use only checked tools (machine carousel)',tools.restrict) +
     field('tool-search','Search tools',s.toolSearch,{bind:'ui:toolSearch'}) +
     `<div class="tool-list">${s.tools.filter((tool) => `${toolName(tool)} ${tool.id}`.toLowerCase().includes(s.toolSearch.toLowerCase())).map((tool) =>
-      check(`allowed-${tool.id}`,toolName(tool),(tools.allowed ?? s.tools.map(({id}) => id)).includes(tool.id),`allow-tool:${tool.id}`)).join('') || hint('No matching tools.')}</div>` +
+      check(`allowed-${tool.id}`,toolName(tool),toolAllowed(tool,tools.allowed),`allow-tool:${tool.id}`)).join('') || hint('No matching tools.')}</div>` +
     number('tools.maxStickout','Max stickout',tools.maxStickout,'mm') +
     (noTools.length ? `<div class="note warn">${tag('No tool','warn')} ${h(noTools.map((op) => `Op ${op.n}`).join(', '))} ${link('Show ops','op',{value:noTools[0].id})}</div>` : '') +
     link('Tool library…','tools'),{id:'setup-tools'});
@@ -186,7 +215,7 @@ export function jobSettings(s) {
     ['Post',nameFor(s.posts,settings.post),'Change','machine'],
     ['Stock',stockSize(s.job).map((n) => Number(n.toFixed(2))).join(' × '),'Edit','stock'],
     ['Offset',`${settings.wcs || 'G54'} · ${origin.custom ? 'custom' : `${origin.x || 'center'}/${origin.y || 'center'} · ${origin.z === 'bottom' ? 'bottom' : origin.z === 'partTop' ? 'part top' : 'stock top'}`}`,'Edit','origin'],
-    ['Coolant',nameFor(coolantModes.map(([id,name]) => ({id,name})),settings.coolant),'Change','coolant'],
+    ['Coolant',settings.coolantStatus?.source === 'auto' ? `${coolantName(settings.coolantStatus.value)} · Auto` : coolantName(settings.coolant ?? 'auto'),'Change','coolant'],
     ['Fixtures',[fixtures?.vise && 'Vise',...fixtures?.items?.length ? [`${fixtures.items.length} item${fixtures.items.length === 1 ? '' : 's'}`] : []].filter(Boolean).join(', ') || 'None','Edit','fixtures'],
     ['Tools',settings.tools?.restrict ? `Carousel only (${settings.tools.allowed?.length ?? 0})` : `Full library (${s.tools.length})`,'Limit','tools'],
   ];

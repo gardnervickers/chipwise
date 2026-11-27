@@ -8,5 +8,6 @@ publish = false
 
 [dependencies]
 camlib = { path = "../../cam/vendor/camlib" }
+chipwise-gcode = { path = "../chipwise-gcode" }
 serde.workspace = true
 serde_json.workspace = true

@@ -52,6 +52,17 @@ try {
   await ready();
   await screenshot('01-workbench');
 
+  await control('Change coolant').click();
+  await page.locator('#setup-coolant').getByText('The material profile recommends flood.').waitFor();
+  assert.equal(await page.locator('#coolant').inputValue(),'auto');
+  await page.locator('#coolant').selectOption('off');
+  await page.waitForFunction(() => document.querySelector('#coolant')?.value === 'off');
+  await ready();
+  await page.locator('#coolant').selectOption('auto');
+  await page.locator('#setup-coolant').getByText('The material profile recommends flood.').waitFor();
+  await ready();
+  await control('Close (Esc)').click();
+
   await control('Change material').click();
   const titanium = page.locator('#material option').filter({hasText:/Ti-6Al-4V|Titanium/i}).first();
   const titaniumLabel = (await titanium.textContent()).trim();

@@ -7,6 +7,7 @@ use std::fmt;
 
 mod options;
 
+pub use linuxcnc::verification_source as linuxcnc_verification_source;
 pub use options::{PostCoolant, PostOptions, ToolChangePolicy, WorkOffset};
 
 /// Machine limits shared by the planner and post. Travel, when supplied, is
@@ -129,6 +130,9 @@ impl Machine {
 pub struct Program {
     pub initial_position_mm: Vec3,
     pub machine: Machine,
+    /// Passive human-readable metadata for this planned setup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub header_comments: Vec<String>,
     pub events: Vec<Event>,
     pub operations: Vec<OperationRange>,
 }
@@ -176,6 +180,7 @@ pub struct ToolChangeLine {
 pub struct PostChecks {
     pub motions: u64,
     pub readback_blocks: u64,
+    pub verified_segments: usize,
     pub linearized_arcs: u64,
     pub tolerance_mm: f64,
     pub nominal_span_mm: Vec3,

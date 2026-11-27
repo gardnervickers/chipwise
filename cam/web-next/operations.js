@@ -1,4 +1,4 @@
-import { activeOp, allOps, button, check, choices, coolantModes, directions, featureTargets, field, filters, fmt, h, hint, link, nameFor, note, opState, section, tag, titleCase, toolName } from './ui.js';
+import { activeOp, allOps, button, check, choices, coolantModes, directions, featureTargets, field, filters, fmt, h, hint, link, nameFor, note, opState, section, tag, titleCase, toolAllowed, toolName } from './ui.js';
 
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
@@ -59,9 +59,14 @@ function parameter(op, [key,label,attrs = {}, fallback]) {
   const p = op.params?.[key];
   const value = p?.value ?? fallback;
   const source = p?.source;
+  const presetField = ['cycle','dwell','finishPasses','finishStepdownMode','finishStepdown','passes'].includes(key) ||
+    key === 'springPasses' && op.kind !== 'threadMill';
+  const readOnly = ['coolant','stickout','totalDepth'].includes(key) || source === 'job' && presetField;
   return field(`param-${key}`,label,value,{
-    ...attrs, unit:attrs.unit || p?.unit, bind:`param:${op.id}:${key}`, source, invalid:p?.valid === false,
-  }) + (source === 'override' ? `<div class="hint">${p.calc == null ? '' : `Calculated: ${h(p.calc)} ${h(attrs.unit || p.unit)} · `}${link('Reset to calculated','reset-param',{value:key,name:`Reset ${label} to calculated`})}</div>` : '') +
+    ...attrs, disabled:attrs.disabled || readOnly, unit:attrs.unit || p?.unit, bind:`param:${op.id}:${key}`, source, invalid:p?.valid === false,
+  }) + (p?.reason ? hint(p.reason) : '') +
+    (p?.explanations || []).filter(({text}) => text).slice(0,1).map(({text}) => hint(text)).join('') +
+    (source === 'override' ? `<div class="hint">${p.calc == null ? '' : `Calculated: ${h(p.calc)} ${h(attrs.unit || p.unit)} · `}${link('Reset to calculated','reset-param',{value:key,name:`Reset ${label} to calculated`})}</div>` : '') +
     (p?.valid === false ? `<p class="note bad">${h(p.message || 'The server marked this value invalid.')}
       ${p.suggested == null ? '' : link(`Use ${p.suggested} (calculated)`,'fix-param',{value:key})}</p>` : '');
 }
@@ -94,11 +99,11 @@ export function opPanel(s) {
   const strategy = strategies[kind] || knownFields.filter(([key]) => op.params?.[key]);
   const existing = new Set([...common,...strategy].map(([key]) => key));
   const extra = Object.entries(op.params || {}).filter(([key,p]) =>
-    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment'].includes(key) &&
+    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','material','tool','wcs','rigidTap'].includes(key) &&
     ['string','number','boolean'].includes(typeof p?.value));
   const source = `${nameFor(s.materials,s.job.settings.material)} · ${nameFor(s.machines,s.job.settings.machine?.profileId)}`;
   const toolSettings = s.job.settings.tools || {};
-  const allowed = (tool) => !toolSettings.restrict || toolSettings.allowed?.includes(tool.id);
+  const allowed = (tool) => !toolSettings.restrict || toolAllowed(tool,toolSettings.allowed);
   const toolOptions = s.tools.map((tool) => {
     const reason = op.toolReasons?.[tool.id] || (!allowed(tool) ? 'Outside carousel' : kind === 'chamfer' && tool.kind && !/chamfer|spot/i.test(tool.kind) ? 'Needs a chamfer mill or spot drill' : '');
     return [tool.id,toolName(tool) + (reason ? ` — ${reason}` : ''), Boolean(reason)];
@@ -132,7 +137,7 @@ export function opPanel(s) {
         ${button(limit ? 'Edit region…' : 'Add…','containment',{name:'Edit containment region'})}${limit ? button('Clear region','clear-containment') : ''}</p>`)}
       ${section('Tool',field('op-tool','Tool',op.toolId,{options:toolOptions,bind:`op:${op.id}:toolId`,
         source:op.toolSource || (op.edited ? undefined : 'auto')}) +
-        parameter(op,common[3]) + hint('Calculated stickout is the shortest that reaches with the required clearance.'))}
+        parameter(op,common[3]))}
       ${section(kind === 'flatFinish' ? 'Finish' : 'Strategy',
         (kind === 'chamfer' ? `<fieldset><legend>Edges</legend>
           ${filters.slice(1).reverse().map(([filter,label]) => {

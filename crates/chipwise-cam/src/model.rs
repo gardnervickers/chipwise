@@ -1,10 +1,11 @@
-use chipwise_post::PostOptions;
+use chipwise_post::{PostOptions, WorkOffset};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 use crate::cutting::{DEFAULT_MACHINE, DEFAULT_MATERIAL};
 use crate::fixtures::Fixtures;
+use crate::settings::{JobPreferences, MachineOverrides, ToolSelection};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -36,12 +37,119 @@ impl Bounds {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SideOffsets {
+    pub min_x: Option<f64>,
+    pub max_x: Option<f64>,
+    pub min_y: Option<f64>,
+    pub max_y: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(into = "StockShape")]
 pub enum Stock {
-    Offsets { min: [f64; 3], max: [f64; 3] },
-    Size { size: [f64; 3] },
-    Explicit { min: [f64; 3], max: [f64; 3] },
+    Offsets {
+        min: [f64; 3],
+        max: [f64; 3],
+    },
+    Size {
+        size: [f64; 3],
+    },
+    Explicit {
+        min: [f64; 3],
+        max: [f64; 3],
+    },
+    Offset {
+        sides: f64,
+        top: f64,
+        bottom: f64,
+        per_side: SideOffsets,
+    },
+    Box {
+        size: [f64; 3],
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum StockShape {
+    Offsets {
+        min: [f64; 3],
+        max: [f64; 3],
+    },
+    Size {
+        size: [f64; 3],
+    },
+    Explicit {
+        min: [f64; 3],
+        max: [f64; 3],
+    },
+    Offset {
+        sides: f64,
+        top: f64,
+        #[serde(default)]
+        bottom: f64,
+        #[serde(default, rename = "perSide")]
+        per_side: SideOffsets,
+    },
+    Box {
+        size: [f64; 3],
+    },
+}
+
+impl From<Stock> for StockShape {
+    fn from(stock: Stock) -> Self {
+        match stock {
+            Stock::Offsets { min, max } => Self::Offsets { min, max },
+            Stock::Size { size } => Self::Size { size },
+            Stock::Explicit { min, max } => Self::Explicit { min, max },
+            Stock::Offset {
+                sides,
+                top,
+                bottom,
+                per_side,
+            } => Self::Offset {
+                sides,
+                top,
+                bottom,
+                per_side,
+            },
+            Stock::Box { size } => Self::Box { size },
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Stock {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut value = Map::<String, Value>::deserialize(deserializer)?;
+        if let Some(mode) = value.remove("mode") {
+            if value.insert("kind".into(), mode).is_some() {
+                return Err(serde::de::Error::custom(
+                    "stock accepts one of mode or kind",
+                ));
+            }
+        }
+        let shape: StockShape =
+            serde_json::from_value(Value::Object(value)).map_err(serde::de::Error::custom)?;
+        Ok(match shape {
+            StockShape::Offsets { min, max } => Self::Offsets { min, max },
+            StockShape::Size { size } => Self::Size { size },
+            StockShape::Explicit { min, max } => Self::Explicit { min, max },
+            StockShape::Offset {
+                sides,
+                top,
+                bottom,
+                per_side,
+            } => Self::Offset {
+                sides,
+                top,
+                bottom,
+                per_side,
+            },
+            StockShape::Box { size } => Self::Box { size },
+        })
+    }
 }
 
 impl Stock {
@@ -51,7 +159,27 @@ impl Stock {
                 min: std::array::from_fn(|i| part.min[i] - min[i]),
                 max: std::array::from_fn(|i| part.max[i] + max[i]),
             },
-            Self::Size { size } => {
+            Self::Offset {
+                sides,
+                top,
+                bottom,
+                per_side,
+            } => {
+                return Self::Offsets {
+                    min: [
+                        per_side.min_x.unwrap_or(*sides),
+                        per_side.min_y.unwrap_or(*sides),
+                        *bottom,
+                    ],
+                    max: [
+                        per_side.max_x.unwrap_or(*sides),
+                        per_side.max_y.unwrap_or(*sides),
+                        *top,
+                    ],
+                }
+                .bounds(part);
+            }
+            Self::Size { size } | Self::Box { size } => {
                 let center = std::array::from_fn::<_, 3, _>(|i| (part.min[i] + part.max[i]) / 2.);
                 Bounds {
                     min: std::array::from_fn(|i| center[i] - size[i] / 2.),
@@ -100,12 +228,35 @@ pub enum OriginXY {
     MaxMax,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum OriginZ {
     #[default]
     Top,
     Bottom,
+    #[serde(rename = "stockTop")]
+    StockTop,
+    #[serde(rename = "partTop")]
+    PartTop,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OriginAxis {
+    Min,
+    Center,
+    Max,
+}
+
+impl OriginAxis {
+    pub(crate) fn pick(self, low: f64, high: f64) -> f64 {
+        match self {
+            Self::Min => low,
+            Self::Center => (low + high) / 2.,
+            Self::Max => high,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -114,6 +265,30 @@ pub struct Origin {
     pub reference: Reference,
     pub xy: OriginXY,
     pub z: OriginZ,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<OriginAxis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<OriginAxis>,
+    /// Position of the work origin in the STEP model's coordinate system.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom: Option<[f64; 3]>,
+}
+
+impl Origin {
+    pub(crate) fn validate(self) -> Result<(), String> {
+        if self.z == OriginZ::Custom && self.custom.is_none() {
+            return Err("custom origin needs model XYZ coordinates".into());
+        }
+        if self
+            .custom
+            .is_some_and(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 1e6))
+        {
+            return Err(
+                "custom origin needs finite model XYZ coordinates within ±1000000 mm".into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -157,6 +332,14 @@ pub struct ToolLibrary {
     pub only_use_these: bool,
 }
 
+/// Work frame in which a saved, user-authored geometry record was entered.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeometryFrame {
+    pub side: String,
+    pub origin_model: [f64; 3],
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Operation {
@@ -168,8 +351,18 @@ pub struct Operation {
     pub overrides: Map<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calculated: Option<Value>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub params: Value,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub readouts: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geometry_frame: Option<GeometryFrame>,
 }
 
 impl Default for Operation {
@@ -182,7 +375,12 @@ impl Default for Operation {
             order: None,
             overrides: Map::new(),
             calculated: None,
+            params: Value::Null,
+            readouts: Value::Null,
+            status: None,
+            reason: None,
             geometry: None,
+            geometry_frame: None,
         }
     }
 }
@@ -191,6 +389,7 @@ impl Default for Operation {
 #[serde(rename_all = "snake_case")]
 pub enum Coolant {
     #[default]
+    Auto,
     Off,
     Flood,
     Mist,
@@ -204,6 +403,13 @@ pub struct Job {
     pub units: String,
     pub material: String,
     pub machine: String,
+    pub machine_overrides: MachineOverrides,
+    pub tools: ToolSelection,
+    pub prefs: JobPreferences,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wcs: Option<WorkOffset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
     pub postprocessor: String,
     pub post_options: PostOptions,
     pub stock: Stock,
@@ -223,6 +429,11 @@ impl Default for Job {
             units: "mm".into(),
             material: DEFAULT_MATERIAL.into(),
             machine: DEFAULT_MACHINE.into(),
+            machine_overrides: MachineOverrides::default(),
+            tools: ToolSelection::default(),
+            prefs: JobPreferences::default(),
+            wcs: None,
+            origin: None,
             postprocessor: "linuxcnc".into(),
             post_options: PostOptions::default(),
             stock: Stock::default(),
@@ -245,6 +456,9 @@ impl Job {
             return Err("job STEP SHA-256 does not match the uploaded part".into());
         }
         self.fixtures.validate()?;
+        if let Some(origin) = self.origin {
+            origin.validate()?;
+        }
         let mut sides = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for setup in &self.setups {
@@ -270,6 +484,7 @@ impl Job {
                 ));
             }
             setup.offset_number()?;
+            setup.origin.validate()?;
         }
         Ok(())
     }

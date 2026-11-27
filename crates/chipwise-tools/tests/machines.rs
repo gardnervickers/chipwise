@@ -2,9 +2,9 @@ use std::{fs, path::PathBuf};
 
 use chipwise_feeds::models::MachineProfile;
 use chipwise_tools::{
-    find_machine, load_machine, load_machines, tool_fits_machine, tool_fits_machine_with_holder,
-    validate_machine, Coolant, Geometry, Holder, HolderRef, HolderSegment, Library, Severity, Tool,
-    ToolChangerKind, ToolKind,
+    bundled_machines, find_machine, load_machine, load_machines, tool_fits_machine,
+    tool_fits_machine_with_holder, validate_machine, Coolant, Geometry, Holder, HolderRef,
+    HolderSegment, Library, Severity, Tool, ToolChangerKind, ToolKind,
 };
 
 fn profiles_dir() -> PathBuf {
@@ -15,6 +15,7 @@ fn profiles_dir() -> PathBuf {
 fn bundled_profiles_load_in_both_rust_models() {
     let directory = profiles_dir();
     let profiles = load_machines(&directory).unwrap();
+    assert_eq!(profiles, bundled_machines().unwrap());
     for name in [
         "pm728vt",
         "tormach_770",
@@ -41,7 +42,13 @@ fn bundled_profiles_load_in_both_rust_models() {
     }
 
     let mill = find_machine("generic-mill", &directory).unwrap();
+    assert_eq!(
+        mill,
+        find_machine("generic-vmc-linuxcnc", &directory).unwrap()
+    );
+    assert_eq!(mill.min_rpm, 300.0);
     assert_eq!(mill.max_rpm, 24_000.0);
+    assert_eq!(mill.peak_torque_rpm, 6_000.0);
     assert_eq!(mill.max_feed_mm_min, 5_000.0);
     assert_eq!(mill.spindle_power_kw, 2.2);
     assert_eq!(

@@ -137,3 +137,53 @@ fn fixture_edits_preserve_scope_labels_and_corner_geometry() {
     assert!(draft.edit("fixtures", None, &invalid, None, &part).is_err());
     assert_eq!(draft.fixtures, fixture_edit);
 }
+
+#[test]
+fn settings_patch_projects_e3_job_fields() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    assert_eq!(draft.settings["coolant"], "auto");
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({
+                "material":"acetal",
+                "machine":{"profileId":"generic-vmc-linuxcnc","powerKw":0.8,"rpmMin":6000.,"rpmMax":24000.,"maxFeed":1200.,"rigidTap":true},
+                "wcs":"G55","origin":{"x":"center","y":"max","z":"partTop"},
+                "stock":{"mode":"explicit","min":[-65.,-45.,-1.],"max":[65.,45.,28.]},
+                "tools":{"restrict":true,"allowed":["T1"],"shortestStickout":false}
+            }),
+            None,
+            &part,
+        )
+        .unwrap();
+    let prepared = draft.prepare(&part).unwrap();
+    assert_eq!(prepared.machine, "generic-mill");
+    assert_eq!(prepared.machine_overrides.power_kw, Some(0.8));
+    assert_eq!(prepared.machine_overrides.rpm_min, Some(6000.));
+    assert_eq!(prepared.machine_overrides.rpm_max, Some(24000.));
+    assert_eq!(prepared.machine_overrides.max_feed, Some(1200.));
+    assert_eq!(prepared.machine_overrides.rigid_tap, Some(true));
+    assert_eq!(prepared.wcs, Some(WorkOffset::G55));
+    assert!(matches!(
+        prepared.setups[0].origin.x,
+        Some(chipwise_cam::OriginAxis::Center)
+    ));
+    assert!(matches!(
+        prepared.setups[0].origin.y,
+        Some(chipwise_cam::OriginAxis::Max)
+    ));
+    assert!(matches!(
+        prepared.stock,
+        Stock::Explicit {
+            min: [-65., -45., -1.],
+            max: [65., 45., 28.]
+        }
+    ));
+    assert!(prepared.tools.restrict);
+    assert_eq!(prepared.tools.allowed, ["T1"]);
+    assert_eq!(prepared.tools.shortest_stickout, Some(false));
+    assert_eq!(prepared.prefs.plastic_finish, Some(true));
+    assert!(matches!(prepared.coolant, Coolant::Auto));
+}

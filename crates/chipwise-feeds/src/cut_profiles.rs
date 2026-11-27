@@ -1,16 +1,20 @@
 //! Explicit cutting policy. Operation context suggests a profile; it never
 //! reconstructs stock or changes a user's selected profile.
 use crate::calculator::{
-    machine_limited_surface_speed, resolve_defaults, resolve_surface_speed, CalculationOutcome,
-    DefaultOptions,
+    CalculationOptions, CalculationOutcome, DefaultOptions, RangeAdjustment,
+    machine_limited_surface_speed, resolve_adjusted_surface_speed, resolve_defaults,
+    resolve_surface_speed,
 };
-use crate::cutting_speed::{resolve_automatic_surface_speed, AutomaticSpeedOptions};
+use crate::coolant::{CoolantMode, coolant_for_cut};
+use crate::cutting_speed::{AutomaticSpeedOptions, resolve_adjusted_automatic_surface_speed};
 use crate::engine::{engaged_geometry, recommend_profile_cut, stress_limit};
-use crate::facing_limits::{resolve_facing_limits, FacingLimitInput};
+use crate::explain::explain_outcome;
+use crate::facing_limits::{FacingLimitInput, resolve_facing_limits};
 use crate::holemaking::deep_hole_derating;
+use crate::intent::{CutIntent, IntentOutcome};
 use crate::models::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 pub const PROFILE_POLICY_VERSION: &str = "cut-profile-policy-v1";
@@ -270,6 +274,54 @@ pub fn calculate_profiled(
     profiles: &ProfileSnapshot,
     options: &ProfiledOptions,
 ) -> Result<ProfiledOutcome, FeedsError> {
+    calculate_profiled_adjusted(profiles, options, 1.0, 1.0)
+}
+
+/// Apply the normal-intent coolant policy to a profiled cut, retaining the
+/// process bounds, engaged diameter and tool-specific limits of that profile.
+pub fn calculate_profiled_with_coolant(
+    profiles: &ProfileSnapshot,
+    options: &ProfiledOptions,
+    coolant: CoolantMode,
+) -> Result<IntentOutcome, FeedsError> {
+    let (effect, notes) = coolant_for_cut(
+        &profiles.material.name,
+        &profiles.tool.tool_material,
+        coolant,
+    );
+    let outcome =
+        calculate_profiled_adjusted(profiles, options, effect.speed_scale, effect.chipload_scale)?
+            .calculation;
+    let explain_options = CalculationOptions {
+        doc_mm: outcome.request.constraints.doc_mm,
+        woc_mm: outcome.request.constraints.woc_mm,
+        surface_speed: options.surface_speed,
+        chipload: options.chipload,
+        max_deflection_mm: options.max_deflection_mm,
+        rpm_cap: options.rpm_cap,
+        ..Default::default()
+    };
+    let mut explanations = effect.explanations;
+    explanations.extend(explain_outcome(
+        &outcome,
+        profiles,
+        &explain_options,
+        Some(CutIntent::Normal),
+        Some(coolant),
+    )?);
+    Ok(IntentOutcome {
+        outcome,
+        explanations,
+        notes,
+    })
+}
+
+fn calculate_profiled_adjusted(
+    profiles: &ProfileSnapshot,
+    options: &ProfiledOptions,
+    speed_scale: f64,
+    chipload_scale: f64,
+) -> Result<ProfiledOutcome, FeedsError> {
     let fraction = cut_load_fraction(options.cut_load_percent)?;
     for (name, value) in [
         ("min_doc_mm", options.min_doc_mm),
@@ -391,12 +443,13 @@ pub fn calculate_profiled(
     let mut automatic_speed = if options.surface_speed.is_none()
         && (process == "drilling" || profile["id"] == "facing" || tool.family == "face_mill")
     {
-        Some(resolve_automatic_surface_speed(
+        Some(resolve_adjusted_automatic_surface_speed(
             &profiles,
             &AutomaticSpeedOptions {
                 surface_speed: None,
                 rpm_cap: options.rpm_cap,
             },
+            |range| range.scaled(speed_scale),
         )?)
     } else {
         None
@@ -431,14 +484,32 @@ pub fn calculate_profiled(
         let resolved = defaults.get_mut("surface_speed").unwrap();
         resolved.base_range = speed.source_range_m_min;
         resolved.input_source = speed.source.clone();
-        resolved.note = Some(format!("Automatic process speed from {} ({}); speed_resolution records process factors and spindle limits.",speed.source,speed.basis));
+        resolved.note = Some(format!(
+            "Automatic process speed from {} ({}); speed_resolution records process factors and spindle limits.",
+            speed.source, speed.basis
+        ));
     }
     let (mut surface, mut warnings) = if let Some(speed) = automatic_speed.as_ref() {
         (speed.surface_speed_m_min, speed.warnings.clone())
-    } else {
+    } else if speed_scale == 1.0 {
         resolve_surface_speed(&speed_profiles, &defaults, options.surface_speed)?
+    } else {
+        let adjusted = resolve_adjusted_surface_speed(
+            &speed_profiles,
+            &defaults,
+            options.surface_speed,
+            RangeAdjustment {
+                window: None,
+                scale: speed_scale,
+            },
+        );
+        defaults.get_mut("surface_speed").unwrap().final_range = adjusted.source;
+        adjusted.effective?
     };
-    let mut chip = chipload.unwrap_or(defaults["chipload"].final_range);
+    // Insert chipload limits are physical limits, including for a dry cut.
+    let mut chip =
+        chipload.unwrap_or_else(|| defaults["chipload"].final_range.scaled(chipload_scale));
+    defaults.get_mut("chipload").unwrap().final_range = chip;
     if process == "drilling" {
         let derating = deep_hole_derating(doc.maximum, diameter)?;
         if options.surface_speed.is_none() {
@@ -579,7 +650,10 @@ pub fn calculate_profiled(
             calculation.result = Some(result);
         }
         Err(error) => {
-            calculation.error = Some(format!("The selected load budget has no feasible cut within the profile's cutting-data floors and hard limits: {}",error.message));
+            calculation.error = Some(format!(
+                "The selected load budget has no feasible cut within the profile's cutting-data floors and hard limits: {}",
+                error.message
+            ));
             calculation.best_attempt = error.best_attempt.as_deref().cloned();
             load["status"] = json!("budget_infeasible");
         }
