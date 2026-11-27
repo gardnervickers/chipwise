@@ -232,3 +232,10 @@ Estimates are incremental engineer-weeks including focused fixtures and review. 
 5. Would cross-drilled flats, wrapped engraving or OD milling make the best first physical trial? What positional, depth and surface tolerance would make that coupon acceptable, and which fixtures or measurements can establish it?
 
 Proceed with the synthetic indexed shaft while hardware details are open. The decision to qualify a particular mill depends on its installed configuration, a controller-simulation run and separately agreed physical acceptance.
+
+## Addendum: Gardner's rotary (answers of 2026-11-27)
+
+- Small no-name servo rotary with a harmonic drive. It cuts continuously, so model it as a servo hold with no separate lock (no clamp M-codes) and qualify unwrapped continuous mode directly. Harmonic drives have very little backlash but limited torque and stiffness on a small unit, so feeds for rotary roughing should be checked against A-drive torque at the cut radius (section 7).
+- It usually carries a **vise**, not a chuck. Indexed phase 1 should support a vise-on-rotary workholding: a prismatic part clamped in jaws whose envelope rotates with A, with the WCS on the rotary centerline. This is closer to today's vise model (`crates/chipwise-cam/src/fixtures.rs:135`) than to bar stock, and is a good first target. A chuck is optional.
+- A tailstock exists but is rarely used, so phase 0 should treat the part as cantilevered from the vise/chuck by default, with the tailstock as an optional body.
+- Still open: axis along X or Y, A-zero/sign convention, travel and rate limits from the INI, and the first physical test part.
