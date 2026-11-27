@@ -1,0 +1,413 @@
+use std::{collections::HashSet, fs, path::Path};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Coolant, Error, Holder, Issue, Result, Tool};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Machine {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub min_rpm: f64,
+    pub max_rpm: f64,
+    pub peak_torque_rpm: f64,
+    pub max_feed_mm_min: f64,
+    pub spindle_power_kw: f64,
+    #[serde(default = "one")]
+    pub power_scale: f64,
+    #[serde(default = "one")]
+    pub torque_scale: f64,
+    #[serde(default = "one")]
+    pub surface_speed_scale: f64,
+    #[serde(default = "one")]
+    pub chipload_scale: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub travel: Option<Travel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_rapid_mm_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_changer: Option<ToolChanger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spindle_taper: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tool_length: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tool_diameter: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coolant: Vec<Coolant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_post: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_offsets: Vec<String>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Travel {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolChanger {
+    pub kind: ToolChangerKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_change_time_s: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolChangerKind {
+    Manual,
+    Carousel,
+    Umbrella,
+    AtcArm,
+    Rack,
+}
+
+impl Machine {
+    pub fn from_yaml(yaml: &str) -> std::result::Result<Self, serde_yaml::Error> {
+        serde_yaml::from_str(yaml)
+    }
+
+    /// Speed range the machine and tool both allow, inclusive.
+    pub fn rpm_window(&self, tool: &Tool) -> Option<(f64, f64)> {
+        if !self.max_rpm.is_finite() || tool.max_rpm.is_some_and(|speed| !speed.is_finite()) {
+            return None;
+        }
+        let upper = tool
+            .max_rpm
+            .map_or(self.max_rpm, |tool_max| self.max_rpm.min(tool_max));
+        (self.min_rpm.is_finite() && self.min_rpm > 0.0 && upper >= self.min_rpm)
+            .then_some((self.min_rpm, upper))
+    }
+}
+
+pub fn load_machine(path: &Path) -> Result<Machine> {
+    let yaml = fs::read_to_string(path)
+        .map_err(|error| Error::Invalid(format!("Could not read {} ({error})", path.display())))?;
+    Machine::from_yaml(&yaml).map_err(|error| {
+        Error::Invalid(format!(
+            "Invalid machine profile {} ({error})",
+            path.display()
+        ))
+    })
+}
+
+/// Load an explicit file or a profile by filename stem or profile name.
+pub fn find_machine(name_or_path: &str, dir: &Path) -> Result<Machine> {
+    let path = Path::new(name_or_path);
+    if path.is_absolute() || path.components().count() > 1 || path.is_file() {
+        return load_machine(path);
+    }
+    if is_yaml(path) {
+        return load_machine(&dir.join(path));
+    }
+    for extension in ["yaml", "yml"] {
+        let candidate = dir.join(format!("{name_or_path}.{extension}"));
+        if candidate.is_file() {
+            return load_machine(&candidate);
+        }
+    }
+    load_machines(dir)?
+        .into_iter()
+        .find(|machine| machine.name == name_or_path)
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "Machine profile '{name_or_path}' was not found in {}",
+                dir.display()
+            ))
+        })
+}
+
+pub fn load_machines(dir: &Path) -> Result<Vec<Machine>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if is_yaml(&path) && path.is_file() {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut names = HashSet::new();
+    let mut machines = Vec::with_capacity(paths.len());
+    for path in paths {
+        let machine = load_machine(&path)?;
+        if !names.insert(machine.name.clone()) {
+            return Err(Error::Invalid(format!(
+                "More than one profile in {} has the name '{}'. Rename the duplicate profile at {}.",
+                dir.display(),
+                machine.name,
+                path.display()
+            )));
+        }
+        machines.push(machine);
+    }
+    machines.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(machines)
+}
+
+fn is_yaml(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("yaml" | "yml")
+    )
+}
+
+pub fn validate_machine(machine: &Machine) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    if machine.name.trim().is_empty() {
+        issues.push(Issue::error(
+            None,
+            "name",
+            "The machine profile needs a name.",
+            "Enter a name that identifies the machine.",
+        ));
+    }
+    for (field, label, value) in [
+        ("min_rpm", "Minimum spindle speed", Some(machine.min_rpm)),
+        ("max_rpm", "Maximum spindle speed", Some(machine.max_rpm)),
+        (
+            "peak_torque_rpm",
+            "Peak torque speed",
+            Some(machine.peak_torque_rpm),
+        ),
+        (
+            "max_feed_mm_min",
+            "Maximum cutting feed",
+            Some(machine.max_feed_mm_min),
+        ),
+        (
+            "spindle_power_kw",
+            "Spindle power",
+            Some(machine.spindle_power_kw),
+        ),
+        ("power_scale", "Power scale", Some(machine.power_scale)),
+        ("torque_scale", "Torque scale", Some(machine.torque_scale)),
+        (
+            "surface_speed_scale",
+            "Surface speed scale",
+            Some(machine.surface_speed_scale),
+        ),
+        (
+            "chipload_scale",
+            "Chipload scale",
+            Some(machine.chipload_scale),
+        ),
+        (
+            "max_rapid_mm_min",
+            "Maximum rapid feed",
+            machine.max_rapid_mm_min,
+        ),
+        (
+            "max_tool_length",
+            "Maximum tool length",
+            machine.max_tool_length,
+        ),
+        (
+            "max_tool_diameter",
+            "Maximum tool diameter",
+            machine.max_tool_diameter,
+        ),
+    ] {
+        check_positive(&mut issues, field, label, value);
+    }
+    if machine.min_rpm >= machine.max_rpm {
+        issues.push(Issue::error(
+            None,
+            "max_rpm",
+            "Maximum spindle speed must be higher than minimum spindle speed.",
+            "Set both spindle limits from the machine's operating range.",
+        ));
+    }
+    if let Some(travel) = machine.travel {
+        for (field, label, value) in [
+            ("travel.x", "X travel", travel.x),
+            ("travel.y", "Y travel", travel.y),
+            ("travel.z", "Z travel", travel.z),
+        ] {
+            check_positive(&mut issues, field, label, Some(value));
+        }
+    }
+    if let Some(changer) = &machine.tool_changer {
+        if changer.capacity == Some(0) {
+            issues.push(Issue::error(
+                None,
+                "tool_changer.capacity",
+                "Tool changer capacity must be at least one tool.",
+                "Enter the number of tool positions.",
+            ));
+        }
+        check_positive(
+            &mut issues,
+            "tool_changer.tool_change_time_s",
+            "Tool change time",
+            changer.tool_change_time_s,
+        );
+    }
+    for (field, label, value) in [
+        (
+            "spindle_taper",
+            "Spindle mounting interface",
+            machine.spindle_taper.as_deref(),
+        ),
+        ("controller", "Controller", machine.controller.as_deref()),
+        (
+            "default_post",
+            "Default post",
+            machine.default_post.as_deref(),
+        ),
+    ] {
+        if value.is_some_and(|value| value.trim().is_empty()) {
+            issues.push(Issue::error(
+                None,
+                field,
+                format!("{label} is blank."),
+                "Enter the machine setting or omit this optional field.",
+            ));
+        }
+    }
+    issues
+}
+
+fn check_positive(issues: &mut Vec<Issue>, field: &str, label: &str, value: Option<f64>) {
+    if value.is_some_and(|value| value <= 0.0 || !value.is_finite()) {
+        issues.push(Issue::error(
+            None,
+            field,
+            format!("{label} must be a finite number greater than zero."),
+            format!("Enter a positive value for {}.", label.to_ascii_lowercase()),
+        ));
+    }
+}
+
+/// Check a tool with its inline holder, if present.
+pub fn tool_fits_machine(tool: &Tool, machine: &Machine) -> Vec<Issue> {
+    tool_fits_machine_with_holder(tool, tool.inline_holder(), machine)
+}
+
+/// Check a tool with its resolved holder from the library.
+pub fn tool_fits_machine_with_holder(
+    tool: &Tool,
+    holder: Option<&Holder>,
+    machine: &Machine,
+) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let holder = holder.or_else(|| tool.inline_holder());
+    let id = Some(tool.id.as_str());
+    if let Some(spindle) = &machine.spindle_taper {
+        match holder.and_then(|holder| holder.spindle_taper.as_deref()) {
+            Some(taper) if taper_key(taper) != taper_key(spindle) => {
+                issues.push(Issue::error(
+                    id,
+                    "holder.spindle_taper",
+                    format!("The {taper} holder does not fit the machine's {spindle} spindle."),
+                    format!("Select a holder with a {spindle} mounting interface."),
+                ));
+            }
+            None => issues.push(Issue::warning(
+                id,
+                "holder.spindle_taper",
+                format!("The holder mounting interface is unknown for the {spindle} spindle."),
+                "Confirm the holder fits the spindle and record its mounting interface.",
+            )),
+            _ => {}
+        }
+    }
+
+    if let Some(limit) = machine.max_tool_length {
+        let assembly = if tool.stickout_is_estimate {
+            tool.gauge_length
+        } else {
+            tool.assembly_gauge_length(holder)
+        };
+        let length = assembly
+            .map(|length| (length, "assembled gauge length"))
+            .or_else(|| {
+                tool.geometry
+                    .overall_length
+                    .map(|length| (length, "tool overall length"))
+            })
+            .or_else(|| {
+                if tool.stickout_is_estimate {
+                    None
+                } else {
+                    tool.stickout.map(|length| (length, "tool stickout"))
+                }
+            });
+        match length {
+            Some((length, basis)) if length > limit => issues.push(Issue::error(
+                id,
+                "max_tool_length",
+                format!("The {basis} is {length:.3} mm and the machine allows up to {limit:.3} mm."),
+                "Use a shorter tool or verify the installed gauge length.",
+            )),
+            _ if assembly.is_none() => issues.push(Issue::warning(
+                id,
+                "max_tool_length",
+                "The installed gauge length is unknown.",
+                format!("Measure the assembled tool and confirm its gauge length is at most {limit:.3} mm."),
+            )),
+            _ => {}
+        }
+    }
+
+    if let Some(limit) = machine.max_tool_diameter {
+        let holder_diameters = holder
+            .into_iter()
+            .flat_map(|holder| &holder.segments)
+            .flat_map(|segment| [segment.lower_diameter, segment.upper_diameter]);
+        let diameter = [tool.geometry.diameter, tool.geometry.shank_diameter]
+            .into_iter()
+            .flatten()
+            .chain(holder_diameters)
+            .reduce(f64::max);
+        match diameter {
+            Some(diameter) if diameter > limit => issues.push(Issue::error(
+                id,
+                "max_tool_diameter",
+                format!("The tool or holder is {diameter:.3} mm wide and the machine allows up to {limit:.3} mm."),
+                "Select a narrower tool assembly.",
+            )),
+            _ if tool.geometry.diameter.is_none() => issues.push(Issue::warning(
+                id,
+                "max_tool_diameter",
+                "The cutter diameter is unknown.",
+                format!("Measure the cutter and confirm its diameter is at most {limit:.3} mm."),
+            )),
+            _ => {}
+        }
+    }
+
+    if let Some(max_rpm) = tool.max_rpm {
+        if max_rpm < machine.min_rpm {
+            issues.push(Issue::error(
+                id,
+                "max_rpm",
+                format!(
+                    "The tool is rated for at most {max_rpm} rpm and the machine starts at {min_rpm} rpm.",
+                    min_rpm = machine.min_rpm,
+                ),
+                "Select a tool rated for the spindle speed range or use a slower machine.",
+            ));
+        }
+    }
+    issues
+}
+
+fn taper_key(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != '-')
+        .map(|character| character.to_ascii_uppercase())
+        .collect()
+}

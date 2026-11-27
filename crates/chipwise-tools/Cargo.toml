@@ -1,0 +1,13 @@
+[package]
+name = "chipwise-tools"
+version = "0.1.0"
+edition = "2021"
+description = "Tool and machine libraries for Chipwise CAM"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml = "0.9"
+
+[dev-dependencies]
+chipwise-feeds = { path = "../chipwise-feeds" }

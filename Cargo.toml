@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/chipwise-feeds", "crates/chipwise-gcode"]
+members = ["crates/chipwise-feeds", "crates/chipwise-gcode", "crates/chipwise-tools"]
 resolver = "3"
 
 [workspace.dependencies]
