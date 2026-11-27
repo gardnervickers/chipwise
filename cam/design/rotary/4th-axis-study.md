@@ -232,3 +232,21 @@ Estimates are incremental engineer-weeks including focused fixtures and review. 
 5. Would cross-drilled flats, wrapped engraving or OD milling make the best first physical trial? What positional, depth and surface tolerance would make that coupon acceptable, and which fixtures or measurements can establish it?
 
 Proceed with the synthetic indexed shaft while hardware details are open. The decision to qualify a particular mill depends on its installed configuration, a controller-simulation run and separately agreed physical acceptance.
+
+## Answers from Gardner (2026-11-27) and the machine INI
+
+**Hardware (Gardner).** A small, unbranded rotary table is installed. It is servo-driven through a harmonic drive and can cut continuously, not just index. It currently carries a **vise**; a chuck can replace it. A tailstock is available but rarely used.
+
+**LinuxCNC config.** Read-only from the `mymill` checkout's `mymill.ini` (last changed 2026-10-01, same A-axis settings as `mymill-deploy`):
+- `trivkins coordinates=XYZA`, 4 joints, `ANGULAR_UNITS = degree`. A is joint 3.
+- `[AXIS_A]` and `[JOINT_3]`: `WRAPPED_ROTARY = 1`, limits ±999999 (effectively unlimited), `MAX_VELOCITY = 180` deg/s (10 800 deg/min), `MAX_ACCELERATION = 600` deg/s².
+- Step/dir stepgen, `STEP_SCALE = -111.111111` steps/deg (sign reversed in config), no home switch (`HOME_SEARCH_VEL = 0`), so A zero is wherever it is homed.
+
+**What this changes in the study:**
+- **Locking (§1, §6):** this is a servo hold with no separate brake or locking indexer, so index moves need no clamp or unclamp M-codes. Holding stiffness under cutting load is the servo's plus the harmonic drive's, which is a feeds limit rather than a post feature.
+- **Wrapping (§6):** with `WRAPPED_ROTARY = 1`, G90 A words are taken modulo 360 and LinuxCNC picks the shortest path. Continuous moves of more than half a turn, or a set direction of travel, need the unwrapped-word handling and readback tests in §6. Alternatively, switching to an unwrapped config would be a machine change for Gardner to make, not something CAM can do.
+- **Fixturing (§2, §5):** the first fixture is a **vise on the rotary**, not a chuck with bar stock. That means prismatic stock clamped off-centre from the axis, and vise jaws and body that rotate with the part and must be swept in collision checks. Phase 0–2 should model a vise-on-rotary fixture (axial extent, jaw height, opening, swing radius) alongside, or before, the chuck/bar case. The tailstock stays optional.
+- **Feeds (§7):** a small harmonic-drive table has limited rated torque and torsional stiffness. Indexed cuts far from the axis put tangential cutting force × radius onto the drive. Without a torque rating, the feeds engine should report this moment and let a configured limit cap engagement.
+- **Rates (§6, §7):** 10 800 deg/min caps inverse-time feeds. At r = 25 mm that is about 4 700 mm/min of surface travel, so the cap rarely binds for cutting but does for rapids, and acceleration matters for short wrapped segments.
+
+**Still open:** whether the table's axis is parallel to X (the `trivkins` A convention) or Y as mounted; which way the part turns for positive A, given the negative `STEP_SCALE`; how the centreline is located after remounting; the table's model, swing and rated torque; vise dimensions; and the first test part and its tolerances.
