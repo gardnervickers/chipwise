@@ -1,0 +1,169 @@
+import { allOps, button, check, choices, control, coolantModes, directions, field, fmt, h, hint, link, nameFor, note, section, tag, time, toolName } from './ui.js';
+
+function setting(path, label, value, options) {
+  return field(path.split('.').at(-1), label, value, { ...options, bind:`settings:${path}` });
+}
+function number(path, label, value, unit) {
+  return setting(path, label, value, { type:'number', unit });
+}
+const settingCheck = (path, label, value) => check(path.split('.').at(-1), label, value, `settings:${path}`);
+const wcs = choices(...Array.from({ length:6 }, (_,i) => `G${54+i}`), 'G59.1','G59.2','G59.3');
+const stocks = choices(['offset','Box: offset from part'],['box','Box: fixed size'],['cylinder','Cylinder'],['body','From STEP body']);
+
+export function stockSize(job) {
+  const stock = job.settings.stock || {};
+  const size = job.file.size || [0,0,0];
+  if (stock.mode === 'box') return stock.size || size;
+  if (stock.mode === 'cylinder') return [stock.diameter ?? size[0],stock.diameter ?? size[0],stock.height ?? size[2]];
+  if (stock.mode === 'body') return size;
+  const side = stock.sides ?? 0;
+  const per = stock.perSide || {};
+  return [size[0]+(per.minX ?? side)+(per.maxX ?? side), size[1]+(per.minY ?? side)+(per.maxY ?? side), size[2]+(stock.top ?? 0)+(stock.bottom ?? 0)];
+}
+
+function materialGroups(s) {
+  const groups = new Map();
+  const query = s.materialSearch.toLowerCase().trim();
+  for (const entry of s.materials) {
+    const category = entry.group || 'Other';
+    if (entry.id !== s.job.settings.material && !`${entry.name} ${entry.id} ${category}`.toLowerCase().includes(query)) continue;
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push([entry.id,entry.name]);
+  }
+  return [...groups].map(([label, options]) => ({ label, options }));
+}
+
+function fixtureInputs(item, ops) {
+  const dimensions = [
+    ['center.0','centre X',item.center[0]], ['center.1','centre Y',item.center[1]],
+    ['size.0','size X',item.size[0]], ['size.1','size Y',item.size[1]],
+  ];
+  const cells = dimensions.map(([path, label, value]) =>
+    `<td>${control(`${item.id}-${path}`,`${item.id} ${label}`,value,{ type:'number', unit:'mm', bind:`fixture:${item.id}:${path}` })}</td>`).join('');
+  const optionalHeight = item.kind !== 'keepout' && item.zMin == null;
+  return `<tr><th scope="row"><strong>${h(item.id)}</strong> ${h(item.name || (item.kind === 'keepout' ? 'Keep-out' : 'Clamp'))}</th>${cells}
+    <td>${optionalHeight ? control(`${item.id}-height`,`${item.id} height`,item.height,{ type:'number', unit:'mm',bind:`fixture:${item.id}:height` }) : item.zMin == null ? 'All' : h(`${item.zMin}–${item.zMax}`)}</td>
+    <td>${button('Delete','delete-fixture',{ name:`Delete ${item.id}`, value:item.id, style:'small danger' })}</td></tr>
+    <tr><td colspan="7"><details id="fixture-${h(item.id)}"><summary>${h(item.id)} fixture options · ${item.appliesTo === 'all' || !item.appliesTo ? 'All ops' : 'Chosen ops'}</summary>
+      ${field(`${item.id}-name`,'Name',item.name ?? item.id,{ bind:`fixture:${item.id}:name` })}
+      ${field(`${item.id}-applies`,'Applies to',Array.isArray(item.appliesTo) ? 'chosen' : 'all',{
+        options:choices(['all','All ops'],['chosen','Chosen ops']), bind:`fixture-applies:${item.id}`,
+      })}
+      ${Array.isArray(item.appliesTo) ? ops.map((op) => check(`${item.id}-${op.id}`,`Apply ${item.id} to op ${op.n} ${op.name}`,item.appliesTo.includes(op.id),`fixture-op:${item.id}:${op.id}`)).join('') : ''}
+      ${item.kind === 'keepout' ? [
+        field(`${item.id}-depth`,'Depth',item.zMin == null && item.zMax == null ? 'all' : 'range',{
+          options:choices(['all','All'],['range','Custom Z range']), bind:`fixture-depth:${item.id}`,
+        }),
+        ...['zMin','zMax'].map((key) => field(`${item.id}-${key}`,key === 'zMin' ? 'Minimum Z' : 'Maximum Z',item[key],{
+          type:'number', unit:'mm', bind:`fixture:${item.id}:${key}`,
+        })),
+      ].join('') : ''}
+    </details></td></tr>`;
+}
+
+export function setupPanel(s) {
+  const { job } = s;
+  const { settings, fixtures } = job;
+  const { machine = {}, origin = {}, stock = {}, prefs = {}, tools = {} } = settings;
+  const profile = s.machines.find((item) => item.id === machine.profileId) || {};
+  const vise = fixtures?.vise || {};
+  const items = fixtures?.items || [];
+  const size = stockSize(job);
+  const overrides = allOps(job).reduce((count, op) => count + Object.values(op.params || {}).filter((p) => p?.source === 'override').length, 0);
+  const changed = s.materialChange;
+  const noTools = allOps(job).filter((op) => op.status === 'noTool');
+  const material = section('Material',
+    field('material-search','Find material',s.materialSearch,{ bind:'ui:materialSearch' }) +
+    setting('material','Material',settings.material,{ options:materialGroups(s) }) +
+    (changed ? `<div class="note warn">Changed from ${h(changed.before)}. ${h(changed.opsRecalculated ?? 0)} operations recalculated.
+      ${changed.coolant ? `Recommended coolant: ${h(changed.coolant)}. ` : ''}
+      ${changed.cycleTime ? `Cycle time ${time(changed.cycleTime.before)} → ${time(changed.cycleTime.after)}. ` : ''}
+      ${link('Undo','undo')}</div>` : '') +
+    (overrides ? `<p>${overrides} overrides kept. ${link('Reset them','reset-job')}</p>` : '') +
+    settingCheck('tools.shortestStickout','Use the shortest tool stickout that reaches',tools.shortestStickout !== false),{id:'setup-material'});
+  const machines = section('Machine & post',
+    field('machine','Machine',machine.profileId,{ options:s.machines.map((m) => [m.id,m.name]), bind:'machine-profile' }) +
+    [['powerKw','Spindle power','kW'],['rpmMin','RPM range minimum','rpm'],['rpmMax','RPM range maximum','rpm'],['maxFeed','Max feed','mm/min'],
+      ['rapid','Rapid','mm/min'],['travelX','Travel X','mm'],['travelY','Travel Y','mm'],['travelZ','Travel Z','mm'],['toolSlots','Tool changer slots','slots']]
+      .map(([key, label, unit]) => number(`machine.${key}`,label,machine[key] ?? profile[key],unit)).join('') +
+    settingCheck('machine.rigidTap','Rigid tapping',machine.rigidTap ?? profile.rigidTap) +
+    field('post-processor','Postprocessor',settings.post,{ options:s.posts.map((post) => [post.id,post.name]), bind:'settings:post' }) +
+    `<p class="actions">${link('Manage machines…','machines')} ${link('Save as machine','save-machine')}</p>` +
+    hint('Profile changes apply to this job.'),{id:'setup-machine'});
+  const stockPanel = section('Stock',
+    setting('stock.mode','Stock shape',stock.mode ?? 'offset',{ options:stocks }) +
+    ((stock.mode ?? 'offset') === 'offset' ? [
+      number('stock.sides','Sides (X, Y)',stock.sides ?? 0,'mm'),
+      number('stock.top','Top +Z',stock.top ?? 0,'mm'),
+      number('stock.bottom','Bottom −Z',stock.bottom ?? 0,'mm'),
+      `<details id="stock-per-side"><summary>Per side…</summary>${[['minX','−X'],['maxX','+X'],['minY','−Y'],['maxY','+Y']].map(([key,label]) =>
+        number(`stock.perSide.${key}`,label,stock.perSide?.[key] ?? stock.sides ?? 0,'mm')).join('')}</details>`,
+    ].join('') : stock.mode === 'box' ? ['X','Y','Z'].map((axis,i) => field(`stock-size-${i}`,`Stock size ${axis}`,size[i],{
+      type:'number',unit:'mm',bind:`stock-size:${i}`,
+    })).join('') : stock.mode === 'cylinder' ? number('stock.diameter','Diameter',size[0],'mm') + number('stock.height','Height',size[2],'mm') : '') +
+    hint(`${size.map((n) => Number(n.toFixed(2))).join(' × ')} mm.${(stock.mode ?? 'offset') === 'offset' ? ` Facing removes ${stock.top ?? 0} mm top. Contour clears ${stock.sides ?? 0} mm sides.` : ''}`),{id:'setup-stock'});
+  const workOffset = section('Work offset & origin',
+    setting('wcs','Work offset',settings.wcs || 'G54',{ options:wcs }) +
+    ['x','y','z'].map((axis) => {
+      const values = axis === 'z' ? choices(['stockTop','Stock top'],['partTop','Part top'],['bottom','Bottom']) :
+        choices(['min',`Min ${axis.toUpperCase()}`],['center','Center'],['max',`Max ${axis.toUpperCase()}`]);
+      return field(`origin-${axis}`,`Origin ${axis.toUpperCase()}`,origin[axis] || (axis === 'z' ? 'stockTop' : 'center'),{
+        options:values, bind:`origin:${axis}`, disabled:Boolean(origin.custom),
+      });
+    }).join('') +
+    check('custom-origin','Custom origin', Boolean(origin.custom),'custom-origin') +
+    (origin.custom ? ['X','Y','Z'].map((axis, i) => field(`custom-origin-${i}`,`Custom origin ${axis}`,origin.custom[i],{type:'number',unit:'mm',bind:`custom-origin:${i}`})).join('') : '') +
+    hint('Origin referenced to stock unless Part top is selected.'),{id:'setup-origin'});
+  const coolant = section('Coolant',
+    setting('coolant','Coolant',settings.coolant,{options:coolantModes}) +
+    hint(settings.coolant === 'air' || settings.coolant === 'off' ? 'Feeds use dry-cutting factors.' : 'Coolant applies to all operations using the job setting.'),{id:'setup-coolant'});
+  const preferences = section('Machining preferences',
+    setting('prefs.pocketRoughing','Pocket roughing',prefs.pocketRoughing ?? 'adaptive',{options:choices(['adaptive','Adaptive'],['offset','Offset'],['zigzag','Zig-zag'])}) +
+    number('prefs.maxEngagementPct','Max engagement',prefs.maxEngagementPct,'%') +
+    number('prefs.finishAllowance','Finish allowance',prefs.finishAllowance,'mm') +
+    setting('prefs.cutDirection','Cut direction',prefs.cutDirection ?? 'climb',{options:directions}) +
+    settingCheck('prefs.autoChamfer','Suggest deburr chamfers on all edges',prefs.autoChamfer) +
+    settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish),{id:'setup-prefs'});
+  const fixturesPanel = section('Fixtures & keep-out',
+    field('vise-grip','Vise grip depth',vise.gripDepth,{type:'number',unit:'mm',bind:'vise:gripDepth'}) +
+    field('vise-width','Vise jaws',vise.jawWidth,{type:'number',unit:'mm',bind:'vise:jawWidth'}) +
+    field('vise-axis','Vise jaw axis',vise.axis || 'X',{options:choices('X','Y'),bind:'vise:axis'}) +
+    (vise.gripDepth == null ? '' : note(`Lowest allowed cut on sides: Z ${fmt(Number((vise.gripDepth-size[2]).toFixed(2)), ' mm')} relative to stock top.`)) +
+    `<div class="table-scroll"><table class="t"><thead><tr>${['Name','Ctr X','Ctr Y','Size X','Size Y','Height','Delete'].map((cell) => `<th scope="col">${cell}</th>`).join('')}</tr></thead>
+    <tbody>${items.map((item) => fixtureInputs(item,allOps(job))).join('')}</tbody></table></div>
+    <p class="actions">${button('+ Clamp','clamp')} ${button('+ Keep-out box','keepout')} ${button('+ Keep-out at part corner…','corner')} ${button(s.drawing ? 'Cancel drawing' : 'Draw in view','draw')}</p>` +
+    hint('Coordinates use the job origin and part axes. Type dimensions in the table or draw in Top view.'),{id:'setup-fixtures',extra:`<span class="r">${items.length + Number(Boolean(fixtures?.vise))} items</span>`});
+  const toolsPanel = section('Tools available',
+    settingCheck('tools.restrict','Use only checked tools (machine carousel)',tools.restrict) +
+    field('tool-search','Search tools',s.toolSearch,{bind:'ui:toolSearch'}) +
+    `<div class="tool-list">${s.tools.filter((tool) => toolName(tool).toLowerCase().includes(s.toolSearch.toLowerCase())).map((tool) =>
+      check(`allowed-${tool.id}`,toolName(tool),(tools.allowed ?? s.tools.map(({id}) => id)).includes(tool.id),`allow-tool:${tool.id}`)).join('') || hint('No matching tools.')}</div>` +
+    number('tools.maxStickout','Max stickout',tools.maxStickout,'mm') +
+    (noTools.length ? `<div class="note warn">${tag('No tool','warn')} ${h(noTools.map((op) => `Op ${op.n}`).join(', '))} ${link('Show ops','op',{value:noTools[0].id})}</div>` : '') +
+    link('Tool library…','tools'),{id:'setup-tools'});
+  return `<header class="phead"><h2>Job setup</h2><span class="sub">Changes re-plan and verify automatically</span><span class="spacer"></span>${button('Close (Esc)','close-setup')}</header>
+    <div class="pbody"><div class="grid2"><div class="col">${material}${machines}${stockPanel}${workOffset}</div><div class="col">${coolant}${preferences}${fixturesPanel}${toolsPanel}</div></div></div>`;
+}
+
+export function jobSettings(s) {
+  const {settings, fixtures} = s.job;
+  const origin = settings.origin || {};
+  return [
+    ['Material',nameFor(s.materials,settings.material),'Change','material'],
+    ['Machine',nameFor(s.machines,settings.machine?.profileId),'Change','machine'],
+    ['Post',nameFor(s.posts,settings.post),'Change','machine'],
+    ['Stock',stockSize(s.job).map((n) => Number(n.toFixed(2))).join(' × '),'Edit','stock'],
+    ['Offset',`${settings.wcs || 'G54'} · ${origin.custom ? 'custom' : `${origin.x || 'center'}/${origin.y || 'center'} · ${origin.z === 'bottom' ? 'bottom' : origin.z === 'partTop' ? 'part top' : 'stock top'}`}`,'Edit','origin'],
+    ['Coolant',nameFor(coolantModes.map(([id,name]) => ({id,name})),settings.coolant),'Change','coolant'],
+    ['Fixtures',[fixtures?.vise && 'Vise',...fixtures?.items?.length ? [`${fixtures.items.length} item${fixtures.items.length === 1 ? '' : 's'}`] : []].filter(Boolean).join(', ') || 'None','Edit','fixtures'],
+    ['Tools',settings.tools?.restrict ? `Carousel only (${settings.tools.allowed?.length ?? 0})` : `Full library (${s.tools.length})`,'Limit','tools'],
+  ];
+}
+
+export function keepoutDialog() {
+  return field('corner','Part corner','min-min',{ options:choices(['min-min','−X−Y'],['max-min','+X−Y'],['min-max','−X+Y'],['max-max','+X+Y']) }) +
+    field('corner-x','Size X',20,{type:'number',unit:'mm',min:.01,extra:'required'}) +
+    field('corner-y','Size Y',20,{type:'number',unit:'mm',min:.01,extra:'required'}) +
+    field('corner-depth-mode','Depth','all',{options:choices(['all','All'],['value','Value']),bind:'corner-depth'}) +
+    `<div id="corner-depth-fields" hidden>${field('corner-depth','Depth from part top',5,{type:'number',unit:'mm',min:.01})}</div>`;
+}
