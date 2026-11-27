@@ -175,8 +175,15 @@ impl Tool {
     pub fn assembly_gauge_length(&self, holder: Option<&Holder>) -> Option<f64> {
         self.gauge_length.or_else(|| {
             let holder = holder.or_else(|| self.inline_holder())?;
-            Some(positive(holder.gauge_length?)? + positive(self.stickout?)?)
+            Some(positive(holder.gauge_length?)? + self.measured_stickout()?)
         })
+    }
+
+    pub(crate) fn measured_stickout(&self) -> Option<f64> {
+        if self.stickout_is_estimate {
+            return None;
+        }
+        positive(self.stickout?)
     }
 }
 

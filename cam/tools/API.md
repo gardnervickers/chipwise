@@ -66,7 +66,7 @@ Feature JSON has a `kind` tag and the fields below. Lengths are in millimeters, 
 
 | Kind | Required fields | Compatibility rule |
 | --- | --- | --- |
-| `hole` | `diameter`, `depth`, `through` (boolean), optional `thread: {"size":"M6","pitch":1}` | Plain holes match drill diameter within 0.05 mm. Through depth adds the drill point projection. A threaded hole uses nominal finished diameter. Taps match that diameter, size and pitch. Thread mills need a suitable cutter diameter, size or supported pitch range, and body clearance. Fixed pitch tolerance is 0.01 mm. |
+| `hole` | `diameter`, `depth`, `through` (boolean), optional `thread: {"size":"M6","pitch":1}` | Plain holes match drill diameter within 0.05 mm. Plain blind depth is measured to the point. Plain through depth measures the full-diameter wall and adds the drill point projection. A threaded hole uses nominal finished diameter. Taps match that diameter, size and pitch. Thread mills need a suitable cutter diameter, size or supported pitch range, and body clearance. Fixed pitch tolerance is 0.01 mm. |
 | `pocket` | `min_corner_radius`, `depth`, `floor_width` | Cutter fits within twice the corner radius and the floor width. Reach accounts for cutter body and holder clearance in a centered opening. |
 | `slot` | `width`, `depth` | Cutter and assembly fit the modeled slot opening. |
 | `shoulder` | `depth`, `wall_height` | Exposed cutting edge covers the wall height. Reach covers the larger of depth and wall height. |
@@ -82,4 +82,4 @@ A candidate contains `tool_id`, `score`, `reasons` (plain-English strings), and 
 
 Profiles retain feeds keys `name`, `description`, `min_rpm`, `max_rpm`, `peak_torque_rpm`, `max_feed_mm_min`, `spindle_power_kw`, `power_scale`, `torque_scale`, `surface_speed_scale`, and `chipload_scale`. Optional CAM keys are `travel: {x, y, z}` in mm, `max_rapid_mm_min`, `tool_changer: {kind, capacity, tool_change_time_s}`, `spindle_taper`, `max_tool_length`, `max_tool_diameter`, `coolant`, `controller`, `default_post`, and `work_offsets` (an array of strings such as `G54`). Changer kinds are `manual`, `carousel`, `umbrella`, `atc_arm`, and `rack`.
 
-The existing feeds loaders accept these extra fields in the same YAML file. Machine fit uses holder taper when known, assembly gauge length and maximum tool or holder diameter, and the overlap of machine and tool spindle speeds. An explicit query `min_rpm` further constrains that overlap. Unknown assembly dimensions and taper can produce warnings.
+The existing feeds loaders accept these extra fields in the same YAML file. Machine fit uses holder taper when known, assembly gauge length and maximum tool or holder diameter, and the overlap of machine and tool spindle speeds. An explicit query `min_rpm` further constrains that overlap. Measured stickout also bounds the installed length from below. Unknown assembly dimensions and taper can produce warnings.

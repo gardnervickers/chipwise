@@ -349,12 +349,7 @@ pub fn export_linuxcnc(library: &Library) -> Result<String> {
             }
             write!(table, " D{diameter}").expect("writing to a string cannot fail");
         }
-        let gauge_length = tool.gauge_length.or_else(|| {
-            if tool.stickout_is_estimate {
-                return None;
-            }
-            tool.assembly_gauge_length(library.holder_for(tool))
-        });
+        let gauge_length = tool.assembly_gauge_length(library.holder_for(tool));
         if let Some(length) = gauge_length {
             if !length.is_finite() || length <= 0.0 {
                 return Err(Error::Invalid(format!(

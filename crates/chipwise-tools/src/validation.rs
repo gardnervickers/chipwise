@@ -305,6 +305,15 @@ fn validate_tool(tool: &Tool) -> Vec<Issue> {
             "Check the overall length and the installed length below the holder.",
         ));
     }
+    if matches!((tool.gauge_length, tool.measured_stickout()), (Some(gauge), Some(stickout)) if gauge < stickout)
+    {
+        issues.push(Issue::error(
+            id,
+            "gauge_length",
+            "The assembly gauge length is shorter than the measured stickout.",
+            "Check the two lengths on the installed assembly.",
+        ));
+    }
     if matches!((geometry.flute_length, geometry.overall_length), (Some(flutes), Some(overall)) if flutes > overall)
     {
         issues.push(Issue::error(
