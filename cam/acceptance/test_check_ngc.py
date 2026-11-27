@@ -1,0 +1,384 @@
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
+
+
+CHECKER = Path(__file__).with_name("check_ngc.py").resolve()
+PROGRAM = """\
+N10 G21 G90 G17 G55 G94
+N20 T1 M6 (6 mm 2-flute flat endmill)
+N30 G0 Z5
+N40 X0 Y0
+N50 Z0
+N60 S12000 M3 M7
+N70 G1 X12 F120
+N80 M5 M9
+N90 M30
+"""
+
+
+def run_checker(tmp_path, challenge, *programs, options=()):
+    paths = []
+    for index, program in enumerate(programs):
+        path = tmp_path / f"trial-{index}.ngc"
+        path.write_text(dedent(program), encoding="utf-8")
+        paths.append(path)
+
+    completed = subprocess.run(
+        [sys.executable, CHECKER, *paths, "--challenge", challenge,
+         "--part", "bracket", "--json", *options],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.stdout, completed.stderr
+    return completed.returncode, json.loads(completed.stdout)
+
+
+def get_check(report, check_id, file_index=0):
+    return next(check for check in report["results"][file_index]["checks"]
+                if check["id"] == check_id)
+
+
+def test_cli_passes_from_other_cwd_and_reports_modal_stats(tmp_path):
+    code, report = run_checker(tmp_path, "no-coolant", PROGRAM)
+
+    assert code == 0
+    assert report["verdict"] == "PASS"
+    result, = report["results"]
+    assert Path(result["file"]).name == "trial-0.ngc"
+    assert result["verdict"] == "PASS"
+    assert get_check(report, "no-coolant")["status"] == "PASS"
+    assert 6 in get_check(report, "no-coolant")["lines"]
+    assert result["stats"]["tools"] == [1]
+    assert result["stats"]["max_spindle_rpm"] == 12000
+    assert result["stats"]["max_feed_mm_min"] == 120
+    assert result["stats"]["estimated_cut_seconds"] == pytest.approx(6)
+
+
+def test_default_output_prints_verdict_and_line_evidence(tmp_path):
+    path = tmp_path / "flood.ngc"
+    path.write_text(PROGRAM.replace("M7", "M8"), encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, CHECKER, path, "--challenge", "no-coolant", "--part", "bracket"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 1
+    assert "FAIL" in completed.stdout
+    assert "no-coolant" in completed.stdout
+    assert "line" in completed.stdout.lower()
+
+
+def test_invalid_stock_is_a_cli_failure_not_manual(tmp_path):
+    completed = subprocess.run(
+        [sys.executable, CHECKER, "trial.ngc", "--challenge", "clamps", "--part", "bracket",
+         "--stock", "0,0,0,0,1,1"],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+
+    assert completed.returncode == 1
+    assert "min < max" in completed.stderr
+
+
+@pytest.mark.parametrize("coolant", ["", "M8", "M7 M8"])
+def test_air_only_requires_m7_and_rejects_m8(tmp_path, coolant):
+    code, report = run_checker(tmp_path, "no-coolant", PROGRAM.replace("M7", coolant))
+
+    assert code == 1
+    check = get_check(report, "no-coolant")
+    assert check["status"] == "FAIL"
+    if "M8" in coolant:
+        assert 6 in check["lines"]
+
+
+@pytest.mark.parametrize("speed, expected", [(5999, 1), (6000, 0), (24000, 0), (24001, 1)])
+def test_spindle_range_is_inclusive(tmp_path, speed, expected):
+    code, report = run_checker(tmp_path, "low-hp", PROGRAM.replace("S12000", f"S{speed}"))
+
+    assert code == expected
+    assert get_check(report, "low-hp")["status"] == ("PASS" if expected == 0 else "FAIL")
+    assert 6 in get_check(report, "low-hp")["lines"]
+
+
+def test_work_offset_on_every_move_and_batch_failure_precedence(tmp_path):
+    code, report = run_checker(tmp_path, "wcs-g55", PROGRAM,
+                               PROGRAM.replace("G1 X12", "G54 G1 X12"))
+
+    assert code == 1
+    assert report["verdict"] == "FAIL"
+    assert [result["verdict"] for result in report["results"]] == ["PASS", "FAIL"]
+    assert 7 in get_check(report, "wcs-g55", file_index=1)["lines"]
+
+
+def test_machine_move_is_not_a_g55_work_move(tmp_path):
+    code, report = run_checker(tmp_path, "wcs-g55", PROGRAM.replace("M5 M9", "G53 G0 Z25"))
+
+    assert code == 1
+    assert 8 in get_check(report, "wcs-g55")["lines"]
+    assert 8 in get_check(report, "machine-moves")["lines"]
+
+
+@pytest.mark.parametrize(
+    "description, expected_code, status",
+    [
+        ("6 mm 2-flute flat endmill", 0, "PASS"),
+        ("Ø6 2FL flat endmill", 0, "PASS"),
+        ("8 mm 2-flute flat endmill", 1, "FAIL"),
+        ("6 mm 3-flute flat endmill", 1, "FAIL"),
+        ("6 mm flat endmill", 2, "MANUAL"),
+    ],
+)
+def test_tool_limit_uses_loaded_tool_metadata(tmp_path, description, expected_code, status):
+    program = PROGRAM.replace("6 mm 2-flute flat endmill", description)
+    code, report = run_checker(tmp_path, "tool-limit", program)
+
+    assert code == expected_code
+    assert get_check(report, "tool-limit")["status"] == status
+
+
+def test_tool_table_supplies_missing_metadata(tmp_path):
+    table = tmp_path / "trial-tools.tbl"
+    table.write_text("T1 P1 D6 ; 2-flute flat endmill\n", encoding="utf-8")
+    program = PROGRAM.replace(" (6 mm 2-flute flat endmill)", "")
+    code, report = run_checker(tmp_path, "tool-limit", program,
+                               options=("--tool-table", str(table)))
+
+    assert code == 0
+    assert get_check(report, "tool-limit")["status"] == "PASS"
+
+
+@pytest.mark.parametrize("motion, centre, expected", [("G3", "I25 J0", 1), ("G2", "I25 J0", 0),
+                                                      ("G3", "R25", 1)])
+def test_corner_keepout_detects_arc_crossing_between_endpoints(tmp_path, motion, centre, expected):
+    code, report = run_checker(tmp_path, "exclude-region", f"""\
+        G21 G17 G90 G91.1
+        T1 M6
+        G0 Z5
+        X-60 Y-15
+        M3 S12000
+        G1 Z-2 F120
+        {motion} X-35 Y-40 {centre}
+        G0 Z5
+        M30
+    """)
+
+    assert code == expected
+    check = get_check(report, "exclude-region")
+    assert check["status"] == ("PASS" if expected == 0 else "FAIL")
+    if expected:
+        assert 7 in check["lines"]
+
+
+def test_stock_override_changes_clamp_check_for_rapid_between_endpoints(tmp_path):
+    program = """\
+        G21 G90
+        G0 Z25
+        X-20 Y-10
+        Z10
+        X20
+        M30
+    """
+    default_code, default = run_checker(tmp_path, "clamps", program)
+    custom_code, custom = run_checker(tmp_path, "clamps", program,
+                                      options=("--stock", "-30,-10,-5,30,10,0"))
+
+    assert default_code == 0
+    assert get_check(default, "clamps")["status"] == "PASS"
+    assert custom_code == 1
+    assert 5 in get_check(custom, "clamps")["lines"]
+
+
+def test_unknown_starting_xy_requires_review_of_rapid_at_clamp_height(tmp_path):
+    code, report = run_checker(tmp_path, "clamps", """\
+        G21 G90
+        G0 Z10
+        X25 Y-40
+        M30
+    """)
+
+    assert code == 2
+    assert get_check(report, "clamps")["lines"] == [3]
+
+
+def test_inch_output_uses_modal_feed_and_incremental_motion(tmp_path):
+    code, report = run_checker(tmp_path, "inch-output", """\
+        G20
+        G90 G17
+        G0 X0 Y0 Z0
+        S6000 M3
+        G91 G1 X0.5 F2
+        X0.5
+        M2
+    """)
+
+    assert code == 0
+    assert get_check(report, "inch-output")["status"] == "PASS"
+    stats = report["results"][0]["stats"]
+    assert stats["max_feed_mm_min"] == pytest.approx(50.8)
+    assert stats["estimated_cut_seconds"] == pytest.approx(30)
+
+
+@pytest.mark.parametrize(
+    "plane, start, arc",
+    [
+        ("G18", "X10 Y0 Z0", "G2 X0 Z10 I-10 K0"),
+        ("G19", "X0 Y10 Z0", "G3 Y0 Z10 J-10 K0"),
+    ],
+)
+def test_vertical_plane_arc_lengths(tmp_path, plane, start, arc):
+    code, report = run_checker(tmp_path, "no-coolant", f"""\
+        G21 G90 {plane}
+        G0 {start}
+        M3 M7 S12000
+        {arc} F60
+        M30
+    """)
+
+    assert code == 0
+    assert report["results"][0]["stats"]["estimated_cut_seconds"] == pytest.approx(
+        5 * math.pi, rel=0.001)
+
+
+def test_canned_cycle_is_modal_and_checks_spindle_on_following_hole(tmp_path):
+    code, report = run_checker(tmp_path, "low-hp", """\
+        G21 G90 G17 G99
+        G0 X0 Y0 Z5
+        M3 S12000
+        G81 X10 Y0 Z-2 R1 F120
+        M5
+        X20
+        G80
+        M30
+    """)
+
+    assert code == 1
+    check = get_check(report, "spindle")
+    assert check["status"] == "FAIL"
+    assert 6 in check["lines"]
+    assert 4 not in check["lines"]
+
+
+def test_manual_challenge_and_parse_failure_precedence(tmp_path):
+    manual_code, manual = run_checker(tmp_path, "adaptive", PROGRAM)
+    failed_code, failed = run_checker(tmp_path, "adaptive", PROGRAM,
+                                      PROGRAM.replace("G1 X12 F120", "G1 X12 F120 Q99"))
+
+    assert manual_code == 2
+    assert manual["verdict"] == "MANUAL"
+    assert get_check(manual, "adaptive")["status"] == "MANUAL"
+    assert failed_code == 1
+    assert failed["verdict"] == "FAIL"
+    assert 7 in get_check(failed, "parse", file_index=1)["lines"]
+
+
+@pytest.mark.parametrize("dwell, expected, status", [(0, 2, "MANUAL"), (0.5, 1, "FAIL")])
+def test_delrin_positive_dwell_fails(tmp_path, dwell, expected, status):
+    program = PROGRAM.replace("N80 M5 M9", f"N80 G4 P{dwell}\nM5 M9")
+    code, report = run_checker(tmp_path, "material-delrin", program)
+
+    assert code == expected
+    assert get_check(report, "material-delrin")["status"] == status
+    if dwell:
+        assert 8 in get_check(report, "material-delrin")["lines"]
+
+
+def test_generic_checks_report_missing_units_end_and_spindle(tmp_path):
+    code, report = run_checker(tmp_path, "adaptive", "G0 X0 Y0 Z5\nG1 Z-1 F120\n")
+
+    assert code == 1
+    for check_id in ("units", "program-end", "spindle"):
+        assert get_check(report, check_id)["status"] == "FAIL"
+
+
+def test_rapid_through_stock_warns_without_changing_pass_verdict(tmp_path):
+    program = PROGRAM.replace("N80 M5 M9", "N80 G0 X10 Z-1")
+    code, report = run_checker(tmp_path, "no-coolant", program)
+
+    assert code == 0
+    check = get_check(report, "rapid-clearance")
+    assert check["severity"] == "warning"
+    assert 8 in check["lines"]
+
+
+@pytest.mark.parametrize("depth, expected", [(-18, 0), (-22, 1)])
+def test_vise_clearance_uses_stock_bottom_plus_grip_height(tmp_path, depth, expected):
+    code, report = run_checker(tmp_path, "vise-low-grip", f"""\
+        G21 G90
+        G0 X0 Y0 Z5
+        M3 S12000
+        G1 Z{depth} F120
+        Y-41
+        G0 Z5
+        M30
+    """)
+
+    assert code == expected
+    check = get_check(report, "vise-low-grip")
+    assert check["status"] == ("PASS" if expected == 0 else "FAIL")
+    if expected:
+        assert 5 in check["lines"]
+
+
+def test_chamfer_tool_must_be_used_for_feed_motion(tmp_path):
+    chamfer = PROGRAM.replace("6 mm 2-flute flat endmill", "90 deg chamfer mill")
+    unused_chamfer = PROGRAM.replace("N20 T1", "T2 M6 (90 deg chamfer mill)\nN20 T1")
+    code, report = run_checker(tmp_path, "chamfers", chamfer, unused_chamfer)
+
+    assert code == 1
+    assert get_check(report, "chamfers")["status"] == "PASS"
+    assert get_check(report, "chamfers", file_index=1)["status"] == "FAIL"
+
+
+def test_fusion_chamfer_comment_uses_half_angle(tmp_path):
+    program = "(T1 D=6 CR=0 TAPER=45deg - ZMIN=-0.5 - chamfer mill)\n" + PROGRAM.replace(
+        " (6 mm 2-flute flat endmill)", ""
+    )
+
+    code, report = run_checker(tmp_path, "chamfers", program)
+
+    assert code == 0
+    assert get_check(report, "chamfers")["status"] == "PASS"
+
+
+@pytest.mark.parametrize("last_tab_z, expected, status", [(-24, 0, "PASS"), (-23, 2, "MANUAL")])
+def test_four_raised_segments_in_final_profile_are_holding_tabs(tmp_path, last_tab_z, expected, status):
+    code, report = run_checker(tmp_path, "tabs", f"""\
+        G21 G90
+        G0 X-60 Y-40 Z5
+        M3 S12000
+        G1 Z-25 F120
+        X-10
+        Z-24
+        X-7
+        Z-25
+        X60
+        Y-10
+        Z-24
+        Y-7
+        Z-25
+        Y40
+        X10
+        Z-24
+        X7
+        Z-25
+        X-60
+        Y10
+        Z{last_tab_z}
+        Y7
+        Z-25
+        Y-40
+        M30
+    """)
+
+    assert code == expected
+    assert get_check(report, "tabs")["status"] == status
