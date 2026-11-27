@@ -1,0 +1,564 @@
+{
+  "stem": "bracket",
+  "file": "bracket.step",
+  "part_size": "120.0 × 80.0 × 25.0 mm",
+  "programs": "—",
+  "rev": "1",
+  "sha": "118a…bbaf",
+  "generated_at": "2026-11-27 14:02",
+  "status": {
+    "class": "ok",
+    "label": "READY TO RUN",
+    "sentences": [
+      "Native post checked 2938 motion blocks.",
+      "2 notes and 0 accepted items below."
+    ]
+  },
+  "facts": [
+    {
+      "label": "Material",
+      "value": "aluminum",
+      "detail": ""
+    },
+    {
+      "label": "Machine",
+      "value": "generic-vmc-linuxcnc",
+      "detail": ""
+    },
+    {
+      "label": "Post",
+      "value": "LinuxCNC",
+      "detail": ".ngc"
+    },
+    {
+      "label": "Coolant",
+      "value": "Off (M9)",
+      "detail": ""
+    },
+    {
+      "label": "Stock",
+      "value": "124 × 84 × 27 mm",
+      "detail": "part +2 sides, +1 top, +1 bottom mm"
+    },
+    {
+      "label": "Stock blank",
+      "value": "—",
+      "detail": "check: ≥ 124 × 84 × 27 mm"
+    },
+    {
+      "label": "Cycle time",
+      "value": "10:57",
+      "detail": "incl. 6 tool changes × 8 s"
+    },
+    {
+      "label": "Tools",
+      "value": "5 tools",
+      "detail": "T7 T16 T19 T22 T31"
+    }
+  ],
+  "tools": [
+    {
+      "tool": "T7",
+      "description": "12 mm 3-flute flat end mill",
+      "diameter": "—",
+      "flute_length": "—",
+      "stickout": "47.0",
+      "holder": "—",
+      "used_in": "1: 2 6 7",
+      "note": ""
+    },
+    {
+      "tool": "T16",
+      "description": "4.2 mm twist drill",
+      "diameter": "—",
+      "flute_length": "—",
+      "stickout": "34.0",
+      "holder": "—",
+      "used_in": "1: 3",
+      "note": ""
+    },
+    {
+      "tool": "T19",
+      "description": "6 mm twist drill",
+      "diameter": "—",
+      "flute_length": "—",
+      "stickout": "55.0",
+      "holder": "—",
+      "used_in": "1: 4",
+      "note": ""
+    },
+    {
+      "tool": "T22",
+      "description": "9 mm twist drill",
+      "diameter": "—",
+      "flute_length": "—",
+      "stickout": "54.0",
+      "holder": "—",
+      "used_in": "1: 5",
+      "note": ""
+    },
+    {
+      "tool": "T31",
+      "description": "25 mm aluminum face mill",
+      "diameter": "—",
+      "flute_length": "—",
+      "stickout": "25.0",
+      "holder": "—",
+      "used_in": "1: 1",
+      "note": ""
+    }
+  ],
+  "checks": [
+    {
+      "class": "ok",
+      "tag": "Pass",
+      "text": "Native post checked 2938 motion blocks."
+    },
+    {
+      "class": "ok",
+      "tag": "Pass",
+      "text": "LinuxCNC readback matches the planned motion, feeds, spindle and tools."
+    },
+    {
+      "class": "note",
+      "tag": "Note",
+      "text": "6 chamfer targets left sharp for hand deburring."
+    },
+    {
+      "class": "note",
+      "tag": "Note",
+      "text": "Material left at 32 locations, op 2 3D roughing."
+    }
+  ],
+  "setups": [
+    {
+      "n": 1,
+      "name": "Top (vise)",
+      "side": "Top",
+      "holding": "Vise",
+      "wcs": "G54",
+      "origin": "stock front-left, Z0 stock top",
+      "file": "bracket.ngc",
+      "program": "—",
+      "lines": "3004",
+      "bytes": "124171",
+      "time": "10:57",
+      "changes": 6,
+      "steps_title": "Before you start",
+      "steps": [
+        "Load T7 T16 T19 T22 T31 at the stickouts on page 1.",
+        "Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.",
+        "Coolant off. Run the program with single block for the first tool."
+      ],
+      "hold": [
+        {
+          "label": "Work offset",
+          "value": "G54",
+          "detail": ""
+        },
+        {
+          "label": "Touch off",
+          "value": "X0 left face of stock\nY0 front face of stock\nZ0 top of stock",
+          "detail": ""
+        },
+        {
+          "label": "Stock",
+          "value": "124 × 84 × 27 mm",
+          "detail": ""
+        },
+        {
+          "label": "Vise",
+          "value": "Vise (grip depth and jaw width not set in the job)",
+          "detail": ""
+        },
+        {
+          "label": "Clamps",
+          "value": "None",
+          "detail": ""
+        },
+        {
+          "label": "Keep-outs",
+          "value": "None",
+          "detail": ""
+        },
+        {
+          "label": "Clearance",
+          "value": "Z 18.0 mm",
+          "detail": ""
+        },
+        {
+          "label": "Deepest cut",
+          "value": "Z −29.7 mm (op 5, drill)",
+          "detail": ""
+        }
+      ],
+      "top_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 270\" role=\"img\" aria-label=\"Top view of setup 1 looking down negative Z. The stock is 124 by 84 mm. G54 X0 Y0 at stock front-left. X positive points right and Y positive points back. The operator side is at the front.\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"#3d444d\"><defs>\n        <pattern id=\"diagram-1-top-jaw\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#6b737d\" stroke-width=\"1.2\"/></pattern>\n        <pattern id=\"diagram-1-top-keepout\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#b3261e\" stroke-width=\"1\"/></pattern>\n        <marker id=\"diagram-1-top-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8 z\" fill=\"#111418\"/></marker>\n        </defs><rect x=\"66.00\" y=\"50.00\" width=\"248.00\" height=\"168.00\" fill=\"#f1f3f5\" stroke=\"#111418\" stroke-width=\"1.4\" stroke-dasharray=\"5 3\"/><rect x=\"70.00\" y=\"54.00\" width=\"240.00\" height=\"160.00\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><line x1=\"66.00\" y1=\"30.00\" x2=\"314.00\" y2=\"30.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"66.00\" y1=\"26.00\" x2=\"66.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"314.00\" y1=\"26.00\" x2=\"314.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"378.00\" y1=\"50.00\" x2=\"378.00\" y2=\"218.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"50.00\" x2=\"382.00\" y2=\"50.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"218.00\" x2=\"382.00\" y2=\"218.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><text x=\"190.00\" y=\"26.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\">stock 124</text><text x=\"365.00\" y=\"134.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\" transform=\"rotate(90 365 134.00)\">stock 84</text><line x1=\"66.00\" y1=\"218.00\" x2=\"116.00\" y2=\"218.00\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><line x1=\"66.00\" y1=\"218.00\" x2=\"66.00\" y2=\"168.00\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><g transform=\"translate(66.00 218.00)\"><circle r=\"6\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><path d=\"M0 -6 A6 6 0 0 1 6 0 L0 0 Z M0 6 A6 6 0 0 1 -6 0 L0 0 Z\" fill=\"#111418\"/></g><text x=\"120.00\" y=\"221.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">X+</text><text x=\"59.00\" y=\"161.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">Y+</text><text x=\"20.00\" y=\"248.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">G54 X0 Y0</text><line x1=\"50.00\" y1=\"240.00\" x2=\"63.00\" y2=\"224.00\" stroke=\"#111418\" stroke-width=\".8\"/><text x=\"190.00\" y=\"262.00\" text-anchor=\"middle\" font-weight=\"600\" letter-spacing=\"1.5\">FRONT · OPERATOR SIDE</text></svg>",
+      "front_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 150\" role=\"img\" aria-label=\"Front view of setup 1 looking along positive Y. Height 27.0 mm. Z0 top of stock. Part top Z −1.0 mm.\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"#3d444d\"><defs>\n        <pattern id=\"diagram-1-front-jaw\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#6b737d\" stroke-width=\"1.2\"/></pattern>\n        <pattern id=\"diagram-1-front-keepout\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#b3261e\" stroke-width=\"1\"/></pattern>\n        <marker id=\"diagram-1-front-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8 z\" fill=\"#111418\"/></marker>\n        </defs><rect x=\"66.00\" y=\"49.00\" width=\"248.00\" height=\"54.00\" fill=\"#f1f3f5\" stroke=\"#111418\" stroke-width=\"1.4\" stroke-dasharray=\"5 3\"/><rect x=\"70.00\" y=\"51.00\" width=\"240.00\" height=\"50.00\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><line x1=\"20.00\" y1=\"49.00\" x2=\"360.00\" y2=\"49.00\" stroke=\"#111418\"/><text x=\"20.00\" y=\"44.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\">Z0 top of stock</text><line x1=\"310.00\" y1=\"51.00\" x2=\"360.00\" y2=\"51.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><text x=\"396.00\" y=\"63.00\" font-family=\"ui-monospace,monospace\" paint-order=\"stroke fill\" stroke=\"#fff\" stroke-width=\"3\" stroke-linejoin=\"round\" text-anchor=\"end\">part top Z −1.0</text></svg>",
+      "caption": "Dashed = stock, solid = part.",
+      "ops": [
+        {
+          "n": 1,
+          "name": "Face stock",
+          "hint": "parallel 0°, zigzag, plunge 255 mm/min",
+          "tool": "T31",
+          "rpm": {
+            "text": "5093",
+            "overridden": false,
+            "invalid": false
+          },
+          "feed": {
+            "text": "1528",
+            "overridden": false,
+            "invalid": false
+          },
+          "ap": {
+            "text": "1.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "ae": {
+            "text": "12.5",
+            "overridden": false,
+            "invalid": false
+          },
+          "z": {
+            "text": "−1.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "lines": "25–42",
+          "time": "0:47",
+          "notes": [
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Calculator limits: feed, rpm, torque."
+            }
+          ]
+        },
+        {
+          "n": 2,
+          "name": "3D roughing",
+          "hint": "zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min",
+          "tool": "T7",
+          "rpm": {
+            "text": "8092",
+            "overridden": false,
+            "invalid": false
+          },
+          "feed": {
+            "text": "2549",
+            "overridden": false,
+            "invalid": false
+          },
+          "ap": {
+            "text": "4.1",
+            "overridden": false,
+            "invalid": false
+          },
+          "ae": {
+            "text": "6.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "z": {
+            "text": "−25.2",
+            "overridden": false,
+            "invalid": false
+          },
+          "lines": "49–2850",
+          "time": "8:15",
+          "notes": [
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Calculator limits: torque, power, deflection."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Roughing feed models full-width engagement when the first pass opens material."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "clears 0.3 mm from the walls and leaves a 0.5 mm web around the part; it cuts the margin where vise jaws on the stock would be, so hold the stock from below or by the web."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Estimated power is 100 % of the machine limit."
+            }
+          ]
+        },
+        {
+          "n": 3,
+          "name": "Drill Ø4.2 mm",
+          "hint": "plunge 1232 mm/min",
+          "tool": "T16",
+          "rpm": {
+            "text": "6930",
+            "overridden": false,
+            "invalid": false
+          },
+          "feed": {
+            "text": "1232",
+            "overridden": false,
+            "invalid": false
+          },
+          "ap": {
+            "text": "12.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "ae": {
+            "text": "4.2",
+            "overridden": false,
+            "invalid": false
+          },
+          "z": {
+            "text": "−23.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "lines": "2857–2870",
+          "time": "0:11",
+          "notes": [
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Generic cutting-speed starting values; tool-specific data or an optional override takes precedence."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Drill feed from 0.076-0.178 mm/rev (RedLine's HSS drill feeds for a 4.2 mm drill in aluminum, 1/8-1/4 in band, medium to heavy)."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Calculator limits: rpm, feed, power."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "⌀4.2 flat-bottomed holes: the drill's tip stops at the bottom, so full diameter ends 1.2618 mm short of it and a point is left."
+            }
+          ]
+        },
+        {
+          "n": 4,
+          "name": "Drill Ø6 mm",
+          "hint": "plunge 863 mm/min",
+          "tool": "T19",
+          "rpm": {
+            "text": "4851",
+            "overridden": false,
+            "invalid": false
+          },
+          "feed": {
+            "text": "863",
+            "overridden": false,
+            "invalid": false
+          },
+          "ap": {
+            "text": "9.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "ae": {
+            "text": "6.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "z": {
+            "text": "−28.8",
+            "overridden": false,
+            "invalid": false
+          },
+          "lines": "2877–2885",
+          "time": "0:12",
+          "notes": [
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Generic cutting-speed starting values; tool-specific data or an optional override takes precedence."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Drill feed from 0.076-0.178 mm/rev (RedLine's HSS drill feeds for a 6 mm drill in aluminum, 1/8-1/4 in band, medium to heavy)."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Calculator limits: torque, power, rpm."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "the drill tip goes 1.8026 mm below the stock bottom: support the part clear of the holes (spoilboard, parallels)."
+            }
+          ]
+        },
+        {
+          "n": 5,
+          "name": "Drill Ø9 mm",
+          "hint": "plunge 739 mm/min",
+          "tool": "T22",
+          "rpm": {
+            "text": "3234",
+            "overridden": false,
+            "invalid": false
+          },
+          "feed": {
+            "text": "739",
+            "overridden": false,
+            "invalid": false
+          },
+          "ap": {
+            "text": "26.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "ae": {
+            "text": "9.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "z": {
+            "text": "−29.7",
+            "overridden": false,
+            "invalid": false
+          },
+          "lines": "2892–2901",
+          "time": "0:13",
+          "notes": [
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Generic cutting-speed starting values; tool-specific data or an optional override takes precedence."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Drill feed from 0.127-0.229 mm/rev (RedLine's HSS drill feeds for a 9 mm drill in aluminum, 1/4-1/2 in band, medium to heavy)."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Calculator limits: torque, power, feed."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "the drill tip goes 2.7039 mm below the stock bottom: support the part clear of the holes (spoilboard, parallels)."
+            }
+          ]
+        },
+        {
+          "n": 6,
+          "name": "Helical bore Ø20 mm",
+          "hint": "leaves 0 floor / 0 wall, plunge 750 mm/min",
+          "tool": "T7",
+          "rpm": {
+            "text": "16107",
+            "overridden": false,
+            "invalid": false
+          },
+          "feed": {
+            "text": "1998",
+            "overridden": false,
+            "invalid": false
+          },
+          "ap": {
+            "text": "1.4",
+            "overridden": false,
+            "invalid": false
+          },
+          "ae": {
+            "text": "6.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "z": {
+            "text": "−7.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "lines": "2908–2934",
+          "time": "0:10",
+          "notes": [
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Calculator limits: feed, power, torque."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "The bore feed accounts for its smallest tool-center orbit (7.990 mm diameter)."
+            }
+          ]
+        },
+        {
+          "n": 7,
+          "name": "Counterbore Ø15 mm",
+          "hint": "leaves 0 floor / 0 wall, plunge 750 mm/min",
+          "tool": "T7",
+          "rpm": {
+            "text": "16107",
+            "overridden": false,
+            "invalid": false
+          },
+          "feed": {
+            "text": "997",
+            "overridden": false,
+            "invalid": false
+          },
+          "ap": {
+            "text": "1.4",
+            "overridden": false,
+            "invalid": false
+          },
+          "ae": {
+            "text": "6.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "z": {
+            "text": "−9.0",
+            "overridden": false,
+            "invalid": false
+          },
+          "lines": "2937–3001",
+          "time": "0:21",
+          "notes": [
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Calculator limits: feed, power, torque."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "The bore feed accounts for its smallest tool-center orbit (2.990 mm diameter)."
+            }
+          ]
+        }
+      ],
+      "disabled": [],
+      "has_overrides": false
+    }
+  ],
+  "total_time": "10:57",
+  "total_changes": 6,
+  "total_ops": 7,
+  "footer": "bracket · — · rev 1",
+  "pages": 2
+}

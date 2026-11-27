@@ -1,0 +1,137 @@
+SETUP SHEET  manifold (manifold.step, part 100.0 x 70.0 x 40.0 mm)
+Programs - | job rev 1 | model sha256 0007...5028 | generated 2026-11-27 14:02
+STATUS: READY TO RUN (Native post checked 2549 motion blocks. 2 notes and 0 accepted items below.)
+
+Material    aluminum
+Machine     generic-vmc-linuxcnc
+Post        LinuxCNC (.ngc | one file per setup)
+Coolant     Off (M9)
+Stock       104 x 74 x 42 mm (part +2 sides, +1 top, +1 bottom mm)
+Stock blank - (check: >= 104 x 74 x 42 mm)
+Cycle time  19:57 (incl. 7 tool changes x 8 s)
+Tools       5 tools (T7 T17 T19 T20 T31)
+
+RUN ORDER
+  Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
+  1      Top            Vise           G54 stock FL, Z0 top      manifold.ngc 2598 lines            4    15:26
+  2      Bottom flip    Vise           G54 stock FL, Z0 rem top  manifold_setup2.ngc 382 lines      3     4:31
+  Total                                                                                             7    19:57
+
+TOOLS TO LOAD  (diameter, flute length and stickout in mm)
+       Tool  Description                        D   Flute   Stickout  Holder              Used in
+  [ ]  T7    12 mm 3-flute flat end mill        -       -    >= 47.0  -                   1:2|2:6
+  [ ]  T17   5 mm twist drill                   -       -    >= 40.0  -                   2:7
+  [ ]  T19   6 mm twist drill                   -       -    >= 55.0  -                   1:3
+  [ ]  T20   6.8 mm twist drill                 -       -    >= 49.0  -                   1:4
+  [ ]  T31   25 mm aluminum face mill           -       -    >= 25.0  -                   1:1|2:5
+  "Used in" lists setup: operation numbers. G43 H = tool number.
+
+CHECKS AND NOTES
+  PASS      Native post checked 2549 motion blocks.
+  PASS      LinuxCNC readback matches the planned motion, feeds, spindle and tools (x2).
+  PASS      Native post checked 340 motion blocks.
+  NOTE      Material left at 32 locations, op 2 3D roughing.
+  NOTE      Material left at 32 locations, op 6 3D roughing.
+
+manifold | - | rev 1 | Page 1 of 3
+
+==============================================================================================================
+SETUP 1/2 Top (vise)
+  manifold.ngc | G54 | 4 ops | 15:26
+------------------------------------------------------------------------------------------------------
+BEFORE YOU START
+  1 [ ] Load T7 T19 T20 T31 at the stickouts on page 1.
+  2 [ ] Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.
+  3 [ ] Coolant off. Run the program with single block for the first tool.
+HOLDING AND ORIGIN
+  Work offset  G54
+  Touch off    X0 left face of stock, Y0 front face of stock, Z0 top of stock
+  Stock        104 x 74 x 42 mm
+  Vise         Vise (grip depth and jaw width not set in the job)
+  Clamps       None
+  Keep-outs    None
+  Clearance    Z 18.0 mm
+  Deepest cut  Z -40.2 mm (op 2, rough3d)
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
+    1  Face stock                           T31      5093    1528   1.0 / 12.5      -1.0  25-40           0:36
+         DETAIL    parallel 0 deg, zigzag, plunge 255 mm/min
+         NOTE      Calculator limits: feed, rpm, torque.
+    2  3D roughing                          T7       8092    2549    4.1 / 6.0     -40.2  47-2560        13:55
+         DETAIL    zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min
+         NOTE      The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm).
+                   Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool
+                   chatters.
+         NOTE      Calculator limits: torque, power, deflection.
+         NOTE      Roughing feed models full-width engagement when the first pass opens material.
+         NOTE      clears 0.3 mm from the walls and leaves a 0.5 mm web around the part; it cuts the margin
+                   where vise jaws on the stock would be, so hold the stock from below or by the web.
+         NOTE      Estimated power is 100 % of the machine limit.
+    3  Drill D6 mm | plunge 863 mm/min      T19      4851     863   16.0 / 6.0     -23.0  2567-2571       0:05
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Drill feed from 0.076-0.178 mm/rev (RedLine's HSS drill feeds for a 6 mm drill in aluminum,
+                   1/8-1/4 in band, medium to heavy).
+         NOTE      Calculator limits: torque, power, rpm.
+         NOTE      D6.0 flat-bottomed holes: the drill's tip stops at the bottom, so full diameter ends 1.8026
+                   mm short of it and a point is left.
+    4  Drill D6.8 mm | plunge 978 mm/min    T20      4280     978   20.0 / 6.8     -21.0  2578-2595       0:18
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Drill feed from 0.127-0.229 mm/rev (RedLine's HSS drill feeds for a 6.8 mm drill in
+                   aluminum, 1/4-1/2 in band, medium to heavy).
+         NOTE      Calculator limits: torque, power, feed.
+         NOTE      D6.8 flat-bottomed holes: the drill's tip stops at the bottom, so full diameter ends 2.0429
+                   mm short of it and a point is left.
+       Setup 1 total, 4 tool changes                                                                     15:26
+
+manifold | - | rev 1 | Page 2 of 3
+
+==============================================================================================================
+SETUP 2/2 Bottom (vise)
+  manifold_setup2.ngc | G54 | 3 ops | 4:31
+------------------------------------------------------------------------------------------------------
+FLIP FROM SETUP 1
+  1 [ ] Remove the part and deburr. The finished top face goes down.
+  2 [ ] Flip 180 deg to bring the bottom face up. Confirm the axis from the fixture.
+  3 [ ] Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of remaining stock.
+HOLDING AND ORIGIN
+  Work offset  G54
+  Touch off    X0 left face of stock, Y0 front face of stock, Z0 top of remaining stock
+  Size now     -
+  Vise         Vise (grip depth and jaw width not set in the job)
+  Clamps       None
+  Keep-outs    None
+  Clearance    Z 11.0 mm
+  Deepest cut  Z -10.0 mm (op 7, drill)
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
+    5  Face stock                           T31      5093    1528   1.0 / 12.5       0.0  25-40           0:36
+         DETAIL    parallel 0 deg, zigzag, plunge 255 mm/min
+         NOTE      Calculator limits: feed, rpm, torque.
+    6  3D roughing                          T7       8092    2549    4.1 / 6.0      -9.7  47-355          3:19
+         DETAIL    zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min
+         NOTE      The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm).
+                   Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool
+                   chatters.
+         NOTE      Calculator limits: torque, power, deflection.
+         NOTE      Roughing feed models full-width engagement when the first pass opens material.
+         NOTE      clears 0.3 mm from the walls and leaves a 30.0 mm web around the part; it cuts the margin
+                   where vise jaws on the stock would be, so hold the stock from below or by the web.
+         NOTE      Estimated power is 100 % of the machine limit.
+    7  Drill D5 mm | plunge 1035 mm/min     T17      5821    1035   10.0 / 5.0     -10.0  362-379         0:12
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Drill feed from 0.076-0.178 mm/rev (RedLine's HSS drill feeds for a 5 mm drill in aluminum,
+                   1/8-1/4 in band, medium to heavy).
+         NOTE      Calculator limits: rpm, feed, torque.
+         NOTE      D5.0 flat-bottomed holes: the drill's tip stops at the bottom, so full diameter ends 1.5022
+                   mm short of it and a point is left.
+       Setup 2 total, 3 tool changes                                                                      4:31
+
+SIGN-OFF
+  Programmed by __________  Set up by __________  First part checked __________  Date __________
+
+manifold | - | rev 1 | Page 3 of 3

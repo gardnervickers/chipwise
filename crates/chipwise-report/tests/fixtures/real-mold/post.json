@@ -1,0 +1,87 @@
+{
+  "rev": 1,
+  "files": [
+    {
+      "name": "mold.ngc",
+      "lines": 10115,
+      "bytes": 385182,
+      "setup": "top",
+      "program": "",
+      "url": "/api/jobs/ce0103c0-f06e-49b5-a9c7-8c9a802fc628/posted/23dc242093d650baea7d262509cdab2173f9773f4cd0135f011b9ed4b8ffd80b/mold.ngc"
+    }
+  ],
+  "sections": [
+    {
+      "op": "top-facing-94b94e787248beee",
+      "setup": "top",
+      "file": "mold.ngc",
+      "startLine": 25,
+      "endLine": 42
+    },
+    {
+      "op": "top-roughing-94b94e787248beee",
+      "setup": "top",
+      "file": "mold.ngc",
+      "startLine": 49,
+      "endLine": 1877
+    },
+    {
+      "op": "top-parallel_finish-94b94e787248beee",
+      "setup": "top",
+      "file": "mold.ngc",
+      "startLine": 1884,
+      "endLine": 10112
+    }
+  ],
+  "checks": [
+    {
+      "id": "top-readback",
+      "status": "pass",
+      "setup": "top",
+      "file": "mold.ngc",
+      "text": "Native post checked 10073 motion blocks",
+      "evidence": {
+        "motions": 10073,
+        "readback_blocks": 10073,
+        "linearized_arcs": 0,
+        "tolerance_mm": 0.01,
+        "nominal_span_mm": [
+          141.00032,
+          96.0009200595444,
+          67.2189599999743
+        ]
+      }
+    },
+    {
+      "id": "top-comparison",
+      "source": "chipwise-gcode",
+      "status": "pass",
+      "text": "LinuxCNC readback matches the planned motion, feeds, spindle and tools",
+      "file": "mold.ngc",
+      "line": null,
+      "setup": "top",
+      "evidence": {
+        "matches": true,
+        "max_deviation_mm": 0.00022391450259396398,
+        "unmatched_planned": 0,
+        "unmatched_interpreted": 0,
+        "operations": {
+          "top-facing-94b94e787248beee": "matched",
+          "top-parallel_finish-94b94e787248beee": "matched",
+          "top-roughing-94b94e787248beee": "matched"
+        }
+      }
+    }
+  ],
+  "export": {
+    "eligible": true,
+    "blockedReasons": [],
+    "limitations": [
+      "Verify the physical work offset, tool table, tool change route and starting pose at the controller."
+    ]
+  },
+  "changed": {
+    "opsRecalculated": 0,
+    "opsNoTool": []
+  }
+}
