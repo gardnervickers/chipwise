@@ -2,6 +2,7 @@ include flake.nix flake.lock pytest.ini AGENTS.md docs-feeds-and-speeds.md
 include Cargo.toml Cargo.lock
 recursive-include crates/chipwise-feeds *.rs *.json Cargo.toml
 recursive-include crates/chipwise-gcode *.rs *.md Cargo.toml
+recursive-include crates/chipwise-tools *.rs *.md *.json *.tbl Cargo.toml
 recursive-include tests *.py *.cjs *.yaml *.json *.ini *.tbl *.md
 recursive-include docs *.md
 recursive-include scripts *.py *.sh
