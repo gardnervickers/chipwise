@@ -1,6 +1,6 @@
 # Chipwise CAM workbench
 
-The local Rust server serves this workbench at `http://127.0.0.1:8737/`. See the [local API contract](../API.md) for current routes and native field support.
+The local Rust server serves this workbench at `http://127.0.0.1:8737/`. The [workbench design](../design-v3/design-spec-v3.md) includes real screenshots, shop challenge routes and playback integration points. See the [local API contract](../API.md) for current routes and native field support.
 
 ## Section 8 integration assumptions
 
@@ -38,4 +38,4 @@ Set `CHIPWISE_WEB_URL` to use the Rust server or an alternative workbench URL. `
 
 The extended mock run covers the save/reopen flow, plugin options, geometry selection, invalid values, undo and redo, and verification notes in addition to the bracket → titanium → keep-out → simulation → LinuxCNC smoke.
 
-[chipwise.css](chipwise.css) is the unmodified design stylesheet. [workbench.css](workbench.css) adds responsive layout and runtime states. Three.js r160 and its GLTFLoader and BufferGeometryUtils are vendored under [vendor/](vendor/) with their MIT license.
+[chipwise.css](chipwise.css) supplies base controls. [workbench.css](workbench.css) defines the frame, shared tokens and viewport chrome. Inspector, setup, simulation and post each load a scoped stylesheet. Three.js r160 and its GLTFLoader and BufferGeometryUtils are vendored under [vendor/](vendor/) with their MIT license.
