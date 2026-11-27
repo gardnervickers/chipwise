@@ -1,10 +1,11 @@
 //! Locate and group verification findings while retaining their individual IDs.
 
 use camlib::motion::{Curve, MoveKind, Vec3};
-pub(crate) use chipwise_cam::verification::{can_accept, stock_review};
-use chipwise_cam::verification::{leftover_count, stock_region_message};
+use chipwise_cam::verification::leftover_count;
+pub(crate) use chipwise_cam::verification::stock_review;
 use chipwise_cam::{Part, Planned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
@@ -15,6 +16,19 @@ use crate::{
 
 pub(crate) fn blocks_post(problem: &Value) -> bool {
     problem["accepted"] != true && (problem["severity"] == "error" || problem["blocksPost"] == true)
+}
+
+pub(crate) fn can_accept(problem: &Value) -> bool {
+    problem["severity"] == "note"
+        || (problem["kind"] == "left"
+            && problem["severity"] == "warning"
+            && problem["regionFingerprint"].is_string())
+}
+
+pub(crate) fn region_review_key(problem: &Value) -> Option<String> {
+    problem["regionFingerprint"]
+        .as_str()
+        .map(|fingerprint| format!("region:{fingerprint}"))
 }
 
 pub fn verification(
@@ -94,12 +108,16 @@ pub fn verification(
                     }))
                 });
             let region_text = issue["regionDescription"].as_str().and_then(|description| {
-                Some(stock_region_message(
-                    description,
-                    nearest_feature.map(|feature| feature.name.as_str()),
-                    xyz?,
-                    region_size?,
-                    issue["depth"].as_f64()?,
+                let [x, y, z] = xyz?;
+                let [width, length, _] = region_size?;
+                let depth = issue["depth"].as_f64()?;
+                let location = nearest_feature.map_or_else(
+                    || "Centred".into(),
+                    |feature| format!("Near {}, centred", feature.name),
+                );
+                Some(format!(
+                    "{}. {location} at X {x}, Y {y}, Z {z} mm. Footprint spans {width} × {length} mm, with up to {depth} mm of excess stock.",
+                    description.trim_end_matches('.')
                 ))
             });
             let nearest_op = issue["op"]
@@ -122,7 +140,10 @@ pub fn verification(
                 "nearestOp":nearest_op,
                 "accepted":issue["accepted"],
             });
-            if kind == "left" && issue["severity"] == "note" {
+            if kind == "left"
+                && issue["blocksPost"] != true
+                && matches!(issue["severity"].as_str(), Some("note" | "warning"))
+            {
                 problem["noteReview"] = issue["id"].clone();
             }
             for field in [
@@ -138,6 +159,12 @@ pub fn verification(
             }
             if let Some(size) = region_size {
                 problem["regionSize"] = json!(size);
+                if let Some(description) = issue["regionDescription"].as_str() {
+                    problem["regionDescription"] = json!(labels.text(description));
+                }
+                if let Some(fingerprint) = region_fingerprint(planned, setup_id, issue, witness) {
+                    problem["regionFingerprint"] = json!(fingerprint);
+                }
             }
             problems.push(problem);
         }
@@ -164,6 +191,38 @@ pub fn verification(
         "rev":rev, "current":true, "pct":100, "problems":problems,
         "deviationMesh":deviation_mesh,
     })
+}
+
+fn region_fingerprint(
+    planned: &Planned,
+    setup: &str,
+    issue: &Value,
+    point: Option<Vec3>,
+) -> Option<String> {
+    // A region accepted as a note must be reviewed if it later blocks posting.
+    let blocks_post = issue["blocksPost"] == true;
+    let evidence = if let Some(native) = issue["regionFingerprint"].as_str() {
+        json!(["cells-v1", setup, native, blocks_post])
+    } else {
+        // Engines without the cell-level fingerprint expose the connected
+        // region's dimensions, checked cell count and maximum local excess.
+        // The setup-wide stock hash also changes when other regions change.
+        let center = geometry::setup_model_point(planned, setup, point?)?;
+        let rotation = &values(&planned.plan["setups"])
+            .iter()
+            .find(|entry| entry["id"] == setup)?["rotation"];
+        json!([
+            "summary-v1",
+            setup,
+            center.map(|value| rounded(value, 1000.) + 0.),
+            rotation,
+            issue["regionSize"],
+            issue["residualCells"].as_u64()?,
+            issue["depth"],
+            blocks_post
+        ])
+    };
+    Some(format!("{:x}", Sha256::digest(evidence.to_string())))
 }
 
 fn values(value: &Value) -> &[Value] {
@@ -350,6 +409,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         }
         if let Some(size) = first.get("regionSize") {
             group["regionSize"] = size.clone();
+            group["regionFingerprint"] = first["regionFingerprint"].clone();
         }
         if first["kind"] == "left" {
             let mut summary = first.clone();

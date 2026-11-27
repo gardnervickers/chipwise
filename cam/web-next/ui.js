@@ -134,21 +134,28 @@ function findingCoordinates(p) {
   return p.xyz?.length ? `XYZ ${p.xyz.map((value) => displayNumber(value,2)).join(', ')}` : '';
 }
 
+function regionFootprint(p) {
+  return `${p.regionSize.slice(0,2).map((value) => displayNumber(value,2)).join(' × ')} mm`;
+}
+
+function stockRegionSummary(members) {
+  const regions = members.filter((p) => p.regionSize && p.xyz);
+  if (!regions.length) return '';
+  const area = (p) => p.regionSize[0]*p.regionSize[1];
+  const largest = regions.reduce((a,b) => area(b) > area(a) ? b : a);
+  const [x,y] = largest.xyz.map((value) => displayNumber(value,2));
+  return `${regions.length} region${regions.length === 1 ? '' : 's'} · ${regions.length === 1 ? 'Footprint' : 'Largest footprint'} ${regionFootprint(largest)}` +
+    ` at X ${x}, Y ${y} · up to ${displayNumber(largest.depth,2)} mm thick`;
+}
+
 export function acceptanceScope(s, p) {
   const setup = s.job?.setups?.find(({id,ops}) => id === p.setup || (!p.setup && ops.some(({id}) => id === p.op)));
   const where = setup?.name || p.setup || 'this setup';
-  if (p.kind === 'left' && p.blocksPost && p.stockReview) {
-    const members = problemLocations(s.verification).filter((item) => item.setup === p.setup && item.stockReview === p.stockReview);
-    // Native regions each carry their own count. Older reports repeat the whole
-    // review's cell count on each sampled location.
-    const regions = members.length > 0 && members.every((item) => Array.isArray(item.regionSize));
-    const total = regions ? members.reduce((sum,item) => sum + item.residualCells,0) : p.residualCells;
-    const cells = Number.isInteger(total) ? `${total.toLocaleString('en-US')} checked cell${total === 1 ? '' : 's'}` : 'all checked cells';
-    const places = `${members.length} ${regions ? 'region' : 'location'}${members.length === 1 ? '' : 's'}`;
+  if (p.kind === 'left' && p.regionFingerprint) {
     return {
-      title:`Accept remaining stock for ${where}?`,
-      description:`Accept ${cells} across ${places} for ${where}. This allows posting with that remaining material. The acceptance stays with this checked stock. If the stock evidence changes, review it again.`,
-      action:'Accept stock for this setup',
+      title:`Accept remaining stock region for ${where}?`,
+      description:[p.text, p.blocksPost && 'This clears the posting blocker for this region.'].filter(Boolean).join(' '),
+      action:'Accept region',
     };
   }
   return {
@@ -165,24 +172,31 @@ export function problemList(s, scope = 'inspector') {
   const stale = !s.verified;
   const selected = (p) => String(p.id) === String(s.problem);
   const priority = (p) => p.accepted ? 2 : blocksPosting(p) ? 0 : 1;
-  const status = (p) => p.accepted ? 'Accepted' : p.stockReviewChanged ? 'Stock changed since acceptance · Blocks posting' : blocksPosting(p) ? 'Blocks posting' : 'Note';
-  const jump = (p) => hasProblemMove(s,p) ? 'Jump to move' : p.xyz?.length ? 'Show location' : 'View problem';
+  const status = (p) => p.accepted ? 'Accepted' : p.stockReviewChanged ? 'Stock changed since acceptance · Blocks posting' :
+    blocksPosting(p) ? 'Blocks posting' : p.severity === 'warning' ? 'Warning' : 'Note';
+  const jump = (p) => p.regionSize && p.xyz ? 'Zoom to region' : hasProblemMove(s,p) ? 'Jump to move' : p.xyz?.length ? 'Show location' : 'View problem';
   const location = (p, grouped) => {
     const op = allOps(s.job).find(({id}) => id === (p.op || p.nearestOp?.id));
     const xyz = findingCoordinates(p);
-    const detail = [!grouped && xyz,p.depth != null && `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,2)} mm`,
-      p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name,
+    const region = p.kind === 'left' && p.regionSize;
+    const depth = p.depth == null ? '' : region ? `Up to ${displayNumber(p.depth,2)} mm thick` :
+      `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,2)} mm`;
+    const detail = [!grouped && xyz,region && `${regionFootprint(p)} footprint`,depth,
+      !region && p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name,
       p.line != null && `line ${p.line}`,p.detail].filter(Boolean).join(' · ');
-    const review = p.kind === 'left' && p.blocksPost && p.stockReview;
+    const review = p.kind === 'left' && p.regionFingerprint;
+    const caption = region && p.nearestFeature?.name ? `Near ${p.nearestFeature.name}` :
+      grouped ? xyz || findingName(p) : findingName(p);
+    const text = region ? (p.fix && p.regionDescription) : !grouped && p.text;
     return `<li class="finding-location ${selected(p) ? 'sel' : ''}">
-      <div class="finding-caption"><strong>${h(grouped ? xyz || findingName(p) : findingName(p))}</strong><span>#${h(p.id)}</span></div>
+      <div class="finding-caption"><strong>${h(caption)}</strong><span>#${h(p.id)}</span></div>
       <p class="finding-status">${status(p)}</p>${p.stockReviewChanged ? '<p class="d">Previous acceptance covers different checked stock. Review this result before accepting.</p>' : ''}${detail ? `<p class="d">${h(detail)}</p>` : ''}
-      ${!grouped && p.text ? `<p class="d">${h(p.text)}</p>` : ''}
+      ${text ? `<p class="d">${h(text)}</p>` : ''}
       <div class="acts">${button(jump(p),'problem',{value:p.id,disabled:stale})}
         ${op ? button(`Open op ${op.n}`,'op',{value:op.id}) : ''}
         ${p.fix ? button(`Fix: ${p.fix.label}`,'fix',{value:p.id,disabled:stale}) : ''}
         ${!p.accepted && (p.severity === 'note' || review) ?
-          button(review ? 'Accept stock for this setup…' : 'Accept this note…','accept',{value:p.id,disabled:stale}) : ''}</div>
+          button(p.regionFingerprint ? 'Accept this region…' : 'Accept this note…','accept',{value:p.id,disabled:stale}) : ''}</div>
     </li>`;
   };
   // Keep server review groups intact inside each family; acceptance uses individual IDs.
@@ -199,7 +213,7 @@ export function problemList(s, scope = 'inspector') {
     const members = groups.flat();
     const first = members[0];
     const title = {left:'Material left',gouge:'Gouges',collision:'Collisions',holder:'Holder collisions',limit:'Machine limits'}[kind] || titleCase(kind || 'Other findings');
-    const count = `${members.length} location${members.length === 1 ? '' : 's'}`;
+    const count = (kind === 'left' && stockRegionSummary(members)) || `${members.length} location${members.length === 1 ? '' : 's'}`;
     const locations = groups.map((group) => {
       const first = group[0];
       const list = `<ol class="problems">${group.map((p) => location(p,group.length > 1)).join('')}</ol>`;

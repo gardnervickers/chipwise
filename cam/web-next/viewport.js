@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
-import { cutterProfile, Heightfield, positionAt, StockPlayback } from './simulation.js';
+import { cutterProfile, Heightfield, positionAt, StockPlayback, stockResolutions } from './simulation.js';
 
 const axes = {
   Iso: [1, -1.35, 1.05], Top: [0, 0, 1], Front: [0, -1, 0], Right: [1, 0, 0],
@@ -124,6 +124,7 @@ export class Viewport {
     this.fitted = false;
     this.cutter = undefined;
     this.trail = undefined;
+    this.deviationRevision = undefined;
     this.displayedHead = undefined;
     this.finding.visible = false;
     this.render();
@@ -173,6 +174,14 @@ export class Viewport {
     this.cameraDirty = true;
     this.bounds.getCenter(this.center);
     this.span = this.bounds.getSize(new THREE.Vector3()).length() * 1.25;
+    this.render();
+  }
+
+  zoomToRegion(center, size) {
+    this.center.set(...center);
+    this.span = Math.max(2,Math.hypot(...size)*1.45);
+    this.cameraDirty = true;
+    if (this.finding.visible) this.finding.scale.setScalar(this.span*.007);
     this.render();
   }
 
@@ -310,10 +319,10 @@ export class Viewport {
     }
   }
 
-  visibility(layers, selected, { sim, simulation, colour, drawing }) {
+  visibility(layers, selected, { sim, simulation, colour, drawing, verifiedRevision }) {
     this.drawing = drawing;
     for (const [name, visible] of Object.entries(layers)) this.layers[name].visible = visible;
-    this.stockLayers = { sim, simulation, colour, part:layers.Part };
+    this.stockLayers = { sim, simulation, colour, verifiedRevision, part:layers.Part };
     this.stockVisibility();
     this.layers.Stock.visible = layers.Stock && !sim;
     this.layers.Tool.visible = sim && simulation.tool;
@@ -325,10 +334,16 @@ export class Viewport {
     this.render();
   }
 
+  canShowDeviation() {
+    const { sim, simulation, colour, verifiedRevision } = this.stockLayers;
+    return sim && simulation.stock && !simulation.finishDetail && colour === 'Deviation' &&
+      verifiedRevision != null && this.deviationRevision === verifiedRevision && this.layers.Deviation.children.length > 0;
+  }
+
   stockVisibility() {
     if (!this.stockLayers) return;
-    const { sim, simulation, colour, part } = this.stockLayers;
-    const deviation = sim && colour === 'Deviation' && this.layers.Deviation.children.length && this.atEnd;
+    const { sim, simulation, part } = this.stockLayers;
+    const deviation = this.canShowDeviation() && this.atEnd;
     this.layers.Part.visible = part && !deviation;
     this.layers.Deviation.visible = Boolean(simulation.stock && deviation);
     this.layers.Playback.visible = sim && simulation.stock && !deviation;
@@ -403,13 +418,15 @@ export class Viewport {
     clear(this.layers.Playback);
   }
 
-  advanceStock(timeline, target) {
+  advanceStock(timeline, target, seeking = false) {
     if (!this.stock || this.stock.isEmpty() || !timeline.moves.length) return target;
+    if (this.canShowDeviation() && target.index === timeline.moves.length-1 && target.fraction === 1) return target;
     if (!this.playback) {
-      const field = new Heightfield(this.stock.min.toArray(),this.stock.max.toArray());
+      const resolution = this.stockLayers.simulation.finishDetail ? stockResolutions.finish : stockResolutions.playback;
+      const field = new Heightfield(this.stock.min.toArray(),this.stock.max.toArray(),resolution);
       this.playback = new StockMesh(field,timeline.moves,this.layers.Playback);
     }
-    return this.playback.stock.advance(target,256,performance.now()+3);
+    return this.playback.stock.advance(target,seeking ? 1024 : 256,performance.now()+(seeking ? 8 : 3));
   }
 
   render() {
@@ -467,7 +484,7 @@ class StockMesh {
         const maxFaces = (x1-x)*(y1-y)*10;
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(maxFaces*12),3).setUsage(THREE.DynamicDrawUsage));
-        geometry.setAttribute('color',new THREE.BufferAttribute(new Float32Array(maxFaces*12),3).setUsage(THREE.DynamicDrawUsage));
+        geometry.setAttribute('color',new THREE.BufferAttribute(new Uint8Array(maxFaces*12),3,true).setUsage(THREE.DynamicDrawUsage));
         const indices = new Uint16Array(maxFaces*6);
         for (let i = 0; i < maxFaces; i++) indices.set([0,1,2,0,2,3].map((index) => index+i*4),i*6);
         geometry.setIndex(new THREE.BufferAttribute(indices,1));

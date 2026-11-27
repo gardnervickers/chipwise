@@ -53,6 +53,8 @@
   padding-block: 4px;
 }
 .setup-fields .ctl input[type=number] { width: min(100%, 108px); }
+.setup-fields .t input[type=number] { width: 68px; appearance: textfield; }
+.setup-fields .t input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .setup-fields .note { margin-block: 10px; }
 .setup-fields .actions { gap: 8px; }
 .setup-fields .tool-selection { margin-block: 8px; }

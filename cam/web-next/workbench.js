@@ -23,7 +23,7 @@ export class Workbench extends EventTarget {
       simulation:{ stock:true, tool:true, trail:false }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Deviation',
       postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{...defaultPostOptions} },
       postFiles:[], postBusy:false, fileIndex:0, ackChecks:new Set(), codeQuery:'',
-      materialSearch:'', toolSearch:'', log:[],
+      materialSearch:'', toolSearch:'', log:[], setupSections:new Set(),
     };
     this.epoch = 0;
     this.revFloor = 0;
@@ -63,10 +63,11 @@ export class Workbench extends EventTarget {
     this.stream = undefined;
     this.controller?.abort();
     this.controller = undefined;
+    this.pathsRequest?.controller.abort();
+    this.pathsRequest = null;
     clearTimeout(this.syncTimer);
     clearTimeout(this.retryTimer);
     clearTimeout(this.queueTimer);
-    this.syncNeeded = false;
     this.queue.length = 0;
     this.editing = false;
     this.jobId = null;
@@ -87,6 +88,7 @@ export class Workbench extends EventTarget {
       timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0}, toolPosition:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
       drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null, pickForOp:null,
+      addingFixture:false, setupSections:new Set(Array.isArray(resumeView?.setupSections) ? resumeView.setupSections : []),
       camera:'Iso', selectionFilterByStep:{paths:true}, selectedOnly:true, verifyPct:null, verifyProgressRev:null, layersByStep:initialLayers(),
       postOptions:{ programNumber:'O1001',fileName:'',split:'perSetup',options:{...defaultPostOptions} },
     });
@@ -97,9 +99,9 @@ export class Workbench extends EventTarget {
 
   rememberSession() {
     if (this.s.loading || !this.jobId || !this.s.job) return;
-    const { step, op, postOptions } = this.s;
+    const { step, op, postOptions, setupSections } = this.s;
     try {
-      sessionStorage.setItem(sessionKey,JSON.stringify({ jobId:this.jobId, sample:this.sample, step, op, postOptions }));
+      sessionStorage.setItem(sessionKey,JSON.stringify({ jobId:this.jobId, sample:this.sample, step, op, postOptions, setupSections:[...setupSections] }));
     } catch { /* Storage is optional in restricted browser contexts. */ }
   }
 
@@ -198,16 +200,16 @@ export class Workbench extends EventTarget {
     if (this.jobId || this.s.offline) this.syncTimer = setTimeout(() => this.sync(epoch), delay);
   }
 
-  async sync(epoch = this.epoch, forceAux = false) {
+  async sync(epoch = this.epoch) {
     if (epoch !== this.epoch) return;
-    if (this.editing || this.s.offline) { this.syncNeeded = true; return; }
+    if (this.editing || this.s.offline) return;
     if (!this.jobId) return;
     const id = this.jobId;
     const sequence = ++this.syncSequence;
     try {
       const job = await api.job(id);
       if (epoch !== this.epoch || sequence !== this.syncSequence) return;
-      if (this.editing) { this.syncNeeded = true; return; }
+      if (this.editing) return;
       if (!this.apply(job)) { this.scheduleSync(); return; }
       if (this.s.loading) {
         if (this.resumeView && !this.stream) this.listen(undefined,epoch);
@@ -223,7 +225,7 @@ export class Workbench extends EventTarget {
         else { this.scheduleSync(); return; }
       }
       this.emit();
-      await this.loadAux(epoch,job.rev,forceAux);
+      await this.loadAux(epoch,job.rev);
     } catch (error) {
       if (epoch !== this.epoch || sequence !== this.syncSequence) return;
       if (this.resumeView && error.status === 404) this.missingSession();
@@ -288,7 +290,7 @@ export class Workbench extends EventTarget {
     this.emit('paths');
   }
 
-  async loadAux(epoch, rev, force = false) {
+  async loadAux(epoch, rev) {
     const id = this.jobId;
     const token = ++this.auxToken;
     const s = this.s;
@@ -311,13 +313,27 @@ export class Workbench extends EventTarget {
       }
       this.emit('verification');
     });
-    const geometryKey = `${epoch}:${rev}`;
+    const geometryKey = `${epoch}:${s.job.planRevision ?? rev}`;
     const work = [verification];
-    if (this.pathRev !== geometryKey || force) {
+    if (this.pathRev !== geometryKey || (this.pathLineRev != null && this.pathLineRev !== rev)) {
       const selected = allOps(s.job).filter((op) => op.enabled !== false).map((op) => op.n);
-      work.push((selected.length ? api.paths(id,selected) : Promise.resolve([])).then((paths) => {
+      // Until the response arrives, it may include line numbers from a post
+      // that belongs to this authoring revision only.
+      const requestKey = `${geometryKey}:${rev}`;
+      if (this.pathsRequest?.key !== requestKey) {
+        this.pathsRequest?.controller.abort();
+        const controller = new AbortController();
+        const paths = selected.length ? api.paths(id,selected,controller.signal) : Promise.resolve([]);
+        const pending = {key:requestKey,controller,paths};
+        this.pathsRequest = pending;
+        paths.catch(() => {
+          if (this.pathsRequest === pending) this.pathsRequest = null;
+        });
+      }
+      work.push(this.pathsRequest.paths.then((paths) => {
         if (!current()) return;
         this.pathRev = geometryKey;
+        this.pathLineRev = paths.some(({motions,moves}) => (motions || moves).some(({line}) => line != null)) ? rev : null;
         this.setPaths(paths);
       }));
     }
@@ -335,7 +351,7 @@ export class Workbench extends EventTarget {
     const meshes = [['Part',partKey],['Stock',geometryKey],['Fixtures',geometryKey]];
     this.meshKeys ||= {};
     for (const [layer,key] of meshes) {
-      if (this.meshKeys[layer] === key && !force) continue;
+      if (this.meshKeys[layer] === key) continue;
       const bytes = api.mesh(id,layer.toLowerCase());
       this.dispatchEvent(new CustomEvent('mesh',{detail:{
         layer,bytes,guard,
@@ -386,6 +402,7 @@ export class Workbench extends EventTarget {
         const result = await entry.execute(this.jobId,this.s.job);
         if (epoch !== this.epoch) return;
         this.queue.shift();
+        entry.settled?.();
         this.revFloor = Math.max(this.revFloor,result?.rev ?? 0);
         const next = result?.job && result.job.rev >= this.revFloor ? result.job : await api.job(this.jobId);
         if (epoch !== this.epoch) return;
@@ -400,7 +417,10 @@ export class Workbench extends EventTarget {
       } catch (error) {
         if (epoch !== this.epoch) return;
         if (error.status === 0) { this.connectionIssue(error); break; }
-        if (this.queue[0] === entry) this.queue.shift();
+        if (this.queue[0] === entry) {
+          this.queue.shift();
+          entry.settled?.();
+        }
         if (this.s.loading) { this.failImport(error.message); return; }
         this.report(error);
       }
@@ -411,9 +431,7 @@ export class Workbench extends EventTarget {
     this.s.planning = allOps(this.s.job).some((op) => op.status === 'planning');
     this.emit();
     if (!this.s.offline) {
-      const force = this.syncNeeded;
-      this.syncNeeded = false;
-      await this.sync(epoch,force);
+      await this.sync(epoch);
       if (this.queue.length && epoch === this.epoch && !this.s.offline) {
         clearTimeout(this.queueTimer);
         this.queueTimer = setTimeout(() => { if (epoch === this.epoch) void this.drain(); },250);

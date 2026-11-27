@@ -5,6 +5,7 @@ use std::{
     io::{self, Write},
     path::PathBuf,
     sync::Arc,
+    time::Instant,
 };
 
 use axum::{
@@ -29,7 +30,7 @@ use crate::{
     ApiError, JsonInput, check_filename,
     draft::Draft,
     geometry, output, presentation,
-    sessions::{App, JobState, problem_key},
+    sessions::{App, JobState, log_timing, problem_key},
 };
 
 const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
@@ -49,6 +50,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         .route("/api/jobs/{id}/settings", patch(settings))
         .route("/api/jobs/{id}/fixtures", put(fixtures))
         .route("/api/jobs/{id}/ops", post(add_op))
+        .route("/api/jobs/{id}/ops/bulk-feeds", patch(bulk_feeds))
         .route("/api/jobs/{id}/ops/reorder", post(reorder))
         .route("/api/jobs/{id}/ops/{op}", patch(edit_op).delete(delete_op))
         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
@@ -500,6 +502,7 @@ async fn mutate(
     headers: HeaderMap,
     mut edit: Edit,
 ) -> Result<Json<Value>, ApiError> {
+    let started = Instant::now();
     let expected_rev = expected(&headers, &mut edit.body)?;
     let job = app.find(&id)?;
     let (rev, previous, extra) = {
@@ -539,6 +542,7 @@ async fn mutate(
                     .and_then(|problems| {
                         problems.iter().find(|problem| {
                             problem["id"].as_str() == Some(pid)
+                                || problem["regionFingerprint"].as_str() == Some(pid)
                                 || problem["id"]
                                     .as_u64()
                                     .is_some_and(|id| id.to_string() == pid)
@@ -555,13 +559,13 @@ async fn mutate(
                         "Resolve blocking verification problems in the plan",
                     ));
                 }
-                if let Some(review) = output::stock_review(problem) {
+                if let Some(review) = output::region_review_key(problem) {
                     let setup = problem["setup"].as_str().expect("verified stock setup");
                     draft
                         .stock_reviews
                         .entry(setup.into())
                         .or_default()
-                        .insert(review.into());
+                        .insert(review);
                 } else {
                     draft.accepted.insert(problem_key(problem));
                 }
@@ -612,10 +616,13 @@ async fn mutate(
         job.begin_revision(&mut state, draft, rev);
         (rev, before, extra)
     };
-    let _ = app.start_plan(&job, rev, None).await;
-    let state = job.lock()?;
-    check_rev(&state, Some(rev))?;
-    let snapshot = state.snapshot(&id);
+    log_timing(rev, "authoring mutation", started);
+    let snapshot = app
+        .start_plan(&job, rev, None)
+        .await
+        .map_err(ApiError::internal)?;
+    check_rev(&*job.lock()?, Some(rev))?;
+    let snapshot = snapshot.ok_or_else(|| ApiError::internal("Plan snapshot was unavailable"))?;
     let mut result = json!({
         "rev":rev, "job":snapshot,
         "changed":presentation::changed(&previous, &snapshot),
@@ -647,6 +654,7 @@ async fn mutate(
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
     }
+    log_timing(rev, "edit response", started);
     Ok(Json(result))
 }
 
@@ -676,6 +684,7 @@ macro_rules! job_edit {
 job_edit!(settings, "settings", "Change job settings");
 job_edit!(fixtures, "fixtures", "Change fixtures");
 job_edit!(add_op, "add", "Add operation");
+job_edit!(bulk_feeds, "bulk_feeds", "Edit cutting values in bulk");
 job_edit!(reorder, "reorder", "Reorder operations");
 job_edit!(suggest, "suggest", "Suggest operations");
 job_edit!(setup, "setup", "Add setup");
@@ -948,9 +957,15 @@ async fn program(
     Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
 }
 
+#[derive(Deserialize)]
+struct SetupSheetQuery {
+    download: Option<String>,
+}
+
 async fn setup_sheet(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
+    Query(query): Query<SetupSheetQuery>,
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
@@ -973,10 +988,16 @@ async fn setup_sheet(
         presentation::libraries(),
     )
     .map_err(ApiError::internal)?;
-    let (content_type, body) = if uri.path().ends_with(".html") {
+    let html = uri.path().ends_with(".html");
+    let html_download = html && query.download.as_deref() == Some("1");
+    let (content_type, body) = if html {
         (
             "text/html; charset=utf-8",
-            chipwise_report::render_html_with_text_link(&sheet, "setup-sheet.txt"),
+            if html_download {
+                chipwise_report::render_html(&sheet)
+            } else {
+                chipwise_report::render_html_with_text_link(&sheet, "setup-sheet.txt")
+            },
         )
     } else if uri.path().ends_with(".json") {
         ("application/json", chipwise_report::render_json(&sheet))
@@ -994,11 +1015,12 @@ async fn setup_sheet(
         body,
     )
         .into_response();
-    if uri.path().ends_with("/setup-sheet.txt") {
+    if html_download || uri.path().ends_with("/setup-sheet.txt") {
         let stem = chipwise_report::input::encode_segment(&sheet.stem);
+        let extension = if html_download { "html" } else { "txt" };
         response.headers_mut().insert(
             header::CONTENT_DISPOSITION,
-            format!("attachment; filename*=UTF-8''{stem}-setup-sheet.txt")
+            format!("attachment; filename*=UTF-8''{stem}-setup-sheet.{extension}")
                 .parse()
                 .expect("percent-encoded filename is valid header text"),
         );

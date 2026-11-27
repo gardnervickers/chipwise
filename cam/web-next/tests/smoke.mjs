@@ -3,6 +3,11 @@ import { mkdir, readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { checkReload, checkRestoredFindingJump } from './session.mjs';
+import { checkFeeds } from './g2-feeds.mjs';
+import { checkPlaybackEnd, checkSetupSheetHtml } from './g2-playback.mjs';
+import { checkStockReview } from './g2-stock.mjs';
+import { checkCycleTime } from './g2-timing.mjs';
+import { checkReadinessDrawer, checkSetupWorkflow } from './g2-workflow.mjs';
 
 const url = process.env.CHIPWISE_WEB_URL || 'http://127.0.0.1:8737/';
 const executablePath = process.env.CHROMIUM_PATH;
@@ -52,7 +57,7 @@ async function disclosure(id) {
 async function setupSection(section) {
   await page.locator('#step-setup').click();
   await disclosure(`#setup-${section}`);
-  assert.deepEqual(await page.locator('details[id^="setup-"][open]').evaluateAll((items) => items.map((item) => item.id)),[`setup-${section}`]);
+  await page.locator(`#setup-${section}[open]`).waitFor();
 }
 async function jobAction(name) {
   await disclosure('#job-menu');
@@ -120,6 +125,31 @@ async function downloadSetupSheet() {
   return text;
 }
 
+async function checkPostedPathCache() {
+  const isPaths = (response) => new URL(response.url()).pathname.endsWith('/toolpaths') && response.ok();
+  await page.locator('#step-sim').click();
+  const [postedPaths] = await Promise.all([
+    page.waitForResponse(isPaths),
+    page.reload(),
+  ]);
+  assert.ok((await postedPaths.json()).ops.some(({lineMap}) => lineMap.some((line) => line != null)));
+  // Let the viewport apply the posted paths before making a display-only edit.
+  await page.locator('#move-number:not(:disabled)').waitFor();
+  const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+  const path = new URL(`/api/jobs/${encodeURIComponent(jobId)}`,page.url()).href;
+  const job = await (await page.request.get(path)).json();
+  const op = job.setups[0].ops[0];
+  const [freshPaths, edited] = await Promise.all([
+    page.waitForResponse(isPaths),
+    page.request.patch(`${path}/ops/${encodeURIComponent(op.id)}`,{
+      data:{rev:job.rev,name:op.name + ' reviewed'},
+    }),
+  ]);
+  assert.equal(edited.status(),200);
+  assert.equal((await edited.json()).job.planRevision,job.planRevision);
+  assert.ok((await freshPaths.json()).ops.every(({lineMap}) => lineMap.every((line) => line == null)));
+}
+
 try {
   await page.goto(url);
   await page.getByRole('heading',{name:'Open a STEP file to start'}).waitFor();
@@ -128,10 +158,13 @@ try {
   await control('Try a sample: Bracket').click();
   await page.locator('#step-paths[aria-current="step"]').waitFor();
   await ready();
+  const native = await page.evaluate(async () => {
+    const {jobId} = JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1'));
+    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+    return Number.isInteger((await response.json()).planRevision);
+  });
   assert.equal(await page.locator('#readiness button:visible').count(),1);
-  await control('Readiness details').click();
-  await page.getByRole('dialog').getByRole('heading',{name:/Notes/}).waitFor();
-  await closeDialog();
+  await checkReadinessDrawer(page);
   assert.equal(await page.locator('#dock').isVisible(),false);
   assert.equal(await control('Delete').count(),0);
   await control('Operation actions').click();
@@ -139,6 +172,10 @@ try {
   await closeDialog();
   const cuttingControls = await page.locator('.op-inspector input:visible, .op-inspector select:visible').count();
   assert.ok(cuttingControls >= 4 && cuttingControls <= 6,`expected 4–6 visible cutting controls, saw ${cuttingControls}`);
+  if (native) {
+    await checkCycleTime(page);
+    await checkFeeds(page);
+  }
   await screenshot('01-workbench');
   if (extended) await checkRestoredFindingJump(page);
 
@@ -177,7 +214,6 @@ try {
   await page.locator('#readiness:is([data-state=ready], [data-state=blocked])').waitFor();
   if (await page.locator('#readiness').getAttribute('data-state') === 'blocked') {
     // The native bracket leaves checked stock after adding the corner exclusion.
-    // Inspect the current review and explicitly acknowledge its setup-wide scope in this sample job.
     await page.locator('#step-post').click();
     await page.locator('#download:disabled').waitFor();
     assert.match(await downloadSetupSheet(),/NOT READY/i);
@@ -199,10 +235,7 @@ try {
     assert.equal(await page.locator('#download').isDisabled(),true);
     await control('Readiness details').click();
     await page.getByRole('dialog').locator('[data-action="show-readiness-target"][data-value^="blocker:"]').first().click();
-    await page.locator('.finding-location.sel').getByRole('button',{name:'Accept stock for this setup…'}).click();
-    const review = page.getByRole('dialog',{name:/Accept remaining stock for Top/});
-    await review.getByText(/checked cells? across \d+ (?:region|location)s?/).waitFor();
-    await review.getByRole('button',{name:'Accept stock for this setup',exact:true}).click();
+    await checkStockReview(page);
     await ready();
     await setupSection('fixtures');
   }
@@ -353,6 +386,7 @@ try {
   await speeds.selectOption('2');
   await control('Play').click();
   await control('Pause').click();
+  await checkPlaybackEnd(page);
   const inspector = page.getByRole('complementary',{name:'Inspector'});
   if (extended) {
     await inspector.getByRole('button',{name:/Jump to first.*(holder|collision)/i}).click();
@@ -426,6 +460,7 @@ try {
   assert.match(await sheet.getAttribute('href'),/\/setup-sheet\.html$/);
   assert.equal(await sheet.getAttribute('target'),'_blank');
   const setupText = await downloadSetupSheet();
+  await checkSetupSheetHtml(page,!native);
   // The report and the cached summary can be rendered in adjacent minutes.
   const reportContent = (text) => text.replace(/(generated\s+)\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/i,'$1<time>');
   assert.equal(reportContent(await summary()),reportContent(setupText));
@@ -467,6 +502,10 @@ try {
     await ready();
     assert.match(await summary(),/Ti-6Al-4V.*K1 keep-out/s);
     await closeDialog();
+  }
+  if (native) {
+    await checkPostedPathCache();
+    await checkSetupWorkflow(context,url);
   }
   assert.deepEqual(errors,[]);
   console.log(`Chipwise CAM smoke passed · ${filename}${extended ? ' · extended mock scenarios' : ''}`);

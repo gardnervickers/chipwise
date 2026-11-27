@@ -55,6 +55,11 @@ pub(super) fn configure_origin(origin: Origin, raw: &Value) -> Result<Origin, St
     serde_json::from_value(native).map_err(|error| format!("origin: {error}"))
 }
 
+fn native_workholding() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| serde_json::from_value::<Job>(json!({"workholding":"none"})).is_ok())
+}
+
 pub(super) fn apply_job_settings(job: Job, settings: &Value) -> Result<Job, String> {
     let groups = [
         ("machine", "machine_overrides"),
@@ -65,6 +70,7 @@ pub(super) fn apply_job_settings(job: Job, settings: &Value) -> Result<Job, Stri
         .iter()
         .any(|(_, native)| job_shape().get(native).is_some())
         && job_shape().get("rigidTap").is_none()
+        && !native_workholding()
     {
         return Ok(job);
     }
@@ -92,6 +98,11 @@ pub(super) fn apply_job_settings(job: Job, settings: &Value) -> Result<Job, Stri
     }
     if job_shape().get("rigidTap").is_some() {
         native["rigidTap"] = json!(!rigid_override() && settings["machine"]["rigidTap"] == true);
+    }
+    if native_workholding()
+        && let Some(value) = settings.get("workholding")
+    {
+        native["workholding"] = value.clone();
     }
     serde_json::from_value(native).map_err(|error| format!("native job settings: {error}"))
 }

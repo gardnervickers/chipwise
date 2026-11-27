@@ -5,6 +5,7 @@ use std::{
     sync::OnceLock,
 };
 
+mod bulk_feeds;
 mod compat;
 #[cfg(test)]
 mod tests;
@@ -31,8 +32,8 @@ pub struct Draft {
     deleted: BTreeSet<String>,
     #[serde(default)]
     pub accepted: BTreeSet<String>,
-    /// Checked stock evidence accepted for each setup. Older files store an unscoped
-    /// stock hash (which already includes the setup identity) in `accepted`.
+    /// Checked stock decisions for each setup. New region keys have a `region:`
+    /// prefix. Older files may have setup-wide keys here or in `accepted`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stock_reviews: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
@@ -66,6 +67,7 @@ impl Draft {
                 "machine":{"profileId":engine.machine},
                 "post":engine.postprocessor,
                 "coolant":engine.coolant,
+                "workholding":"vise",
                 "wcs":"G54",
                 "origin":{"x":"min","y":"min","z":"stockTop"},
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
@@ -88,6 +90,33 @@ impl Draft {
 
     pub fn is_deleted(&self, id: &str) -> bool {
         self.deleted.contains(id)
+    }
+
+    pub fn setup_workholding(&self, setup: &Setup) -> &str {
+        let job_choice = self.settings["workholding"].as_str();
+        let primary = self
+            .engine
+            .setups
+            .first()
+            .is_some_and(|first| first.id == setup.id);
+        if (!primary || job_choice.is_none())
+            && let Some(value) = self.setup_fixtures.get(&setup.id)
+        {
+            return if value == "clamp" { "clamps" } else { value };
+        }
+        if let Some(value) = job_choice {
+            return value;
+        }
+        match serde_json::to_value(setup.fixture.or(self.engine.default_setup_fixture))
+            .ok()
+            .as_ref()
+            .and_then(Value::as_str)
+        {
+            Some("none") => "none",
+            Some("clamp") => "clamps",
+            Some("plate") => "plate",
+            _ => "vise",
+        }
     }
 
     pub fn ordered_operations(&self, setup: &str) -> Vec<&Operation> {
@@ -135,7 +164,12 @@ impl Draft {
             compat::configure_origin(native_origin(&settings["origin"])?, &settings["origin"])?;
         job.origin = None; // The workbench owns the primary setup origin and preserves each side's frame.
         job.stock = native_stock(&settings["stock"], part.bbox)?;
-        job.default_setup_fixture = Some(SetupFixture::Vise);
+        let workholding = settings["workholding"].as_str();
+        if let Some(choice) = workholding {
+            job.default_setup_fixture = Some(setup_fixture(choice)?);
+        } else if job.default_setup_fixture.is_none() {
+            job.default_setup_fixture = Some(SetupFixture::Vise);
+        }
         if let Some(first) = job.setups.first_mut() {
             first.work_offset = wcs.into();
             first.origin = origin;
@@ -149,12 +183,17 @@ impl Draft {
         // Older workbench files used one offset for every setup. Keep distinct
         // saved assignments and have the engine allocate any duplicates.
         let mut used_offsets = BTreeSet::new();
-        for setup in &mut job.setups {
+        for (index, setup) in job.setups.iter_mut().enumerate() {
             if !setup.work_offset.is_empty() && !used_offsets.insert(setup.work_offset.clone()) {
                 setup.work_offset.clear();
             }
-            if let Some(fixture) = self.setup_fixtures.get(&setup.id) {
+            if index == 0 && workholding.is_some() {
+                setup.fixture = None;
+            } else if let Some(fixture) = self.setup_fixtures.get(&setup.id) {
                 setup.fixture = Some(setup_fixture(fixture)?);
+            } else if workholding.is_some() {
+                // The previous plan may have copied the job default into this setup.
+                setup.fixture = None;
             }
         }
         let primary = job.setups.first().cloned().unwrap_or_default();
@@ -243,18 +282,6 @@ impl Draft {
             .collect();
         self.settings["machine"]["profileId"] = json!(engine.machine);
         self.engine = engine;
-        for setup in &planned.job.setups {
-            self.setup_fixtures
-                .entry(setup.id.clone())
-                .or_insert_with(|| {
-                    match setup.fixture {
-                        Some(SetupFixture::Clamp) => "clamp",
-                        Some(SetupFixture::None) => "none",
-                        _ => "vise",
-                    }
-                    .into()
-                });
-        }
     }
 
     pub fn edit(
@@ -314,6 +341,10 @@ impl Draft {
             }
             "add" => {
                 let kind = string(&body["kind"], "kind")?;
+                let native_kind = native_kind(kind);
+                if !supports_kind(native_kind) {
+                    return Err(format!("{kind} has no native machining operation."));
+                }
                 let setup = self.setup(string(&body["setup"], "setup")?)?.id.clone();
                 let after = optional_text(body, "after")?;
                 let id = Uuid::new_v4().to_string();
@@ -340,19 +371,14 @@ impl Draft {
                     targets: Some(validate_targets(body.get("targets").unwrap_or(&json!({})))?),
                     ..OpEdit::default()
                 };
-                let native_kind = native_kind(kind);
                 let targets = decode_targets(edit.targets.as_ref().expect("validated targets"))?;
-                let supported = supports_kind(native_kind);
                 self.insert(
                     Operation {
                         id: id.clone(),
                         name,
                         setup,
                         kind: native_kind.into(),
-                        targets: supported.then_some(targets),
-                        geometry: (!supported).then(|| {
-                            json!({"refusal":format!("{kind} has no native machining operation.")})
-                        }),
+                        targets: Some(targets),
                         ..Operation::default()
                     },
                     edit,
@@ -367,17 +393,22 @@ impl Draft {
                         .entry("strategy")
                         .or_insert(json!("adaptive"));
                 }
+                // Automatic filters remain authorable and resolve with the plan.
+                // Check explicit geometry picks before committing the new operation.
+                if has_explicit_targets(&body["targets"])
+                    && let Some(plan) = prior
+                {
+                    plan.validate_target_edit(self.prepare(part)?, &id, part.bbox)?;
+                }
                 json!({"opId":id})
             }
+            "bulk_feeds" => self.bulk_feeds(body)?,
             "edit" => {
                 let id = op_id.ok_or("missing operation ID")?;
                 self.edit_op(id, body)?;
-                let targets = &body["targets"];
-                let picking = !targets["filter"].is_null()
-                    || ["faces", "edges", "features"]
-                        .iter()
-                        .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()));
-                if picking && let Some(plan) = prior {
+                if has_targets(&body["targets"])
+                    && let Some(plan) = prior
+                {
                     plan.validate_target_edit(self.prepare(part)?, id, part.bbox)?;
                 }
                 json!({"opId":id})
@@ -818,6 +849,11 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
     for group in ["machine", "origin", "stock", "prefs", "tools", "simulation"] {
         object(&settings[group], group)?;
     }
+    if let Some(value) = settings.get("workholding")
+        && !matches!(value.as_str(), Some("none" | "vise" | "clamps" | "plate"))
+    {
+        return Err("workholding must be none, vise, clamps or plate".into());
+    }
     for (group, fields) in [
         (
             "machine",
@@ -1001,9 +1037,10 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
 fn setup_fixture(fixture: &str) -> Result<SetupFixture, String> {
     match fixture {
         "vise" => Ok(SetupFixture::Vise),
-        "clamp" => Ok(SetupFixture::Clamp),
+        "clamp" | "clamps" => Ok(SetupFixture::Clamp),
+        "plate" => Ok(serde_json::from_value(json!("plate")).unwrap_or(SetupFixture::None)),
         "none" => Ok(SetupFixture::None),
-        _ => Err("fixture must be vise, clamp or none".into()),
+        _ => Err("fixture must be vise, clamps, plate or none".into()),
     }
 }
 
@@ -1029,7 +1066,11 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
     if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
         object(vise, "vise")?;
         for field in ["gripDepth", "jawWidth", "jawThickness", "clearance"] {
-            let min = if matches!(field, "gripDepth" | "clearance") { 0. } else { 0.0001 };
+            let min = if matches!(field, "gripDepth" | "clearance") {
+                0.
+            } else {
+                0.0001
+            };
             if optional_number(vise, field)?.is_some_and(|value| !(min..=1e6).contains(&value)) {
                 return Err(format!("vise.{field} must be between {min} and 1000000 mm"));
             }
@@ -1049,6 +1090,20 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
 fn validate_targets(value: &Value) -> Result<Value, String> {
     decode_targets(value)?;
     Ok(value.clone())
+}
+
+fn has_targets(targets: &Value) -> bool {
+    targets["filter"].is_string()
+        || targets["filter"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+        || has_explicit_targets(targets)
+}
+
+fn has_explicit_targets(targets: &Value) -> bool {
+    ["faces", "edges", "features"]
+        .iter()
+        .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()))
 }
 
 fn decode_targets(value: &Value) -> Result<OperationTargets, String> {
@@ -1079,6 +1134,8 @@ fn native_kind(kind: &str) -> &str {
         "tapping" => "tap",
         "threadMill" | "thread_mill" => "thread",
         "rough3d" | "adaptive" | "pocket" | "pocket_roughing" => "roughing",
+        "rest" if supports_kind("rest_pocket") => "rest_pocket",
+        "restRough" => "rest_rough",
         "parallel" | "finish_3d" => "parallel_finish",
         "contour" | "profile" => "outside_profile",
         "wallFinish" => "wall_finish",

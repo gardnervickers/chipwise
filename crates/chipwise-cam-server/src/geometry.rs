@@ -692,14 +692,13 @@ pub(crate) fn display_model_point(planned: &Planned, xyz: Vec3) -> Option<Vec3> 
         .map(|frame| frame.work(xyz))
 }
 
+pub(crate) fn setup_model_point(planned: &Planned, setup: &str, xyz: Vec3) -> Option<Vec3> {
+    Some(display_frame(planned, Some(setup)).ok()?.model(xyz))
+}
+
 /// Translate a setup-local verification witness into the viewport's work frame.
 pub(crate) fn display_point(planned: &Planned, setup: &str, xyz: Vec3) -> Option<Vec3> {
-    let display = Frame::from_setup(display_setup(planned, None).ok()?).ok()?;
-    let work = values(&planned.plan["setups"])
-        .iter()
-        .find(|entry| entry["id"] == setup)?;
-    let work = Frame::from_setup(work).ok()?;
-    Some(display.work(work.model(xyz)))
+    display_model_point(planned, setup_model_point(planned, setup, xyz)?)
 }
 
 /// The stock mesh uses the verifier's sampled upper heightfield. The colours

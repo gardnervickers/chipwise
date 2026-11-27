@@ -1,4 +1,4 @@
-import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, titleCase, toolAllowed, toolName } from './ui.js';
+import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
@@ -114,7 +114,7 @@ function tabs(op) {
     ].join('') : ''}
     ${enabled && placement !== 'auto' ? `<table class="t"><thead><tr><th>Tab</th><th>X (mm)</th><th>Y (mm)</th><th>Delete</th></tr></thead><tbody>
       ${positions.map((xy, i) => `<tr><th>${i+1}</th>${['X','Y'].map((axis,j) =>
-        `<td><input type="number" step="any" id="tab-${i}-${j}" aria-label="Tab ${i+1} ${axis} (mm)" value="${h(displayNumber(xy[j],2))}" data-bind="tab:${i}:${j}"></td>`).join('')}
+        `<td><input type="number" step="any" id="tab-${i}-${j}" aria-label="Tab ${i+1} ${axis} (mm)" value="${h(displayNumber(xy[j],2))}" data-bind="tab:${op.id}:${i}:${j}"></td>`).join('')}
         <td>${button('Delete','tab-delete',{name:`Delete tab ${i+1}`,value:i})}</td></tr>`).join('')}
       </tbody></table><p>${button('+ Typed position','tab-add')}</p>
       ${op.params?.tabPositions?.source === 'override' ? resetControl('tabPositions','Tab positions') : ''}${placement === 'pick' ? hint('Click a location on the part, or type a position above.') : ''}` : ''}
@@ -128,6 +128,22 @@ function regions(s, op) {
     <tbody>${op.regions.map((region) => `<tr><th scope="row">${h(region.name)}</th><td>${h(operationTool(s,region))}</td>
       <td>${value(region.rpm,' rpm')}</td><td>${value(region.feed,' mm/min')}</td><td>${value(region.plunge,' mm/min')}</td>
       <td>${h(titleCase(region.status))}${region.reason ? `<br>${h(region.reason)}` : ''}</td></tr>`).join('')}</tbody></table></div>`);
+}
+
+function cycleTime(op) {
+  const breakdown = op.timeBreakdown;
+  if (!breakdown) return '';
+  const rows = [
+    ['cutting','Cutting'], ['rapids','Rapids'], ['ramps','Ramps / plunges'],
+    ['linking','Linking'], ['toolChange','Tool change'],
+  ];
+  if (breakdown.dwell > 0) rows.push(['dwell','Dwell']);
+  return `<details class="op-cycle" id="cycle-${h(op.id)}">
+    <summary>Cycle time <span>${h(time(op.time))}</span></summary>
+    <dl>${rows.map(([key,label]) => `<div><dt>${label}</dt><dd>${breakdown[key] == null ? 'No estimate' :
+      h(breakdown[key] < 60 ? fmt(breakdown[key],' s') : time(Math.round(breakdown[key])))}</dd></div>`).join('')}</dl>
+    ${op.dominatesTime ? hint(`${op.timeSharePct}% of the job’s estimated cycle time.`) : ''}
+  </details>`;
 }
 
 export function opPanel(s) {
@@ -167,7 +183,6 @@ export function opPanel(s) {
   if (!op.toolId && regionalTools.size) toolOptions.unshift(['',`Automatic · ${regionalTools.size} regional tool${regionalTools.size === 1 ? '' : 's'}`,true]);
   const readouts = op.readouts || {};
   const power = s.job.settings.machine?.powerKw ?? s.machines.find((m) => m.id === s.job.settings.machine?.profileId)?.powerKw;
-  const pct = readouts.powerPct;
   const selectedFilters = targetFilters(op.targets?.filter);
   const geometry = [
     ...selectedFilters.map((id) => filters.find(([key]) => key === id)?.[1] || id),
@@ -225,8 +240,12 @@ export function opPanel(s) {
       <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
         ${button('Edit geometry…','edit-targets',{name:'Edit geometry…'})}
         ${!hasTargets(op.targets) ? button('Pick in view','pick-in-view') : ''}</section>
-      ${section('Cutting parameters',toolField + strategyFields(true))}
-      ${section('Feeds & speeds',common.slice(0,2).map(param).join(''))}
+      ${section('Cutting parameters',toolField + strategyFields(true) + (
+        op.params?.ra?.overriddenBy === 'stepover' || op.params?.ra?.value != null && op.params?.stepover?.source === 'override'
+          ? hint(`Ra ${fmt(op.params.ra.value,' µm')} (overridden by stepover)`) : ''))}
+      ${section('Feeds & speeds',common.slice(0,2).map(param).join('') + feedReadouts(readouts),
+        {extra:link('Bulk edit…','bulk-feeds')})}
+      ${cycleTime(op)}
       <details class="op-more" id="more-${h(op.id)}" ${invalidAdvanced ? 'open' : ''}>
         <summary>More parameters</summary>
         ${section('Operation',field('op-name','Operation name',op.name,{bind:`op:${op.id}:name`}) +
@@ -245,17 +264,50 @@ export function opPanel(s) {
         ${kind === 'contour' ? section('Workholding',tabs(op)) : ''}
         ${advancedStrategy || finishNote ? section('Strategy',advancedStrategy + finishNote) : ''}
         ${section('Cutting data',`<p class="muted">${h(source)}</p>` + param(common[2]) + param(common[3]) +
-          `<div class="calcrow"><div>Chip load<b>${h(fmt(readouts.chipLoad,' mm'))}</b></div>
-          <div>Surface speed<b>${h(fmt(readouts.surfaceSpeed,' m/min'))}</b></div>
-          <div>MRR<b>${h(fmt(readouts.mrr,' cm³/min'))}</b></div></div>` +
-          (readouts.powerKw == null ? '' : `<p>Spindle power · ${h(fmt(readouts.powerKw,' kW'))} / ${h(fmt(power,' kW'))} ${pct == null ? '' : `(${h(fmt(pct,'%'))} · ${pct > 100 ? 'Over power limit' : 'OK'})`}</p>
-            ${pct == null ? '' : `<meter min="0" max="100" value="${Math.min(100,Number(pct))}" aria-label="Spindle power usage"></meter>`}`))}
+          (readouts.mrr == null ? '' : hint(`Material removal rate ${fmt(readouts.mrr,' cm³/min')}`)) +
+          (readouts.powerKw == null ? '' : hint(`Spindle power ${fmt(readouts.powerKw,' kW')} / ${fmt(power,' kW')}`)))}
         ${section('Heights & linking',common.slice(4).filter(([key]) => key !== 'lead' || kind !== 'contour').map(param).join('') +
           hint('Auto clearance is above the highest fixture.'))}
         ${explanations.length ? section('Calculation notes',`<ul>${explanations.join('')}</ul>`) : ''}
         ${overridden ? `<p class="op-reset-all">${link('Reset all to calculated','reset-op')}</p>` : ''}
       </details>
     </div>`;
+}
+
+function feedReadouts(readouts) {
+  const { arcFeed, chipLoad, chipLoadUnit, surfaceSpeed, powerPct } = readouts;
+  const values = [
+    ['Chip load',chipLoad,` ${chipLoadUnit || 'mm/tooth'}`],
+    ['Surface speed',surfaceSpeed,' m/min'],
+    ['Spindle power',powerPct,'%'],
+  ].filter(([,value]) => value != null);
+  const range = (values) => [...new Set(values.map(Math.round))].join('–') + ' mm/min';
+  return `<dl class="feed-readouts">${values.map(([label,value,unit]) =>
+    `<div><dt>${h(label)}</dt><dd${label === 'Spindle power' && value > 100 ? ' class="bad"' : ''}>${h(fmt(value,unit))}</dd></div>`).join('')}</dl>
+    ${arcFeed?.center ? `<dl class="feed-readouts arc-feed" aria-label="Arc and helix feeds">
+      <div><dt>Arc tool centre</dt><dd>${h(range(arcFeed.center))}</dd></div>
+      <div><dt>Outer edge equivalent</dt><dd>${h(range(arcFeed.outerEdge))}</dd></div>
+      ${arcFeed.innerEdge ? `<div><dt>Inner edge equivalent</dt><dd>${h(range(arcFeed.innerEdge))}</dd></div>` : ''}
+    </dl>` : ''}`;
+}
+
+export function bulkFeedsDialog(s, material) {
+  const ops = allOps(s.job);
+  const usedTools = new Map(ops.flatMap((op) => [op,...(op.regions || [])])
+    .filter((op) => op.toolId).map((op) => [op.toolId,operationTool(s,op)]));
+  const scopes = [
+    ['ops','Selected operations'],
+    ...[...usedTools].map(([id,name]) => [`tool:${id}`,`All ops using ${name}`]),
+    [`material:${s.job.settings.material}`,`All ${nameFor(s.materials,s.job.settings.material)} operations`],
+  ];
+  return field('bulk-scope','Apply to',material ? scopes.at(-1)[0] : 'ops',{options:scopes,bind:'bulk-scope'}) +
+    `<fieldset id="bulk-ops"${material ? ' hidden' : ''}><legend>Operations</legend><div class="target-list">
+    ${ops.map((op) => check(`bulk-op-${op.id}`,`${op.n} ${op.name} · ${operationTool(s,op)}`,op.id === s.op,'bulk-op')).join('')}</div></fieldset>` +
+    field('bulk-field','Cutting value',material ? 'scaleSpeeds' : 'feed',{bind:'bulk-field',options:choices(
+      ['feed','Feed (mm/min)'],['rpm','Spindle (rpm)'],['surfaceSpeed','Surface speed (m/min)'],
+      ['chipLoad','Chip load (mm/tooth)'],['scaleSpeeds','Scale spindle and feeds (%)'])}) +
+    field('bulk-value','Value',material ? 100 : '',{type:'number',min:1e-9,extra:'required'}) +
+    `<p id="bulk-scale-help" class="hint"${material ? '' : ' hidden'}>100% keeps the current rates. Relative edits use the planned cutting values.</p>`;
 }
 
 export function matchesFilter(feature, filter) {
@@ -285,14 +337,20 @@ export function setupForOp(job, id) {
 }
 
 export function fillAddDialog(s, setup) {
-  const selected = Object.entries(s.selected).map(([key, ids]) => `${ids.length} ${key}`).join(' · ');
+  const selected = Object.entries(s.selected).filter(([,ids]) => ids.length).map(([key, ids]) => `${ids.length} ${key}`).join(' · ');
   return field('operation-setup','Setup',setup,{options:s.job.setups.map(({id,name}) => [id,name]),bind:'dialog-setup'}) +
-    hint(selected ? `Targets: ${selected}` : 'Choose targets in the inspector after adding the operation.') +
+    hint(selected ? `Targets: ${selected}` : 'Choose an operation type, then pick its machining targets.') +
     Object.entries(operationGroups).map(([group,entries]) => `<fieldset><legend>${h(group)}</legend><div class="actions">
       ${entries.map(([kind,label]) => {
-        const unavailable = s.operationKinds?.length && !operationKind(s,kind);
+        const entry = operationKind(s,kind);
+        const unavailable = entry?.available === false || s.operationKinds?.length && !entry;
         return button(unavailable ? `${label} (unavailable)` : label,'new-op',{value:kind,disabled:unavailable});
-      }).join('')}</div></fieldset>`).join('');
+      }).join('')}</div>
+      ${entries.map(([kind,label]) => {
+        const entry = operationKind(s,kind);
+        const reason = entry?.available === false ? entry.reason : s.operationKinds?.length && !entry ? 'The planner has no native operation for this strategy.' : null;
+        return reason ? `<p class="hint">${h(label)} · ${h(reason)}</p>` : '';
+      }).join('')}</fieldset>`).join('');
 }
 
 export function operationIds(s) {

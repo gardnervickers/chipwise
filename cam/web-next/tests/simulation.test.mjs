@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { atTime, buildTimeline, cutterProfile, Heightfield, positionAt, StockPlayback } from '../simulation.js';
+import { atTime, buildTimeline, cutterProfile, Heightfield, positionAt, StockPlayback, stockResolutions } from '../simulation.js';
 
 function close(actual, expected, tolerance = 1e-8) {
   assert.ok(Math.abs(actual-expected) <= tolerance, `${actual} differs from ${expected}`);
@@ -112,7 +112,7 @@ test('split cuts and bounded checkpoint replay agree with forward sweeps, includ
   const progress = split.advance(middle,1);
   assert.equal(progress.index,2);
   close(progress.fraction,1/16);
-  assert.ok(split.checkpoints.has(1));
+  assert.ok(split.checkpoints.has(2));
   const fresh = make();
   fresh.advance(middle);
   assert.equal(split.advance(middle),middle);
@@ -142,4 +142,20 @@ test('opposite-side sweeps narrow the same stock column, and seeking an exact en
   stock.advance(atTime(timeline,timeline.moves[0].end));
   assert.equal(field.heights[4],-3);
   assert.equal(field.underside[4],5);
+});
+
+test('finish detail increases the sample density and bounds checkpoint storage for a dense path', () => {
+  const bounds = [[0,0,-8],[114,84,1]];
+  const preview = new Heightfield(...bounds);
+  const finish = new Heightfield(...bounds,stockResolutions.finish);
+  assert.ok(finish.dx < preview.dx/5 && finish.dy < preview.dy/5);
+
+  const tool = {id:'ball',kind:'ball',diameter:4};
+  const path = [motion([40,12,0],[40,12,-1],{segments:8,arc:{center:[24,12,0],normal:[0,0,1],sweep:2*Math.PI}})];
+  const { moves } = timelineFor(path,tool);
+  const dense = Array(24_000).fill(moves[0]);
+  const playback = new StockPlayback(finish,dense);
+  const bytes = finish.heights.byteLength + finish.underside.byteLength + finish.operations.byteLength;
+  assert.ok(Math.floor(dense.length/playback.interval)*bytes <= 16*1024*1024);
+  assert.ok(playback.chords[0] > new StockPlayback(preview,moves).chords[0]);
 });
