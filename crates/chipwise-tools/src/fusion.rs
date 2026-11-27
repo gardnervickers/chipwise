@@ -148,17 +148,37 @@ fn import_tool(
         ));
     }
 
-    let explicit_tip_angle = fields.number(&["included_angle_deg", "tip_angle", "tip-angle"]);
-    geometry.tip_angle = explicit_tip_angle.or_else(|| match kind {
-        ToolKind::Drill | ToolKind::SpotDrill => {
-            fields.number(&["SIG"]).filter(|angle| *angle != 0.0)
+    let read_angle = |_: &str, value: &Value| (!value.is_null()).then(|| numeric(value));
+    let mut tip_angle = fields.find(
+        &["included_angle_deg", "tip_angle", "tip-angle"],
+        read_angle,
+    );
+    if tip_angle.is_none() && matches!(kind, ToolKind::Drill | ToolKind::SpotDrill) {
+        tip_angle = fields.find(&["SIG"], read_angle);
+    }
+    geometry.tip_angle = match tip_angle {
+        Some(Some(angle)) => Some(angle),
+        Some(None) => {
+            issues.push(Issue::error(
+                Some(&id),
+                "geometry.tip_angle",
+                "The Fusion tip angle is not a finite number.",
+                "Enter the full included angle in degrees from the cutter drawing.",
+            ));
+            None
         }
-        ToolKind::ChamferMill | ToolKind::Countersink | ToolKind::Engraver => geometry
-            .taper_angle
-            .filter(|angle| *angle != 0.0)
-            .map(|angle| angle * 2.0),
-        _ => None,
-    });
+        None if matches!(
+            kind,
+            ToolKind::ChamferMill | ToolKind::Countersink | ToolKind::Engraver
+        ) =>
+        {
+            geometry
+                .taper_angle
+                .filter(|angle| *angle != 0.0)
+                .map(|angle| angle * 2.0)
+        }
+        None => None,
+    };
 
     geometry.pitch = fields
         .length(

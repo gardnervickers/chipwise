@@ -10,6 +10,7 @@ pub const HOLE_DIAMETER_TOLERANCE_MM: f64 = 0.05;
 pub const THREAD_PITCH_TOLERANCE_MM: f64 = 0.01;
 pub const CHAMFER_ANGLE_TOLERANCE_DEG: f64 = 1.0;
 const HOLDER_DIAMETER_CLEARANCE_MM: f64 = 0.1;
+const UNVERIFIED_REACH_SCORE_PENALTY: f64 = 3.0;
 const EPSILON: f64 = 1e-9;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -157,10 +158,11 @@ pub struct Candidate {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CandidateLimits {
     pub diameter: f64,
-    pub stickout: f64,
+    pub stickout: Option<f64>,
     pub stickout_is_estimate: bool,
     pub required_depth: f64,
-    pub max_reachable_depth: f64,
+    pub max_reachable_depth: Option<f64>,
+    pub reach_warning: Option<String>,
     pub effective_cutting_length: Option<f64>,
     pub min_rpm: Option<f64>,
     pub max_rpm: Option<f64>,
@@ -244,9 +246,7 @@ fn evaluate(
         .diameter
         .ok_or_else(|| missing("The cutter diameter is unknown."))?;
     let engagement = engagement(tool, &query.feature, diameter).map_err(|message| vec![message])?;
-    let stickout = tool
-        .stickout
-        .ok_or_else(|| missing("The installed stickout is unknown."))?;
+    let stickout = tool.stickout;
     let holder = library.holder_for(tool);
     let mut errors = Vec::new();
     let mut notes = Vec::new();
@@ -268,27 +268,69 @@ fn evaluate(
     let holder_opening = engagement
         .opening
         .map(|width| width - HOLDER_DIAMETER_CLEARANCE_MM);
-    let reach = tool
-        .max_reachable_depth(holder, holder_opening)
-        .unwrap_or(0.0);
-    if reach + EPSILON < required_depth {
-        errors.push(format!(
-            "The tool reaches {reach:.3} mm before the holder needs more clearance. The feature needs {required_depth:.3} mm including clearance."
-        ));
+    let reach = tool.max_reachable_depth(holder, holder_opening);
+    let mut reach_warnings = Vec::new();
+    match (stickout, reach) {
+        (None, _) => {
+            let check = if required_depth > 0.0 {
+                format!(
+                    "Check that it reaches at least {required_depth:.3} mm including clearance."
+                )
+            } else {
+                "Measure it on the installed tool.".to_owned()
+            };
+            reach_warnings.push(format!("The installed stickout is unknown. {check}"));
+        }
+        (Some(_), _) if tool.stickout_is_estimate => {
+            reach_warnings.push("Stickout is a catalog estimate. Measure the installed tool before relying on this reach.".to_owned());
+        }
+        (_, Some(reach)) if reach + EPSILON < required_depth => {
+            errors.push(format!(
+                "The tool reaches {reach:.3} mm before the holder needs more clearance. The feature needs {required_depth:.3} mm including clearance."
+            ));
+        }
+        _ => {}
     }
 
+    let measured = tool.measured_stickout();
+    if measured.is_none() && holder_opening.is_none() {
+        if let Some(length) = tool
+            .geometry
+            .overall_length
+            .filter(|length| length + EPSILON < required_depth)
+        {
+            errors.push(format!(
+                "The entire cutter is {length:.3} mm long. The feature needs {required_depth:.3} mm below the holder including clearance."
+            ));
+        }
+    }
     let cutting_length = tool.effective_cutting_length();
     if let Some(needed) = engagement.cutting_length {
-        match cutting_length {
-            Some(length) if length + EPSILON < needed => errors.push(format!(
-                "Only {length:.3} mm of cutting edge is exposed. This feature needs {needed:.3} mm."
-            )),
-            None => errors.push("The exposed cutting length is unknown.".to_owned()),
-            _ => {}
+        let known_limit = [tool.geometry.flute_length, measured]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min);
+        if let Some(length) = known_limit.filter(|length| length + EPSILON < needed) {
+            errors.push(format!(
+                "At most {length:.3} mm of cutting edge can be exposed. This feature needs {needed:.3} mm."
+            ));
+        } else if tool.geometry.flute_length.is_none() {
+            reach_warnings.push(format!(
+                "Flute length is unknown. Check for at least {needed:.3} mm of exposed cutting edge."
+            ));
         }
     }
     if let Some(opening) = engagement.body_opening {
-        check_body(tool, engagement.depth, opening, &mut errors);
+        check_body(
+            tool,
+            engagement.depth,
+            opening,
+            &mut errors,
+            &mut reach_warnings,
+        );
+    }
+    if let Some(warning) = engagement.reach_warning {
+        reach_warnings.push(warning.to_owned());
     }
 
     if let Some(machine) = machine {
@@ -318,23 +360,31 @@ fn evaluate(
         return Err(errors);
     }
 
-    let mut reasons = vec![format!(
-        "{diameter} mm {} reaches {:.3} mm with {stickout} mm stickout.",
-        tool.kind.label(),
-        engagement.depth
-    )];
-    if reach > stickout {
-        reasons.push(format!(
-            "The holder can enter the modeled opening by {:.3} mm.",
-            reach - stickout
-        ));
-    }
-    if tool.stickout_is_estimate {
-        reasons.push("Stickout is a catalog estimate. Measure the installed tool before relying on this reach.".to_owned());
+    let reach_warning = (!reach_warnings.is_empty())
+        .then(|| format!("Reach not verified: {}", reach_warnings.join(" ")));
+    let description = format!("{diameter} mm {}", tool.kind.label());
+    let mut reasons = if let Some(warning) = &reach_warning {
+        vec![description, warning.clone()]
+    } else if let Some(stickout) = stickout {
+        vec![format!(
+            "{description} reaches {:.3} mm with {stickout} mm stickout.",
+            engagement.depth
+        )]
+    } else {
+        vec![description]
+    };
+    if let (Some(reach), Some(stickout)) = (reach, stickout) {
+        if reach > stickout {
+            reasons.push(format!(
+                "Modeled holder entry is {:.3} mm.",
+                reach - stickout
+            ));
+        }
     }
     if holder.is_none_or(|holder| holder.segments.is_empty()) {
         reasons.push(
-            "Holder geometry is unknown. The holder was kept above the feature opening.".to_owned(),
+            "Holder geometry is unknown. The model keeps the holder above the feature opening."
+                .to_owned(),
         );
     }
     if let Some(note) = engagement.note {
@@ -343,7 +393,11 @@ fn evaluate(
     reasons.extend(notes);
     // The logarithm of the diameter-to-the-fourth over stickout-cubed stiffness proxy.
     // This keeps even extreme positive dimensions sortable without overflow.
-    let score = 4.0 * diameter.ln() - 3.0 * stickout.ln();
+    let scoring_length = stickout.unwrap_or_else(|| required_depth.max(diameter));
+    let mut score = 4.0 * diameter.ln() - 3.0 * scoring_length.ln();
+    if reach_warning.is_some() {
+        score -= UNVERIFIED_REACH_SCORE_PENALTY;
+    }
     Ok(Candidate {
         tool_id: tool.id.clone(),
         score,
@@ -354,6 +408,7 @@ fn evaluate(
             stickout_is_estimate: tool.stickout_is_estimate,
             required_depth,
             max_reachable_depth: reach,
+            reach_warning,
             effective_cutting_length: cutting_length,
             min_rpm,
             max_rpm,
@@ -368,6 +423,7 @@ struct Engagement {
     opening: Option<f64>,
     body_opening: Option<f64>,
     note: Option<&'static str>,
+    reach_warning: Option<&'static str>,
 }
 
 fn engagement(
@@ -501,6 +557,7 @@ fn milling_depth(tool: &Tool, depth: f64, opening: f64) -> Engagement {
         body_opening: Some(opening),
         note: (cutting_length < depth)
             .then_some("Use axial stepdowns and check the body clearance along the cutting path."),
+        ..Engagement::default()
     }
 }
 
@@ -589,12 +646,18 @@ fn hole_engagement(
         return Err("This hole requires a drill of the specified diameter.".to_owned());
     }
     check_hole_diameter(diameter, bore)?;
-    let angle = geometry
-        .tip_angle
-        .ok_or("The drill point angle is unknown.")?;
-    let point = diameter / 2.0 / (angle.to_radians() / 2.0).tan();
-    let depth = if through { depth + point } else { depth };
-    Ok(full_depth(depth))
+    if !through {
+        return Ok(full_depth(depth));
+    }
+    if let Some(angle) = geometry.tip_angle {
+        let point = diameter / 2.0 / (angle.to_radians() / 2.0).tan();
+        Ok(full_depth(depth + point))
+    } else {
+        Ok(Engagement {
+            reach_warning: Some("The drill point angle is unknown. Add the point projection when checking through-hole reach."),
+            ..full_depth(depth)
+        })
+    }
 }
 
 fn check_hole_diameter(diameter: f64, bore: f64) -> std::result::Result<(), String> {
@@ -605,7 +668,13 @@ fn check_hole_diameter(diameter: f64, bore: f64) -> std::result::Result<(), Stri
     }
 }
 
-fn check_body(tool: &Tool, depth: f64, opening: f64, errors: &mut Vec<String>) {
+fn check_body(
+    tool: &Tool,
+    depth: f64,
+    opening: f64,
+    errors: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
     let geometry = &tool.geometry;
     if let Some(flute) = geometry.flute_length {
         if depth <= flute + EPSILON {
@@ -629,8 +698,8 @@ fn check_body(tool: &Tool, depth: f64, opening: f64, errors: &mut Vec<String>) {
                     "The {shank} mm shank is wider than the {opening} mm clearance."
                 ));
             }
-            None => errors.push(
-                "The shank diameter is needed to check clearance beyond the flutes.".to_owned(),
+            None => warnings.push(
+                "The shank diameter is unknown. Check clearance beyond the flutes.".to_owned(),
             ),
             _ => {}
         }

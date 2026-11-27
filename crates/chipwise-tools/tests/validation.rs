@@ -53,7 +53,7 @@ fn validation_reports_geometry_identity_thread_and_holder_problems() {
         (Some("duplicate"), "geometry.neck_diameter", Severity::Error),
         (Some("duplicate"), "id", Severity::Error),
         (Some("duplicate"), "number", Severity::Error),
-        (Some("duplicate"), "geometry.tip_angle", Severity::Error),
+        (Some("duplicate"), "geometry.tip_angle", Severity::Warning),
         (Some("duplicate"), "geometry.pitch", Severity::Error),
         (Some("duplicate"), "geometry.thread_size", Severity::Error),
         (Some("duplicate"), "holder", Severity::Warning),
@@ -151,5 +151,34 @@ fn duplicate_holder_reference_and_invalid_library_version_are_errors() {
         assert!(issues
             .iter()
             .any(|issue| issue.field == field && issue.severity == Severity::Error));
+    }
+}
+
+#[test]
+fn an_explicit_invalid_drill_point_is_an_error_in_native_and_fusion() {
+    let mut library = Library::new("Native");
+    let mut drill = tool("drill", ToolKind::Drill);
+    drill.geometry.tip_angle = Some(0.0);
+    library.tools.push(drill);
+    let native = import_chipwise(&serde_json::to_string(&library).unwrap()).unwrap();
+    let fusion = chipwise_tools::import_fusion(
+        r#"{"data":[{"type":"drill","description":"Drill","geometry":{"DC":6,"SIG":0}}]}"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(fusion.library.tools[0].geometry.tip_angle, Some(0.0));
+    let malformed_fusion = chipwise_tools::import_fusion(
+        r#"{"data":[{"type":"drill","description":"Drill","geometry":{"DC":6,"SIG":"invalid"}}]}"#,
+        None,
+    )
+    .unwrap();
+    for issues in [
+        native.issues,
+        validate(&fusion.library),
+        malformed_fusion.issues,
+    ] {
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field == "geometry.tip_angle" && issue.severity == Severity::Error));
     }
 }

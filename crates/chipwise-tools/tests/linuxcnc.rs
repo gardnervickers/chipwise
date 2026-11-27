@@ -62,6 +62,124 @@ fn reads_real_table_and_number_indexed_yaml() {
 }
 
 #[test]
+fn classifies_real_table_comments() {
+    let report = import_linuxcnc(TABLE, None).unwrap();
+    let library = &report.library;
+    for (kind, expected) in [
+        (ToolKind::FlatEndmill, 9),
+        (ToolKind::BullnoseEndmill, 4),
+        (ToolKind::BallEndmill, 2),
+        (ToolKind::FaceMill, 1),
+        (ToolKind::Drill, 14),
+        (ToolKind::SpotDrill, 2),
+        (ToolKind::ThreadMill, 2),
+        (ToolKind::Counterbore, 1),
+        (ToolKind::Engraver, 1),
+        (ToolKind::Reamer, 1),
+        (ToolKind::Probe, 1),
+        (ToolKind::Other, 51),
+    ] {
+        assert_eq!(
+            library
+                .tools
+                .iter()
+                .filter(|tool| tool.kind == kind)
+                .count(),
+            expected,
+            "{kind:?}"
+        );
+    }
+    for (number, flutes) in [(19, Some(2)), (20, None), (22, Some(3)), (31, Some(1))] {
+        let endmill = tool(library, number);
+        assert_eq!(endmill.kind, ToolKind::FlatEndmill, "T{number}");
+        assert_eq!(endmill.geometry.flutes, flutes, "T{number}");
+    }
+    for number in [100, 200] {
+        assert_eq!(tool(library, number).kind, ToolKind::Other);
+    }
+}
+
+#[test]
+fn reads_fractional_cutter_diameter_when_d_is_missing() {
+    for (number, expected) in [
+        (13, 3.175),
+        (19, 4.7625),
+        (20, 0.79375),
+        (22, 6.35),
+        (25, 3.175),
+        (26, 4.7625),
+    ] {
+        let number_field = format!("T{number}");
+        let (fields, comment) = TABLE
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(number_field.as_str()))
+            .unwrap()
+            .split_once(';')
+            .unwrap();
+        let fields = fields
+            .split_whitespace()
+            .filter(|field| !field.starts_with('D'))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let report = import_linuxcnc(&format!("{fields};{comment}"), None).unwrap();
+        let diameter = tool(&report.library, number).geometry.diameter.unwrap();
+        assert!((diameter - expected).abs() < 1e-9, "T{number}");
+        assert!(report.issues.iter().any(|issue| {
+            issue.field == "geometry.diameter"
+                && issue.message.contains("inferred from its comment")
+        }));
+    }
+
+    let report = import_linuxcnc(
+        "T1 P1 D5 ; SpeTool - Carbide 1/32\n\
+         T2 P2 D0 ; SpeTool - Carbide 1/32\n\
+         T3 P3 ; Carbide end mill with 1/2 LOC\n\
+         T4 P4 ; Flat end mill 1/8 shank 1/2 OAL\n\
+         T5 P5 ; Flat end mill 1/4 or 3/8\n\
+         T6 P6 ; Flat end mill 1-1/4\n\
+         T7 P7 ; Flat end mill 1 1/4\n\
+         T8 P8 D0 ; Flat end mill 1/4 mm diameter\n\
+         T9 P9 D0 ; Flat end mill 1/4 millimetres diameter",
+        None,
+    )
+    .unwrap();
+    assert_eq!(tool(&report.library, 1).geometry.diameter, Some(5.0));
+    assert_eq!(tool(&report.library, 2).geometry.diameter, Some(0.79375));
+    for number in 3..=9 {
+        assert_eq!(
+            tool(&report.library, number).geometry.diameter,
+            None,
+            "T{number}"
+        );
+    }
+}
+
+#[test]
+fn uses_comment_loc_and_honors_a_supplied_flute_length() {
+    let report = import_linuxcnc(TABLE, None).unwrap();
+    for (number, length) in [(23, 12.7), (24, 6.35), (25, 12.7), (26, 15.875)] {
+        assert_eq!(
+            tool(&report.library, number).geometry.flute_length,
+            Some(length)
+        );
+    }
+    let enriched = import_linuxcnc_with_metadata(
+        TABLE,
+        "tools:\n  24:\n    flutes: 2\n  25:\n    flute_length_mm: 12.0\n",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        tool(&enriched.library, 24).geometry.flute_length,
+        Some(6.35)
+    );
+    assert_eq!(
+        tool(&enriched.library, 25).geometry.flute_length,
+        Some(12.0)
+    );
+}
+
+#[test]
 fn imports_unordered_fields_and_exports_the_metric_projection() {
     let report = import_linuxcnc(
         "P5 Z+65.2 D+6 T2 X-1.0 ; 6mm 3FL EM\n\

@@ -386,7 +386,7 @@ fn validate_cutting_geometry(
             ));
         }
     } else if point {
-        issues.push(Issue::error(
+        issues.push(Issue::warning(
             id,
             "geometry.tip_angle",
             format!("The {} has no point angle.", kind.label()),

@@ -145,7 +145,7 @@ fn pocket_depth_depends_on_holder_envelope_and_shank_clearance() {
         None,
     );
     assert_eq!(ids(&report), ["slim-holder"]);
-    assert!(report.candidates[0].limits.max_reachable_depth >= 16.25);
+    assert!(report.candidates[0].limits.max_reachable_depth.unwrap() >= 16.25);
     assert!(report.rejections[0].reasons[0].contains("holder"));
     assert!(report.rejections[1].reasons[0].contains("shank"));
 }
@@ -265,4 +265,94 @@ fn face_prefers_face_mill_and_applies_rpm_envelope() {
         .rejections
         .iter()
         .all(|rejection| rejection.reasons[0].contains("rpm")));
+}
+
+#[test]
+fn unmeasured_reach_lowers_score_but_known_short_limits_still_reject() {
+    let measured = tool("measured", ToolKind::FlatEndmill, 6.0, 12.0);
+    let mut unknown = measured.clone();
+    unknown.id = "unknown".into();
+    unknown.stickout = None;
+    let mut short_flutes = unknown.clone();
+    short_flutes.id = "short-flutes".into();
+    short_flutes.geometry.flute_length = Some(8.0);
+    let mut short_stickout = measured.clone();
+    short_stickout.id = "short-stickout".into();
+    short_stickout.stickout = Some(8.0);
+    let mut estimated = short_stickout.clone();
+    estimated.id = "estimated".into();
+    estimated.stickout_is_estimate = true;
+
+    let report = query(
+        vec![measured, unknown, short_flutes, short_stickout, estimated],
+        json!({"kind":"shoulder","depth":10,"wall_height":10}),
+        None,
+    );
+    let by_id = |id: &str| {
+        report
+            .candidates
+            .iter()
+            .find(|tool| tool.tool_id == id)
+            .unwrap()
+    };
+    let measured = by_id("measured");
+    let unknown = by_id("unknown");
+    assert!(measured.score > unknown.score);
+    assert!(measured.limits.reach_warning.is_none());
+    assert!(unknown.limits.max_reachable_depth.is_none());
+    assert!(by_id("estimated")
+        .limits
+        .reach_warning
+        .as_deref()
+        .unwrap()
+        .contains("estimate"));
+    assert_eq!(report.rejections.len(), 2);
+    assert!(report.rejections[0]
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("cutting edge")));
+    assert!(report.rejections[1]
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("clearance")));
+}
+
+#[test]
+fn drill_point_angle_is_only_needed_to_verify_through_hole_reach() {
+    let drill = tool("drill", ToolKind::Drill, 6.0, 20.0);
+    let blind = query(
+        vec![drill.clone()],
+        json!({"kind":"hole","diameter":6,"depth":10,"through":false}),
+        None,
+    );
+    assert_eq!(ids(&blind), ["drill"]);
+    assert!(blind.candidates[0].limits.reach_warning.is_none());
+    let through = query(
+        vec![drill],
+        json!({"kind":"hole","diameter":6,"depth":10,"through":true}),
+        None,
+    );
+    assert_eq!(ids(&through), ["drill"]);
+    assert_eq!(through.candidates[0].limits.required_depth, 10.25);
+    assert!(through.candidates[0]
+        .limits
+        .reach_warning
+        .as_deref()
+        .unwrap()
+        .contains("point angle"));
+}
+
+#[test]
+fn bare_cutter_length_can_rule_out_reach_without_installed_stickout() {
+    let mut cutter = tool("ball", ToolKind::BallEndmill, 6.0, 15.0);
+    cutter.geometry.overall_length = Some(20.0);
+    cutter.geometry.flute_length = Some(16.0);
+    cutter.stickout = None;
+    let report = query(
+        vec![cutter],
+        json!({"kind":"freeform","min_concave_radius":3,"depth":30}),
+        None,
+    );
+    assert!(report.candidates.is_empty());
+    assert!(report.rejections[0].reasons[0].contains("entire cutter is 20.000 mm long"));
 }

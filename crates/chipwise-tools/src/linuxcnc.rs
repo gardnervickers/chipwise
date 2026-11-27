@@ -158,9 +158,34 @@ fn tool_from_row(
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
         .collect();
+    let dimension_words: Vec<_> = label
+        .split(|character: char| {
+            !character.is_ascii_alphanumeric() && !matches!(character, '/' | '.' | '"' | '-')
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
     let flutes = flute_count(&words);
-    let kind = infer_kind(&words, flutes);
-    let diameter = row.diameter.filter(|value| *value != 0.0);
+    let nominal_diameter = nominal_inch_diameter(&dimension_words);
+    let kind = infer_kind(&words, flutes, nominal_diameter.is_some());
+    let diameter = row.diameter.filter(|value| *value != 0.0).or_else(|| {
+        if !matches!(
+            kind,
+            ToolKind::FlatEndmill
+                | ToolKind::SingleFluteEndmill
+                | ToolKind::BallEndmill
+                | ToolKind::BullnoseEndmill
+        ) {
+            return None;
+        }
+        let diameter = nominal_diameter?;
+        issues.push(Issue::warning(
+            Some(&id),
+            "geometry.diameter",
+            format!("T{number} uses a {diameter:.4} mm cutter diameter inferred from its comment."),
+            "Verify the cutter diameter and record it in the LinuxCNC D field.",
+        ));
+        Some(diameter)
+    });
     let corner_radius = if kind == ToolKind::BallEndmill {
         diameter.map(|diameter| diameter / 2.0)
     } else {
@@ -183,6 +208,7 @@ fn tool_from_row(
         material: infer_material(&words).into(),
         geometry: Geometry {
             diameter,
+            flute_length: comment_flute_length(&dimension_words),
             flutes,
             corner_radius,
             ..Geometry::default()
@@ -216,7 +242,7 @@ fn flute_count(words: &[&str]) -> Option<u32> {
     })
 }
 
-fn infer_kind(words: &[&str], flutes: Option<u32>) -> ToolKind {
+fn infer_kind(words: &[&str], flutes: Option<u32>, has_nominal_diameter: bool) -> ToolKind {
     let has = |word| words.contains(&word);
     let phrase = |pattern: &[&str]| words.windows(pattern.len()).any(|window| window == pattern);
     if phrase(&["thread", "mill"]) || has("threadmill") {
@@ -259,9 +285,101 @@ fn infer_kind(words: &[&str], flutes: Option<u32>) -> ToolKind {
         ToolKind::Probe
     } else if has("drill") || has("jobber") {
         ToolKind::Drill
+    } else if (words.starts_with(&["pm"]) && has("hss") && flutes.is_some() && has_nominal_diameter)
+        || (words.starts_with(&["spetool"]) && has("carbide") && has_nominal_diameter)
+        || (words.starts_with(&["speed", "tiger"]) && has("carbide") && flutes.is_some())
+    {
+        ToolKind::FlatEndmill
     } else {
         ToolKind::Other
     }
+}
+
+fn is_inch_unit(word: &str) -> bool {
+    matches!(word, "in" | "inch" | "inches" | "\"")
+}
+
+fn fractional_inches(words: &[&str], index: usize) -> Option<f64> {
+    // Mixed numbers need their whole-number part. Skip them rather than using
+    // just the fraction as a much smaller cutter diameter.
+    if words[..index]
+        .last()
+        .is_some_and(|word| word.bytes().all(|character| character.is_ascii_digit()))
+    {
+        return None;
+    }
+    let (numerator, denominator) = words[index].split_once('/')?;
+    let digits = denominator.bytes().take_while(u8::is_ascii_digit).count();
+    let (denominator, unit) = denominator.split_at(digits);
+    if !unit.is_empty() && !is_inch_unit(unit.trim_start_matches('-')) {
+        return None;
+    }
+    if unit.is_empty()
+        && words.get(index + 1).is_some_and(|word| {
+            matches!(
+                *word,
+                "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres"
+            )
+        })
+    {
+        return None;
+    }
+    let numerator: u32 = numerator.parse().ok()?;
+    let denominator: u32 = denominator.parse().ok()?;
+    if numerator == 0 || denominator == 0 {
+        return None;
+    }
+    Some(f64::from(numerator) / f64::from(denominator) * 25.4)
+}
+
+fn unambiguous_dimension(mut dimensions: impl Iterator<Item = f64>) -> Option<f64> {
+    let first = dimensions.next()?;
+    dimensions
+        .all(|dimension| dimension == first)
+        .then_some(first)
+}
+
+fn nominal_inch_diameter(words: &[&str]) -> Option<f64> {
+    let other_dimension = |word: &str| {
+        matches!(
+            word,
+            "loc"
+                | "oal"
+                | "doc"
+                | "length"
+                | "shank"
+                | "neck"
+                | "depth"
+                | "reach"
+                | "stickout"
+                | "r"
+                | "radius"
+        )
+    };
+    unambiguous_dimension(words.iter().enumerate().filter_map(|(index, _)| {
+        let prior = words[..index].last();
+        let next = words[index + 1..].iter().find(|word| !is_inch_unit(word));
+        if prior
+            .into_iter()
+            .chain(next)
+            .any(|word| other_dimension(word))
+        {
+            return None;
+        }
+        fractional_inches(words, index)
+    }))
+}
+
+fn comment_flute_length(words: &[&str]) -> Option<f64> {
+    unambiguous_dimension(words.iter().enumerate().filter_map(|(index, word)| {
+        if *word != "loc" {
+            return None;
+        }
+        let fraction_index = words[..index]
+            .iter()
+            .rposition(|word| !is_inch_unit(word))?;
+        fractional_inches(words, fraction_index)
+    }))
 }
 
 fn infer_material(words: &[&str]) -> &'static str {
@@ -299,7 +417,7 @@ fn apply_metadata(tool: &mut Tool, record: &ToolMetadata, comment_was_empty: boo
     tool.coating.clone_from(&record.coating);
     tool.stickout = record.stickout_mm;
     tool.geometry.flutes = record.flutes.or(tool.geometry.flutes);
-    tool.geometry.flute_length = record.flute_length_mm;
+    tool.geometry.flute_length = record.flute_length_mm.or(tool.geometry.flute_length);
     tool.geometry.helix_angle = record.helix_angle_deg;
     tool.geometry.shank_diameter = record.shank_diameter_mm;
     tool.geometry.tip_diameter = record.tip_diameter_mm;
