@@ -1,10 +1,11 @@
 //! Per-job revisions, immutable published plans, and background work.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs, io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
+    time::Instant,
 };
 
 use axum::http::StatusCode;
@@ -21,6 +22,15 @@ const RETAINED_PARTS: usize = 8;
 const RETAINED_HISTORY: usize = 48;
 const RETAINED_EVENTS: usize = 32;
 const RETAINED_POSTS: usize = 8;
+
+pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
+    if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+        eprintln!(
+            "chipwise-cam server timing: revision {rev} {stage} {:.3} ms",
+            started.elapsed().as_secs_f64() * 1000.
+        );
+    }
+}
 
 pub(crate) struct App {
     workspace: Option<PathBuf>,
@@ -137,11 +147,13 @@ impl App {
         job: &Arc<Session>,
         rev: u64,
         upload: Option<(String, Vec<u8>)>,
-    ) -> oneshot::Receiver<()> {
+    ) -> oneshot::Receiver<Option<Value>> {
         let (done, result) = oneshot::channel();
         let app = self.clone();
         let job = job.clone();
+        let queued_at = Instant::now();
         tokio::spawn(async move {
+            let editing = upload.is_none();
             let worker = job.clone();
             let work_app = app.clone();
             let permit = app
@@ -150,18 +162,20 @@ impl App {
                 .acquire_owned()
                 .await
                 .expect("planner open");
+            log_timing(rev, "planner queue", queued_at);
             let result = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 work_app.plan(&worker, rev, upload)
             })
             .await;
-            let error = result
+            let published = match result
                 .map_err(|error| error.to_string())
-                .and_then(|result| result);
-            if let Err(error) = error {
-                job.fail_plan(rev, &error);
-            }
-            let _ = done.send(());
+                .and_then(|result| result)
+            {
+                Ok(snapshot) => snapshot,
+                Err(error) => job.fail_plan(rev, &error, editing),
+            };
+            let _ = done.send(published);
             app.start_verification(&job, rev);
         });
         result
@@ -172,10 +186,11 @@ impl App {
         job: &Session,
         rev: u64,
         upload: Option<(String, Vec<u8>)>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Value>, String> {
+        let editing = upload.is_none();
         let mut state = job.lock().map_err(|error| error.message)?;
         if state.rev != rev {
-            return Ok(());
+            return Ok(None);
         }
         let draft = state.draft.clone();
         let mut analyzed = state.analyzed.clone();
@@ -194,7 +209,7 @@ impl App {
         let part = &analyzed.part;
         let mut state = job.lock().map_err(|error| error.message)?;
         if state.rev != rev {
-            return Ok(());
+            return Ok(None);
         }
         state.part = Some(part.clone());
         state.analyzed = Some(analyzed.clone());
@@ -202,28 +217,55 @@ impl App {
         job.phase(&mut state, "planning", 0);
         drop(state);
 
+        let started = Instant::now();
         let input = draft.prepare(part)?;
         let key = serde_json::to_value(&input).map_err(|error| error.to_string())?;
-        let plan = if prior_input.as_ref() == Some(&key) && prior.is_some() {
-            prior.expect("cached input has a plan")
+        log_timing(rev, "prepare", started);
+        let started = Instant::now();
+        let cached = prior.filter(|_| prior_input.as_ref() == Some(&key));
+        let reused = cached.is_some();
+        let plan = if let Some(plan) = cached {
+            plan
         } else {
             let mut engine = analyzed.engine.lock().map_err(|error| error.to_string())?;
             Arc::new(engine.plan_preview(part, input)?)
         };
+        log_timing(
+            rev,
+            if reused { "reuse plan" } else { "native plan" },
+            started,
+        );
 
+        let started = Instant::now();
+        let motion_summary = (!reused).then(|| {
+            let profile = presentation::libraries()["machines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|item| item["id"] == plan.job.machine)
+                .unwrap_or(&Value::Null);
+            presentation::operation_motion_summary(&plan, profile)
+        });
+        log_timing(rev, "motion summary", started);
+
+        let started = Instant::now();
         let mut state = job.lock().map_err(|error| error.message)?;
         if state.rev != rev {
-            return Ok(());
+            return Ok(None);
         }
         state.draft.reconcile(&plan);
-        // Compare against the same prepared engine fields next time, excluding calculated
-        // values and treating the newly resolved automatic setups as the current inputs.
-        state.input = state
-            .draft
-            .prepare(part)
-            .ok()
-            .and_then(|input| serde_json::to_value(input).ok())
-            .or(Some(key));
+        if let Some(summary) = motion_summary {
+            state.motion_summary = summary;
+            // Compare against the same prepared engine fields next time, excluding calculated
+            // values and treating the newly resolved automatic setups as the current inputs.
+            state.input = state
+                .draft
+                .prepare(part)
+                .ok()
+                .and_then(|input| serde_json::to_value(input).ok())
+                .or(Some(key));
+            state.plan_revision = Some(rev);
+        }
         state.plan = Some(plan);
         state.working = false;
         job.phase(&mut state, "planning", 100);
@@ -232,7 +274,13 @@ impl App {
             &mut state,
             json!({"type":"rev", "rev":rev, "state":"ready"}),
         );
-        Ok(())
+        log_timing(rev, "publish plan", started);
+        // The edit snapshot and ready event describe the same published plan.
+        // Capture it while holding the lock, before any verifier can start.
+        let started = Instant::now();
+        let snapshot = editing.then(|| state.snapshot(&job.id));
+        log_timing(rev, "edit snapshot", started);
+        Ok(snapshot)
     }
 
     pub fn start_verification(self: &Arc<Self>, job: &Arc<Session>, rev: u64) -> bool {
@@ -256,16 +304,30 @@ impl App {
         drop(state);
 
         let permits = self.verifiers.clone();
+        let app = self.clone();
         let job = job.clone();
+        let queued_at = Instant::now();
         tokio::spawn(async move {
             let mesh_url = job.deviation_url(rev);
             let permit = permits.acquire_owned().await.expect("verifier open");
+            log_timing(rev, "verification queue", queued_at);
             let progress_job = job.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
+                // A newer edit can supersede a revision while this task waits.
+                // Skip its stock comparison and reference post entirely.
+                {
+                    let state = progress_job.lock().ok()?;
+                    if state.rev != rev || !state.verifying {
+                        return None;
+                    }
+                }
+                let started = Instant::now();
                 let progress = |pct| progress_job.verify_progress(rev, pct);
                 progress(5);
-                output::verification(&part, &plan, &draft, rev, &mesh_url, progress)
+                let result = output::verification(&part, &plan, &draft, rev, &mesh_url, progress);
+                log_timing(rev, "verification", started);
+                Some(result)
             })
             .await;
             let Ok(mut state) = job.lock() else {
@@ -276,11 +338,26 @@ impl App {
             }
             state.verifying = false;
             match result {
-                Ok(mut verification) => {
-                    state.apply_acceptances(&mut verification);
-                    state.verification = Some(verification);
-                    state.verification_pct = 100;
+                Ok(Some(mut verification)) => {
+                    let persisted = if let Some(reviews) = state.retain_stock_reviews(&verification)
+                    {
+                        let previous = std::mem::replace(&mut state.draft.stock_reviews, reviews);
+                        app.persist(&job.id, rev, &state.draft).inspect_err(|_| {
+                            state.draft.stock_reviews = previous;
+                        })
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(error) = persisted {
+                        state.error =
+                            Some(format!("Could not save stock reviews: {}", error.message));
+                    } else {
+                        state.apply_acceptances(&mut verification);
+                        state.verification = Some(verification);
+                        state.verification_pct = 100;
+                    }
                 }
+                Ok(None) => return,
                 Err(error) => {
                     state.error = Some(format!("Verification did not finish: {error}"));
                 }
@@ -328,6 +405,8 @@ pub(crate) struct JobState {
     pub part: Option<Arc<Part>>,
     analyzed: Option<Analyzed>,
     pub plan: Option<Arc<Planned>>,
+    plan_revision: Option<u64>,
+    motion_summary: HashMap<String, presentation::OperationMotionSummary>,
     input: Option<Value>,
     pub working: bool,
     pub error: Option<String>,
@@ -349,12 +428,14 @@ impl JobState {
             &self.draft,
             self.part.as_deref(),
             self.current_plan(),
+            &self.motion_summary,
             self.verification.as_ref(),
             self.working,
             self.error.as_deref(),
         );
         snapshot["verification"] =
             json!({"pct":self.verification_pct, "current":self.verification.is_some()});
+        snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
         snapshot
     }
 
@@ -411,15 +492,21 @@ impl JobState {
             if !output::can_accept(problem) {
                 continue;
             }
-            if let Some(review) = output::stock_review(problem) {
-                let reviews = problem["setup"]
-                    .as_str()
-                    .and_then(|setup| self.draft.stock_reviews.get(setup));
+            let reviews = problem["setup"]
+                .as_str()
+                .and_then(|setup| self.draft.stock_reviews.get(setup));
+            if output::region_review_key(problem)
+                .is_some_and(|key| reviews.is_some_and(|known| known.contains(&key)))
+            {
+                problem["accepted"] = json!(true);
+            } else if let Some(review) = output::stock_review(problem) {
                 if reviews.is_some_and(|known| known.contains(review))
                     || self.draft.accepted.contains(&format!("stock:{review}"))
                 {
                     problem["accepted"] = json!(true);
-                } else if reviews.is_some_and(|known| !known.is_empty()) {
+                } else if reviews
+                    .is_some_and(|known| known.iter().any(|key| !key.starts_with("region:")))
+                {
                     problem["stockReviewChanged"] = json!(true);
                 }
             } else if self.draft.accepted.contains(&problem_key(problem))
@@ -428,6 +515,43 @@ impl JobState {
                 problem["accepted"] = json!(true);
             }
         }
+    }
+
+    fn retain_stock_reviews(
+        &self,
+        verification: &Value,
+    ) -> Option<BTreeMap<String, BTreeSet<String>>> {
+        let mut current: HashMap<_, HashSet<_>> = verification["comparedStockSetups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|setup| self.draft.stock_reviews.contains_key(*setup))
+            .map(|setup| (setup, HashSet::new()))
+            .collect();
+        if current.is_empty() {
+            return None;
+        }
+        for finding in verification["problems"].as_array().into_iter().flatten() {
+            if let (Some(setup), Some(fingerprint)) = (
+                finding["setup"].as_str(),
+                finding["regionFingerprint"].as_str(),
+            ) && let Some(fingerprints) = current.get_mut(setup)
+            {
+                fingerprints.insert(fingerprint);
+            }
+        }
+        let mut retained = self.draft.stock_reviews.clone();
+        retained.retain(|setup, reviews| {
+            if let Some(fingerprints) = current.get(setup.as_str()) {
+                reviews.retain(|key| {
+                    key.strip_prefix("region:")
+                        .is_none_or(|fingerprint| fingerprints.contains(fingerprint))
+                });
+            }
+            !reviews.is_empty()
+        });
+        (retained != self.draft.stock_reviews).then_some(retained)
     }
 }
 
@@ -450,6 +574,8 @@ fn legacy_note_key(problem: &Value) -> String {
             "nearestOp",
             "contactBody",
             "contactStatus",
+            "regionFingerprint",
+            "regionDescription",
         ] {
             fields.shift_remove(field);
         }
@@ -479,6 +605,8 @@ impl Session {
                 part: None,
                 analyzed: None,
                 plan: None,
+                plan_revision: None,
+                motion_summary: HashMap::new(),
                 input: None,
                 error: None,
                 verification: None,
@@ -508,7 +636,7 @@ impl Session {
         self.event(state, json!({"type":"rev", "rev":rev, "state":"planning"}));
     }
 
-    fn fail_plan(&self, rev: u64, reason: &str) {
+    fn fail_plan(&self, rev: u64, reason: &str, editing: bool) -> Option<Value> {
         if let Ok(mut state) = self.lock()
             && state.rev == rev
         {
@@ -521,7 +649,9 @@ impl Session {
                 &mut state,
                 json!({"type":"rev","rev":rev,"state":"error","message":reason}),
             );
+            return editing.then(|| state.snapshot(&self.id));
         }
+        None
     }
 
     pub fn event(&self, state: &mut JobState, event: Value) {

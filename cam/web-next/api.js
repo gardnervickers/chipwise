@@ -81,12 +81,13 @@ export const api = {
   mesh: (id, what) => request(jobPath(id, `/mesh?what=${what}`), { format:'arrayBuffer' }),
   deviation: (path) => request(path, { format:'arrayBuffer' }),
   features: (id) => request(jobPath(id, '/features')),
-  async paths(id, ops) {
-    return readToolpaths(await request(jobPath(id, `/toolpaths?ops=${ops.join(',')}`)));
+  async paths(id, ops, signal) {
+    return readToolpaths(await request(jobPath(id, `/toolpaths?ops=${ops.join(',')}`), {signal}));
   },
   settings: (id, body) => request(jobPath(id, '/settings'), { method:'PATCH', body }),
   fixtures: (id, body) => request(jobPath(id, '/fixtures'), { method:'PUT', body }),
   addOp: (id, body) => request(jobPath(id, '/ops'), { method:'POST', body }),
+  bulkFeeds: (id, body) => request(jobPath(id, '/ops/bulk-feeds'), { method:'PATCH', body }),
   editOp: (id, op, body) => request(opPath(id, op), { method:'PATCH', body }),
   duplicate: (id, op) => request(`${opPath(id, op)}/duplicate`, { method:'POST', body:{} }),
   deleteOp: (id, op) => request(opPath(id, op), { method:'DELETE' }),
@@ -100,7 +101,7 @@ export const api = {
   post: (id, body) => request(jobPath(id, '/post'), { method:'POST', body }),
   program: (file) => request(file.url, { format:'text' }),
   summary: (id) => request(jobPath(id, '/summary.txt'), { format:'text' }),
-  setupSheet: (id, ext) => url(jobPath(id, `/setup-sheet.${ext}`)),
+  setupSheet: (id, ext, download = false) => url(jobPath(id, `/setup-sheet.${ext}${download ? '?download=1' : ''}`)),
   save: (id) => request(jobPath(id, '/file'), { format:'text' }),
   restore: (id, body) => request(jobPath(id, '/file'), { method:'PUT', body }),
   library: (name) => request(`/api/${name}`),

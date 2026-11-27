@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, field, h, hint, link, note, opState, operationTool, problemList, problemLocations, section, segmented, time, titleCase } from './ui.js';
 import { pathColor } from './viewport.js';
+import { stockResolutions } from './simulation.js';
 
 export const steps = [['setup','Job setup'],['paths','Toolpaths'],['sim','Simulate'],['post','Post']];
 export const activeProblems = (s) => (s.verification?.problems || []).filter((p) => !p.accepted);
@@ -79,7 +80,8 @@ export function tree(s) {
         class="op${selected ? ' sel' : ''}${op.enabled === false ? ' disabled' : ''}" aria-selected="${selected}" tabindex="${selected || (!setup.ops.some((item) => item.id === s.op) && index === 0) ? 0 : -1}">
         <span class="row-status ${glyph === '!' ? 'attention' : ''}" title="${h([problem,status,reason].filter(Boolean).join(' · '))}">
           <span aria-hidden="true">${glyph}</span><span class="sr-only">${h([problem,status,reason].filter(Boolean).join(' · '))}</span></span>
-        <span class="name">${h(op.name)}</span><span class="time">${time(op.time)}</span>
+        <span class="name">${h(op.name)}</span><span class="time">${time(op.time)}${op.dominatesTime ?
+          ` <span class="time-share" title="${h(op.timeSharePct)}% of estimated job time">${h(Math.round(op.timeSharePct))}%</span>` : ''}</span>
         <span class="meta" title="${h(operationTool(s,op))}">${h(operationTool(s,op))}</span></button></li>`;
     }).join('')}</ul>
     </section>`).join('')}</div>
@@ -138,7 +140,7 @@ export function viewportControls(s) {
       ${link('Clear (Esc)','clear-selection')}</div><div class="acts">${(contextActions[selectedType] || [['Set as origin','set-origin']])
         .map(([text,action,value]) => button(text,action,{value})).join('')}</div></div>` : ''}
     ${s.meshError ? `<div class="scene-status note warn">${h(s.meshError)}</div>` : ''}
-    <div class="scene-caption"><span>${h(dimensions)} mm</span><span>${h(s.job.settings.wcs || 'G54')}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
+    <div class="scene-caption"><span>${h(dimensions)} mm</span>${sim ? '<span id="stock-seek-state" role="status" hidden>Updating stock…</span>' : ''}<span>${h(s.job.settings.wcs || 'G54')}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
 }
 
 function deviationLegend(s) {
@@ -156,6 +158,8 @@ export function simPanel(s) {
   const locations = problemLocations(s.verification);
   const active = locations.filter((p) => !p.accepted);
   const verified = s.verified ? `Verified · revision ${s.job.rev}` : verificationStatus(s);
+  const bounds = s.job.setups[0]?.stockBounds;
+  const samplePitch = bounds && Math.max(...[0,1].map((axis) => bounds.max[axis]-bounds.min[axis]))/stockResolutions.finish;
   const jumps = s.paths.filter((path) => path.moves.length).map(({id}) => {
     const op = allOps(s.job).find((item) => item.id === id);
     if (!op) return '';
@@ -173,6 +177,8 @@ export function simPanel(s) {
         <p class="actions">${button('Run verification','verify',{disabled:s.pending})}${button('Show verified stock','verified-stock',{disabled:!s.verified || !s.timeline.moves.length})}</p>
       </div></details>
       <details id="playback-details" class="sim-disclosure"><summary>Playback details</summary><div>
+        <div class="actions">${button('Finish detail','finish-stock-detail',{pressed:Boolean(s.simulation.finishDetail),disabled:!s.timeline.moves.length})}</div>
+        ${s.simulation.finishDetail ? hint(`Sampled stock removal${samplePitch ? ` · ${displayNumber(samplePitch,2)} mm XY pitch` : ''}. Use verified stock to see deviations.`) : ''}
         <dl class="jobset" id="now-at"></dl><p class="summary" id="move-status"></p>
         ${jumps ? `<h4>Jump to operation</h4><div class="jump-operations">${jumps}</div>` : ''}
       </div></details>
@@ -199,6 +205,8 @@ export function nowAt(s) {
 
 function timeline(s) {
   const count = s.timeline.moves.length;
+  // Range inputs serialize user input to 15 significant digits.
+  const rangeEnd = Number(s.timeline.total.toPrecision(15));
   return `<div class="transport" role="group" aria-label="Simulation transport">
     ${button('▶ Play','play',{id:'play',style:'primary',disabled:!count,name:'Play'})}
     <div class="step-moves">
@@ -206,7 +214,7 @@ function timeline(s) {
       ${button('Next ›','move',{name:'Next move',value:1,disabled:!count})}
     </div>
     <label for="program-position">Program position</label>
-    <input id="program-position" type="range" min="0" max="${s.timeline.total}" step="any" value="0" data-bind="scrub" ${!count ? 'disabled' : ''}>
+    <input id="program-position" type="range" min="0" max="${rangeEnd}" step="any" value="0" data-bind="scrub" ${!count ? 'disabled' : ''}>
     <output id="timeline-position" for="program-position" aria-live="off"></output>
     <div class="transport-field"><label for="move-number">Move</label>
       <input type="number" id="move-number" min="1" max="${Math.max(1,count)}" value="1" aria-label="Move number" data-bind="move-number" ${!count ? 'disabled' : ''}></div>
@@ -242,6 +250,7 @@ export function dock(s) {
 }
 
 export const defaultPostOptions = { comments:true, lineNumbers:false, arcs:true, g28:true };
+export const postPathOptionKeys = new Set(['pathMode','blendTolerance','naiveCamTolerance']);
 const optionLabels = { comments:'Comments with op names & tools', g28:'Tool change safe retract (G28 Z)', lineNumbers:'Line numbers', arcs:'Arcs as G2/G3' };
 
 function postDisclosure(id, label, summary, content) {
@@ -253,6 +262,17 @@ function postOptions(s, entry) {
   const options = s.postOptions.options;
   const schema = entry?.optionsSchema?.properties || {};
   const coolant = coolantModes.find(([id]) => id === s.job.settings.coolant)?.[1] || s.job.settings.coolant;
+  const schemaFields = Object.entries(schema).filter(([key]) => !(key in optionLabels));
+  const option = ([key,def]) => {
+    const id = `post-opt-${key}`, label = def.title || titleCase(key), bind = `post-option:${key}`;
+    const value = options[key] ?? s.job.settings.postPathOptions?.[key] ?? def.default;
+    const labels = key === 'pathMode' ? {blend:'Blend (G64)',exact:'Exact stop (G61.1)'} : {};
+    return def.type === 'boolean' ? check(id,label,value,bind) : field(id,label,value,{
+      type:['number','integer'].includes(def.type) ? 'number' : 'text',
+      options:def.enum?.map((x) => [x,labels[x] || x]),bind,
+    });
+  };
+  const pathFields = schemaFields.filter(([key]) => postPathOptionKeys.has(key));
   return `<fieldset id="post-processor"><legend>Postprocessor</legend>${s.posts.map((post) =>
     `<label class="check"><input type="radio" id="post-radio-${h(post.id)}" name="post-processor" value="${h(post.id)}" data-bind="settings:post" ${post.id === entry?.id ? 'checked' : ''}>
     <span>${h(post.name)} <small class="muted">${h([post.source,post.path,post.version,post.ext].filter(Boolean).join(' · '))}</small></span></label>`).join('') || hint('No postprocessors available.')}
@@ -262,13 +282,8 @@ function postOptions(s, entry) {
     ${field('program-filename','File name',s.postOptions.fileName || basename(s.job.file.name),{bind:'post:fileName'})}
     ${field('program-split','Setups',s.postOptions.split,{options:choices(['perSetup','One file per setup'],['single','One file with M0 between setups']),bind:'post:split'})}
     ${Object.entries(optionLabels).map(([key,label]) => check(`post-opt-${key}`,label,options[key],`post-option:${key}`)).join('')}
-    ${Object.entries(schema).filter(([key]) => !(key in optionLabels)).map(([key,def]) => {
-      const id = `post-opt-${key}`, label = def.title || titleCase(key), bind = `post-option:${key}`;
-      const value = options[key] ?? def.default;
-      return def.type === 'boolean' ? check(id,label,value,bind) : field(id,label,value,{
-        type:['number','integer'].includes(def.type) ? 'number' : 'text',options:def.enum?.map((x) => [x,x]),bind,
-      });
-    }).join('')}
+    ${schemaFields.filter(([key]) => !postPathOptionKeys.has(key)).map(option).join('')}
+    ${pathFields.length ? postDisclosure('post-more-options','More options','',pathFields.map(option).join('')) : ''}
     <p class="actions">${h(s.job.settings.wcs || 'G54')} · ${h(coolant)} ${link('Change work offset','settings',{value:'origin'})} ${link('Change coolant','settings',{value:'coolant'})}</p>
     </fieldset>`;
 }
@@ -298,8 +313,9 @@ export function postPanel(s, previewOpen = false) {
   // A blocked job still has a setup sheet listing the findings that need review.
   const setupSheet = !s.pending && !s.offline ?
     `<a class="btn ghost" href="${h(api.setupSheet(s.job.jobId,'html'))}" target="_blank" rel="noopener">Setup sheet</a>
+    <a class="btn ghost" href="${h(api.setupSheet(s.job.jobId,'html',true))}" download="${h(basename(s.job.file.name))}-setup-sheet.html">Download setup sheet (HTML)</a>
     <a class="btn ghost" href="${h(api.setupSheet(s.job.jobId,'txt'))}" download="${h(basename(s.job.file.name))}-setup-sheet.txt">Download setup sheet (text)</a>` :
-    button('Download setup sheet (text)','sheet',{disabled:true,extra:'aria-describedby="download-state"'});
+    ['HTML','text'].map((format) => button(`Download setup sheet (${format})`,'sheet',{disabled:true,extra:'aria-describedby="download-state"'})).join('');
   const checkSummary = [
     ['pass','passed'], ['fail','failed'], ['note','notes'], ['info','informational'],
   ].map(([kind,label]) => {

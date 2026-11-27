@@ -1,10 +1,11 @@
 //! Locate and group verification findings while retaining their individual IDs.
 
 use camlib::motion::{Curve, MoveKind, Vec3};
-pub(crate) use chipwise_cam::verification::{can_accept, stock_review};
-use chipwise_cam::verification::{leftover_count, stock_region_message};
+use chipwise_cam::verification::leftover_count;
+pub(crate) use chipwise_cam::verification::stock_review;
 use chipwise_cam::{Part, Planned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
@@ -15,6 +16,19 @@ use crate::{
 
 pub(crate) fn blocks_post(problem: &Value) -> bool {
     problem["accepted"] != true && (problem["severity"] == "error" || problem["blocksPost"] == true)
+}
+
+pub(crate) fn can_accept(problem: &Value) -> bool {
+    problem["severity"] == "note"
+        || (problem["kind"] == "left"
+            && problem["severity"] == "warning"
+            && problem["regionFingerprint"].is_string())
+}
+
+pub(crate) fn region_review_key(problem: &Value) -> Option<String> {
+    problem["regionFingerprint"]
+        .as_str()
+        .map(|fingerprint| format!("region:{fingerprint}"))
 }
 
 pub fn verification(
@@ -30,8 +44,12 @@ pub fn verification(
     let features = feature_anchors(part, planned);
     let faces = face_anchors(part, planned);
     let mut problems = Vec::new();
+    let mut compared_setups = Vec::new();
     for setup in values(&simulation["setups"]) {
         let setup_id = setup["setup"].as_str().unwrap_or_default();
+        if setup["leftover"]["status"] == "compared" {
+            compared_setups.push(setup_id);
+        }
         let program = planned
             .programs
             .iter()
@@ -94,12 +112,16 @@ pub fn verification(
                     }))
                 });
             let region_text = issue["regionDescription"].as_str().and_then(|description| {
-                Some(stock_region_message(
-                    description,
-                    nearest_feature.map(|feature| feature.name.as_str()),
-                    xyz?,
-                    region_size?,
-                    issue["depth"].as_f64()?,
+                let [x, y, z] = xyz?;
+                let [width, length, _] = region_size?;
+                let depth = issue["depth"].as_f64()?;
+                let location = nearest_feature.map_or_else(
+                    || "Centred".into(),
+                    |feature| format!("Near {}, centred", feature.name),
+                );
+                Some(format!(
+                    "{}. {location} at X {x}, Y {y}, Z {z} mm. Footprint spans {width} × {length} mm, with up to {depth} mm of excess stock.",
+                    description.trim_end_matches('.')
                 ))
             });
             let nearest_op = issue["op"]
@@ -124,7 +146,7 @@ pub fn verification(
             });
             if kind == "left"
                 && issue["blocksPost"] != true
-                && can_accept(issue)
+                && chipwise_cam::verification::can_accept(issue)
             {
                 problem["noteReview"] = issue["id"].clone();
             }
@@ -141,6 +163,12 @@ pub fn verification(
             }
             if let Some(size) = region_size {
                 problem["regionSize"] = json!(size);
+                if let Some(description) = issue["regionDescription"].as_str() {
+                    problem["regionDescription"] = json!(labels.text(description));
+                }
+            }
+            if let Some(fingerprint) = region_fingerprint(setup_id, issue) {
+                problem["regionFingerprint"] = json!(fingerprint);
             }
             problems.push(problem);
         }
@@ -165,8 +193,16 @@ pub fn verification(
     }
     json!({
         "rev":rev, "current":true, "pct":100, "problems":problems,
-        "deviationMesh":deviation_mesh,
+        "deviationMesh":deviation_mesh, "comparedStockSetups":compared_setups,
     })
+}
+
+fn region_fingerprint(setup: &str, issue: &Value) -> Option<String> {
+    // A region accepted as a note must be reviewed if it later blocks posting.
+    let blocks_post = issue["blocksPost"] == true;
+    let native = issue["regionFingerprint"].as_str()?;
+    let evidence = json!(["cells-v1", setup, native, blocks_post]);
+    Some(format!("{:x}", Sha256::digest(evidence.to_string())))
 }
 
 fn values(value: &Value) -> &[Value] {
@@ -353,6 +389,9 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         }
         if let Some(size) = first.get("regionSize") {
             group["regionSize"] = size.clone();
+        }
+        if first["regionFingerprint"].is_string() {
+            group["regionFingerprint"] = first["regionFingerprint"].clone();
         }
         if first["kind"] == "left" {
             let mut summary = first.clone();

@@ -5,6 +5,9 @@ const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1
 const lerp = (a, b, t) => a.map((value, i) => value + (b[i] - value)*t);
 const positive = (...rates) => rates.find((rate) => Number.isFinite(rate) && rate > 0);
 
+export const stockResolutions = { playback:48, finish:256 };
+const checkpointBytes = 16*1024*1024;
+
 export function prepareMove(move, rate) {
   const delta = subtract(move.xyz, move.from);
   let length = Math.hypot(...delta);
@@ -88,7 +91,7 @@ function cutterHeight(distance, flat, corner) {
 }
 
 export class Heightfield {
-  constructor(min, max, resolution = 48) {
+  constructor(min, max, resolution = stockResolutions.playback) {
     this.min = min;
     this.max = max;
     const width = max[0]-min[0], height = max[1]-min[1];
@@ -190,7 +193,17 @@ export class StockPlayback {
     this.field = field;
     this.moves = moves;
     this.profiles = moves.map(({tool}) => cutterProfile(tool));
-    this.interval = checkpointInterval;
+    const bytes = field.heights.byteLength + field.underside.byteLength + field.operations.byteLength;
+    const checkpointLimit = Math.max(1,Math.floor(checkpointBytes/bytes));
+    this.interval = Math.max(checkpointInterval,Math.ceil(moves.length/checkpointLimit));
+    const chordTolerance = .1*Math.min(field.dx,field.dy);
+    this.chords = moves.map(({curve,segments}) => {
+      if (!curve) return 1;
+      const radius = Math.hypot(...curve.radial);
+      if (radius <= chordTolerance) return segments ?? 1;
+      const angle = 2*Math.acos(1-chordTolerance/radius);
+      return Math.max(segments ?? 1,Math.ceil(Math.abs(curve.sweep)/angle));
+    });
     this.checkpoints = new Map();
     this.index = 0;
     this.fraction = 0;
@@ -200,14 +213,14 @@ export class StockPlayback {
     const completed = target.index + Number(target.fraction === 1);
     const remaining = target.fraction === 1 ? 0 : target.fraction;
     const backwards = completed < this.index || (completed === this.index && remaining < this.fraction);
-    let checkpoint = Math.floor(completed/this.interval);
-    if (backwards || checkpoint*this.interval > this.index) {
-      while (checkpoint > 0 && !this.checkpoints.has(checkpoint)) checkpoint--;
-      if (backwards || checkpoint*this.interval > this.index) {
-        this.field.restore(this.checkpoints.get(checkpoint));
-        this.index = checkpoint*this.interval;
-        this.fraction = 0;
-      }
+    let boundary = backwards ? 0 : this.index;
+    for (const index of this.checkpoints.keys()) {
+      if (index > boundary && index <= completed) boundary = index;
+    }
+    if (backwards || boundary > this.index) {
+      this.field.restore(this.checkpoints.get(boundary));
+      this.index = boundary;
+      this.fraction = 0;
     }
 
     // The stock follows fixed arc chords so pausing or changing the playback rate
@@ -219,7 +232,7 @@ export class StockPlayback {
       const move = this.moves[this.index];
       let next = end;
       if (move.kind !== 'rapid' && Math.abs(move.toolAxis[2]) > .9999) {
-        const parts = move.curve ? (move.segments ?? 1) : 1;
+        const parts = this.chords[this.index];
         // Round only the chord lookup so a completed chord cannot repeat
         // due to division followed by multiplication.
         const part = Math.floor(this.fraction*parts + 1e-9);
@@ -233,8 +246,8 @@ export class StockPlayback {
       if (next === 1) {
         this.index++;
         this.fraction = 0;
-        if (this.index % this.interval === 0 && !this.checkpoints.has(this.index/this.interval)) {
-          this.checkpoints.set(this.index/this.interval, {
+        if (this.index % this.interval === 0 && !this.checkpoints.has(this.index)) {
+          this.checkpoints.set(this.index, {
             heights:this.field.heights.slice(), underside:this.field.underside.slice(),
             operations:this.field.operations.slice(),
           });

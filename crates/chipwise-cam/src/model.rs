@@ -542,7 +542,8 @@ impl Job {
         self.workholding_setting(setup).0
     }
 
-    pub(crate) fn workholding_setting(&self, setup: Option<&Setup>) -> (Workholding, &'static str) {
+    /// Resolve the selected workholding and identify where the choice came from.
+    pub fn workholding_setting(&self, setup: Option<&Setup>) -> (Workholding, &'static str) {
         if let Some(fixture) = setup.and_then(|setup| setup.fixture) {
             (fixture.into(), "setup")
         } else if let Some(workholding) = self.workholding {

@@ -112,8 +112,8 @@ function fixtureInputs(item, ops, partBounds) {
     </details></td></tr>`;
 }
 
-function setupSection(id, title, summary, content) {
-  return `<details class="setup-section" id="setup-${id}" name="job-setup">
+function setupDisclosure(id, title, summary, content, open) {
+  return `<details class="setup-section" id="setup-${id}" data-section="${id}"${open ? ' open' : ''}>
     <summary id="setup-heading-${id}"><strong>${h(title)}</strong><span>${h(summary)}</span></summary>
     <div class="setup-fields">${content}</div></details>`;
 }
@@ -122,11 +122,16 @@ export function setupPanel(s) {
   const { job } = s;
   const { settings, fixtures } = job;
   const { machine = {}, origin = {}, stock = {}, prefs = {}, tools = {} } = settings;
+  const setupSection = (id,title,summary,content) => setupDisclosure(id,title,summary,content,s.setupSections.has(id));
   const allowance = finishAllowances(prefs.finishAllowance);
   const profile = s.machines.find((item) => item.id === machine.profileId) || {};
   const vise = job.setups?.[0]?.fixtures?.vise || fixtures?.vise || {};
   const viseLimit = job.setups?.[0]?.viseLowestSideZ?.value;
   const items = fixtures?.items || [];
+  const workholding = settings.workholdingStatus?.value ?? settings.workholding ?? 'vise';
+  const setupWorkholding = job.setups?.[0]?.workholding?.value ?? workholding;
+  const workholdingOptions = choices(['none','None'],['vise','Vise'],['clamps','Clamps'],['plate','Plate']);
+  const showVise = setupWorkholding === 'vise';
   const size = stockSize(job);
   const stockBounds = stockModelBounds(job);
   const coolantStatus = settings.coolantStatus;
@@ -141,9 +146,9 @@ export function setupPanel(s) {
   const originSummary = origin.custom ? origin.custom.map(mm).join(', ') + ' mm' :
     [`${origin.x || 'center'} X`, `${origin.y || 'center'} Y`, {stockTop:'stock top',partTop:'part top',bottom:'bottom'}[origin.z || 'stockTop']].join(' · ');
   const fixtureSummary = [
-    Object.keys(vise).length ? 'Vise' : '',
-    vise.gripDepth != null ? `grip ${mm(vise.gripDepth)} mm` : '',
-    vise.jawWidth != null ? `jaws ${mm(vise.jawWidth)} along ${vise.axis || 'X'}` : '',
+    workholdingOptions.find(([key]) => key === setupWorkholding)?.[1],
+    showVise && vise.gripDepth != null ? `grip ${mm(vise.gripDepth)} mm` : '',
+    showVise && vise.jawWidth != null ? `jaws ${mm(vise.jawWidth)} along ${vise.axis || 'X'}` : '',
     items.length ? `${items.length} fixture item${items.length === 1 ? '' : 's'}` : '',
   ].filter(Boolean).join(' · ') || 'None';
   const material = setupSection('material','Material',nameFor(s.materials,settings.material),
@@ -154,6 +159,7 @@ export function setupPanel(s) {
       ${changed.cycleTime ? `Cycle time ${time(changed.cycleTime.before)} → ${time(changed.cycleTime.after)}. ` : ''}
       ${link('Undo','undo')}</div>` : '') +
     (overrides ? `<p>${overrides} overrides kept. ${link('Reset them','reset-job')}</p>` : '') +
+    `<p>${link('Scale speeds…','bulk-feeds',{value:'material'})}</p>` +
     settingCheck('tools.shortestStickout','Use the shortest tool stickout that reaches',tools.shortestStickout !== false));
   const machines = setupSection('machine','Machine & post',
     [nameFor(s.machines,machine.profileId),nameFor(s.posts,settings.post)].join(' · '),
@@ -209,15 +215,18 @@ export function setupPanel(s) {
     settingCheck('prefs.autoChamfer','Suggest deburr chamfers on all edges',prefs.autoChamfer) +
     settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish));
   const fixturesPanel = setupSection('fixtures','Fixtures & keep-out',fixtureSummary,
-    field('vise-grip','Vise grip depth',vise.gripDepth,{type:'number',unit:'mm',bind:'vise:gripDepth'}) +
+    setting('workholding','Workholding',workholding,{options:workholdingOptions}) +
+    (showVise ? field('vise-grip','Vise grip depth',vise.gripDepth,{type:'number',unit:'mm',bind:'vise:gripDepth'}) +
     field('vise-width','Vise jaws',vise.jawWidth,{type:'number',unit:'mm',bind:'vise:jawWidth'}) +
     field('vise-axis','Vise jaw axis',vise.axis || 'X',{options:choices('X','Y'),bind:'vise:axis'}) +
     field('vise-thickness','Jaw thickness',vise.jawThickness ?? 15,{type:'number',unit:'mm',bind:'vise:jawThickness'}) +
     (viseLimit != null ? note(`Lowest allowed cut on sides: Z ${fmt(mm(viseLimit), ' mm')}.`)
-      : vise.gripDepth == null ? '' : note(`Lowest allowed cut on sides: Z ${fmt(mm(vise.gripDepth-size[2]), ' mm')} relative to stock top.`)) +
+      : vise.gripDepth == null ? '' : note(`Lowest allowed cut on sides: Z ${fmt(mm(vise.gripDepth-size[2]), ' mm')} relative to stock top.`)) : '') +
     (items.length ? `<div class="table-scroll"><table class="t"><thead><tr>${['Name','Ctr X','Ctr Y','Size X','Size Y','Height','Delete'].map((cell) => `<th scope="col">${cell}</th>`).join('')}</tr></thead>
     <tbody>${items.map((item) => fixtureInputs(item,allOps(job),job.file.bounds)).join('')}</tbody></table></div>` : '') +
-    `<p class="actions">${button('+ Clamp','clamp')} ${button('+ Keep-out box','keepout')} ${button('+ Keep-out at part corner…','corner')} ${button(s.drawing ? 'Cancel drawing' : 'Draw in view','draw')}</p>` +
+    `<p class="actions">${button('+ Clamp','clamp',{disabled:s.addingFixture})}
+      ${button('+ Keep-out box','keepout',{disabled:s.addingFixture})} ${button('+ Keep-out at part corner…','corner',{disabled:s.addingFixture})}
+      ${button(s.drawing ? 'Cancel drawing' : 'Draw in view','draw',{disabled:s.addingFixture && !s.drawing})}</p>` +
     hint('Coordinates use the job origin and part axes. Type dimensions in the table or draw in Top view.'));
   const toolsPanel = setupSection('tools','Carousel tools',restrict ? `Carousel · ${selectedCount} of ${s.tools.length} tools` : `Full library · ${s.tools.length} tools`,
     settingCheck('tools.restrict','Use only checked tools (machine carousel)',restrict) +
@@ -229,8 +238,12 @@ export function setupPanel(s) {
     number('tools.maxStickout','Max stickout',tools.maxStickout,'mm') +
     (noTools.length ? `<div class="note warn">${tag('No tool','warn')} ${h(noTools.map((op) => `Op ${op.n}`).join(', '))} ${link('Show ops','op',{value:noTools[0].id})}</div>` : '') +
     link('Tool library…','tools'));
-  return `<header class="phead setup-heading"><h2>Job setup</h2><span class="spacer"></span>${button('Close','close-setup',{name:'Close job setup'})}</header>
-    <div class="pbody setup-sheet">${material}${machines}${stockPanel}${workOffset}${fixturesPanel}${toolsPanel}${coolant}${preferences}</div>`;
+  const sections = [material,machines,stockPanel,workOffset,fixturesPanel,toolsPanel,coolant,preferences];
+  const expanded = s.setupSections.size === sections.length;
+  return `<header class="phead setup-heading"><h2>Job setup</h2><span class="spacer"></span>
+    ${button(expanded ? 'Collapse all' : 'Expand all','setup-sections',{value:expanded ? 'collapse' : 'expand',style:'text-action'})}
+    ${button('Close','close-setup',{name:'Close job setup'})}</header>
+    <div class="pbody setup-sheet">${sections.join('')}</div>`;
 }
 
 export function keepoutDialog() {

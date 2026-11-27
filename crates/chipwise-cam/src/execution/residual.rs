@@ -33,6 +33,43 @@ impl Frame {
     }
 }
 
+/// The grid expressed in model coordinates along the setup's axes. Changing
+/// the work zero alone preserves these positions.
+struct RegionGrid {
+    dimensions: [usize; 2],
+    origin: [f64; 3],
+    pitch: [f64; 2],
+    rotation: [[f64; 3]; 3],
+}
+
+impl RegionGrid {
+    fn new(stock: &Stock, frame: Option<Frame>) -> Self {
+        let frame = frame.unwrap_or(Frame {
+            origin: [0.; 3],
+            rotation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        });
+        let origin: [f64; 3] = frame
+            .rotation
+            .map(|axis| axis.into_iter().zip(frame.origin).map(|(a, b)| a * b).sum());
+        Self {
+            dimensions: stock.dimensions(),
+            origin: std::array::from_fn(|i| {
+                origin[i] + if i < 2 { stock.spec().min_mm[i] } else { 0. }
+            }),
+            pitch: stock.cell_widths_mm(),
+            rotation: frame.rotation,
+        }
+    }
+}
+
+fn hash_coordinates(hash: &mut Sha256, values: impl IntoIterator<Item = f64>) {
+    // Normalize floating-point noise from work-frame translation at a
+    // resolution well below the checked stock comparison tolerance.
+    for value in values {
+        hash.update(((value * 1e6).round() as i64).to_le_bytes());
+    }
+}
+
 /// A flipped setup bounds removal from the other end of each stock column.
 /// Transverse setups cannot provide that bound with an upper height field.
 pub(crate) struct OppositeStock<'a> {
@@ -216,7 +253,10 @@ impl Intent {
             && let Some(tool) = manifest.tools.iter().find(|tool| tool.id == thread.tool)
         {
             self.thread_sweeps.push(super::thread_stock::Sweep::new(
-                thread, tool, motions, manifest.sweep,
+                thread,
+                tool,
+                motions,
+                manifest.sweep,
             ));
         }
         if let Some(limit) = calculated
@@ -457,9 +497,14 @@ impl Intent {
         // Sweep on an uncut copy to isolate these intentional cuts from any
         // material removed by other operations in the same cells.
         let blank = Stock::new(stock.spec().clone())?;
-        self.thread_sweeps.iter().map(|sweep| {
-            sweep.prepare(&blank, cancel).map_err(|error| format!("Thread sweep allowance could not be certified: {error}"))
-        }).collect()
+        self.thread_sweeps
+            .iter()
+            .map(|sweep| {
+                sweep.prepare(&blank, cancel).map_err(|error| {
+                    format!("Thread sweep allowance could not be certified: {error}")
+                })
+            })
+            .collect()
     }
 
     fn permits(&self, finding: &Finding) -> bool {
@@ -637,7 +682,8 @@ pub(super) struct Review {
 #[derive(Clone, Copy)]
 struct ResidualCell {
     deferred_area: Option<NonZeroUsize>,
-    target: f64,
+    target: [f64; 2],
+    actual: [f64; 2],
 }
 
 struct Region {
@@ -645,6 +691,7 @@ struct Region {
     z: [f64; 2],
     depth: f64,
     cells: usize,
+    fingerprint: Sha256,
 }
 
 impl Region {
@@ -678,7 +725,8 @@ impl Review {
             finding.cell_index as usize,
             ResidualCell {
                 deferred_area: deferred_area.and_then(|index| NonZeroUsize::new(index + 1)),
-                target: finding.target_height_mm[1],
+                target: finding.target_height_mm,
+                actual: finding.actual_height_mm,
             },
         );
     }
@@ -698,7 +746,7 @@ impl Review {
         self.grid.retain(|&index, cell| {
             // Only the blank margin (no target material above the stock floor)
             // is eligible. The opposite height field cannot prove inner voids.
-            if cell.target > bottom + Z_MARGIN_MM {
+            if cell.target[1] > bottom + Z_MARGIN_MM {
                 return true;
             }
             let x = (index % width) as f64;
@@ -711,7 +759,7 @@ impl Review {
             ];
             if !others
                 .iter()
-                .any(|other| other.clears(xy, cell.target, stock.cells()[index].upper_mm))
+                .any(|other| other.clears(xy, cell.target[1], stock.cells()[index].upper_mm))
             {
                 return true;
             }
@@ -739,24 +787,40 @@ impl Review {
 
     // Adjacent cells belong to one stock region when their confirmed excess
     // touches across a grid edge and the same machining intent applies.
-    fn take_region(
-        &mut self,
-        seed: usize,
-        first: ResidualCell,
-        [width, height]: [usize; 2],
-        stock_top: impl Fn(usize) -> f64,
-    ) -> Region {
+    fn take_region(&mut self, seed: usize, first: ResidualCell, grid: &RegionGrid) -> Region {
+        let [width, height] = grid.dimensions;
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(b"residual-region-v1");
+        hash_coordinates(&mut fingerprint, grid.rotation.into_iter().flatten());
+        hash_coordinates(&mut fingerprint, grid.pitch);
         let mut region = Region {
             xy: [usize::MAX, usize::MAX, 0, 0],
             z: [f64::INFINITY, f64::NEG_INFINITY],
             depth: 0.,
             cells: 0,
+            fingerprint,
         };
         let mut pending = VecDeque::from([(seed, first)]);
         while let Some((index, cell)) = pending.pop_front() {
             let [x, y] = [index % width, index / width];
-            let top = stock_top(index);
-            region.include(x, y, cell.target, top);
+            let top = cell.actual[0];
+            region.include(x, y, cell.target[1], top);
+            // Sorted seeds and fixed neighbor order give a stable traversal of
+            // this footprint, independent of other regions or hash-map order.
+            hash_coordinates(
+                &mut region.fingerprint,
+                [
+                    grid.origin[0] + x as f64 * grid.pitch[0],
+                    grid.origin[1] + y as f64 * grid.pitch[1],
+                ]
+                .into_iter()
+                .chain(
+                    cell.target
+                        .into_iter()
+                        .chain(cell.actual)
+                        .map(|z| z + grid.origin[2]),
+                ),
+            );
             let neighbors = [
                 index.checked_sub(1).filter(|_| x > 0),
                 (x + 1 < width).then_some(index + 1),
@@ -766,8 +830,8 @@ impl Review {
             for neighbor in neighbors.into_iter().flatten() {
                 if let Some(&other) = self.grid.get(&neighbor)
                     && other.deferred_area == cell.deferred_area
-                    && other.target <= top + Z_MARGIN_MM
-                    && cell.target <= stock_top(neighbor) + Z_MARGIN_MM
+                    && other.target[1] <= top + Z_MARGIN_MM
+                    && cell.target[1] <= other.actual[0] + Z_MARGIN_MM
                 {
                     self.grid.remove(&neighbor);
                     pending.push_back((neighbor, other));
@@ -782,6 +846,7 @@ impl Review {
         setup: &Value,
         report: &Report,
         stock: &Stock,
+        frame: Option<Frame>,
         problems: &mut Vec<Value>,
         intent: &Intent,
     ) {
@@ -797,13 +862,12 @@ impl Review {
         seeds.sort_unstable();
         let [x, y, _] = stock.spec().min_mm;
         let [dx, dy] = stock.cell_widths_mm();
+        let grid = RegionGrid::new(stock, frame);
         for index in seeds {
             let Some(cell) = self.grid.remove(&index) else {
                 continue;
             };
-            let region = self.take_region(index, cell, stock.dimensions(), |i| {
-                stock.cells()[i].lower_mm
-            });
+            let region = self.take_region(index, cell, &grid);
             let [x0, y0, x1, y1] = region.xy.map(|i| i as f64);
             let [z0, z1] = region.z;
             let point = [
@@ -834,6 +898,7 @@ impl Review {
             finding["regionDescription"] = json!(description);
             finding["regionSize"] = json!(size.map(|value| (value * 1000.).round() / 1000.));
             finding["residualCells"] = json!(region.cells);
+            finding["regionFingerprint"] = json!(format!("{:x}", region.fingerprint.finalize()));
             finding["severity"] = json!("warning");
             if let Some(area) = area {
                 let mut patch = area.fix.clone();
@@ -854,6 +919,15 @@ mod tests {
     use super::*;
     use camlib::material::{Assessment, FootprintClass};
     use camlib::planar::PlanarRegion;
+
+    fn region_grid(dimensions: [usize; 2]) -> RegionGrid {
+        RegionGrid {
+            dimensions,
+            origin: [0.; 3],
+            pitch: [0.25; 2],
+            rotation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        }
+    }
 
     fn cell(x: f64, y: f64, target: f64, stock: f64) -> Finding {
         Finding {
@@ -936,7 +1010,6 @@ mod tests {
     fn stock_regions_join_touching_confirmed_excess_across_the_grid() {
         let intent = Intent::default();
         let mut review = Review::default();
-        let mut stock_top = [0.; 15];
         for (x, y, target, stock) in [
             (0, 0, 0., 1.),
             (0, 1, 0., 1.5),
@@ -946,17 +1019,58 @@ mod tests {
         ] {
             let mut finding = cell(x as f64 * 0.25, y as f64 * 0.25, target, stock);
             finding.cell_index = y * 5 + x;
-            stock_top[finding.cell_index as usize] = stock;
             review.observe(&intent, &finding);
         }
         assert_eq!(review.summary()["unaddressed_definite_cells"], 5);
         let first = review.grid.remove(&0).unwrap();
-        let region = review.take_region(0, first, [5, 3], |i| stock_top[i]);
+        let region = review.take_region(0, first, &region_grid([5, 3]));
         assert_eq!(region.cells, 3);
         assert_eq!(region.xy, [0, 0, 2, 2]);
         assert_eq!(region.z, [0., 2.]);
         assert_eq!(region.depth, 2.);
         assert_eq!(review.grid.len(), 2);
+    }
+
+    fn measured_region(cells: &[(u32, f64)]) -> Region {
+        let grid = region_grid([6, 3]);
+        let mut review = Review::default();
+        for &(index, height) in cells {
+            let mut finding = cell(
+                (index % 6) as f64 * 0.25,
+                (index / 6) as f64 * 0.25,
+                0.,
+                height,
+            );
+            finding.cell_index = index;
+            review.observe(&Intent::default(), &finding);
+        }
+        let first = review.grid.remove(&0).unwrap();
+        review.take_region(0, first, &grid)
+    }
+
+    #[test]
+    fn different_cell_footprints_can_have_identical_region_summaries() {
+        let left = measured_region(&[(0, 1.), (1, 1.), (2, 1.), (6, 1.), (12, 1.)]);
+        let right = measured_region(&[(0, 1.), (1, 1.), (2, 1.), (8, 1.), (14, 1.)]);
+        assert_eq!(left.xy, right.xy);
+        assert_eq!(left.z, right.z);
+        assert_eq!(left.depth, right.depth);
+        assert_eq!(left.cells, right.cells);
+        assert_ne!(left.fingerprint.finalize(), right.fingerprint.finalize());
+    }
+
+    #[test]
+    fn region_evidence_changes_only_when_its_cells_change() {
+        let original = measured_region(&[(0, 1.), (1, 1.), (5, 1.)]);
+        let other_region_edited = measured_region(&[(5, 2.), (1, 1.), (0, 1.)]);
+        let region_edited = measured_region(&[(0, 1.), (1, 0.75), (5, 1.)]);
+        assert_eq!(original.xy, region_edited.xy);
+        assert_eq!(original.z, region_edited.z);
+        assert_eq!(original.depth, region_edited.depth);
+        assert_eq!(original.cells, region_edited.cells);
+        let original = original.fingerprint.finalize();
+        assert_eq!(original, other_region_edited.fingerprint.finalize());
+        assert_ne!(original, region_edited.fingerprint.finalize());
     }
 
     #[test]

@@ -999,6 +999,7 @@ impl Simulation {
                 &self.setup,
                 target,
                 &self.stock,
+                self.frame,
                 problems,
                 &self.stock_intent,
             );

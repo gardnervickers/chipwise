@@ -5,8 +5,9 @@ use std::{
     sync::OnceLock,
 };
 
-use camlib::motion::MoveKind;
+use camlib::motion::{Curve, Event, MoveKind};
 use chipwise_cam::{Operation, Part, Planned, cutting};
+use chipwise_post::ToolChangePolicy;
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -15,9 +16,10 @@ use crate::{
     setup_context::SetupContext,
 };
 
+mod arc_feed;
 mod diagnostics;
-use diagnostics::tool_entry;
-pub(crate) use diagnostics::{DiagnosticLabels, tool_description};
+use arc_feed::ArcFeedSummary;
+pub(crate) use diagnostics::{DiagnosticLabels, tool_description, tool_entry};
 
 pub fn libraries() -> &'static Value {
     static LIBRARIES: OnceLock<Value> = OnceLock::new();
@@ -64,7 +66,9 @@ pub fn libraries() -> &'static Value {
                 "rapid":motion["rapid_mm_min"],
                 "travelX":motion["travel_mm"][0], "travelY":motion["travel_mm"][1],
                 "travelZ":motion["travel_mm"][2],
-                "toolSlots":machine["tool_changer"]["capacity"], "coolant":machine["coolant"], "rigidTap":false})
+                "toolSlots":machine["tool_changer"]["capacity"],
+                "toolChangeSeconds":machine["tool_changer"]["tool_change_time_s"],
+                "coolant":machine["coolant"], "rigidTap":false})
             })
             .collect::<Vec<_>>();
         let tools = rows(&catalog["tool_library"]["tools"])
@@ -151,12 +155,14 @@ fn operation_kinds() -> Vec<Value> {
         .collect()
 }
 
-pub fn snapshot(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn snapshot(
     id: &str,
     rev: u64,
     draft: &Draft,
     part: Option<&Part>,
     planned: Option<&Planned>,
+    motion_summary: &HashMap<String, OperationMotionSummary>,
     verification: Option<&Value>,
     working: bool,
     error: Option<&str>,
@@ -166,11 +172,19 @@ pub fn snapshot(
         .find(|item| item["id"] == draft.settings["machine"]["profileId"])
         .unwrap_or(&empty);
     let verification = verification.filter(|value| value["rev"] == rev && value["current"] == true);
-    let motion_summary = if working {
-        HashMap::new()
+    let empty_summary = HashMap::new();
+    let motion_summary = if planned.is_some() {
+        motion_summary
     } else {
-        operation_motion_summary(planned, profile["rapid"].as_f64())
+        &empty_summary
     };
+    let job_seconds: f64 = draft
+        .engine
+        .operations
+        .iter()
+        .filter_map(|op| motion_summary.get(&op.id))
+        .map(|motion| motion.seconds())
+        .sum();
     let labels = DiagnosticLabels::new(Some(draft), planned);
     let mut blockers = Vec::new();
     let mut notes = Vec::new();
@@ -183,21 +197,21 @@ pub fn snapshot(
             let native = planned
                 .and_then(|plan| rows(&plan.plan["setups"]).find(|value| value["id"] == setup.id))
                 .unwrap_or(&empty);
-            let effective_workholding = job.effective_workholding(Some(setup));
-            let fixture = match effective_workholding {
-                chipwise_cam::Workholding::None => "none",
-                chipwise_cam::Workholding::Vise => "vise",
-                chipwise_cam::Workholding::Clamps => "clamp",
-                chipwise_cam::Workholding::Plate => "plate",
-            };
+            let workholding_setting = native.get("workholding").cloned().unwrap_or_else(|| {
+                let (value, source) = job.workholding_setting(Some(setup));
+                json!({"value":value,"source":source})
+            });
+            let workholding = workholding_setting["value"].as_str().expect("workholding mode");
+            let fixture = if workholding == "clamps" { "clamp" } else { workholding };
             let mut time = 0.;
             let ops: Vec<Value> = draft
                 .ordered_operations(&setup.id)
                 .into_iter()
                 .map(|op| {
                     n += 1;
-                    let motion = motion_summary.get(op.id.as_str()).copied().unwrap_or_default();
-                    time += motion.seconds;
+                    let motion = motion_summary.get(op.id.as_str());
+                    let seconds = motion.map_or(0., OperationMotionSummary::seconds);
+                    time += seconds;
                     let outcome = planned
                         .and_then(|plan| {
                             plan.operation_outcomes
@@ -216,15 +230,24 @@ pub fn snapshot(
                         geometry,
                         outcome,
                         n,
-                        motion.seconds,
+                        seconds,
                         working,
                         &labels,
                         &mut blockers,
                     );
-                    if let Some(z) = motion.z_min {
+                    if let Some(motion) = motion {
+                        let share = if job_seconds > 0. { rounded(100. * seconds / job_seconds, 10.) } else { 0. };
+                        view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
+                        view["timeSharePct"] = json!(share);
+                        view["dominatesTime"] = json!(share >= 35.);
+                        if let Some(feed) = motion.arc_feed.view() {
+                            view["readouts"]["arcFeed"] = feed;
+                        }
+                    }
+                    if let Some(z) = motion.and_then(|motion| motion.z_min) {
                         view["zMin"] = json!(rounded(z, 100.));
                         if view["params"]["clearance"]["value"].is_null()
-                            && let Some(z) = motion.rapid_z
+                            && let Some(z) = motion.and_then(|motion| motion.rapid_z)
                         {
                             view["params"]["clearance"] = parameter(json!(rounded(z, 100.)), "calc", "mm");
                         }
@@ -238,13 +261,14 @@ pub fn snapshot(
                     view
                 })
                 .collect();
-            let name = if fixture == "none" {
+            let name = if workholding == "none" {
                 title(&setup.side)
             } else {
-                format!("{} ({fixture})", title(&setup.side))
+                format!("{} ({workholding})", title(&setup.side))
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
-                "fixture":fixture, "time":time.round(), "ops":ops, "workholding":native["workholding"]});
+                "fixture":fixture, "time":time.round(), "ops":ops,
+                "workholding":workholding_setting});
             if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
                 context.add_snapshot_fields(&mut view);
             }
@@ -397,10 +421,26 @@ pub fn snapshot(
         .zip(planned)
         .and_then(|(part, plan)| geometry::display_bounds(part, plan).ok());
     let mut settings = draft.settings.clone();
+    let workholding = planned
+        .and_then(|plan| plan.plan["job_settings"].get("workholding"))
+        .cloned()
+        .unwrap_or_else(|| {
+            let (value, source) = job.workholding_setting(None);
+            json!({"value":value,"source":source})
+        });
+    if settings["workholding"].is_null() {
+        settings["workholding"] = workholding["value"].clone();
+    }
+    settings["workholdingStatus"] = workholding;
+    let post_options = planned.map_or(&job.post_options, |plan| &plan.effective_post_options);
+    settings["postPathOptions"] = json!({
+        "pathMode":post_options.path_mode,
+        "blendTolerance":post_options.blend_tolerance,
+        "naiveCamTolerance":post_options.naive_cam_tolerance,
+    });
     if !working && let Some(plan) = planned {
         settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
         settings["stockResult"] = plan.plan["stock_result"].clone();
-        settings["workholdingStatus"] = plan.plan["job_settings"]["workholding"].clone();
     }
     json!({"jobId":id, "rev":rev,
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
@@ -571,6 +611,23 @@ fn operation_view(
         params.insert(key.to_owned(), param);
     }
 
+    let ra_control = if calculated["surface_finish"]["stepover_mm"].is_number() {
+        if calculated["operation_kind"] == "waterline" {
+            "stepdown"
+        } else {
+            "stepover"
+        }
+    } else {
+        "feed"
+    };
+    if calculated["surface_finish"].is_object()
+        && params
+            .get(ra_control)
+            .is_some_and(|param| param["source"] == "override" && param["valid"] != false)
+        && let Some(ra) = params.get_mut("ra").filter(|ra| ra["value"].is_number())
+    {
+        ra["overriddenBy"] = json!(ra_control);
+    }
     let invalid = params.values().any(|value| value["valid"] == false);
     if op.enabled && !working {
         for (field, param) in params.iter().filter(|(_, param)| param["valid"] == false) {
@@ -634,8 +691,21 @@ fn operation_view(
         }
         blockers.push(blocker);
     }
-    let readouts = if invalid || op.readouts.is_null() {
-        readouts(profile, &draft.settings, calculated, tool, &params)
+    let chip_load_unit = match calculated["operation_kind"].as_str() {
+        Some("thread_mill" | "bore") => "mm/tooth",
+        Some("drilling" | "spot" | "tapping") => "mm/rev",
+        _ if matches!(kind, "drill" | "peck" | "spot" | "tap") => "mm/rev",
+        _ => "mm/tooth",
+    };
+    let mut readouts = if invalid || op.readouts.is_null() {
+        readouts(
+            profile,
+            &draft.settings,
+            calculated,
+            tool,
+            &params,
+            chip_load_unit,
+        )
     } else {
         let mut values = op.readouts.clone();
         for (key, scale) in [
@@ -652,7 +722,9 @@ fn operation_view(
         values
     };
     if kind == "tap"
-        && params.get("tapMode").is_none_or(|tag| tag["value"] != "threadMill")
+        && params
+            .get("tapMode")
+            .is_none_or(|tag| tag["value"] != "threadMill")
         && let Some(rpm) = params.get("rpm").and_then(|tag| tag["value"].as_f64())
         && let Some(pitch) = params.get("pitch").and_then(|tag| tag["value"].as_f64())
     {
@@ -663,6 +735,7 @@ fn operation_view(
             }
         }
     }
+    readouts["chipLoadUnit"] = json!(chip_load_unit);
     for (key, param) in &mut params {
         let scale = match unit(key) {
             "mm/min" if kind == "tap" && matches!(key.as_str(), "feed" | "plunge") => 10_000.,
@@ -922,6 +995,7 @@ fn readouts(
     calc: &Value,
     tool: &Value,
     params: &Map<String, Value>,
+    chip_load_unit: &str,
 ) -> Value {
     let number = |key| {
         params.get(key).and_then(|p| {
@@ -947,7 +1021,14 @@ fn readouts(
     } else {
         calc["chipload_mm"].as_f64()
     }
-    .or_else(|| Some(feed? / (rpm? * flutes?)));
+    .or_else(|| {
+        let divisor = if chip_load_unit == "mm/rev" {
+            1.
+        } else {
+            flutes?
+        };
+        Some(feed? / (rpm? * divisor))
+    });
     let surface_speed = if overridden {
         None
     } else {
@@ -978,25 +1059,124 @@ fn readouts(
 }
 
 #[derive(Clone, Copy, Default)]
-struct OperationMotionSummary {
-    seconds: f64,
+pub(crate) struct OperationMotionSummary {
+    cutting: f64,
+    rapids: f64,
+    ramps: f64,
+    linking: f64,
+    tool_change: f64,
+    tool_changes: u64,
+    dwell: f64,
     z_min: Option<f64>,
     rapid_z: Option<f64>,
+    arc_feed: ArcFeedSummary,
 }
 
-fn operation_motion_summary(
-    planned: Option<&Planned>,
-    rapid: Option<f64>,
-) -> HashMap<&str, OperationMotionSummary> {
+impl OperationMotionSummary {
+    fn seconds(&self) -> f64 {
+        self.cutting + self.rapids + self.ramps + self.linking + self.tool_change + self.dwell
+    }
+
+    fn time_breakdown(&self, tool_change_seconds: Option<f64>) -> Value {
+        json!({
+            "cutting": rounded(self.cutting, 100.),
+            "rapids": rounded(self.rapids, 100.),
+            "ramps": rounded(self.ramps, 100.),
+            "linking": rounded(self.linking, 100.),
+            "toolChange": (self.tool_changes == 0 || tool_change_seconds.is_some())
+                .then(|| rounded(self.tool_change, 100.)),
+            "dwell": rounded(self.dwell, 100.),
+        })
+    }
+}
+
+pub(crate) fn operation_motion_summary(
+    planned: &Planned,
+    profile: &Value,
+) -> HashMap<String, OperationMotionSummary> {
+    let rapid = profile["rapid"].as_f64();
+    let tool_change_seconds = profile["toolChangeSeconds"].as_f64().unwrap_or(0.);
+    let tool_changes =
+        planned.effective_post_options.tool_change_policy == ToolChangePolicy::Machine;
     let mut summaries = HashMap::<_, OperationMotionSummary>::new();
-    for setup in planned.into_iter().flat_map(|plan| &plan.programs) {
-        for motion in &setup.motions {
-            let Ok(curve) = motion.curve.prepare(setup.program.machine.tolerance_mm) else {
+    let mut cutter_diameters = HashMap::new();
+    for setup in &planned.programs {
+        let tolerance = setup.program.machine.tolerance_mm;
+        let mut position = setup.program.initial_position_mm;
+        let mut active_tool = None;
+        let mut active_operation = None;
+        let mut pending_changes = 0;
+        for event in &setup.program.events {
+            let motion = match event {
+                Event::ToolChange {
+                    tool,
+                    number,
+                    length_register,
+                    position_after_mm,
+                } if tool_changes => {
+                    let assignment = (tool.as_str(), *number, *length_register);
+                    let distance_squared = position
+                        .iter()
+                        .zip(position_after_mm)
+                        .map(|(old, next)| (old - next).powi(2))
+                        .sum::<f64>();
+                    // The post skips a repeated assignment at the same tip position.
+                    if active_tool != Some(assignment) || distance_squared > tolerance.powi(2) {
+                        pending_changes += 1;
+                        active_tool = Some(assignment);
+                        position = *position_after_mm;
+                    }
+                    continue;
+                }
+                Event::Dwell { seconds } => {
+                    if let Some(operation) = active_operation {
+                        summaries.entry(operation).or_default().dwell += seconds;
+                    }
+                    continue;
+                }
+                Event::Motion { motion } => motion,
+                _ => continue,
+            };
+            let operation = motion.operation.as_str();
+            active_operation = Some(operation);
+            position = motion.curve.end();
+            let summary = summaries.entry(operation).or_default();
+            summary.tool_changes += pending_changes;
+            summary.tool_change += pending_changes as f64 * tool_change_seconds;
+            pending_changes = 0;
+            let Ok(curve) = motion.curve.prepare(tolerance) else {
                 continue;
             };
-            let summary = summaries.entry(motion.operation.as_str()).or_default();
+            if !matches!(motion.curve, Curve::Line { .. }) {
+                let diameter = cutter_diameters
+                    .entry(motion.tool.as_str())
+                    .or_insert_with(|| {
+                        tool_entry(&planned.job, &motion.tool)
+                            .and_then(|tool| tool["diameter"].as_f64())
+                    });
+                if let Some(diameter) = *diameter {
+                    summary.arc_feed.record(motion, &curve, diameter);
+                }
+            }
             if let Some(feed) = motion.feed_mm_min.or(rapid).filter(|f| *f > 0.) {
-                summary.seconds += curve.length_mm() / feed * 60.;
+                let seconds = curve.length_mm() / feed * 60.;
+                match motion.kind {
+                    MoveKind::Cut | MoveKind::Tap | MoveKind::Thread => summary.cutting += seconds,
+                    MoveKind::Plunge => summary.ramps += seconds,
+                    MoveKind::Lead if (position[2] - motion.curve.start()[2]).abs() > tolerance => {
+                        summary.ramps += seconds;
+                    }
+                    MoveKind::Rapid | MoveKind::Shift if motion.feed_mm_min.is_none() => {
+                        summary.rapids += seconds;
+                    }
+                    MoveKind::Rapid
+                    | MoveKind::Shift
+                    | MoveKind::Lead
+                    | MoveKind::Link
+                    | MoveKind::Retract => {
+                        summary.linking += seconds;
+                    }
+                }
             }
             if matches!(
                 motion.kind,
@@ -1016,6 +1196,9 @@ fn operation_motion_summary(
         }
     }
     summaries
+        .into_iter()
+        .map(|(id, summary)| (id.to_owned(), summary))
+        .collect()
 }
 
 fn geometry_targets(geometry: &Value) -> Value {
@@ -1088,6 +1271,8 @@ fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
 fn display_kind_id(kind: &str) -> &str {
     match kind {
         "roughing" => "rough3d",
+        "rest_pocket" => "rest",
+        "rest_rough" => "restRough",
         "flat_finish" => "flatFinish",
         "parallel_finish" => "parallel",
         "waterline_finish" => "waterline",
@@ -1167,8 +1352,9 @@ fn unit(key: &str) -> &'static str {
         | "depth" | "totalDepth" | "breakthrough" | "retractR" | "leave" | "leaveWalls"
         | "leaveFloors" | "finishStepdown" | "scallopHeight" | "chamferWidth" | "tipOffset"
         | "tabWidth" | "tabHeight" | "floorZ" | "floor_z_mm" | "depthZ" | "pitch"
-        | "holeEntryZ" | "boreEntryZ" | "modelBoreEndZ" | "modelBoreDepth" | "modelTipLimitZ"
-        | "drillTipLength" | "drillTipZ" | "drillDepth" | "fullDiameterDepth" => "mm",
+        | "leadInSize" | "leadOutSize" | "profileStart" | "holeEntryZ" | "boreEntryZ"
+        | "modelBoreEndZ" | "modelBoreDepth" | "modelTipLimitZ" | "drillTipLength"
+        | "drillTipZ" | "drillDepth" | "fullDiameterDepth" => "mm",
         _ => "",
     }
 }
