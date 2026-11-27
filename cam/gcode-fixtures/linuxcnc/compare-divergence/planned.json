@@ -1,0 +1,74 @@
+{
+  "schema": "chipwise.planned-motions/1",
+  "start_work": [
+    0.0,
+    0.0,
+    -20.0
+  ],
+  "work_offset": "G54",
+  "motions": [
+    {
+      "kind": "rapid",
+      "end": [
+        0.0,
+        0.0,
+        10.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "slot-finish"
+    },
+    {
+      "kind": "rapid",
+      "end": [
+        8.0,
+        8.0,
+        10.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "slot-finish"
+    },
+    {
+      "kind": "feed",
+      "end": [
+        8.0,
+        8.0,
+        -2.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "slot-finish",
+      "feed_mm_min": 180.0
+    },
+    {
+      "kind": "feed",
+      "end": [
+        24.0,
+        8.0,
+        -2.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "slot-finish",
+      "feed_mm_min": 680.0
+    },
+    {
+      "kind": "rapid",
+      "end": [
+        24.0,
+        8.0,
+        10.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "slot-finish"
+    }
+  ],
+  "tool_changes": [
+    {
+      "before_motion": 0,
+      "tool": 2
+    }
+  ]
+}

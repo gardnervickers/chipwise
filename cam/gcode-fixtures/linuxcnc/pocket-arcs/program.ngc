@@ -1,0 +1,24 @@
+(Rounded pocket finish pass)
+(T2 flat end mill, 8 mm)
+G21 G90 G17 G40 G49 G80 G94 G91.1
+G54
+T2 M6
+G43 H2
+S7500 M3
+M8
+G0 Z10.
+G0 X8. Y4.
+G0 Z1.
+G1 Z-3. F160.
+G1 X24. F860.
+G3 X28. Y8. I0. J4.
+G1 Y16.
+G3 X24. Y20. R4.
+G1 X8.
+G3 X4. Y16. I0. J-4.
+G1 Y8.
+G3 X8. Y4. R4.
+G0 Z10.
+M9
+M5
+M30

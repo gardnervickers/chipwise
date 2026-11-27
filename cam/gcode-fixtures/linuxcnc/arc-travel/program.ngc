@@ -1,0 +1,17 @@
+(Arc endpoint X coordinates fit, semicircle crosses X max)
+(T2 flat end mill, 8 mm)
+G21 G90 G17 G40 G49 G80 G94 G91.1
+G54
+T2 M6
+G43 H2
+S6800 M3
+M8
+G0 Z10.
+G0 X40. Y10.
+G0 Z1.
+G1 Z-2. F180.
+G3 X40. Y50. J20. F680.
+G0 Z10.
+M9
+M5
+M30

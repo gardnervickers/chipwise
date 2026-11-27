@@ -1,0 +1,82 @@
+{
+  "schema": "chipwise.planned-motions/1",
+  "start_work": [
+    0.0,
+    0.0,
+    -20.0
+  ],
+  "work_offset": "G54",
+  "motions": [
+    {
+      "kind": "rapid",
+      "end": [
+        0.0,
+        0.0,
+        10.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "pocket-detail"
+    },
+    {
+      "kind": "rapid",
+      "end": [
+        2.0,
+        0.0,
+        10.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "pocket-detail"
+    },
+    {
+      "kind": "feed",
+      "end": [
+        2.0,
+        0.0,
+        -2.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "pocket-detail",
+      "feed_mm_min": 180.0
+    },
+    {
+      "kind": "arc",
+      "end": [
+        0.0,
+        2.0,
+        -2.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "pocket-detail",
+      "center": [
+        0.0,
+        0.0,
+        -2.0
+      ],
+      "plane": "xy",
+      "direction": "ccw",
+      "turns": 1,
+      "feed_mm_min": 680.0
+    },
+    {
+      "kind": "rapid",
+      "end": [
+        0.0,
+        2.0,
+        10.0
+      ],
+      "rpm": 6800.0,
+      "tool": 2,
+      "op_id": "pocket-detail"
+    }
+  ],
+  "tool_changes": [
+    {
+      "before_motion": 0,
+      "tool": 2
+    }
+  ]
+}
