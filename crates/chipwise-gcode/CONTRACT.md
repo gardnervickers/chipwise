@@ -1,0 +1,199 @@
+# Posted G-code verification
+
+The Rust types in [src/contract.rs](src/contract.rs) define the JSON contract. XYZ values are arrays in X, Y, Z order. Distances and positions are in mm, rates in mm/min, spindle speed in RPM, and times in seconds. Lines are 1-based physical file lines, independent of G-code `N` words. Indices into motion and segment arrays are 0-based. Omitted optional fields in the report have no value.
+
+## Machine input
+
+`chipwise.machine-config/1` describes the machine and its state at the start of the posted file. Each field can be omitted. Omitted work offset translations and home positions are zero. Work offsets use the keys `G54` through `G59` and `G59.1` through `G59.3`. Tool keys are decimal tool numbers. A tool entry supplies a signed Z length and a nonnegative diameter. Diameter is available for machine data interchange.
+
+`g28` and `g30` set the two home positions in machine coordinates. `initial_machine_xyz` defaults to `[0,0,0]`. `rapid_rate_mm_min` defaults to 3000 and is used for timing. `block_delete` defaults to false, which executes slash-prefixed blocks. An empty tool table permits tool numbers and assumes zero length for `G43`. A populated table is authoritative for tool selection and configured lengths. Bare `G43` and `G43 H0` use the loaded tool under the standard non-random changer model.
+
+<!-- example: machine -->
+
+```json
+{
+  "schema": "chipwise.machine-config/1",
+  "work_offsets": {"G54": [10, 20, 30], "G55": [60, 20, 30]},
+  "tools": {"1": {"length_mm": 50, "diameter_mm": 6}},
+  "g28": [0, 0, 110],
+  "g30": [50, 0, 110],
+  "initial_machine_xyz": [0, 0, 100],
+  "rapid_rate_mm_min": 3000,
+  "block_delete": false
+}
+```
+
+## Limits input
+
+`chipwise.machine-limits/1` configures independent checks. All limits are optional. Travel and `safe_z_mm` are in machine coordinates. `travel_min` and `travel_max` independently bound all three axes. An empty `allowed_tools` array disallows every tool, while omission leaves the list unconstrained. `require_coolant_while_cutting` defaults to false and accepts either mist or flood when enabled.
+
+<!-- example: limits -->
+
+```json
+{
+  "schema": "chipwise.machine-limits/1",
+  "travel_min": [-100, -100, 0],
+  "travel_max": [250, 150, 125],
+  "rpm_min": 500,
+  "rpm_max": 12000,
+  "max_feed_mm_min": 3000,
+  "max_plunge_feed_mm_min": 250,
+  "allowed_tools": [1, 2],
+  "require_coolant_while_cutting": true,
+  "safe_z_mm": 85
+}
+```
+
+## Planned input
+
+`chipwise.planned-motions/1` contains expected motions in the active work coordinate frame. `schema` and `motions` are required. `start_work` is the expected initial work XYZ at the first motion. Omission anchors the first motion at the observed work start. `work_offset` defaults to `G54`, and individual motions may override it.
+
+Each motion requires `kind` (`rapid`, `feed`, or `arc`) and its `end` XYZ. Arcs also require `center`, `plane` (`xy`, `zx`, or `yz`), and `direction` (`cw` or `ccw`). `turns` is a positive integer and defaults to 1. For an arc with distinct in-plane endpoints, it counts the directed partial sweep plus any additional full revolutions. Coincident in-plane endpoints represent full revolutions. The center's in-plane components define the arc. The perpendicular coordinate of the path interpolates from start to end.
+
+`feed_mm_min`, `rpm`, and `tool` constrain metadata when supplied. Comparison uses an effective RPM of zero for a stopped spindle. `op_id` lets the report summarize comparison by CAM operation. `tool_changes` is an optional ordered list of `{before_motion, tool}` entries. Supply the full list to compare tool changes and their motion boundaries. Index `motions.length` refers to the boundary after the last motion. Include planned rapids such as approach and retract with their work-coordinate endpoints. Omit zero-distance linear moves. Expand planned canned cycles into comparable rapid and feed strokes.
+
+<!-- example: planned -->
+
+```json
+{
+  "schema": "chipwise.planned-motions/1",
+  "start_work": [-10, -20, 20],
+  "work_offset": "G54",
+  "tool_changes": [{"before_motion": 0, "tool": 1}],
+  "motions": [
+    {"kind": "rapid", "end": [0, 0, 5], "tool": 1, "op_id": "pocket"},
+    {"kind": "feed", "end": [0, 0, -1], "feed_mm_min": 200, "rpm": 6000, "tool": 1, "op_id": "pocket"},
+    {
+      "kind": "arc",
+      "end": [5, 5, -1],
+      "center": [0, 5, -1],
+      "plane": "xy",
+      "direction": "ccw",
+      "turns": 1,
+      "feed_mm_min": 700,
+      "rpm": 6000,
+      "tool": 1,
+      "op_id": "pocket"
+    }
+  ]
+}
+```
+
+## Tolerances input
+
+`chipwise.gcode-tolerances/1` configures plan comparison. Defaults are shown below. `position_mm` bounds endpoint and direct geometry deviation. `chord_mm` bounds a linearized arc against its curved path. `feed_percent` and `rpm_percent` are percentage points relative to the planned values. A planned rate of zero matches zero. `safe_z_mm` optionally sets the rapid floor in machine Z. With `verify`, comparison uses the higher of the two safe-Z values from limits and tolerances.
+
+<!-- example: tolerances -->
+
+```json
+{
+  "schema": "chipwise.gcode-tolerances/1",
+  "position_mm": 0.01,
+  "chord_mm": 0.05,
+  "feed_percent": 1.0,
+  "rpm_percent": 1.0,
+  "safe_z_mm": null
+}
+```
+
+Limits, machine configuration, and tolerances accept omitted schema fields for convenience. Supply schema IDs when exchanging data between applications. An explicit schema ID must match the supported version.
+
+## Report
+
+Each command emits `chipwise.gcode-report/1` under `--json`. `program` always contains the decoded `segments`, `events`, `diagnostics`, `totals`, and `program_ended`. `findings` is present for `check` and `verify` and includes interpreter diagnostics. `comparison` is present for `compare` and for `verify` with a plan.
+
+<!-- example: report -->
+
+```json
+{
+  "schema": "chipwise.gcode-report/1",
+  "program": {
+    "segments": [
+      {
+        "kind": "rapid",
+        "start_work": [0, 0, 0],
+        "end_work": [0, 0, 10],
+        "start_machine": [0, 0, 0],
+        "end_machine": [0, 0, 10],
+        "spindle_rpm": 0,
+        "spindle_direction": "off",
+        "work_offset": "G54",
+        "coolant": {"mist": false, "flood": false},
+        "line": 1
+      }
+    ],
+    "events": [{"kind": "program_end", "line": 2, "before_segment": 1, "code": "M30"}],
+    "diagnostics": [],
+    "totals": {"by_tool": [{"rapid_mm": 10, "feed_mm": 0}], "estimated_seconds": 0.2},
+    "program_ended": true
+  },
+  "findings": [],
+  "comparison": {
+    "matches": true,
+    "max_deviation_mm": 0,
+    "unmatched_planned": 0,
+    "unmatched_interpreted": 0,
+    "operations": {"approach": "matched"}
+  }
+}
+```
+
+### Segments and totals
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `rapid`, `feed`, `arc_cw`, `arc_ccw`, `dwell`, or `cycle-derived`. |
+| `start_work`, `end_work`, `start_machine`, `end_machine` | Travel endpoints in each coordinate frame, evaluated under the offsets active for the segment. Machine position equals work position plus the work translation and active Z tool-length offset. |
+| `arc` | On an arc, `{center_work, center_machine, plane, turns, sweep_radians}`. The sweep is signed and is positive counterclockwise in the ordered plane axes. The out-of-plane center coordinate is the arc's starting coordinate on that axis. |
+| `feed_mm_min` | Feed when applicable. Inverse-time feeds are normalized using actual segment length. |
+| `spindle_rpm`, `spindle_direction` | Programmed S setpoint and `off`, `cw`, or `ccw` state. A stopped spindle can retain a setpoint. |
+| `tool`, `tool_length_offset` | Loaded tool when present and active `{h, length_mm}` when present. |
+| `work_offset`, `coolant` | Active work offset code and `{mist, flood}` booleans. |
+| `line` | Posted source line for the motion. |
+| `cycle`, `cycle_motion` | Owning code such as `G83` and effective `rapid`, `feed`, or `dwell` on a cycle-derived segment. |
+| `dwell_seconds` | Dwell duration when applicable. |
+
+`totals.by_tool` entries contain optional `tool`, `rapid_mm`, and `feed_mm`. A missing tool groups motion and dwell with no loaded tool. `totals.estimated_seconds` sums distance over feed or configured rapid rate and explicit dwell duration. Timing assumes constant programmed speed and models independent segment lengths. Acceleration, blending, spindle ramp and operator waits are outside this estimate.
+
+### Events
+
+Each event has `kind`, `line`, and `before_segment`. The index points to the next segment and may equal `segments.length`. Events at the same boundary are ordered. `code` is the triggering word when available.
+
+| Kind | Optional payload |
+| --- | --- |
+| `tool_change` | `tool` |
+| `spindle_change` | `spindle_rpm`, `spindle_direction` |
+| `coolant_change` | `coolant` |
+| `work_offset_change` | `work_offset` |
+| `tool_length_offset_change` | `tool_length_offset` when engaged |
+| `program_stop`, `program_end` | Triggering M code in `code` |
+| `path_control` | `path_tolerance_mm`, `naive_cam_tolerance_mm` when specified |
+| `message` | `message` plain text |
+
+`program_ended` records execution of M2 or M30. Paired percent delimiters can close the file. The checker requires an explicit end for the posted-program workflow.
+
+### Findings and comparison
+
+Each finding has `severity` (`error` or `warning`), a stable snake-case `code`, and plain-text `message`. It may also carry `line` and a machine-coordinate `xyz`. Prefer `line` when linking back to the posted file. Codes include `travel_exceeded`, `rpm_out_of_range`, `feed_exceeds_max`, `cut_with_spindle_off`, `cut_without_tool`, `cut_before_tool_length_offset`, `feed_zero`, `rapid_below_safe_z_into_cut`, `arc_radius_mismatch`, `unknown_tool`, `no_program_end`, and `unsupported_code`. Cutting with a missing or stale tool length offset produces a warning. Interpret and machine limit failures produce errors. Treat unrecognized codes according to their severity and display the message verbatim.
+
+`comparison.matches` is the overall comparison status. On divergence, `first_divergence` carries `code` and `message`, plus the posted `line`, zero-based `planned_motion` index, and work-coordinate `xyz` when available. The report includes `max_deviation_mm` over the compared prefix, using conservative bounds for curved paths. It also includes counts of `unmatched_planned` and `unmatched_interpreted` motions, and an `operations` map from `op_id` to `matched`, `diverged`, or `unmatched` after that walk.
+
+Comparison works in sequence and aligns collinear feed splits and merges and chord-controlled arc linearization. Rapid endpoints must match. With a configured safe Z, rapid traversal must also satisfy the machine-coordinate floor. Dwell is included in interpretation and timing and has no planned motion kind.
+
+## LinuxCNC execution model
+
+The initial model is a stopped three-axis mill with no active tool or length offset, metric units, absolute linear positioning, relative arc centers, XY plane, feed per minute, G54, G99, and canceled motion. Supply a posted header to establish the intended modes. Recognized words on a block are applied in controller execution order. A G94 feed word uses the unit mode active before a same-block G20 or G21. Set the unit mode before the feed block when changing units. G93 requires F on every interpolated move. Decoding errors stop the verifier at the offending block and leave the interpreted prefix available for inspection.
+
+The verifier models XYZ line and arc interpolation, programmed feed and spindle, coordinate and tool-length translation, home moves, and canned cycles G73, G81, G82, G83, G84, G85, and G89. G84 models a floating tap with spindle reversal. G73 and G83 use the standard LinuxCNC peck backoff. Arc center-format validation uses the LinuxCNC 2.9 defaults for the active unit mode. Arc travel is evaluated at interior extrema as well as endpoints. For checking purposes, feed and arc moves are treated as cutting. The plunge limit applies to straight downward Z feeds. Safe Z applies to lateral rapids and downward Z rapids outside a canned cycle. Vertical retracts and internal vertical cycle moves can cross the clearance floor. [LinuxCNC 2.9 canned-cycle implementation](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_cycles.cc), [LinuxCNC 2.9 arc tolerances](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_internal.hh).
+
+Local O-word subroutines may be declared before calling them with no arguments. Calls emit motions with the source lines of the subroutine body. The last active comment on a line can emit a MSG or DEBUG event. DEBUG content is preserved as text.
+
+The model reports unsupported features such as active cutter-radius compensation, parameters and expressions, probing, rotary and auxiliary axes, and controller-specific remaps. M6's tool-change motion depends on the controller INI configuration and is outside the modeled path. Path control mode is recorded. Stock, fixtures, servo dynamics and actual controller coordinates require a separate model or machine validation. Use the setup data for the posted file. [LinuxCNC G-code reference](https://linuxcnc.org/docs/stable/html/gcode/g-code.html), [LinuxCNC language overview and execution order](https://linuxcnc.org/docs/stable/html/gcode/overview.html).
+
+## In-process API
+
+Use `verify(&str, &MachineConfig, &Limits, Option<&PlannedProgram>, &Tolerances) -> Report` from `chipwise_gcode` at the post endpoint. Pass the posted UTF-8 source and the machine snapshot and limits that apply to the setup. Build the planned JSON from the CAM motion stream before posting and deserialize it into `PlannedProgram`, or construct the same Rust type directly. Serialize `Report` for the response. The Post checks list can use `findings` and `comparison.first_divergence`, including line numbers for jumps to source.
+
+For separate stages, use `linuxcnc::interpret(&str, &MachineConfig) -> InterpretedProgram`, `check::check(&InterpretedProgram, &Limits) -> Vec<Finding>`, and `compare::compare(&InterpretedProgram, &PlannedProgram, &Tolerances) -> Comparison`.
+
+The CLI uses exit 0 on a report without errors or comparison divergence, exit 1 on either verification failure, and exit 2 for invalid arguments, unreadable files, invalid input JSON, or output errors.

@@ -1,0 +1,269 @@
+use super::*;
+use std::f64::consts::{FRAC_PI_2, TAU};
+
+fn program(source: &str) -> InterpretedProgram {
+    let report = interpret(source, &MachineConfig::default());
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    report
+}
+
+fn near(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+}
+
+#[test]
+fn units_and_feed_follow_linuxcnc_block_order() {
+    let report = program("N10 G20 G0 X1 Z.25 F10\n N20 g1 y - . 5\nN30 F 1 0 X 2\n G21 G1 Y0\nM30");
+    assert_eq!(report.segments[0].end_machine, [25.4, 0.0, 6.35]);
+    assert_eq!(report.segments[1].end_work, [25.4, -12.7, 6.35]);
+    assert_eq!(report.segments[1].feed_mm_min, Some(10.0));
+    assert_eq!(report.segments[2].feed_mm_min, Some(254.0));
+    assert_eq!(report.segments[3].feed_mm_min, Some(254.0));
+    assert_eq!(report.segments[3].line, 4);
+    assert!(report.program_ended);
+}
+
+#[test]
+fn inverse_time_uses_helical_length_and_requires_f_on_each_feed() {
+    let report = interpret(
+        "G0 X5 Z2\nG93 G3 I-5 J0 Z-3 P2 F2\nG1 Z-4\nM30",
+        &MachineConfig::default(),
+    );
+    let segment = &report.segments[1];
+    let arc = segment.arc.as_ref().unwrap();
+    assert_eq!(arc.center_work, [0.0, 0.0, 2.0]);
+    assert_eq!(arc.turns, 2);
+    near(arc.sweep_radians, 2.0 * TAU);
+    near(
+        segment.feed_mm_min.unwrap(),
+        2.0 * (2.0 * TAU * 5.0).hypot(5.0),
+    );
+    near(
+        report.totals.estimated_seconds,
+        30.0 + 60.0 * 5.0_f64.hypot(2.0) / 3000.0,
+    );
+    assert_eq!(report.diagnostics[0].line, Some(3));
+    assert!(!report.program_ended);
+}
+
+#[test]
+fn arcs_use_active_plane_and_center_mode() {
+    let report = program(concat!(
+        "G18 G90.1 G0 X0 Y1 Z5\n",
+        "G3 X5 Y3 Z0 I0 K0 F100\n",
+        "G19 G91.1 G0 X0 Y5 Z0\n",
+        "G3 Y0 Z5 J-5\n",
+        "G17 G0 X5 Y0\n",
+        "G2 X0 Y5 R-5\nM2",
+    ));
+    let arcs: Vec<_> = report
+        .segments
+        .iter()
+        .filter_map(|segment| segment.arc.as_ref())
+        .collect();
+    assert_eq!(arcs[0].plane, Plane::Zx);
+    assert_eq!(arcs[0].center_work, [0.0, 1.0, 0.0]);
+    near(arcs[0].sweep_radians, FRAC_PI_2);
+    assert_eq!(arcs[1].plane, Plane::Yz);
+    near(arcs[1].sweep_radians, FRAC_PI_2);
+    near(arcs[2].sweep_radians, -3.0 * FRAC_PI_2);
+}
+
+#[test]
+fn pecks_return_to_r_then_use_selected_final_clearance() {
+    let report = program(concat!(
+        "G0 Z12\n",
+        "G98 G83 X3 Z-6 R2 Q3 F100\n",
+        "G99 X4\n",
+        "G98 X5\n",
+        "G80\nM30",
+    ));
+    let first: Vec<_> = report
+        .segments
+        .iter()
+        .filter(|segment| segment.line == 2)
+        .collect();
+    assert_eq!(
+        first
+            .iter()
+            .filter(|segment| segment.is_feed())
+            .map(|segment| segment.end_work[2])
+            .collect::<Vec<_>>(),
+        [-1.0, -4.0, -6.0]
+    );
+    assert_eq!(first[3].end_work[2], 2.0);
+    near(first[4].end_work[2], -0.746);
+    assert_eq!(first.last().unwrap().end_work, [3.0, 0.0, 12.0]);
+    assert_eq!(
+        report
+            .segments
+            .iter()
+            .rev()
+            .find(|segment| segment.line == 3)
+            .unwrap()
+            .end_work,
+        [4.0, 0.0, 2.0]
+    );
+    assert_eq!(
+        report
+            .segments
+            .iter()
+            .find(|segment| segment.line == 4)
+            .unwrap()
+            .end_work,
+        [5.0, 0.0, 12.0]
+    );
+}
+
+#[test]
+fn incremental_cycle_repeats_and_sticky_depth_use_the_initial_plane() {
+    let report = program("G0 Z12\nG91 G99 G81 X3 Z-6 R-2 L2 F100\nX3\nG80 M30");
+    let feeds: Vec<_> = report
+        .segments
+        .iter()
+        .filter(|segment| segment.is_feed())
+        .map(|segment| segment.end_work)
+        .collect();
+    assert_eq!(feeds, [[3.0, 0.0, 4.0], [6.0, 0.0, 4.0], [9.0, 0.0, 4.0]]);
+    assert_eq!(report.segments.last().unwrap().end_work, [9.0, 0.0, 10.0]);
+}
+
+#[test]
+fn tapping_boring_and_chip_break_emit_distinct_motions() {
+    let report = program(concat!(
+        "S400 M3\nG0 Z12\n",
+        "G98 G84 X2 Z-5 R2 P.25 F100\n",
+        "G85 X4 Z-5 R2\n",
+        "G89 X6 Z-5 R2 P.125\n",
+        "G73 X8 Z-5 R2 Q3\nG80\nM30",
+    ));
+    let line = |number: usize| {
+        report
+            .segments
+            .iter()
+            .filter(move |segment| segment.line == number)
+    };
+    let tap: Vec<_> = line(3).filter(|segment| segment.is_feed()).collect();
+    assert_eq!(tap[0].spindle_direction, SpindleDirection::Cw);
+    assert_eq!(tap[1].spindle_direction, SpindleDirection::Ccw);
+    assert_eq!(tap[1].end_work, [2.0, 0.0, 12.0]);
+    assert_eq!(
+        line(3).find_map(|segment| segment.dwell_seconds),
+        Some(0.25)
+    );
+    let tap_transitions: Vec<_> = report
+        .events
+        .iter()
+        .filter(|event| event.line == 3)
+        .filter_map(|event| event.spindle_direction)
+        .collect();
+    assert_eq!(
+        tap_transitions,
+        [
+            SpindleDirection::Off,
+            SpindleDirection::Ccw,
+            SpindleDirection::Off,
+            SpindleDirection::Cw,
+        ]
+    );
+    assert_eq!(
+        line(4).rfind(|segment| segment.is_feed()).unwrap().end_work[2],
+        2.0
+    );
+    assert_eq!(
+        line(5).rfind(|segment| segment.is_feed()).unwrap().end_work[2],
+        12.0
+    );
+    assert_eq!(
+        line(5).find_map(|segment| segment.dwell_seconds),
+        Some(0.125)
+    );
+    near(line(6).nth(3).unwrap().end_work[2], -0.746);
+}
+
+#[test]
+fn work_and_tool_offsets_preserve_physical_position_and_home_axes() {
+    let machine = MachineConfig {
+        g28: [9.0, 8.0, 90.0],
+        work_offsets: BTreeMap::from([("G54".into(), [100.0, 50.0, -20.0])]),
+        tools: BTreeMap::from([
+            (
+                1,
+                Tool {
+                    length_mm: 12.0,
+                    diameter_mm: 4.0,
+                },
+            ),
+            (
+                2,
+                Tool {
+                    length_mm: 30.0,
+                    diameter_mm: 2.0,
+                },
+            ),
+        ]),
+        ..MachineConfig::default()
+    };
+    let report = interpret(
+        concat!(
+            "G0 Z8 X0 Y0 G43 H1 M3 S200 M6 T1\n",
+            "G53 Z40\n",
+            "G91 G28 Z0\n",
+            "T2 M6 G0 Z-1\n",
+            "G43 G90 G0 Z0\n",
+            "G49 G0 Z0\nM30",
+        ),
+        &machine,
+    );
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.segments[0].end_machine, [100.0, 50.0, 0.0]);
+    assert_eq!(report.segments[0].spindle_direction, SpindleDirection::Cw);
+    assert_eq!(report.segments[1].end_machine, [100.0, 50.0, 40.0]);
+    assert_eq!(report.segments[1].end_work, [0.0, 0.0, 48.0]);
+    assert_eq!(report.segments[2].end_machine, [100.0, 50.0, 90.0]);
+    assert_eq!(report.segments[3].tool, Some(2));
+    assert_eq!(report.segments[3].tool_length_offset.unwrap().h, 1);
+    assert_eq!(report.segments[3].spindle_direction, SpindleDirection::Off);
+    assert_eq!(report.segments[4].tool_length_offset.unwrap().h, 2);
+    assert_eq!(report.segments[4].end_machine, [100.0, 50.0, 10.0]);
+    assert_eq!(report.segments[5].end_machine, [100.0, 50.0, -20.0]);
+}
+
+#[test]
+fn local_subroutines_preserve_executed_order_and_source_lines() {
+    let report = program(
+        "%\r\nO<Pass> sub\r G91 G0 X1 (MSG, In sub)\nO<pass> endsub\r\n /O<pass> CALL\n O<pass> call\n %\n garbage ignored",
+    );
+    assert_eq!(report.segments.len(), 2);
+    assert_eq!(report.segments[0].line, 3);
+    assert_eq!(report.segments[1].line, 3);
+    assert_eq!(report.segments[1].end_work[0], 2.0);
+    assert_eq!(report.events[0].message.as_deref(), Some("In sub"));
+    assert!(!report.program_ended);
+}
+
+#[test]
+fn malformed_block_leaves_only_previously_executed_motion() {
+    let report = interpret(
+        "G0 X2\nM3 S300 G2 X20 I2 F100 (MSG, rejected)\nG0 X100\nM30",
+        &MachineConfig::default(),
+    );
+    assert_eq!(report.segments.len(), 1);
+    assert!(report.events.is_empty());
+    assert_eq!(report.diagnostics[0].code, "arc_radius_mismatch");
+    assert_eq!(report.diagnostics[0].xyz, Some([2.0, 0.0, 0.0]));
+    assert_eq!(report.diagnostics[0].line, Some(2));
+    assert!(!report.program_ended);
+}
+
+#[test]
+fn oversized_cycle_and_coordinate_are_reported() {
+    let oversized_cycle = interpret(
+        "G83 X2 Z-100 R0 Q.00000000001 F100\nM30",
+        &MachineConfig::default(),
+    );
+    assert_eq!(oversized_cycle.diagnostics[0].code, "expansion_limit");
+    let source = format!("G20\nG0 X1{}\nM30", "0".repeat(308));
+    let overflow = interpret(&source, &MachineConfig::default());
+    assert_eq!(overflow.diagnostics[0].code, "numeric_out_of_range");
+}
