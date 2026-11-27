@@ -120,6 +120,10 @@ The three setup sheet formats use the same [report model](report/README.md). Eac
 
 Set `CHIPWISE_CAM_TIMINGS=1` when starting the server to log STEP parsing, recognition, meshing, setup geometry, feed preparation, each operation, and the final stock comparison in milliseconds. The planner logs reused setups and replayed operations separately. An optimized build with `--features chipwise-cam/profile-planning` also logs CAM kernel spans for the executing planner thread. Use a fresh server process for each cold measurement. Measure from `POST /api/jobs` to `{type:"rev",state:"ready"}` for plan publication and to the `verify` event at 100% for verification completion.
 
+## API integration tests
+
+Set `CHIPWISE_CAM_TEST_WAIT_SECS` to a positive whole number of seconds to override the 300-second timeout for each plan, verification, or SSE completion wait. The tests run in parallel, with one sample job active at a time. The overlapping-import test can still run a sample and a cube job together.
+
 ## Engine status
 
 The API saves the complete authoring payload. Active unsupported machining constraints appear in readiness with the affected field or operation.

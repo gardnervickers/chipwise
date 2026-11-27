@@ -15,8 +15,17 @@ use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 
 const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-const WAIT: Duration = Duration::from_secs(55);
 static ACTIVE_JOBS: Semaphore = Semaphore::const_new(2);
+// A sample can occupy the shared planner for much longer than a cube.
+static ACTIVE_SAMPLES: Semaphore = Semaphore::const_new(1);
+
+fn test_wait() -> Duration {
+    std::env::var("CHIPWISE_CAM_TEST_WAIT_SECS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+        .filter(|&seconds| seconds > 0)
+        .map_or(Duration::from_secs(300), Duration::from_secs)
+}
 
 fn app() -> &'static Router {
     static APP: OnceLock<Router> = OnceLock::new();
@@ -87,18 +96,13 @@ fn rev(job: &Value) -> u64 {
 
 #[tokio::test]
 async fn default_sample_jobs_export_without_acceptance() {
-    // Includes the stock-dependent planner and may queue behind other tests.
-    let wait = std::env::var("CHIPWISE_CAM_SAMPLE_WAIT_SECS")
-        .ok()
-        .and_then(|seconds| seconds.parse().ok())
-        .map_or(Duration::from_secs(180), Duration::from_secs);
     for (sample, remainder) in [
         ("bracket", "Square internal corners"),
         ("manifold", "blind bore floor"),
         ("mold", "Concave floor blend"),
     ] {
         let job = Job::sample(sample).await;
-        let checked = job.verify_with_timeout(1, wait).await;
+        let checked = job.verify(1).await;
         let snapshot = get(&job.route).await;
         let count: u64 = checked["problems"]
             .as_array()
@@ -195,10 +199,15 @@ struct Job {
     route: String,
     progress: String,
     _permit: SemaphorePermit<'static>,
+    _sample_permit: Option<SemaphorePermit<'static>>,
 }
 
 impl Job {
-    fn created(response: Value, permit: SemaphorePermit<'static>) -> Self {
+    fn created(
+        response: Value,
+        permit: SemaphorePermit<'static>,
+        sample_permit: Option<SemaphorePermit<'static>>,
+    ) -> Self {
         assert_eq!(rev(&response), 1);
         assert!(response["changed"].is_object());
         let id = response["jobId"].as_str().unwrap().to_owned();
@@ -210,10 +219,13 @@ impl Job {
             route,
             progress,
             _permit: permit,
+            _sample_permit: sample_permit,
         }
     }
 
     async fn sample(name: &str) -> Self {
+        // Wait for the sample slot before reserving a slot in the shared job queue.
+        let sample_permit = ACTIVE_SAMPLES.acquire().await.unwrap();
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
         let created = json_request(
             "POST",
@@ -223,7 +235,7 @@ impl Job {
             StatusCode::ACCEPTED,
         )
         .await;
-        Self::created(created, permit)
+        Self::created(created, permit, Some(sample_permit))
     }
 
     async fn cube() -> Self {
@@ -240,7 +252,7 @@ impl Job {
         )
         .await;
         let bytes = response_bytes(response, StatusCode::ACCEPTED).await;
-        Self::created(serde_json::from_slice(&bytes).unwrap(), permit)
+        Self::created(serde_json::from_slice(&bytes).unwrap(), permit, None)
     }
 
     fn path(&self, tail: &str) -> String {
@@ -248,7 +260,7 @@ impl Job {
     }
 
     async fn plan(&self, revision: u64) -> Value {
-        timeout(WAIT, async {
+        timeout(test_wait(), async {
             loop {
                 let job = get(&self.route).await;
                 assert_eq!(job["jobId"], self.id);
@@ -283,11 +295,7 @@ impl Job {
     }
 
     async fn verify(&self, revision: u64) -> Value {
-        self.verify_with_timeout(revision, WAIT).await
-    }
-
-    async fn verify_with_timeout(&self, revision: u64, wait: Duration) -> Value {
-        let result = timeout(wait, async {
+        let result = timeout(test_wait(), async {
             loop {
                 let result = get(&self.path("/verify")).await;
                 if result["rev"] == revision && result["current"] == true {
@@ -487,7 +495,7 @@ async fn sample_plan_verify_post_and_download() {
     );
     let mut events = events.into_body();
     let mut received = String::new();
-    timeout(WAIT, async {
+    timeout(test_wait(), async {
         loop {
             let event = poll_fn(|cx| Pin::new(&mut events).poll_frame(cx))
                 .await
