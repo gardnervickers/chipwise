@@ -1,0 +1,467 @@
+import { api } from './api.js';
+import { allOps, nameFor } from './ui.js';
+import { defaultPostOptions } from './views.js';
+
+const initialLayers = () => ({
+  paths:{ Part:true, Stock:true, Fixtures:false, Toolpaths:true, Rapids:true, Origin:true },
+  setup:{ Part:true, Stock:true, Fixtures:true, Toolpaths:false, Rapids:false, Origin:true },
+  sim:{ Part:true, Stock:true, Fixtures:true, Toolpaths:false, Rapids:false, Origin:false },
+});
+
+export class Workbench extends EventTarget {
+  constructor() {
+    super();
+    this.s = {
+      job:null, step:'setup', previousStep:'paths', tab:'timeline', dockClosed:false,
+      materials:[], machines:[], tools:[], posts:[], features:[], paths:[], moves:[], cursor:0,
+      speed:1, playing:false, problem:null, selectionMode:'Faces', selected:{}, pickPoint:null,
+      layers:initialLayers().setup, layersByStep:initialLayers(),
+      simulation:{ stock:true, tool:true, trail:false }, selectedOnly:false, camera:'Iso', colour:'Deviation',
+      postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{...defaultPostOptions} },
+      postFiles:[], postBusy:false, fileIndex:0, ackChecks:new Set(), codeQuery:'',
+      materialSearch:'', toolSearch:'', log:[],
+    };
+    this.epoch = 0;
+    this.revFloor = 0;
+    this.queue = [];
+    this.auxToken = 0;
+    this.syncSequence = 0;
+    this.postToken = 0;
+    this.undo = [];
+    this.redo = [];
+  }
+
+  emit(reason) {
+    this.dispatchEvent(new CustomEvent('change',{ detail:reason }));
+  }
+
+  log(message) {
+    this.s.log = [...this.s.log.slice(-149), `${new Date().toLocaleTimeString()} · ${message}`];
+  }
+
+  async libraries() {
+    const libraries = ['materials','machines','tools','posts'];
+    const results = await Promise.allSettled(libraries.map((name) => name === 'posts' ? api.posts() : api.library(name)));
+    results.forEach((result,i) => {
+      if (result.status === 'fulfilled') this.s[libraries[i]] = result.value;
+      else this.log(`Could not load ${libraries[i]}: ${result.reason.message}`);
+    });
+    if (!this.s.job && results.every((row) => row.status === 'rejected' && row.reason.status === 0)) {
+      this.connectionIssue(results[0].reason);
+    }
+    this.emit();
+  }
+
+  abandon() {
+    this.epoch++;
+    this.stream?.close();
+    this.controller?.abort();
+    this.controller = undefined;
+    clearTimeout(this.syncTimer);
+    clearTimeout(this.retryTimer);
+    clearTimeout(this.queueTimer);
+    this.syncNeeded = false;
+    this.queue.length = 0;
+    this.editing = false;
+    this.jobId = null;
+    this.s.playing = false;
+    this.invalidatePost();
+  }
+
+  async open(input, saved) {
+    this.abandon();
+    const epoch = this.epoch;
+    this.undo.length = this.redo.length = 0;
+    this.revFloor = 0;
+    this.auxToken++;
+    Object.assign(this.s, {
+      job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
+      importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], cursor:0, features:[],
+      selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
+      viewportNote:'', drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null, pickForOp:null,
+      tab:'timeline', camera:'Iso', verifyPct:null, ackBlockers:false,
+      postOptions:{ programNumber:'O1001',fileName:'',split:'perSetup',options:{...defaultPostOptions} },
+    });
+    this.controller = new AbortController();
+    this.restoreData = saved;
+    this.emit('new-job');
+    try {
+      const created = await api.create(input,this.controller.signal);
+      if (epoch !== this.epoch) return;
+      this.jobId = created.jobId;
+      this.revFloor = created.rev;
+      this.log(`Opened ${typeof input === 'string' ? input + ' sample' : input.name}`);
+      this.listen(created.progress,epoch);
+      await this.sync(epoch);
+    } catch (error) {
+      if (epoch !== this.epoch || error.name === 'AbortError') return;
+      this.failImport(error.message);
+    }
+  }
+
+  cancel() {
+    this.abandon();
+    this.s.loading = false;
+    this.emit();
+  }
+
+  failImport(message) {
+    this.abandon();
+    Object.assign(this.s,{ job:null, loading:false, importError:message });
+    this.log(message);
+    this.emit();
+  }
+
+  listen(progress, epoch) {
+    this.stream = api.events(this.jobId,progress);
+    this.stream.onmessage = ({data}) => {
+      if (epoch !== this.epoch) return;
+      let event;
+      try { event = JSON.parse(data); } catch { return; }
+      if (event.rev != null && event.rev < this.revFloor) return;
+      const newer = event.rev != null && event.rev > this.revFloor;
+      const planning = event.type === 'rev' && event.state === 'planning';
+      const verifying = event.type === 'verify' && event.pct < 100;
+      if (newer || planning || (verifying && this.s.verified)) {
+        this.markStale(event.rev,planning);
+        this.emit();
+      }
+      if (event.type === 'phase') {
+        this.s.phase[event.phase] = event.pct;
+        if (event.phase === 'verifying') this.s.verifyPct = event.pct;
+        this.emit('phase');
+        if (event.phase === 'verifying' || (event.phase === 'planning' && event.pct >= 100)) this.scheduleSync(15);
+      }
+      if (event.type === 'verify') {
+        this.s.verifyPct = event.pct;
+        this.emit('phase');
+        if (event.pct >= 100) this.scheduleSync(15);
+      }
+      if (event.type === 'rev') {
+        if (event.state === 'error' && this.s.loading && event.message) return this.failImport(event.message);
+        this.scheduleSync(15);
+      }
+    };
+    this.stream.onopen = () => this.scheduleSync(10);
+    this.stream.onerror = () => this.scheduleSync(200);
+  }
+
+  markStale(rev, planning = false) {
+    this.revFloor = Math.max(this.revFloor,rev ?? 0);
+    this.s.verified = false;
+    this.s.planning = planning;
+    this.s.playing = false;
+    this.s.ackBlockers = false;
+    this.auxToken++;
+    this.invalidatePost();
+  }
+
+  scheduleSync(delay = 500) {
+    clearTimeout(this.syncTimer);
+    const epoch = this.epoch;
+    if (this.jobId || this.s.offline) this.syncTimer = setTimeout(() => this.sync(epoch), delay);
+  }
+
+  async sync(epoch = this.epoch, forceAux = false) {
+    if (epoch !== this.epoch) return;
+    if (this.editing || this.s.offline) { this.syncNeeded = true; return; }
+    if (!this.jobId) return;
+    const id = this.jobId;
+    const sequence = ++this.syncSequence;
+    try {
+      const job = await api.job(id);
+      if (epoch !== this.epoch || sequence !== this.syncSequence) return;
+      if (this.editing) { this.syncNeeded = true; return; }
+      if (!this.apply(job)) { this.scheduleSync(); return; }
+      if (this.s.loading) {
+        const planned = job.readiness?.state !== 'working' || this.s.phase.planning >= 100 ||
+          this.s.phase.verifying != null || (allOps(job).length > 0 && allOps(job).every((op) => op.status !== 'planning'));
+        if (planned && this.restoreData) {
+          const state = this.restoreData;
+          this.restoreData = null;
+          this.enqueue('Restore job',(jobId) => api.restore(jobId,state), { after:() => this.finishLoad(), affectsGeometry:true });
+          return;
+        }
+        if (planned) this.finishLoad();
+        else { this.scheduleSync(); return; }
+      }
+      this.emit();
+      await this.loadAux(epoch,job.rev,forceAux);
+    } catch (error) {
+      if (epoch !== this.epoch || sequence !== this.syncSequence) return;
+      if (error.status === 0) this.connectionIssue(error);
+      else if (this.s.loading && (error.status === 404 || error.status === 409 || error.status === 425)) this.scheduleSync();
+      else if (this.s.loading) this.failImport(error.message);
+      else this.report(error);
+    }
+  }
+
+  finishLoad() {
+    const s = this.s;
+    s.loading = false;
+    s.step = 'paths';
+    s.op = allOps(s.job)[1]?.id || allOps(s.job)[0]?.id || null;
+    s.viewportNote = `Imported ${s.job?.file.name}. Suggested ${allOps(s.job).length} operations for ${nameFor(s.materials,s.job?.settings.material)}.`;
+    this.emit('loaded');
+  }
+
+  apply(job) {
+    if (job.rev < this.revFloor || job.rev < (this.s.job?.rev ?? 0)) return false;
+    this.revFloor = job.rev;
+    if (job.rev !== this.s.job?.rev) {
+      this.markStale(job.rev);
+      this.s.verifyPct = null;
+    }
+    this.s.job = job;
+    this.s.blocked = job.readiness?.state === 'blocked';
+    this.s.planning = allOps(job).some((op) => op.status === 'planning');
+    if (this.s.op && !allOps(job).some((op) => op.id === this.s.op)) this.s.op = allOps(job)[0]?.id || null;
+    return true;
+  }
+
+  async loadAux(epoch, rev, force = false) {
+    const id = this.jobId;
+    const token = ++this.auxToken;
+    const s = this.s;
+    const current = () => this.epoch === epoch && token === this.auxToken && s.job?.rev === rev && rev >= this.revFloor && !this.editing;
+    const verification = api.verification(id).then((result) => {
+      if (!current() || result.rev < rev) return;
+      if (result.rev > rev) {
+        this.markStale(result.rev);
+        this.emit();
+        this.scheduleSync(10);
+        return;
+      }
+      s.verification = result;
+      s.verified = result.current === true && s.job.readiness?.state !== 'working';
+      if (s.verified) {
+        if (s.viewportNote.startsWith('Imported ') && !s.viewportNote.includes('Verification')) {
+          const errors = (result.problems || []).filter((problem) => !problem.accepted && problem.severity === 'error').length;
+          s.viewportNote += ` Verification complete · ${errors} blocking problem${errors === 1 ? '' : 's'}.`;
+        }
+        if (result.deviationMesh && this.deviationRev !== `${epoch}:${rev}`) {
+          this.deviationRev = `${epoch}:${rev}`;
+          this.dispatchEvent(new CustomEvent('mesh',{detail:{layer:'Deviation',bytes:api.deviation(result.deviationMesh),guard:() => this.epoch === epoch && s.job?.rev === rev && s.verified}}));
+        }
+      }
+      this.emit('verification');
+    });
+    const geometryKey = `${epoch}:${rev}`;
+    const work = [verification];
+    if (this.pathRev !== geometryKey || force || !s.verified) {
+      const selected = allOps(s.job).filter((op) => op.enabled !== false).map((op) => op.n);
+      work.push((selected.length ? api.paths(id,selected) : Promise.resolve([])).then((paths) => {
+        if (!current()) return;
+        s.paths = paths;
+        s.moves = paths.flatMap(({moves}) => moves);
+        s.cursor = Math.min(Math.max(0,s.cursor), Math.max(0,s.moves.length-1));
+        const seconds = new Map(allOps(s.job).map((op) => [op.id,Number(op.time) || 0]));
+        let elapsed = 0;
+        s.playbackTime = paths.flatMap(({id,moves}) => moves.map(() => elapsed += seconds.get(id)/moves.length || 0));
+        this.pathRev = geometryKey;
+        this.emit('paths');
+      }));
+    }
+    const partKey = JSON.stringify([epoch,s.job.settings.origin,s.job.settings.stock?.top,s.job.settings.stock?.bottom,s.job.settings.stock?.mode]);
+    if (this.featureKey !== partKey) {
+      work.push(api.features(id).then((features) => {
+        if (!current()) return;
+        this.featureKey = partKey;
+        s.features = features;
+        this.emit();
+      }));
+    }
+    work.push(api.summary(id).then((summary) => { if (current()) { s.summary = summary; this.emit('summary'); } }));
+    const guard = () => this.epoch === epoch && s.job?.rev === rev && this.revFloor <= rev;
+    const meshes = [['Part',partKey],['Stock',geometryKey],['Fixtures',geometryKey]];
+    this.meshKeys ||= {};
+    for (const [layer,key] of meshes) {
+      if (this.meshKeys[layer] === key && !force) continue;
+      const bytes = api.mesh(id,layer.toLowerCase());
+      this.dispatchEvent(new CustomEvent('mesh',{detail:{
+        layer,bytes,guard,
+        applied:() => { if (guard()) this.meshKeys[layer] = key; },
+      }}));
+    }
+    const results = await Promise.allSettled(work);
+    if (!current()) return;
+    const failure = results.find((result) => result.status === 'rejected' && result.reason?.status === 0);
+    if (failure) return this.connectionIssue(failure.reason);
+    for (const result of results) {
+      if (result.status === 'rejected' && result.reason.status !== 404 && result.reason.status !== 409 && result.reason.status !== 425) {
+        this.log(result.reason.message);
+      }
+    }
+    if (!s.verified) this.scheduleSync();
+    else this.maybePost();
+  }
+
+  enqueue(label, execute, options = {}) {
+    if (!this.jobId) return;
+    this.queue.push({label,execute,...options});
+    this.auxToken++;
+    this.s.pending = true;
+    this.s.verified = false;
+    this.s.planning = options.affectsGeometry !== false;
+    this.s.playing = false;
+    this.s.verifyPct = null;
+    this.invalidatePost();
+    this.emit();
+    void this.drain();
+  }
+
+  async drain() {
+    if (this.editing || this.s.offline || !this.queue.length) return;
+    const epoch = this.epoch;
+    this.editing = true;
+    while (this.queue.length && epoch === this.epoch) {
+      const entry = this.queue[0];
+      try {
+        if (this.s.job?.rev < this.revFloor) {
+          const latest = await api.job(this.jobId);
+          if (epoch !== this.epoch) return;
+          if (!this.apply(latest)) break;
+        }
+        entry.priorRev = this.s.job?.rev;
+        const result = await entry.execute(this.jobId,this.s.job);
+        if (epoch !== this.epoch) return;
+        this.queue.shift();
+        this.revFloor = Math.max(this.revFloor,result?.rev ?? 0);
+        const next = result?.job && result.job.rev >= this.revFloor ? result.job : await api.job(this.jobId);
+        if (epoch !== this.epoch) return;
+        this.apply(next);
+        if (entry.history !== false && (result?.rev == null || result.rev !== entry.priorRev)) {
+          this.undo.push(entry.label);
+          this.redo.length = 0;
+          this.historyLabels();
+        }
+        entry.after?.(result,next);
+        this.log(entry.label);
+      } catch (error) {
+        if (epoch !== this.epoch) return;
+        if (error.status === 0) { this.connectionIssue(error); break; }
+        if (this.queue[0] === entry) this.queue.shift();
+        if (this.s.loading) { this.failImport(error.message); return; }
+        this.report(error);
+      }
+    }
+    if (epoch !== this.epoch) return;
+    this.editing = false;
+    this.s.pending = this.queue.length > 0;
+    this.s.planning = allOps(this.s.job).some((op) => op.status === 'planning');
+    this.emit();
+    if (!this.s.offline) {
+      const force = this.syncNeeded;
+      this.syncNeeded = false;
+      await this.sync(epoch,force);
+      if (this.queue.length && epoch === this.epoch && !this.s.offline) {
+        clearTimeout(this.queueTimer);
+        this.queueTimer = setTimeout(() => { if (epoch === this.epoch) void this.drain(); },250);
+      }
+    }
+  }
+
+  historyLabels() {
+    this.s.undoLabel = this.undo.at(-1);
+    this.s.redoLabel = this.redo.at(-1);
+  }
+
+  history(action) {
+    if (this.s.pending || !this.s.job) return;
+    this.enqueue(action === 'undo' ? 'Undo' : 'Redo',(id) => api.history(id,action),{
+      history:false,
+      after:(result) => {
+        const from = action === 'undo' ? this.undo : this.redo;
+        const to = action === 'undo' ? this.redo : this.undo;
+        const label = from.pop() || result?.label;
+        if (label) to.push(label);
+        this.s.materialChange = null;
+        this.historyLabels();
+      },
+    });
+  }
+
+  verify() {
+    this.enqueue('Verify current program',(id) => api.verify(id),{ history:false, affectsGeometry:false });
+  }
+
+  connectionIssue(error) {
+    this.s.offline = error.message;
+    this.s.verified = false;
+    this.invalidatePost();
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => this.retry(),3000);
+    this.emit();
+  }
+
+  async retry() {
+    clearTimeout(this.retryTimer);
+    const epoch = this.epoch;
+    try {
+      const current = this.jobId ? await api.job(this.jobId) : null;
+      if (!this.jobId) await api.posts();
+      if (epoch !== this.epoch) return;
+      this.s.offline = null;
+      if (current) this.apply(current);
+      this.emit();
+      if (this.queue.length) await this.drain();
+      else if (this.jobId) await this.sync();
+      else await this.libraries();
+    } catch (error) { if (epoch === this.epoch) this.connectionIssue(error); }
+  }
+
+  report(error) {
+    this.s.message = error.message;
+    this.log(error.message);
+    this.emit();
+  }
+
+  invalidatePost() {
+    clearTimeout(this.postTimer);
+    this.postToken++;
+    Object.assign(this.s,{postResult:null,postFiles:[],postError:null,postBusy:false,ackChecks:new Set()});
+  }
+
+  maybePost() {
+    const s = this.s;
+    if (s.step !== 'post' || !s.verified || s.pending || s.offline || this.postRequest || s.postBusy || s.postResult || s.postError || !s.job?.settings.post) return;
+    clearTimeout(this.postTimer);
+    const epoch = this.epoch;
+    const rev = s.job.rev;
+    const token = this.postToken;
+    this.postTimer = setTimeout(async () => {
+      if (token !== this.postToken || s.step !== 'post') return;
+      const current = () => epoch === this.epoch && token === this.postToken && s.job?.rev === rev && rev >= this.revFloor && s.verified;
+      s.postBusy = true;
+      this.postRequest = true;
+      this.emit();
+      try {
+        const entry = s.posts.find(({id}) => id === s.job.settings.post);
+        const schema = entry?.optionsSchema?.properties || {};
+        const defaults = Object.fromEntries(Object.entries(schema).filter(([,property]) => property.default !== undefined).map(([key,property]) => [key,property.default]));
+        const body = {
+          ...s.postOptions, fileName:s.postOptions.fileName || s.job.file.name.replace(/\.(step|stp)$/i,''),
+          post:s.job.settings.post, options:{...defaults,...s.postOptions.options},
+        };
+        const result = await api.post(this.jobId,body);
+        if (!current()) return;
+        if (result.rev !== rev) throw new Error('The post result refers to a different job revision. Retry on the current program.');
+        const files = await Promise.all(result.files.map(async (file) => {
+          const text = await api.program(file);
+          return {...file,text,textLines:text.replace(/\r/g,'').trimEnd().split('\n')};
+        }));
+        if (!current()) return;
+        s.postResult = result;
+        s.postFiles = files;
+        s.fileIndex = Math.min(s.fileIndex,Math.max(0,files.length-1));
+        this.log(`Posted ${files.length} program file${files.length === 1 ? '' : 's'}`);
+      } catch (error) {
+        if (current()) { s.postError = error.message; this.log(error.message); }
+      } finally {
+        this.postRequest = false;
+        if (token === this.postToken) s.postBusy = false;
+        this.emit();
+      }
+    },130);
+  }
+}

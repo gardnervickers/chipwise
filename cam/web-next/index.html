@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chipwise CAM</title>
+  <link rel="stylesheet" href="./chipwise.css">
+  <link rel="stylesheet" href="./workbench.css">
+  <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="topbar" id="top"></header>
+    <div class="ready" id="readiness" role="status" aria-live="polite"></div>
+    <aside class="panel tree" id="tree" aria-label="Job tree"></aside>
+    <main class="view" id="view" tabindex="0" aria-label="CAM viewport">
+      <div id="scene"></div><div id="view-controls"></div>
+    </main>
+    <aside class="panel insp" id="inspector" aria-label="Inspector"></aside>
+    <section class="dock" id="dock" aria-label="Workbench dock"></section>
+  </div>
+  <input type="file" id="open-file" aria-label="Open STEP or saved job" accept=".step,.stp,.json" hidden>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <dialog id="import-progress" aria-labelledby="progress-title"></dialog>
+</body>
+</html>

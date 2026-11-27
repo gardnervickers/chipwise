@@ -1,0 +1,94 @@
+// Transport and wire formats for design-spec §8. All endpoint paths live here.
+const base = new URL(document.querySelector('meta[name="chipwise-api"]')?.content || location.origin);
+const url = (path) => new URL(path, base).href;
+const jobPath = (id, tail = '') => `/api/jobs/${encodeURIComponent(id)}${tail}`;
+const opPath = (id, op) => jobPath(id, `/ops/${encodeURIComponent(op)}`);
+
+export class ApiError extends Error {
+  constructor(message, status = 0) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request(path, { method = 'GET', body, format = 'json', signal } = {}) {
+  const multipart = body instanceof FormData;
+  let response;
+  try {
+    response = await fetch(url(path), {
+      method, signal, cache: 'no-store',
+      headers: body === undefined || multipart ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined || multipart ? body : JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    throw new ApiError(`Server not reachable at ${base.host}`);
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let message = text;
+    try {
+      const payload = JSON.parse(text);
+      message = payload.message || payload.error?.message || payload.error || text;
+    } catch { /* Keep a plain-text server error. */ }
+    throw new ApiError(message || response.statusText, response.status);
+  }
+  if (response.status === 204) return undefined;
+  if (format === 'json' && response.status === 202) {
+    const text = await response.text();
+    return text ? JSON.parse(text) : undefined;
+  }
+  return response[format]();
+}
+
+export function readToolpaths({ ops }) {
+  return ops.map(({ id, segments, kinds, lineMap }) => {
+    const bytes = Uint8Array.from(atob(segments), (character) => character.charCodeAt(0));
+    const view = new DataView(bytes.buffer);
+    const moves = [];
+    for (let offset = 0; offset + 24 <= bytes.length; offset += 24) {
+      const xyz = Array.from({ length: 6 }, (_, axis) => view.getFloat32(offset + axis * 4, true));
+      const index = moves.length;
+      moves.push({ op: id, from: xyz.slice(0, 3), xyz: xyz.slice(3), kind: kinds[index], line: lineMap[index] });
+    }
+    return { id, moves };
+  });
+}
+
+export const api = {
+  create(input, signal) {
+    if (typeof input === 'string') return request('/api/jobs', { method:'POST', body:{ sample:input }, signal });
+    const form = new FormData();
+    form.append('file', input);
+    return request('/api/jobs', { method:'POST', body:form, signal });
+  },
+  events(id, progress) { return new EventSource(url(progress || jobPath(id, '/events'))); },
+  job: (id) => request(jobPath(id)),
+  mesh: (id, what) => request(jobPath(id, `/mesh?what=${what}`), { format:'arrayBuffer' }),
+  deviation: (path) => request(path, { format:'arrayBuffer' }),
+  features: (id) => request(jobPath(id, '/features')),
+  async paths(id, ops) {
+    return readToolpaths(await request(jobPath(id, `/toolpaths?ops=${ops.join(',')}`)));
+  },
+  settings: (id, body) => request(jobPath(id, '/settings'), { method:'PATCH', body }),
+  fixtures: (id, body) => request(jobPath(id, '/fixtures'), { method:'PUT', body }),
+  addOp: (id, body) => request(jobPath(id, '/ops'), { method:'POST', body }),
+  editOp: (id, op, body) => request(opPath(id, op), { method:'PATCH', body }),
+  duplicate: (id, op) => request(`${opPath(id, op)}/duplicate`, { method:'POST', body:{} }),
+  deleteOp: (id, op) => request(opPath(id, op), { method:'DELETE' }),
+  reorder: (id, body) => request(jobPath(id, '/ops/reorder'), { method:'POST', body }),
+  suggest: (id, body) => request(jobPath(id, '/suggest'), { method:'POST', body }),
+  addSetup: (id, body) => request(jobPath(id, '/setups'), { method:'POST', body }),
+  verify: (id) => request(jobPath(id, '/verify'), { method:'POST', body:{} }),
+  verification: (id) => request(jobPath(id, '/verify')),
+  accept: (id, problem) => request(jobPath(id, `/verify/problems/${encodeURIComponent(problem)}/accept`), { method:'POST', body:{} }),
+  frames: (id, from, to) => request(jobPath(id, `/sim/frames?from=${from}&to=${to}`)),
+  posts: () => request('/api/posts'),
+  post: (id, body) => request(jobPath(id, '/post'), { method:'POST', body }),
+  program: (file) => request(file.url, { format:'text' }),
+  summary: (id) => request(jobPath(id, '/summary.txt'), { format:'text' }),
+  save: (id) => request(jobPath(id, '/file'), { format:'text' }),
+  restore: (id, body) => request(jobPath(id, '/file'), { method:'PUT', body }),
+  library: (name) => request(`/api/${name}`),
+  history: (id, action) => request(`/api/${action}`, { method:'POST', body:{ jobId:id } }),
+};
