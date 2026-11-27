@@ -13,11 +13,11 @@ Cycle time  - (incl. 0 tool changes x 8 s)
 Tools       0 tools
 
 RUN ORDER
-  Setup  Side up            Holding           WCS    Origin                  File                  Ops    Time
-  Total                                                                                              0       -
+  Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
+  Total                                                                                             0        -
 
 TOOLS TO LOAD  (diameter, flute length and stickout in mm)
-       Tool  Description                       D   Flute    Stickout  Holder            Used in
+       Tool  Description                        D   Flute   Stickout  Holder              Used in
   -
   "Used in" lists setup: operation numbers. G43 H = tool number.
 

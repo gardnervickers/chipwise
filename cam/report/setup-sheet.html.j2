@@ -64,12 +64,12 @@
   <section aria-labelledby="t-run">
     <h2 class="sec" id="t-run">Run order <small>Run setups in this order. Each setup has its own page.</small></h2>
     <table class="run">
-      <thead><tr><th>Setup</th><th>Side up</th><th>Holding</th><th>Work offset · origin</th><th>File · program</th><th class="r">Ops</th><th class="r">Time</th></tr></thead>
+      <thead><tr><th>Setup</th><th>Side up</th><th>Holding</th><th>Work offset · origin</th><th>File</th><th class="r">Ops</th><th class="r">Time</th></tr></thead>
       <tbody>
         {% for setup in sheet.setups %}
         <tr><td class="n">{{ setup.n }}</td><td>{{ setup.side }}</td><td>{{ setup.holding }}</td>
           <td><b class="mono">{{ setup.wcs }}</b> · <span class="muted">{{ setup.origin }}</span></td>
-          <td><span class="mono run-file">{{ setup.file }}</span><br><span class="muted">{{ setup.program }} · {{ setup.lines }} lines{% if setup.bytes != "—" or sheet.status.class == "draft" %} · {{ setup.bytes }} bytes{% endif %}</span></td>
+          <td><span class="mono run-file">{{ setup.file }}</span>{% if setup.lines != "—" %}<br><span class="muted">{{ setup.lines }} lines</span>{% endif %}</td>
           <td class="r n">{{ setup.ops|length }}</td><td class="r n">{{ setup.time }}</td></tr>
         {% else %}<tr><td colspan="7">—</td></tr>{% endfor %}
       </tbody>
@@ -107,7 +107,7 @@
   <header class="setup-bar">
     <div class="no"><small>Setup</small>{{ setup.n }}/{{ sheet.setups|length }}</div>
     <h1 id="t-s{{ setup.n }}">{{ setup.name }}</h1>
-    <div class="meta"><b>{{ setup.file }}</b> · {{ setup.program }}<br>{{ setup.wcs }} · {{ setup.ops|length }} ops · <b>{{ setup.time }}</b></div>
+    <div class="meta"><b>{{ setup.file }}</b>{% if setup.program != "—" %} · {{ setup.program }}{% endif %}<br>{{ setup.wcs }} · {{ setup.ops|length }} ops · <b>{{ setup.time }}</b></div>
   </header>
   <div class="twocol">
     <figure aria-labelledby="cap-s{{ setup.n }}">
@@ -142,9 +142,11 @@
       <tbody>
         {% for op in setup.ops %}
         <tr{% if op.notes %} class="has-note"{% endif %}><td class="n">{{ op.n }}</td><td>{{ op.name }}{% if op.hint %} <span class="faint">· {{ op.hint }}</span>{% endif %}</td><td class="tn">{{ op.tool }}</td><td class="r n">{{ cell(op.rpm) }}</td><td class="r n">{{ cell(op.feed) }}</td><td class="r n">{% if op.ap.text == "—" and op.ae.text == "—" and not op.ap.invalid and not op.ae.invalid %}—{% else %}{{ cell(op.ap) }} / {{ cell(op.ae) }}{% endif %}</td><td class="r n">{{ cell(op.z) }}</td><td class="n">{{ op.lines }}</td><td class="r n">{{ op.time }}</td></tr>
-        {% for note in op.notes %}
-        <tr class="note"><td></td><td colspan="8">{{ tag(note) }} {{ note.text }}</td></tr>
-        {% endfor %}
+        {% if op.notes %}
+        <tr class="note"><td></td><td colspan="8">
+          {% for note in op.notes %}<span class="op-note">{{ tag(note) }} {{ note.text }}</span>{% if not loop.last %} {% endif %}{% endfor %}
+        </td></tr>
+        {% endif %}
         {% else %}<tr><td colspan="9">—</td></tr>{% endfor %}
       </tbody>
       <tfoot><tr><td colspan="8">Setup {{ setup.n }} total · {{ setup.changes }} tool {{ 'change' if setup.changes == 1 else 'changes' }}</td><td class="r n">{{ setup.time }}</td></tr></tfoot>

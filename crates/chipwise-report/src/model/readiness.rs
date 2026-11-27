@@ -1,11 +1,324 @@
-use super::{field, first, matching, op_number, op_status, problem_on_sheet};
-use crate::format::sentence;
-use crate::input::{Check, Job, Note, PostResult, Problem, Verification};
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+use super::{
+    check_tag, current_post, field, first, matching, op_name, op_number, op_status,
+    problem_on_sheet, Tagged,
+};
+use crate::format::sentence;
+use crate::input::{
+    Check, Job, Note, NoteDetails, NoteTarget, Op, PostResult, Problem, ReportInput, Verification,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Operation<'a> {
     Index(usize, usize),
     Id(&'a str, &'a str),
+}
+
+pub(super) const MAX_CHECKS: usize = 12;
+
+pub(super) fn cap_checks(checks: &mut Vec<Tagged>) {
+    let overflow = checks.len().saturating_sub(MAX_CHECKS);
+    if overflow > 0 {
+        checks.sort_by_key(|check| check.tag != "Fail");
+        checks.truncate(MAX_CHECKS);
+        checks.push(Tagged {
+            class: "info",
+            tag: "Info",
+            text: format!("+{overflow} more notes (see the job in Chipwise)"),
+        });
+    }
+}
+
+#[derive(Default)]
+struct CheckNotes {
+    rows: Vec<(Tagged, usize)>,
+}
+
+impl CheckNotes {
+    fn add(&mut self, tag: &'static str, text: &str, count: usize) {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return;
+        }
+        let row = Tagged::new(tag, text);
+        if let Some((_, prior_count)) = self
+            .rows
+            .iter_mut()
+            .find(|(prior, _)| prior.tag == tag && prior.text == row.text)
+        {
+            *prior_count = prior_count.saturating_add(count);
+        } else {
+            self.rows.push((row, count));
+        }
+    }
+
+    fn finish(self) -> Vec<Tagged> {
+        self.rows
+            .into_iter()
+            .map(|(mut row, count)| {
+                if count > 1 {
+                    row.text = format!("{} (x{count}).", row.text.trim_end_matches('.'));
+                }
+                row
+            })
+            .collect()
+    }
+}
+
+pub(super) fn op_note_text<'a>(op: &Op, text: &'a str) -> &'a str {
+    let text = text.trim();
+    text.strip_prefix(op_name(op))
+        .and_then(|rest| rest.strip_prefix(": "))
+        .unwrap_or(text)
+}
+
+fn op_note_texts(op: &Op) -> impl Iterator<Item = &str> {
+    std::iter::once(op.reason.as_str())
+        .chain(
+            op.readouts
+                .notes
+                .iter()
+                .chain(&op.calculation_notes)
+                .map(Note::text),
+        )
+        .map(|text| op_note_text(op, text).trim_end_matches('.'))
+        .filter(|text| !text.is_empty())
+}
+
+fn readiness_target_text<'a>(note: &'a NoteDetails, target: &'a NoteTarget) -> &'a str {
+    let fallback = if note.count.unwrap_or(note.targets().len()) == 1
+        && operation_summary(&note.text).is_none()
+    {
+        &note.text
+    } else {
+        note.detail.as_deref().unwrap_or("")
+    };
+    first(&target.text, fallback)
+}
+
+pub(super) fn targeted_operation_notes(
+    job: &Job,
+    setup: usize,
+    index: usize,
+) -> impl Iterator<Item = &str> {
+    job.readiness.notes.iter().flat_map(move |note| {
+        let details = match note {
+            Note::Details(details)
+                if details.kind == "operation" && check_tag(note.status(), "Note") == "Note" =>
+            {
+                Some(details)
+            }
+            _ => None,
+        };
+        details.into_iter().flat_map(move |note| {
+            note.targets().iter().filter_map(move |target| {
+                (Operation::find(job, &target.setup, &target.op)
+                    == Some(Operation::Index(setup, index)))
+                .then_some(readiness_target_text(note, target))
+            })
+        })
+    })
+}
+
+fn operation_summary(text: &str) -> Option<(usize, &str)> {
+    let (count, tail) = text.trim().split_once(' ')?;
+    let count = count.parse::<usize>().ok().filter(|count| *count > 0)?;
+    let label = if count == 1 {
+        "operation note"
+    } else {
+        "operation notes"
+    };
+    let rest = tail.strip_prefix(label)?;
+    match rest {
+        "" => Some((count, "")),
+        _ => Some((count, rest.strip_prefix('.')?.trim())),
+    }
+}
+
+fn matching_message_count(body: &str, parts: &[&str]) -> Option<usize> {
+    // The server can append the target texts to the heading. Consume complete
+    // messages so any additional information keeps the check on the sheet.
+    let mut remaining = body;
+    let mut matched = 0;
+    while !remaining.is_empty() {
+        remaining = parts
+            .iter()
+            .filter_map(|part| {
+                let rest = remaining.strip_prefix(*part)?;
+                match rest {
+                    "" | "." => Some(""),
+                    _ => rest.strip_prefix(". "),
+                }
+            })
+            .min_by_key(|rest| rest.len())?
+            .trim_start();
+        matched += 1;
+    }
+    Some(matched)
+}
+
+fn covered_operation_summary(job: &Job, text: &str) -> bool {
+    let Some((count, body)) = operation_summary(text) else {
+        return false;
+    };
+    let mut parts = Vec::new();
+    for (i, setup) in job.setups.iter().enumerate() {
+        for (j, op) in setup.ops.iter().enumerate().filter(|(_, op)| op.enabled) {
+            let targets = targeted_operation_notes(job, i, j)
+                .map(|text| op_note_text(op, text).trim_end_matches('.'))
+                .filter(|text| !text.is_empty());
+            parts.extend(
+                op_note_texts(op)
+                    .chain(targets)
+                    .map(|text| format!("{}: {text}", op_name(op))),
+            );
+        }
+    }
+    let parts: Vec<_> = parts.iter().map(String::as_str).collect();
+    matching_message_count(body, &parts) == Some(count)
+}
+
+fn covered_operation_group(job: &Job, note: &NoteDetails, count: usize) -> bool {
+    let targets = note.targets();
+    if note.kind != "operation" || targets.len() != count {
+        return false;
+    }
+    let parts: Vec<_> = targets
+        .iter()
+        .filter_map(|target| {
+            let Operation::Index(i, j) = Operation::find(job, &target.setup, &target.op)? else {
+                return None;
+            };
+            let text = readiness_target_text(note, target)
+                .trim()
+                .trim_end_matches('.');
+            (job.setups[i].ops[j].enabled && !text.is_empty()).then_some(text)
+        })
+        .collect();
+    if parts.len() != count {
+        return false;
+    }
+    match operation_summary(&note.text) {
+        Some((size, body)) => size == count && matching_message_count(body, &parts).is_some(),
+        None => count == 1 && matching_message_count(note.text.trim(), &parts) == Some(1),
+    }
+}
+
+fn left_notes(job: &Job, problems: &[Problem], checks: &mut CheckNotes) {
+    let mut groups = BTreeMap::new();
+    for problem in problems.iter().filter(|p| left_notice(p)) {
+        let nearest = problem.nearest_op.as_ref();
+        let op_id = first(&problem.op, nearest.map_or("", |op| &op.id));
+        let key = Operation::find(job, &problem.setup, op_id)
+            .unwrap_or(Operation::Id(&problem.setup, ""));
+        let (count, _) = groups
+            .entry(key)
+            .or_insert((0, nearest.map_or("", |op| &op.name)));
+        *count += 1;
+    }
+    for (op, (count, fallback)) in groups {
+        let label = if count == 1 { "location" } else { "locations" };
+        let mut text = format!("Material left at {count} {label}");
+        match op {
+            Operation::Index(i, j) => {
+                let op = &job.setups[i].ops[j];
+                let n = op_number(op, j);
+                text.push_str(&format!(", op {n}"));
+                let name = op_name(op);
+                if !name.is_empty() {
+                    text.push(' ');
+                    text.push_str(name);
+                }
+                if job.setups.iter().enumerate().any(|(index, setup)| {
+                    index != i
+                        && setup
+                            .ops
+                            .iter()
+                            .enumerate()
+                            .any(|(j, op)| op_number(op, j) == n)
+                }) {
+                    text.push_str(&format!(", setup {}", i + 1));
+                }
+            }
+            Operation::Id(_, _) if !fallback.is_empty() => {
+                text.push_str(&format!(", {fallback}"));
+            }
+            Operation::Id(setup, _) if !setup.is_empty() => {
+                text.push_str(&format!(", setup {setup}"));
+            }
+            Operation::Id(_, _) => {}
+        }
+        checks.add("Note", &text, 1);
+    }
+}
+
+fn left_notice(problem: &Problem) -> bool {
+    !problem.accepted && problem.kind == "left" && problem.severity == "note"
+}
+
+pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
+    let job = &input.job;
+    let problems = input
+        .verify
+        .as_ref()
+        .map_or(&[][..], |v| v.problems.as_slice());
+    let left_ids: BTreeSet<_> = input
+        .verify
+        .iter()
+        .filter(|v| v.current != Some(false) && v.rev.is_none_or(|rev| job.rev == Some(rev)))
+        .flat_map(|v| &v.problems)
+        .filter(|p| left_notice(p) && !p.id.is_empty())
+        .map(|p| p.id.as_str())
+        .collect();
+    let mut checks = CheckNotes::default();
+    if let Some(post) = current_post(input) {
+        for check in &post.checks {
+            let tag = check_tag(&check.status, "Info");
+            if matches!(tag, "Fail" | "Pass") || !covered_operation_summary(job, &check.text) {
+                checks.add(tag, &check.text, 1);
+            }
+        }
+    }
+    for note in &job.readiness.notes {
+        let tag = check_tag(note.status(), "Note");
+        let mut count = 1;
+        if let Note::Details(details) = note {
+            let targets = details.targets();
+            count = details.count.unwrap_or(targets.len()).max(1);
+            if tag == "Note"
+                && (covered_operation_group(job, details, count)
+                    || (details.kind == "left"
+                        && targets.len() >= count
+                        && targets
+                            .iter()
+                            .all(|target| left_ids.contains(target.problem.as_str()))))
+            {
+                continue;
+            }
+            if note.text().starts_with(&format!("{count} "))
+                || note
+                    .text()
+                    .starts_with(&format!("Material left at {count} "))
+            {
+                count = 1;
+            }
+        } else if tag == "Note" && covered_operation_summary(job, note.text()) {
+            continue;
+        }
+        checks.add(tag, note.text(), count);
+    }
+    for problem in problems.iter().filter(|p| p.accepted) {
+        checks.add("Accepted", &problem_on_sheet(job, problem, true), 1);
+    }
+    for problem in problems
+        .iter()
+        .filter(|p| !p.accepted && p.kind != "left" && p.severity == "note")
+    {
+        checks.add("Note", &problem_on_sheet(job, problem, false), 1);
+    }
+    left_notes(job, problems, &mut checks);
+    checks.finish()
 }
 
 impl<'a> Operation<'a> {
@@ -288,3 +601,6 @@ pub(super) fn blockers(
             .chain(operations),
     )
 }
+
+#[cfg(test)]
+mod tests;

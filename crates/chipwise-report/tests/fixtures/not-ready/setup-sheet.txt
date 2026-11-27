@@ -15,14 +15,13 @@ Cycle time  - (incl. 1 tool change x 8 s)
 Tools       1 tool (T1)
 
 RUN ORDER
-  Setup  Side up            Holding           WCS    Origin                  File                  Ops    Time
-  1      Top                1 clamp           G54    stock front-left, Z0    not-ready_setup1.ngc    2       -
-                                                     stock top               - | -
-  Total                                                                                              2       -
+  Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
+  1      Top            1 clamp        G54 stock FL, Z0 top      not-ready_setup1.ngc               2        -
+  Total                                                                                             2        -
 
 TOOLS TO LOAD  (diameter, flute length and stickout in mm)
-       Tool  Description                       D   Flute    Stickout  Holder            Used in
-  [ ]  T1    3FL carbide endmill            D8.0    18.0     >= 25.0  ER20 collet       1: 1
+       Tool  Description                        D   Flute   Stickout  Holder              Used in
+  [ ]  T1    3FL carbide endmill             D8.0    18.0    >= 25.0  ER20 collet         1:1
   "Used in" lists setup: operation numbers. G43 H = tool number.
 
 CHECKS AND NOTES
@@ -33,7 +32,7 @@ not-ready | - | rev 6 | NOT READY - DO NOT RUN | Page 1 of 2
 
 ==============================================================================================================
 SETUP 1/1 Top | clamp
-  not-ready_setup1.ngc | - | G54 | 2 ops | -
+  not-ready_setup1.ngc | G54 | 2 ops | -
 ------------------------------------------------------------------------------------------------------
 BEFORE YOU START
   1 [ ] Load T1 at the stickouts on page 1.
@@ -51,12 +50,12 @@ HOLDING AND ORIGIN
   Deepest cut  Z -6.0 mm (op 2, counterbore)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
-    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines         Time
-    1  Face plate                           T1       9000   1400*    1.0 / 4.0      -1.0  -             0:42
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
+    1  Face plate                           T1       9000   1400*    1.0 / 4.0      -1.0  -               0:42
          INVALID   feed = 1400 mm/min: Maximum permitted feed is 1120 mm/min.
-    2  Counterbore D12 x 2                  -           -       -            -      -6.0  -                -
+    2  Counterbore D12 x 2                  -           -       -            -      -6.0  -                  -
          FAIL      No tool selected: No counterbore tool in the selected carousel.
-       Setup 1 total, 1 tool change                                                                        -
+       Setup 1 total, 1 tool change                                                                          -
 
 SIGN-OFF
   Programmed by __________  Set up by __________  First part checked __________  Date __________
