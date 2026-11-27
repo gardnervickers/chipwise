@@ -386,7 +386,40 @@ async fn sample_plan_verify_post_and_download() {
     assert_eq!(op["params"]["feed"]["source"], "calc");
     assert_eq!(op["params"]["feed"]["valid"], true);
     assert_eq!(op["params"]["feed"]["unit"], "mm/min");
+    for field in ["feed", "rpm"] {
+        assert_eq!(op["params"][field]["value"].as_f64().unwrap().fract(), 0.0);
+    }
     assert!(op["readouts"].is_object());
+    let roughing = ops(&snapshot)
+        .find(|op| op["kind"] == "rough3d" && op["status"] == "generated")
+        .expect("generated 3D roughing operation");
+    let drill = ops(&snapshot)
+        .find(|op| {
+            matches!(op["kind"].as_str(), Some("drill" | "peck")) && op["status"] == "generated"
+        })
+        .expect("generated drilling operation");
+    for op in [roughing, drill] {
+        assert!(
+            op["targets"]["features"]
+                .as_array()
+                .is_some_and(|targets| !targets.is_empty())
+        );
+    }
+    let mut chamfer_notes = snapshot["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| note["kind"] == "chamfer");
+    let chamfer = chamfer_notes.next().expect("grouped chamfer note");
+    let targets = chamfer["targets"].as_array().unwrap();
+    assert!(targets.len() > 1);
+    assert_eq!(chamfer["count"], targets.len());
+    assert!(
+        targets
+            .iter()
+            .all(|target| target["feature"].as_str().unwrap().starts_with("chamfers:"))
+    );
+    assert!(chamfer_notes.next().is_none());
 
     for kind in ["part", "stock", "fixtures"] {
         let response = request(
@@ -403,13 +436,9 @@ async fn sample_plan_verify_post_and_download() {
                 .starts_with(b"glTF")
         );
     }
-    assert!(
-        !get(&job.path("/features"))
-            .await
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let features = get(&job.path("/features")).await;
+    let count = snapshot["file"]["featureCount"].as_u64().unwrap() as usize;
+    assert!(count > 0 && count < features.as_array().unwrap().len());
     let path = get(&job.path(&format!("/toolpaths?ops={}", op["n"]))).await;
     assert_eq!(path["ops"][0]["id"], op["id"]);
     assert!(!path["ops"][0]["segments"].as_str().unwrap().is_empty());
@@ -441,6 +470,10 @@ async fn sample_plan_verify_post_and_download() {
             .await
             .starts_with(b"glTF")
     );
+    let draft_sheet = get(&job.path("/setup-sheet.json")).await;
+    assert_eq!(draft_sheet["rev"], "1");
+    assert_eq!(draft_sheet["status"]["class"], "draft");
+
     let post = job.post(1).await;
     assert_eq!(post["export"]["eligible"], true, "{}", post["checks"]);
     assert!(
@@ -474,6 +507,46 @@ async fn sample_plan_verify_post_and_download() {
     .await;
     let summary = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
     assert!(summary.contains("bracket"));
+    for (ext, content_type) in [
+        ("html", "text/html; charset=utf-8"),
+        ("txt", "text/plain; charset=utf-8"),
+        ("json", "application/json"),
+    ] {
+        let response = request(
+            "GET",
+            &job.path(&format!("/setup-sheet.{ext}")),
+            content_type,
+            Body::empty(),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{ext}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let sheet = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+        match ext {
+            "html" => {
+                assert!(sheet.contains("<!doctype html>"));
+                assert!(
+                    sheet
+                        .replace("&#x2f;", "/")
+                        .contains("href=\"./setup-sheet.txt\" download")
+                );
+                assert!(sheet.contains("READY TO RUN"));
+                assert!(sheet.contains(file["name"].as_str().unwrap()));
+            }
+            "txt" => assert_eq!(sheet, summary),
+            "json" => {
+                let sheet: Value = serde_json::from_str(&sheet).unwrap();
+                assert_eq!(sheet["rev"], "1");
+                assert_eq!(sheet["file"], "bracket.step");
+                assert_eq!(sheet["status"]["class"], "ok");
+                assert_eq!(sheet["setups"][0]["file"], file["name"]);
+                assert_eq!(sheet["setups"][0]["lines"], lines.to_string());
+            }
+            _ => unreachable!(),
+        }
+    }
 
     let renamed = json_request(
         "POST",
@@ -485,6 +558,15 @@ async fn sample_plan_verify_post_and_download() {
     .await;
     assert_ne!(renamed["files"][0]["url"], file["url"]);
     assert_eq!(program(file).await, code.as_bytes());
+    assert_eq!(
+        get(&job.path("/setup-sheet.json")).await["setups"][0]["file"],
+        renamed["files"][0]["name"]
+    );
+    assert_eq!(job.post(1).await["files"][0]["url"], file["url"]);
+    assert_eq!(
+        get(&job.path("/setup-sheet.json")).await["setups"][0]["file"],
+        file["name"]
+    );
 }
 
 #[tokio::test]

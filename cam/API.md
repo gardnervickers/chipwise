@@ -23,9 +23,9 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `GET /api/jobs/{id}/features` | | Array of `{id,kind,faces,z,size,dia,depth,tags}` records, with geometric properties where available |
 | `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers. | `{ops:[{id,segments,kinds,lineMap}]}` |
 
-A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. Each setup has `id,name,side,time,ops`. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,time,targets,params,readouts`. Status values include `planning`, `generated`, `uncertain`, `refused`, `blocked`, and `noTool`. Each parameter appears as `{value,source,calc,valid,unit,message,suggested}`, with optional values where available. Sources are `calc`, `override`, `job`, and `auto`. Readouts include chip load, surface speed, material removal rate, and power when the calculator supplies them. Operation time estimates use the planned distances and programmed rates. Controller acceleration, spindle startup, and operator work are outside the estimate.
+A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops`. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,time,targets,params,readouts`. Generated operations supply their recognized features or faces in `targets` where available. Status values include `planning`, `generated`, `uncertain`, `refused`, `blocked`, and `noTool`. Each parameter appears as `{value,source,calc,valid,unit,message,suggested}`, with optional values where available. Sources are `calc`, `override`, `job`, and `auto`. Display parameters use whole rpm and mm/min, hundredths of a millimetre for lengths, and tenths of a percent. Calculations and saved edits retain full precision. Readouts include chip load, surface speed, material removal rate, and power when the calculator supplies them. Operation time estimates use the planned distances and programmed rates. Controller acceleration, spindle startup, and operator work are outside the estimate.
 
-Readiness is `working`, `ready`, or `blocked`. Blockers carry a `kind`, `text`, and a `target` that can point to an operation, field, or verification problem. Check post export eligibility as well as readiness before downloading a program.
+Readiness is `working`, `ready`, or `blocked`. Blockers carry a `kind`, `text`, and a `target` that can point to an operation, field, or verification problem. Notes are grouped by kind with a `count` and `targets` list so clients can display one summary per kind and keep the individual locations. Check post export eligibility as well as readiness before downloading a program.
 
 The event stream replays a bounded history for the current revision and then follows live changes. Events are `{type:"phase",rev,phase,pct}` for `reading`, `features`, `planning`, `feeds`, `verifying`, or `posting`, `{type:"rev",rev,state}` for `planning`, `ready`, or `error`, and `{type:"verify",rev,pct}`. A ready revision event means the plan is available. Clients can read the completed verification result after the verification event reaches 100. Re-read the snapshot after reconnecting and ignore events older than the last applied revision.
 
@@ -66,12 +66,21 @@ The workbench JSON carries the native `engine` job, workbench settings, fixture 
 | `POST /verify/problems/{pid}/accept` | Optional empty object | `{rev,changed,job}` for a review note |
 | `POST /post` | `{post,programNumber,fileName,split,options}` | `{rev,changed,files,sections,checks,export}` |
 | `GET /posted/{key}/{name}` | Use the URL from post. | Program text |
-| `GET /summary.txt` | | Plain-text setup sheet |
+| `GET /summary.txt` | | Alias for the plain-text setup sheet |
+| `GET /setup-sheet.html` | | Printable setup sheet, `text/html; charset=utf-8` |
+| `GET /setup-sheet.txt` | | Plain-text setup sheet, `text/plain; charset=utf-8` |
+| `GET /setup-sheet.json` | | Setup sheet render model, `application/json` |
 | `GET /api/materials`, `/api/machines`, `/api/tools`, `/api/posts` | | Picker arrays keyed by `id` with a display `name` |
 
 Verify problems include `id,kind,severity,op,line,moveIndex,xyz,what,with,depth,accepted` when available. Kinds are `collision`, `gouge`, `left`, and `limit`. Move indexes are zero-based and program lines are one-based. Accept records review of a specific note. Errors require a new checked plan. The deviation mesh shows sampled stock heights and is a visualization of the comparison input.
 
 Post accepts `split:"perSetup"` or `"single"`. Common options are `comments`, `lineNumbers`, and `arcs`. Plugin options are described by each post's `optionsSchema`. `files` entries include `name`, `lines`, and an immutable preview URL. Each section identifies its operation and inclusive physical line range in a file. Checks report `pass`, `note`, `fail`, or `info`, including LinuxCNC interpretation and motion comparison against the plan. A blocked revision may return a preview. Export requires `export.eligible:true`; otherwise read `blockedReasons` and `limitations`. URL contents are immutable while retained. The server keeps the last eight post results per job.
+
+The three setup sheet formats use the same [report model](report/README.md). Each request reads the current job revision together with its available verification and most recent post. Jobs without a current post still have a draft sheet, and the sheet identifies blockers. The printable HTML links to the text route.
+
+## Plan timing
+
+Set `CHIPWISE_CAM_TIMINGS=1` when starting the server to log STEP parsing, recognition, meshing, setup geometry, feed preparation, each operation, and the final stock comparison in milliseconds. An optimized build with `--features chipwise-cam/profile-planning` also logs CAM kernel spans for the executing planner thread. Use a fresh server process for each cold measurement. Measure from `POST /api/jobs` to `{type:"rev",state:"ready"}` for plan publication and to the `verify` event at 100% for verification completion.
 
 ## Field support at the phase-one engine checkpoint
 

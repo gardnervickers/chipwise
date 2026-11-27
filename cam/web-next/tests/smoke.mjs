@@ -135,6 +135,18 @@ try {
   assert.equal(await file.failure(),null);
   const program = await readFile(await file.path(),'utf8');
   assert.match(program,/\bG(?:20|21|90)\b/i);
+  const sheet = page.getByRole('link',{name:'Setup sheet',exact:true});
+  assert.match(await sheet.getAttribute('href'),/\/setup-sheet\.html$/);
+  assert.equal(await sheet.getAttribute('target'),'_blank');
+  const [textSheet] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link',{name:'Download setup sheet (text)',exact:true}).click(),
+  ]);
+  assert.equal(textSheet.suggestedFilename(),'bracket-setup-sheet.txt');
+  const setupText = await readFile(await textSheet.path(),'utf8');
+  assert.match(setupText,/bracket/i);
+  await summary();
+  await page.waitForFunction((text) => document.querySelector('#job-summary')?.textContent === text,setupText);
 
   if (extended) {
     await page.getByText('Individual program files',{exact:true}).click();

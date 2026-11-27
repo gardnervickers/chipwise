@@ -7,6 +7,7 @@ mod model;
 pub mod plan;
 mod planner_cache;
 pub mod strategy;
+mod timing;
 
 pub use model::{
     Bounds, Coolant, Fixture, FixtureKind, Job, Operation, Origin, OriginXY, OriginZ, Reference,
@@ -56,9 +57,15 @@ impl Part {
 
 pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     let sha256 = format!("{:x}", Sha256::digest(bytes));
-    let loaded =
-        part::load_bytes("uploaded STEP", bytes.to_vec()).map_err(|error| error.to_string())?;
-    let analysis = api::analyse(&loaded).map_err(|error| error.to_string())?;
+    let loaded = {
+        let _timing = timing::stage("STEP parse");
+        part::load_bytes("uploaded STEP", bytes.to_vec()).map_err(|error| error.to_string())?
+    };
+    let analysis = {
+        let _timing = timing::stage("STEP analysis");
+        api::analyse(&loaded).map_err(|error| error.to_string())?
+    };
+    let _timing = timing::stage("STEP mesh");
     // Camlib admits at most 0.1 mm of surface error. Bound the generator's nominal
     // deflection well inside this limit, with room for measurement and coordinate rounding.
     let deflection = mesh::deflection(&loaded).min(0.04);
@@ -236,7 +243,10 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         setups: job.setups.clone(),
         ..plan::Options::default()
     };
-    let mut geometry = cache.geometry(part, &options)?;
+    let mut geometry = {
+        let _timing = timing::stage("setup geometry");
+        cache.geometry(part, &options)?
+    };
     cache.retain_setups(&geometry);
     let mut warnings = geometry["warnings"]
         .as_array()
@@ -276,7 +286,10 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     });
     library["retract_mm"] = json!(job.post_options.retract_mm);
     library["safe_z_mm"] = json!(job.post_options.safe_z_mm);
-    let (native_jobs, notes, mut calculated) = job::jobs(&geometry, &library)?;
+    let (native_jobs, notes, mut calculated) = {
+        let _timing = timing::stage("feeds and operation preparation");
+        job::jobs(&geometry, &library)?
+    };
     warnings.extend(notes);
     let mut programs = Vec::new();
     let mut simulations = Vec::new();

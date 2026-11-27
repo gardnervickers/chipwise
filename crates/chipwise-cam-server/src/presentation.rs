@@ -1,7 +1,7 @@
 //! The workbench snapshot and reference data for the section 8 API.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::OnceLock,
 };
 
@@ -189,7 +189,24 @@ pub fn snapshot(
                     blockers.push(issue("plan", reason, json!({})));
                 }
             }
+            let mut skipped_warnings = HashSet::new();
+            for skipped in rows(&plan.plan["skipped"]) {
+                let (Some(feature), Some(reason)) =
+                    (skipped["feature"].as_str(), skipped["reason"].as_str())
+                else {
+                    continue;
+                };
+                let kind = feature
+                    .split_once(':')
+                    .and_then(|(family, _)| geometry::feature_kind(family))
+                    .unwrap_or("feature");
+                skipped_warnings.insert(format!("{feature}: {reason}"));
+                notes.push(issue(kind, reason, json!({"feature":feature})));
+            }
             for warning in &plan.warnings {
+                if skipped_warnings.contains(warning) {
+                    continue;
+                }
                 if let Some((id, message)) = warning.split_once(": ")
                     && let Some(op) = plan.job.operations.iter().find(|op| op.id == id)
                 {
@@ -237,15 +254,54 @@ pub fn snapshot(
     } else {
         "blocked"
     };
-    let size = part
-        .map(|part| std::array::from_fn::<_, 3, _>(|i| shown(part.bbox.max[i] - part.bbox.min[i])));
+    let size = part.map(|part| {
+        std::array::from_fn::<_, 3, _>(|i| rounded(part.bbox.max[i] - part.bbox.min[i], 100.))
+    });
     let bounds = part
         .zip(planned)
         .and_then(|(part, plan)| geometry::display_bounds(part, plan).ok());
     json!({"jobId":id, "rev":rev,
-        "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds},
+        "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
+            "featureCount":part.map(geometry::feature_count)},
         "settings":draft.settings, "fixtures":draft.fixtures, "setups":setups,
-        "readiness":{"state":state, "blockers":blockers, "notes":notes}})
+        "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes)}})
+}
+
+fn group_notes(notes: Vec<Value>) -> Vec<Value> {
+    let mut groups = BTreeMap::<String, Vec<Value>>::new();
+    for note in notes {
+        let kind = note["kind"].as_str().unwrap_or("plan").to_owned();
+        groups.entry(kind).or_default().push(note);
+    }
+    groups
+        .into_iter()
+        .map(|(kind, entries)| {
+            let count = entries.len();
+            let first = &entries[0];
+            let first_text = first["text"].as_str().unwrap_or_default();
+            let same_reason = entries.iter().all(|entry| entry["text"] == first_text);
+            let text = match (kind.as_str(), count, same_reason) {
+                ("chamfer", count, true) if first_text.starts_with("chamfer: no operation") => {
+                    format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
+                }
+                (_, 1, _) => first_text.to_owned(),
+                ("left", count, true) => format!("Material left at {count} stock locations"),
+                (_, count, _) => format!("{count} {} notes", kind.replace('_', " ")),
+            };
+            let targets = entries
+                .iter()
+                .map(|entry| {
+                    let mut target = entry["target"].clone();
+                    if !same_reason {
+                        target["text"] = entry["text"].clone();
+                    }
+                    target
+                })
+                .collect::<Vec<_>>();
+            json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
+                "detail":(same_reason && text != first_text).then_some(first_text)})
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -355,6 +411,20 @@ fn operation_view(
         ));
     }
     let readouts = readouts(profile, &draft.settings, calculated, tool, &params);
+    for (key, param) in &mut params {
+        let scale = match unit(key) {
+            "rpm" | "mm/min" => 1.,
+            "%" => 10.,
+            "mm" | "°" | "µm" => 100.,
+            _ if matches!(key.as_str(), "containment" | "tabPositions") => 100.,
+            _ => continue,
+        };
+        for field in ["value", "calc", "suggested"] {
+            if let Some(value) = param.get_mut(field) {
+                round_quantity(value, scale);
+            }
+        }
+    }
     let edited = !op.enabled
         || !op.overrides.is_empty()
         || edit.is_some_and(|edit| {
@@ -521,9 +591,11 @@ fn readouts(
         .filter(|power| *power > 0.);
     let percent = power
         .zip(limit)
-        .map(|(power, limit)| (power / limit * 100.).round());
-    json!({"chipLoad":chip_load.map(shown), "surfaceSpeed":surface_speed.map(shown),
-        "mrr":mrr.map(shown), "powerKw":power.map(shown), "powerPct":percent})
+        .map(|(power, limit)| rounded(power / limit * 100., 10.));
+    json!({"chipLoad":chip_load.map(|value| rounded(value, 10_000.)),
+        "surfaceSpeed":surface_speed.map(|value| rounded(value, 100.)),
+        "mrr":mrr.map(|value| rounded(value, 100.)),
+        "powerKw":power.map(|value| rounded(value, 100.)), "powerPct":percent})
 }
 
 fn operation_times(planned: Option<&Planned>, rapid: Option<f64>) -> HashMap<&str, f64> {
@@ -543,10 +615,19 @@ fn operation_times(planned: Option<&Planned>, rapid: Option<f64>) -> HashMap<&st
 }
 
 fn geometry_targets(geometry: &Value) -> Value {
-    let (mut features, mut faces) = (Vec::new(), Vec::new());
-    for id in rows(&geometry["features"]).filter_map(Value::as_str) {
+    let mut features = Vec::new();
+    let mut faces = rows(&geometry["target_faces"])
+        .filter_map(Value::as_u64)
+        .map(|id| format!("face-{id}"))
+        .collect::<Vec<_>>();
+    for id in rows(&geometry["target_features"])
+        .chain(rows(&geometry["features"]))
+        .filter_map(Value::as_str)
+    {
         if let Ok(face) = id.parse::<u64>() {
             faces.push(format!("face-{face}"));
+        } else if id.starts_with("face-") {
+            faces.push(id.to_owned());
         } else {
             features.push(id);
         }
@@ -599,7 +680,7 @@ fn operation_name(kind: &str, geometry: &Value) -> String {
                 _ => "Drill",
             };
             match geometry["diameter"].as_f64() {
-                Some(dia) => format!("{name} Ø{} mm", shown(dia)),
+                Some(dia) => format!("{name} Ø{} mm", rounded(dia, 100.)),
                 None => name.into(),
             }
         }
@@ -637,12 +718,36 @@ fn rows(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
-fn shown(number: f64) -> f64 {
-    (number * 10_000.).round() / 10_000.
+pub(crate) fn rounded(number: f64, scale: f64) -> f64 {
+    if number.abs() >= 1e15 {
+        return number;
+    }
+    (number * scale).round() / scale + 0.0
+}
+
+fn round_quantity(value: &mut Value, scale: f64) {
+    match value {
+        Value::Array(values) => values
+            .iter_mut()
+            .for_each(|value| round_quantity(value, scale)),
+        Value::Object(values) => values
+            .values_mut()
+            .for_each(|value| round_quantity(value, scale)),
+        Value::Number(_) => {
+            let number = value.as_f64().expect("JSON number");
+            let display = rounded(number, scale);
+            if scale == 1. && number.abs() < 1e15 {
+                *value = json!(display as i64);
+            } else if display != number {
+                *value = json!(display);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn subtract(high: &Value, low: &Value) -> Option<f64> {
-    Some(shown(high.as_f64()? - low.as_f64()?))
+    Some(high.as_f64()? - low.as_f64()?)
 }
 
 fn title(value: &str) -> String {
@@ -687,4 +792,65 @@ pub fn changed(before: &Value, after: &Value) -> Value {
     }
     json!({"opsRecalculated":recalculated, "opsNoTool":no_tool,
         "cycleTime":{"before":time(before), "after":time(after)}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_view_rounds_display_fields_without_changing_native_values() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            kind: "roughing".into(),
+            calculated: Some(json!({
+                "spindle_rpm":8091.81, "feed_mm_min":2548.90, "stepdown_mm":4.12459,
+                "radial_engagement_pct":27.34, "chipload_mm":0.00345,
+            })),
+            ..Operation::default()
+        };
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({"target_features":["pockets:3.4","fillets:7"]}),
+            &json!({"status":"generated"}),
+            1,
+            0.,
+            false,
+            &mut Vec::new(),
+        );
+        assert_eq!(view["params"]["rpm"]["value"], 8092);
+        assert_eq!(view["params"]["feed"]["value"], 2549);
+        assert_eq!(view["params"]["stepdown"]["value"], 4.12);
+        assert_eq!(view["params"]["radialEngagementPct"]["value"], 27.3);
+        assert_eq!(view["readouts"]["chipLoad"], 0.0035);
+        assert_eq!(op.calculated.unwrap()["stepdown_mm"], 4.12459);
+        assert_eq!(
+            view["targets"]["features"],
+            json!(["pockets:3.4", "fillets:7"])
+        );
+    }
+
+    #[test]
+    fn groups_same_kind_notes_with_their_original_targets() {
+        let reason = "chamfer: no operation cuts it, so the edge stays sharp (chamfer it by hand)";
+        let grouped = group_notes(vec![
+            issue("chamfer", reason, json!({"feature":"chamfers:2"})),
+            issue("chamfer", reason, json!({"feature":"chamfers:9"})),
+            issue("left", "Material left", json!({"problem":1})),
+            issue("left", "Material left", json!({"problem":2})),
+        ]);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(
+            grouped[0]["text"],
+            "2 chamfer targets left sharp for hand deburring"
+        );
+        assert_eq!(grouped[0]["count"], 2);
+        assert_eq!(grouped[0]["targets"][0]["feature"], "chamfers:2");
+        assert_eq!(grouped[0]["targets"][1]["feature"], "chamfers:9");
+        assert_eq!(grouped[1]["targets"][0]["problem"], 1);
+        assert_eq!(grouped[1]["targets"][1]["problem"], 2);
+    }
 }

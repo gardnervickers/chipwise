@@ -95,6 +95,7 @@ export const api = {
   post: (id, body) => request(jobPath(id, '/post'), { method:'POST', body }),
   program: (file) => request(file.url, { format:'text' }),
   summary: (id) => request(jobPath(id, '/summary.txt'), { format:'text' }),
+  setupSheet: (id, ext) => url(jobPath(id, `/setup-sheet.${ext}`)),
   save: (id) => request(jobPath(id, '/file'), { format:'text' }),
   restore: (id, body) => request(jobPath(id, '/file'), { method:'PUT', body }),
   library: (name) => request(`/api/${name}`),

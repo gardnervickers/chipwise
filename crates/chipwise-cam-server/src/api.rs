@@ -57,7 +57,10 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         )
         .route("/api/jobs/{id}/post", post(post_program))
         .route("/api/jobs/{id}/posted/{key}/{name}", get(program))
-        .route("/api/jobs/{id}/summary.txt", get(summary))
+        .route("/api/jobs/{id}/summary.txt", get(setup_sheet))
+        .route("/api/jobs/{id}/setup-sheet.html", get(setup_sheet))
+        .route("/api/jobs/{id}/setup-sheet.txt", get(setup_sheet))
+        .route("/api/jobs/{id}/setup-sheet.json", get(setup_sheet))
         .route("/api/jobs/{id}/file", get(read_file).put(restore))
         .route("/api/undo", post(undo))
         .route("/api/redo", post(redo))
@@ -741,8 +744,9 @@ async fn post_program(
             "{:x}",
             Sha256::digest(json!([rev, &body, &verification]).to_string())
         );
-        if let Some(post) = state.saved_post(&key) {
-            return Ok(Json(post.response.clone()));
+        if let Some(response) = state.saved_post(&key).map(|post| post.response.clone()) {
+            state.latest_post = Some(key);
+            return Ok(Json(response));
         }
         let snapshot = state.snapshot(&id);
         job.phase(&mut state, "posting", 0);
@@ -781,6 +785,8 @@ async fn post_program(
     let response = posted.response.clone();
     if state.saved_post(&key).is_none() {
         state.save_post(key, posted);
+    } else {
+        state.latest_post = Some(key);
     }
     job.phase(&mut state, "posting", 100);
     Ok(Json(response))
@@ -800,17 +806,46 @@ async fn program(
     Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
 }
 
-async fn summary(
+async fn setup_sheet(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
+    uri: Uri,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let state = job.lock()?;
-    let text = output::summary(
-        &state.snapshot(&id),
-        state.verification.as_ref(),
-        state.latest_post().map(|post| &post.response),
+    let (job, verification, post) = {
+        let state = job.lock()?;
+        (
+            state.snapshot(&id),
+            state.verification.clone(),
+            state.latest_post().map(|post| post.response.clone()),
+        )
+    };
+    let sheet = output::setup_sheet(
+        job,
+        verification.as_ref(),
+        post.as_ref(),
         presentation::libraries(),
-    );
-    Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
+    )
+    .map_err(ApiError::internal)?;
+    let (content_type, body) = if uri.path().ends_with(".html") {
+        (
+            "text/html; charset=utf-8",
+            chipwise_report::render_html_with_text_link(&sheet, "setup-sheet.txt"),
+        )
+    } else if uri.path().ends_with(".json") {
+        ("application/json", chipwise_report::render_json(&sheet))
+    } else {
+        (
+            "text/plain; charset=utf-8",
+            chipwise_report::render_text(&sheet),
+        )
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response())
 }

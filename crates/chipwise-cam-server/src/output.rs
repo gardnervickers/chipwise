@@ -712,27 +712,83 @@ impl ProgramVerification {
     }
 }
 
-pub fn summary(
-    job: &Value,
+pub fn setup_sheet(
+    mut job: Value,
     verification: Option<&Value>,
     post: Option<&Value>,
     libraries: &Value,
-) -> String {
-    let mut report_job = job.clone();
-    // The snapshot uses null for unresolved display fields. The setup sheet
-    // treats missing optional text as an empty label.
-    for setup in report_job["setups"].as_array_mut().into_iter().flatten() {
+) -> Result<chipwise_report::SheetModel, serde_json::Error> {
+    // The snapshot can clear optional controls with null. The report uses
+    // defaults when those fields are absent.
+    if let Some(origin) = job.pointer_mut("/settings/origin") {
+        for key in ["x", "y", "z"] {
+            omit_null(origin, key);
+        }
+    }
+    if let Some(stock) = job.pointer_mut("/settings/stock") {
+        for key in ["mode", "perSide"] {
+            omit_null(stock, key);
+        }
+        if let Some(offsets) = stock.get_mut("perSide").and_then(Value::as_object_mut) {
+            for (api, report) in [
+                ("minX", "left"),
+                ("maxX", "right"),
+                ("minY", "front"),
+                ("maxY", "back"),
+            ] {
+                if let Some(value) = offsets.shift_remove(api) {
+                    offsets.insert(report.into(), value);
+                }
+            }
+        }
+    }
+    if let Some(vise) = job.pointer_mut("/fixtures/vise") {
+        omit_null(vise, "axis");
+    }
+    for setup in job["setups"].as_array_mut().into_iter().flatten() {
         omit_null(setup, "fixture");
         for op in setup["ops"].as_array_mut().into_iter().flatten() {
             omit_null(op, "reason");
         }
     }
-    for fixture in report_job["fixtures"]["items"]
+    for fixture in job["fixtures"]["items"]
         .as_array_mut()
         .into_iter()
         .flatten()
     {
         omit_null(fixture, "name");
+    }
+    for note in job["readiness"]["notes"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        let details = note["detail"]
+            .as_str()
+            .into_iter()
+            .chain(
+                note["targets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|target| target["text"].as_str()),
+            )
+            .map(|text| text.trim().trim_end_matches('.'))
+            .filter(|text| !text.is_empty())
+            .collect::<std::collections::BTreeSet<_>>();
+        if !details.is_empty() {
+            let title = note["text"]
+                .as_str()
+                .unwrap_or_default()
+                .trim_end_matches('.');
+            note["text"] = json!(
+                std::iter::once(title)
+                    .chain(details)
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(". ")
+            );
+        }
     }
     let tools: Vec<_> = libraries["tools"].as_array().into_iter().flatten().map(|tool| json!({
         "id":tool["id"], "number":tool["number"], "description":tool["name"], "kind":tool["kind"],
@@ -740,13 +796,11 @@ pub fn summary(
         "oal":tool["overall_length"], "stickout":tool["stickout"],
     })).collect();
     let input = json!({
-        "job":report_job, "verify":verification, "post":post, "tools":tools,
+        "job":job, "verify":verification, "post":post, "tools":tools,
         "machines":libraries["machines"], "materials":libraries["materials"],
     });
-    match serde_json::from_value::<chipwise_report::ReportInput>(input) {
-        Ok(input) => chipwise_report::render_text(&chipwise_report::build_model(&input)),
-        Err(error) => format!("Job summary unavailable. {error}\n"),
-    }
+    let input = serde_json::from_value(input)?;
+    Ok(chipwise_report::build_model(&input))
 }
 
 fn omit_null(value: &mut Value, key: &str) {

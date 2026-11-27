@@ -457,6 +457,12 @@ export class Workbench extends EventTarget {
         s.postFiles = files;
         s.fileIndex = Math.min(s.fileIndex,Math.max(0,files.length-1));
         this.log(`Posted ${files.length} program file${files.length === 1 ? '' : 's'}`);
+        void api.summary(this.jobId).then((summary) => {
+          if (current()) {
+            s.summary = summary;
+            this.emit('summary');
+          }
+        }).catch((error) => { if (current()) this.log(error.message); });
       } catch (error) {
         if (current()) { s.postError = error.message; this.log(error.message); }
       } finally {

@@ -1495,7 +1495,11 @@ fn edge_operations(
         .collect();
     let mut ops = vec![];
     if outside {
-        ops.push(json!({"kind": "wall_finish", "outer": outline, "floor_z": r(floor)}));
+        let targets: std::collections::BTreeSet<_> =
+            outer.iter().map(|segment| segment.2).collect();
+        ops.push(json!({
+            "kind": "wall_finish", "outer": outline, "floor_z": r(floor), "target_faces": targets
+        }));
     }
     ops.push(json!({
         "kind": "edge_chamfer", "radius": r(radius), "width": r(radius * (2. - 2f64.sqrt())), "top_z": r(part_top),
@@ -1509,7 +1513,12 @@ fn edge_operations(
     Ok((ops, ids))
 }
 
-fn finish_floor(analysis: &Value, mesh: &Value, triangles: &[Tri], frame: &Frame) -> Option<f64> {
+fn finish_surface(
+    analysis: &Value,
+    mesh: &Value,
+    triangles: &[Tri],
+    frame: &Frame,
+) -> Option<(f64, Vec<u64>)> {
     let dedicated_faces: std::collections::HashSet<u64> = analysis["features"]
         .as_array()
         .into_iter()
@@ -1549,24 +1558,27 @@ fn finish_floor(analysis: &Value, mesh: &Value, triangles: &[Tri], frame: &Frame
             (0.03..0.42).contains(&vertical_component)
         })
     };
-    analysis["faces"]
-        .as_array()?
-        .iter()
-        .filter_map(|face| {
-            let triangles = face_triangles(face)?;
-            let kind = face["kind"].as_str().unwrap_or("");
-            let selected = kind == "other"
-                || kind == "sphere"
-                || kind == "torus"
-                || kind == "freeform"
-                || kind.contains("spline")
-                || kind == "cone" && is_draft(triangles);
-            selected.then_some(triangles)
-        })
-        .flatten()
-        .flatten()
-        .map(|point| frame.point(*point)[2])
-        .reduce(f64::min)
+    let mut targets = Vec::new();
+    let mut floor = f64::INFINITY;
+    for face in analysis["faces"].as_array()? {
+        let Some(triangles) = face_triangles(face) else {
+            continue;
+        };
+        let kind = face["kind"].as_str().unwrap_or("");
+        if kind == "other"
+            || kind == "sphere"
+            || kind == "torus"
+            || kind == "freeform"
+            || kind.contains("spline")
+            || kind == "cone" && is_draft(triangles)
+        {
+            targets.extend(face["id"].as_u64());
+            for point in triangles.iter().flatten() {
+                floor = floor.min(frame.point(*point)[2]);
+            }
+        }
+    }
+    floor.is_finite().then_some((floor, targets))
 }
 
 /// The part's box in model coordinates: quiddity gives `bounds` in its dimensioning `frame`.
@@ -1891,7 +1903,20 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
             let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
             let (part_top, part_bottom) = (part.1[2], part.0[2]);
             if frame.stock.1[2] - part_top > 1e-6 {
-                ops.push(json!({"kind": "facing", "floor_z": r(part_top)}));
+                let mut targets: Vec<_> = faces
+                    .iter()
+                    .filter_map(|(id, face)| {
+                        (face["kind"] == "plane"
+                            && rotate(frame.rows, v3(&face["direction"]).ok()?)[2] > 0.999
+                            && (frame.point(v3(&face["centroid"]).ok()?)[2] - part_top).abs()
+                                <= LEVEL_EPS)
+                            .then_some(*id)
+                    })
+                    .collect();
+                targets.sort_unstable();
+                ops.push(json!({
+                    "kind": "facing", "floor_z": r(part_top), "target_faces": targets
+                }));
             }
             if let Some(m) = mesh {
                 let floor = second.unwrap_or((part_bottom + options.skin).min(part_top));
@@ -1939,14 +1964,38 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                             "positions": positions,
                             "indices": m["indices"].clone(),
                         }));
+                        let roughing = ops.last_mut().expect("roughing target");
+                        if *name == rough_from && !covered.is_empty() {
+                            roughing["target_features"] = json!(covered);
+                        } else {
+                            // For unclassified surfaces the roughing target is the
+                            // tessellated part, whose faces all bound safe removal.
+                            roughing["target_faces"] = json!(
+                                m["faces"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .enumerate()
+                                    .filter(|(_, range)| range[1]
+                                        .as_u64()
+                                        .is_some_and(|count| count > 0))
+                                    .map(|(face, _)| face)
+                                    .collect::<Vec<_>>()
+                            );
+                        }
                         if *name == rough_from {
-                            if let Some(z) = triangles
+                            if let Some((z, targets)) = triangles
                                 .as_deref()
-                                .and_then(|triangles| finish_floor(analysis, m, triangles, frame))
+                                .and_then(|triangles| finish_surface(analysis, m, triangles, frame))
                             {
-                                let mut finish = ops.last().expect("roughing target").clone();
+                                let mut finish = roughing.clone();
                                 finish["kind"] = json!("parallel_finish");
                                 finish["floor_z"] = json!(r((z - error).max(floor)));
+                                finish
+                                    .as_object_mut()
+                                    .expect("finish target")
+                                    .remove("target_features");
+                                finish["target_faces"] = json!(targets);
                                 ops.push(finish);
                             }
                         }

@@ -107,7 +107,14 @@ export function opPanel(s) {
   const power = s.job.settings.machine?.powerKw ?? s.machines.find((m) => m.id === s.job.settings.machine?.profileId)?.powerKw;
   const pct = readouts.powerPct;
   const geometry = hasTargets(op.targets)
-    ? Object.entries(op.targets).map(([key,values]) => `<div><span class="muted">${h(titleCase(key))}</span> ${h(Array.isArray(values) ? values.join(' · ') : nameFor(filters.map(([id,name]) => ({id,name})),values))}</div>`).join('')
+    ? Object.entries(op.targets).map(([key,values]) => {
+      if (!Array.isArray(values)) return `<div><span class="muted">Filter</span> ${h(nameFor(filters.map(([id,name]) => ({id,name})),values))}</div>`;
+      if (!values.length) return '';
+      const list = h(values.join(' · '));
+      return values.length > 4
+        ? `<details><summary>${values.length} ${h(key)}</summary><p>${list}</p></details>`
+        : `<div><span class="muted">${h(titleCase(key))}</span> ${list}</div>`;
+    }).join('')
     : hint('Nothing selected.');
   const limit = op.params?.containment?.value;
   return `<header class="phead"><span class="sub mono">Op ${h(op.n)}</span><label for="op-name">Operation name</label>

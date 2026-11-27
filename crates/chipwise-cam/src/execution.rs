@@ -1,4 +1,4 @@
-use crate::{SetupProgram, job};
+use crate::{SetupProgram, job, timing};
 use camlib::{
     limits::LinkGuard,
     material::{Assessment, Options as MaterialOptions, SurfaceEnclosure, SurfaceTarget},
@@ -44,6 +44,7 @@ pub(crate) fn run(
     let mut active_tool: Option<&str> = None;
 
     for operation in &manifest.operations {
+        let _timing = timing::stage(operation.id());
         let checkpoint = producer.checkpoint(DEFAULT_FRAME_LIMIT)?;
         let start = producer.completed();
         let mut attempt = Attempt::default();
@@ -381,6 +382,7 @@ impl Simulation {
 
     pub(crate) fn report(&self) -> &Value {
         self.report.get_or_init(|| {
+            let _timing = timing::stage("final stock verification");
             let input = self
                 .input
                 .lock()

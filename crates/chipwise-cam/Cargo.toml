@@ -6,6 +6,9 @@ license = "Apache-2.0"
 description = "Native STEP recognition and checked CAM planning"
 publish = false
 
+[features]
+profile-planning = ["camlib/profile-planning"]
+
 [dependencies]
 camlib = { path = "../../cam/vendor/camlib" }
 chipwise-feeds = { path = "../chipwise-feeds" }

@@ -309,10 +309,15 @@ function openTargets(edit) {
     }
     delete draft.filter;
   }
+  const initial = Object.fromEntries(Object.entries(draft).map(([key, ids]) => [key,new Set(ids)]));
   openDialog(edit ? 'What it machines' : 'Choose geometry',featuresPanel(s,draft,'',''),{
     kind:'targets',submitText:edit ? 'Use checked geometry' : 'Select checked geometry',submit:() => {
       const targets = Object.fromEntries(Object.entries(draft).filter(([,ids]) => ids.length));
-      if (edit) editOp(op.id,{targets},`Change geometry for op ${op.n}`);
+      const changed = ['faces','edges','features'].some((key) => {
+        const chosen = targets[key] || [];
+        return chosen.length !== (initial[key]?.size || 0) || chosen.some((id) => !initial[key]?.has(id));
+      });
+      if (edit && changed) editOp(op.id,{targets},`Change geometry for op ${op.n}`);
       s.selected = targets;
       s.pickPoint = null;
       render();
@@ -505,8 +510,28 @@ function nextMove(delta,byOp = false) {
 }
 
 function focusIssue(issue) {
-  const target = issue?.target || {};
+  const targets = issue?.targets || [];
+  if (targets.length > 1) {
+    openDialog(issue.text,`${issue.detail ? hint(issue.detail) : ''}<ul>${targets.map((target,index) => {
+      const op = allOps(s.job).find(({id}) => id === target.op);
+      const id = target.feature ?? (op && `Op ${op.n} ${op.name}`) ?? target.field ?? (target.problem == null ? null : `Problem ${target.problem}`);
+      return `<li>${id == null ? '' : button(id,'dialog-readiness-target',{value:index})} ${h(target.text || '')}</li>`;
+    }).join('')}</ul>`,{cancel:'Close'});
+    modal.noteTargets = targets;
+    return;
+  }
+  focusIssueTarget(targets[0] || issue?.target || {});
+}
+
+function focusIssueTarget(target) {
   if (target.problem != null) return jumpProblem(target.problem);
+  if (target.feature) {
+    s.selectionMode = 'Features';
+    s.selected = {features:[target.feature]};
+    s.pickPoint = null;
+    setStep('paths');
+    return;
+  }
   if (target.op) {
     selectOp(target.op,true);
     if (target.field) byId(`param-${target.field.split('.').at(-1)}`)?.focus();
@@ -656,6 +681,12 @@ const actions = {
   op:(id,element) => selectOp(id,element?.matches('[role=option]')),
   blocker:(index) => focusIssue(s.job.readiness?.blockers?.[index]),
   'readiness-note':(index) => focusIssue(s.job.readiness?.notes?.filter((item) => !item.accepted)[index]),
+  'dialog-readiness-target':(index) => {
+    const target = modal?.noteTargets?.[index];
+    if (!target) return;
+    closeDialog();
+    focusIssueTarget(target);
+  },
   'move-op':(value) => moveSelected(Number(value)),
   duplicate:() => {
     const op = activeOp(s);
@@ -690,8 +721,9 @@ const actions = {
   'pick-in-view':() => { s.pickForOp = s.op; byId('view').focus(); },
   'all-targets':() => {
     for (const el of dialog.querySelectorAll('[data-bind^="target-row:"]')) {
-      const id = el.dataset.bind.split(':')[1];
+      const id = el.dataset.bind.slice('target-row:'.length);
       const feature = s.features.find((entry) => entry.id === id);
+      if (!feature) continue;
       const type = featureTargets(feature);
       modal.draft[type] = [...new Set([...(modal.draft[type] || []),id])];
     }
@@ -784,7 +816,6 @@ const actions = {
   'download-file':(i) => {
     if (canDownload(s) && s.postFiles[i]) download(s.postFiles[i].text,s.postFiles[i].name,'text/plain;charset=utf-8');
   },
-  sheet:() => { if (canDownload(s) && s.summary) download(s.summary,`${baseName()}-setup.txt`,'text/plain;charset=utf-8'); },
   'refresh-post':() => { model.invalidatePost(); render(); },
   'ack-check':(id) => { const entry = s.postResult?.checks?.find((item) => String(item.id) === id); if (entry) s.ackChecks.add(entry.id); render(); },
   'post-plugin':() => openDialog('Add a postprocessor',hint('Install the plugin in the server’s post directory and restart the local server to refresh the list. A plugin supplies an ID, file extension, options schema, and G-code generator.') +
@@ -825,11 +856,13 @@ function handleBinding(el, typing = false) {
     modal[type === 'target-filter' ? 'filter' : 'query'] = value;
     patch(byId('dialog-details'),targetTemplate());
   } else if (type === 'target-row') {
-    const geometry = s.features.find(({id}) => id === first);
+    const targetId = bind.slice('target-row:'.length);
+    const geometry = s.features.find(({id}) => id === targetId);
+    if (!geometry) return;
     const category = featureTargets(geometry);
     const ids = new Set(modal.draft[category] || []);
-    if (value) ids.add(first);
-    else ids.delete(first);
+    if (value) ids.add(targetId);
+    else ids.delete(targetId);
     modal.draft[category] = [...ids];
     patch(byId('dialog-details'),targetTemplate());
   } else if (type === 'settings') settings(first,value);

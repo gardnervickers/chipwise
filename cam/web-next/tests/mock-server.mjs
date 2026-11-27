@@ -355,7 +355,8 @@ export function mockServer() {
         }));
         return send(res,{ops:toolpaths});
       }
-      if (resource === 'summary.txt') return send(res,summary(record),200,'text/plain; charset=utf-8');
+      if (resource === 'summary.txt' || resource === 'setup-sheet.txt') return send(res,summary(record),200,'text/plain; charset=utf-8');
+      if (resource === 'setup-sheet.html') return send(res,'<!doctype html><title>Mock setup sheet</title><h1>Mock setup sheet</h1><a href="setup-sheet.txt">Text setup sheet</a>',200,'text/html; charset=utf-8');
       if (resource === 'file' && method === 'GET') return send(res,{...copy(job),accepted:[...record.accepted],sample:record.sample});
       if (resource === 'file' && method === 'PUT') {
         const saved = await body(req);

@@ -1,6 +1,9 @@
 //! Reuse recognition and checked setup execution when their inputs are unchanged.
 
-use std::{collections::{HashMap, VecDeque}, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -102,7 +105,7 @@ impl Planner {
             .map_err(String::clone)
             .and_then(|mesh| plan::setup_surface(mesh, setup));
         let result = if let Some(native) = native {
-            execution::run(native, setup, offset, surface)?
+            execute_setup(native, setup, offset, surface)?
         } else {
             execution::RunResult {
                 program: None,
@@ -116,6 +119,33 @@ impl Planner {
         Ok(result)
     }
 }
+
+#[cfg(feature = "profile-planning")]
+fn execute_setup(
+    native: &job::Job,
+    setup: &Value,
+    offset: String,
+    surface: Result<camlib::surface::SurfaceMesh, String>,
+) -> Result<execution::RunResult, String> {
+    if crate::timing::enabled() {
+        let (result, measurements) =
+            camlib::planning_profile::capture(|| execution::run(native, setup, offset, surface));
+        for (stage, measurement) in measurements {
+            eprintln!(
+                "chipwise-cam timing: {stage} {:.3} ms self ({:.3} ms inclusive, {} calls)",
+                measurement.self_ns as f64 / 1e6,
+                measurement.inclusive_ns as f64 / 1e6,
+                measurement.calls
+            );
+        }
+        result
+    } else {
+        execution::run(native, setup, offset, surface)
+    }
+}
+
+#[cfg(not(feature = "profile-planning"))]
+use execution::run as execute_setup;
 
 struct DigestWriter<'a>(&'a mut Sha256);
 

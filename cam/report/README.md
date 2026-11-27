@@ -43,14 +43,12 @@ job's selected post settings. A missing job is an error.
 
 ## Server integration
 
-Add `GET /api/jobs/{id}/setup-sheet.html`, `GET /api/jobs/{id}/setup-sheet.txt`
-and `GET /api/jobs/{id}/setup-sheet.json` to the server. For each request,
-assemble one `ReportInput` from the job and available snapshots, run
-`build_model` once, and call the requested renderer. Use
-`render_html_with_text_link(&model, "setup-sheet.txt")` for the server HTML.
-Serve `text/html; charset=utf-8`, `text/plain; charset=utf-8` or
-`application/json` respectively. The Post step's **Download setup sheet
-(text)** link should use the `.txt` route.
+The CAM server exposes `GET /api/jobs/{id}/setup-sheet.html`,
+`GET /api/jobs/{id}/setup-sheet.txt` and `GET /api/jobs/{id}/setup-sheet.json`.
+Each format is built from the same current job, post and verification
+snapshot. The Post step's **Setup sheet** link opens the printable HTML.
+**Download setup sheet (text)** downloads the text twin. See the
+[CAM API](../API.md#verify-post-and-report).
 
 ## Snapshot conventions
 

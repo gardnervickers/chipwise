@@ -13,6 +13,10 @@
       {
         "path": "patches/camlib-roughing-stock-domain.patch",
         "sha256": "e1b32e6a91e6ab1f31815de0d09af865702c6d14ce2dfd051c8f659a4565b93c"
+      },
+      {
+        "path": "patches/camlib-entry-preflight.patch",
+        "sha256": "21cfa361ccd482ea081439295b15e3bcc6a1b5b878634d7a665df2ad3165814b"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

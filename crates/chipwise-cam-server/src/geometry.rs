@@ -7,6 +7,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::presentation::rounded;
+
 #[derive(Clone, Copy)]
 struct Frame {
     origin: Vec3,
@@ -46,6 +48,30 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 
 fn values(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+pub(crate) fn feature_kind(family: &str) -> Option<&str> {
+    Some(match family {
+        // A pattern already contains individually counted holes.
+        "" | "hole_patterns" => return None,
+        "bosses" => "boss",
+        "open_pockets" | "closed_pockets" => "pocket",
+        "oriented_chamfers" => "chamfer",
+        family => family.strip_suffix('s').unwrap_or(family),
+    })
+}
+
+fn machining_features(part: &Part) -> impl Iterator<Item = (&Value, &str)> {
+    values(&part.analysis["features"])
+        .iter()
+        .filter_map(|feature| Some((feature, feature_kind(feature["family"].as_str()?)?)))
+}
+
+pub(crate) fn feature_count(part: &Part) -> usize {
+    machining_features(part)
+        .filter_map(|(feature, _)| feature["id"].as_str())
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 fn display_setup(planned: &Planned) -> Result<&Value, String> {
@@ -186,20 +212,13 @@ pub(crate) fn features(part: &Part, planned: &Planned) -> Result<Value, String> 
                 _ => "Face",
             });
         result.push(json!({
-            "id":id, "kind":"face", "name":name, "faces":[id], "z":centroid[2],
+            "id":id, "kind":"face", "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
             "tags": if is_top {vec!["top"]} else {vec![]}
         }));
     }
     let mut hole_faces = BTreeSet::new();
     let mut pocket_faces = BTreeSet::new();
-    for feature in values(&part.analysis["features"]) {
-        let kind = match feature["family"].as_str() {
-            Some("holes") => "hole",
-            Some("slots") => "slot",
-            Some("pockets" | "closed_pockets" | "open_pockets") => "pocket",
-            Some("bosses") => "boss",
-            _ => continue,
-        };
+    for (feature, kind) in machining_features(part) {
         let face_numbers: Vec<usize> = read(&feature["faces"], "recognised feature faces")?;
         if kind == "hole" {
             hole_faces.extend(face_numbers.iter().copied());
@@ -208,7 +227,7 @@ pub(crate) fn features(part: &Part, planned: &Planned) -> Result<Value, String> 
             pocket_faces.extend(face_numbers.iter().copied());
         }
         let record = &feature["record"];
-        let z = ["location", "center", "origin"]
+        let z = ["location", "center", "origin", "at"]
             .into_iter()
             .find_map(|key| read(&record[key], key).ok())
             .map(|point| frame.work(point)[2]);
@@ -219,14 +238,16 @@ pub(crate) fn features(part: &Part, planned: &Planned) -> Result<Value, String> 
         } else {
             vec![]
         };
-        let size = match (record["length"].as_f64(), record["width"].as_f64()) {
+        let length = |key: &str| record[key].as_f64().map(|value| rounded(value, 100.));
+        let size = match (length("length"), length("width")) {
             (Some(length), Some(width)) => json!([length, width]),
-            _ => record["width"].clone(),
+            _ => json!(length("width")),
         };
         result.push(json!({
             "id":feature["id"], "kind":kind, "name":feature["description"],
             "faces":face_numbers.into_iter().map(face_id).collect::<Vec<_>>(),
-            "z":z, "size":size, "dia":record["diameter"], "depth":record["depth"], "tags":tags,
+            "z":z.map(|value| rounded(value, 100.)), "size":size,
+            "dia":length("diameter"), "depth":length("depth"), "tags":tags,
         }));
     }
     let incidence = boundary_incidence(&vertices, &indices, &face_ranges)?;
@@ -254,7 +275,7 @@ pub(crate) fn features(part: &Part, planned: &Planned) -> Result<Value, String> 
             tags.push("outer");
         }
         result.push(json!({
-            "id":edge_id(index), "kind":"edge", "z":(min + max) / 2.,
+            "id":edge_id(index), "kind":"edge", "z":rounded((min + max) / 2., 100.),
             "faces":neighbors.into_iter().map(face_id).collect::<Vec<_>>(), "tags":tags,
         }));
     }

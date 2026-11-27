@@ -4,6 +4,7 @@ export const h = (value = '') => String(value ?? '').replace(/[&<>"']/g, (charac
 
 export const titleCase = (text = '') => text.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase());
 export const fmt = (value, suffix = '') => value == null ? '—' : `${value}${suffix}`;
+export const displayNumber = (value, digits) => Number.isFinite(value) ? Number(value.toFixed(digits)) : value;
 export function time(value) {
   if (typeof value === 'string') return value;
   if (!Number.isFinite(value)) return '—';
@@ -87,11 +88,12 @@ export function problemList(s) {
   return `${stale ? note('Problems from the previous program.', 'warn') : ''}
     ${problems.length ? `<ol class="problems ${stale ? 'stale' : ''}">${problems.map((p) => {
       const op = allOps(s.job).find(({id}) => id === p.op);
-      const title = p.title || (p.what && p.with ? `${titleCase(p.what)} hits ${p.with}` :
-        p.kind === 'left' ? `Material left${p.depth == null ? '' : ` · ${p.depth} mm`}` : `${titleCase(p.kind)}${p.depth == null ? '' : ` · ${p.depth} mm`}`);
+      const depth = p.depth == null ? '' : ` · ${displayNumber(p.depth,2)} mm`;
+      const title = p.title || (p.kind === 'left' ? `Material left${depth}` :
+        p.what && p.with ? `${titleCase(p.what)} hits ${p.with}` : `${titleCase(p.kind)}${depth}`);
       return `<li class="${String(p.id) === String(s.problem) ? 'sel' : ''}">${tag(p.accepted ? 'Accepted' : titleCase(p.kind),p.accepted ? 'ok' : p.severity === 'error' ? 'bad' : 'warn')}
         <strong>${h(title)}</strong><span class="mono">#${h(p.id)}</span>
-        <div class="d">${h([op && `Op ${op.n} ${op.name}`, p.line != null && `line ${p.line}`, p.xyz?.length && `XYZ ${p.xyz.join(', ')}`,p.detail].filter(Boolean).join(' · '))}</div>
+        <div class="d">${h([op && `Op ${op.n} ${op.name}`, p.line != null && `line ${p.line}`, p.xyz?.length && `XYZ ${p.xyz.map((value) => displayNumber(value,2)).join(', ')}`,p.detail].filter(Boolean).join(' · '))}</div>
         <div class="acts">
           ${button('Jump to move','problem',{ value:p.id })}
           ${p.op ? button(`Open op ${op?.n ?? p.op}`,'op',{ value:p.op }) : ''}

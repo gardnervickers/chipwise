@@ -1,4 +1,5 @@
-import { activeOp, allOps, button, check, choices, coolantModes, field, fmt, h, hint, link, nameFor, note, opState, problemList, section, segmented, tag, time, titleCase } from './ui.js';
+import { api } from './api.js';
+import { activeOp, allOps, button, check, choices, coolantModes, displayNumber, field, fmt, h, hint, link, nameFor, note, opState, problemList, section, segmented, tag, time, titleCase } from './ui.js';
 import { jobSettings } from './setup.js';
 import { pathColor } from './viewport.js';
 
@@ -15,7 +16,8 @@ export function topBar(s) {
   const ops = allOps(job);
   const problems = activeProblems(s);
   const errors = problems.filter((p) => p.severity === 'error').length;
-  const notes = problems.length - errors;
+  const notes = new Set(problems.filter((p) => p.severity !== 'error').map((p) => p.kind)).size;
+  const features = job?.file.featureCount ?? s.features.filter(({kind}) => kind !== 'face' && kind !== 'edge').length;
   const statuses = job ? [
     [`${nameFor(s.materials,job.settings.material)} · ${job.settings.wcs || 'G54'}`,'ok'],
     [s.planning ? 'Re-planning' : `${ops.length} ops · ${time(job.setups.reduce((sum,setup) => sum+(typeof setup.time === 'number' ? setup.time : 0),0))}`,s.planning ? 'warn' : 'ok'],
@@ -23,7 +25,7 @@ export function topBar(s) {
     [s.postBusy ? 'Posting…' : canDownload(s) ? 'Ready to download' : s.blocked ? 'Blocked' : nameFor(s.posts,job.settings.post),''],
   ] : [['Open a file',''],['Waiting',''],['Waiting',''],['Waiting','']];
   return `<strong class="brand">Chipwise</strong><div class="file"><b>${h(job?.file.name || 'CAM workbench')}</b>
-    ${job ? `<span>${h(job.file.size?.join(' × '))} mm · ${h(job.file.featureCount ?? s.features.length)} features · ${job.setups.length} setups</span>` : ''}</div>
+    ${job ? `<span>${h(job.file.size?.join(' × '))} mm · ${h(features)} features · ${job.setups.length} setups</span>` : ''}</div>
     <nav class="stepper" aria-label="Workflow steps">${steps.map(([id,label],i) => `<button type="button" data-action="step" data-value="${id}" id="step-${id}"
       aria-label="Step ${i+1}: ${h(label)}. ${h(statuses[i][0])}" ${id === s.step ? 'aria-current="step"' : ''} ${!job && id !== 'setup' ? 'disabled' : ''}>
       <b><span class="n">${i+1}</span>${label}</b><small class="${statuses[i][1]}">${h(statuses[i][0])}</small></button>`).join('')}</nav><span class="spacer"></span>
@@ -216,13 +218,16 @@ export function timelineStatus(s) {
   const move = currentMove(s);
   const op = moveOp(s);
   if (!move) return s.job ? 'Waiting for generated moves.' : 'Open a STEP file to load a timeline.';
+  const spindle = op?.params?.rpm?.value;
+  const feed = op?.params?.feed?.value;
+  const engagement = op?.params?.radialEngagementPct?.value;
   const details = [
     fmt(op?.toolId), move.kind,
-    op?.params?.rpm?.value == null ? '' : `S ${op.params.rpm.value} rpm`,
-    op?.params?.feed?.value == null ? '' : `F ${op.params.feed.value} mm/min`,
-    'XYZ ' + move.xyz.map((n) => Number(n.toFixed(3))).join(', '),
-    op?.params?.radialEngagementPct?.value == null ? '' : `engagement ${op.params.radialEngagementPct.value}%`,
-    op?.readouts?.powerKw == null ? '' : `power ${op.readouts.powerKw} kW`,
+    Number.isFinite(spindle) ? `S ${Math.round(spindle)} rpm` : '',
+    Number.isFinite(feed) ? `F ${Math.round(feed)} mm/min` : '',
+    'XYZ ' + move.xyz.map((value) => displayNumber(value,2)).join(', '),
+    Number.isFinite(engagement) ? `engagement ${displayNumber(engagement,1)}%` : '',
+    op?.readouts?.powerKw == null ? '' : `power ${displayNumber(op.readouts.powerKw,2)} kW`,
     move.line == null ? '' : `line ${move.line}`,s.programLine,
   ];
   return details.filter(Boolean).join(' · ');
@@ -248,15 +253,20 @@ export function postPanel(s) {
   const options = s.postOptions.options;
   const schema = entry?.optionsSchema?.properties || {};
   const checks = s.postResult?.checks || [];
+  const ready = canDownload(s);
   const message = s.pending || !s.verified ? 'Waiting for current program.' :
-    s.postBusy ? 'Generating and checking G-code…' : s.postError || (!canDownload(s) ?
+    s.postBusy ? 'Generating and checking G-code…' : s.postError || (!ready ?
       s.postResult?.export?.blockedReasons?.join(' · ') || (s.blocked ? 'Resolve blockers or review them in the readiness strip.' : 'Waiting for post checks.') : '');
-  return `<header class="phead"><h2>Post G-code</h2><span class="spacer"></span>${tag(canDownload(s) ? 'Ready' : 'Waiting',canDownload(s) ? 'ok' : 'warn')}</header>
+  const setupSheet = ready ?
+    `<a class="btn small" href="${h(api.setupSheet(s.job.jobId,'html'))}" target="_blank" rel="noopener">Setup sheet</a>
+     <a class="btn small" href="${h(api.setupSheet(s.job.jobId,'txt'))}" download="${h(basename(s.job.file.name))}-setup-sheet.txt">Download setup sheet (text)</a>` :
+    button('Download setup sheet (text)','sheet',{disabled:true,extra:'aria-describedby="download-state"'});
+  return `<header class="phead"><h2>Post G-code</h2><span class="spacer"></span>${tag(ready ? 'Ready' : 'Waiting',ready ? 'ok' : 'warn')}</header>
     <div class="pbody"><div class="sect post-files">
-      ${button(s.postFiles.length ? `Download ${s.postFiles.map(({name}) => name).join(' + ')}` : 'Download G-code','download',{id:'download',style:'primary',disabled:!canDownload(s),extra:message ? 'aria-describedby="download-state"' : ''})}
+      ${button(s.postFiles.length ? `Download ${s.postFiles.map(({name}) => name).join(' + ')}` : 'Download G-code','download',{id:'download',style:'primary',disabled:!ready,extra:message ? 'aria-describedby="download-state"' : ''})}
       ${s.postFiles.length > 1 ? `<details id="individual-program-files"><summary>Individual program files</summary>
-      ${s.postFiles.map((file,i) => button(`Download ${file.name}`,'download-file',{value:i,disabled:!canDownload(s)})).join('')}</details>` : ''}
-      ${button('Download setup sheet (text)','sheet',{disabled:!canDownload(s) || !s.summary})}
+      ${s.postFiles.map((file,i) => button(`Download ${file.name}`,'download-file',{value:i,disabled:!ready})).join('')}</details>` : ''}
+      ${setupSheet}
       ${message ? `<p class="note ${s.postError ? 'bad' : ''}" id="download-state">${h(message)}</p>` : ''}
       ${s.postError ? button('Retry post','refresh-post') : ''}</div>
     ${section('Postprocessor',`<fieldset id="post-processor"><legend>Postprocessor</legend>${s.posts.map((post) =>
