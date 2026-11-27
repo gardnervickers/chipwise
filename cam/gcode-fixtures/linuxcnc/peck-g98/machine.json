@@ -1,0 +1,10 @@
+{
+  "schema": "chipwise.machine-config/1",
+  "tools": {
+    "3": {
+      "length_mm": 28.0,
+      "diameter_mm": 5.0
+    }
+  },
+  "rapid_rate_mm_min": 5000.0
+}

@@ -1,0 +1,19 @@
+(Incremental shoulder finish)
+(T2 flat end mill, 8 mm)
+G21 G90 G17 G40 G49 G80 G94
+G54
+T2 M6
+G43 H2
+S6800 M3
+M8
+G0 Z10.
+G0 X8. Y8.
+G0 Z1.
+G91 G1 Z-3. F180.
+G1 X24. F680.
+G1 Y12.
+G1 X-6. Y6.
+G90 G0 Z10.
+M9
+M5
+M30

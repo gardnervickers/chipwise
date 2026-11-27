@@ -1,0 +1,21 @@
+{
+  "schema": "chipwise.machine-limits/1",
+  "travel_min": [
+    -20.0,
+    -20.0,
+    -120.0
+  ],
+  "travel_max": [
+    210.0,
+    180.0,
+    100.0
+  ],
+  "rpm_min": 1200.0,
+  "rpm_max": 10000.0,
+  "max_feed_mm_min": 2600.0,
+  "max_plunge_feed_mm_min": 400.0,
+  "require_coolant_while_cutting": true,
+  "allowed_tools": [
+    2
+  ]
+}

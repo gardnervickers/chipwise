@@ -1,0 +1,31 @@
+(Face then drill)
+(T1 face mill, 32 mm)
+(T3 drill, 5 mm)
+G21 G90 G17 G40 G49 G80 G94
+G54
+T1 M6
+G43 H1
+S4200 M3
+M8
+G0 Z12.
+G0 X-10. Y12.
+G1 Z-.2 F180.
+G1 X48. F1300.
+G0 Z12.
+M9
+M5
+G49
+G53 G0 Z90.
+T3 M6
+G43 H3
+S2900 M3
+M8
+G0 X12. Y12.
+G0 Z12.
+G99 G81 Z-5. R2. F170.
+X36.
+G80
+G0 Z12.
+M9
+M5
+M30

@@ -1,0 +1,18 @@
+(Deep through holes, drill three locations)
+(T3 drill, 5 mm)
+G21 G90 G17 G40 G49 G80 G94
+G54
+T3 M6
+G43 H3
+S2900 M3
+M8
+G0 Z12.
+G0 X8. Y8.
+G98 G83 X8. Y8. Z-12. R2. Q4. F170.
+X32. Y8.
+X32. Y24.
+G80
+G0 Z12.
+M9
+M5
+M30

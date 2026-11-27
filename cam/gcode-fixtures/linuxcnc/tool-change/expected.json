@@ -1,0 +1,719 @@
+{
+  "schema": "chipwise.gcode-report/1",
+  "program": {
+    "segments": [
+      {
+        "kind": "rapid",
+        "start_work": [
+          0.0,
+          0.0,
+          -35.0
+        ],
+        "end_work": [
+          0.0,
+          0.0,
+          12.0
+        ],
+        "start_machine": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "end_machine": [
+          0.0,
+          0.0,
+          47.0
+        ],
+        "spindle_rpm": 4200.0,
+        "spindle_direction": "cw",
+        "tool": 1,
+        "tool_length_offset": {
+          "h": 1,
+          "length_mm": 35.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 10
+      },
+      {
+        "kind": "rapid",
+        "start_work": [
+          0.0,
+          0.0,
+          12.0
+        ],
+        "end_work": [
+          -10.0,
+          12.0,
+          12.0
+        ],
+        "start_machine": [
+          0.0,
+          0.0,
+          47.0
+        ],
+        "end_machine": [
+          -10.0,
+          12.0,
+          47.0
+        ],
+        "spindle_rpm": 4200.0,
+        "spindle_direction": "cw",
+        "tool": 1,
+        "tool_length_offset": {
+          "h": 1,
+          "length_mm": 35.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 11
+      },
+      {
+        "kind": "feed",
+        "start_work": [
+          -10.0,
+          12.0,
+          12.0
+        ],
+        "end_work": [
+          -10.0,
+          12.0,
+          -0.20000000000000284
+        ],
+        "start_machine": [
+          -10.0,
+          12.0,
+          47.0
+        ],
+        "end_machine": [
+          -10.0,
+          12.0,
+          34.8
+        ],
+        "feed_mm_min": 180.0,
+        "spindle_rpm": 4200.0,
+        "spindle_direction": "cw",
+        "tool": 1,
+        "tool_length_offset": {
+          "h": 1,
+          "length_mm": 35.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 12
+      },
+      {
+        "kind": "feed",
+        "start_work": [
+          -10.0,
+          12.0,
+          -0.20000000000000284
+        ],
+        "end_work": [
+          48.0,
+          12.0,
+          -0.20000000000000284
+        ],
+        "start_machine": [
+          -10.0,
+          12.0,
+          34.8
+        ],
+        "end_machine": [
+          48.0,
+          12.0,
+          34.8
+        ],
+        "feed_mm_min": 1300.0,
+        "spindle_rpm": 4200.0,
+        "spindle_direction": "cw",
+        "tool": 1,
+        "tool_length_offset": {
+          "h": 1,
+          "length_mm": 35.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 13
+      },
+      {
+        "kind": "rapid",
+        "start_work": [
+          48.0,
+          12.0,
+          -0.20000000000000284
+        ],
+        "end_work": [
+          48.0,
+          12.0,
+          12.0
+        ],
+        "start_machine": [
+          48.0,
+          12.0,
+          34.8
+        ],
+        "end_machine": [
+          48.0,
+          12.0,
+          47.0
+        ],
+        "spindle_rpm": 4200.0,
+        "spindle_direction": "cw",
+        "tool": 1,
+        "tool_length_offset": {
+          "h": 1,
+          "length_mm": 35.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 14
+      },
+      {
+        "kind": "rapid",
+        "start_work": [
+          48.0,
+          12.0,
+          47.0
+        ],
+        "end_work": [
+          48.0,
+          12.0,
+          90.0
+        ],
+        "start_machine": [
+          48.0,
+          12.0,
+          47.0
+        ],
+        "end_machine": [
+          48.0,
+          12.0,
+          90.0
+        ],
+        "spindle_rpm": 4200.0,
+        "spindle_direction": "off",
+        "tool": 1,
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": false
+        },
+        "line": 18
+      },
+      {
+        "kind": "rapid",
+        "start_work": [
+          48.0,
+          12.0,
+          62.0
+        ],
+        "end_work": [
+          12.0,
+          12.0,
+          62.0
+        ],
+        "start_machine": [
+          48.0,
+          12.0,
+          90.0
+        ],
+        "end_machine": [
+          12.0,
+          12.0,
+          90.0
+        ],
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw",
+        "tool": 3,
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 23
+      },
+      {
+        "kind": "rapid",
+        "start_work": [
+          12.0,
+          12.0,
+          62.0
+        ],
+        "end_work": [
+          12.0,
+          12.0,
+          12.0
+        ],
+        "start_machine": [
+          12.0,
+          12.0,
+          90.0
+        ],
+        "end_machine": [
+          12.0,
+          12.0,
+          40.0
+        ],
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw",
+        "tool": 3,
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 24
+      },
+      {
+        "kind": "cycle-derived",
+        "start_work": [
+          12.0,
+          12.0,
+          12.0
+        ],
+        "end_work": [
+          12.0,
+          12.0,
+          2.0
+        ],
+        "start_machine": [
+          12.0,
+          12.0,
+          40.0
+        ],
+        "end_machine": [
+          12.0,
+          12.0,
+          30.0
+        ],
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw",
+        "tool": 3,
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 25,
+        "cycle": "G81",
+        "cycle_motion": "rapid"
+      },
+      {
+        "kind": "cycle-derived",
+        "start_work": [
+          12.0,
+          12.0,
+          2.0
+        ],
+        "end_work": [
+          12.0,
+          12.0,
+          -5.0
+        ],
+        "start_machine": [
+          12.0,
+          12.0,
+          30.0
+        ],
+        "end_machine": [
+          12.0,
+          12.0,
+          23.0
+        ],
+        "feed_mm_min": 170.0,
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw",
+        "tool": 3,
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 25,
+        "cycle": "G81",
+        "cycle_motion": "feed"
+      },
+      {
+        "kind": "cycle-derived",
+        "start_work": [
+          12.0,
+          12.0,
+          -5.0
+        ],
+        "end_work": [
+          12.0,
+          12.0,
+          2.0
+        ],
+        "start_machine": [
+          12.0,
+          12.0,
+          23.0
+        ],
+        "end_machine": [
+          12.0,
+          12.0,
+          30.0
+        ],
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw",
+        "tool": 3,
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 25,
+        "cycle": "G81",
+        "cycle_motion": "rapid"
+      },
+      {
+        "kind": "cycle-derived",
+        "start_work": [
+          12.0,
+          12.0,
+          2.0
+        ],
+        "end_work": [
+          36.0,
+          12.0,
+          2.0
+        ],
+        "start_machine": [
+          12.0,
+          12.0,
+          30.0
+        ],
+        "end_machine": [
+          36.0,
+          12.0,
+          30.0
+        ],
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw",
+        "tool": 3,
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 26,
+        "cycle": "G81",
+        "cycle_motion": "rapid"
+      },
+      {
+        "kind": "cycle-derived",
+        "start_work": [
+          36.0,
+          12.0,
+          2.0
+        ],
+        "end_work": [
+          36.0,
+          12.0,
+          -5.0
+        ],
+        "start_machine": [
+          36.0,
+          12.0,
+          30.0
+        ],
+        "end_machine": [
+          36.0,
+          12.0,
+          23.0
+        ],
+        "feed_mm_min": 170.0,
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw",
+        "tool": 3,
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 26,
+        "cycle": "G81",
+        "cycle_motion": "feed"
+      },
+      {
+        "kind": "cycle-derived",
+        "start_work": [
+          36.0,
+          12.0,
+          -5.0
+        ],
+        "end_work": [
+          36.0,
+          12.0,
+          2.0
+        ],
+        "start_machine": [
+          36.0,
+          12.0,
+          23.0
+        ],
+        "end_machine": [
+          36.0,
+          12.0,
+          30.0
+        ],
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw",
+        "tool": 3,
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 26,
+        "cycle": "G81",
+        "cycle_motion": "rapid"
+      },
+      {
+        "kind": "rapid",
+        "start_work": [
+          36.0,
+          12.0,
+          2.0
+        ],
+        "end_work": [
+          36.0,
+          12.0,
+          12.0
+        ],
+        "start_machine": [
+          36.0,
+          12.0,
+          30.0
+        ],
+        "end_machine": [
+          36.0,
+          12.0,
+          40.0
+        ],
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw",
+        "tool": 3,
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 28
+      }
+    ],
+    "events": [
+      {
+        "kind": "tool_length_offset_change",
+        "line": 4,
+        "before_segment": 0,
+        "code": "G49"
+      },
+      {
+        "kind": "tool_change",
+        "line": 6,
+        "before_segment": 0,
+        "code": "M6",
+        "tool": 1
+      },
+      {
+        "kind": "tool_length_offset_change",
+        "line": 7,
+        "before_segment": 0,
+        "code": "G43",
+        "tool_length_offset": {
+          "h": 1,
+          "length_mm": 35.0
+        }
+      },
+      {
+        "kind": "spindle_change",
+        "line": 8,
+        "before_segment": 0,
+        "code": "S",
+        "spindle_rpm": 4200.0,
+        "spindle_direction": "off"
+      },
+      {
+        "kind": "spindle_change",
+        "line": 8,
+        "before_segment": 0,
+        "code": "M3",
+        "spindle_rpm": 4200.0,
+        "spindle_direction": "cw"
+      },
+      {
+        "kind": "coolant_change",
+        "line": 9,
+        "before_segment": 0,
+        "code": "M8",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        }
+      },
+      {
+        "kind": "coolant_change",
+        "line": 15,
+        "before_segment": 5,
+        "code": "M9",
+        "coolant": {
+          "mist": false,
+          "flood": false
+        }
+      },
+      {
+        "kind": "spindle_change",
+        "line": 16,
+        "before_segment": 5,
+        "code": "M5",
+        "spindle_rpm": 4200.0,
+        "spindle_direction": "off"
+      },
+      {
+        "kind": "tool_length_offset_change",
+        "line": 17,
+        "before_segment": 5,
+        "code": "G49"
+      },
+      {
+        "kind": "tool_change",
+        "line": 19,
+        "before_segment": 6,
+        "code": "M6",
+        "tool": 3
+      },
+      {
+        "kind": "tool_length_offset_change",
+        "line": 20,
+        "before_segment": 6,
+        "code": "G43",
+        "tool_length_offset": {
+          "h": 3,
+          "length_mm": 28.0
+        }
+      },
+      {
+        "kind": "spindle_change",
+        "line": 21,
+        "before_segment": 6,
+        "code": "S",
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "off"
+      },
+      {
+        "kind": "spindle_change",
+        "line": 21,
+        "before_segment": 6,
+        "code": "M3",
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "cw"
+      },
+      {
+        "kind": "coolant_change",
+        "line": 22,
+        "before_segment": 6,
+        "code": "M8",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        }
+      },
+      {
+        "kind": "coolant_change",
+        "line": 29,
+        "before_segment": 15,
+        "code": "M9",
+        "coolant": {
+          "mist": false,
+          "flood": false
+        }
+      },
+      {
+        "kind": "spindle_change",
+        "line": 30,
+        "before_segment": 15,
+        "code": "M5",
+        "spindle_rpm": 2900.0,
+        "spindle_direction": "off"
+      },
+      {
+        "kind": "program_end",
+        "line": 31,
+        "before_segment": 15,
+        "code": "M30"
+      }
+    ],
+    "diagnostics": [],
+    "totals": {
+      "by_tool": [
+        {
+          "tool": 1,
+          "rapid_mm": 117.82049935181331,
+          "feed_mm": 70.2
+        },
+        {
+          "tool": 3,
+          "rapid_mm": 144.0,
+          "feed_mm": 14.0
+        }
+      ],
+      "estimated_seconds": 14.826612206399737
+    },
+    "program_ended": true
+  },
+  "findings": []
+}
