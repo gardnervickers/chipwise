@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
+import { checkReload } from './session.mjs';
 
 const url = process.env.CHIPWISE_WEB_URL || 'http://127.0.0.1:8737/';
 const executablePath = process.env.CHROMIUM_PATH;
@@ -30,7 +31,7 @@ function control(name) {
   return page.getByRole('button',{name,exact:true});
 }
 async function ready() {
-  await page.locator('#readiness').getByText('READY TO POST',{exact:true}).waitFor();
+  await page.locator('#readiness[data-state=ready]').waitFor();
 }
 async function pressNumber(id,value) {
   await page.locator(id).fill(String(value));
@@ -44,10 +45,57 @@ async function patchBody(path,edit) {
   await ready();
   return request.postDataJSON();
 }
+async function disclosure(id) {
+  const details = page.locator(id);
+  if (!await details.evaluate((node) => node.open)) await details.locator(':scope > summary').click();
+}
+async function setupSection(section) {
+  await page.locator('#step-setup').click();
+  await disclosure(`#setup-${section}`);
+  assert.deepEqual(await page.locator('details[id^="setup-"][open]').evaluateAll((items) => items.map((item) => item.id)),[`setup-${section}`]);
+}
+async function jobAction(name) {
+  await disclosure('#job-menu');
+  await control(name).click();
+}
+async function testToolSelection() {
+  await setupSection('tools');
+  const writes = [];
+  const toolPatch = (request) => request.method() === 'PATCH' && new URL(request.url()).pathname.endsWith('/settings') && request.postDataJSON().tools;
+  const recordWrite = (request) => { if (toolPatch(request)) writes.push(request.postDataJSON().tools); };
+  page.on('request',recordWrite);
+  try {
+    // Deliver one burst of checkbox events; browser frame timing varies across GPU runners.
+    await page.getByRole('checkbox',{name:/Use only checked tools/}).check();
+    await control('Select none').click();
+    await page.evaluate(() => {
+      document.querySelector('#allowed-T1').click();
+      document.querySelector('#allowed-T2').click();
+    });
+    await page.locator('#readiness[data-state=blocked]').waitFor();
+    const allowedWrites = writes.filter((write) => Array.isArray(write.allowed));
+    assert.deepEqual(allowedWrites.map((write) => write.allowed),[['T1','T2']]);
+    await control('Select all').click();
+    await ready();
+    assert.equal(await page.locator('.tool-list input:not(:checked)').count(),0);
+    await Promise.all([
+      page.waitForRequest(toolPatch),
+      page.getByRole('checkbox',{name:/Use only checked tools/}).uncheck(),
+    ]);
+    await ready();
+  } finally {
+    page.off('request',recordWrite);
+  }
+}
 async function summary() {
-  await page.getByRole('tab',{name:'Job summary (text)'}).click();
-  await page.locator('#job-summary').waitFor();
-  return page.locator('#job-summary');
+  await jobAction('Job summary (text)');
+  const text = page.locator('#job-summary');
+  await text.waitFor();
+  return text.textContent();
+}
+async function closeDialog() {
+  await page.getByRole('dialog').press('Escape');
+  await page.getByRole('dialog').waitFor({state:'hidden'});
 }
 
 try {
@@ -58,27 +106,43 @@ try {
   await control('Try a sample: Bracket').click();
   await page.locator('#step-paths[aria-current="step"]').waitFor();
   await ready();
+  assert.equal(await page.locator('#readiness button:visible').count(),1);
+  await control('Readiness details').click();
+  await page.getByRole('dialog').getByRole('heading',{name:/Notes/}).waitFor();
+  await closeDialog();
+  assert.equal(await page.locator('#dock').isVisible(),false);
+  assert.equal(await control('Delete').count(),0);
+  await control('Operation actions').click();
+  await page.getByRole('dialog').getByRole('button',{name:'Duplicate'}).waitFor();
+  await closeDialog();
+  const cuttingControls = await page.locator('.op-inspector input:visible, .op-inspector select:visible').count();
+  assert.ok(cuttingControls >= 4 && cuttingControls <= 6,`expected 4–6 visible cutting controls, saw ${cuttingControls}`);
   await screenshot('01-workbench');
 
-  await control('Change coolant').click();
-  await page.locator('#setup-coolant').getByText('The material profile recommends flood.').waitFor();
+  await setupSection('stock');
+  await page.locator('#setup-stock label[for="top"]').click();
+  assert.equal(await page.getByRole('spinbutton',{name:'Top +Z (mm)',exact:true}).evaluate(
+    (input) => input === document.activeElement),true,'the stock top label should focus its numeric input');
+
+  await setupSection('coolant');
+  await page.locator('#setup-coolant').getByText(/material profile recommends flood\./i).waitFor();
   assert.equal(await page.locator('#coolant').inputValue(),'auto');
   await page.locator('#coolant').selectOption('off');
   await page.waitForFunction(() => document.querySelector('#coolant')?.value === 'off');
   await ready();
   await page.locator('#coolant').selectOption('auto');
-  await page.locator('#setup-coolant').getByText('The material profile recommends flood.').waitFor();
+  await page.locator('#setup-coolant').getByText(/material profile recommends flood\./i).waitFor();
   await ready();
-  await control('Close (Esc)').click();
+  await page.locator('#step-paths').click();
 
-  await control('Change material').click();
+  await setupSection('material');
   const titanium = page.locator('#material option').filter({hasText:/Ti-6Al-4V|Titanium/i}).first();
   const titaniumLabel = (await titanium.textContent()).trim();
   const titaniumId = await titanium.getAttribute('value');
   await page.locator('#material').selectOption(titaniumId);
   await page.waitForFunction((id) => document.querySelector('#material')?.value === id,titaniumId);
   await ready();
-  await control('Edit fixtures').click();
+  await setupSection('fixtures');
   await control('+ Keep-out at part corner…').click();
   const corner = page.getByRole('dialog',{name:'Keep-out at part corner'});
   await corner.waitFor();
@@ -86,26 +150,49 @@ try {
   await corner.getByRole('spinbutton',{name:'Size Y (mm)'}).fill('16');
   await corner.getByRole('button',{name:'Add keep-out',exact:true}).click();
   await page.getByRole('rowheader',{name:/K1.*Keep-out/}).waitFor();
+  await page.locator('#readiness:is([data-state=ready], [data-state=blocked])').waitFor();
+  if (await page.locator('#readiness').getAttribute('data-state') === 'blocked') {
+    // The native bracket leaves checked stock after adding the corner exclusion.
+    // Inspect the current review and explicitly acknowledge its setup-wide scope in this sample job.
+    await control('Readiness details').click();
+    await page.getByRole('dialog').getByRole('button',{name:/Show Unaddressed stock remains/i}).click();
+    await page.locator('.finding-location.sel').getByRole('button',{name:'Accept stock for this setup…'}).click();
+    const review = page.getByRole('dialog',{name:/Accept remaining stock for Top/});
+    await review.getByText(/checked cells represented by \d+ sample locations/).waitFor();
+    await review.getByRole('button',{name:'Accept stock for this setup',exact:true}).click();
+    await ready();
+    await setupSection('fixtures');
+  }
   await ready();
   assert.equal(await page.getByRole('spinbutton',{name:'K1 size X (mm)'}).inputValue(),'18');
   await page.locator('#inspector .pbody').evaluate((panel) => { panel.scrollTop = 0; });
   await screenshot('03-job-setup');
   const text = await summary();
-  await page.waitForFunction(({label,id}) => {
-    const text = document.querySelector('#job-summary')?.textContent || '';
-    return /keep.?out/i.test(text) && (text.includes(label) || text.includes(id) || /titanium|ti-6al-4v/i.test(text));
-  }, { label:titaniumLabel,id:titaniumId });
-  assert.match(await text.textContent(), /K1|keep.?out/i);
+  assert.ok(text.includes(titaniumLabel) || text.includes(titaniumId) || /titanium|ti-6al-4v/i.test(text));
+  assert.match(text,/K1|keep.?out/i);
+  await closeDialog();
 
   if (extended) {
-    await control('Undo: Add keep-out').click();
+    await jobAction('Undo: Add keep-out');
     await ready();
-    await page.waitForFunction(() => !document.querySelector('#job-summary').textContent.includes('K1 keep-out'));
-    await control('Redo: Add keep-out').click();
+    assert.doesNotMatch(await summary(),/K1 keep-out/);
+    await closeDialog();
+    await jobAction('Redo: Add keep-out');
     await ready();
-    await page.waitForFunction(() => document.querySelector('#job-summary').textContent.includes('K1 keep-out'));
+    assert.match(await summary(),/K1 keep-out/);
+    await closeDialog();
+  }
 
+  // Reload must reopen the same server job with its current material and fixture.
+  await checkReload(page);
+  await ready();
+  assert.match(await summary(),/K1|keep.?out/i);
+  await closeDialog();
+
+  if (extended) {
+    await testToolSelection();
     await page.locator('#step-paths').click();
+    await disclosure('#view-geometry');
     await control('Choose geometry…').click();
     const geometry = page.getByRole('dialog',{name:'Choose geometry'});
     await geometry.getByRole('combobox',{name:'Show geometry'}).selectOption('allTopFaces');
@@ -117,13 +204,14 @@ try {
     await pressNumber('#param-ra',.9);
     await ready();
     await pressNumber('#param-feed',900000);
-    await page.locator('#readiness').getByText('NOT READY',{exact:true}).waitFor();
+    await page.locator('#readiness[data-state=blocked]').waitFor();
     await page.locator('#param-feed[aria-invalid=true]').waitFor();
     assert.equal(await page.locator('#param-feed').inputValue(),'900000');
     await screenshot('02-inspector');
     await page.getByRole('button',{name:'Reset Feed to calculated'}).click();
     await ready();
 
+    await disclosure('#inspector .op-more');
     const opPath = /\/ops\/[^/]+$/;
     assert.deepEqual(await patchBody(opPath,() => page.locator('#param-linking').selectOption('oneWay')),
       {params:{linking:'oneWay'}});
@@ -143,9 +231,10 @@ try {
       {prefs:{pocketRoughing:'offset'}});
     assert.deepEqual(await patchBody(settingsPath,() => page.locator('#pocketRoughing').selectOption('adaptive')),
       {prefs:{pocketRoughing:'adaptive'}});
-    await control('Close (Esc)').click();
+    await page.locator('#step-paths').click();
 
     await page.getByRole('option',{name:/Contour: outside/}).click();
+    await disclosure('#inspector .op-more');
     assert.deepEqual(await patchBody(opPath,() => page.getByRole('checkbox',{name:'Holding tabs',exact:true}).check()),
       {params:{holdingTabs:true}});
     assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-tabWidth',3.5)),{params:{tabWidth:3.5}});
@@ -156,6 +245,7 @@ try {
     await page.getByRole('spinbutton',{name:'Tab 1 X (mm)'}).waitFor();
 
     await page.getByRole('option',{name:/Chamfer all top edges/}).click();
+    await disclosure('#inspector .op-more');
     const holeEdges = page.getByRole('checkbox',{name:/All hole edges/});
     const outerEdges = page.getByRole('checkbox',{name:/All top outer profile edges/});
     const combined = await patchBody(opPath,() => holeEdges.check());
@@ -174,28 +264,37 @@ try {
     assert.deepEqual(await patchBody(opPath,() => page.locator('#param-finishStrategy').selectOption('')),
       {reset:['finishStrategy']});
 
-    await control('Edit fixtures').click();
+    await setupSection('fixtures');
     await control('+ Clamp').click();
     await page.getByRole('rowheader',{name:/C1.*Clamp/}).waitFor();
     await ready();
+    await page.locator('#step-paths').click();
     await page.locator('#tree-op-8').click();
+    await disclosure('#inspector .op-more');
     await pressNumber('#param-clearance',8);
-    await page.locator('#readiness').getByText('NOT READY',{exact:true}).waitFor();
+    await page.locator('#readiness[data-state=blocked]').waitFor();
   }
 
   await page.locator('#step-sim').click();
   await page.getByRole('heading',{name:'Simulation',exact:true}).waitFor();
+  await disclosure('#verification-settings');
   await control('Run verification').click();
-  await page.getByText('Current · checked the latest program',{exact:true}).waitFor();
+  await page.getByText(/^Verified · revision /).waitFor();
   await page.locator('#move-number:not(:disabled)').waitFor();
   await pressNumber('#move-number',3);
   assert.equal(await page.getByRole('slider',{name:'Program position'}).inputValue(),'3');
+  await control('Next move').click();
+  assert.equal(await page.locator('#move-number').inputValue(),'4');
+  await control('Previous move').click();
+  assert.equal(await page.locator('#move-number').inputValue(),'3');
+  await page.getByRole('combobox',{name:'Speed'}).selectOption('2');
   await control('Play').click();
   await control('Pause').click();
   const inspector = page.getByRole('complementary',{name:'Inspector'});
   if (extended) {
+    await inspector.getByRole('button',{name:/Jump to first.*(holder|collision)/i}).click();
     const repairButton = {name:'Fix: Raise clearance to Z 25',exact:true};
-    const collision = inspector.locator('li').filter({has:page.getByRole('button',repairButton)});
+    const collision = inspector.locator('li.finding-location').filter({has:page.getByRole('button',repairButton)});
     const repair = collision.getByRole('button',repairButton);
     const position = await page.getByRole('slider',{name:'Program position'}).inputValue();
     await collision.getByRole('button',{name:'Show location',exact:true}).click();
@@ -210,28 +309,43 @@ try {
     await ready();
     await repair.waitFor({state:'detached'});
   }
-  const group = inspector.locator('.problem-group').filter({hasText:/Material left · [2-9][0-9]* locations/}).first();
-  if (extended || await group.count()) {
-    await group.locator('summary').click();
-    if (extended) {
-      await group.getByRole('button',{name:'Jump to move',exact:true}).click();
-      await group.locator('li.sel').getByRole('button',{name:'Accept (mark OK)',exact:true}).click();
-      await ready();
-      await group.getByText('Accepted',{exact:true}).waitFor();
+  if (extended) {
+    const family = inspector.locator('.finding-family').filter({hasText:/Material left/}).first();
+    await family.getByRole('button',{name:/Jump to first/}).click();
+    const selected = family.locator('li.sel');
+    await selected.getByRole('button',{name:'Accept this note…'}).click();
+    const confirm = page.getByRole('dialog');
+    await confirm.getByRole('button',{name:'Accept note #2'}).waitFor();
+    // Dismissing the scope confirmation must leave the finding actionable.
+    await closeDialog();
+    await selected.getByRole('button',{name:'Accept this note…'}).click();
+    await confirm.getByRole('button',{name:'Accept note #2'}).click();
+    await ready();
+    await family.getByText('Accepted',{exact:true}).waitFor();
+    await family.getByRole('button',{name:'Show location',exact:true}).first().click();
+    await selected.getByText(/XYZ 24\.13, 6, -12/).waitFor();
+  } else {
+    const jump = inspector.getByRole('button',{name:/Jump to first/}).first();
+    if (await jump.count()) {
+      await jump.click();
+      await inspector.locator('.finding-family details[open] .finding-location.sel').waitFor();
     }
-    const location = group.getByRole('button',{name:'Show location',exact:true}).first();
-    await location.click();
-    await group.locator('li.sel').getByText(extended ? /^XYZ 24\.125, 6, -12$/ : /^XYZ /).waitFor();
   }
   await control('Show verified stock').click();
   await screenshot('04-simulate');
   await ready();
-  await control('Post G-code →').click();
-  await page.getByRole('heading',{name:'Program preview'}).waitFor();
+  await page.locator('#step-post').click();
+  assert.equal(await page.locator('#dock').isVisible(),false);
+  await page.getByRole('heading',{name:'Post G-code',exact:true}).waitFor();
   await page.locator('#download:enabled').waitFor();
+  assert.equal(await page.locator('#post-preview').evaluate((el) => el.open),false);
+  assert.equal(await page.locator('#post-options').evaluate((el) => el.open),false);
+  await screenshot('05-post');
+  await disclosure('#post-options');
   const post = page.getByRole('group',{name:'Postprocessor'}).getByRole('radio',{name:/LinuxCNC/i});
   assert.equal(await post.isChecked(),true);
-  await screenshot('05-post');
+  await disclosure('#post-preview');
+  await page.getByRole('textbox',{name:'Search G-code'}).waitFor();
   const [file] = await Promise.all([page.waitForEvent('download'),page.locator('#download').click()]);
   assert.equal(file.suggestedFilename(),'bracket-setup1.ngc');
   assert.equal(await file.failure(),null);
@@ -247,8 +361,8 @@ try {
   assert.equal(textSheet.suggestedFilename(),'bracket-setup-sheet.txt');
   const setupText = await readFile(await textSheet.path(),'utf8');
   assert.match(setupText,/bracket/i);
-  await summary();
-  await page.waitForFunction((text) => document.querySelector('#job-summary')?.textContent === text,setupText);
+  assert.equal(await summary(),setupText);
+  await closeDialog();
 
   if (extended) {
     await page.getByText('Individual program files',{exact:true}).click();
@@ -277,16 +391,15 @@ try {
     assert.match(await page.locator('#download').textContent(),/\.tap/);
     await page.getByRole('radio',{name:/LinuxCNC/}).check();
     await page.locator('#download:enabled').waitFor();
-    const [saved] = await Promise.all([page.waitForEvent('download'),control('Save job').click()]);
+    const [saved] = await Promise.all([page.waitForEvent('download'),jobAction('Save job')]);
     assert.match(saved.suggestedFilename(),/\.chipwise\.json$/);
     const savedFile = await saved.path();
     assert.ok((await stat(savedFile)).size > 0);
-    await page.reload();
     await page.locator('#open-file').setInputFiles({name:saved.suggestedFilename(),mimeType:'application/json',buffer:await readFile(savedFile)});
     await page.locator('#step-paths[aria-current="step"]').waitFor();
     await ready();
-    await summary();
-    await page.waitForFunction(() => /Ti-6Al-4V.*K1 keep-out/s.test(document.querySelector('#job-summary').textContent));
+    assert.match(await summary(),/Ti-6Al-4V.*K1 keep-out/s);
+    await closeDialog();
   }
   assert.deepEqual(errors,[]);
   console.log(`Chipwise CAM smoke passed · ${file.suggestedFilename()}${extended ? ' · extended mock scenarios' : ''}`);
