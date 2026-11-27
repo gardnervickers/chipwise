@@ -241,17 +241,28 @@ pub(crate) fn features(
             "tags": if is_top {vec!["top"]} else {vec![]}
         }));
     }
-    let mut hole_faces = BTreeSet::new();
+    let mut hole_faces = BTreeMap::new();
     let mut pocket_faces = BTreeSet::new();
     for (feature, kind) in machining_features(part) {
         let face_numbers: Vec<usize> = read(&feature["faces"], "recognised feature faces")?;
-        if kind == "hole" {
-            hole_faces.extend(face_numbers.iter().copied());
-        }
         if matches!(kind, "pocket" | "slot") {
             pocket_faces.extend(face_numbers.iter().copied());
         }
         let record = &feature["record"];
+        if kind == "hole" {
+            let diameter = record["diameter"].as_f64();
+            for &face in &face_numbers {
+                let heights = face_ranges
+                    .get(face)
+                    .and_then(|[start, count]| indices.get(start * 3..(start + count) * 3))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&vertex| vertices.get(vertex as usize))
+                    .map(|&point| frame.work(point)[2]);
+                let (bottom, top) = extent(heights);
+                hole_faces.insert(face, (diameter, bottom, top));
+            }
+        }
         let z = ["location", "center", "origin", "at"]
             .into_iter()
             .find_map(|key| read(&record[key], key).ok())
@@ -282,16 +293,34 @@ pub(crate) fn features(
             continue;
         }
         let neighbors = incident_faces(&incidence, &polyline);
-        let elevations = polyline.iter().map(|point| frame.work(*point)[2]);
-        let (min, max) = elevations.fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), z| {
-            (min.min(z), max.max(z))
-        });
+        let (min, max) = extent(polyline.iter().map(|point| frame.work(*point)[2]));
+        let z = rounded((min + max) / 2., 100.);
+        let length = rounded(
+            polyline
+                .windows(2)
+                .map(|points| {
+                    let [a, b] = [points[0], points[1]];
+                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+                })
+                .sum::<f64>(),
+            100.,
+        );
         let top_edge = (min - top).abs() <= 0.05 && (max - top).abs() <= 0.05;
         let mut tags = Vec::new();
         if top_edge {
             tags.push("top");
         }
-        if neighbors.iter().any(|index| hole_faces.contains(index)) && max - min <= 0.05 {
+        let hole = (max - min <= 0.05)
+            .then(|| {
+                neighbors
+                    .iter()
+                    .filter_map(|index| hole_faces.get(index))
+                    .max_by(|(_, low, high), (_, next_low, next_high)| {
+                        (high - low).total_cmp(&(next_high - next_low))
+                    })
+            })
+            .flatten();
+        if hole.is_some() {
             tags.push("hole-edge");
         } else if top_edge
             && neighbors.iter().any(|index| top_faces.contains(index))
@@ -299,12 +328,39 @@ pub(crate) fn features(
         {
             tags.push("outer");
         }
+        let (name, diameter) = if let Some(&(diameter, low, high)) = hole {
+            let side = if (z - high).abs() <= 0.05 {
+                " top"
+            } else if (z - low).abs() <= 0.05 {
+                " bottom"
+            } else {
+                ""
+            };
+            let size =
+                diameter.map_or_else(String::new, |value| format!(" Ø{}", rounded(value, 100.)));
+            (format!("Hole{size}{side} edge @Z{z}"), diameter)
+        } else {
+            let kind = if tags.contains(&"outer") {
+                "Outer top edge"
+            } else if polyline.len() == 2 {
+                "Straight edge"
+            } else {
+                "Curved edge"
+            };
+            (format!("{kind}, {length} mm @Z{z}"), None)
+        };
         result.push(json!({
-            "id":edge_id(index), "kind":"edge", "z":rounded((min + max) / 2., 100.),
+            "id":edge_id(index), "kind":"edge", "name":name, "z":z, "size":length, "dia":diameter,
             "faces":neighbors.into_iter().map(face_id).collect::<Vec<_>>(), "tags":tags,
         }));
     }
     Ok(json!(result))
+}
+
+fn extent(values: impl Iterator<Item = f64>) -> (f64, f64) {
+    values.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+        (low.min(value), high.max(value))
+    })
 }
 
 // Specify exposes display edge polylines and per-face triangles separately. Use

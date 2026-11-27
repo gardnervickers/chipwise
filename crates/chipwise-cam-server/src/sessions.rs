@@ -2,8 +2,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    fs, io,
-    path::PathBuf,
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
@@ -16,7 +17,13 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, broadcast, oneshot};
 use uuid::Uuid;
 
-use crate::{ApiError, draft::Draft, output, presentation, write_atomic};
+use crate::{
+    ApiError, MAX_STEP_BYTES, check_filename,
+    draft::Draft,
+    output, part_cache,
+    plan_cache::{PlanCache, PlanKeys},
+    presentation, write_atomic,
+};
 
 const RETAINED_PARTS: usize = 8;
 const RETAINED_HISTORY: usize = 48;
@@ -34,6 +41,7 @@ pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
 
 pub(crate) struct App {
     workspace: Option<PathBuf>,
+    plan_cache: Option<PlanCache>,
     jobs: Mutex<HashMap<String, Arc<Session>>>,
     parts: Mutex<VecDeque<(String, Analyzed)>>,
     planners: Arc<Semaphore>,
@@ -49,6 +57,7 @@ impl App {
             })
             .transpose()?;
         Ok(Arc::new(Self {
+            plan_cache: workspace.as_deref().map(PlanCache::new),
             workspace,
             jobs: Mutex::default(),
             parts: Mutex::default(),
@@ -63,14 +72,45 @@ impl App {
         bytes: Vec<u8>,
     ) -> Result<Arc<Session>, ApiError> {
         let sha = format!("{:x}", Sha256::digest(&bytes));
-        let id = Uuid::new_v4().to_string();
-        let draft = Draft::new(filename, &sha);
-        if let Some(workspace) = &self.workspace {
-            let step = workspace.join(format!("{sha}.step"));
-            if !step.exists() {
-                write_atomic(&step, &bytes).map_err(ApiError::internal)?;
-            }
+        self.store_step(&sha, &bytes)?;
+        self.create_session(Draft::new(filename, &sha), bytes)
+    }
+
+    pub fn reopen(
+        self: &Arc<Self>,
+        mut draft: Draft,
+        upload: Option<Vec<u8>>,
+    ) -> Result<Arc<Session>, ApiError> {
+        let step = &mut draft.engine.step;
+        check_filename(&step.filename).map_err(ApiError::invalid)?;
+        if !valid_sha(&step.sha256) {
+            return Err(ApiError::invalid("Expected the saved STEP SHA-256"));
         }
+        step.sha256.make_ascii_lowercase();
+        let bytes = if let Some(bytes) = upload {
+            if format!("{:x}", Sha256::digest(&bytes)) != step.sha256 {
+                return Err(step_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "The selected STEP does not match the saved job",
+                    &step.filename,
+                    &step.sha256,
+                ));
+            }
+            self.store_step(&step.sha256, &bytes)?;
+            bytes
+        } else {
+            self.workspace_step(&step.filename, &step.sha256)?
+        };
+        self.create_session(draft, bytes)
+    }
+
+    fn create_session(
+        self: &Arc<Self>,
+        draft: Draft,
+        bytes: Vec<u8>,
+    ) -> Result<Arc<Session>, ApiError> {
+        let id = Uuid::new_v4().to_string();
+        let sha = draft.engine.step.sha256.clone();
         self.persist(&id, 1, &draft)?;
         let job = Arc::new(Session::new(id.clone(), 1, draft));
         self.jobs
@@ -79,6 +119,44 @@ impl App {
             .insert(id, job.clone());
         self.start_plan(&job, 1, Some((sha, bytes)));
         Ok(job)
+    }
+
+    fn store_step(&self, sha: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        if let Some(workspace) = &self.workspace {
+            let step = workspace.join(format!("{sha}.step"));
+            if !read_step(&step).is_ok_and(|prior| prior.as_deref() == Some(bytes)) {
+                write_atomic(&step, bytes).map_err(ApiError::internal)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn workspace_step(&self, filename: &str, sha: &str) -> Result<Vec<u8>, ApiError> {
+        let missing = || {
+            step_error(
+                StatusCode::NOT_FOUND,
+                "The workspace needs the STEP for this saved job",
+                filename,
+                sha,
+            )
+        };
+        let workspace = self.workspace.as_ref().ok_or_else(missing)?;
+        let indexed = workspace.join(format!("{sha}.step"));
+        let read_matching = |path: &Path| {
+            read_step(path)
+                .map(|bytes| bytes.filter(|bytes| format!("{:x}", Sha256::digest(bytes)) == sha))
+                .map_err(ApiError::internal)
+        };
+        if let Some(bytes) = read_matching(&indexed)? {
+            return Ok(bytes);
+        }
+        if check_filename(filename).is_ok()
+            && let Some(bytes) = read_matching(&workspace.join(filename))?
+        {
+            write_atomic(&indexed, &bytes).map_err(ApiError::internal)?;
+            return Ok(bytes);
+        }
+        Err(missing())
     }
 
     pub fn find(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, ApiError> {
@@ -99,16 +177,12 @@ impl App {
             }
         })?;
         let persisted: Saved = serde_json::from_slice(&persisted).map_err(ApiError::internal)?;
-        let sha = persisted.draft.engine.step.sha256.clone();
-        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let step = &persisted.draft.engine.step;
+        if !valid_sha(&step.sha256) {
             return Err(ApiError::internal("Invalid saved STEP fingerprint"));
         }
-        let bytes = fs::read(workspace.join(format!("{sha}.step"))).map_err(ApiError::internal)?;
-        if format!("{:x}", Sha256::digest(&bytes)) != sha {
-            return Err(ApiError::internal(
-                "Saved STEP differs from its fingerprint",
-            ));
-        }
+        let sha = step.sha256.clone();
+        let bytes = self.workspace_step(&step.filename, &sha)?;
         let job = Arc::new(Session::new(id.into(), persisted.rev, persisted.draft));
         jobs.insert(id.into(), job.clone());
         self.start_plan(&job, persisted.rev, Some((sha, bytes)));
@@ -124,22 +198,41 @@ impl App {
         Ok(())
     }
 
-    fn part(&self, sha: &str, bytes: &[u8]) -> Result<Analyzed, String> {
+    fn part(&self, rev: u64, sha: &str, bytes: &[u8]) -> Result<Analyzed, String> {
+        let started = Instant::now();
         let mut parts = self.parts.lock().map_err(|err| err.to_string())?;
         if let Some(index) = parts.iter().position(|entry| entry.0 == sha) {
             let entry = parts.remove(index).expect("cache index under lock");
             let part = entry.1.clone();
             parts.push_front(entry);
+            log_timing(rev, "STEP memory hit", started);
             return Ok(part);
         }
         // All misses run under the planning permit, so two imports never analyze the same STEP.
-        let part = Analyzed {
-            part: Arc::new(analyse_step(bytes)?),
-            engine: Arc::default(),
+        let workspace = self.workspace.as_deref();
+        let part = if let Some(part) = workspace.and_then(|dir| part_cache::load(dir, sha)) {
+            log_timing(rev, "STEP disk hit", started);
+            part
+        } else {
+            let part = analyse_step(bytes)?;
+            log_timing(rev, "STEP analysis and mesh", started);
+            if let Some(dir) = workspace {
+                let started = Instant::now();
+                if let Err(error) = part_cache::save(dir, &part) {
+                    eprintln!("chipwise-cam: could not cache STEP analysis: {error}");
+                }
+                log_timing(rev, "STEP disk store", started);
+            }
+            part
         };
-        parts.push_front((sha.into(), part.clone()));
+        let analyzed = Analyzed {
+            part: Arc::new(part),
+            engine: Arc::default(),
+            import_plan: Arc::default(),
+        };
+        parts.push_front((sha.into(), analyzed.clone()));
         parts.truncate(RETAINED_PARTS);
-        Ok(part)
+        Ok(analyzed)
     }
 
     pub fn start_plan(
@@ -203,7 +296,7 @@ impl App {
         drop(state);
 
         if let Some((sha, bytes)) = upload {
-            analyzed = Some(self.part(&sha, &bytes)?);
+            analyzed = Some(self.part(rev, &sha, &bytes)?);
         }
         let analyzed = analyzed.ok_or("STEP import did not finish")?;
         let part = &analyzed.part;
@@ -222,9 +315,38 @@ impl App {
         let key = serde_json::to_value(&input).map_err(|error| error.to_string())?;
         log_timing(rev, "prepare", started);
         let started = Instant::now();
-        let cached = prior.filter(|_| prior_input.as_ref() == Some(&key));
-        let reused = cached.is_some();
-        let plan = if let Some(plan) = cached {
+        let prior = prior.filter(|_| prior_input.as_ref() == Some(&key));
+        let reused = prior.is_some();
+        // Every new job owns its own draft and reports. An identical import can
+        // share its immutable native plan without repeating floor rest planning.
+        let import_plan = if editing {
+            None
+        } else {
+            analyzed
+                .import_plan
+                .lock()
+                .map_err(|error| error.to_string())?
+                .as_ref()
+                .filter(|(input, _)| *input == key)
+                .map(|(_, plan)| Arc::clone(plan))
+        };
+        let reused_import = import_plan.is_some();
+        let cache_key = self
+            .plan_cache
+            .as_ref()
+            .map(|_| PlanCache::key(&part.sha256, &key));
+        let disk_hit = if reused || reused_import {
+            None
+        } else {
+            self.plan_cache
+                .as_ref()
+                .zip(cache_key.as_deref())
+                .and_then(|(cache, key)| cache.load(key))
+                .filter(|plan| plan.job.step.sha256 == part.sha256)
+                .map(Arc::new)
+        };
+        let reused_disk = disk_hit.is_some();
+        let plan = if let Some(plan) = prior.or(import_plan).or(disk_hit) {
             plan
         } else {
             let mut engine = analyzed.engine.lock().map_err(|error| error.to_string())?;
@@ -232,9 +354,23 @@ impl App {
         };
         log_timing(
             rev,
-            if reused { "reuse plan" } else { "native plan" },
+            if reused {
+                "reuse plan"
+            } else if reused_import {
+                "reuse import plan"
+            } else if reused_disk {
+                "plan disk hit"
+            } else {
+                "native plan"
+            },
             started,
         );
+        if !editing && !reused_import {
+            *analyzed
+                .import_plan
+                .lock()
+                .map_err(|error| error.to_string())? = Some((key.clone(), plan.clone()));
+        }
 
         let started = Instant::now();
         let motion_summary = (!reused).then(|| {
@@ -265,6 +401,19 @@ impl App {
                 .and_then(|input| serde_json::to_value(input).ok())
                 .or(Some(key));
             state.plan_revision = Some(rev);
+        }
+        if !reused {
+            state.plan_cache_keys = cache_key.filter(|_| !reused_disk).map(|input| {
+                let reconciled = state
+                    .input
+                    .as_ref()
+                    .map_or_else(|| input.clone(), |job| PlanCache::key(&part.sha256, job));
+                PlanKeys {
+                    input,
+                    reconciled,
+                    overwrite: !reused_import,
+                }
+            });
         }
         state.plan = Some(plan);
         state.working = false;
@@ -301,6 +450,7 @@ impl App {
         state.verification_pct = 0;
         job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":0}));
         let draft = state.draft.clone();
+        let cache = self.plan_cache.clone();
         drop(state);
 
         let permits = self.verifiers.clone();
@@ -316,17 +466,28 @@ impl App {
                 let _permit = permit;
                 // A newer edit can supersede a revision while this task waits.
                 // Skip its stock comparison and reference post entirely.
-                {
-                    let state = progress_job.lock().ok()?;
+                let cache_write = {
+                    let mut state = progress_job.lock().ok()?;
                     if state.rev != rev || !state.verifying {
                         return None;
                     }
-                }
+                    cache.zip(state.plan_cache_keys.take())
+                };
                 let started = Instant::now();
                 let progress = |pct| progress_job.verify_progress(rev, pct);
                 progress(5);
                 let result = output::verification(&part, &plan, &draft, rev, &mesh_url, progress);
                 log_timing(rev, "verification", started);
+                if let Some((cache, keys)) = cache_write {
+                    let started = Instant::now();
+                    match cache.store(keys, &plan) {
+                        Ok(true) => log_timing(rev, "plan disk store", started),
+                        Ok(false) => {}
+                        Err(error) => {
+                            eprintln!("chipwise-cam: could not cache checked plan: {error}")
+                        }
+                    }
+                }
                 Some(result)
             })
             .await;
@@ -379,6 +540,38 @@ impl App {
 struct Analyzed {
     part: Arc<Part>,
     engine: Arc<Mutex<Planner>>,
+    import_plan: Arc<Mutex<Option<(Value, Arc<Planned>)>>>,
+}
+
+fn valid_sha(sha: &str) -> bool {
+    sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn read_step(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let read = || {
+        let meta = fs::metadata(path)?;
+        if !meta.is_file() || meta.len() > MAX_STEP_BYTES as u64 {
+            return Ok(None);
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        fs::File::open(path)?
+            .take(MAX_STEP_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok((bytes.len() <= MAX_STEP_BYTES).then_some(bytes))
+    };
+    read().or_else(|error: io::Error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn step_error(status: StatusCode, message: &str, name: &str, sha: &str) -> ApiError {
+    let mut error = ApiError::new(status, message);
+    error.details = Some(json!({"file": {"name":name, "sha256":sha}}));
+    error
 }
 
 #[derive(Deserialize)]
@@ -408,6 +601,7 @@ pub(crate) struct JobState {
     plan_revision: Option<u64>,
     motion_summary: HashMap<String, presentation::OperationMotionSummary>,
     input: Option<Value>,
+    plan_cache_keys: Option<PlanKeys>,
     pub working: bool,
     pub error: Option<String>,
     pub verification: Option<Value>,
@@ -436,6 +630,11 @@ impl JobState {
         snapshot["verification"] =
             json!({"pct":self.verification_pct, "current":self.verification.is_some()});
         snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
+        snapshot["planning"] = json!(self.working);
+        snapshot["history"] = json!({
+            "undo":self.undo.back().map(|(label, _)| label),
+            "redo":self.redo.back().map(|(label, _)| label),
+        });
         snapshot
     }
 
@@ -608,6 +807,7 @@ impl Session {
                 plan_revision: None,
                 motion_summary: HashMap::new(),
                 input: None,
+                plan_cache_keys: None,
                 error: None,
                 verification: None,
                 verification_pct: 0,

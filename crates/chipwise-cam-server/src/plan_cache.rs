@@ -1,0 +1,315 @@
+//! Bounded workspace cache for fully checked native plans.
+
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use chipwise_cam::Planned;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+const DIRECTORY: &str = ".chipwise-cache/plans-v1";
+const BUILD: &str = env!("CHIPWISE_CAM_BUILD_FINGERPRINT");
+const DIGEST_LEN: usize = 32;
+const MAX_ENTRY: usize = 64 * 1024 * 1024;
+const MAX_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ENTRIES: usize = 16;
+
+#[derive(Clone)]
+pub(crate) struct PlanCache(PathBuf);
+
+pub(crate) struct PlanKeys {
+    pub input: String,
+    pub reconciled: String,
+    pub overwrite: bool,
+}
+
+impl PlanCache {
+    pub fn new(workspace: &Path) -> Self {
+        Self(workspace.join(DIRECTORY))
+    }
+
+    pub fn key(step_sha: &str, job: &Value) -> String {
+        key_for_build(BUILD, step_sha, job)
+    }
+
+    pub fn load(&self, key: &str) -> Option<Planned> {
+        self.matching(key)
+            .ok()?
+            .iter()
+            .find_map(|(_, path)| Self::read(path))
+    }
+
+    fn matching(&self, key: &str) -> io::Result<Vec<(bool, PathBuf)>> {
+        let mut matches = self
+            .entries()?
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let (input, reconciled) = name.to_str().and_then(entry_keys)?;
+                (input == key || reconciled == key).then(|| (input != key, entry.path()))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_unstable();
+        Ok(matches)
+    }
+
+    fn read(path: &Path) -> Option<Planned> {
+        let file = fs::File::open(path).ok()?;
+        let size = file.metadata().ok()?.len();
+        if !(DIGEST_LEN as u64..=MAX_ENTRY as u64).contains(&size) {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        (&file)
+            .take(MAX_ENTRY as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 != size {
+            return None;
+        }
+        let (digest, payload) = bytes.split_at(DIGEST_LEN);
+        if digest != checksum(path.file_name()?.to_str()?, payload) {
+            return None;
+        }
+        let plan = Planned::read_cache(payload).ok()?;
+        let _ = file.set_modified(SystemTime::now());
+        Some(plan)
+    }
+
+    pub fn store(&self, keys: PlanKeys, plan: &Planned) -> io::Result<bool> {
+        // Concurrent same-process imports may share an unchecked plan. Let any
+        // of them fill the disk cache if it is the first to finish verification.
+        if !keys.overwrite
+            && let Ok(entries) = self.matching(&keys.input)
+            && let Some(file) = entries
+                .into_iter()
+                .find_map(|(_, path)| fs::File::open(path).ok())
+        {
+            let _ = file.set_modified(SystemTime::now());
+            return Ok(false);
+        }
+        let name = format!("{}-{}.plan", keys.input, keys.reconciled);
+        let mut encoded = BoundedPayload::default();
+        if let Err(error) = plan.write_cache(&mut encoded) {
+            if encoded.full {
+                return Ok(false);
+            }
+            return Err(io::Error::other(error));
+        }
+        fs::create_dir_all(&self.0)?;
+        // Serialize writes and pruning across server processes sharing the workspace.
+        // Readers can use fully published files while the next entry is written.
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.0.join("write.lock"))?;
+        if lock.try_lock().is_err() {
+            return Ok(false);
+        }
+        for entry in fs::read_dir(&self.0)?.filter_map(Result::ok) {
+            if entry.file_name().to_string_lossy().starts_with(".pending-")
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        let mut file = tempfile::Builder::new()
+            .prefix(".pending-")
+            .tempfile_in(&self.0)?;
+        file.write_all(&checksum(&name, &encoded.bytes))?;
+        file.write_all(&encoded.bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(self.0.join(name))
+            .map_err(|error| error.error)?;
+        self.prune()?;
+        Ok(true)
+    }
+
+    fn entries(&self) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
+        Ok(fs::read_dir(&self.0)?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry.file_name().to_str().and_then(entry_keys).is_some()
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+            }))
+    }
+
+    fn prune(&self) -> io::Result<()> {
+        let mut entries = self
+            .entries()?
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                Some((
+                    meta.modified().unwrap_or(UNIX_EPOCH),
+                    meta.len(),
+                    entry.path(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        entries.sort_unstable_by(|a, b| b.cmp(a));
+        let mut total = 0_u64;
+        let mut kept = 0;
+        for (_, size, path) in entries {
+            if kept < MAX_ENTRIES && size <= MAX_ENTRY as u64 && size <= MAX_BYTES - total {
+                total += size;
+                kept += 1;
+            } else {
+                match fs::remove_file(path) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn entry_keys(name: &str) -> Option<(&str, &str)> {
+    let (input, reconciled) = name.strip_suffix(".plan")?.split_once('-')?;
+    [input, reconciled]
+        .iter()
+        .all(|key| key.len() == DIGEST_LEN * 2 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some((input, reconciled))
+}
+
+fn key_for_build(build: &str, step_sha: &str, job: &Value) -> String {
+    let mut canonical = job.clone();
+    canonical.sort_all_objects();
+    let job_sha = Sha256::digest(canonical.to_string());
+    let mut digest = Sha256::new();
+    digest.update(build);
+    digest.update(step_sha);
+    digest.update(job_sha);
+    format!("{:x}", digest.finalize())
+}
+
+fn checksum(name: &str, payload: &[u8]) -> [u8; DIGEST_LEN] {
+    let mut digest = Sha256::new();
+    digest.update(name);
+    digest.update(payload);
+    digest.finalize().into()
+}
+
+#[derive(Default)]
+struct BoundedPayload {
+    bytes: Vec<u8>,
+    full: bool,
+}
+
+impl Write for BoundedPayload {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_ENTRY - DIGEST_LEN - self.bytes.len() {
+            self.full = true;
+            return Err(io::Error::other("plan exceeds workspace cache entry limit"));
+        }
+        self.bytes.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_cam::{Job, Planner, analyse_step, simulate};
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_checked_entry_is_unavailable_under_another_engine_fingerprint() {
+        let workspace = tempfile::tempdir().unwrap();
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let job = Job::default();
+        let input = serde_json::to_value(&job).unwrap();
+        let plan = Planner::default().plan_preview(&part, job).unwrap();
+        simulate(&plan);
+        let cache = PlanCache::new(workspace.path());
+        let key = PlanCache::key(&part.sha256, &input);
+        cache
+            .store(
+                PlanKeys {
+                    input: key.clone(),
+                    reconciled: key.clone(),
+                    overwrite: true,
+                },
+                &plan,
+            )
+            .unwrap();
+        assert!(PlanCache::new(workspace.path()).load(&key).is_some());
+        let other_build = if BUILD == "0".repeat(64) {
+            "1".repeat(64)
+        } else {
+            "0".repeat(64)
+        };
+        let foreign = key_for_build(&other_build, &part.sha256, &input);
+        assert!(cache.load(&foreign).is_none());
+        // The fingerprint cannot be bypassed by renaming the entry.
+        fs::rename(
+            cache.0.join(format!("{key}-{key}.plan")),
+            cache.0.join(format!("{foreign}-{foreign}.plan")),
+        )
+        .unwrap();
+        assert!(cache.load(&foreign).is_none());
+    }
+
+    #[test]
+    fn key_sorts_nested_objects_and_preserves_array_order() {
+        let a: Value = serde_json::from_str(r#"{"ops":[{"a":1,"b":2},3],"name":"part"}"#).unwrap();
+        let b: Value = serde_json::from_str(r#"{"name":"part","ops":[{"b":2,"a":1},3]}"#).unwrap();
+        assert_eq!(PlanCache::key("step", &a), PlanCache::key("step", &b));
+        assert_ne!(
+            PlanCache::key("step", &a),
+            PlanCache::key("step", &json!({"ops":[3,{"a":1,"b":2}],"name":"part"}))
+        );
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_entries_within_both_limits() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cache = PlanCache::new(workspace.path());
+        fs::create_dir(&workspace.path().join(".chipwise-cache")).unwrap();
+        fs::create_dir(&cache.0).unwrap();
+        let create = |index: usize, size| {
+            let path = cache.0.join(format!("{index:064x}-{index:064x}.plan"));
+            let file = fs::File::create(&path).unwrap();
+            file.set_len(size).unwrap();
+            file.set_modified(
+                UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + index as u64),
+            )
+            .unwrap();
+            path
+        };
+        let oldest = create(0, 1);
+        for index in 1..=MAX_ENTRIES {
+            create(index, 1);
+        }
+        cache.prune().unwrap();
+        assert!(!oldest.exists());
+        assert_eq!(cache.entries().unwrap().count(), MAX_ENTRIES);
+
+        let max_size = MAX_ENTRY as u64;
+        let oldest_large = create(MAX_ENTRIES + 1, max_size);
+        for offset in 0..(MAX_BYTES / max_size) as usize {
+            create(MAX_ENTRIES + 2 + offset, max_size);
+        }
+        cache.prune().unwrap();
+        assert!(!oldest_large.exists());
+        assert_eq!(
+            cache
+                .entries()
+                .unwrap()
+                .map(|entry| entry.metadata().unwrap().len())
+                .sum::<u64>(),
+            MAX_BYTES
+        );
+    }
+}

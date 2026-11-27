@@ -8,7 +8,7 @@ use chipwise_cam::{
 use chipwise_gcode::contract::Severity;
 use chipwise_post::{PostCoolant, PostOptions, PostedProgram, ToolChangePolicy};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     presentation::{self, DiagnosticLabels},
@@ -57,6 +57,12 @@ pub struct Posted {
     pub line_maps: BTreeMap<String, Vec<Option<u64>>>,
 }
 
+pub const POST_CONFIRMATION: &str = "POST ANYWAY";
+
+pub(crate) fn post_override_allowed(problem: &Value) -> bool {
+    blocks_post(problem) && (problem["kind"] == "gouge" || can_accept(problem))
+}
+
 pub fn post(
     planned: &Planned,
     snapshot: &Value,
@@ -64,6 +70,7 @@ pub fn post(
     rev: u64,
     file_base: &str,
     verification: Option<&Value>,
+    confirmation_key: Option<&str>,
 ) -> Result<Posted, String> {
     if !request.is_object() {
         return Err("Post options must be an object".into());
@@ -96,6 +103,7 @@ pub fn post(
     let mut checks = Vec::new();
     let mut line_maps = BTreeMap::new();
     let mut limitations = Vec::new();
+    let mut emitted_tool_numbers = BTreeSet::new();
     let mut blockers = planned
         .export
         .blocking_reasons
@@ -108,10 +116,9 @@ pub fn post(
     {
         blockers.push("Run verification for the current job revision".into());
     }
-    // Readiness includes planner, draft and verification issues. Only findings the
-    // operator can review may be acknowledged for a single checked output.
-    let problems = verification.and_then(|report| report["problems"].as_array());
-    let mut review = Vec::new();
+    // Findings can be acknowledged for one checked artifact. Planning and
+    // controller errors still require a valid program before export.
+    let mut review = BTreeMap::new();
     for blocker in snapshot["readiness"]["blockers"]
         .as_array()
         .into_iter()
@@ -121,15 +128,8 @@ pub fn post(
             .as_str()
             .unwrap_or("Unresolved job blocker")
             .to_owned();
-        let problem_id = &blocker["target"]["problem"];
-        let reviewable = !problem_id.is_null()
-            && problems.is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|p| p["id"] == *problem_id && blocks_post(p) && can_accept(p))
-            });
-        if reviewable {
-            review.push(reason);
+        if blocker["postDisposition"] == "confirm" {
+            review.insert(reason, blocker["safetyCritical"] == true);
         } else {
             blockers.push(reason);
         }
@@ -154,6 +154,13 @@ pub fn post(
         let mut setup_options = options.clone();
         configure_setup_post(planned, setup, Some(snapshot), &tools, &mut setup_options);
         setup_options.program_number = Some(program_number(options.program_number, setup_index)?);
+        if let Some(key) = confirmation_key {
+            let critical = review.values().filter(|critical| **critical).count();
+            setup_options.setup_comments.extend([
+                format!("Operator override: {POST_CONFIRMATION} - {} reviewed reasons, {critical} safety-critical", review.len()),
+                format!("Override review SHA-256: {key}"),
+            ]);
+        }
         let posted = match processor.post(source, &setup_options) {
             Ok(posted) => posted,
             Err(error) => {
@@ -167,6 +174,13 @@ pub fn post(
                 continue;
             }
         };
+        emitted_tool_numbers.extend(posted.tool_changes.iter().map(|change| change.number));
+        if setup_options.tool_change_policy == ToolChangePolicy::Preloaded {
+            emitted_tool_numbers.extend(source.events.iter().filter_map(|event| match event {
+                Event::ToolChange { number, .. } => Some(*number),
+                _ => None,
+            }));
+        }
         let base = if single { joined.len() } else { 0 };
         collect_sections(setup, &posted, &name, base, &mut sections, &mut line_maps);
         let verification =
@@ -276,14 +290,27 @@ pub fn post(
         }
     }
     let can_review = blockers.is_empty() && !review.is_empty() && !files.is_empty();
-    blockers.extend(review);
-    blockers.sort();
-    blockers.dedup();
+    let critical_reasons = review
+        .iter()
+        .filter_map(|(reason, critical)| critical.then_some(reason))
+        .collect::<Vec<_>>();
+    let blocked_reasons = blockers
+        .iter()
+        .chain(review.keys())
+        .collect::<BTreeSet<_>>();
+    let program_tools = if files.is_empty() {
+        Vec::new()
+    } else {
+        emitted_tool_numbers.into_iter().map(|number| json!({
+        "number":number, "description":tools.get(&number).map(presentation::tool_description),
+    })).collect::<Vec<_>>()
+    };
     Ok(Posted {
         response: json!({
-            "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
-            "export":{"eligible":blockers.is_empty() && !files.is_empty(), "canPostAnyway":can_review,
-                "blockedReasons":blockers, "limitations":limitations},
+            "rev":rev, "files":file_infos, "sections":sections, "checks":checks, "programTools":program_tools,
+            "export":{"eligible":blocked_reasons.is_empty() && !files.is_empty(), "canPostAnyway":can_review,
+                "blockedReasons":blocked_reasons, "mustResolveReasons":blockers,
+                "criticalReviewReasons":critical_reasons, "limitations":limitations},
         }),
         files,
         line_maps,
@@ -728,7 +755,7 @@ pub fn setup_sheet(
     {
         omit_null(fixture, "name");
     }
-    let tools: Vec<_> = libraries["tools"].as_array().into_iter().flatten().map(|tool| json!({
+    let tools: Vec<_> = job["toolLibrary"].as_array().or_else(|| libraries["tools"].as_array()).into_iter().flatten().map(|tool| json!({
         "id":tool["id"], "number":tool["number"], "description":presentation::tool_description(tool), "kind":tool["kind"],
         "dia":tool["diameter"], "flutes":tool["flutes"], "fluteLen":tool["fluteLength"],
         "oal":tool["overall_length"], "stickout":tool["stickout"],

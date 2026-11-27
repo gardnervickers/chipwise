@@ -26,6 +26,25 @@ export async function checkPlaybackEnd(page) {
   assert.equal(await finish.getAttribute('aria-pressed'),'false');
 }
 
+export async function checkVerifiedStockLegend(page) {
+  const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+  const response = await page.request.get(new URL(`/api/jobs/${encodeURIComponent(jobId)}/verify`,page.url()).href);
+  assert.ok(response.ok());
+  const {deviationTolerance} = await response.json();
+  assert.ok(deviationTolerance > 0,'the server reports the deviation mesh tolerance');
+  const legend = page.getByRole('list',{name:'Verified stock colours'});
+  await legend.waitFor();
+  assert.deepEqual(await legend.getByRole('listitem').allTextContents(),[
+    `Stock remaining within ±${deviationTolerance} mm`,
+    `Leftover above +${deviationTolerance} mm`,
+    `Gouge below −${deviationTolerance} mm`,
+  ]);
+  await page.getByRole('slider',{name:'Program position'}).press('Home');
+  await legend.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Show verified stock',exact:true}).click();
+  await legend.waitFor();
+}
+
 export async function checkSetupSheetHtml(page, mock = false) {
   const [file] = await Promise.all([
     page.waitForEvent('download'),

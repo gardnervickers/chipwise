@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 
 const button = (page, name) => page.getByRole('button',{name,exact:true});
 const drawer = (page) => page.getByRole('dialog',{name:'Readiness details',exact:true});
@@ -86,6 +87,90 @@ async function checkFixtureEdits(page) {
   }
 }
 
+async function checkQueuedStockEdits(page, path) {
+  const before = await (await page.request.get(path)).json();
+  const stock = page.locator('#setup-stock');
+  const summary = stock.locator('summary span');
+  const values = {top:before.settings.stock.top + 1,bottom:before.settings.stock.bottom + .5};
+  const height = Number((before.file.size[2] + values.top + values.bottom).toFixed(2));
+  const writes = [];
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const holdVerification = async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({response});
+  };
+  const track = (request) => {
+    if (request.method() === 'PATCH' && request.url() === path + '/settings') writes.push(request.postDataJSON().stock);
+  };
+  await page.route('**/verify',holdVerification);
+  page.on('request',track);
+  try {
+    await page.locator('#step-sim').click();
+    await page.locator('#verification-settings > summary').click();
+    await Promise.all([
+      page.waitForRequest((request) => request.method() === 'POST' && request.url() === path + '/verify'),
+      button(page,'Run verification').click(),
+    ]);
+    await page.locator('#step-setup').click();
+    for (const [name,value] of Object.entries(values)) {
+      const input = stock.locator(`#${name}`);
+      await input.fill(String(value));
+      await input.press('Enter');
+    }
+    assert.deepEqual(writes,[]);
+    assert.ok((await summary.textContent()).endsWith(`× ${height} mm`));
+    release();
+    await settled(page);
+    assert.deepEqual(writes,[{top:values.top},{bottom:values.bottom}]);
+    const current = await (await page.request.get(path)).json();
+    assert.equal(current.rev,before.rev+2);
+    assert.equal(current.settings.stock.top,values.top);
+    assert.equal(current.settings.stock.bottom,values.bottom);
+
+    await button(page,'Undo').click();
+    await settled(page);
+    assert.equal(Number(await stock.locator('#bottom').inputValue()),before.settings.stock.bottom);
+    await page.locator('#view').focus();
+    await page.keyboard.press('Control+Shift+Z');
+    await settled(page);
+    assert.equal(Number(await stock.locator('#bottom').inputValue()),values.bottom);
+  } finally {
+    release();
+    page.off('request',track);
+    await page.unroute('**/verify',holdVerification);
+  }
+}
+
+async function checkSavedReopen(page, path) {
+  const draft = await (await page.request.get(path + '/file')).json();
+  const [reopen] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith('/api/jobs') && response.request().method() === 'POST'),
+    page.locator('#open-file').setInputFiles({name:'portable.chipwise.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(draft))}),
+  ]);
+  if (reopen.status() === 404) {
+    const dialog = page.getByRole('dialog',{name:'Open the STEP for this saved job'});
+    await dialog.getByText(/bracket\.step/).waitFor();
+    await dialog.getByText(draft.engine.step.sha256,{exact:true}).waitFor();
+    await page.locator('#open-file').setInputFiles({name:'wrong.step',mimeType:'application/step',buffer:Buffer.from('wrong')});
+    await dialog.getByRole('alert').getByText(/does not match/).waitFor();
+    await page.locator('#open-file').setInputFiles({name:'bracket.step',mimeType:'application/step',
+      buffer:await readFile(new URL('../../samples/bracket.step',import.meta.url))});
+  } else {
+    assert.equal(reopen.status(),202,await reopen.text());
+    assert.deepEqual(reopen.request().postDataJSON(),{saved:draft});
+  }
+  await page.locator('#step-paths[aria-current=step]').waitFor();
+  await settled(page);
+  const newPath = await snapshotPath(page);
+  assert.notEqual(newPath,path);
+  const restored = await (await page.request.get(newPath + '/file')).json();
+  assert.deepEqual(restored.settings.stock,draft.settings.stock);
+  assert.deepEqual(restored.fixtures,draft.fixtures);
+}
+
 export async function checkSetupWorkflow(context, url) {
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
@@ -120,6 +205,7 @@ export async function checkSetupWorkflow(context, url) {
     assert.match(await page.locator('#setup-fixtures > summary').textContent(),/Clamps/);
     assert.equal(await page.locator('#vise-grip').count(),0);
     await checkFixtureEdits(page);
+    await checkQueuedStockEdits(page,path);
 
     await page.reload();
     await page.locator('#step-setup[aria-current=step]').waitFor();
@@ -128,6 +214,7 @@ export async function checkSetupWorkflow(context, url) {
       ['setup-stock','setup-fixtures']);
     assert.equal(await workholding.inputValue(),'clamps');
     assert.equal(await page.getByRole('spinbutton',{name:'C1 centre Y (mm)',exact:true}).inputValue(),'-7.5');
+    await checkSavedReopen(page,path);
   } finally {
     await page.close();
   }

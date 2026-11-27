@@ -41,7 +41,8 @@ function deepPatch(original, patch) {
 
 async function makeJob(id, data) {
   const upload = data?.arrayBuffer ? data : null;
-  const sample = data?.sample;
+  const saved = data?.saved;
+  const sample = data?.sample || saved?.sample;
   if (!upload && !sampleSizes[sample]) throw new Error('Unknown sample. Choose bracket, manifold, or mold.');
   const filename = upload?.name || sample + '.step';
   const bytes = upload ? Buffer.from(await upload.arrayBuffer()) :
@@ -60,11 +61,18 @@ async function makeJob(id, data) {
     {id:'setup-1',name:'Top (vise)',side:'top',time:0,ops:Array.from({length:9},(_,i) => makeOp(i+1))},
     {id:'setup-2',name:'Bottom (vise)',side:'bottom',time:0,ops:[makeOp(10)]},
   ];
-  return {
+  const record = {
     job:{jobId:id,rev:1,file,settings,fixtures:{vise:{gripDepth:6,jawWidth:150,axis:'X'},items:[]},setups,readiness:{state:'working',blockers:[],notes:[]}},
     clients:new Set(),undo:[],redo:[],programs:new Map(),postSerial:0,phases:[],accepted:new Set(),sample,
     verification:{rev:1,current:false,problems:[]}, serial:10,
   };
+  if (saved) {
+    if (saved.file.sha256 !== file.sha256) throw new Error('STEP hash differs from saved job.');
+    Object.assign(record.job,{settings:saved.settings,fixtures:saved.fixtures,setups:saved.setups});
+    record.accepted = new Set(saved.accepted || []);
+    record.serial = Math.max(record.serial,...ops(record.job).map(({id}) => Number(id.split('-').at(-1)) || 0));
+  }
+  return record;
 }
 
 const emit = (record, event) => {

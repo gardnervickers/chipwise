@@ -36,7 +36,16 @@
 .sim-disclosure > summary { padding:14px 0 14px 16px; font-weight:550; }
 .sim-disclosure > div { display:grid; gap:9px; padding:0 0 16px 16px; }
 .sim-disclosure .seg, .sim-disclosure .actions { justify-self:start; }
-.sim-disclosure #deviation-legend { color:var(--muted); font-size:12px; }
+.issue-summary { display:block; margin-top:3px; color:var(--muted); }
+.finding-map, .deviation-legend {
+  position:absolute; bottom:38px; margin:0; padding:8px 10px; pointer-events:none;
+  background:#f4f7f4f2; color:#30403c; border:1px solid #52625c30; border-radius:5px;
+  font-size:11px;
+}
+.finding-map { right:16px; text-align:center; }
+#scene .finding-map canvas { width:140px; height:76px; }
+.deviation-legend { left:16px; list-style:none; }
+.deviation-legend li + li { margin-top:3px; }
 .sim-disclosure #move-status { color:var(--muted); white-space:normal; font-size:11.5px; overflow-wrap:anywhere; }
 .sim-disclosure .jobset { grid-template-columns:38px 1fr; }
 .sim-disclosure .jobset dd { overflow-wrap:anywhere; }

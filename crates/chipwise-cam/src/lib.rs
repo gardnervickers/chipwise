@@ -15,6 +15,7 @@ mod operation_metadata;
 mod operation_patterns;
 mod operation_settings;
 mod operation_targets;
+mod persisted_plan;
 pub use operation_settings::{
     FinishAllowance, OperationPreferences, OperationTargets, TargetFilter,
 };
@@ -122,7 +123,7 @@ pub struct SetupProgram {
     pub posted: Option<Arc<chipwise_post::PostedProgram>>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, serde::Deserialize, Serialize)]
 pub struct ExportEligibility {
     pub eligible: bool,
     pub blocking_reasons: Vec<String>,
@@ -144,6 +145,8 @@ pub struct Planned {
     #[serde(skip)]
     simulations: Vec<Arc<execution::RunResult>>,
     #[serde(skip)]
+    stock_preview: OnceLock<Value>,
+    #[serde(skip)]
     explicit_problems: Vec<(String, Value)>,
     #[serde(skip)]
     verification: OnceLock<verification::CheckedPlan>,
@@ -155,7 +158,7 @@ pub fn simulate(planned: &Planned) -> Value {
 
 /// Sample checked end stock for display while the full comparison runs.
 pub fn simulation_preview(planned: &Planned) -> Value {
-    json!({"setups":planned.simulations.iter().map(|result| result.simulation.preview()).collect::<Vec<_>>()})
+    planned.sampled_stock().clone()
 }
 
 /// Compare checked end stock and read back the reference post. Progress stops
@@ -179,6 +182,12 @@ pub fn simulate_with_progress(planned: &Planned, progress: impl Fn(u8) + Sync) -
 }
 
 impl Planned {
+    fn sampled_stock(&self) -> &Value {
+        self.stock_preview.get_or_init(|| {
+            json!({"setups":self.simulations.iter().map(|result| result.simulation.preview()).collect::<Vec<_>>()})
+        })
+    }
+
     /// Resolve an edited target selection against the same setup geometry as this plan.
     /// Only a geometry refusal blocks the edit. Tool or cutting-data issues remain editable.
     pub fn validate_target_edit(
@@ -946,6 +955,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         export,
         effective_post_options,
         simulations,
+        stock_preview: OnceLock::new(),
         explicit_problems,
         verification: OnceLock::new(),
     })

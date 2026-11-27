@@ -71,33 +71,39 @@ pub fn libraries() -> &'static Value {
                 "coolant":machine["coolant"], "rigidTap":false})
             })
             .collect::<Vec<_>>();
-        let tools = rows(&catalog["tool_library"]["tools"])
-            .map(|tool| {
-                let kind = match tool["type"].as_str() {
-                    Some("end_mill") => "flat",
-                    Some("face_mill") => "face",
-                    Some("bull_mill") => "bullnose",
-                    Some("ball_mill") => "ball",
-                    Some("chamfer_mill") => "chamfer",
-                    Some("spot_drill") => "spot",
-                    Some("thread_mill") => "threadMill",
-                    Some(kind) => kind,
-                    None => "unknown",
-                };
-                let mut item = tool.clone();
-                item["kind"] = json!(kind);
-                item["description"] = json!(tool_description(tool));
-                item["fluteLength"] = tool["flute_length"].clone();
-                item["cornerRadius"] = tool["corner_radius"].clone();
-                item["pointAngle"] = tool["point_angle"].clone();
-                item["pitch"] = tool["pitch_mm"].clone();
-                item
-            })
-            .collect::<Vec<_>>();
+        let tools = tool_views(&catalog["tool_library"]["tools"]);
         let operation_kinds = operation_kinds();
         json!({"materials":materials, "machines":machines, "tools":tools, "posts":output::posts(),
             "operationKinds":operation_kinds})
     })
+}
+
+fn tool_views(tools: &Value) -> Vec<Value> {
+    let mut tools = rows(tools)
+        .map(|tool| {
+            let kind = match tool["type"].as_str() {
+                Some("end_mill") => "flat",
+                Some("face_mill") => "face",
+                Some("bull_mill") => "bullnose",
+                Some("ball_mill") => "ball",
+                Some("chamfer_mill") => "chamfer",
+                Some("spot_drill") => "spot",
+                Some("thread_mill") => "threadMill",
+                Some(kind) => kind,
+                None => "unknown",
+            };
+            let mut item = tool.clone();
+            item["kind"] = json!(kind);
+            item["description"] = json!(tool_description(tool));
+            item["fluteLength"] = tool["flute_length"].clone();
+            item["cornerRadius"] = tool["corner_radius"].clone();
+            item["pointAngle"] = tool["point_angle"].clone();
+            item["pitch"] = tool["pitch_mm"].clone();
+            item
+        })
+        .collect::<Vec<_>>();
+    tools.sort_by_key(|tool| tool["number"].as_u64().unwrap_or(u64::MAX));
+    tools
 }
 
 fn operation_kinds() -> Vec<Value> {
@@ -407,6 +413,32 @@ pub(crate) fn snapshot(
         }
     }
 
+    let unavailable_operations = blockers
+        .iter()
+        .filter(|blocker| blocker["target"]["problem"].is_null())
+        .filter_map(|blocker| blocker["target"]["op"].as_str().map(str::to_owned))
+        .collect::<HashSet<_>>();
+    for blocker in &mut blockers {
+        let kind = blocker["kind"].as_str().unwrap_or_default();
+        let critical = matches!(
+            kind,
+            "collision" | "fixture" | "holder" | "rapid_into_stock" | "gouge" | "limit"
+        );
+        let problem_id = &blocker["target"]["problem"];
+        let operation_refused = blocker["target"]["op"]
+            .as_str()
+            .is_some_and(|op| unavailable_operations.contains(op));
+        let reviewable = !operation_refused
+            && !problem_id.is_null()
+            && verification.is_some_and(|report| {
+                rows(&report["problems"]).any(|problem| {
+                    problem["id"] == *problem_id && crate::output::post_override_allowed(problem)
+                })
+            });
+        blocker["safetyCritical"] = json!(critical);
+        blocker["postDisposition"] = json!(if reviewable { "confirm" } else { "resolve" });
+    }
+
     let state = if working || (verification.is_none() && error.is_none()) {
         "working"
     } else if blockers.is_empty() {
@@ -447,6 +479,7 @@ pub(crate) fn snapshot(
             "modelBounds":part.map(|part| part.bbox),
             "featureCount":part.map(geometry::feature_count)},
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
+        "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes),
             "leftoverCount":verification.map(|report| chipwise_cam::verification::leftover_count(rows(&report["problems"])))}})
 }
@@ -515,6 +548,10 @@ fn operation_view(
     let targets = edit
         .and_then(|edit| edit.targets.clone())
         .unwrap_or_else(|| geometry_targets(geometry));
+    let resolved_targets = targets
+        .get("filter")
+        .filter(|_| !geometry.is_null())
+        .map(|_| geometry_targets(geometry));
     let tool_id = edit
         .and_then(|edit| edit.tool_id.as_deref())
         .or_else(|| op.overrides.get("tool").and_then(Value::as_str))
@@ -796,7 +833,7 @@ fn operation_view(
     json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time.round(),
-        "targets":targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
+        "targets":targets, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "regions":regions, "skippedFeatures":skipped_features})
 }
 

@@ -60,7 +60,10 @@ p { margin:6px 0; }
 .popover > summary { display:flex; align-items:center; gap:9px; list-style:none; cursor:pointer; font-size:12px; color:var(--text); }
 .popover > summary::-webkit-details-marker { display:none; }
 .popover > summary::after { content:""; width:5px; height:5px; border:solid currentColor; border-width:0 1px 1px 0; transform:translateY(-1px) rotate(45deg); }
-.job-menu { justify-self:end; }
+.job-tools { display:flex; align-items:center; gap:10px; justify-self:end; }
+.job-tools [role="group"] { display:flex; gap:4px; }
+.job-tools [role="group"] .btn { background:transparent; }
+.restore-hash { overflow-wrap:anywhere; }
 .job-menu > summary { padding:6px 10px; border:1px solid var(--line-strong); border-radius:6px; }
 .menu-list { position:absolute; top:calc(100% + 6px); z-index:8; min-width:150px; max-width:330px; padding:5px; background:var(--panel); color:var(--text); border:1px solid var(--line-strong); border-radius:8px; box-shadow:0 8px 28px #0004; }
 .popover:not([open]) .menu-list { display:none; }
@@ -98,6 +101,7 @@ p { margin:6px 0; }
 }
 #scene,#view-controls { position:absolute; inset:0; }
 #scene canvas { width:100%; height:100%; display:block; touch-action:none; }
+#scene.geometry-picking > canvas { cursor:crosshair; }
 #view-controls { pointer-events:none; }
 #view-controls > :not(.scene-toolbar,.scene-caption), .scene-tools { pointer-events:auto; }
 .scene-toolbar { position:absolute; inset:16px 16px auto; z-index:3; display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
@@ -156,7 +160,7 @@ dialog.drawer { position:fixed; inset:99px 0 0 auto; z-index:9; margin:0; max-he
 @media (max-width:760px) {
   .topbar { grid-template-columns:1fr auto; grid-template-rows:auto auto; padding-block:7px; }
   .stepper { grid-column:1/-1; grid-row:2; }
-  .job-menu { grid-row:1; grid-column:2; }
+  .job-tools { grid-row:1; grid-column:2; }
   .app:not(.empty) { overflow:auto; height:100dvh; grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "tree" auto "insp" minmax(320px,auto) / minmax(0,1fr); }
   .app[data-step=sim] { grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "dock" auto "insp" minmax(320px,auto) / 1fr; }
   .app[data-step=post] { grid-template:"top" auto "ready" auto "insp" 1fr / 1fr; }
