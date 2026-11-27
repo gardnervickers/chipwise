@@ -3,9 +3,9 @@
   "summary": {
     "verdict": "ok",
     "findings": [
+      "The 3D surfaces include a filleted dome, a spherical recess, and a pocket with 8° draft. Use ball or bull cutters for 3D finishing. Use a Ø4 mm ball or smaller at the tightest 3D feature.",
       "The deepest pocket is 12 mm deep and 16 mm wide at its +Z opening.",
-      "The part measures 110 × 80 × 35 mm.",
-      "Start from +Z with 71.7% of the surface in reach and 100.0% flat support on the opposite face."
+      "The part measures 110 × 80 × 35 mm."
     ]
   },
   "source": "mold.step",
@@ -70,6 +70,26 @@
   "corners": {
     "vertical": [],
     "floor": [
+      {
+        "radius_mm": 2.0,
+        "max_tool_diameter_mm": 4.0,
+        "direction": "+Z",
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              -44.584,
+              0.0,
+              25.451
+            ],
+            "face_ids": [
+              23,
+              26
+            ]
+          },
+          "confidence": "medium",
+          "method": "Concave boss-base blend. Constant circular section sampled around the boss axis from the tangent floor."
+        }
+      },
       {
         "radius_mm": 2.0,
         "max_tool_diameter_mm": 4.0,
@@ -431,6 +451,7 @@
       "direction": "+Z",
       "covers_feature_ids": [
         "139220466cd4065153b4d06155122d037346ed8a97d29fab15b557ce3007ff21",
+        "a6047633973a4bedd043135cb455c0463d0ff8edd2e8b7311efd5e970191c9a4",
         "5012b87460764543a602200ede347889b57bd8bfeaa06b7af59e361d023e7a03",
         "0c1bbacfad6626f3787df1573be3569e0bfab43813fac35a23630547377172da",
         "186e2f52dadc33644eb33d74c55a4212e53271b8617d0d92f8a8a4e8837913d3",
@@ -545,6 +566,47 @@
         },
         "confidence": "medium",
         "method": "Rising faces around a planar floor; opening width is the smaller principal rim span."
+      }
+    },
+    {
+      "id": "a6047633973a4bedd043135cb455c0463d0ff8edd2e8b7311efd5e970191c9a4",
+      "kind": "floor_fillet",
+      "subtype": "boss_base",
+      "geometry_fingerprint": "0a224254fd309c186e88f390423361a7b7203554c8431f6b92ed2afc65921386",
+      "positioned_fingerprint": "a6047633973a4bedd043135cb455c0463d0ff8edd2e8b7311efd5e970191c9a4",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 1.6,
+        "diameter_mm": null,
+        "radius_mm": 2.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -44.584,
+            0.0,
+            25.451
+          ],
+          "face_ids": [
+            23,
+            26
+          ]
+        },
+        "confidence": "medium",
+        "method": "Concave boss-base blend. Constant circular section sampled around the boss axis from the tangent floor."
       }
     },
     {
@@ -907,6 +969,32 @@
             20,
             21,
             22
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "a6047633973a4bedd043135cb455c0463d0ff8edd2e8b7311efd5e970191c9a4",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "ball-4",
+        "ball-3"
+      ],
+      "best_tool_id": "ball-4",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -44.584,
+            0.0,
+            25.451
+          ],
+          "face_ids": [
+            23,
+            26
           ]
         },
         "confidence": "medium",

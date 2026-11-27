@@ -151,6 +151,9 @@
             }
           ]
         },
+        "note": {
+          "type": "string"
+        },
         "evidence": {
           "$ref": "#/$defs/Evidence"
         }

@@ -1,8 +1,8 @@
 bracket.step — WARNINGS
+- Found 2 sharp inside corners (R0). Check the drawing for corner relief, dogbones or EDM.
 - The thinnest sampled wall is 2.002 mm. Plan for deflection.
 - The deepest pocket is 10 mm deep and 12 mm wide at its +Z opening.
-- The smallest vertical inside radius is 3 mm. Use a cutter no larger than 6 mm there.
-- 1 cutter fits need a check for corner cleanup, approach, or reach.
+- flat-12 leaves R6 mm at the sharp inside corners. The smallest flat that fits, flat-3, leaves R1.5 mm.
 - The part measures 120 × 80 × 25 mm.
 
 Import and health
@@ -10,9 +10,12 @@ Import and health
   STEP units MILLIMETRE (1 mm per unit)
   Volume 196899.01 mm³
   The thinnest sampled wall is 2.002 mm. Plan for deflection. [(57.999, -25.034, 2.933) faces [15, 18]]
-  1 cutter fits need a check for corner cleanup, approach, or reach. [(-44.5, 0, 25) faces [4, 6, 8]]
+  Found 2 sharp inside corners (R0). Check the drawing for corner relief, dogbones or EDM. [(-29, -6, 20) faces [8, 22]]
+  Check corner cleanup, approach, or reach for 1 cutter fit. [(-44.5, 0, 25) faces [4, 6, 8]]
 
 Inside corners and pocket depth
+  Vertical R0 · (-29, -6, 20) faces [8, 22] · Sharp inside corner. No rotating cutter can make it. It will be left at the cutter radius. Check the drawing for a corner relief, dogbone or EDM.
+  Vertical R0 · (-29, 6, 17) faces [4, 22] · Sharp inside corner. No rotating cutter can make it. It will be left at the cutter radius. Check the drawing for a corner relief, dogbone or EDM.
   Vertical R3 mm · cutter ≤6 mm · (-19.159, 26.168, 23) faces [30]
   Vertical R3 mm · cutter ≤6 mm · (-17.53, 22.063, 23) faces [31]
   Vertical R3 mm · cutter ≤6 mm · (18.91, 25, 23) faces [34]
@@ -52,7 +55,7 @@ Reach and setups
 
 Tool fit
   pocket (-25, 15, 25) faces [20, 21] · fits (flat-12) · Tool fits the measured diameter or width and axial reach.
-  pocket (-44.5, 0, 25) faces [4, 6, 8] · review (flat-12) · Tool fits the measured envelope. Check residual stock in square or unmeasured corners and verify reach.
+  pocket (-44.5, 0, 25) faces [4, 6, 8] · review (flat-12) · flat-12 leaves R6 mm at the sharp inside corners. The smallest flat that fits, flat-3, leaves R1.5 mm.
   slot (0, 25, 25) faces [30, 31, 32, 33, 34, 39] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
   corner (-19.159, 26.168, 23) faces [30] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
   corner (-17.53, 22.063, 23) faces [31] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.

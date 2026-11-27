@@ -1,7 +1,7 @@
 mold.step — OK
+- The 3D surfaces include a filleted dome, a spherical recess, and a pocket with 8° draft. Use ball or bull cutters for 3D finishing. Use a Ø4 mm ball or smaller at the tightest 3D feature.
 - The deepest pocket is 12 mm deep and 16 mm wide at its +Z opening.
 - The part measures 110 × 80 × 35 mm.
-- Start from +Z with 71.7% of the surface in reach and 100.0% flat support on the opposite face.
 
 Import and health
   110 × 80 × 35 mm · 1 solid(s) · closed true · manifold true
@@ -10,6 +10,7 @@ Import and health
 
 Inside corners and pocket depth
   Vertical: none measured
+  Floor R2 mm · cutter ≤4 mm · (-44.584, 0, 25.451) faces [23, 26]
   Floor R2 mm · cutter ≤4 mm · (17.113, -22, 23.491) faces [7]
   Floor R2 mm · cutter ≤4 mm · (30, -27.887, 23.491) faces [6]
   Floor R2 mm · cutter ≤4 mm · (30, -16.113, 23.491) faces [20]
@@ -34,6 +35,7 @@ Reach and setups
 
 Tool fit
   pocket (30, -22, 35) faces [0, 1, 2, 4, 5, 6, 7, 8, 13, 14, 15, 16, 18, 19, 20, 21, 22] · fits (flat-3) · Tool fits the measured diameter or width and axial reach.
+  floor fillet (-44.584, 0, 25.451) faces [23, 26] · fits (ball-4) · Tool fits the measured diameter or width and axial reach.
   floor fillet (17.113, -22, 23.491) faces [7] · fits (ball-4) · Tool fits the measured diameter or width and axial reach.
   floor fillet (30, -27.887, 23.491) faces [6] · fits (ball-4) · Tool fits the measured diameter or width and axial reach.
   floor fillet (30, -16.113, 23.491) faces [20] · fits (ball-4) · Tool fits the measured diameter or width and axial reach.

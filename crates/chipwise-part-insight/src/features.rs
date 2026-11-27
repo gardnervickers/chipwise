@@ -8,6 +8,8 @@ use specify_core::part::LoadedPart;
 use crate::diff::fingerprint;
 use crate::model::*;
 
+mod corners;
+
 #[derive(Deserialize)]
 pub(crate) struct Face {
     pub id: usize,
@@ -39,6 +41,8 @@ pub(crate) struct Inventory {
     pub corners: Corners,
     pub floors: BTreeSet<usize>,
     pub deepest: Option<DeepestPocket>,
+    pub sharp_corner_count: usize,
+    pub sharp_recesses: BTreeSet<String>,
 }
 
 fn numeric(value: &Value, key: &str) -> Option<f64> {
@@ -876,8 +880,11 @@ pub(crate) fn inventory(
         }
     }
 
+    let (sharp, sharp_recesses) =
+        corners::sharp_recess_corners(&loaded.part, &mut features, &floors);
+    let sharp_corner_count = sharp.len();
     let mut corners = Corners {
-        vertical: Vec::new(),
+        vertical: sharp,
         floor: Vec::new(),
     };
     for (id, (radius, run, at)) in corner_inputs {
@@ -918,6 +925,7 @@ pub(crate) fn inventory(
             radius_mm: radius,
             max_tool_diameter_mm: rounded(2.0 * radius),
             direction: dir,
+            note: None,
             evidence: evidence.clone(),
         };
         if vertical {
@@ -941,6 +949,14 @@ pub(crate) fn inventory(
             dir.into_iter().collect(),
             evidence,
         ));
+    }
+    for face in &analysis.faces {
+        if !claimed.contains(&face.id)
+            && let Some((corner, feature)) = corners::boss_floor_blend(&loaded.part, face.id)
+        {
+            corners.floor.push(corner);
+            features.push(feature);
+        }
     }
     for list in [&mut corners.vertical, &mut corners.floor] {
         list.sort_by(|a, b| {
@@ -1026,7 +1042,86 @@ pub(crate) fn inventory(
         corners,
         floors,
         deepest,
+        sharp_corner_count,
+        sharp_recesses,
     }
+}
+
+pub(crate) fn finishing_summary(loaded: &LoadedPart, features: &[Feature]) -> Option<String> {
+    let regions: Vec<_> = features
+        .iter()
+        .filter(|f| f.kind == FeatureKind::Region3d)
+        .collect();
+    if regions.is_empty() {
+        return None;
+    }
+    let part = &loaded.part;
+    let mut shapes = Vec::new();
+    if features
+        .iter()
+        .filter(|f| f.kind == FeatureKind::FloorFillet && f.subtype == "boss_base")
+        .flat_map(|f| &f.evidence.location.face_ids)
+        .filter(|&&id| !matches!(part.faces[id].surface, Surface::Plane { .. }))
+        .any(|&id| {
+            part.neighbours(id)
+                .iter()
+                .any(|&id| matches!(part.faces[id].surface, Surface::Torus { .. }))
+        })
+    {
+        shapes.push("a filleted dome".to_owned());
+    }
+    if let Some(region) = regions.iter().find(|f| f.subtype == "spherical") {
+        let id = region.evidence.location.face_ids[0];
+        let concave = (|| {
+            let Surface::Sphere { frame, .. } = part.faces[id].surface else {
+                return None;
+            };
+            let (u0, u1, v0, v1) = part.uv_bounds(id)?;
+            let (u, v) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+            let point = part.faces[id].surface.value(u, v);
+            Some(dot(part.face_normal(id, u, v)?, sub(point, frame.origin)) < 0.0)
+        })()
+        .unwrap_or(false);
+        shapes.push(
+            if concave {
+                "a spherical recess"
+            } else {
+                "a spherical surface"
+            }
+            .into(),
+        );
+    }
+    if let Some(angle) = regions
+        .iter()
+        .filter(|f| f.subtype == "drafted_pocket")
+        .find_map(|f| f.dimensions.angle_deg)
+    {
+        shapes.push(format!("a pocket with {angle}° draft"));
+    }
+    let description = match shapes.split_last() {
+        Some((last, [])) => Some(last.clone()),
+        Some((last, [first])) => Some(format!("{first} and {last}")),
+        Some((last, earlier)) => Some(format!("{}, and {last}", earlier.join(", "))),
+        None => None,
+    };
+    let mut message = description.map_or_else(
+        || "The part has 3D surfaces that need 3D finishing with ball or bull cutters.".to_owned(),
+        |shapes| {
+            format!("The 3D surfaces include {shapes}. Use ball or bull cutters for 3D finishing.")
+        },
+    );
+    if let Some(limit) = features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Region3d | FeatureKind::FloorFillet))
+        .filter_map(crate::tools::max_cutter)
+        .min_by(f64::total_cmp)
+    {
+        message += &format!(
+            " Use a Ø{} mm ball or smaller at the tightest 3D feature.",
+            rounded(limit)
+        );
+    }
+    Some(message)
 }
 
 #[cfg(test)]

@@ -193,6 +193,8 @@ pub struct Corner {
     pub radius_mm: f64,
     pub max_tool_diameter_mm: f64,
     pub direction: Option<Direction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub evidence: Evidence,
 }
 

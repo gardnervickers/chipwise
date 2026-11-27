@@ -383,6 +383,23 @@ pub fn report_loaded(
             );
         }
     }
+    if let Some(corner) = inventory
+        .corners
+        .vertical
+        .first()
+        .filter(|c| c.radius_mm == 0.0)
+    {
+        let count = inventory.sharp_corner_count;
+        add_finding(
+            "sharp_inside_corners",
+            Verdict::Warnings,
+            format!(
+                "Found {count} sharp inside {} (R0). Check the drawing for corner relief, dogbones or EDM.",
+                if count == 1 { "corner" } else { "corners" }
+            ),
+            corner.evidence.clone(),
+        );
+    }
     if let Some(location) = reachability.undercut_faces.first() {
         add_finding(
             "six_axis_inaccessible",
@@ -398,6 +415,11 @@ pub fn report_loaded(
         );
     }
     let setup = setup::plan(&inventory.features, &analysis.faces, bbox, &reachability);
+    let has_sharp_corners = |feature: &Feature| {
+        inventory
+            .sharp_recesses
+            .contains(&feature.positioned_fingerprint)
+    };
     let tool_fits: Vec<_> = inventory
         .features
         .iter()
@@ -407,7 +429,7 @@ pub fn report_loaded(
                 .iter()
                 .find(|hole| hole.positions.iter().any(|p| p.feature_id == feature.id))
                 .and_then(|hole| hole.thread_guess.as_ref());
-            tools::check(feature, library, thread)
+            tools::check(feature, library, thread, has_sharp_corners(feature))
         })
         .collect();
     if let Some(first) = tool_fits.iter().find(|f| f.status == FitStatus::NoTool) {
@@ -422,18 +444,18 @@ pub fn report_loaded(
             first.evidence.clone(),
         );
     }
-    if let Some(first) = tool_fits
+    let mut review_fits = tool_fits
         .iter()
-        .find(|f| f.status == FitStatus::NeedsReview)
-    {
-        let count = tool_fits
-            .iter()
-            .filter(|f| f.status == FitStatus::NeedsReview)
-            .count();
+        .filter(|fit| fit.status == FitStatus::NeedsReview);
+    let review_count = review_fits.clone().count();
+    if let Some(first) = review_fits.next() {
         add_finding(
             "tool_fit_review",
             Verdict::Warnings,
-            format!("{count} cutter fits need a check for corner cleanup, approach, or reach."),
+            format!(
+                "Check corner cleanup, approach, or reach for {review_count} cutter {}.",
+                if review_count == 1 { "fit" } else { "fits" }
+            ),
             first.evidence.clone(),
         );
     }
@@ -462,6 +484,12 @@ pub fn report_loaded(
         .take(2)
         .map(|f| f.message.clone())
         .collect();
+    if let Some(f) = findings.iter().find(|f| f.code == "sharp_inside_corners") {
+        headline.push(f.message.clone());
+    }
+    if let Some(finishing) = features::finishing_summary(loaded, &inventory.features) {
+        headline.push(finishing);
+    }
     if let Some(second) = &setup.second {
         headline.push(second.reason.clone());
     }
@@ -479,21 +507,39 @@ pub fn report_loaded(
             pocket.direction.label()
         ));
     }
-    if let Some(corner) = inventory.corners.vertical.first() {
+    if let Some(corner) = inventory
+        .corners
+        .vertical
+        .first()
+        .filter(|c| c.radius_mm > 0.0)
+    {
         headline.push(format!("The smallest vertical inside radius is {} mm. Use a cutter no larger than {} mm there.",
             corner.radius_mm, corner.max_tool_diameter_mm));
     }
+    let sharp_fit = inventory
+        .features
+        .iter()
+        .zip(&tool_fits)
+        .find(|(feature, fit)| has_sharp_corners(feature) && fit.status == FitStatus::NeedsReview)
+        .map(|(_, fit)| &fit.note);
     for f in &findings {
         if headline.len() >= 5 {
             break;
         }
-        if !headline.contains(&f.message) {
-            headline.push(f.message.clone());
+        let message = if f.code == "tool_fit_review" && review_count == 1 {
+            sharp_fit.unwrap_or(&f.message)
+        } else {
+            &f.message
+        };
+        if !headline.contains(message) {
+            headline.push(message.clone());
         }
     }
     let [x, y, z] = bbox.size_mm;
     headline.push(format!("The part measures {x} × {y} × {z} mm."));
-    headline.push(setup.first.reason.clone());
+    if headline.len() < 3 {
+        headline.push(setup.first.reason.clone());
+    }
     let hole_count: usize = inventory
         .holes
         .iter()

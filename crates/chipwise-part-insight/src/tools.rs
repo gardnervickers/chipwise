@@ -161,7 +161,7 @@ impl Tool {
     }
 }
 
-fn max_cutter(f: &Feature) -> Option<f64> {
+pub(crate) fn max_cutter(f: &Feature) -> Option<f64> {
     let d = &f.dimensions;
     if f.kind == FeatureKind::Region3d && f.subtype != "spherical" && f.subtype != "drafted_pocket"
     {
@@ -169,7 +169,7 @@ fn max_cutter(f: &Feature) -> Option<f64> {
     }
     d.width_mm
         .into_iter()
-        .chain(d.radius_mm.map(|r| 2.0 * r))
+        .chain(d.radius_mm.filter(|&r| r > 0.0).map(|r| 2.0 * r))
         .min_by(f64::total_cmp)
 }
 
@@ -284,6 +284,7 @@ pub(crate) fn check(
     f: &Feature,
     library: Option<&ToolLibrary>,
     thread: Option<&ThreadGuess>,
+    sharp_corners: bool,
 ) -> ToolFit {
     let mouth_fits = library.map_or_else(Vec::new, |library| {
         mouth_fits(&f.dimensions.hole_mouth, library)
@@ -386,6 +387,30 @@ pub(crate) fn check(
             format!("Drill fits the bore. Add {needs}."),
         );
     }
+    if sharp_corners {
+        let selected = fitting[0];
+        let mut note = format!(
+            "{} leaves R{} mm at the sharp inside corners.",
+            selected.id,
+            format_length(selected.diameter / 2.0),
+        );
+        if let Some(smallest) = fitting
+            .iter()
+            .filter(|tool| tool.tool_type == ToolType::Flat)
+            .min_by(|a, b| a.diameter.total_cmp(&b.diameter).then_with(|| rank(a, b)))
+            && smallest.id != selected.id
+        {
+            note += &format!(
+                " The smallest flat that fits, {}, leaves R{} mm.",
+                smallest.id,
+                format_length(smallest.diameter / 2.0),
+            );
+        }
+        if f.approach_directions.is_empty() {
+            note += " Verify the approach on the machine.";
+        }
+        return details(FitStatus::NeedsReview, ids, best, note);
+    }
     let uncertain = (matches!(f.kind, FeatureKind::Pocket | FeatureKind::Slot)
         && d.radius_mm.is_none())
         || matches!(
@@ -453,9 +478,15 @@ mod tests {
                 ..Dimensions::default()
             },
         );
-        let fits = check(&pocket, Some(&library), None);
+        let fits = check(&pocket, Some(&library), None, false);
         assert_eq!(fits.status, FitStatus::Fits);
         assert_eq!(fits.fitting_tool_ids, ["long", "small"]);
+        // A sharp corner elsewhere in the pocket still leaves the R3 cap in force.
+        let mixed = check(&pocket, Some(&library), None, true);
+        assert_eq!(mixed.status, FitStatus::NeedsReview);
+        assert_eq!(mixed.fitting_tool_ids, ["long", "small"]);
+        assert!(mixed.note.contains("long leaves R3 mm"));
+        assert!(mixed.note.contains("small, leaves R2 mm"));
     }
 
     #[test]
@@ -478,7 +509,7 @@ mod tests {
             },
         );
         assert_eq!(
-            check(&hole, Some(&library), None).fitting_tool_ids,
+            check(&hole, Some(&library), None, false).fitting_tool_ids,
             ["correct"]
         );
     }
@@ -499,6 +530,9 @@ mod tests {
                 ..Dimensions::default()
             },
         );
-        assert_eq!(check(&f, Some(&library), None).fitting_tool_ids, ["ball"]);
+        assert_eq!(
+            check(&f, Some(&library), None, false).fitting_tool_ids,
+            ["ball"]
+        );
     }
 }
