@@ -1,0 +1,1136 @@
+//! Compare the posted trajectory to a neutral plan in execution order.
+
+use std::collections::BTreeMap;
+use std::f64::consts::{PI, TAU};
+
+use crate::check::below_safe_z;
+use crate::contract::{
+    ArcDirection, Comparison, CycleMotion, Divergence, EventKind, InterpretedProgram,
+    OperationStatus, PLANNED_SCHEMA, Plane, PlannedKind, PlannedMotion, PlannedProgram, Segment,
+    SegmentKind, Severity, SpindleDirection, TOLERANCES_SCHEMA, Tolerances, Xyz,
+};
+use crate::geometry::{ArcPath, plane_axes};
+
+/// Compare the posted motion prefix with the plan and identify the first mismatch.
+///
+/// Dwell segments have no equivalent in the planned schema. Tool changes are
+/// compared when the plan supplies an explicit nonempty change list.
+pub fn compare(
+    interpreted: &InterpretedProgram,
+    planned: &PlannedProgram,
+    tolerances: &Tolerances,
+) -> Comparison {
+    let posted: Vec<_> = interpreted
+        .segments
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| !segment.is_dwell())
+        .collect();
+    let mut walk = Walk {
+        actual: Cursor::default(),
+        expected: Cursor::default(),
+        max_deviation: 0.0,
+    };
+    let divergence = walk.run(interpreted, &posted, planned, tolerances).err();
+
+    let mut operations = BTreeMap::new();
+    for (index, motion) in planned.motions.iter().enumerate() {
+        let Some(op_id) = &motion.op_id else {
+            continue;
+        };
+        let status = if index < walk.expected.index {
+            OperationStatus::Matched
+        } else {
+            OperationStatus::Unmatched
+        };
+        // After the matched prefix, any remaining motion makes that operation
+        // incomplete. A later mismatch is applied after this loop.
+        operations.insert(op_id.clone(), status);
+    }
+    if let Some(op_id) = divergence
+        .as_ref()
+        .and_then(|issue| issue.planned_motion)
+        .and_then(|index| planned.motions.get(index))
+        .and_then(|motion| motion.op_id.as_ref())
+    {
+        operations.insert(op_id.clone(), OperationStatus::Diverged);
+    }
+
+    Comparison {
+        matches: divergence.is_none(),
+        first_divergence: divergence,
+        max_deviation_mm: walk.max_deviation.min(f64::MAX),
+        unmatched_planned: planned.motions.len() - walk.expected.index,
+        unmatched_interpreted: posted.len() - walk.actual.index,
+        operations,
+    }
+}
+
+#[derive(Default)]
+struct Cursor {
+    index: usize,
+    progress: Progress,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Progress {
+    #[default]
+    Start,
+    Line(Xyz),
+    Arc(f64),
+}
+
+enum Advance {
+    Finish,
+    Continue(Progress),
+}
+
+impl Cursor {
+    fn fresh(&self) -> bool {
+        matches!(self.progress, Progress::Start)
+    }
+
+    fn advance(&mut self, advance: Advance) {
+        match advance {
+            Advance::Finish => {
+                self.index += 1;
+                self.progress = Progress::Start;
+            }
+            Advance::Continue(progress) => self.progress = progress,
+        }
+    }
+}
+
+struct Walk {
+    actual: Cursor,
+    expected: Cursor,
+    max_deviation: f64,
+}
+
+impl Walk {
+    fn run(
+        &mut self,
+        interpreted: &InterpretedProgram,
+        posted: &[(usize, &Segment)],
+        planned: &PlannedProgram,
+        tolerances: &Tolerances,
+    ) -> Result<(), Divergence> {
+        validate_inputs(planned, tolerances).map_err(|issue| issue.at(None, None))?;
+        if let Some(finding) = interpreted
+            .diagnostics
+            .iter()
+            .find(|finding| finding.severity == Severity::Error)
+        {
+            return Err(Divergence {
+                code: "posted_program_invalid".into(),
+                message: format!(
+                    "Cannot compare a program with an interpretation error. {}",
+                    finding.message
+                ),
+                line: finding.line,
+                planned_motion: None,
+                xyz: None,
+            });
+        }
+        let tool_changes = ToolChanges::new(interpreted, posted, planned);
+        let mut planned_start = planned
+            .start_work
+            .or_else(|| posted.first().map(|(_, segment)| segment.start_work))
+            .unwrap_or([0.0; 3]);
+
+        loop {
+            let actual = posted.get(self.actual.index).map(|(_, segment)| *segment);
+            let expected = planned.motions.get(self.expected.index);
+            let expected_index = expected.map(|_| self.expected.index);
+            tool_changes
+                .check(&self.actual, &self.expected)
+                .map_err(|(issue, line)| {
+                    let mut divergence = issue.at(actual, expected_index);
+                    divergence.line = line.or(divergence.line);
+                    divergence
+                })?;
+
+            let (actual, expected) = match (actual, expected) {
+                (Some(actual), Some(expected)) => (actual, expected),
+                (None, None) => return Ok(()),
+                (Some(actual), None) => {
+                    return Err(Mismatch::new(
+                        "extra_interpreted_motion",
+                        "Posted program has a motion after the plan ends.",
+                    )
+                    .at(Some(actual), None));
+                }
+                (None, Some(_)) => {
+                    return Err(Mismatch::new(
+                        "missing_interpreted_motion",
+                        "Posted program ends before the next planned motion.",
+                    )
+                    .at(None, expected_index));
+                }
+            };
+
+            if self.expected.fresh() && self.actual.fresh() && self.actual.index > 0 {
+                // Coordinate changes can re-express the same physical position
+                // between motion blocks. Carry the planned endpoint into the
+                // new coordinate frame before matching the next start.
+                let previous = posted[self.actual.index - 1].1;
+                for (axis, coordinate) in planned_start.iter_mut().enumerate() {
+                    let current_origin = actual.start_machine[axis] - actual.start_work[axis];
+                    let previous_origin = previous.end_machine[axis] - previous.end_work[axis];
+                    *coordinate += previous_origin - current_origin;
+                }
+            }
+
+            let pair = Pair {
+                actual,
+                expected,
+                next_actual: posted
+                    .get(self.actual.index + 1)
+                    .map(|(_, segment)| *segment),
+                next_expected: planned.motions.get(self.expected.index + 1),
+                planned_start,
+                actual_progress: self.actual.progress,
+                expected_progress: self.expected.progress,
+            };
+            let step = match pair.check(&planned.work_offset, tolerances) {
+                Ok(step) => step,
+                Err(issue) => {
+                    if let Some(deviation) = issue.deviation {
+                        self.max_deviation = self.max_deviation.max(deviation);
+                    }
+                    return Err(issue.at(Some(actual), expected_index));
+                }
+            };
+            self.max_deviation = self.max_deviation.max(step.deviation);
+            if matches!(step.expected, Advance::Finish) {
+                planned_start = expected.end;
+            }
+            self.actual.advance(step.actual);
+            self.expected.advance(step.expected);
+        }
+    }
+}
+
+fn validate_inputs(planned: &PlannedProgram, tol: &Tolerances) -> Result<(), Mismatch> {
+    if planned.schema != PLANNED_SCHEMA {
+        return Err(Mismatch::new(
+            "invalid_planned_schema",
+            format!("Expected planned schema {PLANNED_SCHEMA}."),
+        ));
+    }
+    if tol.schema != TOLERANCES_SCHEMA {
+        return Err(Mismatch::new(
+            "invalid_tolerance",
+            format!("Expected tolerance schema {TOLERANCES_SCHEMA}."),
+        ));
+    }
+    if [
+        tol.position_mm,
+        tol.chord_mm,
+        tol.feed_percent,
+        tol.rpm_percent,
+    ]
+    .into_iter()
+    .any(|value| !value.is_finite() || value < 0.0)
+        || tol.safe_z_mm.is_some_and(|z| !z.is_finite())
+    {
+        return Err(Mismatch::new(
+            "invalid_tolerance",
+            "Comparison tolerances must be finite and nonnegative. Safe Z must be finite.",
+        ));
+    }
+    if planned.start_work.is_some_and(|start| !finite_point(start)) {
+        return Err(Mismatch::new(
+            "invalid_planned_motion",
+            "Planned start coordinates must be finite.",
+        ));
+    }
+    if planned
+        .tool_changes
+        .iter()
+        .any(|change| change.before_motion > planned.motions.len())
+        || planned
+            .tool_changes
+            .windows(2)
+            .any(|pair| pair[0].before_motion > pair[1].before_motion)
+    {
+        return Err(Mismatch::new(
+            "invalid_planned_tool_change",
+            "Planned tool changes must have ordered motion indices within the program.",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct ToolChanges {
+    actual: BTreeMap<usize, Vec<(u32, usize)>>,
+    expected: BTreeMap<usize, Vec<u32>>,
+}
+
+impl ToolChanges {
+    fn new(
+        interpreted: &InterpretedProgram,
+        posted: &[(usize, &Segment)],
+        planned: &PlannedProgram,
+    ) -> Self {
+        let mut changes = Self::default();
+        if planned.tool_changes.is_empty() {
+            return changes;
+        }
+        for event in &interpreted.events {
+            if event.kind == EventKind::ToolChange {
+                let before = posted.partition_point(|(index, _)| *index < event.before_segment);
+                changes
+                    .actual
+                    .entry(before)
+                    .or_default()
+                    .push((event.tool.unwrap_or(0), event.line));
+            }
+        }
+        for change in &planned.tool_changes {
+            changes
+                .expected
+                .entry(change.before_motion)
+                .or_default()
+                .push(change.tool);
+        }
+        changes
+    }
+
+    fn check(
+        &self,
+        actual_cursor: &Cursor,
+        expected_cursor: &Cursor,
+    ) -> Result<(), (Mismatch, Option<usize>)> {
+        let actual = if actual_cursor.fresh() {
+            self.actual
+                .get(&actual_cursor.index)
+                .map_or(&[][..], Vec::as_slice)
+        } else {
+            &[]
+        };
+        let expected = if expected_cursor.fresh() {
+            self.expected
+                .get(&expected_cursor.index)
+                .map_or(&[][..], Vec::as_slice)
+        } else {
+            &[]
+        };
+        let mismatch = actual
+            .iter()
+            .map(|(tool, _)| *tool)
+            .zip(expected.iter().copied())
+            .position(|(actual, expected)| actual != expected);
+        if mismatch.is_none() && actual.len() == expected.len() {
+            return Ok(());
+        }
+        let index = mismatch.unwrap_or_else(|| actual.len().min(expected.len()));
+        Err((
+            Mismatch::new(
+                "tool_change_mismatch",
+                "Posted and planned tool changes differ at this motion boundary.",
+            ),
+            actual.get(index).map(|(_, line)| *line),
+        ))
+    }
+}
+
+struct Pair<'a> {
+    actual: &'a Segment,
+    expected: &'a PlannedMotion,
+    next_actual: Option<&'a Segment>,
+    next_expected: Option<&'a PlannedMotion>,
+    planned_start: Xyz,
+    actual_progress: Progress,
+    expected_progress: Progress,
+}
+
+impl Pair<'_> {
+    fn check(&self, default_offset: &str, tol: &Tolerances) -> Result<Step, Mismatch> {
+        let actual = self.actual;
+        let expected = self.expected;
+        if !finite_point(expected.end)
+            || [expected.feed_mm_min, expected.rpm]
+                .into_iter()
+                .flatten()
+                .any(|value| !value.is_finite() || value < 0.0)
+        {
+            return Err(Mismatch::new(
+                "invalid_planned_motion",
+                "Planned coordinates, feed and RPM must be finite. Feed and RPM must be nonnegative.",
+            ));
+        }
+        let offset = expected.work_offset.as_deref().unwrap_or(default_offset);
+        if !actual.work_offset.eq_ignore_ascii_case(offset) {
+            return Err(Mismatch::new(
+                "work_offset_mismatch",
+                format!(
+                    "Posted work offset {} differs from planned {offset}.",
+                    actual.work_offset
+                ),
+            ));
+        }
+        if expected
+            .tool
+            .is_some_and(|tool| tool != actual.tool.unwrap_or(0))
+        {
+            return Err(Mismatch::new(
+                "tool_mismatch",
+                "Posted and planned tools differ.",
+            ));
+        }
+        let actual_rpm = match actual.spindle_direction {
+            SpindleDirection::Off => 0.0,
+            SpindleDirection::Cw | SpindleDirection::Ccw => actual.spindle_rpm,
+        };
+        if !within_percent(Some(actual_rpm), expected.rpm, tol.rpm_percent) {
+            return Err(Mismatch::new(
+                "rpm_mismatch",
+                "Posted and planned spindle speeds differ.",
+            ));
+        }
+        if !within_percent(actual.feed_mm_min, expected.feed_mm_min, tol.feed_percent) {
+            return Err(Mismatch::new(
+                "feed_mismatch",
+                "Posted and planned feeds differ.",
+            ));
+        }
+
+        let actual_kind = posted_kind(actual)?;
+        match (actual_kind, expected.kind) {
+            (PlannedKind::Rapid, PlannedKind::Rapid) => self.rapid(tol),
+            (PlannedKind::Feed, PlannedKind::Feed) => self.lines(tol.position_mm),
+            (PlannedKind::Arc, PlannedKind::Arc) => self.arcs(tol.position_mm),
+            (PlannedKind::Feed, PlannedKind::Arc) => {
+                let (arc, plane) = self.planned_arc()?;
+                let (advance, deviation) = match_chord(
+                    &arc,
+                    plane,
+                    arc_fraction(self.expected_progress),
+                    line_point(self.actual_progress, actual.start_work),
+                    actual.end_work,
+                    self.more_posted_feeds(),
+                    tol,
+                )?;
+                Ok(Step {
+                    actual: Advance::Finish,
+                    expected: advance,
+                    deviation,
+                })
+            }
+            (PlannedKind::Arc, PlannedKind::Feed) => {
+                let (arc, plane) = self.posted_arc()?;
+                let (advance, deviation) = match_chord(
+                    &arc,
+                    plane,
+                    arc_fraction(self.actual_progress),
+                    line_point(self.expected_progress, self.planned_start),
+                    expected.end,
+                    self.more_planned_feeds(),
+                    tol,
+                )?;
+                Ok(Step {
+                    actual: advance,
+                    expected: Advance::Finish,
+                    deviation,
+                })
+            }
+            _ => Err(Mismatch::new(
+                "motion_kind_mismatch",
+                "Posted and planned motion kinds differ.",
+            )),
+        }
+    }
+
+    fn rapid(&self, tol: &Tolerances) -> Result<Step, Mismatch> {
+        let actual = self.actual;
+        let start_error = check_start(actual.start_work, self.planned_start, tol.position_mm)?;
+        let deviation = distance(actual.end_work, self.expected.end);
+        if deviation > tol.position_mm {
+            return Err(Mismatch::position(
+                "end_position_mismatch",
+                "Posted rapid endpoint differs from the plan.",
+                deviation,
+            ));
+        }
+        if let Some(safe_z) = tol.safe_z_mm
+            && let Some(point) = below_safe_z(actual, safe_z)
+        {
+            return Err(Mismatch::new(
+                "rapid_below_safe_z",
+                format!(
+                    "Posted rapid reaches machine Z {:.6} mm below the safe Z of {safe_z:.6} mm.",
+                    point[2]
+                ),
+            ));
+        }
+        Ok(Step::finish(start_error.max(deviation)))
+    }
+
+    fn lines(&self, tolerance: f64) -> Result<Step, Mismatch> {
+        let actual_start = line_point(self.actual_progress, self.actual.start_work);
+        let expected_start = line_point(self.expected_progress, self.planned_start);
+        let start_error = check_start(actual_start, expected_start, tolerance)?;
+        let actual_end = self.actual.end_work;
+        let expected_end = self.expected.end;
+        let end_error = distance(actual_end, expected_end);
+        if (end_error > tolerance || self.more_posted_feeds())
+            && let Some((point, error)) =
+                interior_projection(actual_end, expected_start, expected_end, tolerance)
+        {
+            return Ok(Step {
+                actual: Advance::Finish,
+                expected: Advance::Continue(Progress::Line(point)),
+                deviation: start_error.max(error),
+            });
+        }
+        if (end_error > tolerance || self.more_planned_feeds())
+            && let Some((point, error)) =
+                interior_projection(expected_end, actual_start, actual_end, tolerance)
+        {
+            return Ok(Step {
+                actual: Advance::Continue(Progress::Line(point)),
+                expected: Advance::Finish,
+                deviation: start_error.max(error),
+            });
+        }
+        if end_error <= tolerance {
+            return Ok(Step::finish(start_error.max(end_error)));
+        }
+        Err(Mismatch::position(
+            "path_deviation",
+            "Posted feed leaves the planned line or travels in a different order.",
+            // Compare the first endpoint along the overlapping spans, so a
+            // harmless split does not inflate the reported deviation.
+            distance_to_span(actual_end, expected_start, expected_end)
+                .min(distance_to_span(expected_end, actual_start, actual_end))
+                .max(start_error),
+        ))
+    }
+
+    fn more_posted_feeds(&self) -> bool {
+        let Some(next) = self.next_actual.filter(|next| {
+            matches!(posted_kind(next), Ok(PlannedKind::Feed))
+                && next.work_offset == self.actual.work_offset
+                && next.tool == self.actual.tool
+        }) else {
+            return false;
+        };
+        closer_successor(
+            self.actual.end_work,
+            next.end_work,
+            self.expected.end,
+            self.next_expected
+                .filter(|motion| motion.kind == PlannedKind::Feed)
+                .map(|motion| motion.end),
+        )
+    }
+
+    fn more_planned_feeds(&self) -> bool {
+        let Some(next) = self.next_expected.filter(|next| {
+            next.kind == PlannedKind::Feed
+                && next.work_offset == self.expected.work_offset
+                && next.tool == self.expected.tool
+        }) else {
+            return false;
+        };
+        closer_successor(
+            self.expected.end,
+            next.end,
+            self.actual.end_work,
+            self.next_actual
+                .filter(|motion| matches!(posted_kind(motion), Ok(PlannedKind::Feed)))
+                .map(|motion| motion.end_work),
+        )
+    }
+
+    fn arcs(&self, tolerance: f64) -> Result<Step, Mismatch> {
+        if !matches!(self.actual_progress, Progress::Start)
+            || !matches!(self.expected_progress, Progress::Start)
+        {
+            return Err(Mismatch::new(
+                "arc_mismatch",
+                "The rest of a partially linearized arc must be represented by feed chords.",
+            ));
+        }
+        let Some(actual_spec) = &self.actual.arc else {
+            return Err(invalid_posted_arc());
+        };
+        let (actual, actual_plane) = self.posted_arc()?;
+        let (expected, expected_plane) = self.planned_arc()?;
+        if actual_plane != expected_plane
+            || actual.sweep.signum() != expected.sweep.signum()
+            || actual_spec.turns != self.expected.turns
+        {
+            return Err(Mismatch::new(
+                "arc_mismatch",
+                "Posted and planned arc planes, directions or turn counts differ.",
+            ));
+        }
+        let start_error = check_start(self.actual.start_work, self.planned_start, tolerance)?;
+        let end_error = distance(self.actual.end_work, self.expected.end);
+        let [u, v, w] = plane_axes(actual_spec.plane);
+        let center_error =
+            (actual.center[u] - expected.center[u]).hypot(actual.center[v] - expected.center[v]);
+        let radius_error = (actual.start_radius - expected.start_radius)
+            .abs()
+            .max((actual.end_radius - expected.end_radius).abs());
+        let start_angle_error =
+            (actual.start_angle - expected.start_angle + PI).rem_euclid(TAU) - PI;
+        let angle_error = start_angle_error
+            .abs()
+            .max((start_angle_error + actual.sweep - expected.sweep).abs())
+            .min(PI);
+        let angle_displacement = actual
+            .start_radius
+            .max(actual.end_radius)
+            .min(expected.start_radius.max(expected.end_radius))
+            * (2.0 * (angle_error / 2.0).sin());
+        let height_error = (self.actual.start_work[w] - self.planned_start[w])
+            .abs()
+            .max((self.actual.end_work[w] - self.expected.end[w]).abs());
+        let deviation = (center_error + radius_error + angle_displacement)
+            .hypot(height_error)
+            .max(start_error)
+            .max(end_error);
+        if deviation > tolerance {
+            return Err(Mismatch::position(
+                "arc_mismatch",
+                "Posted arc geometry differs from the plan.",
+                deviation,
+            ));
+        }
+        Ok(Step::finish(deviation))
+    }
+
+    fn posted_arc(&self) -> Result<(ArcPath, Plane), Mismatch> {
+        let actual = self.actual;
+        let spec = actual.arc.as_ref().ok_or_else(invalid_posted_arc)?;
+        ArcPath::new(
+            actual.start_work,
+            actual.end_work,
+            spec.center_work,
+            spec.plane,
+            actual.kind == SegmentKind::ArcCw,
+            spec.turns,
+        )
+        .map(|arc| (arc, spec.plane))
+        .ok_or_else(invalid_posted_arc)
+    }
+
+    fn planned_arc(&self) -> Result<(ArcPath, Plane), Mismatch> {
+        let arc = self.expected;
+        let (Some(center), Some(plane), Some(direction)) = (arc.center, arc.plane, arc.direction)
+        else {
+            return Err(Mismatch::new(
+                "invalid_planned_arc",
+                "A planned arc requires a center, plane and direction.",
+            ));
+        };
+        ArcPath::new(
+            self.planned_start,
+            arc.end,
+            center,
+            plane,
+            direction == ArcDirection::Cw,
+            arc.turns,
+        )
+        .map(|arc| (arc, plane))
+        .ok_or_else(|| Mismatch::new("invalid_planned_arc", "Planned arc geometry is invalid."))
+    }
+}
+
+fn posted_kind(segment: &Segment) -> Result<PlannedKind, Mismatch> {
+    match (segment.kind, segment.cycle_motion) {
+        (SegmentKind::Rapid, _) | (SegmentKind::CycleDerived, Some(CycleMotion::Rapid)) => {
+            Ok(PlannedKind::Rapid)
+        }
+        (SegmentKind::Feed, _) | (SegmentKind::CycleDerived, Some(CycleMotion::Feed)) => {
+            Ok(PlannedKind::Feed)
+        }
+        (SegmentKind::ArcCw | SegmentKind::ArcCcw, _) => Ok(PlannedKind::Arc),
+        _ => Err(Mismatch::new(
+            "invalid_interpreted_motion",
+            "Posted motion has no comparable geometry.",
+        )),
+    }
+}
+
+fn invalid_posted_arc() -> Mismatch {
+    Mismatch::new(
+        "invalid_interpreted_motion",
+        "Posted arc geometry is invalid.",
+    )
+}
+
+fn within_percent(actual: Option<f64>, expected: Option<f64>, percent: f64) -> bool {
+    expected.is_none_or(|expected| {
+        actual.is_some_and(|actual| {
+            actual == expected
+                || (expected > 0.0 && ((actual - expected) / expected).abs() <= percent / 100.0)
+        })
+    })
+}
+
+fn check_start(actual: Xyz, expected: Xyz, tolerance: f64) -> Result<f64, Mismatch> {
+    let deviation = distance(actual, expected);
+    if deviation <= tolerance {
+        return Ok(deviation);
+    }
+    Err(Mismatch::position(
+        "start_position_mismatch",
+        "Posted and planned motion starts differ.",
+        deviation,
+    ))
+}
+
+fn line_point(progress: Progress, start: Xyz) -> Xyz {
+    match progress {
+        Progress::Line(point) => point,
+        _ => start,
+    }
+}
+
+fn arc_fraction(progress: Progress) -> f64 {
+    match progress {
+        Progress::Arc(fraction) => fraction,
+        _ => 0.0,
+    }
+}
+
+fn closer_successor(end: Xyz, next: Xyz, target: Xyz, following_target: Option<Xyz>) -> bool {
+    let next_error = distance(next, target);
+    next_error < distance(end, target)
+        && following_target.is_none_or(|following| next_error < distance(next, following))
+}
+
+fn match_chord(
+    arc: &ArcPath,
+    plane: Plane,
+    start: f64,
+    line_start: Xyz,
+    line_end: Xyz,
+    closer_successor: bool,
+    tol: &Tolerances,
+) -> Result<(Advance, f64), Mismatch> {
+    let arc_start = arc.point(start);
+    let start_error = distance(arc_start, line_start);
+    if start == 0.0 && start_error > tol.position_mm {
+        return Err(Mismatch::position(
+            "start_position_mismatch",
+            "Linearized arc starts away from the planned start.",
+            start_error,
+        ));
+    }
+    let arc_end = arc.point(1.0);
+    let end_error = distance(arc_end, line_end);
+    let remaining_angle = (1.0 - start) * arc.sweep.abs();
+
+    // An adjacent chord that comes closer to the endpoint keeps dense
+    // sequences from finishing early. No chord can span over a half-turn.
+    const ANGULAR_ROUNDOFF: f64 = 1e-12;
+    let (end, advance) = if !closer_successor
+        && end_error <= tol.position_mm
+        && remaining_angle <= PI + ANGULAR_ROUNDOFF
+    {
+        (1.0, Advance::Finish)
+    } else {
+        let [u, v, _] = plane_axes(plane);
+        let end_angle = (line_end[v] - arc.center[v]).atan2(line_end[u] - arc.center[u]);
+        let current_angle = arc.start_angle + start * arc.sweep;
+        let delta = ((end_angle - current_angle) * arc.sweep.signum()).rem_euclid(TAU);
+        let end = start + delta / arc.sweep.abs();
+        if (end - 1.0).abs() * arc.sweep.abs() <= ANGULAR_ROUNDOFF {
+            return Err(Mismatch::position(
+                "end_position_mismatch",
+                "Linearized arc endpoint differs from the planned endpoint.",
+                end_error,
+            ));
+        }
+        if delta <= ANGULAR_ROUNDOFF || delta > PI + ANGULAR_ROUNDOFF || end >= 1.0 {
+            return Err(Mismatch::new(
+                "chord_order_mismatch",
+                "Linearized arc chords must advance in sweep order and reach the planned endpoint.",
+            ));
+        }
+        (end, Advance::Continue(Progress::Arc(end)))
+    };
+    let angle = arc.sweep.abs() * (end - start);
+    let radius = arc.start_radius.max(arc.end_radius);
+    let sagitta = radius * (2.0 * (angle / 4.0).sin().powi(2));
+    // The arc radius and helical coordinate interpolate with sweep angle.
+    // A varying radius adds a bounded term to the circular sagitta.
+    let radius_slope_error =
+        (arc.end_radius - arc.start_radius).abs() * (end - start) * (angle / 2.0).sin() / 2.0;
+    let deviation =
+        sagitta + radius_slope_error + start_error.max(distance(arc.point(end), line_end));
+    if deviation > tol.chord_mm {
+        return Err(Mismatch::position(
+            "chord_deviation",
+            "Linearized arc exceeds the configured chord tolerance.",
+            deviation,
+        ));
+    }
+    Ok((advance, deviation))
+}
+
+fn finite_point(point: Xyz) -> bool {
+    point.into_iter().all(f64::is_finite)
+}
+
+fn distance(a: Xyz, b: Xyz) -> f64 {
+    (a[0] - b[0])
+        .hypot(a[1] - b[1])
+        .hypot(a[2] - b[2])
+        .min(f64::MAX)
+}
+
+fn projection_fraction(point: Xyz, start: Xyz, end: Xyz) -> f64 {
+    let length = distance(start, end);
+    if length == 0.0 {
+        return 0.0;
+    }
+    (0..3)
+        .map(|axis| (point[axis] - start[axis]) / length * ((end[axis] - start[axis]) / length))
+        .sum()
+}
+
+fn interpolate(start: Xyz, end: Xyz, fraction: f64) -> Xyz {
+    std::array::from_fn(|axis| start[axis] + (end[axis] - start[axis]) * fraction)
+}
+
+fn interior_projection(point: Xyz, start: Xyz, end: Xyz, tolerance: f64) -> Option<(Xyz, f64)> {
+    let fraction = projection_fraction(point, start, end);
+    if !(0.0 < fraction && fraction < 1.0) {
+        return None;
+    }
+    let projection = interpolate(start, end, fraction);
+    let error = distance(point, projection);
+    (error <= tolerance).then_some((projection, error))
+}
+
+fn distance_to_span(point: Xyz, start: Xyz, end: Xyz) -> f64 {
+    let fraction = projection_fraction(point, start, end).clamp(0.0, 1.0);
+    distance(point, interpolate(start, end, fraction))
+}
+
+struct Step {
+    actual: Advance,
+    expected: Advance,
+    deviation: f64,
+}
+
+impl Step {
+    fn finish(deviation: f64) -> Self {
+        Self {
+            actual: Advance::Finish,
+            expected: Advance::Finish,
+            deviation,
+        }
+    }
+}
+
+struct Mismatch {
+    code: &'static str,
+    message: String,
+    deviation: Option<f64>,
+}
+
+impl Mismatch {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            deviation: None,
+        }
+    }
+
+    fn position(code: &'static str, message: &'static str, deviation: f64) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            deviation: Some(deviation),
+        }
+    }
+
+    fn at(self, actual: Option<&Segment>, planned_motion: Option<usize>) -> Divergence {
+        Divergence {
+            code: self.code.into(),
+            message: self.message,
+            line: actual.map(|segment| segment.line),
+            planned_motion,
+            xyz: actual.map(|segment| segment.end_work),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::{Arc, Event, PlannedToolChange};
+
+    fn segment(kind: SegmentKind, start: Xyz, end: Xyz) -> Segment {
+        Segment {
+            kind,
+            start_work: start,
+            end_work: end,
+            start_machine: start,
+            end_machine: end,
+            arc: None,
+            feed_mm_min: Some(100.0),
+            spindle_rpm: 6000.0,
+            spindle_direction: SpindleDirection::Cw,
+            tool: Some(3),
+            tool_length_offset: None,
+            work_offset: "G54".into(),
+            coolant: Default::default(),
+            line: 1,
+            cycle: None,
+            cycle_motion: None,
+            dwell_seconds: None,
+        }
+    }
+
+    fn motion(kind: PlannedKind, end: Xyz) -> PlannedMotion {
+        PlannedMotion {
+            kind,
+            end,
+            center: None,
+            plane: None,
+            direction: None,
+            turns: 1,
+            feed_mm_min: Some(100.0),
+            rpm: Some(6000.0),
+            tool: Some(3),
+            op_id: None,
+            work_offset: None,
+        }
+    }
+
+    fn lines(x: impl IntoIterator<Item = f64>) -> InterpretedProgram {
+        let mut start = [0.0; 3];
+        let segments = x
+            .into_iter()
+            .map(|x| {
+                let end = [x, 0.0, 0.0];
+                let line = segment(SegmentKind::Feed, start, end);
+                start = end;
+                line
+            })
+            .collect();
+        InterpretedProgram {
+            segments,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn matches_collinear_splits_and_merges_near_endpoints() {
+        for (posted, planned) in [
+            (&[4.0, 9.999, 10.0][..], &[10.0][..]),
+            (&[10.0][..], &[4.0, 9.999, 10.0][..]),
+        ] {
+            let actual = lines(posted.iter().copied());
+            let plan = PlannedProgram {
+                motions: planned
+                    .iter()
+                    .map(|&x| motion(PlannedKind::Feed, [x, 0.0, 0.0]))
+                    .collect(),
+                ..Default::default()
+            };
+            let result = compare(&actual, &plan, &Tolerances::default());
+            assert!(result.matches, "{result:?}");
+            assert!(result.max_deviation_mm < 1e-12);
+        }
+    }
+
+    #[test]
+    fn matches_a_helical_arc_and_its_linearization_in_both_directions() {
+        let start = [0.0, 0.0, 2.0];
+        let end = [2.0, -1.0, 0.0];
+        let center = [0.0; 3];
+        let plane = Plane::Zx;
+        let arc = ArcPath::new(start, end, center, plane, false, 1).unwrap();
+        let mut posted_arc = segment(SegmentKind::ArcCcw, start, end);
+        posted_arc.arc = Some(Arc {
+            center_work: center,
+            center_machine: center,
+            plane,
+            turns: 1,
+            sweep_radians: arc.sweep,
+        });
+        let mut from = start;
+        let mut posted_chords = Vec::new();
+        let mut planned_chords = Vec::new();
+        for fraction in (1..12).map(|i| f64::from(i) / 12.0).chain([0.999, 1.0]) {
+            let to = arc.point(fraction);
+            posted_chords.push(segment(SegmentKind::Feed, from, to));
+            planned_chords.push(motion(PlannedKind::Feed, to));
+            from = to;
+        }
+        let planned_arc = PlannedMotion {
+            center: Some(center),
+            plane: Some(plane),
+            direction: Some(ArcDirection::Ccw),
+            ..motion(PlannedKind::Arc, end)
+        };
+        for (segments, motions) in [
+            (posted_chords, vec![planned_arc.clone()]),
+            (vec![posted_arc.clone()], planned_chords),
+            (vec![posted_arc], vec![planned_arc.clone()]),
+        ] {
+            let actual = InterpretedProgram {
+                segments,
+                ..Default::default()
+            };
+            let plan = PlannedProgram {
+                motions,
+                ..Default::default()
+            };
+            let result = compare(&actual, &plan, &Tolerances::default());
+            assert!(result.matches, "{result:?}");
+            assert!(result.max_deviation_mm < 0.01);
+        }
+        let actual = InterpretedProgram {
+            segments: vec![segment(SegmentKind::Feed, start, end)],
+            ..Default::default()
+        };
+        let plan = PlannedProgram {
+            motions: vec![planned_arc],
+            ..Default::default()
+        };
+        let result = compare(&actual, &plan, &Tolerances::default());
+        assert_eq!(result.first_divergence.unwrap().code, "chord_deviation");
+        assert!((result.max_deviation_mm - (2.0 - 2.0_f64.sqrt())).abs() < 1e-12);
+    }
+
+    #[test]
+    fn does_not_accept_a_reversed_or_shortened_path() {
+        let actual = lines([0.25, 0.1, 1.0]);
+        let plan = PlannedProgram {
+            motions: vec![motion(PlannedKind::Feed, [1.0, 0.0, 0.0])],
+            ..Default::default()
+        };
+        let result = compare(&actual, &plan, &Tolerances::default());
+        assert_eq!(result.first_divergence.unwrap().code, "path_deviation");
+        let actual = lines([0.25]);
+        let result = compare(&actual, &plan, &Tolerances::default());
+        assert_eq!(
+            result.first_divergence.unwrap().code,
+            "missing_interpreted_motion"
+        );
+        assert_eq!(result.unmatched_planned, 1);
+    }
+
+    #[test]
+    fn lateral_rapid_respects_machine_safe_z() {
+        let mut rapid = segment(SegmentKind::Rapid, [0.0; 3], [1.0, 0.0, 0.0]);
+        rapid.start_machine[2] = -2.0;
+        rapid.end_machine[2] = -2.0;
+        let actual = InterpretedProgram {
+            segments: vec![rapid],
+            ..Default::default()
+        };
+        let mut plan = PlannedProgram {
+            motions: vec![motion(PlannedKind::Rapid, [1.0, 0.0, 0.0])],
+            ..Default::default()
+        };
+        let tol = Tolerances {
+            safe_z_mm: Some(0.0),
+            ..Default::default()
+        };
+        let result = compare(&actual, &plan, &tol);
+        assert_eq!(result.first_divergence.unwrap().code, "rapid_below_safe_z");
+        plan.start_work = Some([-1.0, 0.0, 0.0]);
+        let result = compare(&actual, &plan, &tol);
+        assert_eq!(
+            result.first_divergence.unwrap().code,
+            "start_position_mismatch"
+        );
+    }
+
+    #[test]
+    fn checks_tool_events_at_synchronized_boundaries_and_rebases_work_coordinates() {
+        let mut actual = lines([1.0, 2.0]);
+        let switch = segment(SegmentKind::Feed, [-8.0, 0.0, 0.0], [-7.0, 0.0, 0.0]);
+        actual.segments[1] = Segment {
+            start_machine: [2.0, 0.0, 0.0],
+            end_machine: [3.0, 0.0, 0.0],
+            work_offset: "G55".into(),
+            ..switch
+        };
+        actual.segments.insert(
+            1,
+            segment(SegmentKind::Feed, [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+        );
+        actual.events.push(Event {
+            kind: EventKind::ToolChange,
+            line: 4,
+            before_segment: 2,
+            tool: Some(3),
+            ..Default::default()
+        });
+        actual.events.push(Event {
+            kind: EventKind::ToolChange,
+            line: 8,
+            before_segment: 3,
+            tool: None,
+            ..Default::default()
+        });
+        let mut plan = PlannedProgram {
+            motions: vec![
+                motion(PlannedKind::Feed, [2.0, 0.0, 0.0]),
+                PlannedMotion {
+                    work_offset: Some("G55".into()),
+                    ..motion(PlannedKind::Feed, [-7.0, 0.0, 0.0])
+                },
+            ],
+            tool_changes: vec![
+                PlannedToolChange {
+                    before_motion: 1,
+                    tool: 3,
+                },
+                PlannedToolChange {
+                    before_motion: 2,
+                    tool: 0,
+                },
+            ],
+            ..Default::default()
+        };
+        let result = compare(&actual, &plan, &Tolerances::default());
+        assert!(result.matches, "{result:?}");
+        plan.tool_changes[0].before_motion = 0;
+        let result = compare(&actual, &plan, &Tolerances::default());
+        assert_eq!(
+            result.first_divergence.unwrap().code,
+            "tool_change_mismatch"
+        );
+    }
+
+    #[test]
+    fn records_matched_diverged_and_unvisited_operations() {
+        let mut actual = lines([1.0, 2.0, 3.0]);
+        actual.segments[1].spindle_direction = SpindleDirection::Off;
+        let plan = PlannedProgram {
+            motions: ["op-a", "op-b", "op-c"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, op_id)| PlannedMotion {
+                    op_id: Some(op_id.into()),
+                    ..motion(PlannedKind::Feed, [(i + 1) as f64, 0.0, 0.0])
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let result = compare(&actual, &plan, &Tolerances::default());
+        assert_eq!(result.first_divergence.unwrap().code, "rpm_mismatch");
+        assert_eq!(result.operations["op-a"], OperationStatus::Matched);
+        assert_eq!(result.operations["op-b"], OperationStatus::Diverged);
+        assert_eq!(result.operations["op-c"], OperationStatus::Unmatched);
+        assert_eq!(
+            (result.unmatched_planned, result.unmatched_interpreted),
+            (2, 2)
+        );
+    }
+}

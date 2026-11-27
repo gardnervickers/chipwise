@@ -1,0 +1,495 @@
+//! Machine-coordinate envelope and cutting-state checks.
+
+use crate::contract::{
+    Event, EventKind, Finding, InterpretedProgram, LIMITS_SCHEMA, Limits, Segment, SegmentKind,
+    Severity, SpindleDirection, Xyz,
+};
+use crate::geometry::{ArcPath, Bounds};
+
+// One nanometer of numerical slack in coordinate comparisons.
+const POSITION_EPSILON: f64 = 1e-6;
+
+/// Check interpreted motion and state changes and include interpreter diagnostics.
+/// Findings use physical program line numbers. Any `xyz` is in machine mm.
+pub fn check(program: &InterpretedProgram, limits: &Limits) -> Vec<Finding> {
+    let mut findings = program.diagnostics.clone();
+    if let Some(message) = validate_limits(limits) {
+        findings.push(Finding {
+            severity: Severity::Error,
+            code: "invalid_limits".into(),
+            line: None,
+            xyz: None,
+            message,
+        });
+    } else {
+        let mut events = program.events.iter().peekable();
+        let mut state = CheckState::default();
+        for index in 0..=program.segments.len() {
+            let segment = program.segments.get(index);
+            let point = segment
+                .map(|segment| segment.start_machine)
+                .or_else(|| program.segments.last().map(|segment| segment.end_machine));
+            while let Some(event) = events.next_if(|event| event.before_segment <= index) {
+                state.visit_event(event, limits, point, &mut findings);
+            }
+            if let Some(segment) = segment {
+                state.visit_segment(segment, limits, &mut findings);
+            }
+        }
+    }
+    if !program.program_ended {
+        findings.push(Finding {
+            severity: Severity::Error,
+            code: "no_program_end".into(),
+            line: None,
+            xyz: None,
+            message: "The program needs an explicit M2 or M30 end block.".into(),
+        });
+    }
+    findings
+}
+
+fn validate_limits(limits: &Limits) -> Option<String> {
+    if limits.schema != LIMITS_SCHEMA {
+        return Some(format!("Expected limits schema {LIMITS_SCHEMA}."));
+    }
+    if ![limits.travel_min, limits.travel_max]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .chain(limits.safe_z_mm)
+        .all(f64::is_finite)
+    {
+        return Some("Travel limits and safe Z must be finite.".into());
+    }
+    if let (Some(min), Some(max)) = (limits.travel_min, limits.travel_max)
+        && min.into_iter().zip(max).any(|(min, max)| min > max)
+    {
+        return Some("Travel minimum exceeds the maximum on an axis.".into());
+    }
+    if ![
+        limits.rpm_min,
+        limits.rpm_max,
+        limits.max_feed_mm_min,
+        limits.max_plunge_feed_mm_min,
+    ]
+    .into_iter()
+    .flatten()
+    .all(|value| value.is_finite() && value >= 0.0)
+    {
+        return Some("RPM and feed limits must be finite and nonnegative.".into());
+    }
+    if let (Some(min), Some(max)) = (limits.rpm_min, limits.rpm_max)
+        && min > max
+    {
+        return Some("Minimum RPM exceeds maximum RPM.".into());
+    }
+    None
+}
+
+#[derive(Default)]
+struct CheckState {
+    loaded_tool: Option<u32>,
+    tool_offset_stale: bool,
+    spindle: Option<(SpindleDirection, f64)>,
+}
+
+impl CheckState {
+    fn visit_event(
+        &mut self,
+        event: &Event,
+        limits: &Limits,
+        xyz: Option<Xyz>,
+        findings: &mut Vec<Finding>,
+    ) {
+        let mut report = |code: &str, message| {
+            findings.push(Finding {
+                severity: Severity::Error,
+                code: code.into(),
+                line: Some(event.line),
+                xyz,
+                message,
+            });
+        };
+        match event.kind {
+            EventKind::ToolChange => {
+                let tool = event.tool.filter(|&tool| tool != 0);
+                if self.loaded_tool != tool {
+                    self.tool_offset_stale = tool.is_some();
+                }
+                self.loaded_tool = tool;
+                if let Some(tool) = tool
+                    && let Some(message) = disallowed_tool(limits, tool)
+                {
+                    report("tool_not_allowed", message);
+                }
+            }
+            EventKind::ToolLengthOffsetChange => {
+                self.tool_offset_stale = event.tool_length_offset.is_none();
+            }
+            EventKind::SpindleChange => {
+                self.spindle = event.spindle_direction.zip(event.spindle_rpm);
+                if let Some((direction, rpm)) = self.spindle
+                    && let Some(message) = rpm_violation(limits, direction, rpm)
+                {
+                    report("rpm_out_of_range", message);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_segment(&self, segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>) {
+        let machine = segment.end_machine;
+        check_travel(segment, limits, findings);
+        let mut report = |severity: Severity, code: &str, xyz: Xyz, message: String| {
+            // Several motions of a single canned-cycle block can share a fault.
+            if !findings
+                .iter()
+                .rev()
+                .take_while(|finding| finding.line == Some(segment.line))
+                .any(|finding| finding.code == code)
+            {
+                findings.push(motion_finding(segment, severity, code, xyz, message));
+            }
+        };
+
+        let tool = segment.tool.filter(|&tool| tool != 0);
+        if let Some(tool) = tool
+            && Some(tool) != self.loaded_tool
+            && let Some(message) = disallowed_tool(limits, tool)
+        {
+            report(Severity::Error, "tool_not_allowed", machine, message);
+        }
+        if self.spindle != Some((segment.spindle_direction, segment.spindle_rpm))
+            && let Some(message) =
+                rpm_violation(limits, segment.spindle_direction, segment.spindle_rpm)
+        {
+            report(Severity::Error, "rpm_out_of_range", machine, message);
+        }
+        if segment.is_rapid()
+            && let Some(safe_z) = limits.safe_z_mm
+            && let Some(point) = below_safe_z(segment, safe_z)
+        {
+            report(
+                Severity::Error,
+                "rapid_below_safe_z_into_cut",
+                point,
+                format!(
+                    "Rapid reaches machine Z {:.6} mm below the safe Z of {safe_z:.6} mm.",
+                    point[2]
+                ),
+            );
+        }
+        if !segment.is_feed() {
+            return;
+        }
+
+        let feed = segment.feed_mm_min.unwrap_or(0.0);
+        if !feed.is_finite() || feed <= 0.0 {
+            report(
+                Severity::Error,
+                "feed_zero",
+                machine,
+                "Feed motion has no positive feed rate.".into(),
+            );
+        }
+        if let Some(max) = limits.max_feed_mm_min
+            && feed > max
+        {
+            report(
+                Severity::Error,
+                "feed_exceeds_max",
+                machine,
+                format!("Feed {feed:.6} mm/min exceeds the maximum of {max:.6} mm/min."),
+            );
+        }
+        if is_plunge(segment)
+            && let Some(max) = limits.max_plunge_feed_mm_min
+            && feed > max
+        {
+            report(
+                Severity::Error,
+                "plunge_feed_exceeds_max",
+                machine,
+                format!("Plunge feed {feed:.6} mm/min exceeds the maximum of {max:.6} mm/min."),
+            );
+        }
+        if segment.arc.is_none() && segment.start_machine == machine {
+            return;
+        }
+        if segment.spindle_direction == SpindleDirection::Off || segment.spindle_rpm <= 0.0 {
+            report(
+                Severity::Error,
+                "cut_with_spindle_off",
+                machine,
+                "Feed motion occurs with the spindle stopped.".into(),
+            );
+        }
+        if tool.is_none() {
+            report(
+                Severity::Error,
+                "cut_without_tool",
+                machine,
+                "Feed motion occurs without a loaded tool.".into(),
+            );
+        } else if self.tool_offset_stale || segment.tool_length_offset.is_none() {
+            report(
+                Severity::Warning,
+                "cut_before_tool_length_offset",
+                machine,
+                "Feed motion occurs before applying a length offset for the loaded tool.".into(),
+            );
+        }
+        if limits.require_coolant_while_cutting && !segment.coolant.mist && !segment.coolant.flood {
+            report(
+                Severity::Error,
+                "cut_without_coolant",
+                machine,
+                "Feed motion occurs with coolant off.".into(),
+            );
+        }
+    }
+}
+
+fn disallowed_tool(limits: &Limits, tool: u32) -> Option<String> {
+    limits
+        .allowed_tools
+        .as_ref()
+        .filter(|allowed| !allowed.contains(&tool))
+        .map(|_| format!("Loaded tool T{tool} is outside the allowed tools list."))
+}
+
+fn rpm_violation(limits: &Limits, direction: SpindleDirection, rpm: f64) -> Option<String> {
+    if direction == SpindleDirection::Off {
+        return None;
+    }
+    if let Some(min) = limits.rpm_min
+        && rpm < min
+    {
+        return Some(format!(
+            "Spindle speed {rpm:.6} RPM is below the minimum of {min:.6} RPM."
+        ));
+    }
+    if let Some(max) = limits.rpm_max
+        && rpm > max
+    {
+        return Some(format!(
+            "Spindle speed {rpm:.6} RPM exceeds the maximum of {max:.6} RPM."
+        ));
+    }
+    None
+}
+
+fn motion_finding(
+    segment: &Segment,
+    severity: Severity,
+    code: &str,
+    xyz: Xyz,
+    message: String,
+) -> Finding {
+    Finding {
+        severity,
+        code: code.into(),
+        line: Some(segment.line),
+        xyz: Some(xyz),
+        message,
+    }
+}
+
+fn is_plunge(segment: &Segment) -> bool {
+    let start = segment.start_machine;
+    let end = segment.end_machine;
+    segment.arc.is_none()
+        && (end[0] - start[0]).abs() <= POSITION_EPSILON
+        && (end[1] - start[1]).abs() <= POSITION_EPSILON
+        && end[2] < start[2] - POSITION_EPSILON
+}
+
+pub(crate) fn below_safe_z(segment: &Segment, safe_z: f64) -> Option<Xyz> {
+    let start = segment.start_machine;
+    let end = segment.end_machine;
+    let low = if start[2] <= end[2] { start } else { end };
+    let lateral = (end[0] - start[0]).abs() > POSITION_EPSILON
+        || (end[1] - start[1]).abs() > POSITION_EPSILON;
+    let straight_approach = segment.cycle.is_none() && end[2] < start[2] - POSITION_EPSILON;
+    (low[2] < safe_z - POSITION_EPSILON && (lateral || straight_approach)).then_some(low)
+}
+
+fn check_travel(segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>) {
+    if limits.travel_min.is_none() && limits.travel_max.is_none() {
+        return;
+    }
+    let start = segment.start_machine;
+    let end = segment.end_machine;
+    let bounds = if let Some(arc) = &segment.arc {
+        let Some(path) = ArcPath::new(
+            start,
+            end,
+            arc.center_machine,
+            arc.plane,
+            segment.kind == SegmentKind::ArcCw,
+            arc.turns,
+        ) else {
+            findings.push(motion_finding(
+                segment,
+                Severity::Error,
+                "invalid_arc",
+                end,
+                "Cannot determine the machine-coordinate arc extent.".into(),
+            ));
+            return;
+        };
+        path.bounds()
+    } else {
+        Bounds::new(start, end)
+    };
+    for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+        let min_point = bounds.min[axis];
+        let max_point = bounds.max[axis];
+        if let Some(min) = limits.travel_min.map(|min| min[axis])
+            && min_point[axis] < min - POSITION_EPSILON
+        {
+            findings.push(motion_finding(
+                segment,
+                Severity::Error,
+                "travel_exceeded",
+                min_point,
+                format!(
+                    "Machine {name} reaches {:.6} mm below the travel minimum of {min:.6} mm.",
+                    min_point[axis]
+                ),
+            ));
+        }
+        if let Some(max) = limits.travel_max.map(|max| max[axis])
+            && max_point[axis] > max + POSITION_EPSILON
+        {
+            findings.push(motion_finding(
+                segment,
+                Severity::Error,
+                "travel_exceeded",
+                max_point,
+                format!(
+                    "Machine {name} reaches {:.6} mm above the travel maximum of {max:.6} mm.",
+                    max_point[axis]
+                ),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::{Arc, Coolant, Plane, ToolLengthOffset};
+    use std::f64::consts::PI;
+
+    fn segment(kind: SegmentKind, start: Xyz, end: Xyz, line: usize) -> Segment {
+        Segment {
+            kind,
+            start_work: start,
+            end_work: end,
+            start_machine: start,
+            end_machine: end,
+            arc: None,
+            feed_mm_min: Some(100.0),
+            spindle_rpm: 1200.0,
+            spindle_direction: SpindleDirection::Cw,
+            tool: Some(8),
+            tool_length_offset: Some(ToolLengthOffset {
+                h: 42,
+                length_mm: 51.0,
+            }),
+            work_offset: "G54".into(),
+            coolant: Coolant::default(),
+            line,
+            cycle: None,
+            cycle_motion: None,
+            dwell_seconds: None,
+        }
+    }
+
+    #[test]
+    fn travel_finding_has_a_witness_on_the_arc() {
+        let mut arc = segment(SegmentKind::ArcCcw, [5.0, 0.0, 0.0], [-5.0, 0.0, -2.0], 7);
+        arc.arc = Some(Arc {
+            center_work: [0.0; 3],
+            center_machine: [0.0; 3],
+            plane: Plane::Xy,
+            turns: 1,
+            sweep_radians: PI,
+        });
+        let program = InterpretedProgram {
+            segments: vec![arc],
+            program_ended: true,
+            ..Default::default()
+        };
+        let limits = Limits {
+            travel_max: Some([6.0, 4.0, 1.0]),
+            ..Default::default()
+        };
+        let findings = check(&program, &limits);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            (findings[0].line, findings[0].code.as_str()),
+            (Some(7), "travel_exceeded")
+        );
+        let [x, y, z] = findings[0].xyz.unwrap();
+        assert!(x.abs() < 1e-10);
+        assert_eq!([y, z], [5.0, -1.0]);
+    }
+
+    #[test]
+    fn rapid_clearance_allows_a_pure_retract() {
+        let program = InterpretedProgram {
+            segments: vec![
+                segment(SegmentKind::Rapid, [0.0; 3], [0.0, 0.0, 5.0], 2),
+                segment(SegmentKind::Rapid, [0.0, 0.0, 5.0], [1.0, 0.0, 0.0], 3),
+            ],
+            program_ended: true,
+            ..Default::default()
+        };
+        let limits = Limits {
+            safe_z_mm: Some(1.0),
+            ..Default::default()
+        };
+        let findings = check(&program, &limits);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            (findings[0].line, findings[0].code.as_str()),
+            (Some(3), "rapid_below_safe_z_into_cut")
+        );
+    }
+
+    #[test]
+    fn loaded_tool_requires_a_fresh_offset_after_tool_change() {
+        let feed = segment(SegmentKind::Feed, [0.0, 0.0, 2.0], [0.0; 3], 3);
+        let later = segment(SegmentKind::Feed, [0.0; 3], [1.0, 0.0, 0.0], 5);
+        let program = InterpretedProgram {
+            events: vec![
+                Event {
+                    kind: EventKind::ToolChange,
+                    tool: Some(8),
+                    line: 2,
+                    ..Default::default()
+                },
+                Event {
+                    kind: EventKind::ToolLengthOffsetChange,
+                    line: 4,
+                    before_segment: 1,
+                    tool_length_offset: later.tool_length_offset,
+                    ..Default::default()
+                },
+            ],
+            segments: vec![feed, later],
+            program_ended: true,
+            ..Default::default()
+        };
+        let findings = check(&program, &Limits::default());
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            (findings[0].line, findings[0].code.as_str()),
+            (Some(3), "cut_before_tool_length_offset")
+        );
+    }
+}

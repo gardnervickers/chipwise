@@ -1,0 +1,500 @@
+//! Versioned JSON types shared by the library and CLI.
+
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::collections::BTreeMap;
+
+pub const REPORT_SCHEMA: &str = "chipwise.gcode-report/1";
+pub const PLANNED_SCHEMA: &str = "chipwise.planned-motions/1";
+pub const LIMITS_SCHEMA: &str = "chipwise.machine-limits/1";
+pub const MACHINE_SCHEMA: &str = "chipwise.machine-config/1";
+pub const TOLERANCES_SCHEMA: &str = "chipwise.gcode-tolerances/1";
+
+pub type Xyz = [f64; 3];
+
+macro_rules! schema_field {
+    ($read:ident, $schema:ident) => {
+        fn $read<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+            let supplied = String::deserialize(deserializer)?;
+            if supplied == $schema {
+                Ok(supplied)
+            } else {
+                Err(de::Error::custom(format!(
+                    "expected schema {}, got {supplied}",
+                    $schema
+                )))
+            }
+        }
+    };
+}
+
+schema_field!(machine_schema, MACHINE_SCHEMA);
+schema_field!(limits_schema, LIMITS_SCHEMA);
+schema_field!(planned_schema, PLANNED_SCHEMA);
+schema_field!(report_schema, REPORT_SCHEMA);
+schema_field!(tolerances_schema, TOLERANCES_SCHEMA);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MachineConfig {
+    #[serde(deserialize_with = "machine_schema")]
+    pub schema: String,
+    pub work_offsets: BTreeMap<String, Xyz>,
+    pub tools: BTreeMap<u32, Tool>,
+    pub g28: Xyz,
+    pub g30: Xyz,
+    pub rapid_rate_mm_min: f64,
+    pub block_delete: bool,
+    pub initial_machine_xyz: Xyz,
+}
+
+impl Default for MachineConfig {
+    fn default() -> Self {
+        Self {
+            schema: MACHINE_SCHEMA.into(),
+            work_offsets: BTreeMap::new(),
+            tools: BTreeMap::new(),
+            g28: [0.0; 3],
+            g30: [0.0; 3],
+            rapid_rate_mm_min: 3000.0,
+            block_delete: false,
+            initial_machine_xyz: [0.0; 3],
+        }
+    }
+}
+
+impl MachineConfig {
+    pub(crate) fn validation_error(&self) -> Option<String> {
+        if self.schema != MACHINE_SCHEMA {
+            return Some(format!("Expected machine schema {MACHINE_SCHEMA}."));
+        }
+        if !self.rapid_rate_mm_min.is_finite() || self.rapid_rate_mm_min <= 0.0 {
+            return Some("Machine rapid rate must be finite and positive.".into());
+        }
+        let coordinates =
+            self.work_offsets
+                .values()
+                .chain([&self.g28, &self.g30, &self.initial_machine_xyz]);
+        if !coordinates
+            .flatten()
+            .all(|coordinate| coordinate.is_finite())
+        {
+            return Some("Machine positions and work offsets must be finite.".into());
+        }
+        for name in self.work_offsets.keys() {
+            if !matches!(
+                name.as_str(),
+                "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3"
+            ) {
+                return Some(format!("{name} is not a supported work offset."));
+            }
+        }
+        for (number, tool) in &self.tools {
+            if !tool.length_mm.is_finite()
+                || !tool.diameter_mm.is_finite()
+                || tool.diameter_mm < 0.0
+            {
+                return Some(format!(
+                    "Tool {number} needs a finite length and nonnegative diameter."
+                ));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    pub length_mm: f64,
+    pub diameter_mm: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    #[serde(deserialize_with = "limits_schema")]
+    pub schema: String,
+    pub travel_min: Option<Xyz>,
+    pub travel_max: Option<Xyz>,
+    pub rpm_min: Option<f64>,
+    pub rpm_max: Option<f64>,
+    pub max_feed_mm_min: Option<f64>,
+    pub max_plunge_feed_mm_min: Option<f64>,
+    pub allowed_tools: Option<Vec<u32>>,
+    pub require_coolant_while_cutting: bool,
+    pub safe_z_mm: Option<f64>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            schema: LIMITS_SCHEMA.into(),
+            travel_min: None,
+            travel_max: None,
+            rpm_min: None,
+            rpm_max: None,
+            max_feed_mm_min: None,
+            max_plunge_feed_mm_min: None,
+            allowed_tools: None,
+            require_coolant_while_cutting: false,
+            safe_z_mm: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tolerances {
+    #[serde(deserialize_with = "tolerances_schema")]
+    pub schema: String,
+    pub position_mm: f64,
+    pub chord_mm: f64,
+    pub feed_percent: f64,
+    pub rpm_percent: f64,
+    pub safe_z_mm: Option<f64>,
+}
+
+impl Default for Tolerances {
+    fn default() -> Self {
+        Self {
+            schema: TOLERANCES_SCHEMA.into(),
+            position_mm: 0.01,
+            chord_mm: 0.05,
+            feed_percent: 1.0,
+            rpm_percent: 1.0,
+            safe_z_mm: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InterpretedProgram {
+    pub segments: Vec<Segment>,
+    pub events: Vec<Event>,
+    pub diagnostics: Vec<Finding>,
+    pub totals: Totals,
+    pub program_ended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub kind: SegmentKind,
+    pub start_work: Xyz,
+    pub end_work: Xyz,
+    pub start_machine: Xyz,
+    pub end_machine: Xyz,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc: Option<Arc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed_mm_min: Option<f64>,
+    pub spindle_rpm: f64,
+    pub spindle_direction: SpindleDirection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_length_offset: Option<ToolLengthOffset>,
+    pub work_offset: String,
+    pub coolant: Coolant,
+    pub line: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_motion: Option<CycleMotion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwell_seconds: Option<f64>,
+}
+
+impl Segment {
+    pub fn is_rapid(&self) -> bool {
+        self.kind == SegmentKind::Rapid || self.cycle_motion == Some(CycleMotion::Rapid)
+    }
+
+    pub fn is_feed(&self) -> bool {
+        matches!(
+            self.kind,
+            SegmentKind::Feed | SegmentKind::ArcCw | SegmentKind::ArcCcw
+        ) || self.cycle_motion == Some(CycleMotion::Feed)
+    }
+
+    pub fn is_dwell(&self) -> bool {
+        self.kind == SegmentKind::Dwell || self.cycle_motion == Some(CycleMotion::Dwell)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentKind {
+    Rapid,
+    Feed,
+    ArcCw,
+    ArcCcw,
+    Dwell,
+    #[serde(rename = "cycle-derived")]
+    CycleDerived,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CycleMotion {
+    Rapid,
+    Feed,
+    Dwell,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Arc {
+    pub center_work: Xyz,
+    pub center_machine: Xyz,
+    pub plane: Plane,
+    pub turns: u32,
+    pub sweep_radians: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Plane {
+    Xy,
+    Zx,
+    Yz,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArcDirection {
+    Cw,
+    Ccw,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpindleDirection {
+    #[default]
+    Off,
+    Cw,
+    Ccw,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coolant {
+    pub mist: bool,
+    pub flood: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ToolLengthOffset {
+    pub h: u32,
+    pub length_mm: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub kind: EventKind,
+    pub line: usize,
+    pub before_segment: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spindle_rpm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spindle_direction: Option<SpindleDirection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coolant: Option<Coolant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_offset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_length_offset: Option<ToolLengthOffset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_tolerance_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub naive_cam_tolerance_mm: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    #[default]
+    Message,
+    ToolChange,
+    SpindleChange,
+    CoolantChange,
+    WorkOffsetChange,
+    ToolLengthOffsetChange,
+    ProgramStop,
+    ProgramEnd,
+    PathControl,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Totals {
+    pub by_tool: Vec<ToolTotals>,
+    pub estimated_seconds: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolTotals {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<u32>,
+    pub rapid_mm: f64,
+    pub feed_mm: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    pub severity: Severity,
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xyz: Option<Xyz>,
+    pub message: String,
+}
+
+fn default_work_offset() -> String {
+    "G54".into()
+}
+
+fn one_turn() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedProgram {
+    #[serde(deserialize_with = "planned_schema")]
+    pub schema: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_work: Option<Xyz>,
+    #[serde(default = "default_work_offset")]
+    pub work_offset: String,
+    pub motions: Vec<PlannedMotion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_changes: Vec<PlannedToolChange>,
+}
+
+impl Default for PlannedProgram {
+    fn default() -> Self {
+        Self {
+            schema: PLANNED_SCHEMA.into(),
+            start_work: None,
+            work_offset: default_work_offset(),
+            motions: Vec::new(),
+            tool_changes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedMotion {
+    pub kind: PlannedKind,
+    pub end: Xyz,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center: Option<Xyz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plane: Option<Plane>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<ArcDirection>,
+    #[serde(default = "one_turn")]
+    pub turns: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed_mm_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub op_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_offset: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlannedKind {
+    Rapid,
+    Feed,
+    Arc,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedToolChange {
+    pub before_motion: usize,
+    pub tool: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Comparison {
+    pub matches: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_divergence: Option<Divergence>,
+    pub max_deviation_mm: f64,
+    pub unmatched_planned: usize,
+    pub unmatched_interpreted: usize,
+    pub operations: BTreeMap<String, OperationStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Divergence {
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_motion: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xyz: Option<Xyz>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationStatus {
+    Matched,
+    Diverged,
+    Unmatched,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    #[serde(deserialize_with = "report_schema")]
+    pub schema: String,
+    pub program: InterpretedProgram,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub findings: Option<Vec<Finding>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<Comparison>,
+}
+
+impl Report {
+    pub fn new(program: InterpretedProgram) -> Self {
+        Self {
+            schema: REPORT_SCHEMA.into(),
+            program,
+            findings: None,
+            comparison: None,
+        }
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.findings
+            .as_deref()
+            .unwrap_or(&self.program.diagnostics)
+            .iter()
+            .any(|finding| finding.severity == Severity::Error)
+            || self
+                .comparison
+                .as_ref()
+                .is_some_and(|result| !result.matches)
+    }
+}
