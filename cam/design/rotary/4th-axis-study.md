@@ -249,4 +249,6 @@ Proceed with the synthetic indexed shaft while hardware details are open. The de
 - **Feeds (§7):** a small harmonic-drive table has limited rated torque and torsional stiffness. Indexed cuts far from the axis put tangential cutting force × radius onto the drive. Without a torque rating, the feeds engine should report this moment and let a configured limit cap engagement.
 - **Rates (§6, §7):** 10 800 deg/min caps inverse-time feeds. At r = 25 mm that is about 4 700 mm/min of surface travel, so the cap rarely binds for cutting but does for rapids, and acceleration matters for short wrapped segments.
 
-**Still open:** whether the table's axis is parallel to X (the `trivkins` A convention) or Y as mounted; which way the part turns for positive A, given the negative `STEP_SCALE`; how the centreline is located after remounting; the table's model, swing and rated torque; vise dimensions; and the first test part and its tolerances.
+**Axis:** the table's axis is parallel to X as mounted (Gardner, 2026-11-27), matching the `trivkins` A convention and the study's first-mount assumption.
+
+**Still open:** which way the part turns for positive A, given the negative `STEP_SCALE`; how the centreline is located after remounting; the table's model, swing and rated torque; vise dimensions; and the first test part and its tolerances.
