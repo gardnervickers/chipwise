@@ -29,12 +29,9 @@ TOOLS TO LOAD  (diameter, flute length and stickout in mm)
   [ ]  T5    Spot drill 90 deg              D6.0       -     >= 20.0  ER20 collet       1: 6 | 2: 4
   [ ]  T6    Twist drill HSS-Co (M5 tap     D4.2    43.0     >= 20.0  Drill chuck       1: 7
              drill)
-          NOTE Long reach, L/D 4.8.
   [ ]  T7    Twist drill HSS-Co             D5.5    57.0     >= 24.0  Drill chuck       2: 5
-          NOTE Long reach, L/D 4.4.
   [ ]  T8    Tap M5 x 0.8, spiral point     D5.0       -     >= 22.0  Tap holder,       1: 8
                                                                       rigid
-          NOTE Long reach, L/D 4.4.
   [ ]  T9    Chamfer mill 90 deg            D6.0       -     >= 18.0  ER20 collet       1: 10 | 2: 6
   "Used in" lists setup: operation numbers. G43 H = tool number.
 
