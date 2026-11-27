@@ -1,6 +1,6 @@
 # Chipwise
 
-Chipwise provides a native Rust feeds-and-speeds backend and Fusion CAM add-ins. Keep browser CAM, STEP planning, GPU simulation and standalone post development outside the active scope unless explicitly requested. Historical source is preserved in the main checkpoints named in README.md.
+Chipwise provides a native Rust feeds-and-speeds backend, Fusion CAM add-ins and the native STEP-to-CAM app under `cam/`. The STEP app serves a local web workbench and uses pluggable posts. GPU simulation and browser/WASM CAM remain outside the active scope unless explicitly requested. Historical source is preserved in the main checkpoints named in README.md.
 
 ## Development
 

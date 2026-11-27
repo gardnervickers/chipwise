@@ -1,0 +1,7 @@
+name: generic-vmc-linuxcnc
+description: Generic three-axis LinuxCNC mill with a modeled 2.2 kW spindle.
+min_rpm: 300
+max_rpm: 24000
+peak_torque_rpm: 6000
+max_feed_mm_min: 5000
+spindle_power_kw: 2.2

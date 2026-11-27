@@ -8,22 +8,48 @@ Machine-aware feeds and speeds for Fusion CAM, backed by a native Rust calculato
 - `fusion_addins/MymillRecipeGenerator/`: recipe preview and explicit operation updates.
 - `docs/feeds/` and `tests/`: calculation contracts and source/headless validation with frozen offline fixtures.
 
-The active project focuses on feeds and speeds and the Fusion plugin. Browser CAM, STEP planning, GPU prototypes and standalone post development are preserved in Git history.
+- `cam/`: the native STEP-to-CAM app's web workbench, samples, tools and dependency pins.
+- `crates/chipwise-cam/`, `crates/chipwise-post/`, and `crates/chipwise-cam-server/`: STEP planning, checked posts, and the local server and CLI.
+
+The active project includes feeds and speeds, the Fusion add-ins and native STEP-to-CAM under `cam/`. The earlier browser/WASM CAM and GPU prototypes are preserved in Git history.
+
+## Local STEP CAM
+
+Build on Linux with Python 3.12+, a current stable Rust toolchain (cargo and rustc), Git, the system linker and network access. The dependency bootstrap verifies pinned archives or Git trees and applies the native CAM patches. The workbench and its three.js dependency are embedded in the binary.
+
+```sh
+python3 cam/scripts/fetch_camlib.py
+cargo build --release -p chipwise-cam-server
+target/release/chipwise-cam serve --port 8790 --workspace ./jobs
+```
+
+Open `http://127.0.0.1:8790`, or add `--open` on a desktop. Upload a STEP and review the job's stock, tools, calculated cutting data, operation outcomes and simulation before exporting. The CLI uses the same job file.
+
+```sh
+echo '{}' > bracket.job.json
+target/release/chipwise-cam plan cam/samples/bracket.step --job bracket.job.json --out bracket-plan.json
+target/release/chipwise-cam post cam/samples/bracket.step --job bracket.job.json --post linuxcnc --out bracket.ngc
+```
+
+The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Posting multiple setups requires an existing output directory. See the [API and job model](cam/API.md) and the [postprocessor extension guide](crates/chipwise-post/README.md).
+
+The pinned `specify-core` runs in process with its CLI disabled. Its upstream geometry kernel scales lengths to millimetres. The carried unit qualification patches require explicit supported, uniform STEP units before geometry import so omitted or conflicting units cannot silently be interpreted as millimetres.
 
 ## Development
 
-Use the project Nix shell:
+Use the project Nix shell. Standalone Cargo commands in a fresh checkout require the native CAM source bootstrap.
 
 ```sh
 nix develop -c scripts/check.sh
 # Focused checks:
+python3 cam/scripts/fetch_camlib.py
 nix develop -c cargo build --locked --release -p chipwise-feeds --bin chipwise-feeds-native
 nix develop -c python -m pytest -q
 nix develop -c node --test tests/dashboard_*.test.cjs
 nix run .#chipwise-agent -- list-profiles
 ```
 
-The full check command builds the native executable, runs Rust, Python/Fusion and embedded palette tests, checks the frozen feeds fixtures, and builds/verifies the Python distribution inputs. The reviewer runs it once on a frozen candidate; workers use focused checks. The Fusion palette's HTML/JavaScript stays part of the add-in.
+The full check command prepares the pinned CAM dependencies, builds the native calculator, runs Rust, Python/Fusion and embedded palette tests, checks the frozen feeds fixtures, and builds/verifies the Python distribution inputs. The reviewer runs it once on a frozen candidate; workers use focused checks. The Fusion palette's HTML/JavaScript stays part of the add-in.
 
 Source/headless checks do not establish live Fusion Apply/Cancel behavior, toolpath acceptance or physical machining validation.
 

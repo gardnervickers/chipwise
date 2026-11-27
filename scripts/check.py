@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and check the native feeds backend and Fusion adapters."""
+"""Build and check Chipwise through its native and Fusion entry points."""
 from pathlib import Path
 import subprocess
 import tarfile
@@ -26,7 +26,12 @@ def check_distributions():
                 "crates/chipwise-feeds/src/bin/chipwise-feeds-native.rs",
                 "mymill_feeds/native_backend.py", "mymill_feeds/native_calculations.py",
                 "fusion_addins/MymillCuttingData/dashboard.js",
-                "scripts/install_fusion_addins.py"}
+                "scripts/install_fusion_addins.py",
+                "cam/scripts/fetch_camlib.py", "cam/upstream-sources.json",
+                "cam/web/index.html", "cam/web/vendor/three.module.js",
+                "cam/tools/default-library.json",
+                "crates/chipwise-cam/Cargo.toml", "crates/chipwise-post/Cargo.toml",
+                "crates/chipwise-cam-server/Cargo.toml"}
     required.update(str(path.relative_to(ROOT)) for path in
                     (ROOT / "crates/chipwise-feeds/src").rglob("*") if path.is_file())
     missing = required - names
@@ -38,11 +43,12 @@ def check_distributions():
         parts = Path(name).parts
         if ("runtime.json" in parts or ".mymill-feeds-session.yaml" in parts
                 or "archive" in parts or "stepcam" in parts
-                or "target" in parts or ".cache" in parts):
+                or "target" in parts or ".cache" in parts or parts[:2] == ("cam", "vendor")):
             raise SystemExit(f"Distribution contains excluded runtime/archive content: {name}")
 
 
 def main():
+    run("python", "cam/scripts/fetch_camlib.py")
     run("cargo", "build", "--locked", "--release", "-p", "chipwise-feeds",
         "--bin", "chipwise-feeds-native")
     run("cargo", "test", "--workspace", "--locked", "--release")

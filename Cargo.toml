@@ -1,6 +1,12 @@
 [workspace]
 # The Python source distribution ships a subset of these crates.
 members = ["crates/chipwise-*"]
+exclude = [
+    "cam/vendor/camlib",
+    "cam/vendor/specify-core",
+    "cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd",
+    "cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd/crates/haecceity",
+]
 resolver = "3"
 
 [workspace.dependencies]

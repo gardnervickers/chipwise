@@ -1,0 +1,735 @@
+//! Native LinuxCNC post. The word set and radius tolerance follow camlib's
+//! LinuxCNC dialect. The formatted motion blocks go through camlib's decoder.
+
+use crate::{
+    Machine, PostChecks, PostCoolant, PostError, PostOptions, PostedProgram, Postprocessor,
+    Program, ToolChangePolicy, WorkOffset,
+};
+use camlib::{
+    motion::{Bounds3, Coolant, Curve, Event, Motion, MoveKind, Plane, SpindleDirection, Vec3},
+    post_decode::{Config, Decoder, Rule, format_words},
+    post_rounding::{RadiusTolerance, circular_words},
+};
+use serde_json::{Value, json};
+
+const GEOMETRY_TOLERANCE: f64 = 1e-5;
+const CHORD_TOLERANCE: f64 = 0.0025;
+const RADIUS_TOLERANCE: RadiusTolerance = RadiusTolerance {
+    absolute_mm: 0.00127,
+    relative: 0.001,
+};
+
+pub struct LinuxCnc;
+
+impl Postprocessor for LinuxCnc {
+    fn id(&self) -> &'static str {
+        "linuxcnc"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "LinuxCNC"
+    }
+
+    fn file_extension(&self) -> &'static str {
+        "ngc"
+    }
+
+    fn options_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "program_number": {"type":"integer", "minimum":1, "maximum":u32::MAX, "title":"Program number"},
+                "program_name": {"type":"string", "minLength":1, "maxLength":100, "title":"Program name"},
+                "work_offset": {"type":"string", "enum":WorkOffset::CODES, "title":"Work offset"},
+                "coolant": {"type":"string", "enum":["flood","mist","air","off"], "title":"Coolant"},
+                "air_output": {"type":"integer", "minimum":0, "maximum":63, "title":"Air digital output"},
+                "air_via_m7": {"type":"boolean", "default":false, "title":"Use M7 for air"},
+                "safe_z_mm": {"type":"number", "minimum":-1e6, "maximum":1e6, "title":"Safe Z in work coordinates (mm)"},
+                "retract_mm": {"type":"number", "minimum":0, "maximum":1e6, "title":"Retract above stock (mm)"},
+                "tool_change_policy": {"type":"string", "enum":["machine","preloaded"],"default":"machine","title":"Tool change policy"},
+                "units": {"type":"string", "enum":["mm"], "default":"mm", "title":"Units"},
+                "line_numbers": {"type":"boolean", "default":false, "title":"Line numbers"},
+                "comments": {"type":"boolean", "default":true, "title":"Comments"}
+            },
+            "allOf": [
+                {"not":{"required":["air_output","air_via_m7"], "properties":{"air_via_m7":{"const":true}}}},
+                {"if":{"required":["coolant"], "properties":{"coolant":{"const":"air"}}},
+                 "then":{"oneOf":[
+                    {"required":["air_output"]},
+                    {"required":["air_via_m7"], "properties":{"air_via_m7":{"const":true}}}
+                 ]}}
+            ]
+        })
+    }
+
+    fn post(&self, program: &Program, options: &PostOptions) -> Result<PostedProgram, PostError> {
+        let mut post = Post::new(&program.machine, options, program.initial_position_mm)?;
+        let mut previous_operation = None;
+        for event in &program.events {
+            let operation = match event {
+                Event::Motion { motion } => Some(motion.operation.as_str()),
+                _ => None,
+            };
+            if let Some(id) = operation {
+                if previous_operation != Some(id) {
+                    post.comment(&format!("Operation {id}"));
+                    previous_operation = Some(id);
+                }
+            }
+            post.event(event).map_err(|message| PostError {
+                operation: operation.map(str::to_owned),
+                message,
+            })?;
+        }
+        post.finish().map_err(PostError::from)
+    }
+}
+
+fn distance(a: Vec3, b: Vec3) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+}
+
+fn finite_pose(position: Vec3) -> bool {
+    position.iter().all(|n| n.is_finite() && n.abs() <= 1e6)
+}
+
+struct Post<'a> {
+    machine: &'a Machine,
+    options: &'a PostOptions,
+    decoder: Decoder,
+    lines: Vec<String>,
+    position: Vec3,
+    plane: Plane,
+    spindle_on: bool,
+    coolant: PostCoolant,
+    air_control: Option<AirControl>,
+    source_offset: Option<WorkOffset>,
+    active_tool: Option<(String, u32, u32)>,
+    motion_bounds: Option<Bounds3>,
+    motions: u64,
+    readback_blocks: u64,
+    linearized_arcs: u64,
+}
+
+#[derive(Clone, Copy)]
+enum AirControl {
+    DigitalOutput(u32),
+    MistRelay,
+}
+
+impl<'a> Post<'a> {
+    fn new(machine: &'a Machine, options: &'a PostOptions, position: Vec3) -> Result<Self, String> {
+        machine.validate()?;
+        options.validate()?;
+        if !finite_pose(position) {
+            return Err("initial tool position is outside the supported range".into());
+        }
+        let air_control = if options.coolant == Some(PostCoolant::Air) {
+            if options.air_via_m7 {
+                Some(AirControl::MistRelay)
+            } else {
+                options.air_output.map(AirControl::DigitalOutput)
+            }
+        } else {
+            None
+        };
+
+        let commands = [
+            ("rapid", "G0"),
+            ("linear", "G1"),
+            ("arc_cw", "G2"),
+            ("arc_ccw", "G3"),
+            ("plane_xy", "G17"),
+            ("plane_xz", "G18"),
+            ("plane_yz", "G19"),
+        ]
+        .into_iter()
+        .map(|(effect, code)| Rule {
+            effect: effect.into(),
+            code: code.into(),
+        })
+        .collect();
+        let decoder = Decoder::new(Config {
+            commands,
+            axes: ["X".into(), "Y".into(), "Z".into()],
+            centers: ["I".into(), "J".into(), "K".into()],
+            feed_word: "F".into(),
+            parentheses_comments: true,
+            radius_tolerance_mm: RADIUS_TOLERANCE.absolute_mm,
+            radius_relative_tolerance: RADIUS_TOLERANCE.relative,
+        })?;
+
+        let mut post = Self {
+            machine,
+            options,
+            decoder,
+            lines: Vec::new(),
+            position,
+            plane: Plane::Xy,
+            spindle_on: false,
+            coolant: PostCoolant::Off,
+            air_control,
+            source_offset: None,
+            active_tool: None,
+            motion_bounds: None,
+            motions: 0,
+            readback_blocks: 0,
+            linearized_arcs: 0,
+        };
+        post.check_clearance(position)?;
+        if let Some(number) = options.program_number {
+            post.comment(&format!("Program {number}"));
+        }
+        if let Some(name) = &options.program_name {
+            post.comment(&format!("Name {name}"));
+        }
+        for block in [
+            "G21", "G90", "G91.1", "G17", "G94", "G97", "G40", "G49", "G80", "G92.1", "G61.1",
+            "M5", "M9",
+        ] {
+            post.block(block);
+        }
+        if let Some(AirControl::DigitalOutput(pin)) = air_control {
+            post.block(format!("M65 P{pin}"));
+        }
+        Ok(post)
+    }
+
+    fn check_clearance(&self, position: Vec3) -> Result<(), String> {
+        if let Some(safe_z) = self.options.safe_z_mm
+            && position[2] + self.machine.tolerance_mm < safe_z
+        {
+            return Err(format!(
+                "planned tool position {position:?} falls below safe_z_mm {safe_z}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Add the sequence word before decoding motion blocks, so readback uses
+    /// exactly the same words as the final file.
+    fn numbered(&self, block: &str) -> String {
+        if self.options.line_numbers {
+            format!("N{} {block}", self.lines.len() + 1)
+        } else {
+            block.into()
+        }
+    }
+
+    fn block(&mut self, block: impl AsRef<str>) {
+        self.lines.push(self.numbered(block.as_ref()));
+    }
+
+    fn comment(&mut self, text: &str) {
+        if self.options.comments {
+            // User text never reaches active-comment or block syntax.
+            let safe: String = text
+                .chars()
+                .take(120)
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || " ._+-/".contains(c) {
+                        c
+                    } else {
+                        ' '
+                    }
+                })
+                .collect();
+            self.block(format!("({safe})"));
+        }
+    }
+
+    fn words(&self, addresses: &str, values: &[f64]) -> Result<Vec<String>, String> {
+        format_words(addresses, values, 1., self.machine.decimals)
+    }
+
+    fn event(&mut self, event: &Event) -> Result<(), String> {
+        match event {
+            Event::Motion { motion } => self.motion(motion)?,
+            Event::ToolChange {
+                tool,
+                number,
+                length_register,
+                position_after_mm,
+            } => self.tool_change(tool, *number, *length_register, *position_after_mm)?,
+            Event::Spindle { rpm, direction } => self.spindle(*rpm, *direction)?,
+            Event::Coolant { mode } => {
+                let requested = match mode {
+                    Coolant::Off => PostCoolant::Off,
+                    Coolant::Flood => self.options.coolant.unwrap_or(PostCoolant::Flood),
+                    Coolant::Mist => self.options.coolant.unwrap_or(PostCoolant::Mist),
+                };
+                self.coolant(requested)?;
+            }
+            Event::WorkOffset { number } => {
+                let offset = WorkOffset::from_number(*number)
+                    .ok_or_else(|| format!("unsupported work offset {number}"))?;
+                if self.source_offset.is_some_and(|old| old != offset) {
+                    return Err("a setup program must use a single work coordinate system".into());
+                }
+                if self.source_offset.is_none() {
+                    self.block(self.options.work_offset.unwrap_or(offset).code());
+                    self.source_offset = Some(offset);
+                }
+            }
+            Event::Stop { optional } => self.block(if *optional { "M1" } else { "M0" }),
+            Event::Dwell { seconds } => {
+                if !seconds.is_finite() || *seconds <= 0. || *seconds > 1e5 {
+                    return Err("dwell time must be positive and at most 100000 seconds".into());
+                }
+                let word = self.words("P", &[*seconds])?.join(" ");
+                if parse_word(&word)? <= 0. {
+                    return Err(
+                        "dwell time rounds to zero at the machine's output precision".into(),
+                    );
+                }
+                self.block(format!("G4 {word}"));
+            }
+            // Cycle metadata is accompanied by the actual moves and dwell.
+            Event::Cycle { .. } => {}
+            other => return Err(format!("event unsupported by the LinuxCNC post: {other:?}")),
+        }
+        Ok(())
+    }
+
+    fn tool_change(
+        &mut self,
+        tool: &str,
+        number: u32,
+        length_register: u32,
+        position: Vec3,
+    ) -> Result<(), String> {
+        if self.source_offset.is_none() || !finite_pose(position) {
+            return Err("tool change needs a work offset and valid post-change pose".into());
+        }
+        if number == 0 || self.machine.max_tool_number.is_some_and(|max| number > max) {
+            return Err(format!(
+                "tool number {number} is outside the machine's limits"
+            ));
+        }
+        if length_register == 0
+            || self
+                .machine
+                .max_length_register
+                .is_some_and(|max| length_register > max)
+        {
+            return Err(format!(
+                "length register {length_register} is outside the machine's limits"
+            ));
+        }
+        let assignment = (tool.to_owned(), number, length_register);
+        let same_assignment = self.active_tool.as_ref() == Some(&assignment);
+        let same_pose = distance(self.position, position) <= self.machine.tolerance_mm;
+        if same_assignment && same_pose {
+            return Ok(());
+        }
+        if self.spindle_on || self.coolant != PostCoolant::Off {
+            return Err("turn off the spindle and coolant before a tool change".into());
+        }
+        self.check_clearance(position)?;
+        match self.options.tool_change_policy {
+            ToolChangePolicy::Machine => {
+                if !self.machine.tool_changes {
+                    return Err("the machine profile disallows M6 tool changes".into());
+                }
+                self.block(format!("T{number}"));
+                self.block("M6");
+                self.position = position;
+            }
+            ToolChangePolicy::Preloaded => {
+                if self.active_tool.is_some() || !same_pose {
+                    return Err(
+                        "preloaded policy needs one tool and a stationary initial tool setup"
+                            .into(),
+                    );
+                }
+            }
+        }
+        self.block(format!("G43 H{length_register}"));
+        self.active_tool = Some(assignment);
+        Ok(())
+    }
+
+    fn spindle(&mut self, rpm: f64, direction: SpindleDirection) -> Result<(), String> {
+        if !rpm.is_finite() || rpm < 0. {
+            return Err("spindle speed must be finite and nonnegative".into());
+        }
+        if rpm == 0. {
+            self.block("M5");
+            self.spindle_on = false;
+            return Ok(());
+        }
+        let limits = self.machine.min_spindle_rpm..=self.machine.max_spindle_rpm;
+        let word = self.words("S", &[rpm])?.join(" ");
+        let written = parse_word(&word)?;
+        if written <= 0. || !limits.contains(&rpm) || !limits.contains(&written) {
+            return Err(format!(
+                "spindle speed {rpm} RPM (posted {written} RPM) is outside machine limits"
+            ));
+        }
+        let code = if direction == SpindleDirection::Cw {
+            "M3"
+        } else {
+            "M4"
+        };
+        self.block(format!("{code} {word}"));
+        self.spindle_on = true;
+        Ok(())
+    }
+
+    fn coolant(&mut self, mode: PostCoolant) -> Result<(), String> {
+        if self.coolant == mode {
+            return Ok(());
+        }
+        match self.coolant {
+            PostCoolant::Flood | PostCoolant::Mist => self.block("M9"),
+            PostCoolant::Air => self.air(false)?,
+            PostCoolant::Off => {}
+        }
+        match mode {
+            PostCoolant::Flood if self.machine.flood => self.block("M8"),
+            PostCoolant::Mist if self.machine.mist => self.block("M7"),
+            PostCoolant::Air => self.air(true)?,
+            PostCoolant::Off => {}
+            _ => {
+                return Err("requested coolant mode is unsupported by the selected machine".into());
+            }
+        }
+        self.coolant = mode;
+        Ok(())
+    }
+
+    fn air(&mut self, on: bool) -> Result<(), String> {
+        match self.air_control.ok_or("air coolant needs a configured output")? {
+            AirControl::DigitalOutput(pin) => {
+                let code = if on { "M64" } else { "M65" };
+                self.block(format!("{code} P{pin}"));
+            }
+            AirControl::MistRelay => self.block(if on { "M7" } else { "M9" }),
+        }
+        Ok(())
+    }
+
+    fn motion(&mut self, motion: &Motion) -> Result<(), String> {
+        if self.source_offset.is_none()
+            || self.active_tool.as_ref().map(|(tool, _, _)| tool) != Some(&motion.tool)
+        {
+            return Err("motion needs the declared work offset and tool active".into());
+        }
+        if matches!(
+            motion.kind,
+            MoveKind::Tap | MoveKind::Thread | MoveKind::Shift
+        ) {
+            return Err(format!("unsupported motion kind {:?}", motion.kind));
+        }
+        if !motion.kind.is_rapid() && !self.spindle_on {
+            return Err("cutting motion requires a running spindle".into());
+        }
+        motion.validate_feed(Some(self.machine.max_feed_mm_min))?;
+        let start = motion.curve.start();
+        if distance(start, self.position) > self.machine.tolerance_mm {
+            return Err(format!(
+                "posted position {:?} differs from planned motion start {start:?}",
+                self.position
+            ));
+        }
+        let bounds = motion.curve.prepare(GEOMETRY_TOLERANCE)?.bounds();
+        let combined = self.motion_bounds.map_or(bounds, |old| Bounds3 {
+            min: std::array::from_fn(|axis| old.min[axis].min(bounds.min[axis])),
+            max: std::array::from_fn(|axis| old.max[axis].max(bounds.max[axis])),
+        });
+        if let Some(travel) = self.machine.travel_mm {
+            for (axis, limit) in travel.into_iter().enumerate() {
+                if combined.max[axis] - combined.min[axis] > limit {
+                    return Err(format!(
+                        "nominal toolpath span on {} exceeds declared axis travel {limit} mm",
+                        ["X", "Y", "Z"][axis],
+                    ));
+                }
+            }
+        }
+
+        match &motion.curve {
+            Curve::Line { start, end } => self.line(motion, *start, *end)?,
+            Curve::Arc {
+                plane, sweep_rad, ..
+            }
+            | Curve::Helix {
+                plane, sweep_rad, ..
+            } => {
+                let helix = matches!(motion.curve, Curve::Helix { .. });
+                let name = match plane {
+                    Plane::Xy => "xy",
+                    Plane::Xz => "xz",
+                    Plane::Yz => "yz",
+                };
+                let accepted = self.machine.arcs
+                    && (!helix || self.machine.helices)
+                    && (self.machine.planes.is_empty()
+                        || self.machine.planes.iter().any(|p| p == name))
+                    && self
+                        .machine
+                        .max_sweep_rad
+                        .is_none_or(|max| sweep_rad.abs() <= max);
+                if !accepted || self.arc(motion, *plane, *sweep_rad, helix).is_err() {
+                    self.lowered(motion)?;
+                    self.linearized_arcs += 1;
+                }
+            }
+        }
+        self.motion_bounds = Some(combined);
+        self.motions += 1;
+        Ok(())
+    }
+
+    /// Decode the actual numbered motion block independently of the formatter.
+    fn decode(&self, block: &str, plane: Plane, feed: Option<f64>) -> Result<Curve, String> {
+        let decoded = self
+            .decoder
+            .decode(block, self.position, Some(1.), Some(plane))?
+            .ok_or("motion block could not be decoded")?;
+        if decoded.rapid != feed.is_none() {
+            return Err("posted block changed rapid/feed semantics".into());
+        }
+        let feed_tolerance = 0.5 * 10_f64.powi(-(self.machine.decimals as i32));
+        if let Some((actual, intended)) = decoded.feed.zip(feed)
+            && (actual > self.machine.max_feed_mm_min
+                || (actual - intended).abs() > feed_tolerance + f64::EPSILON * intended)
+        {
+            return Err("posted feed exceeds limits or output precision".into());
+        }
+        Ok(decoded.curve)
+    }
+
+    fn line(&mut self, motion: &Motion, start: Vec3, end: Vec3) -> Result<(), String> {
+        // Omit XY on a vertical move when the controller is already close
+        // enough. Rounded arc endpoints can differ by a word; resending XY
+        // would introduce a small sideways step.
+        let vertical = start[..2] == end[..2]
+            && distance(self.position, [end[0], end[1], self.position[2]])
+                <= self.machine.tolerance_mm / 2.;
+        self.write_line(end, motion.feed_mm_min, vertical, self.machine.tolerance_mm)
+    }
+
+    fn write_line(
+        &mut self,
+        end: Vec3,
+        feed: Option<f64>,
+        vertical: bool,
+        tolerance: f64,
+    ) -> Result<(), String> {
+        let (mut addresses, mut values) = if vertical {
+            (String::from("Z"), vec![end[2]])
+        } else {
+            (String::from("XYZ"), end.to_vec())
+        };
+        let code = if let Some(feed) = feed {
+            addresses.push('F');
+            values.push(feed);
+            "G1"
+        } else {
+            "G0"
+        };
+        let block = self.numbered(&format!(
+            "{code} {}",
+            self.words(&addresses, &values)?.join(" ")
+        ));
+        let curve = self.decode(&block, self.plane, feed)?;
+        let reached = curve.end();
+        if distance(reached, end) > tolerance {
+            return Err(format!("posted block ends at {reached:?}, planned {end:?}"));
+        }
+        self.position = reached;
+        self.lines.push(block);
+        self.readback_blocks += 1;
+        Ok(())
+    }
+
+    fn arc(
+        &mut self,
+        motion: &Motion,
+        plane: Plane,
+        sweep: f64,
+        helix: bool,
+    ) -> Result<(), String> {
+        let (end, offsets) = circular_words(
+            &motion.curve,
+            self.position,
+            1.,
+            self.machine.decimals,
+            GEOMETRY_TOLERANCE,
+            self.machine.tolerance_mm,
+            RADIUS_TOLERANCE,
+        )?;
+        let plane_code = match plane {
+            Plane::Xy => "G17",
+            Plane::Xz => "G18",
+            Plane::Yz => "G19",
+        };
+        let [u, v, axis] = plane.axes();
+        let code = if sweep > 0. { "G3" } else { "G2" };
+        let (mut addresses, mut values) = (String::new(), vec![]);
+        for (i, letter) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+            if helix || i != axis {
+                addresses.push(letter);
+                values.push(end[i]);
+            }
+        }
+        for k in [u, v] {
+            addresses.push(['I', 'J', 'K'][k]);
+            values.push(offsets[k]);
+        }
+        let feed = motion.feed_mm_min.ok_or("arc requires a feed")?;
+        addresses.push('F');
+        values.push(feed);
+        let words = format!("{code} {}", self.words(&addresses, &values)?.join(" "));
+
+        // Roll back a plane change if readback rejects this arc and we lower it.
+        let previous = self.lines.len();
+        if self.plane != plane {
+            self.block(plane_code);
+        }
+        let block = self.numbered(&words);
+        let decoded = self.decode(&block, plane, Some(feed)).and_then(|curve| {
+            check_arc(&motion.curve, &curve, self.machine.tolerance_mm)?;
+            Ok(curve)
+        });
+        if decoded.is_err() {
+            self.lines.truncate(previous);
+        }
+        self.position = decoded?.end();
+        self.plane = plane;
+        self.lines.push(block);
+        self.readback_blocks += 1;
+        Ok(())
+    }
+
+    fn lowered(&mut self, motion: &Motion) -> Result<(), String> {
+        let prepared = motion.curve.prepare(GEOMETRY_TOLERANCE)?;
+        let (center, sweep, plane) = arc_parameters(&motion.curve)?;
+        let [u, v, _] = plane.axes();
+        let start = motion.curve.start();
+        let end = motion.curve.end();
+        let radius = (start[u] - center[u]).hypot(start[v] - center[v]);
+        let end_angle = (start[v] - center[v]).atan2(start[u] - center[u]) + sweep;
+        let (sin, cos) = end_angle.sin_cos();
+        let endpoint_gap =
+            (center[u] + radius * cos - end[u]).hypot(center[v] + radius * sin - end[v]);
+        // Split the error budget between chord sagitta and XYZ output rounding.
+        let chord = CHORD_TOLERANCE.min(self.machine.tolerance_mm / 2.);
+        let rounding = self.machine.tolerance_mm - chord - endpoint_gap;
+        let step = 4. * (chord / (2. * radius)).min(0.5).sqrt().asin();
+        let count = (sweep.abs() / step).ceil().max(1.);
+        if count > 100_000. || rounding <= 0. || distance(start, self.position) > rounding {
+            return Err("arc cannot be linearized within the post's geometric tolerance".into());
+        }
+        for index in 1..=count as u32 {
+            let end = prepared.position(f64::from(index) / count)?;
+            self.write_line(end, motion.feed_mm_min, false, rounding)?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<PostedProgram, String> {
+        let bounds = self.motion_bounds.ok_or("program has no motion to post")?;
+        self.check_clearance(self.position)?;
+        if self.spindle_on {
+            self.block("M5");
+        }
+        self.coolant(PostCoolant::Off)?;
+        self.block("G49");
+        self.block("M2");
+
+        let mut warnings = vec![
+            "Verify the physical work offset, tool table, tool change route and starting pose at the controller."
+                .into(),
+        ];
+        if self.options.tool_change_policy == ToolChangePolicy::Preloaded {
+            warnings.push(
+                "Install the specified cutter and select its tool before running this program."
+                    .into(),
+            );
+        }
+        match self.air_control {
+            Some(AirControl::DigitalOutput(pin)) => {
+                warnings.push(format!("Air expects LinuxCNC digital output P{pin} wired in HAL."));
+            }
+            Some(AirControl::MistRelay) => {
+                warnings.push("Air expects the M7 mist output wired for air in HAL.".into());
+            }
+            None => {}
+        }
+        let checks = PostChecks {
+            motions: self.motions,
+            readback_blocks: self.readback_blocks,
+            linearized_arcs: self.linearized_arcs,
+            tolerance_mm: self.machine.tolerance_mm,
+            nominal_span_mm: std::array::from_fn(|axis| bounds.max[axis] - bounds.min[axis]),
+        };
+        Ok(PostedProgram {
+            text: self.lines.join("\n") + "\n",
+            warnings,
+            checks,
+        })
+    }
+}
+
+fn parse_word(word: &str) -> Result<f64, String> {
+    word[1..]
+        .parse()
+        .map_err(|_| format!("invalid value in {word}"))
+}
+
+fn arc_parameters(curve: &Curve) -> Result<(Vec3, f64, Plane), String> {
+    match *curve {
+        Curve::Arc {
+            center,
+            sweep_rad,
+            plane,
+            ..
+        }
+        | Curve::Helix {
+            center,
+            sweep_rad,
+            plane,
+            ..
+        } => Ok((center, sweep_rad, plane)),
+        Curve::Line { .. } => Err("arc decoded as straight motion".into()),
+    }
+}
+
+fn check_arc(source: &Curve, decoded: &Curve, tolerance: f64) -> Result<(), String> {
+    let (source_center, sweep, plane) = arc_parameters(source)?;
+    let (posted_center, posted_sweep, posted_plane) = arc_parameters(decoded)?;
+    let full_turn = |angle: f64| angle.abs() == std::f64::consts::TAU;
+    if plane != posted_plane
+        || sweep.signum() != posted_sweep.signum()
+        || full_turn(sweep) != full_turn(posted_sweep)
+    {
+        return Err("posted arc changed plane, direction or winding".into());
+    }
+    let [u, v, axis] = plane.axes();
+    let start = source.start();
+    let end = source.end();
+    let posted_start = decoded.start();
+    let posted_end = decoded.end();
+    let radius = |point: Vec3, center: Vec3| (point[u] - center[u]).hypot(point[v] - center[v]);
+    let vector_delta = ((start[u] - source_center[u]) - (posted_start[u] - posted_center[u]))
+        .hypot((start[v] - source_center[v]) - (posted_start[v] - posted_center[v]));
+    let posted_radius = radius(posted_start, posted_center);
+    let spiral = (posted_radius - radius(posted_end, posted_center)).abs();
+    let sweep_delta = posted_radius * (sweep - posted_sweep).abs();
+    // The centre shift cancels at the start. This bound covers every fraction
+    // of the rotation as well as the radius mismatch permitted by LinuxCNC.
+    let planar = (start[u] - posted_start[u]).hypot(start[v] - posted_start[v])
+        + 2. * (sweep.abs().min(std::f64::consts::PI) / 2.).sin() * vector_delta
+        + spiral
+        + sweep_delta;
+    let axial = (start[axis] - posted_start[axis])
+        .abs()
+        .max((end[axis] - posted_end[axis]).abs());
+    if planar.hypot(axial).max(distance(end, posted_end)) > tolerance {
+        return Err("posted arc departs from planned geometry".into());
+    }
+    Ok(())
+}

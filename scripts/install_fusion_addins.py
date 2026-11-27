@@ -26,6 +26,7 @@ def main():
     subprocess.run([str(python), "-c", "import yaml"], check=True)
     native = args.native.expanduser().resolve() if args.native else repo / "target/release/chipwise-feeds-native"
     if args.native is None:
+        subprocess.run([str(python), str(repo / "cam/scripts/fetch_camlib.py")], cwd=repo, check=True)
         subprocess.run(["nix", "develop", "-c", "cargo", "build", "--locked", "--release", "-p", "chipwise-feeds",
                         "--bin", "chipwise-feeds-native", "--target-dir", str(repo / "target")], cwd=repo, check=True)
     sys.path.insert(0, str(repo))

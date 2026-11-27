@@ -29,7 +29,8 @@ fn difference(
             })
         }
         (Value::Object(a), Value::Object(b)) => {
-            if a.keys().ne(b.keys()) {
+            // Compare key membership independently of serde_json's map ordering.
+            if a.len() != b.len() || a.keys().any(|key| !b.contains_key(key)) {
                 return Some(format!(
                     "{path}: keys {:?} != {:?}",
                     a.keys().collect::<Vec<_>>(),
