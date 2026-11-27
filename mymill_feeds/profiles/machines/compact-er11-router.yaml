@@ -1,0 +1,20 @@
+name: compact-er11-router
+description: Representative compact hobby router with an ER11 spindle and air cooling.
+min_rpm: 8000
+max_rpm: 24000
+peak_torque_rpm: 12000
+max_feed_mm_min: 3000
+spindle_power_kw: 0.8
+travel: {x: 500, y: 300, z: 85}
+max_rapid_mm_min: 5000
+tool_changer:
+  kind: manual
+  capacity: 1
+  tool_change_time_s: 45
+spindle_taper: ER11
+max_tool_length: 65
+max_tool_diameter: 25
+coolant: [air]
+controller: grbl
+default_post: grbl
+work_offsets: [G54, G55, G56, G57, G58, G59]

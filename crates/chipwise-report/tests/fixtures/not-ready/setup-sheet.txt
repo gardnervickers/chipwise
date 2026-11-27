@@ -1,14 +1,9 @@
 SETUP SHEET  not-ready (not-ready.step, part 75.0 x 40.0 x 12.0 mm)
 Programs - | job rev 6 | model sha256 - | generated 2026-11-27 14:02
 STATUS: NOT READY - DO NOT RUN
-  - Op 1 feed exceeds the machine maximum.
-  - Op 2 needs a D12 counterbore tool.
-  - Fix the invalid feed, missing tool and clamp collision.
-  - The retract move at op 1 hits clamp C2.
-  - The commanded feed is outside the machine limits.
-  - Collision involving holder and C2 at line 48 at X 38.0 Y 36.0 Z -1.0 (setup 1, op 1).
   - Setup 1, op 1: invalid feed. Maximum permitted feed is 1120 mm/min.
-  - Setup 1, op 2: No counterbore tool in the selected carousel.
+  - Setup 1, op 2 (Counterbore D12 x 2): No counterbore tool in the selected carousel.
+  - Collision involving holder and C2 at line 48 at X 38.0 Y 36.0 Z -1.0 (setup 1, op 1).
 
 Material    Al 6061-T6
 Machine     Small mill (0.8 kW | 6000-24000 rpm)

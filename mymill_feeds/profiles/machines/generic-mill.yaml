@@ -1,0 +1,17 @@
+name: generic-mill
+description: Generic three-axis LinuxCNC mill with a high-speed spindle and manual tool changes.
+min_rpm: 3000
+max_rpm: 24000
+peak_torque_rpm: 8000
+max_feed_mm_min: 5000
+spindle_power_kw: 2.2
+travel: {x: 600, y: 400, z: 400}
+max_rapid_mm_min: 8000
+tool_changer:
+  kind: manual
+  capacity: 1
+  tool_change_time_s: 45
+coolant: [flood, mist, air]
+controller: linuxcnc
+default_post: linuxcnc
+work_offsets: [G54, G55, G56, G57, G58, G59]

@@ -278,6 +278,20 @@ impl Note {
 pub struct NoteDetails {
     pub text: String,
     pub status: String,
+    pub kind: String,
+    pub target: Option<NoteTarget>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct NoteTarget {
+    #[serde(deserialize_with = "identifier")]
+    pub op: String,
+    #[serde(deserialize_with = "identifier")]
+    pub setup: String,
+    pub field: String,
+    #[serde(deserialize_with = "identifier")]
+    pub problem: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -562,6 +576,8 @@ pub struct Section {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Check {
+    #[serde(deserialize_with = "identifier")]
+    pub id: String,
     pub status: String,
     pub text: String,
 }
@@ -586,6 +602,8 @@ pub struct Verification {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Problem {
+    #[serde(deserialize_with = "identifier")]
+    pub id: String,
     pub kind: String,
     pub severity: String,
     #[serde(deserialize_with = "identifier")]
