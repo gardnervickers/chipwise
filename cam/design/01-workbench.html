@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Chipwise CAM — Workbench (after import)</title>
+<!-- Mockup: self-contained (stylesheet inlined from chipwise.css). Static: no behaviour. -->
+<style>/* Chipwise CAM — mockup stylesheet (shared by all mockups). Tokens are normative; see design-spec.md §2. */
+:root {
+  --ground:#0e1217; --panel:#151a21; --raised:#1c232c; --sunk:#0b0e12; --view:#11161c;
+  --line:#28303a; --line-strong:#3a4452;
+  --text:#e8ecf1; --muted:#a0aab8; --faint:#6e7886;
+  --accent:#5aa9ff; --accent-ink:#b0d4ff; --accent-bg:#16304d;
+  --ok:#4ade80; --ok-bg:#12301f; --warn:#ffb020; --warn-ink:#ffd98a; --warn-bg:#2e2410;
+  --bad:#ff6b6b; --bad-ink:#ffc4c4; --bad-bg:#331617; --info-bg:#142236;
+  --override:#c792ff; --override-bg:#2a1d3d;
+  --sans: "IBM Plex Sans", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+* { box-sizing:border-box; }
+html,body { margin:0; height:100%; background:var(--ground); color:var(--text); font:13px/1.4 var(--sans); }
+button,input,select { font:inherit; color:inherit; }
+h1,h2,h3,h4 { margin:0; font-weight:600; }
+.mono { font-family:var(--mono); }
+.muted { color:var(--muted); } .faint { color:var(--faint); }
+
+.app { width:1600px; height:1000px; display:grid; overflow:hidden;
+  grid-template-rows:52px 40px minmax(0,1fr) 196px; grid-template-columns:288px minmax(0,1fr) 392px;
+  grid-template-areas:"top top top" "ready ready ready" "tree view insp" "dock dock dock"; }
+.app.wide-insp { grid-template-columns:288px minmax(0,1fr) 800px; }
+.wide-insp .f { grid-template-columns:108px minmax(0,1fr) auto; }
+
+/* ---------- top bar ---------- */
+.topbar { grid-area:top; display:flex; align-items:center; gap:12px; padding:0 12px; border-bottom:1px solid var(--line); background:var(--panel); }
+.brand { font:600 15px var(--mono); letter-spacing:.02em; }
+.file { display:flex; flex-direction:column; line-height:1.15; min-width:0; }
+.file b { font-weight:600; } .file span { color:var(--muted); font-size:11.5px; white-space:nowrap; }
+.stepper { display:flex; gap:2px; padding:3px; margin-left:8px; background:var(--sunk); border:1px solid var(--line); border-radius:8px; }
+.stepper button { display:flex; flex-direction:column; align-items:flex-start; gap:0; min-width:118px; padding:3px 12px; border:0; border-radius:6px; background:transparent; color:var(--muted); line-height:1.15; cursor:pointer; }
+.stepper button b { font-weight:600; color:var(--text); font-size:12.5px; }
+.stepper button b .n { font:11px var(--mono); color:var(--faint); margin-right:6px; }
+.stepper button small { font-size:11px; }
+.stepper button[aria-current="step"] { background:var(--accent-bg); box-shadow:inset 0 0 0 1px var(--accent); }
+.stepper small.ok { color:var(--ok); } .stepper small.warn { color:var(--warn); } .stepper small.bad { color:var(--bad); }
+.spacer { flex:1; }
+.btn { min-height:30px; padding:0 11px; border-radius:6px; border:1px solid var(--line-strong); background:var(--raised); display:inline-flex; align-items:center; gap:6px; white-space:nowrap; cursor:pointer; font-size:12.5px; }
+.btn.primary { border-color:var(--accent); background:#1f4a78; color:#fff; font-weight:600; }
+.btn.ghost { background:transparent; }
+.btn.small { min-height:24px; padding:0 8px; font-size:12px; }
+.btn.danger { border-color:#6b2b2b; color:var(--bad-ink); background:transparent; }
+.btn:disabled,.btn[aria-disabled="true"] { opacity:.45; cursor:not-allowed; }
+.btn kbd, kbd { font:10.5px var(--mono); color:var(--faint); border:1px solid var(--line-strong); border-radius:3px; padding:0 3px; background:var(--sunk); }
+.chipbtn { display:flex; flex-direction:column; align-items:flex-start; line-height:1.15; min-height:36px; padding:2px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; cursor:pointer; text-align:left; }
+.chipbtn small { color:var(--faint); font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; }
+.chipbtn span { font-size:12.5px; }
+
+/* ---------- readiness strip ---------- */
+.ready { grid-area:ready; display:flex; align-items:center; gap:10px; padding:0 12px; border-bottom:1px solid var(--line); font-size:12.5px; }
+.ready.bad { background:var(--bad-bg); } .ready.ok { background:var(--ok-bg); } .ready.warn { background:var(--warn-bg); }
+.ready .state { font-weight:700; letter-spacing:.02em; }
+.ready.bad .state { color:var(--bad); } .ready.ok .state { color:var(--ok); } .ready.warn .state { color:var(--warn); }
+.ready .issue { display:inline-flex; gap:6px; align-items:center; border:1px solid var(--line-strong); background:#0006; border-radius:5px; padding:2px 8px; cursor:pointer; }
+.tag { display:inline-block; font:600 10px var(--mono); padding:1px 5px; border-radius:3px; letter-spacing:.04em; text-transform:uppercase; vertical-align:1px; }
+.tag.bad { background:var(--bad); color:#2a0606; } .tag.warn { background:var(--warn); color:#2a1d00; } .tag.ok { background:var(--ok); color:#06240f; }
+.tag.info { background:var(--accent); color:#04182d; } .tag.ovr { background:var(--override); color:#1d0b33; } .tag.calc { background:#334050; color:#cfd8e3; }
+.tag.off { background:#2a313a; color:var(--muted); }
+
+/* ---------- panels ---------- */
+.panel { background:var(--panel); min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+.tree { grid-area:tree; border-right:1px solid var(--line); }
+.insp { grid-area:insp; border-left:1px solid var(--line); }
+.phead { flex:none; display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid var(--line); min-height:40px; }
+.phead h2 { font-size:13px; } .phead .sub { color:var(--muted); font-size:12px; }
+.pbody { flex:1; overflow:auto; min-height:0; }
+.sect { padding:10px 12px; border-bottom:1px solid var(--line); }
+.sect > h3 { font-size:10.5px; color:var(--muted); text-transform:uppercase; letter-spacing:.07em; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; font-weight:600; }
+.sect > h3 .r { text-transform:none; letter-spacing:0; font-weight:400; }
+
+/* job tree */
+.jobset { display:grid; grid-template-columns:auto 1fr; gap:3px 10px; font-size:12.5px; }
+.jobset dt { color:var(--muted); } .jobset dd { margin:0; display:flex; justify-content:space-between; gap:6px; }
+.jobset dd a { color:var(--accent-ink); font-size:11.5px; text-decoration:underline; cursor:pointer; white-space:nowrap; }
+.setup-h { display:flex; align-items:center; justify-content:space-between; padding:8px 12px 4px; font-weight:600; }
+.setup-h span { font:12px var(--mono); color:var(--muted); font-weight:400; }
+.ops { list-style:none; margin:0; padding:0 6px; }
+.op { display:grid; grid-template-columns:22px 1fr auto; gap:2px 6px; align-items:start; padding:6px 6px; border-radius:6px; border:1px solid transparent; }
+.op + .op { margin-top:1px; }
+.op .num { font:11px var(--mono); color:var(--faint); padding-top:2px; }
+.op .name { font-weight:500; }
+.op .meta { grid-column:2; color:var(--muted); font-size:11.5px; }
+.op .time { font:11.5px var(--mono); color:var(--muted); text-align:right; }
+.op .st { grid-column:2 / 4; font-size:11.5px; display:flex; gap:6px; align-items:center; }
+.op.sel { background:var(--accent-bg); border-color:var(--accent); }
+.op.bad { box-shadow:inset 3px 0 var(--bad); } .op.warn { box-shadow:inset 3px 0 var(--warn); } .op.new { box-shadow:inset 3px 0 var(--accent); }
+.op.disabled .name { text-decoration:line-through; color:var(--faint); }
+.op-actions { grid-column:1 / 4; display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; }
+.addop { margin:8px 12px; display:flex; gap:6px; }
+
+/* viewport */
+.view { grid-area:view; position:relative; background:radial-gradient(ellipse at 50% 40%, #18202a, var(--view) 70%); overflow:hidden; }
+.view svg.scene { position:absolute; inset:0; width:100%; height:100%; }
+.vov { position:absolute; display:flex; gap:4px; z-index:2; align-items:center; }
+.vov.tl { top:10px; left:10px; } .vov.tr { top:10px; right:10px; } .vov.bl { bottom:10px; left:10px; flex-wrap:wrap; max-width:75%; } .vov.br { bottom:10px; right:10px; }
+.vbtn { min-height:26px; padding:0 9px; font-size:12px; border-radius:5px; border:1px solid var(--line-strong); background:#151a21e6; cursor:pointer; }
+.vbtn[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-bg); }
+.ctxbar { position:absolute; left:50%; transform:translateX(-50%); top:48px; z-index:3; background:#151a21f2; border:1px solid var(--accent); border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:6px; box-shadow:0 8px 24px #0008; }
+.ctxbar .t { font-size:12px; } .ctxbar .t b { color:var(--accent-ink); }
+.ctxbar .acts { display:flex; gap:6px; flex-wrap:wrap; }
+.legend { background:#151a21e6; border:1px solid var(--line); border-radius:6px; padding:6px 10px; font-size:12px; display:flex; flex-direction:column; gap:3px; }
+.sw { display:inline-block; width:11px; height:11px; border-radius:2px; vertical-align:-1px; margin-right:6px; }
+
+/* forms */
+.f { display:grid; grid-template-columns:118px minmax(0,1fr) auto; gap:6px; align-items:center; padding:3px 0; }
+.f > label { color:var(--muted); font-size:12.5px; }
+.f .ctl { display:flex; gap:4px; align-items:center; min-width:0; }
+.f .src { font-size:10.5px; min-width:56px; text-align:right; }
+.f .ctl select { flex:1; min-width:0; max-width:100%; }
+input[type=text],input[type=number],select { height:28px; background:var(--sunk); border:1px solid var(--line-strong); border-radius:5px; padding:0 7px; font:12.5px var(--mono); min-width:0; }
+input[type=number],input.num { width:84px; text-align:right; }
+select { padding-right:4px; font-family:var(--sans); }
+input.ovr, select.ovr { border-color:var(--override); background:var(--override-bg); }
+input.err { border-color:var(--bad); background:var(--bad-bg); }
+.unit { color:var(--faint); font-size:11.5px; min-width:30px; }
+.seg { display:inline-flex; border:1px solid var(--line-strong); border-radius:6px; overflow:hidden; }
+.seg button { border:0; background:transparent; padding:4px 9px; white-space:nowrap; font-size:12px; cursor:pointer; color:var(--muted); }
+.seg button + button { border-left:1px solid var(--line-strong); }
+.seg button[aria-pressed="true"] { background:var(--accent-bg); color:#fff; box-shadow:inset 0 -2px var(--accent); }
+.check { display:flex; gap:7px; align-items:center; font-size:12.5px; padding:3px 0; }
+.check input { width:15px; height:15px; accent-color:var(--accent); margin:0; }
+.note { font-size:12px; color:var(--muted); padding:6px 8px; border-radius:6px; background:var(--sunk); border-left:3px solid var(--line-strong); }
+.note.warn { border-color:var(--warn); color:var(--warn-ink); background:var(--warn-bg); }
+.note.bad { border-color:var(--bad); color:var(--bad-ink); background:var(--bad-bg); }
+.note.ok { border-color:var(--ok); color:#c7f5d6; background:var(--ok-bg); }
+.note.info { border-color:var(--accent); color:var(--accent-ink); background:var(--info-bg); }
+.resetlink { font-size:11px; color:var(--override); background:none; border:0; text-decoration:underline; cursor:pointer; padding:0; }
+.calcrow { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:6px; }
+.calcrow div { background:var(--sunk); border-radius:5px; padding:4px 7px; font-size:11px; color:var(--muted); }
+.calcrow b { display:block; font:500 13px var(--mono); color:var(--text); }
+.meter { height:6px; border-radius:3px; background:#26303b; overflow:hidden; margin-top:3px; }
+.meter i { display:block; height:100%; background:var(--ok); }
+.meter.warn i { background:var(--warn); }
+
+/* tables */
+table.t { width:100%; border-collapse:collapse; font-size:12px; }
+table.t th { text-align:left; color:var(--muted); font-weight:500; font-size:11px; padding:4px 6px; border-bottom:1px solid var(--line); text-transform:uppercase; letter-spacing:.04em; }
+table.t td { padding:4px 6px; border-bottom:1px solid #1e252e; vertical-align:middle; }
+table.t td.n { font-family:var(--mono); text-align:right; }
+table.t tr.sel td { background:var(--accent-bg); }
+table.t input[type=number] { width:48px; height:24px; }
+
+/* bottom dock */
+.dock { grid-area:dock; border-top:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+.tabs { flex:none; display:flex; gap:0; border-bottom:1px solid var(--line); padding:0 8px; align-items:stretch; }
+.tabs button { border:0; background:transparent; padding:8px 12px; font-size:12.5px; color:var(--muted); cursor:pointer; border-bottom:2px solid transparent; }
+.tabs button[aria-selected="true"] { color:var(--text); border-bottom-color:var(--accent); font-weight:600; }
+.tabs .count { font:11px var(--mono); margin-left:5px; padding:0 5px; border-radius:8px; background:var(--raised); }
+.tabs .count.bad { background:var(--bad); color:#2a0606; }
+.dockbody { flex:1; min-height:0; overflow:auto; padding:8px 12px; }
+.timeline { display:grid; grid-template-columns:auto 1fr auto; gap:12px; align-items:center; }
+.lanes { display:flex; gap:2px; height:26px; }
+.lanes div { border-radius:3px; font-size:11px; padding:0 6px; display:flex; align-items:center; overflow:hidden; white-space:nowrap; background:#2b3542; color:#cfd8e3; position:relative; }
+.lanes div.sel { outline:2px solid var(--accent); }
+.lanes div .mk { position:absolute; top:-2px; right:3px; font:700 10px var(--mono); color:var(--bad); }
+.scrub { width:100%; accent-color:var(--accent); }
+.summary { font:12px/1.5 var(--mono); white-space:pre-wrap; color:#d4dae2; margin:0; }
+
+/* code */
+.code { font:12px/1.55 var(--mono); background:var(--sunk); border-radius:6px; padding:6px 0; overflow:hidden; }
+.code .l { display:grid; grid-template-columns:46px 1fr; padding:0 10px 0 0; white-space:pre; }
+.code .l i { font-style:normal; color:var(--faint); text-align:right; padding-right:10px; }
+.code .c { color:#7f8ea3; } .code .g { color:#8fd0ff; } .code .m { color:#ffcf7a; } .code .sec { background:#1b2a3d; color:var(--accent-ink); font-weight:600; }
+.code .hi { background:#3a2e10; }
+
+/* modal-ish overlay for wide forms */
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0; }
+.grid2 > .col { border-right:1px solid var(--line); min-width:0; }
+.grid2 > .col:last-child { border-right:0; }
+.hint { font-size:11.5px; color:var(--faint); margin-top:3px; }
+.pill { display:inline-flex; align-items:center; gap:5px; border:1px solid var(--line-strong); border-radius:12px; padding:1px 8px; font-size:11.5px; }
+.problems { list-style:none; margin:0; padding:0; }
+.problems li { display:grid; grid-template-columns:auto 1fr auto; gap:4px 10px; align-items:start; padding:7px 8px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; background:var(--sunk); }
+.problems li.sel { border-color:var(--bad); background:var(--bad-bg); }
+.problems li .d { grid-column:2; color:var(--muted); font-size:11.5px; }
+.problems li .acts { grid-column:2 / 4; display:flex; gap:5px; flex-wrap:wrap; }
+.annot { position:absolute; z-index:2; font-size:11.5px; background:#151a21f0; border:1px solid var(--line-strong); border-radius:5px; padding:3px 7px; }
+.annot.bad { border-color:var(--bad); color:var(--bad-ink); }
+.annot.info { border-color:var(--accent); color:var(--accent-ink); }
+</style></head>
+<body><div class="app "><header class="topbar">
+  <div class="brand">Chipwise</div>
+  <div class="file"><b>bracket.step</b><span>120 × 80 × 25 mm · 14 features · 2 setups</span></div>
+  <nav class="stepper" aria-label="Workflow steps"><button type="button" id="step-setup"  aria-label="Step 1: Job setup. Auto: 6061 · G54 · 1 setup"><b><span class="n">1</span>Job setup</b><small class="ok">Auto: 6061 · G54 · 1 setup</small></button><button type="button" id="step-paths" aria-current="step" aria-label="Step 2: Toolpaths. 10 ops · 16:04"><b><span class="n">2</span>Toolpaths</b><small class="ok">10 ops · 16:04</small></button><button type="button" id="step-sim"  aria-label="Step 3: Simulate. Verified · 0 problems"><b><span class="n">3</span>Simulate</b><small class="ok">Verified · 0 problems</small></button><button type="button" id="step-post"  aria-label="Step 4: Post. LinuxCNC · not saved"><b><span class="n">4</span>Post</b><small class="">LinuxCNC · not saved</small></button></nav>
+  <div class="spacer"></div>
+  <button class="btn ghost" type="button" aria-label="Undo (Ctrl+Z)">Undo <kbd>Ctrl Z</kbd></button>
+  <button class="btn ghost" type="button">Open STEP…</button>
+  <button class="btn ghost" type="button">Save job</button>
+  <button class="btn primary" type="button" id="next-step">Next: Simulate →</button>
+</header><div class="ready ok" role="status" aria-live="polite" id="readiness">
+  <span class="state">READY TO POST</span><span>10 operations · 16:04 · verified: 0 collisions, 0 gouges</span><button class="issue" type="button"><span class="tag warn">Note</span>Op 6: no rigid tapping on this machine — floating holder assumed. Review</button><span class="spacer"></span><button class="btn primary small" type="button">Post G-code →</button></div><aside class="panel tree" aria-label="Job">
+  <div class="phead"><h2>Job</h2><span class="sub">bracket · 16:04 total</span></div>
+  <div class="pbody">
+    <div class="sect"><h3>Job settings <span class="r"><a class="muted" style="text-decoration:underline">Edit all (1)</a></span></h3>
+      <dl class="jobset"><dt>Material</dt><dd><span>Al 6061-T6</span><a role="button" aria-label="Change material">Change</a></dd><dt>Machine</dt><dd><span>Tormach 1100MX</span><a role="button" aria-label="Change machine">Change</a></dd><dt>Post</dt><dd><span>LinuxCNC</span><a role="button" aria-label="Change post">Change</a></dd><dt>Stock</dt><dd><span>124 × 84 × 27</span><a role="button" aria-label="Edit stock">Edit</a></dd><dt>Offset</dt><dd><span>G54 · top-center</span><a role="button" aria-label="Edit offset">Edit</a></dd><dt>Coolant</dt><dd><span>Flood M8</span><a role="button" aria-label="Change coolant">Change</a></dd><dt>Fixtures</dt><dd><span>Vise (auto)</span><a role="button" aria-label="Edit fixtures">Edit</a></dd><dt>Tools</dt><dd><span>Full library (24)</span><a role="button" aria-label="Limit tools">Limit</a></dd></dl></div>
+    <div class="setup-h">Setup 1 · Top (vise) <span>13:46</span></div>
+    <ul class="ops" role="listbox" aria-label="Operations in setup 1"><li class="op  ok" aria-selected="false" role="option" aria-label="Op 1 Facing">
+      <span class="num">1</span><span class="name">Facing</span><span class="time">0:52</span>
+      <span class="meta">T1 Ø10 3FL flat · top +3 mm</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op sel ok" aria-selected="true" role="option" aria-label="Op 2 Adaptive roughing">
+      <span class="num">2</span><span class="name">Adaptive roughing</span><span class="time">6:40</span>
+      <span class="meta">T1 Ø10 · step + slot · 10% eng.</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      <div class="op-actions" role="group" aria-label="Actions for op 2"><button class="btn small" type="button" aria-label="Move op 2 up">↑ Up</button><button class="btn small" type="button" aria-label="Move op 2 down">↓ Down</button><button class="btn small" type="button">Duplicate</button><button class="btn small" type="button">Disable</button><button class="btn small danger" type="button">Delete</button></div>
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 3 Pocket finish: slot walls">
+      <span class="num">3</span><span class="name">Pocket finish: slot walls</span><span class="time">1:10</span>
+      <span class="meta">T2 Ø6 2FL flat</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 4 Spot drill">
+      <span class="num">4</span><span class="name">Spot drill</span><span class="time">0:30</span>
+      <span class="meta">T5 90° spot · 7 holes</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 5 Drill Ø5.0 × 4">
+      <span class="num">5</span><span class="name">Drill Ø5.0 × 4</span><span class="time">0:44</span>
+      <span class="meta">T4 Ø5 drill · peck 2 mm</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  warn" aria-selected="false" role="option" aria-label="Op 6 Tap M6 × 4">
+      <span class="num">6</span><span class="name">Tap M6 × 4</span><span class="time">0:40</span>
+      <span class="meta">T8 M6 tap · G84</span>
+      <span class="st"><span class="tag warn">Note</span><span class="muted">1 note</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 7 Counterbore Ø14 × 3">
+      <span class="num">7</span><span class="name">Counterbore Ø14 × 3</span><span class="time">1:30</span>
+      <span class="meta">T2 Ø6 · helical</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 8 Contour: outside">
+      <span class="num">8</span><span class="name">Contour: outside</span><span class="time">2:15</span>
+      <span class="meta">T1 Ø10 · 2 passes · 0 tabs</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 9 Chamfer 0.5 × 45°">
+      <span class="num">9</span><span class="name">Chamfer 0.5 × 45°</span><span class="time">1:05</span>
+      <span class="meta">T6 90° chamfer · 23 edges</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li></ul>
+    <div class="addop"><button class="btn small" type="button">+ Add operation…</button><button class="btn small ghost" type="button">Re-suggest all</button></div>
+    <div class="setup-h">Setup 2 · Bottom (flip) <span>2:18</span></div>
+    <ul class="ops" role="listbox" aria-label="Operations in setup 2"><li class="op ok"><span class="num">10</span><span class="name">Facing to thickness</span><span class="time">2:18</span><span class="meta">T1 Ø10 · removes 2 mm</span><span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span></li></ul>
+    <div class="addop"><button class="btn small" type="button">+ Add operation…</button><button class="btn small ghost" type="button">+ Add setup</button></div>
+  </div></aside><section class="view" aria-label="3D view"><svg class="scene" viewBox="0 0 920 712" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><polyline points="411.1,153.2 776.2,364.0 528.9,506.8 163.8,296.0 411.1,153.2" fill="none" stroke="#5b6675" stroke-dasharray="4 4"/><polyline points="411.1,61.4 776.2,272.2 528.9,415.0 163.8,204.2 411.1,61.4" fill="none" stroke="#5b6675" stroke-dasharray="4 4"/><polyline points="411.1,153.2 411.1,61.4" fill="none" stroke="#5b6675" stroke-dasharray="4 4"/><polyline points="776.2,364.0 776.2,272.2" fill="none" stroke="#5b6675" stroke-dasharray="4 4"/><polyline points="528.9,506.8 528.9,415.0" fill="none" stroke="#5b6675" stroke-dasharray="4 4"/><polyline points="163.8,296.0 163.8,204.2" fill="none" stroke="#5b6675" stroke-dasharray="4 4"/><polygon points="764.4,364.0 528.9,500.0 528.9,452.4 764.4,316.4" fill="#6b7684" stroke="#0b0e12" stroke-width="1" /><polygon points="175.6,296.0 528.9,500.0 528.9,452.4 175.6,248.4" fill="#56606d" stroke="#0b0e12" stroke-width="1" /><polygon points="411.1,112.4 764.4,316.4 528.9,452.4 175.6,248.4" fill="#9aa6b4" stroke="#0b0e12" stroke-width="1" /><polygon points="623.1,370.8 617.9,373.1 611.9,374.5 605.4,375.0 599.0,374.5 593.0,373.1 587.8,370.8 528.9,336.8 524.9,333.8 522.4,330.3 521.6,326.6 522.4,322.9 524.9,319.4 528.9,316.4 528.9,316.4 534.1,314.1 540.1,312.7 546.6,312.2 553.0,312.7 559.0,314.1 564.2,316.4 623.1,350.4 627.1,353.4 629.6,356.9 630.4,360.6 629.6,364.3 627.1,367.8 623.1,370.8" fill="#2a323c" stroke="#0b0e12"/><polygon points="648.4,290.2 646.5,291.1 644.4,291.7 642.0,292.0 639.6,292.0 637.2,291.7 635.0,291.1 633.1,290.2 631.6,289.1 630.6,287.9 630.0,286.5 630.0,285.1 630.6,283.7 631.6,282.5 633.1,281.4 635.0,280.5 637.2,279.9 639.6,279.6 642.0,279.6 644.4,279.9 646.5,280.5 648.4,281.4 649.9,282.5 651.0,283.7 651.5,285.1 651.5,286.5 651.0,287.9 649.9,289.1" fill="#20262e" stroke="#0b0e12"/><polygon points="483.5,385.4 481.6,386.3 479.5,386.9 477.1,387.2 474.7,387.2 472.3,386.9 470.1,386.3 468.2,385.4 466.7,384.3 465.7,383.1 465.1,381.7 465.1,380.3 465.7,378.9 466.7,377.7 468.2,376.6 470.1,375.7 472.3,375.1 474.7,374.8 477.1,374.8 479.5,375.1 481.6,375.7 483.5,376.6 485.1,377.7 486.1,378.9 486.6,380.3 486.6,381.7 486.1,383.1 485.1,384.3" fill="#20262e" stroke="#0b0e12"/><polygon points="707.3,324.2 705.4,325.1 703.2,325.7 700.9,326.0 698.5,326.0 696.1,325.7 693.9,325.1 692.0,324.2 690.5,323.1 689.4,321.9 688.9,320.5 688.9,319.1 689.4,317.7 690.5,316.5 692.0,315.4 693.9,314.5 696.1,313.9 698.5,313.6 700.9,313.6 703.2,313.9 705.4,314.5 707.3,315.4 708.8,316.5 709.9,317.7 710.4,319.1 710.4,320.5 709.9,321.9 708.8,323.1" fill="#20262e" stroke="#0b0e12"/><polygon points="542.4,419.4 540.5,420.3 538.4,420.9 536.0,421.2 533.6,421.2 531.2,420.9 529.0,420.3 527.1,419.4 525.6,418.3 524.6,417.1 524.0,415.7 524.0,414.3 524.6,412.9 525.6,411.7 527.1,410.6 529.0,409.7 531.2,409.1 533.6,408.8 536.0,408.8 538.4,409.1 540.5,409.7 542.4,410.6 543.9,411.7 545.0,412.9 545.5,414.3 545.5,415.7 545.0,417.1 543.9,418.3" fill="#20262e" stroke="#0b0e12"/><polygon points="602.5,222.9 366.9,358.9 366.9,321.5 602.5,185.5" fill="#6b7684" stroke="#0b0e12" stroke-width="1" /><polygon points="175.6,248.4 366.9,358.9 366.9,321.5 175.6,211.0" fill="#56606d" stroke="#0b0e12" stroke-width="1" /><polygon points="411.1,75.0 602.5,185.5 366.9,321.5 175.6,211.0" fill="#9aa6b4" stroke="#0b0e12" stroke-width="1" /><polygon points="437.6,144.7 432.5,147.0 426.6,148.7 420.3,149.5 413.7,149.5 407.4,148.7 401.5,147.0 396.4,144.7 392.3,141.8 389.5,138.4 388.0,134.7 388.0,130.9 389.5,127.2 392.3,123.8 396.4,120.9 401.5,118.6 407.4,116.9 413.7,116.1 420.3,116.1 426.6,116.9 432.5,118.6 437.6,120.9 441.7,123.8 444.5,127.2 446.0,130.9 446.0,134.7 444.5,138.4 441.7,141.8" fill="#3b4553" stroke="#0b0e12"/><polygon points="427.6,138.9 425.0,140.1 422.0,141.0 418.7,141.4 415.3,141.4 412.0,141.0 409.0,140.1 406.4,138.9 404.3,137.4 402.9,135.7 402.1,133.8 402.1,131.8 402.9,129.9 404.3,128.2 406.4,126.7 409.0,125.5 412.0,124.6 415.3,124.2 418.7,124.2 422.0,124.6 425.0,125.5 427.6,126.7 429.7,128.2 431.2,129.9 431.9,131.8 431.9,133.8 431.2,135.7 429.7,137.4" fill="#20262e"/><polygon points="296.3,226.3 291.2,228.6 285.3,230.3 278.9,231.1 272.4,231.1 266.0,230.3 260.2,228.6 255.1,226.3 251.0,223.4 248.2,220.0 246.7,216.3 246.7,212.5 248.2,208.8 251.0,205.4 255.1,202.5 260.2,200.2 266.0,198.5 272.4,197.7 278.9,197.7 285.3,198.5 291.2,200.2 296.3,202.5 300.3,205.4 303.2,208.8 304.6,212.5 304.6,216.3 303.2,220.0 300.3,223.4" fill="#3b4553" stroke="#0b0e12"/><polygon points="286.3,220.5 283.6,221.7 280.6,222.6 277.3,223.0 274.0,223.0 270.7,222.6 267.7,221.7 265.1,220.5 263.0,219.0 261.5,217.3 260.8,215.4 260.8,213.4 261.5,211.5 263.0,209.8 265.1,208.3 267.7,207.1 270.7,206.2 274.0,205.8 277.3,205.8 280.6,206.2 283.6,207.1 286.3,208.3 288.4,209.8 289.8,211.5 290.6,213.4 290.6,215.4 289.8,217.3 288.4,219.0" fill="#20262e"/><polygon points="437.6,226.3 432.5,228.6 426.6,230.3 420.3,231.1 413.7,231.1 407.4,230.3 401.5,228.6 396.4,226.3 392.3,223.4 389.5,220.0 388.0,216.3 388.0,212.5 389.5,208.8 392.3,205.4 396.4,202.5 401.5,200.2 407.4,198.5 413.7,197.7 420.3,197.7 426.6,198.5 432.5,200.2 437.6,202.5 441.7,205.4 444.5,208.8 446.0,212.5 446.0,216.3 444.5,220.0 441.7,223.4" fill="#3b4553" stroke="#0b0e12"/><polygon points="427.6,220.5 425.0,221.7 422.0,222.6 418.7,223.0 415.3,223.0 412.0,222.6 409.0,221.7 406.4,220.5 404.3,219.0 402.9,217.3 402.1,215.4 402.1,213.4 402.9,211.5 404.3,209.8 406.4,208.3 409.0,207.1 412.0,206.2 415.3,205.8 418.7,205.8 422.0,206.2 425.0,207.1 427.6,208.3 429.7,209.8 431.2,211.5 431.9,213.4 431.9,215.4 431.2,217.3 429.7,219.0" fill="#20262e"/><polyline points="411.1,81.1 590.7,184.8" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="392.0,92.2 571.6,195.9" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="372.8,103.2 552.4,206.9" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="353.7,114.3 533.3,218.0" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="334.6,125.3 514.2,229.0" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="315.4,136.4 495.0,240.1" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="296.3,147.4 475.9,251.1" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="277.1,158.5 456.8,262.2" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="258.0,169.5 437.6,273.2" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="238.9,180.6 418.5,284.3" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="219.7,191.6 399.3,295.3" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="200.6,202.7 380.2,306.4" fill="none" stroke="#5aa9ff" stroke-width="1.1" opacity=".85"/><polyline points="615.7,367.6 612.3,369.1 608.3,370.1 604.0,370.4 599.7,370.1 595.6,369.1 592.2,367.6 533.3,333.6 530.7,331.6 529.0,329.3 528.4,326.8 529.0,324.3 530.7,322.0 533.3,320.0 536.2,318.3 539.7,316.7 543.7,315.8 548.0,315.5 552.3,315.8 556.4,316.7 559.8,318.3 618.7,352.3 621.3,354.3 623.0,356.6 623.6,359.1 623.0,361.6 621.3,363.9 618.7,365.9 615.7,367.6" fill="none" stroke="#4ade80" stroke-width="1.1"/><polyline points="614.6,363.2 611.1,364.7 607.1,365.6 602.8,366.0 598.5,365.6 594.5,364.7 591.0,363.2 541.0,334.3 538.3,332.3 536.6,329.9 536.1,327.5 536.6,325.0 538.3,322.6 541.0,320.7 537.4,322.7 540.9,321.2 544.9,320.2 549.2,319.9 553.5,320.2 557.5,321.2 561.0,322.7 611.0,351.6 613.7,353.6 615.3,355.9 615.9,358.4 615.3,360.9 613.7,363.2 611.0,365.2 614.6,363.2" fill="none" stroke="#4ade80" stroke-width="1.1"/><polyline points="613.4,358.7 609.9,360.3 605.9,361.2 601.6,361.5 597.3,361.2 593.3,360.3 589.8,358.7 548.6,334.9 546.0,332.9 544.3,330.6 543.7,328.1 544.3,325.6 546.0,323.3 548.6,321.3 538.6,327.1 542.1,325.6 546.1,324.6 550.4,324.3 554.7,324.6 558.7,325.6 562.2,327.1 603.4,350.9 606.0,352.9 607.7,355.2 608.3,357.7 607.7,360.2 606.0,362.5 603.4,364.5 613.4,358.7" fill="none" stroke="#4ade80" stroke-width="1.1"/><polyline points="612.2,354.3 608.8,355.8 604.7,356.8 600.4,357.1 596.1,356.8 592.1,355.8 588.7,354.3 556.3,335.6 553.6,333.6 552.0,331.3 551.4,328.8 552.0,326.3 553.6,324.0 556.3,322.0 539.8,331.5 543.2,330.0 547.2,329.0 551.6,328.7 555.9,329.0 559.9,330.0 563.3,331.5 595.7,350.2 598.4,352.2 600.0,354.5 600.6,357.0 600.0,359.5 598.4,361.8 595.7,363.8 612.2,354.3" fill="none" stroke="#4ade80" stroke-width="1.1"/><polyline points="543.6,488.1 539.3,490.0 534.3,491.2 528.9,491.6 523.5,491.2 518.5,490.0 514.2,488.1 160.8,284.1 157.5,281.6 155.4,278.7 154.7,275.6 155.4,272.5 157.5,269.6 160.8,267.1 396.4,131.1 400.7,129.2 405.7,128.0 411.1,127.6 416.5,128.0 421.5,129.2 425.8,131.1 779.2,335.1 782.5,337.6 784.6,340.5 785.3,343.6 784.6,346.7 782.5,349.6 779.2,352.1 543.6,488.1" fill="none" stroke="#ffb020" stroke-width="1.6"/><polyline points="366.9,314.0 366.9,263.7 534.8,231.4 534.8,319.1" fill="none" stroke="#ff6b6b" stroke-width="1" stroke-dasharray="3 4" opacity=".7"/><line x1="411.112" y1="61.40000000000002" x2="452.3336" y2="85.2" stroke="#ff6b6b" stroke-width="2.5"/><line x1="411.112" y1="61.40000000000002" x2="369.8904" y2="85.2" stroke="#4ade80" stroke-width="2.5"/><line x1="411.112" y1="61.40000000000002" x2="411.112" y2="13.800000000000011" stroke="#5aa9ff" stroke-width="2.5"/><circle cx="411.112" cy="61.40000000000002" r="4" fill="#fff"/><text x="401.112" y="49.40000000000002" fill="#e8ecf1" font-size="12" text-anchor="end" font-family="monospace">G54</text><text x="455.3336" y="89.2" fill="#ff6b6b" font-size="11">X</text><text x="359.8904" y="89.2" fill="#4ade80" font-size="11">Y</text><text x="408.112" y="9.800000000000011" fill="#5aa9ff" font-size="11">Z</text></svg>
+  <div class="vov tr" role="group" aria-label="Camera"><button class="vbtn" aria-pressed="true">Iso</button><button class="vbtn">Top</button><button class="vbtn">Front</button><button class="vbtn">Right</button><button class="vbtn">Fit <kbd>F</kbd></button></div>
+  <div class="vov bl" role="group" aria-label="Show"><button class="vbtn" aria-pressed="true">✓ Part</button><button class="vbtn" aria-pressed="true">✓ Stock</button><button class="vbtn" aria-pressed="false">Fixtures</button><button class="vbtn" aria-pressed="true">✓ Toolpaths</button><button class="vbtn" aria-pressed="true">✓ Rapids</button><button class="vbtn" aria-pressed="false">Selected op only</button><button class="vbtn" aria-pressed="true">✓ Origin</button></div><div class="vov tl" role="group" aria-label="Selection mode"><span class="muted" style="font-size:12px">Select:</span><div class="seg"><button aria-pressed="true">Faces</button><button>Edges</button><button>Features</button></div></div><div class="vov br"><div class="legend"><span><i class="sw" style="background:#5aa9ff"></i>1 Facing</span><span><i class="sw" style="background:#4ade80"></i>2 Adaptive (selected)</span><span><i class="sw" style="background:#ffb020"></i>8 Contour</span><span><i class="sw" style="background:#ff6b6b"></i>Rapids (dashed)</span></div></div>
+    <div class="annot info" style="top:52px;left:12px;max-width:420px">Imported <b>bracket.step</b>. Generator suggested <b>10 operations</b> for 14 features with feeds for Al 6061-T6. Verified in background: no collisions. <button class="resetlink" style="color:var(--accent-ink)">Dismiss</button></div></section><aside class="panel insp" aria-label="Inspector">
+  <div class="phead" style="flex-wrap:wrap"><span class="mono faint">Op 2</span><input type="text" value="Adaptive roughing" aria-label="Operation name" style="flex:1;font-family:var(--sans);font-weight:600"><span class="tag ok">OK</span></div>
+  <div class="pbody">
+   <div class="sect"><h3>What it machines</h3>
+    <div class="f"><label>Features</label><div class="ctl"><span>Step shoulder F3, Slot F7</span></div><div class="src"><button class="btn small" type="button">Edit…</button></div></div>
+    <div class="f"><label>Avoid</label><div class="ctl"><span>Job fixtures + keep-outs (1)</span></div><div class="src"><span class="tag off">Job</span></div></div>
+    <div class="f"><label>Limit to region</label><div class="ctl"><span class="muted">Whole part</span></div><div class="src"><button class="btn small" type="button">Add…</button></div></div>
+   </div>
+   <div class="sect"><h3>Tool <span class="r muted">picked by generator</span></h3>
+    <div class="f"><label>Tool</label><div class="ctl"><select aria-label="Tool" class="" style="width:100%"><option>T1 · Ø10 3FL flat endmill · 30 mm flute</option></select></div><div class="src"><span class="tag calc">Auto</span></div></div>
+    <div class="f"><label>Stickout</label><div class="ctl"><input type="number" id="stickout" value="22" class="" aria-label="Stickout"><span class="unit">mm</span></div><div class="src"><span class="tag calc">Calc</span></div></div>
+    <div class="hint">Shortest stickout that reaches 11 mm depth + 3 mm clearance over clamps.</div>
+   </div>
+   <div class="sect"><h3>Strategy</h3>
+    <div class="f"><label>Strategy</label><div class="ctl"><select aria-label="Strategy" class="" style=""><option>Adaptive (constant engagement)</option></select></div><div class="src"><span class="tag calc">Auto</span></div></div>
+    <div class="f"><label>Radial engagement</label><div class="ctl"><input type="number" id="eng" value="10" class="" aria-label="Max radial engagement percent"><span class="unit">% = 1.0 mm</span></div><div class="src"><span class="tag off">Job</span></div></div>
+    <div class="f"><label>Stepdown</label><div class="ctl"><input type="number" id="stepdown" value="11" class="" aria-label="Stepdown"><span class="unit">mm</span></div><div class="src"><span class="tag calc">Calc</span></div></div>
+    <div class="f"><label>Cut direction</label><div class="ctl"><div class="seg" role="radiogroup" aria-label="Cut direction"><button role="radio" aria-pressed="true" aria-checked="true">Climb</button><button role="radio" aria-pressed="false" aria-checked="false">Conventional</button></div></div><div class="src"></div></div>
+    <div class="f"><label>Leave on walls</label><div class="ctl"><input type="number" id="lw" value="0.3" class="" aria-label="Stock to leave on walls"><span class="unit">mm</span></div><div class="src"></div></div>
+    <div class="f"><label>Leave on floors</label><div class="ctl"><input type="number" id="lf" value="0.2" class="" aria-label="Stock to leave on floors"><span class="unit">mm</span></div><div class="src"></div></div>
+    <div class="f"><label>Entry</label><div class="ctl"><select aria-label="Entry" class="" style=""><option>Helix · Ø8 · 2°</option></select></div><div class="src"></div></div>
+   </div>
+   <div class="sect"><h3>Feeds &amp; speeds <span class="r muted">Al 6061-T6 · Tormach 1100MX</span></h3>
+    <div class="f"><label>Spindle</label><div class="ctl"><input type="number" id="rpm" value="10000" class="" aria-label="Spindle speed rpm"><span class="unit">rpm</span></div><div class="src"><span class="tag calc">Calc</span></div></div>
+    <div class="f"><label>Feed</label><div class="ctl"><input type="number" id="feed" value="2400" class="ovr" aria-label="Cutting feed mm per minute"><span class="unit">mm/min</span></div><div class="src"><span class="tag ovr">Override</span></div></div><div style="display:flex;justify-content:flex-end;gap:8px;font-size:11px" class="muted">Calculated: 2 130 mm/min <button class="resetlink" type="button">Reset to calculated</button></div>
+    <div class="f"><label>Plunge / ramp</label><div class="ctl"><input type="number" id="plunge" value="640" class="" aria-label="Ramp feed"><span class="unit">mm/min</span></div><div class="src"><span class="tag calc">Calc</span></div></div>
+    <div class="calcrow"><div>Chip load<b>0.080 mm/t</b></div><div>Surface speed<b>314 m/min</b></div><div>MRR<b>26 cm³/min</b></div></div>
+    <div style="margin-top:8px;font-size:12px">Spindle power <b class="mono">0.9 / 1.1 kW</b> <span class="muted">(82% — OK)</span><div class="meter warn" role="meter" aria-label="Spindle power use 82 percent"><i style="width:82%"></i></div></div>
+   </div>
+   <div class="sect"><h3>Heights &amp; linking</h3>
+    <div class="f"><label>Clearance Z</label><div class="ctl"><input type="number" id="clr" value="25" class="" aria-label="Clearance height"><span class="unit">mm</span></div><div class="src"><span class="tag calc">Auto</span></div></div>
+    <div class="f"><label>Retract Z</label><div class="ctl"><input type="number" id="ret" value="3" class="" aria-label="Retract height"><span class="unit">mm</span></div><div class="src"></div></div>
+   </div>
+  </div></aside><section class="dock" aria-label="Bottom panel"><div class="tabs" role="tablist"><button role="tab" aria-selected="true">Timeline</button><button role="tab" aria-selected="false">Problems<span class="count ">0</span></button><button role="tab" aria-selected="false">Job summary (text)</button><button role="tab" aria-selected="false">G-code</button><button role="tab" aria-selected="false">Log</button><span class="spacer"></span><button class="btn small ghost" style="align-self:center" type="button" aria-label="Collapse bottom panel">Collapse ▾</button></div>
+  <div class="dockbody"><div class="timeline">
+   <div style="display:flex;gap:6px"><button class="btn primary" type="button" aria-label="Play simulation (Space)">▶ Play</button><button class="btn" type="button" aria-label="Previous move">◀▮</button><button class="btn" type="button" aria-label="Next move">▮▶</button>
+   <select aria-label="Playback speed"><option>Speed 10×</option></select></div>
+   <div><div class="lanes" role="group" aria-label="Operations in program order"><div style="flex:5" class="" role="button" aria-label="Jump to 1 Facing">1 Facing</div><div style="flex:30" class="sel" role="button" aria-label="Jump to 2 Adaptive roughing">2 Adaptive roughing</div><div style="flex:7" class="" role="button" aria-label="Jump to 3 Slot walls">3 Slot walls</div><div style="flex:3" class="" role="button" aria-label="Jump to 4 Spot">4 Spot</div><div style="flex:4" class="" role="button" aria-label="Jump to 5 Drill">5 Drill</div><div style="flex:4" class="" role="button" aria-label="Jump to 6 Tap">6 Tap</div><div style="flex:9" class="" role="button" aria-label="Jump to 7 Cbore">7 Cbore</div><div style="flex:13" class="" role="button" aria-label="Jump to 8 Contour">8 Contour</div><div style="flex:7" class="" role="button" aria-label="Jump to 9 Chamfer">9 Chamfer</div><div style="flex:14" class="" role="button" aria-label="Jump to 10 Face bottom">10 Face bottom</div></div>
+   <input class="scrub" type="range" value="12" aria-label="Program position" style="margin-top:6px"></div>
+   <div class="mono" style="font-size:12px;text-align:right;line-height:1.5">Op 2 Adaptive roughing<br>0:58 / 16:04 · line 212</div></div>
+   <div class="mono muted" style="font-size:12px;margin-top:10px;display:flex;gap:18px" aria-label="Current move">Tool T1 Ø10 flat · S10000 · F2400 mm/min · X22.0 Y-3.1 Z-11.0 · engagement 9.6% · power 0.9 kW · line 212: G1 X22.0 Y-3.1 F2400</div></div></section></div></body></html>

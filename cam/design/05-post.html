@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Chipwise CAM — Post</title>
+<!-- Mockup: self-contained (stylesheet inlined from chipwise.css). Static: no behaviour. -->
+<style>/* Chipwise CAM — mockup stylesheet (shared by all mockups). Tokens are normative; see design-spec.md §2. */
+:root {
+  --ground:#0e1217; --panel:#151a21; --raised:#1c232c; --sunk:#0b0e12; --view:#11161c;
+  --line:#28303a; --line-strong:#3a4452;
+  --text:#e8ecf1; --muted:#a0aab8; --faint:#6e7886;
+  --accent:#5aa9ff; --accent-ink:#b0d4ff; --accent-bg:#16304d;
+  --ok:#4ade80; --ok-bg:#12301f; --warn:#ffb020; --warn-ink:#ffd98a; --warn-bg:#2e2410;
+  --bad:#ff6b6b; --bad-ink:#ffc4c4; --bad-bg:#331617; --info-bg:#142236;
+  --override:#c792ff; --override-bg:#2a1d3d;
+  --sans: "IBM Plex Sans", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+* { box-sizing:border-box; }
+html,body { margin:0; height:100%; background:var(--ground); color:var(--text); font:13px/1.4 var(--sans); }
+button,input,select { font:inherit; color:inherit; }
+h1,h2,h3,h4 { margin:0; font-weight:600; }
+.mono { font-family:var(--mono); }
+.muted { color:var(--muted); } .faint { color:var(--faint); }
+
+.app { width:1600px; height:1000px; display:grid; overflow:hidden;
+  grid-template-rows:52px 40px minmax(0,1fr) 196px; grid-template-columns:288px minmax(0,1fr) 392px;
+  grid-template-areas:"top top top" "ready ready ready" "tree view insp" "dock dock dock"; }
+.app.wide-insp { grid-template-columns:288px minmax(0,1fr) 800px; }
+.wide-insp .f { grid-template-columns:108px minmax(0,1fr) auto; }
+
+/* ---------- top bar ---------- */
+.topbar { grid-area:top; display:flex; align-items:center; gap:12px; padding:0 12px; border-bottom:1px solid var(--line); background:var(--panel); }
+.brand { font:600 15px var(--mono); letter-spacing:.02em; }
+.file { display:flex; flex-direction:column; line-height:1.15; min-width:0; }
+.file b { font-weight:600; } .file span { color:var(--muted); font-size:11.5px; white-space:nowrap; }
+.stepper { display:flex; gap:2px; padding:3px; margin-left:8px; background:var(--sunk); border:1px solid var(--line); border-radius:8px; }
+.stepper button { display:flex; flex-direction:column; align-items:flex-start; gap:0; min-width:118px; padding:3px 12px; border:0; border-radius:6px; background:transparent; color:var(--muted); line-height:1.15; cursor:pointer; }
+.stepper button b { font-weight:600; color:var(--text); font-size:12.5px; }
+.stepper button b .n { font:11px var(--mono); color:var(--faint); margin-right:6px; }
+.stepper button small { font-size:11px; }
+.stepper button[aria-current="step"] { background:var(--accent-bg); box-shadow:inset 0 0 0 1px var(--accent); }
+.stepper small.ok { color:var(--ok); } .stepper small.warn { color:var(--warn); } .stepper small.bad { color:var(--bad); }
+.spacer { flex:1; }
+.btn { min-height:30px; padding:0 11px; border-radius:6px; border:1px solid var(--line-strong); background:var(--raised); display:inline-flex; align-items:center; gap:6px; white-space:nowrap; cursor:pointer; font-size:12.5px; }
+.btn.primary { border-color:var(--accent); background:#1f4a78; color:#fff; font-weight:600; }
+.btn.ghost { background:transparent; }
+.btn.small { min-height:24px; padding:0 8px; font-size:12px; }
+.btn.danger { border-color:#6b2b2b; color:var(--bad-ink); background:transparent; }
+.btn:disabled,.btn[aria-disabled="true"] { opacity:.45; cursor:not-allowed; }
+.btn kbd, kbd { font:10.5px var(--mono); color:var(--faint); border:1px solid var(--line-strong); border-radius:3px; padding:0 3px; background:var(--sunk); }
+.chipbtn { display:flex; flex-direction:column; align-items:flex-start; line-height:1.15; min-height:36px; padding:2px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; cursor:pointer; text-align:left; }
+.chipbtn small { color:var(--faint); font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; }
+.chipbtn span { font-size:12.5px; }
+
+/* ---------- readiness strip ---------- */
+.ready { grid-area:ready; display:flex; align-items:center; gap:10px; padding:0 12px; border-bottom:1px solid var(--line); font-size:12.5px; }
+.ready.bad { background:var(--bad-bg); } .ready.ok { background:var(--ok-bg); } .ready.warn { background:var(--warn-bg); }
+.ready .state { font-weight:700; letter-spacing:.02em; }
+.ready.bad .state { color:var(--bad); } .ready.ok .state { color:var(--ok); } .ready.warn .state { color:var(--warn); }
+.ready .issue { display:inline-flex; gap:6px; align-items:center; border:1px solid var(--line-strong); background:#0006; border-radius:5px; padding:2px 8px; cursor:pointer; }
+.tag { display:inline-block; font:600 10px var(--mono); padding:1px 5px; border-radius:3px; letter-spacing:.04em; text-transform:uppercase; vertical-align:1px; }
+.tag.bad { background:var(--bad); color:#2a0606; } .tag.warn { background:var(--warn); color:#2a1d00; } .tag.ok { background:var(--ok); color:#06240f; }
+.tag.info { background:var(--accent); color:#04182d; } .tag.ovr { background:var(--override); color:#1d0b33; } .tag.calc { background:#334050; color:#cfd8e3; }
+.tag.off { background:#2a313a; color:var(--muted); }
+
+/* ---------- panels ---------- */
+.panel { background:var(--panel); min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+.tree { grid-area:tree; border-right:1px solid var(--line); }
+.insp { grid-area:insp; border-left:1px solid var(--line); }
+.phead { flex:none; display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid var(--line); min-height:40px; }
+.phead h2 { font-size:13px; } .phead .sub { color:var(--muted); font-size:12px; }
+.pbody { flex:1; overflow:auto; min-height:0; }
+.sect { padding:10px 12px; border-bottom:1px solid var(--line); }
+.sect > h3 { font-size:10.5px; color:var(--muted); text-transform:uppercase; letter-spacing:.07em; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; font-weight:600; }
+.sect > h3 .r { text-transform:none; letter-spacing:0; font-weight:400; }
+
+/* job tree */
+.jobset { display:grid; grid-template-columns:auto 1fr; gap:3px 10px; font-size:12.5px; }
+.jobset dt { color:var(--muted); } .jobset dd { margin:0; display:flex; justify-content:space-between; gap:6px; }
+.jobset dd a { color:var(--accent-ink); font-size:11.5px; text-decoration:underline; cursor:pointer; white-space:nowrap; }
+.setup-h { display:flex; align-items:center; justify-content:space-between; padding:8px 12px 4px; font-weight:600; }
+.setup-h span { font:12px var(--mono); color:var(--muted); font-weight:400; }
+.ops { list-style:none; margin:0; padding:0 6px; }
+.op { display:grid; grid-template-columns:22px 1fr auto; gap:2px 6px; align-items:start; padding:6px 6px; border-radius:6px; border:1px solid transparent; }
+.op + .op { margin-top:1px; }
+.op .num { font:11px var(--mono); color:var(--faint); padding-top:2px; }
+.op .name { font-weight:500; }
+.op .meta { grid-column:2; color:var(--muted); font-size:11.5px; }
+.op .time { font:11.5px var(--mono); color:var(--muted); text-align:right; }
+.op .st { grid-column:2 / 4; font-size:11.5px; display:flex; gap:6px; align-items:center; }
+.op.sel { background:var(--accent-bg); border-color:var(--accent); }
+.op.bad { box-shadow:inset 3px 0 var(--bad); } .op.warn { box-shadow:inset 3px 0 var(--warn); } .op.new { box-shadow:inset 3px 0 var(--accent); }
+.op.disabled .name { text-decoration:line-through; color:var(--faint); }
+.op-actions { grid-column:1 / 4; display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; }
+.addop { margin:8px 12px; display:flex; gap:6px; }
+
+/* viewport */
+.view { grid-area:view; position:relative; background:radial-gradient(ellipse at 50% 40%, #18202a, var(--view) 70%); overflow:hidden; }
+.view svg.scene { position:absolute; inset:0; width:100%; height:100%; }
+.vov { position:absolute; display:flex; gap:4px; z-index:2; align-items:center; }
+.vov.tl { top:10px; left:10px; } .vov.tr { top:10px; right:10px; } .vov.bl { bottom:10px; left:10px; flex-wrap:wrap; max-width:75%; } .vov.br { bottom:10px; right:10px; }
+.vbtn { min-height:26px; padding:0 9px; font-size:12px; border-radius:5px; border:1px solid var(--line-strong); background:#151a21e6; cursor:pointer; }
+.vbtn[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-bg); }
+.ctxbar { position:absolute; left:50%; transform:translateX(-50%); top:48px; z-index:3; background:#151a21f2; border:1px solid var(--accent); border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:6px; box-shadow:0 8px 24px #0008; }
+.ctxbar .t { font-size:12px; } .ctxbar .t b { color:var(--accent-ink); }
+.ctxbar .acts { display:flex; gap:6px; flex-wrap:wrap; }
+.legend { background:#151a21e6; border:1px solid var(--line); border-radius:6px; padding:6px 10px; font-size:12px; display:flex; flex-direction:column; gap:3px; }
+.sw { display:inline-block; width:11px; height:11px; border-radius:2px; vertical-align:-1px; margin-right:6px; }
+
+/* forms */
+.f { display:grid; grid-template-columns:118px minmax(0,1fr) auto; gap:6px; align-items:center; padding:3px 0; }
+.f > label { color:var(--muted); font-size:12.5px; }
+.f .ctl { display:flex; gap:4px; align-items:center; min-width:0; }
+.f .src { font-size:10.5px; min-width:56px; text-align:right; }
+.f .ctl select { flex:1; min-width:0; max-width:100%; }
+input[type=text],input[type=number],select { height:28px; background:var(--sunk); border:1px solid var(--line-strong); border-radius:5px; padding:0 7px; font:12.5px var(--mono); min-width:0; }
+input[type=number],input.num { width:84px; text-align:right; }
+select { padding-right:4px; font-family:var(--sans); }
+input.ovr, select.ovr { border-color:var(--override); background:var(--override-bg); }
+input.err { border-color:var(--bad); background:var(--bad-bg); }
+.unit { color:var(--faint); font-size:11.5px; min-width:30px; }
+.seg { display:inline-flex; border:1px solid var(--line-strong); border-radius:6px; overflow:hidden; }
+.seg button { border:0; background:transparent; padding:4px 9px; white-space:nowrap; font-size:12px; cursor:pointer; color:var(--muted); }
+.seg button + button { border-left:1px solid var(--line-strong); }
+.seg button[aria-pressed="true"] { background:var(--accent-bg); color:#fff; box-shadow:inset 0 -2px var(--accent); }
+.check { display:flex; gap:7px; align-items:center; font-size:12.5px; padding:3px 0; }
+.check input { width:15px; height:15px; accent-color:var(--accent); margin:0; }
+.note { font-size:12px; color:var(--muted); padding:6px 8px; border-radius:6px; background:var(--sunk); border-left:3px solid var(--line-strong); }
+.note.warn { border-color:var(--warn); color:var(--warn-ink); background:var(--warn-bg); }
+.note.bad { border-color:var(--bad); color:var(--bad-ink); background:var(--bad-bg); }
+.note.ok { border-color:var(--ok); color:#c7f5d6; background:var(--ok-bg); }
+.note.info { border-color:var(--accent); color:var(--accent-ink); background:var(--info-bg); }
+.resetlink { font-size:11px; color:var(--override); background:none; border:0; text-decoration:underline; cursor:pointer; padding:0; }
+.calcrow { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:6px; }
+.calcrow div { background:var(--sunk); border-radius:5px; padding:4px 7px; font-size:11px; color:var(--muted); }
+.calcrow b { display:block; font:500 13px var(--mono); color:var(--text); }
+.meter { height:6px; border-radius:3px; background:#26303b; overflow:hidden; margin-top:3px; }
+.meter i { display:block; height:100%; background:var(--ok); }
+.meter.warn i { background:var(--warn); }
+
+/* tables */
+table.t { width:100%; border-collapse:collapse; font-size:12px; }
+table.t th { text-align:left; color:var(--muted); font-weight:500; font-size:11px; padding:4px 6px; border-bottom:1px solid var(--line); text-transform:uppercase; letter-spacing:.04em; }
+table.t td { padding:4px 6px; border-bottom:1px solid #1e252e; vertical-align:middle; }
+table.t td.n { font-family:var(--mono); text-align:right; }
+table.t tr.sel td { background:var(--accent-bg); }
+table.t input[type=number] { width:48px; height:24px; }
+
+/* bottom dock */
+.dock { grid-area:dock; border-top:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+.tabs { flex:none; display:flex; gap:0; border-bottom:1px solid var(--line); padding:0 8px; align-items:stretch; }
+.tabs button { border:0; background:transparent; padding:8px 12px; font-size:12.5px; color:var(--muted); cursor:pointer; border-bottom:2px solid transparent; }
+.tabs button[aria-selected="true"] { color:var(--text); border-bottom-color:var(--accent); font-weight:600; }
+.tabs .count { font:11px var(--mono); margin-left:5px; padding:0 5px; border-radius:8px; background:var(--raised); }
+.tabs .count.bad { background:var(--bad); color:#2a0606; }
+.dockbody { flex:1; min-height:0; overflow:auto; padding:8px 12px; }
+.timeline { display:grid; grid-template-columns:auto 1fr auto; gap:12px; align-items:center; }
+.lanes { display:flex; gap:2px; height:26px; }
+.lanes div { border-radius:3px; font-size:11px; padding:0 6px; display:flex; align-items:center; overflow:hidden; white-space:nowrap; background:#2b3542; color:#cfd8e3; position:relative; }
+.lanes div.sel { outline:2px solid var(--accent); }
+.lanes div .mk { position:absolute; top:-2px; right:3px; font:700 10px var(--mono); color:var(--bad); }
+.scrub { width:100%; accent-color:var(--accent); }
+.summary { font:12px/1.5 var(--mono); white-space:pre-wrap; color:#d4dae2; margin:0; }
+
+/* code */
+.code { font:12px/1.55 var(--mono); background:var(--sunk); border-radius:6px; padding:6px 0; overflow:hidden; }
+.code .l { display:grid; grid-template-columns:46px 1fr; padding:0 10px 0 0; white-space:pre; }
+.code .l i { font-style:normal; color:var(--faint); text-align:right; padding-right:10px; }
+.code .c { color:#7f8ea3; } .code .g { color:#8fd0ff; } .code .m { color:#ffcf7a; } .code .sec { background:#1b2a3d; color:var(--accent-ink); font-weight:600; }
+.code .hi { background:#3a2e10; }
+
+/* modal-ish overlay for wide forms */
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0; }
+.grid2 > .col { border-right:1px solid var(--line); min-width:0; }
+.grid2 > .col:last-child { border-right:0; }
+.hint { font-size:11.5px; color:var(--faint); margin-top:3px; }
+.pill { display:inline-flex; align-items:center; gap:5px; border:1px solid var(--line-strong); border-radius:12px; padding:1px 8px; font-size:11.5px; }
+.problems { list-style:none; margin:0; padding:0; }
+.problems li { display:grid; grid-template-columns:auto 1fr auto; gap:4px 10px; align-items:start; padding:7px 8px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; background:var(--sunk); }
+.problems li.sel { border-color:var(--bad); background:var(--bad-bg); }
+.problems li .d { grid-column:2; color:var(--muted); font-size:11.5px; }
+.problems li .acts { grid-column:2 / 4; display:flex; gap:5px; flex-wrap:wrap; }
+.annot { position:absolute; z-index:2; font-size:11.5px; background:#151a21f0; border:1px solid var(--line-strong); border-radius:5px; padding:3px 7px; }
+.annot.bad { border-color:var(--bad); color:var(--bad-ink); }
+.annot.info { border-color:var(--accent); color:var(--accent-ink); }
+</style></head>
+<body><div class="app "><header class="topbar">
+  <div class="brand">Chipwise</div>
+  <div class="file"><b>bracket.step</b><span>120 × 80 × 25 mm · 14 features · 2 setups</span></div>
+  <nav class="stepper" aria-label="Workflow steps"><button type="button" id="step-setup"  aria-label="Step 1: Job setup. Al 6061 · G54"><b><span class="n">1</span>Job setup</b><small class="ok">Al 6061 · G54</small></button><button type="button" id="step-paths"  aria-label="Step 2: Toolpaths. 10 ops · 16:04"><b><span class="n">2</span>Toolpaths</b><small class="ok">10 ops · 16:04</small></button><button type="button" id="step-sim"  aria-label="Step 3: Simulate. Verified · 0 problems"><b><span class="n">3</span>Simulate</b><small class="ok">Verified · 0 problems</small></button><button type="button" id="step-post" aria-current="step" aria-label="Step 4: Post. Ready to download"><b><span class="n">4</span>Post</b><small class="ok">Ready to download</small></button></nav>
+  <div class="spacer"></div>
+  <button class="btn ghost" type="button" aria-label="Undo (Ctrl+Z)">Undo <kbd>Ctrl Z</kbd></button>
+  <button class="btn ghost" type="button">Open STEP…</button>
+  <button class="btn ghost" type="button">Save job</button>
+  <button class="btn primary" type="button" id="next-step">Download .ngc →</button>
+</header><div class="ready ok" role="status" aria-live="polite" id="readiness">
+  <span class="state">READY TO POST</span><span>LinuxCNC · 2 files · 1 710 + 240 lines · posted code re-checked</span><button class="issue" type="button"><span class="tag warn">Note</span>1 note to acknowledge</button><span class="spacer"></span></div><aside class="panel tree" aria-label="Job">
+  <div class="phead"><h2>Job</h2><span class="sub">bracket · 16:04 total</span></div>
+  <div class="pbody">
+    <div class="sect"><h3>Job settings <span class="r"><a class="muted" style="text-decoration:underline">Edit all (1)</a></span></h3>
+      <dl class="jobset"><dt>Material</dt><dd><span>Al 6061-T6</span><a role="button" aria-label="Change material">Change</a></dd><dt>Machine</dt><dd><span>Tormach 1100MX</span><a role="button" aria-label="Change machine">Change</a></dd><dt>Post</dt><dd><span>LinuxCNC</span><a role="button" aria-label="Change post">Change</a></dd><dt>Stock</dt><dd><span>124 × 84 × 27</span><a role="button" aria-label="Edit stock">Edit</a></dd><dt>Offset</dt><dd><span>G54 · top-center</span><a role="button" aria-label="Edit offset">Edit</a></dd><dt>Coolant</dt><dd><span>Flood M8</span><a role="button" aria-label="Change coolant">Change</a></dd><dt>Fixtures</dt><dd><span>Vise (auto)</span><a role="button" aria-label="Edit fixtures">Edit</a></dd><dt>Tools</dt><dd><span>Full library (24)</span><a role="button" aria-label="Limit tools">Limit</a></dd></dl></div>
+    <div class="setup-h">Setup 1 · Top (vise) <span>13:46</span></div>
+    <ul class="ops" role="listbox" aria-label="Operations in setup 1"><li class="op  ok" aria-selected="false" role="option" aria-label="Op 1 Facing">
+      <span class="num">1</span><span class="name">Facing</span><span class="time">0:52</span>
+      <span class="meta">T1 Ø10 3FL flat · top +3 mm</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op sel ok" aria-selected="true" role="option" aria-label="Op 2 Adaptive roughing">
+      <span class="num">2</span><span class="name">Adaptive roughing</span><span class="time">6:40</span>
+      <span class="meta">T1 Ø10 · step + slot · 10% eng.</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 3 Pocket finish: slot walls">
+      <span class="num">3</span><span class="name">Pocket finish: slot walls</span><span class="time">1:10</span>
+      <span class="meta">T2 Ø6 2FL flat</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 4 Spot drill">
+      <span class="num">4</span><span class="name">Spot drill</span><span class="time">0:30</span>
+      <span class="meta">T5 90° spot · 7 holes</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 5 Drill Ø5.0 × 4">
+      <span class="num">5</span><span class="name">Drill Ø5.0 × 4</span><span class="time">0:44</span>
+      <span class="meta">T4 Ø5 drill · peck 2 mm</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  warn" aria-selected="false" role="option" aria-label="Op 6 Tap M6 × 4">
+      <span class="num">6</span><span class="name">Tap M6 × 4</span><span class="time">0:40</span>
+      <span class="meta">T8 M6 tap · G84</span>
+      <span class="st"><span class="tag warn">Note</span><span class="muted">1 note</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 7 Counterbore Ø14 × 3">
+      <span class="num">7</span><span class="name">Counterbore Ø14 × 3</span><span class="time">1:30</span>
+      <span class="meta">T2 Ø6 · helical</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 8 Contour: outside">
+      <span class="num">8</span><span class="name">Contour: outside</span><span class="time">2:15</span>
+      <span class="meta">T1 Ø10 · 2 passes · 0 tabs</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li><li class="op  ok" aria-selected="false" role="option" aria-label="Op 9 Chamfer 0.5 × 45°">
+      <span class="num">9</span><span class="name">Chamfer 0.5 × 45°</span><span class="time">1:05</span>
+      <span class="meta">T6 90° chamfer · 23 edges</span>
+      <span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span>
+      
+    </li></ul>
+    <div class="addop"><button class="btn small" type="button">+ Add operation…</button><button class="btn small ghost" type="button">Re-suggest all</button></div>
+    <div class="setup-h">Setup 2 · Bottom (flip) <span>2:18</span></div>
+    <ul class="ops" role="listbox" aria-label="Operations in setup 2"><li class="op ok"><span class="num">10</span><span class="name">Facing to thickness</span><span class="time">2:18</span><span class="meta">T1 Ø10 · removes 2 mm</span><span class="st"><span class="tag ok">OK</span><span class="muted">generated</span></span></li></ul>
+    <div class="addop"><button class="btn small" type="button">+ Add operation…</button><button class="btn small ghost" type="button">+ Add setup</button></div>
+  </div></aside><section class="view" aria-label="G-code preview" style="background:var(--ground);display:flex;flex-direction:column">
+   <div class="phead" style="background:var(--panel)"><h2>Program preview</h2><span class="sub">O1001 · 1 710 lines · 16:04 est.</span><span class="spacer"></span>
+    <label class="muted" style="font-size:12px">Jump to <select aria-label="Jump to operation" class="" style=""><option>Op 2 Adaptive roughing (line 212)</option></select></label>
+    <input type="text" aria-label="Search G-code" placeholder="Search G-code…" style="width:180px"><button class="btn small" type="button">Copy</button></div>
+   <div style="display:grid;grid-template-columns:220px 1fr;flex:1;min-height:0">
+    <nav aria-label="Program sections" style="border-right:1px solid var(--line);padding:8px;overflow:auto;font-size:12px">
+     <div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>Header & tool list</span><span class="mono faint">1</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>1 Facing</span><span class="mono faint">7</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;background:var(--accent-bg)"><span>2 Adaptive roughing</span><span class="mono faint">212</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>3 Slot walls</span><span class="mono faint">601</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>4 Spot drill</span><span class="mono faint">802</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>5 Drill Ø5 × 4</span><span class="mono faint">880</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>6 Tap M6 × 4</span><span class="mono faint">1310</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>7 Counterbore</span><span class="mono faint">1350</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>8 Contour: outside</span><span class="mono faint">1440</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>9 Chamfer</span><span class="mono faint">1600</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>End</span><span class="mono faint">1706</span></div><div style="display:flex;justify-content:space-between;padding:4px 6px;border-radius:4px;"><span>— Setup 2 (separate file) —</span><span class="mono faint"></span></div>
+    </nav>
+    <div class="code" style="border-radius:0;overflow:auto"><div class="l "><i>1</i><span><span class="c">%</span></span></div><div class="l "><i>2</i><span><span class="c">(O1001 bracket — Chipwise CAM — LinuxCNC)</span></span></div><div class="l "><i>3</i><span><span class="c">(Material Al 6061-T6 · Stock 124x84x27 · G54 origin stock top-center)</span></span></div><div class="l "><i>4</i><span><span class="c">(T1 D10 3FL FLAT · T2 D6 2FL FLAT · T4 D5 DRILL · T5 SPOT 90 · T6 CHAMFER 90 · T8 TAP M6)</span></span></div><div class="l "><i>5</i><span><span class="g">G21 G17 G90 G40 G49 G80 G94</span></span></div><div class="l "><i>6</i><span><span class="g">G54</span></span></div><div class="l sec"><i>7</i><span>(OP 1 FACING — T1 D10 FLAT)</span></div><div class="l "><i>8</i><span><span class="m">T1 M6</span> <span class="g">G43 H1</span></span></div><div class="l "><i>9</i><span><span class="m">S10000 M3</span> <span class="m">M8</span></span></div><div class="l "><i>10</i><span><span class="g">G0</span> X-67.0 Y-38.0 Z25.0</span></div><div class="l "><i>11</i><span><span class="g">G1</span> Z-3.0 F640</span></div><div class="l "><i>12</i><span><span class="g">G1</span> X67.0 F2130</span></div><div class="l "><i>13</i><span>…</span></div><div class="l sec"><i>212</i><span>(OP 2 ADAPTIVE ROUGHING — T1 D10 FLAT)</span></div><div class="l "><i>213</i><span><span class="g">G0</span> X22.0 Y0.0 Z3.0</span></div><div class="l hi"><i>214</i><span><span class="g">G2</span> X22.0 Y0.0 Z-0.6 I4.0 J0 F640</span></div><div class="l "><i>215</i><span>…</span></div><div class="l sec"><i>1310</i><span>(OP 6 TAP M6 x 4 — T8 M6 TAP)</span></div><div class="l "><i>1311</i><span><span class="m">T8 M6</span> <span class="g">G43 H8</span></span></div><div class="l "><i>1312</i><span><span class="m">S500 M3</span></span></div><div class="l "><i>1313</i><span><span class="g">G84</span> X30.0 Y-28.0 Z-12.0 R3.0 F500</span></div><div class="l "><i>1314</i><span>…</span></div><div class="l "><i>1706</i><span><span class="m">M9</span></span></div><div class="l "><i>1707</i><span><span class="m">M5</span></span></div><div class="l "><i>1708</i><span><span class="g">G28 G91 Z0</span></span></div><div class="l "><i>1709</i><span><span class="m">M30</span></span></div><div class="l "><i>1710</i><span><span class="c">%</span></span></div></div></div></section><aside class="panel insp" aria-label="Post">
+   <div class="phead"><h2>Post G-code</h2><span class="spacer"></span><span class="tag ok">Ready</span></div>
+   <div class="pbody">
+    <div class="sect" style="display:flex;flex-direction:column;gap:6px">
+     <button class="btn primary" type="button" style="justify-content:center;min-height:38px">Download bracket_setup1.ngc + bracket_setup2.ngc</button>
+     <button class="btn" type="button" style="justify-content:center">Download setup sheet (text)</button>
+    </div>
+    <div class="sect"><h3>Postprocessor</h3>
+     <div role="radiogroup" aria-label="Postprocessor" style="display:flex;flex-direction:column;gap:4px">
+      <label class="check" style="border:1px solid var(--accent);border-radius:6px;padding:5px 8px;background:var(--accent-bg)"><input type="radio" name="post" checked><span><b>LinuxCNC</b> <span class="muted">built-in · v1.2 · .ngc</span></span></label><label class="check" style="border:1px solid var(--line);border-radius:6px;padding:5px 8px;"><input type="radio" name="post" ><span><b>Generic Fanuc</b> <span class="muted">built-in · .nc</span></span></label><label class="check" style="border:1px solid var(--line);border-radius:6px;padding:5px 8px;"><input type="radio" name="post" ><span><b>Grbl 1.1</b> <span class="muted">built-in · .gcode</span></span></label><label class="check" style="border:1px solid var(--line);border-radius:6px;padding:5px 8px;"><input type="radio" name="post" ><span><b>Mach3/4</b> <span class="muted">plugin · ~/.chipwise/posts/mach4.js</span></span></label>
+     </div>
+     <div class="hint">Posts are plugins. <button class="resetlink" style="color:var(--accent-ink)">Add postprocessor…</button></div>
+    </div>
+    <div class="sect"><h3>Program options</h3>
+     <div class="f"><label>Program number</label><div class="ctl"><input type="text" value="O1001" aria-label="Program number" style="width:90px"></div><div class="src"></div></div>
+     <div class="f"><label>File name</label><div class="ctl"><input type="text" value="bracket_setup1.ngc" aria-label="File name" style="width:170px"></div><div class="src"></div></div>
+     <div class="f"><label>Setups</label><div class="ctl"><select aria-label="Setups to post" class="" style=""><option>One file per setup (2)</option></select></div><div class="src"></div></div>
+     <div class="f"><label>Work offset</label><div class="ctl"><span class="mono">G54</span></div><div class="src"><span class="tag off">Job</span></div></div>
+     <div class="f"><label>Coolant</label><div class="ctl"><span class="mono">Flood M8</span></div><div class="src"><span class="tag off">Job</span></div></div>
+     <div class="check"><input type="checkbox" checked id="cm"><label for="cm">Comments with op names &amp; tools</label></div>
+     <div class="check"><input type="checkbox" checked id="ln"><label for="ln">Tool change safe retract (G28 Z)</label></div>
+     <div class="check"><input type="checkbox" id="nn"><label for="nn">Line numbers (N10, N20…)</label></div>
+     <div class="check"><input type="checkbox" checked id="ac"><label for="ac">Arcs as G2/G3 (else linearize)</label></div>
+    </div>
+    <div class="sect"><h3>Checks before download</h3>
+     <ul style="list-style:none;margin:0;padding:0;font-size:12.5px;display:flex;flex-direction:column;gap:4px">
+      <li><span class="tag ok">Pass</span> All 10 operations generated</li>
+      <li><span class="tag ok">Pass</span> Simulation current: 0 collisions, 0 gouges</li>
+      <li><span class="tag ok">Pass</span> Posted code re-simulated: matches toolpaths</li>
+      <li><span class="tag ok">Pass</span> Within machine limits (rpm, feed, travel, power)</li>
+      <li><span class="tag warn">Note</span> Op 6 G84 needs floating tap holder <button class="resetlink" style="color:var(--warn-ink)">Acknowledge</button></li>
+      <li><span class="tag info">Info</span> Material left 1.0 mm in slot corners (accepted)</li>
+     </ul></div>
+   </div></aside><section class="dock" aria-label="Bottom panel"><div class="tabs" role="tablist"><button role="tab" aria-selected="false">Timeline</button><button role="tab" aria-selected="false">Problems<span class="count ">0</span></button><button role="tab" aria-selected="true">Job summary (text)</button><button role="tab" aria-selected="false">G-code</button><button role="tab" aria-selected="false">Log</button><span class="spacer"></span><button class="btn small ghost" style="align-self:center" type="button" aria-label="Collapse bottom panel">Collapse ▾</button></div>
+  <div class="dockbody"><pre class="summary">POST SUMMARY — LinuxCNC — O1001 — bracket_setup1.ngc (1710 lines), bracket_setup2.ngc (240 lines)
+Work offset G54, origin stock top-center. Coolant M8. Tools: T1 T2 T4 T5 T6 T8. Est. 16:04 (setup 1 13:46, setup 2 2:18).
+Checks: 4 pass, 1 note (op 6 floating tap holder, not acknowledged), 0 blocking. Download is enabled.</pre></div></section></div></body></html>
