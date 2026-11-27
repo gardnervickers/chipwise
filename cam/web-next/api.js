@@ -49,7 +49,7 @@ async function request(path, { method = 'GET', body, format = 'json', signal } =
 }
 
 export function readToolpaths({ ops }) {
-  return ops.map(({ id, segments, kinds, lineMap }) => {
+  return ops.map(({ id, segments, kinds, lineMap, motions, toolAxis }) => {
     const bytes = Uint8Array.from(atob(segments), (character) => character.charCodeAt(0));
     const view = new DataView(bytes.buffer);
     const moves = [];
@@ -58,7 +58,13 @@ export function readToolpaths({ ops }) {
       const index = moves.length;
       moves.push({ op: id, from: xyz.slice(0, 3), xyz: xyz.slice(3), kind: kinds[index], line: lineMap[index] });
     }
-    return { id, moves };
+    let start = 0;
+    const playback = motions?.map((motion) => {
+      const first = moves[start];
+      start += motion.segments;
+      return { ...first, ...motion, xyz:moves[start-1].xyz };
+    });
+    return { id, moves, motions:playback, toolAxis };
   });
 }
 
@@ -90,7 +96,6 @@ export const api = {
   verify: (id) => request(jobPath(id, '/verify'), { method:'POST', body:{} }),
   verification: (id) => request(jobPath(id, '/verify')),
   accept: (id, problem) => request(jobPath(id, `/verify/problems/${encodeURIComponent(problem)}/accept`), { method:'POST', body:{} }),
-  frames: (id, from, to) => request(jobPath(id, `/sim/frames?from=${from}&to=${to}`)),
   posts: () => request('/api/posts'),
   post: (id, body) => request(jobPath(id, '/post'), { method:'POST', body }),
   program: (file) => request(file.url, { format:'text' }),

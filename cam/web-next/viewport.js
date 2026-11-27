@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
+import { cutterProfile, Heightfield, positionAt, StockPlayback } from './simulation.js';
 
 const axes = {
   Iso: [1, -1.35, 1.05], Top: [0, 0, 1], Front: [0, -1, 0], Right: [1, 0, 0],
@@ -7,6 +8,15 @@ const axes = {
 const colors = [0x5aa9ff, 0x4ade80, 0xffb020, 0xc792ff, 0x6dd9db];
 export const pathColor = (index) => '#' + colors[index % colors.length].toString(16).padStart(6, '0');
 const vector = (xyz) => new THREE.Vector3(...xyz);
+const zAxis = vector([0,0,1]);
+const tileSize = 12;
+const stockColor = 0x8995a5;
+const stockShades = [0.83, 0.67, 0.86, 0.73, 0.5, 1];
+const stockCorners = [
+  [0,4,7,3], [0,1,5,4], [1,2,6,5], [3,7,6,2], [0,3,2,1], [4,5,6,7],
+];
+const stockPoints = [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]];
+
 
 function clear(group) {
   const geometries = new Set();
@@ -109,10 +119,12 @@ export class Viewport {
     this.bounds = undefined;
     this.stock = undefined;
     this.playback = undefined;
-    this.moves = [];
     this.pathMaterials = [];
-    this.stockIndex = -1;
     this.atEnd = false;
+    this.fitted = false;
+    this.cutter = undefined;
+    this.trail = undefined;
+    this.displayedHead = undefined;
     this.finding.visible = false;
     this.render();
   }
@@ -148,16 +160,17 @@ export class Viewport {
     group.add(scene);
     if (layer === 'Part') this.bounds = new THREE.Box3().setFromObject(group);
     if (layer === 'Stock') {
-      this.stock = new THREE.Box3().setFromObject(group);
-      this.stockIndex = -1;
-      this.playback = undefined;
-      clear(this.layers.Playback);
+      const bounds = new THREE.Box3().setFromObject(group);
+      if (!this.stock?.equals(bounds)) this.resetStock();
+      this.stock = bounds;
     }
     this.render();
   }
 
   fit() {
     if (!this.bounds || this.bounds.isEmpty()) return;
+    this.fitted = true;
+    this.cameraDirty = true;
     this.bounds.getCenter(this.center);
     this.span = this.bounds.getSize(new THREE.Vector3()).length() * 1.25;
     this.render();
@@ -165,6 +178,7 @@ export class Viewport {
 
   cameraView(name) {
     this.cameraMode = name;
+    this.cameraDirty = true;
     this.direction = vector(axes[name]).normalize();
     this.render();
   }
@@ -254,9 +268,13 @@ export class Viewport {
   toolpaths(paths) {
     clear(this.layers.Toolpaths);
     clear(this.layers.Rapids);
-    this.moves = paths.flatMap(({ moves }) => moves);
+    this.resetStock();
+    if (!paths.some(({moves}) => moves.length)) {
+      this.cutter = undefined;
+      clear(this.layers.Tool);
+      this.trail?.geometry.setDrawRange(0,0);
+    }
     this.pathMaterials = [];
-    this.stockIndex = -1;
     for (const [index, op] of paths.entries()) {
       for (const rapid of [false,true]) {
         const positions = op.moves.filter((move) => (move.kind === 'rapid') === rapid).flatMap((move) => [...move.from,...move.xyz]);
@@ -295,11 +313,9 @@ export class Viewport {
   visibility(layers, selected, { sim, simulation, colour, drawing }) {
     this.drawing = drawing;
     for (const [name, visible] of Object.entries(layers)) this.layers[name].visible = visible;
-    const deviation = sim && colour === 'Deviation' && this.layers.Deviation.children.length && this.atEnd;
-    this.layers.Part.visible = layers.Part && !deviation;
+    this.stockLayers = { sim, simulation, colour, part:layers.Part };
+    this.stockVisibility();
     this.layers.Stock.visible = layers.Stock && !sim;
-    this.layers.Deviation.visible = Boolean(simulation.stock && deviation);
-    this.layers.Playback.visible = sim && simulation.stock && !deviation;
     this.layers.Tool.visible = sim && simulation.tool;
     this.layers.Trail.visible = sim && simulation.trail;
     this.layers.Selection.visible = !sim && layers.Part;
@@ -309,95 +325,236 @@ export class Viewport {
     this.render();
   }
 
-  move(index, toolDia, colour, diameterFor = () => toolDia) {
-    const move = this.moves?.[index];
-    this.atEnd = Boolean(move && index === this.moves.length - 1);
-    clear(this.layers.Tool);
-    clear(this.layers.Trail);
-    if (!move) return;
-    const [x,y,z] = move.xyz;
-    const cutter = new THREE.Mesh(new THREE.CylinderGeometry(toolDia/2, toolDia/2, 16, 20), new THREE.MeshStandardMaterial({ color:0xc8d9eb }));
-    cutter.rotation.x = Math.PI / 2;
-    cutter.position.set(x,y,z+8);
-    this.layers.Tool.add(cutter, box([toolDia+8, toolDia+8, 14], [x,y,z+23], 0x78899c));
-    const coordinates = this.moves.slice(Math.max(0,index-100),index+1).flatMap((step) => [...step.from,...step.xyz]);
-    const trail = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(coordinates, 3));
-    this.layers.Trail.add(new THREE.LineSegments(trail, new THREE.LineBasicMaterial({ color:0x5aa9ff })));
-    if (this.stock && !this.stock.isEmpty()) this.removeStock(index, colour, diameterFor);
-    this.render();
+  stockVisibility() {
+    if (!this.stockLayers) return;
+    const { sim, simulation, colour, part } = this.stockLayers;
+    const deviation = sim && colour === 'Deviation' && this.layers.Deviation.children.length && this.atEnd;
+    this.layers.Part.visible = part && !deviation;
+    this.layers.Deviation.visible = Boolean(simulation.stock && deviation);
+    this.layers.Playback.visible = sim && simulation.stock && !deviation;
   }
 
-  // Heightfield display of top-down tool sweeps. Verification and its final mesh come from the server.
-  removeStock(index, colour, diameterFor) {
-    const { min, max } = this.stock;
-    const size = this.stock.getSize(new THREE.Vector3());
-    if (this.stockIndex > index || this.stockColour !== colour) this.stockIndex = -1;
-    if (!this.playback) {
-      const resolution = 48;
-      const columns = Math.max(1, Math.ceil(size.x / Math.max(size.x, size.y) * resolution));
-      const rows = Math.max(1, Math.ceil(size.y / Math.max(size.x, size.y) * resolution));
-      const geometry = new THREE.BoxGeometry(size.x/columns, size.y/rows, 1);
-      const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshStandardMaterial(), columns*rows);
-      this.layers.Playback.add(mesh);
-      const cells = Array.from({ length:columns*rows }, (_, i) => ({
-        x:min.x+(i%columns+.5)*size.x/columns, y:min.y+(Math.floor(i/columns)+.5)*size.y/rows,
-        top:max.z, op:undefined,
-      }));
-      this.playback = { mesh, cells };
+  move(timeline, head, xyz) {
+    const move = timeline.moves[head.index];
+    if (!move) return;
+    const profile = cutterProfile(move.tool);
+    const key = `${profile.radius}:${profile.corner}`;
+    if (this.cutter !== key) {
+      this.cutter = key;
+      clear(this.layers.Tool);
+      const { radius, corner } = profile;
+      const points = [new THREE.Vector2(0,0)];
+      for (let i = 0; i <= (corner ? 8 : 0); i++) {
+        const angle = i*Math.PI/16;
+        points.push(new THREE.Vector2(radius - corner + corner*Math.sin(angle), corner*(1-Math.cos(angle))));
+      }
+      points.push(new THREE.Vector2(radius,16), new THREE.Vector2(0,16));
+      const geometry = new THREE.LatheGeometry(points,20);
+      const cutter = new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({ color:0xc8d9eb }));
+      cutter.rotation.x = Math.PI/2;
+      this.layers.Tool.add(cutter, box([radius*2+8,radius*2+8,14],[0,0,23],0x78899c));
     }
-    const { mesh, cells } = this.playback;
-    if (this.stockIndex < 0) for (const cell of cells) { cell.top = max.z; cell.op = undefined; }
-    for (const move of this.moves.slice(this.stockIndex+1, index+1)) {
-      if (move.kind === 'rapid') continue;
-      const [ax,ay,az] = move.from, [bx,by,bz] = move.xyz;
-      const dx = bx-ax, dy = by-ay, length = dx*dx+dy*dy, radius = diameterFor(move.op)/2;
-      for (const cell of cells) {
-        const t = length ? THREE.MathUtils.clamp(((cell.x-ax)*dx+(cell.y-ay)*dy)/length, 0, 1) : Number(bz<az);
-        const top = az+(bz-az)*t;
-        if (top < cell.top && Math.hypot(cell.x-ax-dx*t,cell.y-ay-dy*t) <= radius) {
-          cell.top = Math.max(min.z, top);
-          cell.op = move.op;
-        }
+    this.layers.Tool.position.set(...xyz);
+    this.toolAxis ||= new THREE.Vector3();
+    this.layers.Tool.quaternion.setFromUnitVectors(zAxis,this.toolAxis.set(...move.toolAxis));
+    if (this.layers.Trail.visible) this.updateTrail(timeline.moves,head,xyz);
+    this.displayedHead = head;
+    this.atEnd = head.index === timeline.moves.length-1 && head.fraction === 1;
+    this.stockVisibility();
+  }
+
+  updateTrail(moves, { index, fraction }, xyz) {
+    if (!this.trail) {
+      const trail = new THREE.BufferGeometry();
+      const positions = new THREE.BufferAttribute(new Float32Array(101*6),3).setUsage(THREE.DynamicDrawUsage);
+      trail.setAttribute('position',positions);
+      this.trail = new THREE.LineSegments(trail,new THREE.LineBasicMaterial({color:0x5aa9ff}));
+      this.trail.frustumCulled = false;
+      this.layers.Trail.add(this.trail);
+    }
+    // Walk back through the tessellated trail and stop at the displayed tool tip.
+    const { geometry } = this.trail;
+    const positions = geometry.attributes.position;
+    let count = 0;
+    for (let i = index; i >= 0 && count < 101; i--) {
+      const move = moves[i];
+      const end = i === index ? fraction : 1;
+      const parts = move.segments ?? 1;
+      let b = i === index ? xyz : move.xyz;
+      for (let part = Math.ceil(end*parts)-1; part >= 0 && count < 101; part--) {
+        const a = positionAt(move,part/parts);
+        positions.array.set(a,6*count);
+        positions.array.set(b,6*count+3);
+        b = a;
+        count++;
       }
     }
-    const transform = new THREE.Object3D(), ink = new THREE.Color();
-    for (const [i, cell] of cells.entries()) {
-      const depth = Math.max(.001, cell.top - min.z);
-      transform.position.set(cell.x,cell.y,min.z+depth/2);
-      transform.scale.z = depth;
-      transform.updateMatrix();
-      mesh.setMatrixAt(i,transform.matrix);
-      const opIndex = this.pathMaterials.findIndex((line) => line.userData.op === cell.op);
-      ink.set(colour === 'Operation' && opIndex >= 0 ? colors[opIndex%colors.length] : 0x8995a5);
-      mesh.setColorAt(i,ink);
+    if (count) {
+      positions.addUpdateRange(0,count*6);
+      positions.needsUpdate = true;
     }
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.instanceColor.needsUpdate = true;
-    mesh.frustumCulled = false;
-    this.stockIndex = index;
-    this.stockColour = colour;
+    geometry.setDrawRange(0,count*2);
+  }
+
+  resetStock() {
+    this.playback = undefined;
+    this.atEnd = false;
+    this.displayedHead = undefined;
+    clear(this.layers.Playback);
+  }
+
+  advanceStock(timeline, target) {
+    if (!this.stock || this.stock.isEmpty() || !timeline.moves.length) return target;
+    if (!this.playback) {
+      const field = new Heightfield(this.stock.min.toArray(),this.stock.max.toArray());
+      this.playback = new StockMesh(field,timeline.moves,this.layers.Playback);
+    }
+    return this.playback.stock.advance(target,256,performance.now()+3);
   }
 
   render() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame((now) => {
+      const again = this.onFrame?.(now);
+      this.draw();
+      this.frame = null;
+      if (again) this.render();
+    });
+  }
+
+  draw() {
     if (!this.renderer) return;
     const { clientWidth:width, clientHeight:height } = this.host;
     if (!width || !height) return;
-    this.renderer.setSize(width, height, false);
-    const fitted = this.span * Math.max(1, height/width) / 2;
-    this.camera.left = -fitted*width/height;
-    this.camera.right = fitted*width/height;
-    this.camera.top = fitted;
-    this.camera.bottom = -fitted;
-    this.camera.near = .01;
-    this.camera.far = this.span*8;
-    this.camera.up.set(0, this.cameraMode === 'Top' ? 1 : 0, this.cameraMode === 'Top' ? 0 : 1);
-    this.camera.position.copy(this.center).addScaledVector(this.direction, this.span*3);
-    this.camera.lookAt(this.center);
-    this.camera.updateProjectionMatrix();
-    if (this.frame) return;
-    this.frame = requestAnimationFrame(() => {
-      this.frame = null;
-      this.renderer.render(this.scene,this.camera);
-    });
+    if (this.playback && this.layers.Playback.visible) this.playback.upload(this.stockLayers.colour);
+    const resized = this.width !== width || this.height !== height;
+    if (resized) {
+      this.renderer.setSize(width,height,false);
+      this.width = width;
+      this.height = height;
+    }
+    if (resized || this.cameraDirty) {
+      this.cameraDirty = false;
+      const fitted = this.span * Math.max(1, height/width) / 2;
+      this.camera.left = -fitted*width/height;
+      this.camera.right = fitted*width/height;
+      this.camera.top = fitted;
+      this.camera.bottom = -fitted;
+      this.camera.near = .01;
+      this.camera.far = this.span*8;
+      this.camera.up.set(0, this.cameraMode === 'Top' ? 1 : 0, this.cameraMode === 'Top' ? 0 : 1);
+      this.camera.position.copy(this.center).addScaledVector(this.direction, this.span*3);
+      this.camera.lookAt(this.center);
+      this.camera.updateProjectionMatrix();
+    }
+    this.renderer.render(this.scene,this.camera);
+  }
+}
+
+
+// Tile buffers are allocated once. Only exposed faces are drawn, so adjacent
+// columns with equal heights never send buried walls through the GPU.
+class StockMesh {
+  constructor(field, moves, group) {
+    this.stock = new StockPlayback(field,moves);
+    this.tiles = [];
+    this.tileColumns = Math.ceil(field.columns/tileSize);
+    const material = new THREE.MeshBasicMaterial({vertexColors:true});
+    for (let y = 0; y < field.rows; y += tileSize) {
+      for (let x = 0; x < field.columns; x += tileSize) {
+        const x1 = Math.min(x+tileSize,field.columns);
+        const y1 = Math.min(y+tileSize,field.rows);
+        const maxFaces = (x1-x)*(y1-y)*10;
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(maxFaces*12),3).setUsage(THREE.DynamicDrawUsage));
+        geometry.setAttribute('color',new THREE.BufferAttribute(new Float32Array(maxFaces*12),3).setUsage(THREE.DynamicDrawUsage));
+        const indices = new Uint16Array(maxFaces*6);
+        for (let i = 0; i < maxFaces; i++) indices.set([0,1,2,0,2,3].map((index) => index+i*4),i*6);
+        geometry.setIndex(new THREE.BufferAttribute(indices,1));
+        const mesh = new THREE.Mesh(geometry,material);
+        mesh.frustumCulled = false;
+        group.add(mesh);
+        this.tiles.push({x,y,x1,y1,geometry});
+      }
+    }
+  }
+
+  upload(colour) {
+    const { columns, rows, dirty } = this.stock.field;
+    if (!dirty.size && colour === this.colour) return;
+    const affected = new Set();
+    const tile = (x,y) => Math.floor(y/tileSize)*this.tileColumns + Math.floor(x/tileSize);
+    if (colour !== this.colour) {
+      this.colour = colour;
+      for (const buffer of this.tiles) affected.add(buffer);
+    } else {
+      for (const cell of dirty) {
+        const x = cell%columns, y = Math.floor(cell/columns);
+        affected.add(this.tiles[tile(x,y)]);
+        if (x > 0 && x%tileSize === 0) affected.add(this.tiles[tile(x-1,y)]);
+        if (x+1 < columns && (x+1)%tileSize === 0) affected.add(this.tiles[tile(x+1,y)]);
+        if (y > 0 && y%tileSize === 0) affected.add(this.tiles[tile(x,y-1)]);
+        if (y+1 < rows && (y+1)%tileSize === 0) affected.add(this.tiles[tile(x,y+1)]);
+      }
+    }
+    for (const buffer of affected) this.update(buffer);
+    dirty.clear();
+  }
+
+  update({x,y,x1,y1,geometry}) {
+    const { min, dx, dy, heights, underside, operations, columns, rows } = this.stock.field;
+    const { position, color } = geometry.attributes;
+    const ink = new THREE.Color();
+    const useOperation = this.colour === 'Operation';
+    let vertices = 0;
+    const face = (side, x0, y0, xEnd, yEnd, low, high) => {
+      const shade = stockShades[side];
+      for (const point of stockCorners[side]) {
+        const [u,v,w] = stockPoints[point];
+        position.setXYZ(vertices,u ? xEnd : x0,v ? yEnd : y0,w ? high : low);
+        color.setXYZ(vertices,ink.r*shade,ink.g*shade,ink.b*shade);
+        vertices++;
+      }
+    };
+    for (let row = y; row < y1; row++) {
+      const y0 = min[1]+dy*row, yEnd = y0+dy;
+      for (let col = x; col < x1; col++) {
+        const i = row*columns+col;
+        const low = -underside[i], high = heights[i];
+        if (low >= high) continue;
+        const x0 = min[0]+dx*col, xEnd = x0+dx;
+        const op = operations[i];
+        ink.set(useOperation && op >= 0 ? colors[op%colors.length] : stockColor);
+        // Merge horizontal runs within a tile so flat stock stays inexpensive to draw.
+        for (const side of [4,5]) {
+          const surface = side === 4 ? underside : heights;
+          const same = (j) => heights[j] > -underside[j] && surface[j] === surface[i] &&
+            (!useOperation || operations[j] === op);
+          if (col === x || !same(i-1)) {
+            let end = col+1;
+            while (end < x1 && same(row*columns+end)) end++;
+            face(side,x0,y0,min[0]+dx*end,yEnd,low,high);
+          }
+        }
+        const neighbours = [col > 0 ? i-1 : -1, row > 0 ? i-columns : -1,
+          col+1 < columns ? i+1 : -1, row+1 < rows ? i+columns : -1];
+        for (const [side, next] of neighbours.entries()) {
+          const nextLow = -underside[next], nextHigh = heights[next];
+          if (next < 0 || nextLow >= nextHigh) {
+            face(side,x0,y0,xEnd,yEnd,low,high);
+          } else {
+            if (low < nextLow) face(side,x0,y0,xEnd,yEnd,low,Math.min(high,nextLow));
+            if (high > nextHigh) face(side,x0,y0,xEnd,yEnd,Math.max(low,nextHigh),high);
+          }
+        }
+      }
+    }
+    if (vertices) {
+      for (const attribute of [position,color]) {
+        attribute.addUpdateRange(0,vertices*3);
+        attribute.needsUpdate = true;
+      }
+    }
+    geometry.setDrawRange(0,vertices/4*6);
   }
 }

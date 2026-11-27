@@ -538,6 +538,20 @@ async fn sample_plan_verify_post_and_download() {
         path["ops"][0]["kinds"].as_array().unwrap().len(),
         path["ops"][0]["lineMap"].as_array().unwrap().len()
     );
+    let motions = path["ops"][0]["motions"].as_array().unwrap();
+    assert_eq!(
+        motions
+            .iter()
+            .map(|motion| motion["segments"].as_u64().unwrap() as usize)
+            .sum::<usize>(),
+        path["ops"][0]["kinds"].as_array().unwrap().len()
+    );
+    assert!(
+        motions
+            .iter()
+            .any(|motion| motion["feed"].as_f64().is_some_and(|feed| feed > 0.))
+    );
+    assert_eq!(path["ops"][0]["toolAxis"], json!([0., 0., 1.]));
 
     json_request(
         "POST",
@@ -1278,6 +1292,7 @@ async fn libraries_assets_and_local_host_are_available() {
         "/app.js",
         "/api.js",
         "/views.js",
+        "/simulation.js",
         "/vendor/three.module.min.js",
         "/vendor/GLTFLoader.js",
     ] {

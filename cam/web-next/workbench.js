@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { allOps, blocksPosting, nameFor } from './ui.js';
 import { defaultPostOptions } from './views.js';
+import { buildTimeline } from './simulation.js';
 
 const initialLayers = () => ({
   paths:{ Part:true, Stock:true, Fixtures:false, Toolpaths:true, Rapids:true, Origin:true },
@@ -14,6 +15,7 @@ export class Workbench extends EventTarget {
     this.s = {
       job:null, step:'setup', previousStep:'paths', tab:'timeline', dockClosed:false,
       materials:[], machines:[], tools:[], posts:[], operationKinds:[], features:[], paths:[], moves:[], cursor:0,
+      timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0},
       speed:1, playing:false, problem:null, selectionMode:'Faces', selected:{}, pickPoint:null,
       layers:initialLayers().setup, layersByStep:initialLayers(),
       simulation:{ stock:true, tool:true, trail:false }, selectedOnly:false, camera:'Iso', colour:'Deviation',
@@ -49,7 +51,8 @@ export class Workbench extends EventTarget {
     if (!this.s.job && results.every((row) => row.status === 'rejected' && row.reason.status === 0)) {
       this.connectionIssue(results[0].reason);
     }
-    this.emit();
+    if (this.s.paths.length) this.setPaths(this.s.paths);
+    else this.emit();
   }
 
   abandon() {
@@ -77,6 +80,7 @@ export class Workbench extends EventTarget {
     Object.assign(this.s, {
       job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
       importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], cursor:0, features:[],
+      timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0}, toolPosition:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
       viewportNote:'', drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null, pickForOp:null,
       tab:'timeline', camera:'Iso', verifyPct:null, ackBlockers:false,
@@ -219,6 +223,23 @@ export class Workbench extends EventTarget {
     return true;
   }
 
+  setPaths(paths) {
+    const s = this.s;
+    s.paths = paths;
+    // Verification still refers to tessellated display segments.
+    s.moves = paths.flatMap(({moves}) => moves);
+    const machine = s.job.settings.machine;
+    const timeline = buildTimeline(paths,allOps(s.job),s.tools,machine,s.machines.find(({id}) => id === machine?.profileId));
+    const index = Math.min(s.playhead.index,Math.max(0,timeline.moves.length-1));
+    const move = timeline.moves[index];
+    const fraction = move ? s.playhead.fraction : 0;
+    s.timeline = timeline;
+    s.playhead = {index,fraction,time:move ? move.start + move.duration*fraction : 0};
+    s.cursor = index;
+    s.toolPosition = null;
+    this.emit('paths');
+  }
+
   async loadAux(epoch, rev, force = false) {
     const id = this.jobId;
     const token = ++this.auxToken;
@@ -248,18 +269,12 @@ export class Workbench extends EventTarget {
     });
     const geometryKey = `${epoch}:${rev}`;
     const work = [verification];
-    if (this.pathRev !== geometryKey || force || !s.verified) {
+    if (this.pathRev !== geometryKey || force) {
       const selected = allOps(s.job).filter((op) => op.enabled !== false).map((op) => op.n);
       work.push((selected.length ? api.paths(id,selected) : Promise.resolve([])).then((paths) => {
         if (!current()) return;
-        s.paths = paths;
-        s.moves = paths.flatMap(({moves}) => moves);
-        s.cursor = Math.min(Math.max(0,s.cursor), Math.max(0,s.moves.length-1));
-        const seconds = new Map(allOps(s.job).map((op) => [op.id,Number(op.time) || 0]));
-        let elapsed = 0;
-        s.playbackTime = paths.flatMap(({id,moves}) => moves.map(() => elapsed += seconds.get(id)/moves.length || 0));
         this.pathRev = geometryKey;
-        this.emit('paths');
+        this.setPaths(paths);
       }));
     }
     const partKey = JSON.stringify([epoch,s.job.setups[0]?.id,s.job.settings.origin,s.job.settings.stock]);

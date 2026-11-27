@@ -188,8 +188,10 @@ try {
   await control('Run verification').click();
   await page.getByText('Current · checked the latest program',{exact:true}).waitFor();
   await page.locator('#move-number:not(:disabled)').waitFor();
+  const positionBefore = Number(await page.locator('#program-position').inputValue());
   await pressNumber('#move-number',3);
-  assert.equal(await page.getByRole('slider',{name:'Program position'}).inputValue(),'3');
+  await page.waitForFunction((before) => Number(document.querySelector('#program-position').value) > before,positionBefore);
+  assert.equal(await page.locator('#move-number').inputValue(),'3');
   await control('Play').click();
   await control('Pause').click();
   const inspector = page.getByRole('complementary',{name:'Inspector'});

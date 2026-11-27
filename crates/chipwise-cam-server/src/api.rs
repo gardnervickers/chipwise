@@ -122,6 +122,7 @@ async fn asset(uri: Uri) -> Response {
         "views.js",
         "operations.js",
         "viewport.js",
+        "simulation.js",
         "chipwise.css",
         "workbench.css",
         "vendor/three.module.min.js",
