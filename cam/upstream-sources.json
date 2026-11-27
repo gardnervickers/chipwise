@@ -61,6 +61,10 @@
       {
         "path": "patches/camlib-verified-milling-prefix.patch",
         "sha256": "aef9473fbb5b050b920ec6d9c6111e956c3d6b6a1e90b3ea6b1d71a7812d5f35"
+      },
+      {
+        "path": "patches/camlib-bull-finish-clearance.patch",
+        "sha256": "285bec6ed5ed3d8964992b879184bbb6be3b4de2b87e83b24f460b0baf22e8b7"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"
