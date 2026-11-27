@@ -1,0 +1,80 @@
+manifold.step — WARNINGS
+- Flip to -Z to reach 5 more features.
+- The thinnest sampled wall is 2.602 mm. Plan for deflection.
+- The deepest pocket is 22 mm deep and 40 mm wide at its +Z opening.
+- The smallest vertical inside radius is 3 mm. Use a cutter no larger than 6 mm there.
+- The part measures 100 × 70 × 40 mm.
+
+Import and health
+  100 × 70 × 40 mm · 1 solid(s) · closed true · manifold true
+  STEP units MILLIMETRE (1 mm per unit)
+  Volume 207519.847 mm³
+  The thinnest sampled wall is 2.602 mm. Plan for deflection. [(47.399, -29.038, 27.333) faces [11, 13]]
+
+Inside corners and pocket depth
+  Vertical R3 mm · cutter ≤6 mm · (-37.121, -19.121, 29) faces [16]
+  Vertical R3 mm · cutter ≤6 mm · (-37.121, 19.121, 29) faces [15]
+  Vertical R3 mm · cutter ≤6 mm · (17.121, -19.121, 29) faces [20]
+  Vertical R3 mm · cutter ≤6 mm · (17.121, 19.121, 29) faces [19]
+  Vertical R3 mm · cutter ≤6 mm · (26.59, -13.91, 32.5) faces [24]
+  Floor: none measured
+  Deepest pocket 22 mm deep × 40 mm wide from +Z · L/D 0.55 · (-10, 0, 40) faces [14, 15, 16, 17, 18, 19, 20, 21, 46]
+
+Sampled thickness
+  Wall 2.602 mm (warning below 3 mm) · (47.399, -29.038, 27.333) faces [11, 13]
+  Floor 10 mm (warning below 2 mm) · (-42.225, 26.119, 20) faces [42, 50]
+
+Holes and circular pockets
+  4 × Ø5 mm, 10 mm deep, blind · axis [0.0, 0.0, 1.0]
+    M6×1? Matches a common metric coarse tap drill. Check the drawing for thread and usable depth.
+    Near a nominal metric size. Check the drawing for reaming, a pin fit, or an interference fit.
+    (-40, -25, 0) faces [30, 48]
+    (-40, 25, 0) faces [32, 50]
+    (40, -25, 0) faces [31, 49]
+    (40, 25, 0) faces [41, 52]
+  1 × Ø6 mm, 16 mm deep, blind · axis [0.0, 0.0, -1.0]
+    M6×1? Matches a nominal major diameter. It may be a plain bore or represent a modelled or cosmetic thread.
+    Near a nominal metric size. Check the drawing for reaming, a pin fit, or an interference fit.
+    (-10, 0, 34) faces [55, 56]
+  4 × Ø6.8 mm, 20 mm deep, blind · axis [0.0, 0.0, -1.0]
+    M8×1.25? Matches a common metric coarse tap drill. Check the drawing for thread and usable depth.
+    (-44, -29, 40) faces [12, 44]
+    (-44, 29, 40) faces [7, 42]
+    (44, -29, 40) faces [13, 45]
+    (44, 29, 40) faces [9, 43]
+
+Reach and setups
+  +Z  71.02% · 21 full faces, 18 partial
+  -Z  56.91% · 14 full faces, 8 partial
+  +X  54.59% · 9 full faces, 0 partial
+  -X  54.59% · 9 full faces, 0 partial
+  +Y  51.41% · 9 full faces, 2 partial
+  -Y  49.43% · 5 full faces, 0 partial
+  Start from +Z with 71.0% of the surface in reach and 77.8% flat support on the opposite face.
+  Flip to -Z to reach 5 more features. Newly covered faces [5, 33, 36, 37, 40, 48, 49, 50, 51, 52]
+
+Tool fit
+  pocket (-10, 0, 40) faces [14, 15, 16, 17, 18, 19, 20, 21, 46] · fits (flat-6-long) · Tool fits the measured diameter or width and axial reach.
+  pocket (0, 0, 0) faces [33, 36, 37, 40, 51] · fits (flat-10) · Tool fits the measured diameter or width and axial reach.
+  pocket (32.5, 0, 40) faces [22, 25, 26, 29, 47] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
+  corner (-37.121, -19.121, 29) faces [16] · fits (flat-6-long) · Tool fits the measured diameter or width and axial reach.
+  corner (-37.121, 19.121, 29) faces [15] · fits (flat-6-long) · Tool fits the measured diameter or width and axial reach.
+  corner (-23.183, -13.183, 4) faces [35] · fits (flat-10) · Tool fits the measured diameter or width and axial reach.
+  corner (-23.183, 13.183, 4) faces [34] · fits (flat-10) · Tool fits the measured diameter or width and axial reach.
+  corner (17.121, -19.121, 29) faces [20] · fits (flat-6-long) · Tool fits the measured diameter or width and axial reach.
+  corner (17.121, 19.121, 29) faces [19] · fits (flat-6-long) · Tool fits the measured diameter or width and axial reach.
+  corner (23.183, -13.183, 4) faces [39] · fits (flat-10) · Tool fits the measured diameter or width and axial reach.
+  corner (23.183, 13.183, 4) faces [38] · fits (flat-10) · Tool fits the measured diameter or width and axial reach.
+  corner (26.59, -13.91, 32.5) faces [24] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
+  corner (26.59, 13.91, 32.5) faces [23] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
+  corner (38.41, -13.91, 32.5) faces [28] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
+  corner (38.41, 13.91, 32.5) faces [27] · fits (flat-6) · Tool fits the measured diameter or width and axial reach.
+  hole (-44, -29, 40) faces [12, 44] · fits (drill-6.8) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (-44, 29, 40) faces [7, 42] · fits (drill-6.8) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (-40, -25, 0) faces [30, 48] · fits (drill-5) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (-40, 25, 0) faces [32, 50] · fits (drill-5) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (-10, 0, 34) faces [55, 56] · fits (drill-6) · Tool fits the measured diameter or width and axial reach.
+  hole (40, -25, 0) faces [31, 49] · fits (drill-5) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (40, 25, 0) faces [41, 52] · fits (drill-5) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (44, -29, 40) faces [13, 45] · fits (drill-6.8) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
+  hole (44, 29, 40) faces [9, 43] · fits (drill-6.8) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.

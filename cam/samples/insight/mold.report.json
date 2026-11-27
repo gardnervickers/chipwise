@@ -1,0 +1,1140 @@
+{
+  "schema_version": 1,
+  "summary": {
+    "verdict": "ok",
+    "findings": [
+      "The deepest pocket is 12 mm deep and 16 mm wide at its +Z opening.",
+      "The part measures 110 × 80 × 35 mm.",
+      "Start from +Z with 71.7% of the surface in reach and 100.0% flat support on the opposite face."
+    ]
+  },
+  "source": "mold.step",
+  "health": {
+    "units": {
+      "declared": "MILLIMETRE",
+      "mm_per_step_unit": 1.0,
+      "converted_to_mm": false,
+      "looks_like_inches": false,
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            0.0,
+            0.0,
+            17.5
+          ],
+          "face_ids": []
+        },
+        "confidence": "high",
+        "method": "STEP length-unit declaration. The inch heuristic checks for a declared inch or at least two spans near quarter-inch multiples."
+      }
+    },
+    "bbox": {
+      "min_mm": [
+        -55.0,
+        -40.0,
+        0.0
+      ],
+      "max_mm": [
+        55.0,
+        40.0,
+        35.0
+      ],
+      "size_mm": [
+        110.0,
+        80.0,
+        35.0
+      ]
+    },
+    "volume_mm3": 261282.528,
+    "solid_count": 1,
+    "closed": true,
+    "manifold": true,
+    "planar_loop_fault_face_ids": [],
+    "failed_tessellation_face_ids": [],
+    "limited_tessellation_face_ids": [],
+    "tiny_faces": [],
+    "sliver_edges": [],
+    "evidence": {
+      "location": {
+        "xyz_mm": [
+          0.0,
+          0.0,
+          17.5
+        ],
+        "face_ids": []
+      },
+      "confidence": "high",
+      "method": "Millimetre B-rep bounds, solid inventory and edge-use topology from Specify-core's geometry kernel."
+    }
+  },
+  "corners": {
+    "vertical": [],
+    "floor": [
+      {
+        "radius_mm": 2.0,
+        "max_tool_diameter_mm": 4.0,
+        "direction": "+Z",
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              17.113,
+              -22.0,
+              23.491
+            ],
+            "face_ids": [
+              7
+            ]
+          },
+          "confidence": "high",
+          "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+        }
+      },
+      {
+        "radius_mm": 2.0,
+        "max_tool_diameter_mm": 4.0,
+        "direction": "+Z",
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              30.0,
+              -27.887,
+              23.491
+            ],
+            "face_ids": [
+              6
+            ]
+          },
+          "confidence": "high",
+          "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+        }
+      },
+      {
+        "radius_mm": 2.0,
+        "max_tool_diameter_mm": 4.0,
+        "direction": "+Z",
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              30.0,
+              -16.113,
+              23.491
+            ],
+            "face_ids": [
+              20
+            ]
+          },
+          "confidence": "high",
+          "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+        }
+      },
+      {
+        "radius_mm": 2.0,
+        "max_tool_diameter_mm": 4.0,
+        "direction": "+Z",
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              42.887,
+              -22.0,
+              23.491
+            ],
+            "face_ids": [
+              21
+            ]
+          },
+          "confidence": "high",
+          "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+        }
+      }
+    ]
+  },
+  "deepest_pocket": {
+    "feature_id": "139220466cd4065153b4d06155122d037346ed8a97d29fab15b557ce3007ff21",
+    "depth_mm": 12.0,
+    "opening_width_mm": 16.0,
+    "depth_to_width": 0.75,
+    "direction": "+Z",
+    "evidence": {
+      "location": {
+        "xyz_mm": [
+          30.0,
+          -22.0,
+          35.0
+        ],
+        "face_ids": [
+          0,
+          1,
+          2,
+          4,
+          5,
+          6,
+          7,
+          8,
+          13,
+          14,
+          15,
+          16,
+          18,
+          19,
+          20,
+          21,
+          22
+        ]
+      },
+      "confidence": "medium",
+      "method": "Rising faces around a planar floor; opening width is the smaller principal rim span."
+    }
+  },
+  "thickness": {
+    "wall": {
+      "value_mm": 23.028,
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            18.39,
+            -24.533,
+            23.002
+          ],
+          "face_ids": [
+            7,
+            25
+          ]
+        },
+        "confidence": "medium",
+        "method": "Inward normal ray to the first opposing tessellated face; sampled minimum."
+      }
+    },
+    "floor": {
+      "value_mm": 23.0,
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            18.458,
+            -17.83,
+            23.0
+          ],
+          "face_ids": [
+            8,
+            25
+          ]
+        },
+        "confidence": "medium",
+        "method": "Inward normal ray to the first opposing tessellated face; sampled minimum."
+      }
+    },
+    "thin_wall_below_mm": 3.0,
+    "thin_floor_below_mm": 2.0
+  },
+  "holes": [],
+  "reachability": {
+    "directions": [
+      {
+        "direction": "+Z",
+        "reachable_area_mm2": 22265.33,
+        "reachable_percent": 71.673,
+        "reachable_face_ids": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          26,
+          27,
+          28
+        ],
+        "partially_reachable_face_ids": []
+      },
+      {
+        "direction": "-Z",
+        "reachable_area_mm2": 20199.9,
+        "reachable_percent": 65.024,
+        "reachable_face_ids": [
+          9,
+          11,
+          12,
+          24,
+          25
+        ],
+        "partially_reachable_face_ids": []
+      },
+      {
+        "direction": "+X",
+        "reachable_area_mm2": 21632.753,
+        "reachable_percent": 69.636,
+        "reachable_face_ids": [
+          3,
+          9,
+          11,
+          12,
+          25
+        ],
+        "partially_reachable_face_ids": []
+      },
+      {
+        "direction": "-X",
+        "reachable_area_mm2": 25236.654,
+        "reachable_percent": 81.237,
+        "reachable_face_ids": [
+          3,
+          9,
+          12,
+          24,
+          25,
+          28
+        ],
+        "partially_reachable_face_ids": [
+          10,
+          23,
+          26,
+          27
+        ]
+      },
+      {
+        "direction": "+Y",
+        "reachable_area_mm2": 24349.533,
+        "reachable_percent": 78.382,
+        "reachable_face_ids": [
+          3,
+          9,
+          10,
+          11,
+          24,
+          25,
+          28
+        ],
+        "partially_reachable_face_ids": [
+          23,
+          26,
+          27
+        ]
+      },
+      {
+        "direction": "-Y",
+        "reachable_area_mm2": 24351.906,
+        "reachable_percent": 78.389,
+        "reachable_face_ids": [
+          3,
+          10,
+          11,
+          12,
+          24,
+          25,
+          28
+        ],
+        "partially_reachable_face_ids": [
+          23,
+          26,
+          27
+        ]
+      }
+    ],
+    "undercut_faces": [],
+    "unevaluated_face_ids": [],
+    "tessellated_area_mm2": 31065.33,
+    "evidence": {
+      "location": {
+        "xyz_mm": [
+          0.0,
+          0.0,
+          17.5
+        ],
+        "face_ids": []
+      },
+      "confidence": "medium",
+      "method": "Four area-weighted ray samples per tessellated triangle in six directions. Tangent wall access assumes side cutting with zero-radius clearance."
+    }
+  },
+  "setup": {
+    "ranked_directions": [
+      {
+        "direction": "+Z",
+        "score": 87.253,
+        "reachable_percent": 71.673,
+        "flat_support_percent": 100.0,
+        "feature_count": 5,
+        "support_face_ids": [
+          25
+        ]
+      },
+      {
+        "direction": "-X",
+        "score": 56.557,
+        "reachable_percent": 81.237,
+        "flat_support_percent": 100.0,
+        "feature_count": 0,
+        "support_face_ids": [
+          11
+        ]
+      },
+      {
+        "direction": "-Y",
+        "score": 52.418,
+        "reachable_percent": 78.389,
+        "flat_support_percent": 85.713,
+        "feature_count": 0,
+        "support_face_ids": [
+          9
+        ]
+      },
+      {
+        "direction": "+Y",
+        "score": 52.414,
+        "reachable_percent": 78.382,
+        "flat_support_percent": 85.713,
+        "feature_count": 0,
+        "support_face_ids": [
+          12
+        ]
+      },
+      {
+        "direction": "+X",
+        "score": 45.622,
+        "reachable_percent": 69.636,
+        "flat_support_percent": 71.429,
+        "feature_count": 0,
+        "support_face_ids": [
+          24
+        ]
+      },
+      {
+        "direction": "-Z",
+        "score": 37.058,
+        "reachable_percent": 65.024,
+        "flat_support_percent": 38.985,
+        "feature_count": 0,
+        "support_face_ids": [
+          3
+        ]
+      }
+    ],
+    "first": {
+      "direction": "+Z",
+      "covers_feature_ids": [
+        "139220466cd4065153b4d06155122d037346ed8a97d29fab15b557ce3007ff21",
+        "5012b87460764543a602200ede347889b57bd8bfeaa06b7af59e361d023e7a03",
+        "0c1bbacfad6626f3787df1573be3569e0bfab43813fac35a23630547377172da",
+        "186e2f52dadc33644eb33d74c55a4212e53271b8617d0d92f8a8a4e8837913d3",
+        "f84327f00b76a4d0feac81f72dee7c5d1ca1f00562228729905d95d0d2f7f8b8",
+        "fc16630f3e56f150c0822a0d7d01d7ea6f27df56ff249939208607d3dcc972a8",
+        "a8ddcea3f959fdbf53841b95fc0a5e91c0ca335414c8519c915606ef5ecc6db2",
+        "5847c587d36266d66f5daca02aaa1c0eb2600037b76e9dac9b447165d8e258a8",
+        "d8923c29733f428130fc326a5b322ccfcd1d80c582e6d1cccedd78f2eb6b1be0"
+      ],
+      "covers_face_ids": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        26,
+        27,
+        28
+      ],
+      "reason": "Start from +Z with 71.7% of the surface in reach and 100.0% flat support on the opposite face."
+    },
+    "second": null,
+    "flip_needed": false,
+    "remaining_feature_ids": [],
+    "evidence": {
+      "location": {
+        "xyz_mm": [
+          -55.0,
+          -40.0,
+          0.0
+        ],
+        "face_ids": [
+          25
+        ]
+      },
+      "confidence": "low",
+      "method": "Score uses 45% visible surface, 20% flat support footprint, and 35% accessible primary feature count. Reorientation targets remaining features."
+    }
+  },
+  "features": [
+    {
+      "id": "139220466cd4065153b4d06155122d037346ed8a97d29fab15b557ce3007ff21",
+      "kind": "pocket",
+      "subtype": "drafted",
+      "geometry_fingerprint": "be82c322c1648edbdb9c2499f01d653b6fe1960989dcd32b29524e34b4194f8a",
+      "positioned_fingerprint": "139220466cd4065153b4d06155122d037346ed8a97d29fab15b557ce3007ff21",
+      "dimensions": {
+        "width_mm": 16.0,
+        "length_mm": 30.0,
+        "depth_mm": 12.0,
+        "diameter_mm": null,
+        "radius_mm": 2.555,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            30.0,
+            -22.0,
+            35.0
+          ],
+          "face_ids": [
+            0,
+            1,
+            2,
+            4,
+            5,
+            6,
+            7,
+            8,
+            13,
+            14,
+            15,
+            16,
+            18,
+            19,
+            20,
+            21,
+            22
+          ]
+        },
+        "confidence": "medium",
+        "method": "Rising faces around a planar floor; opening width is the smaller principal rim span."
+      }
+    },
+    {
+      "id": "5012b87460764543a602200ede347889b57bd8bfeaa06b7af59e361d023e7a03",
+      "kind": "floor_fillet",
+      "subtype": "concave",
+      "geometry_fingerprint": "a0a198121052002dfa1c0ea1c80cbfaa05a77aacebf571e3ef588c8ad4af206a",
+      "positioned_fingerprint": "5012b87460764543a602200ede347889b57bd8bfeaa06b7af59e361d023e7a03",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 12.0,
+        "diameter_mm": null,
+        "radius_mm": 2.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            17.113,
+            -22.0,
+            23.491
+          ],
+          "face_ids": [
+            7
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "0c1bbacfad6626f3787df1573be3569e0bfab43813fac35a23630547377172da",
+      "kind": "floor_fillet",
+      "subtype": "concave",
+      "geometry_fingerprint": "a0a198121052002dfa1c0ea1c80cbfaa05a77aacebf571e3ef588c8ad4af206a",
+      "positioned_fingerprint": "0c1bbacfad6626f3787df1573be3569e0bfab43813fac35a23630547377172da",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 12.0,
+        "diameter_mm": null,
+        "radius_mm": 2.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            30.0,
+            -27.887,
+            23.491
+          ],
+          "face_ids": [
+            6
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "186e2f52dadc33644eb33d74c55a4212e53271b8617d0d92f8a8a4e8837913d3",
+      "kind": "floor_fillet",
+      "subtype": "concave",
+      "geometry_fingerprint": "a0a198121052002dfa1c0ea1c80cbfaa05a77aacebf571e3ef588c8ad4af206a",
+      "positioned_fingerprint": "186e2f52dadc33644eb33d74c55a4212e53271b8617d0d92f8a8a4e8837913d3",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 12.0,
+        "diameter_mm": null,
+        "radius_mm": 2.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            30.0,
+            -16.113,
+            23.491
+          ],
+          "face_ids": [
+            20
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "f84327f00b76a4d0feac81f72dee7c5d1ca1f00562228729905d95d0d2f7f8b8",
+      "kind": "floor_fillet",
+      "subtype": "concave",
+      "geometry_fingerprint": "a0a198121052002dfa1c0ea1c80cbfaa05a77aacebf571e3ef588c8ad4af206a",
+      "positioned_fingerprint": "f84327f00b76a4d0feac81f72dee7c5d1ca1f00562228729905d95d0d2f7f8b8",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 12.0,
+        "diameter_mm": null,
+        "radius_mm": 2.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            42.887,
+            -22.0,
+            23.491
+          ],
+          "face_ids": [
+            21
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "fc16630f3e56f150c0822a0d7d01d7ea6f27df56ff249939208607d3dcc972a8",
+      "kind": "region3d",
+      "subtype": "drafted_pocket",
+      "geometry_fingerprint": "1b8ddbefff8fc94eaffc4d3d408ae92dc1d1135f9e75779f3de2f20ad7e40540",
+      "positioned_fingerprint": "fc16630f3e56f150c0822a0d7d01d7ea6f27df56ff249939208607d3dcc972a8",
+      "dimensions": {
+        "width_mm": 16.0,
+        "length_mm": 30.0,
+        "depth_mm": 12.0,
+        "diameter_mm": null,
+        "radius_mm": 2.555,
+        "angle_deg": 8.0,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            30.0,
+            -22.0,
+            35.0
+          ],
+          "face_ids": [
+            0,
+            1,
+            2,
+            4,
+            5,
+            6,
+            7,
+            8,
+            13,
+            14,
+            15,
+            16,
+            18,
+            19,
+            20,
+            21,
+            22
+          ]
+        },
+        "confidence": "medium",
+        "method": "Connected tapered wall and blend ring rising from the pocket floor."
+      }
+    },
+    {
+      "id": "a8ddcea3f959fdbf53841b95fc0a5e91c0ca335414c8519c915606ef5ecc6db2",
+      "kind": "region3d",
+      "subtype": "freeform",
+      "geometry_fingerprint": "f9309de8704f806824d6f681de68125aebffc148dffa5b0ec6ba35f7a940c00a",
+      "positioned_fingerprint": "a8ddcea3f959fdbf53841b95fc0a5e91c0ca335414c8519c915606ef5ecc6db2",
+      "dimensions": {
+        "width_mm": 1.6,
+        "length_mm": null,
+        "depth_mm": 1.6,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": 287.046,
+        "axis": null,
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -28.0,
+            0.0,
+            25.553
+          ],
+          "face_ids": [
+            26
+          ]
+        },
+        "confidence": "medium",
+        "method": "Analytic surface or spline face; depth is its axial span, with no neighbouring holder-clearance check."
+      }
+    },
+    {
+      "id": "5847c587d36266d66f5daca02aaa1c0eb2600037b76e9dac9b447165d8e258a8",
+      "kind": "region3d",
+      "subtype": "spherical",
+      "geometry_fingerprint": "9ee5e6c90155373e4399c5ba9422c01a6ec635c3b31f380a8820e389d3634096",
+      "positioned_fingerprint": "5847c587d36266d66f5daca02aaa1c0eb2600037b76e9dac9b447165d8e258a8",
+      "dimensions": {
+        "width_mm": 8.0,
+        "length_mm": null,
+        "depth_mm": 8.0,
+        "diameter_mm": null,
+        "radius_mm": 14.0,
+        "angle_deg": null,
+        "surface_area_mm2": 703.717,
+        "axis": null,
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            25.0,
+            10.0,
+            31.0
+          ],
+          "face_ids": [
+            17
+          ]
+        },
+        "confidence": "medium",
+        "method": "Analytic surface or spline face; depth is its axial span, with no neighbouring holder-clearance check."
+      }
+    },
+    {
+      "id": "d8923c29733f428130fc326a5b322ccfcd1d80c582e6d1cccedd78f2eb6b1be0",
+      "kind": "region3d",
+      "subtype": "toroidal",
+      "geometry_fingerprint": "cfd90e544369136de1bed69eb4ee179529ac93fd929c64b197b22bf8bcdce452",
+      "positioned_fingerprint": "d8923c29733f428130fc326a5b322ccfcd1d80c582e6d1cccedd78f2eb6b1be0",
+      "dimensions": {
+        "width_mm": 4.4,
+        "length_mm": null,
+        "depth_mm": 4.4,
+        "diameter_mm": null,
+        "radius_mm": 5.5,
+        "angle_deg": null,
+        "surface_area_mm2": 648.959,
+        "axis": null,
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -28.0,
+            0.0,
+            29.286
+          ],
+          "face_ids": [
+            27
+          ]
+        },
+        "confidence": "medium",
+        "method": "Analytic surface or spline face; depth is its axial span, with no neighbouring holder-clearance check."
+      }
+    }
+  ],
+  "tool_fits": [
+    {
+      "feature_id": "139220466cd4065153b4d06155122d037346ed8a97d29fab15b557ce3007ff21",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "flat-3"
+      ],
+      "best_tool_id": "flat-3",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            30.0,
+            -22.0,
+            35.0
+          ],
+          "face_ids": [
+            0,
+            1,
+            2,
+            4,
+            5,
+            6,
+            7,
+            8,
+            13,
+            14,
+            15,
+            16,
+            18,
+            19,
+            20,
+            21,
+            22
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "5012b87460764543a602200ede347889b57bd8bfeaa06b7af59e361d023e7a03",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "ball-4",
+        "ball-3"
+      ],
+      "best_tool_id": "ball-4",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            17.113,
+            -22.0,
+            23.491
+          ],
+          "face_ids": [
+            7
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "0c1bbacfad6626f3787df1573be3569e0bfab43813fac35a23630547377172da",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "ball-4",
+        "ball-3"
+      ],
+      "best_tool_id": "ball-4",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            30.0,
+            -27.887,
+            23.491
+          ],
+          "face_ids": [
+            6
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "186e2f52dadc33644eb33d74c55a4212e53271b8617d0d92f8a8a4e8837913d3",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "ball-4",
+        "ball-3"
+      ],
+      "best_tool_id": "ball-4",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            30.0,
+            -16.113,
+            23.491
+          ],
+          "face_ids": [
+            20
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "f84327f00b76a4d0feac81f72dee7c5d1ca1f00562228729905d95d0d2f7f8b8",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "ball-4",
+        "ball-3"
+      ],
+      "best_tool_id": "ball-4",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            42.887,
+            -22.0,
+            23.491
+          ],
+          "face_ids": [
+            21
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "fc16630f3e56f150c0822a0d7d01d7ea6f27df56ff249939208607d3dcc972a8",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "ball-4",
+        "ball-3"
+      ],
+      "best_tool_id": "ball-4",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            30.0,
+            -22.0,
+            35.0
+          ],
+          "face_ids": [
+            0,
+            1,
+            2,
+            4,
+            5,
+            6,
+            7,
+            8,
+            13,
+            14,
+            15,
+            16,
+            18,
+            19,
+            20,
+            21,
+            22
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "a8ddcea3f959fdbf53841b95fc0a5e91c0ca335414c8519c915606ef5ecc6db2",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "ball-6",
+        "ball-4",
+        "ball-3",
+        "bull-6-r1"
+      ],
+      "best_tool_id": "ball-6",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -28.0,
+            0.0,
+            25.553
+          ],
+          "face_ids": [
+            26
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "5847c587d36266d66f5daca02aaa1c0eb2600037b76e9dac9b447165d8e258a8",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "ball-6",
+        "ball-4",
+        "ball-3",
+        "bull-6-r1"
+      ],
+      "best_tool_id": "ball-6",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            25.0,
+            10.0,
+            31.0
+          ],
+          "face_ids": [
+            17
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "d8923c29733f428130fc326a5b322ccfcd1d80c582e6d1cccedd78f2eb6b1be0",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "ball-6",
+        "ball-4",
+        "ball-3",
+        "bull-6-r1"
+      ],
+      "best_tool_id": "ball-6",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -28.0,
+            0.0,
+            29.286
+          ],
+          "face_ids": [
+            27
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    }
+  ],
+  "findings": []
+}

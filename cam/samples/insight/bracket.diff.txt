@@ -1,0 +1,7 @@
+bracket.step → bracket-revB.step
+1 added · 0 removed · 2 changed · 17 unchanged
+Bounding box size delta [0.0, 0.0, 0.0] mm
+Volume delta -142.495 mm³
+Added hole at (11, 12, 25) faces [39, 44]
+Changed hole at (55, -25, 8) faces [17] · diameter · diameter 6 → 6.4 mm
+Changed hole at (38, 23, 15) faces [43, 47] · position · moved from (38, 20, 15) faces [42, 45]

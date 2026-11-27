@@ -1,0 +1,971 @@
+{
+  "schema_version": 1,
+  "before": "bracket.step",
+  "after": "bracket-revB.step",
+  "added": [
+    {
+      "id": "d56453e382b8eaecb4cff50a4360ee2dd6d57a60d36e20431516bc7fe2751c09",
+      "kind": "hole",
+      "subtype": "flat",
+      "geometry_fingerprint": "3e84cad632fe70f946efd7e761d3010394741b627be244dba001b40ed72b90a9",
+      "positioned_fingerprint": "d56453e382b8eaecb4cff50a4360ee2dd6d57a60d36e20431516bc7fe2751c09",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 7.0,
+        "diameter_mm": 4.5,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "blind",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            11.0,
+            12.0,
+            25.0
+          ],
+          "face_ids": [
+            39,
+            44
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    }
+  ],
+  "removed": [],
+  "changed": [
+    {
+      "before": {
+        "id": "3513fb0d264228dcdd93c6bc125037652fed6532381ae2ae03ba865e15f7ff35",
+        "kind": "hole",
+        "subtype": "through",
+        "geometry_fingerprint": "ac7937c266f4a21c5570fa9bf5724e085318f678842fd6ec5033b0dc2212e83d",
+        "positioned_fingerprint": "3513fb0d264228dcdd93c6bc125037652fed6532381ae2ae03ba865e15f7ff35",
+        "dimensions": {
+          "width_mm": null,
+          "length_mm": null,
+          "depth_mm": 8.0,
+          "diameter_mm": 6.0,
+          "radius_mm": null,
+          "angle_deg": null,
+          "surface_area_mm2": null,
+          "axis": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "hole_end": "through",
+          "hole_mouth": []
+        },
+        "approach_directions": [
+          "+Z",
+          "-Z"
+        ],
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              55.0,
+              -25.0,
+              8.0
+            ],
+            "face_ids": [
+              18
+            ]
+          },
+          "confidence": "high",
+          "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+        }
+      },
+      "after": {
+        "id": "b78bc2097fac47ca0bcbcbbdd328f95a9b97d6990e82de1a1631c5f44353e9ec",
+        "kind": "hole",
+        "subtype": "through",
+        "geometry_fingerprint": "3a2095f9d600caf9e48c7452309d58338b8112f090ac29f8972cb69927087897",
+        "positioned_fingerprint": "b78bc2097fac47ca0bcbcbbdd328f95a9b97d6990e82de1a1631c5f44353e9ec",
+        "dimensions": {
+          "width_mm": null,
+          "length_mm": null,
+          "depth_mm": 8.0,
+          "diameter_mm": 6.4,
+          "radius_mm": null,
+          "angle_deg": null,
+          "surface_area_mm2": null,
+          "axis": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "hole_end": "through",
+          "hole_mouth": []
+        },
+        "approach_directions": [
+          "+Z",
+          "-Z"
+        ],
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              55.0,
+              -25.0,
+              8.0
+            ],
+            "face_ids": [
+              17
+            ]
+          },
+          "confidence": "high",
+          "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+        }
+      },
+      "fields": [
+        "diameter"
+      ],
+      "match_method": "same_location"
+    },
+    {
+      "before": {
+        "id": "71a3935d5ac7a90991989116d0340c835985733e219249ba32cfb1fd6572a3dc",
+        "kind": "hole",
+        "subtype": "flat",
+        "geometry_fingerprint": "c18ccc93a03536cf181972ece1b5cb5c6b872bbf413b26cbf2da6a30aad5bfcb",
+        "positioned_fingerprint": "71a3935d5ac7a90991989116d0340c835985733e219249ba32cfb1fd6572a3dc",
+        "dimensions": {
+          "width_mm": null,
+          "length_mm": null,
+          "depth_mm": 12.0,
+          "diameter_mm": 4.2,
+          "radius_mm": null,
+          "angle_deg": null,
+          "surface_area_mm2": null,
+          "axis": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "hole_end": "blind",
+          "hole_mouth": []
+        },
+        "approach_directions": [
+          "+Z"
+        ],
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              38.0,
+              20.0,
+              15.0
+            ],
+            "face_ids": [
+              42,
+              45
+            ]
+          },
+          "confidence": "high",
+          "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+        }
+      },
+      "after": {
+        "id": "a49587374cf710e0fd9b4aca4f41d4884b19a335c9285e7b0b73146a6543a7fa",
+        "kind": "hole",
+        "subtype": "flat",
+        "geometry_fingerprint": "c18ccc93a03536cf181972ece1b5cb5c6b872bbf413b26cbf2da6a30aad5bfcb",
+        "positioned_fingerprint": "a49587374cf710e0fd9b4aca4f41d4884b19a335c9285e7b0b73146a6543a7fa",
+        "dimensions": {
+          "width_mm": null,
+          "length_mm": null,
+          "depth_mm": 12.0,
+          "diameter_mm": 4.2,
+          "radius_mm": null,
+          "angle_deg": null,
+          "surface_area_mm2": null,
+          "axis": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "hole_end": "blind",
+          "hole_mouth": []
+        },
+        "approach_directions": [
+          "+Z"
+        ],
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              38.0,
+              23.0,
+              15.0
+            ],
+            "face_ids": [
+              43,
+              47
+            ]
+          },
+          "confidence": "high",
+          "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+        }
+      },
+      "fields": [
+        "position"
+      ],
+      "match_method": "same_rounded_geometry"
+    }
+  ],
+  "unchanged": [
+    {
+      "id": "8834c05054e71685dc86c69c7504fdade1665153fedf2c167cc009aa4b826238",
+      "kind": "pocket",
+      "subtype": "circular",
+      "geometry_fingerprint": "6cc60cd536ed46f9c684437a3467460364f436e1faac5af05777ce93c8fc1cb0",
+      "positioned_fingerprint": "8834c05054e71685dc86c69c7504fdade1665153fedf2c167cc009aa4b826238",
+      "dimensions": {
+        "width_mm": 20.0,
+        "length_mm": 20.0,
+        "depth_mm": 6.0,
+        "diameter_mm": 20.0,
+        "radius_mm": 10.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "blind",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -25.0,
+            15.0,
+            25.0
+          ],
+          "face_ids": [
+            22,
+            23
+          ]
+        },
+        "confidence": "medium",
+        "method": "Specify-core flat-bottom bore; shallow and wide, so presented as a circular pocket."
+      }
+    },
+    {
+      "id": "9e73fa82eebe0a4d3dab31fb1e98b6b3847627429ea1d73a1b20993f2409002c",
+      "kind": "pocket",
+      "subtype": "prismatic",
+      "geometry_fingerprint": "e7b1c0cad13c7c5d386814afa59e88877413edce886138688418571bf6ffe7d7",
+      "positioned_fingerprint": "9e73fa82eebe0a4d3dab31fb1e98b6b3847627429ea1d73a1b20993f2409002c",
+      "dimensions": {
+        "width_mm": 12.0,
+        "length_mm": 31.0,
+        "depth_mm": 10.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -44.5,
+            0.0,
+            25.0
+          ],
+          "face_ids": [
+            5,
+            6,
+            7
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core recess recognition and wall spans."
+      }
+    },
+    {
+      "id": "d61f45c39c0fc258082db771f720eb82c33f1b97f8505483398494498dcd9f51",
+      "kind": "slot",
+      "subtype": "floored_slot",
+      "geometry_fingerprint": "46e066336a9b9130970a06c76ce41f68a9a4a5ec7176b310ca5f8f7beabd860b",
+      "positioned_fingerprint": "d61f45c39c0fc258082db771f720eb82c33f1b97f8505483398494498dcd9f51",
+      "dimensions": {
+        "width_mm": 6.0,
+        "length_mm": 40.0,
+        "depth_mm": 4.0,
+        "diameter_mm": null,
+        "radius_mm": 3.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            0.0,
+            25.0,
+            25.0
+          ],
+          "face_ids": [
+            32,
+            33,
+            34,
+            35,
+            36,
+            40
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core recess recognition and wall spans."
+      }
+    },
+    {
+      "id": "58f55a8f2e0195260e1992c3ffdc04f46bde174d96d1a3c76cd7741dfba9385b",
+      "kind": "corner",
+      "subtype": "concave",
+      "geometry_fingerprint": "433c531deee25b02285e5b7dae29a4e83280474fa8b98d8e6202e1b2b5e03ecd",
+      "positioned_fingerprint": "58f55a8f2e0195260e1992c3ffdc04f46bde174d96d1a3c76cd7741dfba9385b",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 4.0,
+        "diameter_mm": null,
+        "radius_mm": 3.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -19.159,
+            26.168,
+            23.0
+          ],
+          "face_ids": [
+            32
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "f2f79e5a8e288a19a55a75d08108967721dbf58d26e58ec20125edb40ce5d47d",
+      "kind": "corner",
+      "subtype": "concave",
+      "geometry_fingerprint": "433c531deee25b02285e5b7dae29a4e83280474fa8b98d8e6202e1b2b5e03ecd",
+      "positioned_fingerprint": "f2f79e5a8e288a19a55a75d08108967721dbf58d26e58ec20125edb40ce5d47d",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 4.0,
+        "diameter_mm": null,
+        "radius_mm": 3.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -17.53,
+            22.063,
+            23.0
+          ],
+          "face_ids": [
+            33
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "a5299daca2042b233031cc5eda967e63b178f29d4c5e451e74ad0cd74f99cc14",
+      "kind": "corner",
+      "subtype": "concave",
+      "geometry_fingerprint": "433c531deee25b02285e5b7dae29a4e83280474fa8b98d8e6202e1b2b5e03ecd",
+      "positioned_fingerprint": "a5299daca2042b233031cc5eda967e63b178f29d4c5e451e74ad0cd74f99cc14",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 4.0,
+        "diameter_mm": null,
+        "radius_mm": 3.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            18.91,
+            25.0,
+            23.0
+          ],
+          "face_ids": [
+            36
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "b996674d85feb09b482f9ccfced1f405eece2c4e8a9f04379ca596dd81aa5ea6",
+      "kind": "hole",
+      "subtype": "flat",
+      "geometry_fingerprint": "c18ccc93a03536cf181972ece1b5cb5c6b872bbf413b26cbf2da6a30aad5bfcb",
+      "positioned_fingerprint": "b996674d85feb09b482f9ccfced1f405eece2c4e8a9f04379ca596dd81aa5ea6",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 12.0,
+        "diameter_mm": 4.2,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "blind",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            38.0,
+            -20.0,
+            15.0
+          ],
+          "face_ids": [
+            41,
+            45
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "90afa911d36bdf2404b4a00a1d43b5e2d6394d907b038a6df5d40fb407ba6f2e",
+      "kind": "hole",
+      "subtype": "flat",
+      "geometry_fingerprint": "c18ccc93a03536cf181972ece1b5cb5c6b872bbf413b26cbf2da6a30aad5bfcb",
+      "positioned_fingerprint": "90afa911d36bdf2404b4a00a1d43b5e2d6394d907b038a6df5d40fb407ba6f2e",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 12.0,
+        "diameter_mm": 4.2,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "blind",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            38.0,
+            0.0,
+            15.0
+          ],
+          "face_ids": [
+            42,
+            46
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "7dcb3c36443a3e17c3d66ab6f76bb25ef81e54a8f20d062d273c66d2323806f4",
+      "kind": "hole",
+      "subtype": "through",
+      "geometry_fingerprint": "bbea459ef80ebd190835ca02f7ecb98358b376432bcb0d5ad0f5e21a9fa1b111",
+      "positioned_fingerprint": "7dcb3c36443a3e17c3d66ab6f76bb25ef81e54a8f20d062d273c66d2323806f4",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 17.0,
+        "diameter_mm": 9.0,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "through",
+        "hole_mouth": [
+          {
+            "kind": "counterbore",
+            "diameter_mm": 15.0,
+            "depth_mm": 8.0,
+            "included_angle_deg": null
+          }
+        ]
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -30.0,
+            -25.0,
+            25.0
+          ],
+          "face_ids": [
+            15,
+            37
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "eefdd688aa9cf19d43953deb7e0dae666c7bc88f4801973fa568ae14f2bcbf7c",
+      "kind": "hole",
+      "subtype": "through",
+      "geometry_fingerprint": "bbea459ef80ebd190835ca02f7ecb98358b376432bcb0d5ad0f5e21a9fa1b111",
+      "positioned_fingerprint": "eefdd688aa9cf19d43953deb7e0dae666c7bc88f4801973fa568ae14f2bcbf7c",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 17.0,
+        "diameter_mm": 9.0,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "through",
+        "hole_mouth": [
+          {
+            "kind": "counterbore",
+            "diameter_mm": 15.0,
+            "depth_mm": 8.0,
+            "included_angle_deg": null
+          }
+        ]
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            10.0,
+            -25.0,
+            25.0
+          ],
+          "face_ids": [
+            16,
+            38
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "c6c1bcf12e71da8e3e7536e4a3804981347b4c721d1be4e269a0c9aad74bfd9b",
+      "kind": "hole",
+      "subtype": "through",
+      "geometry_fingerprint": "ac7937c266f4a21c5570fa9bf5724e085318f678842fd6ec5033b0dc2212e83d",
+      "positioned_fingerprint": "c6c1bcf12e71da8e3e7536e4a3804981347b4c721d1be4e269a0c9aad74bfd9b",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 8.0,
+        "diameter_mm": 6.0,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "through",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            55.0,
+            25.0,
+            8.0
+          ],
+          "face_ids": [
+            18
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "2d14f7a440dfb24d1ac511c8cf99bb246329369d482a5a7047316037c3b19e86",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "9db815e9734b88aa722a8b226f0f045cbec635325b9f983c1eef4570b754d2d5",
+      "positioned_fingerprint": "2d14f7a440dfb24d1ac511c8cf99bb246329369d482a5a7047316037c3b19e86",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 26.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-X",
+        "+Y",
+        "-Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -59.5,
+            -19.0,
+            24.5
+          ],
+          "face_ids": [
+            4
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "eff08523a204720b2ef1ffbb3ebcbd0aee666dbc2c53d996eada94f13afbe42b",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "9db815e9734b88aa722a8b226f0f045cbec635325b9f983c1eef4570b754d2d5",
+      "positioned_fingerprint": "eff08523a204720b2ef1ffbb3ebcbd0aee666dbc2c53d996eada94f13afbe42b",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 26.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-X",
+        "+Y",
+        "-Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -59.5,
+            19.0,
+            24.5
+          ],
+          "face_ids": [
+            8
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "8bf820c13b353199824eb6d5dde589bd17be53d73cd9d25d68b89514f200a2d7",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "2cfc2af664c5edea3280b721075400237c292b1fedeb358dc6de811d7ea6b3d2",
+      "positioned_fingerprint": "8bf820c13b353199824eb6d5dde589bd17be53d73cd9d25d68b89514f200a2d7",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 1.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-X",
+        "-Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -57.303,
+            -37.303,
+            24.5
+          ],
+          "face_ids": [
+            19
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "364f8bba8b9af884512eff55a821ebc6cfadeb0d9844f4632cabe094c60eb227",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "2cfc2af664c5edea3280b721075400237c292b1fedeb358dc6de811d7ea6b3d2",
+      "positioned_fingerprint": "364f8bba8b9af884512eff55a821ebc6cfadeb0d9844f4632cabe094c60eb227",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 1.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-X",
+        "+Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -57.303,
+            37.303,
+            24.5
+          ],
+          "face_ids": [
+            9
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "3836c7a9094d9d7e086eb8861ab6c94fe40f908b61cf5beb494baf8f8537ec56",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "69cc4cbbd03d5afd9fd27181821afc96e1e54af6ff7a0fba196538071072d511",
+      "positioned_fingerprint": "3836c7a9094d9d7e086eb8861ab6c94fe40f908b61cf5beb494baf8f8537ec56",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 82.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "+X",
+        "-X",
+        "-Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -11.0,
+            -39.5,
+            24.5
+          ],
+          "face_ids": [
+            29
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "ddedb9f87e6b7d719a6c07267cfbd022d673ce7e505309c00caeb446fec854c3",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "69cc4cbbd03d5afd9fd27181821afc96e1e54af6ff7a0fba196538071072d511",
+      "positioned_fingerprint": "ddedb9f87e6b7d719a6c07267cfbd022d673ce7e505309c00caeb446fec854c3",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 82.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "+X",
+        "-X",
+        "+Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -11.0,
+            39.5,
+            24.5
+          ],
+          "face_ids": [
+            24
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    }
+  ],
+  "bbox_delta": {
+    "min_mm": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "max_mm": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "size_mm": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "volume_delta_mm3": -142.495,
+  "method": "Exact positioned geometry, then mutually nearest same-place, same-geometry or nearby similar features. Equally plausible pairs remain additions and removals."
+}

@@ -1,0 +1,2138 @@
+{
+  "schema_version": 1,
+  "summary": {
+    "verdict": "warnings",
+    "findings": [
+      "The thinnest sampled wall is 2.002 mm. Plan for deflection.",
+      "The deepest pocket is 10 mm deep and 12 mm wide at its +Z opening.",
+      "The smallest vertical inside radius is 3 mm. Use a cutter no larger than 6 mm there.",
+      "1 cutter fits need a check for corner cleanup, approach, or reach.",
+      "The part measures 120 × 80 × 25 mm."
+    ]
+  },
+  "source": "bracket.step",
+  "health": {
+    "units": {
+      "declared": "MILLIMETRE",
+      "mm_per_step_unit": 1.0,
+      "converted_to_mm": false,
+      "looks_like_inches": false,
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            0.0,
+            0.0,
+            12.5
+          ],
+          "face_ids": []
+        },
+        "confidence": "high",
+        "method": "STEP length-unit declaration. The inch heuristic checks for a declared inch or at least two spans near quarter-inch multiples."
+      }
+    },
+    "bbox": {
+      "min_mm": [
+        -60.0,
+        -40.0,
+        0.0
+      ],
+      "max_mm": [
+        60.0,
+        40.0,
+        25.0
+      ],
+      "size_mm": [
+        120.0,
+        80.0,
+        25.0
+      ]
+    },
+    "volume_mm3": 196899.01,
+    "solid_count": 1,
+    "closed": true,
+    "manifold": true,
+    "planar_loop_fault_face_ids": [],
+    "failed_tessellation_face_ids": [],
+    "limited_tessellation_face_ids": [],
+    "tiny_faces": [],
+    "sliver_edges": [],
+    "evidence": {
+      "location": {
+        "xyz_mm": [
+          0.0,
+          0.0,
+          12.5
+        ],
+        "face_ids": []
+      },
+      "confidence": "high",
+      "method": "Millimetre B-rep bounds, solid inventory and edge-use topology from Specify-core's geometry kernel."
+    }
+  },
+  "corners": {
+    "vertical": [
+      {
+        "radius_mm": 3.0,
+        "max_tool_diameter_mm": 6.0,
+        "direction": "+Z",
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              -19.159,
+              26.168,
+              23.0
+            ],
+            "face_ids": [
+              30
+            ]
+          },
+          "confidence": "high",
+          "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+        }
+      },
+      {
+        "radius_mm": 3.0,
+        "max_tool_diameter_mm": 6.0,
+        "direction": "+Z",
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              -17.53,
+              22.063,
+              23.0
+            ],
+            "face_ids": [
+              31
+            ]
+          },
+          "confidence": "high",
+          "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+        }
+      },
+      {
+        "radius_mm": 3.0,
+        "max_tool_diameter_mm": 6.0,
+        "direction": "+Z",
+        "evidence": {
+          "location": {
+            "xyz_mm": [
+              18.91,
+              25.0,
+              23.0
+            ],
+            "face_ids": [
+              34
+            ]
+          },
+          "confidence": "high",
+          "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+        }
+      }
+    ],
+    "floor": []
+  },
+  "deepest_pocket": {
+    "feature_id": "9e73fa82eebe0a4d3dab31fb1e98b6b3847627429ea1d73a1b20993f2409002c",
+    "depth_mm": 10.0,
+    "opening_width_mm": 12.0,
+    "depth_to_width": 0.833,
+    "direction": "+Z",
+    "evidence": {
+      "location": {
+        "xyz_mm": [
+          -44.5,
+          0.0,
+          25.0
+        ],
+        "face_ids": [
+          4,
+          6,
+          8
+        ]
+      },
+      "confidence": "high",
+      "method": "Specify-core recess recognition and wall spans."
+    }
+  },
+  "thickness": {
+    "wall": {
+      "value_mm": 2.002,
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            57.999,
+            -25.034,
+            2.933
+          ],
+          "face_ids": [
+            15,
+            18
+          ]
+        },
+        "confidence": "medium",
+        "method": "Inward normal ray to the first opposing tessellated face; sampled minimum."
+      }
+    },
+    "floor": {
+      "value_mm": 3.0,
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            35.914,
+            -19.898,
+            3.0
+          ],
+          "face_ids": [
+            3,
+            43
+          ]
+        },
+        "confidence": "medium",
+        "method": "Inward normal ray to the first opposing tessellated face; sampled minimum."
+      }
+    },
+    "thin_wall_below_mm": 3.0,
+    "thin_floor_below_mm": 2.0
+  },
+  "holes": [
+    {
+      "count": 3,
+      "diameter_mm": 4.2,
+      "depth_mm": 12.0,
+      "axis_into_part": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "end": "blind",
+      "mouth": [],
+      "positions": [
+        {
+          "feature_id": "b996674d85feb09b482f9ccfced1f405eece2c4e8a9f04379ca596dd81aa5ea6",
+          "evidence": {
+            "location": {
+              "xyz_mm": [
+                38.0,
+                -20.0,
+                15.0
+              ],
+              "face_ids": [
+                40,
+                43
+              ]
+            },
+            "confidence": "high",
+            "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+          }
+        },
+        {
+          "feature_id": "90afa911d36bdf2404b4a00a1d43b5e2d6394d907b038a6df5d40fb407ba6f2e",
+          "evidence": {
+            "location": {
+              "xyz_mm": [
+                38.0,
+                0.0,
+                15.0
+              ],
+              "face_ids": [
+                41,
+                44
+              ]
+            },
+            "confidence": "high",
+            "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+          }
+        },
+        {
+          "feature_id": "71a3935d5ac7a90991989116d0340c835985733e219249ba32cfb1fd6572a3dc",
+          "evidence": {
+            "location": {
+              "xyz_mm": [
+                38.0,
+                20.0,
+                15.0
+              ],
+              "face_ids": [
+                42,
+                45
+              ]
+            },
+            "confidence": "high",
+            "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+          }
+        }
+      ],
+      "thread_guess": {
+        "designation": "M5×0.8",
+        "basis": "tap_drill_diameter",
+        "confidence": "medium",
+        "note": "Matches a common metric coarse tap drill. Check the drawing for thread and usable depth."
+      },
+      "fit_hint": null,
+      "circular_pocket": false
+    },
+    {
+      "count": 2,
+      "diameter_mm": 6.0,
+      "depth_mm": 8.0,
+      "axis_into_part": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "end": "through",
+      "mouth": [],
+      "positions": [
+        {
+          "feature_id": "3513fb0d264228dcdd93c6bc125037652fed6532381ae2ae03ba865e15f7ff35",
+          "evidence": {
+            "location": {
+              "xyz_mm": [
+                55.0,
+                -25.0,
+                8.0
+              ],
+              "face_ids": [
+                18
+              ]
+            },
+            "confidence": "high",
+            "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+          }
+        },
+        {
+          "feature_id": "c6c1bcf12e71da8e3e7536e4a3804981347b4c721d1be4e269a0c9aad74bfd9b",
+          "evidence": {
+            "location": {
+              "xyz_mm": [
+                55.0,
+                25.0,
+                8.0
+              ],
+              "face_ids": [
+                19
+              ]
+            },
+            "confidence": "high",
+            "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+          }
+        }
+      ],
+      "thread_guess": {
+        "designation": "M6×1",
+        "basis": "nominal_major_diameter",
+        "confidence": "low",
+        "note": "Matches a nominal major diameter. It may be a plain bore or represent a modelled or cosmetic thread."
+      },
+      "fit_hint": "Near a nominal metric size. Check the drawing for reaming, a pin fit, or an interference fit.",
+      "circular_pocket": false
+    },
+    {
+      "count": 2,
+      "diameter_mm": 9.0,
+      "depth_mm": 17.0,
+      "axis_into_part": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "end": "through",
+      "mouth": [
+        {
+          "kind": "counterbore",
+          "diameter_mm": 15.0,
+          "depth_mm": 8.0,
+          "included_angle_deg": null
+        }
+      ],
+      "positions": [
+        {
+          "feature_id": "7dcb3c36443a3e17c3d66ab6f76bb25ef81e54a8f20d062d273c66d2323806f4",
+          "evidence": {
+            "location": {
+              "xyz_mm": [
+                -30.0,
+                -25.0,
+                25.0
+              ],
+              "face_ids": [
+                16,
+                35
+              ]
+            },
+            "confidence": "high",
+            "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+          }
+        },
+        {
+          "feature_id": "eefdd688aa9cf19d43953deb7e0dae666c7bc88f4801973fa568ae14f2bcbf7c",
+          "evidence": {
+            "location": {
+              "xyz_mm": [
+                10.0,
+                -25.0,
+                25.0
+              ],
+              "face_ids": [
+                17,
+                36
+              ]
+            },
+            "confidence": "high",
+            "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+          }
+        }
+      ],
+      "thread_guess": null,
+      "fit_hint": null,
+      "circular_pocket": false
+    },
+    {
+      "count": 1,
+      "diameter_mm": 20.0,
+      "depth_mm": 6.0,
+      "axis_into_part": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "end": "blind",
+      "mouth": [],
+      "positions": [
+        {
+          "feature_id": "8834c05054e71685dc86c69c7504fdade1665153fedf2c167cc009aa4b826238",
+          "evidence": {
+            "location": {
+              "xyz_mm": [
+                -25.0,
+                15.0,
+                25.0
+              ],
+              "face_ids": [
+                20,
+                21
+              ]
+            },
+            "confidence": "medium",
+            "method": "Specify-core flat-bottom bore; shallow and wide, so presented as a circular pocket."
+          }
+        }
+      ],
+      "thread_guess": null,
+      "fit_hint": null,
+      "circular_pocket": true
+    }
+  ],
+  "reachability": {
+    "directions": [
+      {
+        "direction": "+Z",
+        "reachable_area_mm2": 19600.735,
+        "reachable_percent": 62.376,
+        "reachable_face_ids": [
+          0,
+          2,
+          4,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          15,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          32,
+          33,
+          37,
+          38,
+          39,
+          43,
+          44,
+          45
+        ],
+        "partially_reachable_face_ids": [
+          1,
+          5,
+          13,
+          14,
+          16,
+          17,
+          18,
+          19,
+          20,
+          30,
+          31,
+          34,
+          35,
+          36,
+          40,
+          41,
+          42
+        ]
+      },
+      {
+        "direction": "-Z",
+        "reachable_area_mm2": 16700.765,
+        "reachable_percent": 53.147,
+        "reachable_face_ids": [
+          0,
+          3,
+          10,
+          12,
+          15
+        ],
+        "partially_reachable_face_ids": [
+          1,
+          5,
+          13,
+          14,
+          16,
+          17,
+          18,
+          19
+        ]
+      },
+      {
+        "direction": "+X",
+        "reachable_area_mm2": 24171.336,
+        "reachable_percent": 76.921,
+        "reachable_face_ids": [
+          3,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29
+        ],
+        "partially_reachable_face_ids": []
+      },
+      {
+        "direction": "-X",
+        "reachable_area_mm2": 23074.524,
+        "reachable_percent": 73.43,
+        "reachable_face_ids": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          22,
+          23,
+          24,
+          29
+        ],
+        "partially_reachable_face_ids": [
+          20,
+          21
+        ]
+      },
+      {
+        "direction": "+Y",
+        "reachable_area_mm2": 23490.407,
+        "reachable_percent": 74.754,
+        "reachable_face_ids": [
+          0,
+          1,
+          2,
+          3,
+          7,
+          9,
+          10,
+          11,
+          14,
+          15,
+          24,
+          25,
+          26,
+          27,
+          28
+        ],
+        "partially_reachable_face_ids": []
+      },
+      {
+        "direction": "-Y",
+        "reachable_area_mm2": 23490.381,
+        "reachable_percent": 74.754,
+        "reachable_face_ids": [
+          0,
+          2,
+          3,
+          5,
+          7,
+          11,
+          12,
+          13,
+          15,
+          23,
+          25,
+          26,
+          27,
+          28,
+          29
+        ],
+        "partially_reachable_face_ids": []
+      }
+    ],
+    "undercut_faces": [],
+    "unevaluated_face_ids": [],
+    "tessellated_area_mm2": 31423.629,
+    "evidence": {
+      "location": {
+        "xyz_mm": [
+          0.0,
+          0.0,
+          12.5
+        ],
+        "face_ids": []
+      },
+      "confidence": "medium",
+      "method": "Four area-weighted ray samples per tessellated triangle in six directions. Tangent wall access assumes side cutting with zero-radius clearance."
+    }
+  },
+  "setup": {
+    "ranked_directions": [
+      {
+        "direction": "+Z",
+        "score": 82.572,
+        "reachable_percent": 62.376,
+        "flat_support_percent": 97.513,
+        "feature_count": 10,
+        "support_face_ids": [
+          3
+        ]
+      },
+      {
+        "direction": "+X",
+        "score": 48.894,
+        "reachable_percent": 76.921,
+        "flat_support_percent": 71.4,
+        "feature_count": 0,
+        "support_face_ids": [
+          0
+        ]
+      },
+      {
+        "direction": "+Y",
+        "score": 48.866,
+        "reachable_percent": 74.754,
+        "flat_support_percent": 76.133,
+        "feature_count": 0,
+        "support_face_ids": [
+          12
+        ]
+      },
+      {
+        "direction": "-Y",
+        "score": 48.866,
+        "reachable_percent": 74.754,
+        "flat_support_percent": 76.133,
+        "feature_count": 0,
+        "support_face_ids": [
+          10
+        ]
+      },
+      {
+        "direction": "-Z",
+        "score": 42.711,
+        "reachable_percent": 53.147,
+        "flat_support_percent": 58.973,
+        "feature_count": 2,
+        "support_face_ids": [
+          11
+        ]
+      },
+      {
+        "direction": "-X",
+        "score": 38.164,
+        "reachable_percent": 73.43,
+        "flat_support_percent": 25.6,
+        "feature_count": 0,
+        "support_face_ids": [
+          15
+        ]
+      }
+    ],
+    "first": {
+      "direction": "+Z",
+      "covers_feature_ids": [
+        "8834c05054e71685dc86c69c7504fdade1665153fedf2c167cc009aa4b826238",
+        "9e73fa82eebe0a4d3dab31fb1e98b6b3847627429ea1d73a1b20993f2409002c",
+        "d61f45c39c0fc258082db771f720eb82c33f1b97f8505483398494498dcd9f51",
+        "58f55a8f2e0195260e1992c3ffdc04f46bde174d96d1a3c76cd7741dfba9385b",
+        "f2f79e5a8e288a19a55a75d08108967721dbf58d26e58ec20125edb40ce5d47d",
+        "a5299daca2042b233031cc5eda967e63b178f29d4c5e451e74ad0cd74f99cc14",
+        "b996674d85feb09b482f9ccfced1f405eece2c4e8a9f04379ca596dd81aa5ea6",
+        "90afa911d36bdf2404b4a00a1d43b5e2d6394d907b038a6df5d40fb407ba6f2e",
+        "71a3935d5ac7a90991989116d0340c835985733e219249ba32cfb1fd6572a3dc",
+        "7dcb3c36443a3e17c3d66ab6f76bb25ef81e54a8f20d062d273c66d2323806f4",
+        "eefdd688aa9cf19d43953deb7e0dae666c7bc88f4801973fa568ae14f2bcbf7c",
+        "3513fb0d264228dcdd93c6bc125037652fed6532381ae2ae03ba865e15f7ff35",
+        "c6c1bcf12e71da8e3e7536e4a3804981347b4c721d1be4e269a0c9aad74bfd9b",
+        "2d14f7a440dfb24d1ac511c8cf99bb246329369d482a5a7047316037c3b19e86",
+        "eff08523a204720b2ef1ffbb3ebcbd0aee666dbc2c53d996eada94f13afbe42b",
+        "8bf820c13b353199824eb6d5dde589bd17be53d73cd9d25d68b89514f200a2d7",
+        "364f8bba8b9af884512eff55a821ebc6cfadeb0d9844f4632cabe094c60eb227",
+        "3836c7a9094d9d7e086eb8861ab6c94fe40f908b61cf5beb494baf8f8537ec56",
+        "ddedb9f87e6b7d719a6c07267cfbd022d673ce7e505309c00caeb446fec854c3"
+      ],
+      "covers_face_ids": [
+        0,
+        2,
+        4,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        15,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        32,
+        33,
+        37,
+        38,
+        39,
+        43,
+        44,
+        45
+      ],
+      "reason": "Start from +Z with 62.4% of the surface in reach and 97.5% flat support on the opposite face."
+    },
+    "second": null,
+    "flip_needed": false,
+    "remaining_feature_ids": [],
+    "evidence": {
+      "location": {
+        "xyz_mm": [
+          -60.0,
+          -40.0,
+          0.0
+        ],
+        "face_ids": [
+          3
+        ]
+      },
+      "confidence": "low",
+      "method": "Score uses 45% visible surface, 20% flat support footprint, and 35% accessible primary feature count. Reorientation targets remaining features."
+    }
+  },
+  "features": [
+    {
+      "id": "8834c05054e71685dc86c69c7504fdade1665153fedf2c167cc009aa4b826238",
+      "kind": "pocket",
+      "subtype": "circular",
+      "geometry_fingerprint": "6cc60cd536ed46f9c684437a3467460364f436e1faac5af05777ce93c8fc1cb0",
+      "positioned_fingerprint": "8834c05054e71685dc86c69c7504fdade1665153fedf2c167cc009aa4b826238",
+      "dimensions": {
+        "width_mm": 20.0,
+        "length_mm": 20.0,
+        "depth_mm": 6.0,
+        "diameter_mm": 20.0,
+        "radius_mm": 10.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "blind",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -25.0,
+            15.0,
+            25.0
+          ],
+          "face_ids": [
+            20,
+            21
+          ]
+        },
+        "confidence": "medium",
+        "method": "Specify-core flat-bottom bore; shallow and wide, so presented as a circular pocket."
+      }
+    },
+    {
+      "id": "9e73fa82eebe0a4d3dab31fb1e98b6b3847627429ea1d73a1b20993f2409002c",
+      "kind": "pocket",
+      "subtype": "prismatic",
+      "geometry_fingerprint": "e7b1c0cad13c7c5d386814afa59e88877413edce886138688418571bf6ffe7d7",
+      "positioned_fingerprint": "9e73fa82eebe0a4d3dab31fb1e98b6b3847627429ea1d73a1b20993f2409002c",
+      "dimensions": {
+        "width_mm": 12.0,
+        "length_mm": 31.0,
+        "depth_mm": 10.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -44.5,
+            0.0,
+            25.0
+          ],
+          "face_ids": [
+            4,
+            6,
+            8
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core recess recognition and wall spans."
+      }
+    },
+    {
+      "id": "d61f45c39c0fc258082db771f720eb82c33f1b97f8505483398494498dcd9f51",
+      "kind": "slot",
+      "subtype": "floored_slot",
+      "geometry_fingerprint": "46e066336a9b9130970a06c76ce41f68a9a4a5ec7176b310ca5f8f7beabd860b",
+      "positioned_fingerprint": "d61f45c39c0fc258082db771f720eb82c33f1b97f8505483398494498dcd9f51",
+      "dimensions": {
+        "width_mm": 6.0,
+        "length_mm": 40.0,
+        "depth_mm": 4.0,
+        "diameter_mm": null,
+        "radius_mm": 3.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            0.0,
+            25.0,
+            25.0
+          ],
+          "face_ids": [
+            30,
+            31,
+            32,
+            33,
+            34,
+            39
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core recess recognition and wall spans."
+      }
+    },
+    {
+      "id": "58f55a8f2e0195260e1992c3ffdc04f46bde174d96d1a3c76cd7741dfba9385b",
+      "kind": "corner",
+      "subtype": "concave",
+      "geometry_fingerprint": "433c531deee25b02285e5b7dae29a4e83280474fa8b98d8e6202e1b2b5e03ecd",
+      "positioned_fingerprint": "58f55a8f2e0195260e1992c3ffdc04f46bde174d96d1a3c76cd7741dfba9385b",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 4.0,
+        "diameter_mm": null,
+        "radius_mm": 3.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -19.159,
+            26.168,
+            23.0
+          ],
+          "face_ids": [
+            30
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "f2f79e5a8e288a19a55a75d08108967721dbf58d26e58ec20125edb40ce5d47d",
+      "kind": "corner",
+      "subtype": "concave",
+      "geometry_fingerprint": "433c531deee25b02285e5b7dae29a4e83280474fa8b98d8e6202e1b2b5e03ecd",
+      "positioned_fingerprint": "f2f79e5a8e288a19a55a75d08108967721dbf58d26e58ec20125edb40ce5d47d",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 4.0,
+        "diameter_mm": null,
+        "radius_mm": 3.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -17.53,
+            22.063,
+            23.0
+          ],
+          "face_ids": [
+            31
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "a5299daca2042b233031cc5eda967e63b178f29d4c5e451e74ad0cd74f99cc14",
+      "kind": "corner",
+      "subtype": "concave",
+      "geometry_fingerprint": "433c531deee25b02285e5b7dae29a4e83280474fa8b98d8e6202e1b2b5e03ecd",
+      "positioned_fingerprint": "a5299daca2042b233031cc5eda967e63b178f29d4c5e451e74ad0cd74f99cc14",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 4.0,
+        "diameter_mm": null,
+        "radius_mm": 3.0,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            18.91,
+            25.0,
+            23.0
+          ],
+          "face_ids": [
+            34
+          ]
+        },
+        "confidence": "high",
+        "method": "Recognised concave blend or cylindrical round on a measured recess. Orientation is relative to its opening."
+      }
+    },
+    {
+      "id": "b996674d85feb09b482f9ccfced1f405eece2c4e8a9f04379ca596dd81aa5ea6",
+      "kind": "hole",
+      "subtype": "flat",
+      "geometry_fingerprint": "c18ccc93a03536cf181972ece1b5cb5c6b872bbf413b26cbf2da6a30aad5bfcb",
+      "positioned_fingerprint": "b996674d85feb09b482f9ccfced1f405eece2c4e8a9f04379ca596dd81aa5ea6",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 12.0,
+        "diameter_mm": 4.2,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "blind",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            38.0,
+            -20.0,
+            15.0
+          ],
+          "face_ids": [
+            40,
+            43
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "90afa911d36bdf2404b4a00a1d43b5e2d6394d907b038a6df5d40fb407ba6f2e",
+      "kind": "hole",
+      "subtype": "flat",
+      "geometry_fingerprint": "c18ccc93a03536cf181972ece1b5cb5c6b872bbf413b26cbf2da6a30aad5bfcb",
+      "positioned_fingerprint": "90afa911d36bdf2404b4a00a1d43b5e2d6394d907b038a6df5d40fb407ba6f2e",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 12.0,
+        "diameter_mm": 4.2,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "blind",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            38.0,
+            0.0,
+            15.0
+          ],
+          "face_ids": [
+            41,
+            44
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "71a3935d5ac7a90991989116d0340c835985733e219249ba32cfb1fd6572a3dc",
+      "kind": "hole",
+      "subtype": "flat",
+      "geometry_fingerprint": "c18ccc93a03536cf181972ece1b5cb5c6b872bbf413b26cbf2da6a30aad5bfcb",
+      "positioned_fingerprint": "71a3935d5ac7a90991989116d0340c835985733e219249ba32cfb1fd6572a3dc",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 12.0,
+        "diameter_mm": 4.2,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "blind",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            38.0,
+            20.0,
+            15.0
+          ],
+          "face_ids": [
+            42,
+            45
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "7dcb3c36443a3e17c3d66ab6f76bb25ef81e54a8f20d062d273c66d2323806f4",
+      "kind": "hole",
+      "subtype": "through",
+      "geometry_fingerprint": "bbea459ef80ebd190835ca02f7ecb98358b376432bcb0d5ad0f5e21a9fa1b111",
+      "positioned_fingerprint": "7dcb3c36443a3e17c3d66ab6f76bb25ef81e54a8f20d062d273c66d2323806f4",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 17.0,
+        "diameter_mm": 9.0,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "through",
+        "hole_mouth": [
+          {
+            "kind": "counterbore",
+            "diameter_mm": 15.0,
+            "depth_mm": 8.0,
+            "included_angle_deg": null
+          }
+        ]
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -30.0,
+            -25.0,
+            25.0
+          ],
+          "face_ids": [
+            16,
+            35
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "eefdd688aa9cf19d43953deb7e0dae666c7bc88f4801973fa568ae14f2bcbf7c",
+      "kind": "hole",
+      "subtype": "through",
+      "geometry_fingerprint": "bbea459ef80ebd190835ca02f7ecb98358b376432bcb0d5ad0f5e21a9fa1b111",
+      "positioned_fingerprint": "eefdd688aa9cf19d43953deb7e0dae666c7bc88f4801973fa568ae14f2bcbf7c",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 17.0,
+        "diameter_mm": 9.0,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "through",
+        "hole_mouth": [
+          {
+            "kind": "counterbore",
+            "diameter_mm": 15.0,
+            "depth_mm": 8.0,
+            "included_angle_deg": null
+          }
+        ]
+      },
+      "approach_directions": [
+        "+Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            10.0,
+            -25.0,
+            25.0
+          ],
+          "face_ids": [
+            17,
+            36
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "3513fb0d264228dcdd93c6bc125037652fed6532381ae2ae03ba865e15f7ff35",
+      "kind": "hole",
+      "subtype": "through",
+      "geometry_fingerprint": "ac7937c266f4a21c5570fa9bf5724e085318f678842fd6ec5033b0dc2212e83d",
+      "positioned_fingerprint": "3513fb0d264228dcdd93c6bc125037652fed6532381ae2ae03ba865e15f7ff35",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 8.0,
+        "diameter_mm": 6.0,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "through",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            55.0,
+            -25.0,
+            8.0
+          ],
+          "face_ids": [
+            18
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "c6c1bcf12e71da8e3e7536e4a3804981347b4c721d1be4e269a0c9aad74bfd9b",
+      "kind": "hole",
+      "subtype": "through",
+      "geometry_fingerprint": "ac7937c266f4a21c5570fa9bf5724e085318f678842fd6ec5033b0dc2212e83d",
+      "positioned_fingerprint": "c6c1bcf12e71da8e3e7536e4a3804981347b4c721d1be4e269a0c9aad74bfd9b",
+      "dimensions": {
+        "width_mm": null,
+        "length_mm": null,
+        "depth_mm": 8.0,
+        "diameter_mm": 6.0,
+        "radius_mm": null,
+        "angle_deg": null,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "hole_end": "through",
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-Z"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            55.0,
+            25.0,
+            8.0
+          ],
+          "face_ids": [
+            19
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core coaxial bore stack; depth describes the narrow bore below any mouth features."
+      }
+    },
+    {
+      "id": "2d14f7a440dfb24d1ac511c8cf99bb246329369d482a5a7047316037c3b19e86",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "9db815e9734b88aa722a8b226f0f045cbec635325b9f983c1eef4570b754d2d5",
+      "positioned_fingerprint": "2d14f7a440dfb24d1ac511c8cf99bb246329369d482a5a7047316037c3b19e86",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 26.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-X",
+        "+Y",
+        "-Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -59.5,
+            -19.0,
+            24.5
+          ],
+          "face_ids": [
+            7
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "eff08523a204720b2ef1ffbb3ebcbd0aee666dbc2c53d996eada94f13afbe42b",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "9db815e9734b88aa722a8b226f0f045cbec635325b9f983c1eef4570b754d2d5",
+      "positioned_fingerprint": "eff08523a204720b2ef1ffbb3ebcbd0aee666dbc2c53d996eada94f13afbe42b",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 26.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-X",
+        "+Y",
+        "-Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -59.5,
+            19.0,
+            24.5
+          ],
+          "face_ids": [
+            2
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "8bf820c13b353199824eb6d5dde589bd17be53d73cd9d25d68b89514f200a2d7",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "2cfc2af664c5edea3280b721075400237c292b1fedeb358dc6de811d7ea6b3d2",
+      "positioned_fingerprint": "8bf820c13b353199824eb6d5dde589bd17be53d73cd9d25d68b89514f200a2d7",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 1.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-X",
+        "-Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -57.303,
+            -37.303,
+            24.5
+          ],
+          "face_ids": [
+            23
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "364f8bba8b9af884512eff55a821ebc6cfadeb0d9844f4632cabe094c60eb227",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "2cfc2af664c5edea3280b721075400237c292b1fedeb358dc6de811d7ea6b3d2",
+      "positioned_fingerprint": "364f8bba8b9af884512eff55a821ebc6cfadeb0d9844f4632cabe094c60eb227",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 1.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "-X",
+        "+Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -57.303,
+            37.303,
+            24.5
+          ],
+          "face_ids": [
+            9
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "3836c7a9094d9d7e086eb8861ab6c94fe40f908b61cf5beb494baf8f8537ec56",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "69cc4cbbd03d5afd9fd27181821afc96e1e54af6ff7a0fba196538071072d511",
+      "positioned_fingerprint": "3836c7a9094d9d7e086eb8861ab6c94fe40f908b61cf5beb494baf8f8537ec56",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 82.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "+X",
+        "-X",
+        "-Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -11.0,
+            -39.5,
+            24.5
+          ],
+          "face_ids": [
+            29
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    },
+    {
+      "id": "ddedb9f87e6b7d719a6c07267cfbd022d673ce7e505309c00caeb446fec854c3",
+      "kind": "chamfer",
+      "subtype": "edge",
+      "geometry_fingerprint": "69cc4cbbd03d5afd9fd27181821afc96e1e54af6ff7a0fba196538071072d511",
+      "positioned_fingerprint": "ddedb9f87e6b7d719a6c07267cfbd022d673ce7e505309c00caeb446fec854c3",
+      "dimensions": {
+        "width_mm": 1.0,
+        "length_mm": 82.0,
+        "depth_mm": 1.0,
+        "diameter_mm": null,
+        "radius_mm": null,
+        "angle_deg": 45.0,
+        "surface_area_mm2": null,
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "hole_end": null,
+        "hole_mouth": []
+      },
+      "approach_directions": [
+        "+Z",
+        "+X",
+        "-X",
+        "+Y"
+      ],
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -11.0,
+            39.5,
+            24.5
+          ],
+          "face_ids": [
+            24
+          ]
+        },
+        "confidence": "high",
+        "method": "Specify-core chamfer legs and angle."
+      }
+    }
+  ],
+  "tool_fits": [
+    {
+      "feature_id": "8834c05054e71685dc86c69c7504fdade1665153fedf2c167cc009aa4b826238",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "flat-12",
+        "flat-10",
+        "flat-6",
+        "flat-6-long",
+        "flat-3",
+        "bull-6-r1"
+      ],
+      "best_tool_id": "flat-12",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -25.0,
+            15.0,
+            25.0
+          ],
+          "face_ids": [
+            20,
+            21
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "9e73fa82eebe0a4d3dab31fb1e98b6b3847627429ea1d73a1b20993f2409002c",
+      "status": "needs_review",
+      "fitting_tool_ids": [
+        "flat-12",
+        "flat-10",
+        "flat-6",
+        "flat-6-long",
+        "flat-3",
+        "bull-6-r1"
+      ],
+      "best_tool_id": "flat-12",
+      "mouth_fits": [],
+      "note": "Tool fits the measured envelope. Check residual stock in square or unmeasured corners and verify reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -44.5,
+            0.0,
+            25.0
+          ],
+          "face_ids": [
+            4,
+            6,
+            8
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "d61f45c39c0fc258082db771f720eb82c33f1b97f8505483398494498dcd9f51",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "flat-6",
+        "flat-6-long",
+        "flat-3",
+        "bull-6-r1"
+      ],
+      "best_tool_id": "flat-6",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            0.0,
+            25.0,
+            25.0
+          ],
+          "face_ids": [
+            30,
+            31,
+            32,
+            33,
+            34,
+            39
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "58f55a8f2e0195260e1992c3ffdc04f46bde174d96d1a3c76cd7741dfba9385b",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "flat-6",
+        "flat-6-long",
+        "flat-3",
+        "bull-6-r1"
+      ],
+      "best_tool_id": "flat-6",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -19.159,
+            26.168,
+            23.0
+          ],
+          "face_ids": [
+            30
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "f2f79e5a8e288a19a55a75d08108967721dbf58d26e58ec20125edb40ce5d47d",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "flat-6",
+        "flat-6-long",
+        "flat-3",
+        "bull-6-r1"
+      ],
+      "best_tool_id": "flat-6",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -17.53,
+            22.063,
+            23.0
+          ],
+          "face_ids": [
+            31
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "a5299daca2042b233031cc5eda967e63b178f29d4c5e451e74ad0cd74f99cc14",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "flat-6",
+        "flat-6-long",
+        "flat-3",
+        "bull-6-r1"
+      ],
+      "best_tool_id": "flat-6",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            18.91,
+            25.0,
+            23.0
+          ],
+          "face_ids": [
+            34
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "b996674d85feb09b482f9ccfced1f405eece2c4e8a9f04379ca596dd81aa5ea6",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "drill-4.2",
+        "tap-m5"
+      ],
+      "best_tool_id": "drill-4.2",
+      "mouth_fits": [],
+      "note": "Drill fits. Tap candidates apply if the drawing confirms the inferred thread.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            38.0,
+            -20.0,
+            15.0
+          ],
+          "face_ids": [
+            40,
+            43
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "90afa911d36bdf2404b4a00a1d43b5e2d6394d907b038a6df5d40fb407ba6f2e",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "drill-4.2",
+        "tap-m5"
+      ],
+      "best_tool_id": "drill-4.2",
+      "mouth_fits": [],
+      "note": "Drill fits. Tap candidates apply if the drawing confirms the inferred thread.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            38.0,
+            0.0,
+            15.0
+          ],
+          "face_ids": [
+            41,
+            44
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "71a3935d5ac7a90991989116d0340c835985733e219249ba32cfb1fd6572a3dc",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "drill-4.2",
+        "tap-m5"
+      ],
+      "best_tool_id": "drill-4.2",
+      "mouth_fits": [],
+      "note": "Drill fits. Tap candidates apply if the drawing confirms the inferred thread.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            38.0,
+            20.0,
+            15.0
+          ],
+          "face_ids": [
+            42,
+            45
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "7dcb3c36443a3e17c3d66ab6f76bb25ef81e54a8f20d062d273c66d2323806f4",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "drill-9"
+      ],
+      "best_tool_id": "drill-9",
+      "mouth_fits": [
+        {
+          "mouth": {
+            "kind": "counterbore",
+            "diameter_mm": 15.0,
+            "depth_mm": 8.0,
+            "included_angle_deg": null
+          },
+          "fitting_tool_ids": [
+            "flat-12",
+            "flat-10",
+            "flat-6",
+            "flat-6-long",
+            "flat-3"
+          ],
+          "best_tool_id": "flat-12"
+        }
+      ],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -30.0,
+            -25.0,
+            25.0
+          ],
+          "face_ids": [
+            16,
+            35
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "eefdd688aa9cf19d43953deb7e0dae666c7bc88f4801973fa568ae14f2bcbf7c",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "drill-9"
+      ],
+      "best_tool_id": "drill-9",
+      "mouth_fits": [
+        {
+          "mouth": {
+            "kind": "counterbore",
+            "diameter_mm": 15.0,
+            "depth_mm": 8.0,
+            "included_angle_deg": null
+          },
+          "fitting_tool_ids": [
+            "flat-12",
+            "flat-10",
+            "flat-6",
+            "flat-6-long",
+            "flat-3"
+          ],
+          "best_tool_id": "flat-12"
+        }
+      ],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            10.0,
+            -25.0,
+            25.0
+          ],
+          "face_ids": [
+            17,
+            36
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "3513fb0d264228dcdd93c6bc125037652fed6532381ae2ae03ba865e15f7ff35",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "drill-6"
+      ],
+      "best_tool_id": "drill-6",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            55.0,
+            -25.0,
+            8.0
+          ],
+          "face_ids": [
+            18
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "c6c1bcf12e71da8e3e7536e4a3804981347b4c721d1be4e269a0c9aad74bfd9b",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "drill-6"
+      ],
+      "best_tool_id": "drill-6",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            55.0,
+            25.0,
+            8.0
+          ],
+          "face_ids": [
+            19
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "2d14f7a440dfb24d1ac511c8cf99bb246329369d482a5a7047316037c3b19e86",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "chamfer-10",
+        "spot-6"
+      ],
+      "best_tool_id": "chamfer-10",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -59.5,
+            -19.0,
+            24.5
+          ],
+          "face_ids": [
+            7
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "eff08523a204720b2ef1ffbb3ebcbd0aee666dbc2c53d996eada94f13afbe42b",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "chamfer-10",
+        "spot-6"
+      ],
+      "best_tool_id": "chamfer-10",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -59.5,
+            19.0,
+            24.5
+          ],
+          "face_ids": [
+            2
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "8bf820c13b353199824eb6d5dde589bd17be53d73cd9d25d68b89514f200a2d7",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "chamfer-10",
+        "spot-6"
+      ],
+      "best_tool_id": "chamfer-10",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -57.303,
+            -37.303,
+            24.5
+          ],
+          "face_ids": [
+            23
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "364f8bba8b9af884512eff55a821ebc6cfadeb0d9844f4632cabe094c60eb227",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "chamfer-10",
+        "spot-6"
+      ],
+      "best_tool_id": "chamfer-10",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -57.303,
+            37.303,
+            24.5
+          ],
+          "face_ids": [
+            9
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "3836c7a9094d9d7e086eb8861ab6c94fe40f908b61cf5beb494baf8f8537ec56",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "chamfer-10",
+        "spot-6"
+      ],
+      "best_tool_id": "chamfer-10",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -11.0,
+            -39.5,
+            24.5
+          ],
+          "face_ids": [
+            29
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    },
+    {
+      "feature_id": "ddedb9f87e6b7d719a6c07267cfbd022d673ce7e505309c00caeb446fec854c3",
+      "status": "fits",
+      "fitting_tool_ids": [
+        "chamfer-10",
+        "spot-6"
+      ],
+      "best_tool_id": "chamfer-10",
+      "mouth_fits": [],
+      "note": "Tool fits the measured diameter or width and axial reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -11.0,
+            39.5,
+            24.5
+          ],
+          "face_ids": [
+            24
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    }
+  ],
+  "findings": [
+    {
+      "code": "thin_wall",
+      "severity": "warnings",
+      "message": "The thinnest sampled wall is 2.002 mm. Plan for deflection.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            57.999,
+            -25.034,
+            2.933
+          ],
+          "face_ids": [
+            15,
+            18
+          ]
+        },
+        "confidence": "medium",
+        "method": "Inward normal ray to the first opposing tessellated face; sampled minimum."
+      }
+    },
+    {
+      "code": "tool_fit_review",
+      "severity": "warnings",
+      "message": "1 cutter fits need a check for corner cleanup, approach, or reach.",
+      "evidence": {
+        "location": {
+          "xyz_mm": [
+            -44.5,
+            0.0,
+            25.0
+          ],
+          "face_ids": [
+            4,
+            6,
+            8
+          ]
+        },
+        "confidence": "medium",
+        "method": "Cutter envelope and published tool dimensions."
+      }
+    }
+  ]
+}

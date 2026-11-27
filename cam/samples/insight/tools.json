@@ -1,0 +1,26 @@
+{
+  "name": "Metric vise work, example cabinet",
+  "drill_tolerance_mm": 0.05,
+  "breakthrough_mm": 0.5,
+  "tools": [
+    {"id": "flat-3", "type": "flat", "diameter": 3, "flute_length": 9, "stickout": 14, "shank_diameter": 3},
+    {"id": "flat-6", "type": "flat", "diameter": 6, "flute_length": 16, "stickout": 20, "shank_diameter": 6},
+    {"id": "flat-6-long", "type": "flat", "diameter": 6, "flute_length": 24, "stickout": 29, "shank_diameter": 6},
+    {"id": "flat-10", "type": "flat", "diameter": 10, "flute_length": 22, "stickout": 28, "shank_diameter": 10},
+    {"id": "flat-12", "type": "flat", "diameter": 12, "flute_length": 26, "stickout": 31, "shank_diameter": 12},
+    {"id": "ball-3", "type": "ball", "diameter": 3, "flute_length": 8, "stickout": 24, "neck_diameter": 2.8, "neck_length": 13, "shank_diameter": 6},
+    {"id": "ball-4", "type": "ball", "diameter": 4, "flute_length": 14, "stickout": 19, "shank_diameter": 4},
+    {"id": "ball-6", "type": "ball", "diameter": 6, "flute_length": 18, "stickout": 28, "shank_diameter": 6},
+    {"id": "bull-6-r1", "type": "bull", "diameter": 6, "corner_radius": 1, "flute_length": 20, "stickout": 27, "shank_diameter": 6},
+    {"id": "drill-4.2", "type": "drill", "diameter": 4.2, "flute_length": 24, "stickout": 28},
+    {"id": "drill-5", "type": "drill", "diameter": 5, "flute_length": 21, "stickout": 26},
+    {"id": "drill-6", "type": "drill", "diameter": 6, "flute_length": 24, "stickout": 28},
+    {"id": "drill-6.8", "type": "drill", "diameter": 6.8, "flute_length": 30, "stickout": 35},
+    {"id": "drill-9", "type": "drill", "diameter": 9, "flute_length": 34, "stickout": 39},
+    {"id": "tap-m5", "type": "tap", "diameter": 5, "thread": "M5x0.8", "flute_length": 16, "stickout": 24},
+    {"id": "tap-m8", "type": "tap", "diameter": 8, "thread": "M8x1.25", "flute_length": 23, "stickout": 32},
+    {"id": "chamfer-10", "type": "chamfer", "diameter": 10, "included_angle_deg": 90, "flute_length": 5, "stickout": 13},
+    {"id": "spot-6", "type": "spot", "diameter": 6, "included_angle_deg": 90, "flute_length": 8, "stickout": 15},
+    {"id": "face-40", "type": "face", "diameter": 40, "stickout": 35}
+  ]
+}
