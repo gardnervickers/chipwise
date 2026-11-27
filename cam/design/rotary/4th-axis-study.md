@@ -253,4 +253,6 @@ Proceed with the synthetic indexed shaft while hardware details are open. The de
 
 **First test part:** Gardner wants something small (2026-11-27). Proposed: an aluminium block about 20 × 20 × 40 mm held in the rotary vise along X, with a flat or a drilled hole on each of the four faces at A 0/90/180/270, so it exercises indexing, vise-jaw swing clearance and returning to an earlier index.
 
+**Wrapping decision:** Gardner is fine switching A to unwrapped (`WRAPPED_ROTARY = 0`), so the first LinuxCNC rotary post targets unwrapped absolute A only; wrapped-controller lowering is deferred.
+
 **Still open:** which way the part turns for positive A, given the negative `STEP_SCALE`; how the centreline is located after remounting; the table's model, swing and rated torque; vise dimensions; and the first test part and its tolerances.
