@@ -18,9 +18,31 @@ import sys
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+CONFIG_ROOT = ROOT / "tests/fixtures/mill-config"
+INPUT_ROOTS = (ROOT / "mymill_feeds", CONFIG_ROOT)
 sys.path.insert(0, str(ROOT))
 # Deliberately override any inherited external workspace before importing code.
-os.environ["FUSION_CAM_CONFIG_ROOT"] = str(ROOT / "tests/fixtures/mill-config")
+os.environ["FUSION_CAM_CONFIG_ROOT"] = str(CONFIG_ROOT)
+
+_input_reads: set[Path] = set()
+
+
+def record_input_read(event, args):
+    if event != "open":
+        return
+    filename, _, flags = args
+    if not isinstance(filename, (str, bytes)) or flags & os.O_ACCMODE == os.O_WRONLY:
+        return
+    path = Path(os.path.abspath(os.fsdecode(filename)))
+    if path.suffix == ".pyc" or path.name == ".mymill-feeds-session.yaml":
+        return
+    if any(path.is_relative_to(root) for root in INPUT_ROOTS) and path.is_file():
+        _input_reads.add(path)
+
+
+if __name__ == "__main__":
+    # Start in a fresh process before any imports or loaders can populate caches.
+    sys.addaudithook(record_input_read)
 
 from mymill_feeds.engine import evaluate_cut, recommend_cut
 from mymill_feeds.calculator import calculate, resolve_defaults
@@ -389,13 +411,15 @@ def operation_mode_cases():
 
 
 def source_hashes():
-    paths = [Path(__file__).resolve()]
-    paths += sorted((ROOT / "mymill_feeds").glob("*.py"))
-    paths += sorted((ROOT / "mymill_feeds").rglob("*.yaml"))
-    paths += sorted((ROOT / "tests/fixtures/mill-config").rglob("*.yaml"))
-    # Session preferences are local mutable state, including in fixture roots.
+    paths = _input_reads | {Path(__file__).resolve()}
+    # Imports may open only bytecode. Always hash the corresponding source.
+    for name, module in sys.modules.items():
+        if name == "mymill_feeds" or name.startswith("mymill_feeds."):
+            filename = getattr(module, "__file__", None)
+            if filename and Path(filename).suffix == ".py":
+                paths.add(Path(filename).resolve())
     return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in paths if path.name != ".mymill-feeds-session.yaml"}
+            for path in sorted(paths)}
 
 
 def main():
@@ -410,13 +434,13 @@ def main():
     tables["builtin_profiles"] = {
         kind: {path.stem: asdict(loader(str(path))) for path in sorted((ROOT / "mymill_feeds/profiles" / kind).glob("*.yaml"))}
         for kind, loader in loaders.items()}
-    metadata = {"implementation": "chipwise-python", "version": 1,
-                "generator": "scripts/generate-rust-feeds-fixtures.py",
-                "config_root": "tests/fixtures/mill-config", "source_sha256": source_hashes()}
     groups = {"evaluate_cut": evaluation_cases(), "path_feed": path_cases(),
               "ramp_feed": ramp_cases(), "recommend_cut": recommendation_cases(),
               "calculator": calculator_cases(), "holemaking": holemaking_cases(),
               "operation_modes": operation_mode_cases()}
+    metadata = {"implementation": "chipwise-python", "version": 1,
+                "generator": "scripts/generate-rust-feeds-fixtures.py",
+                "config_root": str(CONFIG_ROOT.relative_to(ROOT)), "source_sha256": source_hashes()}
     failed = []
     for name, data in tables.items():
         path = table_dir / (name + ".json")

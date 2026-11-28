@@ -16,9 +16,10 @@ The generator overwrites `FUSION_CAM_CONFIG_ROOT` with
 `tests/fixtures/mill-config` before importing the calculator. Profiles, materials,
 families and tables are bundled data or frozen test inputs. It never reads the
 live machine/catalog workspace. Fixture metadata records SHA-256 hashes of the
-Python source, generator, bundled YAML and frozen configuration YAML. There is
-no time, checkout path, random machine state, Rust output or Git revision in the
-generated document, so regeneration is byte reproducible.
+generator, the Python modules it imports from `mymill_feeds`, and the bundled and
+frozen configuration files opened during generation. Local session preferences
+are excluded. There is no time, checkout path, random machine state, Rust output
+or Git revision in the generated document, so regeneration is byte reproducible.
 
 Each document has `schema_version`, `oracle`, `tolerances` and `cases`. Every case
 has a stable `id`, `kind`, explicit `input`, and `expected`. Successful API calls
