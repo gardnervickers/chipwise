@@ -1,6 +1,7 @@
 use camlib::motion::{Curve, MoveKind};
 use chipwise_cam::{
-    Job, Planned, Planner, Stock, Workholding, analyse_step, effective_tool_library, plan,
+    Job, Planned, Planner, Stock, UnderPart, Workholding, analyse_step, effective_tool_library,
+    plan,
 };
 use chipwise_gcode::contract::MachineConfig;
 use serde_json::json;
@@ -121,6 +122,7 @@ fn breakthrough_and_arc_leads_have_checked_constraints() {
         .plan_preview(&part, blank(Workholding::Plate))
         .unwrap();
     let mut job = baseline.job.clone();
+    job.setups[0].under_part = Some(UnderPart::Spoilboard);
     let op = job
         .operations
         .iter_mut()
@@ -141,21 +143,59 @@ fn breakthrough_and_arc_leads_have_checked_constraints() {
         .as_f64()
         .unwrap()
         - 0.2;
+    let below_part = op.calculated.as_ref().unwrap()["breakthrough"]["below_part_mm"]
+        .as_f64()
+        .unwrap();
+    assert!((below_part - 0.2).abs() < 1e-6);
+    assert!(planned.warnings.iter().any(|note| {
+        note.contains("Outside profile reaches 0.20 mm below the part bottom")
+            && note.contains("spoilboard")
+    }));
     assert!((deepest_profile_cut(&planned) - target).abs() < 1e-6);
     let setup = &planned.programs[0];
-    let entry = setup.motions.iter().find(|motion| {
-        motion.operation == op.id
-            && motion.kind == MoveKind::Lead
-            && matches!(motion.curve, Curve::Arc { .. })
-    }).expect("explicit arc lead");
+    let entry = setup
+        .motions
+        .iter()
+        .find(|motion| {
+            motion.operation == op.id
+                && motion.kind == MoveKind::Lead
+                && matches!(motion.curve, Curve::Arc { .. })
+        })
+        .expect("explicit arc lead");
     assert!((entry.curve.end()[0] - 14.7).abs() < 1e-6);
     let ngc = chipwise_post::lookup("linuxcnc")
         .unwrap()
         .post(&setup.program, &planned.effective_post_options)
         .unwrap();
-    assert!(ngc.text.lines().skip(ngc.operation_lines[&op.id]).any(|line| {
-        line.starts_with("G2 ") || line.starts_with("G3 ")
-    }));
+    assert!(
+        ngc.text
+            .lines()
+            .skip(ngc.operation_lines[&op.id])
+            .any(|line| { line.starts_with("G2 ") || line.starts_with("G3 ") })
+    );
+
+    let id = op.id.clone();
+    let bounds = &planned.plan["setups"][0]["part_bounds"];
+    let center = [
+        (bounds["min"][0].as_f64().unwrap() + bounds["max"][0].as_f64().unwrap()) / 2.,
+        bounds["min"][1].as_f64().unwrap(),
+    ];
+    let mut job = planned.job;
+    job.setups[0].under_part = Some(UnderPart::Parallels);
+    job.fixtures = serde_json::from_value(json!({"items":[
+        {"id":"support", "name":"Crossbar", "kind":"parallel", "center":center,
+            "size":[6.,8.], "height":4., "appliesTo":[id]}
+    ]}))
+    .unwrap();
+    let adjusted = planner.plan_preview(&part, job).unwrap();
+    assert!(
+        adjusted
+            .warnings
+            .iter()
+            .any(|note| note.contains("profile breakthrough crosses modeled parallels Crossbar")),
+        "{:?}",
+        adjusted.warnings
+    );
 }
 
 #[test]

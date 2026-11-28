@@ -6,6 +6,13 @@ use chipwise_gcode::{
     linuxcnc::interpret,
 };
 
+pub(super) fn operator_note(mode: TappingMode) -> &'static str {
+    match mode {
+        TappingMode::Rigid => "G33.1 rigid tapping requires configured spindle synchronization and room for reversal overtravel.",
+        TappingMode::FloatingHolder => "G84 floating tapping requires a floating or tension-compression holder and feed set to RPM times pitch.",
+    }
+}
+
 impl Post<'_> {
     pub(super) fn tap(&mut self, down: &Motion, up: &Motion) -> Result<(), String> {
         let mode = LinuxCnc.tapping_mode(self.machine).ok_or(
@@ -42,12 +49,15 @@ impl Post<'_> {
         }
         let words = match mode {
             TappingMode::Rigid => {
+                if self.rigid_taps == 0 {
+                    self.comment(operator_note(mode));
+                }
                 let depth = self.precision.coordinate.word('Z', depth[2])?;
                 format!("G33.1 {depth} {rate_word}")
             }
             TappingMode::FloatingHolder => {
                 if self.floating_taps == 0 {
-                    self.comment("G84 requires a floating or tension-compression tapping holder");
+                    self.comment(operator_note(mode));
                 }
                 if self.plane != Plane::Xy {
                     self.block("G17");

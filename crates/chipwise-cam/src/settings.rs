@@ -13,10 +13,27 @@ pub struct MachineOverrides {
     pub rpm_max: Option<f64>,
     pub max_feed: Option<f64>,
     pub rigid_tap: Option<bool>,
+    pub tool_slots: Option<u32>,
 }
 
 impl MachineOverrides {
+    pub(crate) fn effective_tool_slots(
+        &self,
+        machine: &chipwise_tools::Machine,
+    ) -> Option<u32> {
+        self.tool_slots.or_else(|| {
+            let changer = machine.tool_changer.as_ref()?;
+            if changer.kind == chipwise_tools::ToolChangerKind::Manual {
+                return None;
+            }
+            changer.capacity
+        })
+    }
+
     pub(crate) fn resolve(&self, id: &str) -> Result<MachineProfile, String> {
+        if self.tool_slots.is_some_and(|slots| !(1..=99).contains(&slots)) {
+            return Err("machine.toolSlots must be between 1 and 99".into());
+        }
         let mut p = cutting::machine_profile(id)?;
         if let Some(power) = self.power_kw {
             let factor = power / p.spindle_power_kw;
@@ -160,6 +177,9 @@ pub(crate) fn coolant_setting(job: &Job, machine: &chipwise_tools::Machine) -> C
 
 pub(crate) fn post_options(job: &Job, coolant: PostCoolant) -> Result<PostOptions, String> {
     let mut options = job.post_options.clone();
+    // The job's legacy post offset is a planning input. Each program carries
+    // its own resolved offset in its WorkOffset events.
+    options.work_offset = None;
     options.coolant = Some(coolant);
     if coolant == PostCoolant::Air && options.air_output.is_none() {
         options.air_via_m7 = true;
@@ -168,26 +188,21 @@ pub(crate) fn post_options(job: &Job, coolant: PostCoolant) -> Result<PostOption
     Ok(options)
 }
 
-pub(crate) fn setup_offset_override(job: &Job, first: bool) -> Option<chipwise_post::WorkOffset> {
-    job.post_options.work_offset.or(job.wcs.filter(|_| first))
-}
-
-pub(crate) fn configure_setup(job: &Job, first: bool, setup: &mut Setup) {
-    if let Some(offset) = setup_offset_override(job, first) {
-        setup.work_offset = offset.code().into();
-    }
-    if let Some(origin) = job.origin {
-        setup.origin = origin;
-    }
+pub(crate) fn job_work_offset(job: &Job) -> Option<chipwise_post::WorkOffset> {
+    job.post_options.work_offset.or(job.wcs)
 }
 
 pub(crate) fn effective_setups(job: &Job) -> Vec<Setup> {
     job.setups
         .iter()
         .cloned()
-        .enumerate()
-        .map(|(index, mut setup)| {
-            configure_setup(job, index == 0, &mut setup);
+        .map(|mut setup| {
+            // Offset assignments do not change the geometry in work coordinates.
+            setup.work_offset.clear();
+            setup.work_offset_source = None;
+            if let Some(origin) = job.origin {
+                setup.origin = origin;
+            }
             setup
         })
         .collect()

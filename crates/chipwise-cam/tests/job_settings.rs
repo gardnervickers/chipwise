@@ -227,7 +227,7 @@ fn titanium_recalculates_cutting_data_and_shortens_the_assembly() {
         "flood"
     );
     let code = check_posted(&planned, "bracket", "material-ti");
-    assert!(code.starts_with("(Material - titanium)\n(Planned coolant - flood)\n"));
+    assert!(code.contains("(Material - titanium)\n(Planned coolant - flood)\n"));
     assert!(code.contains("\nM8\n"));
     let number = &catalog_tool["number"];
     let rpm = facing.params["rpm"]["value"].as_f64().unwrap();
@@ -476,7 +476,7 @@ fn stickout_cap_and_override_reach_the_posted_assembly() {
 #[test]
 fn delrin_posts_no_dwell_g81_drilling() {
     let job = configured(
-        json!({"material":"acetal","prefs":{"plasticFinish":true}}),
+        json!({"material":"acetal"}),
         |op| {
             matches!(
                 op.kind.as_str(),
@@ -490,7 +490,7 @@ fn delrin_posts_no_dwell_g81_drilling() {
         facing.params["feed"]["value"],
         operation(baseline(), "facing").params["feed"]["value"]
     );
-    assert_eq!(planned.plan["job_settings"]["plasticFinish"]["value"], true);
+    assert_eq!(planned.plan["job_settings"]["plasticFinish"], json!({"value":true,"source":"auto"}));
     assert!(
         planned.job.operations.iter().any(|op| op.enabled
             && op.params["dwell"]["value"] == 0.
@@ -505,7 +505,7 @@ fn delrin_posts_no_dwell_g81_drilling() {
         ("finishPasses", json!(1)),
         ("finishStepdownMode", json!("full")),
     ] {
-        assert_eq!(finish.params[field]["source"], "job");
+        assert_eq!(finish.params[field]["source"], "auto");
         assert_eq!(finish.params[field]["value"], value);
     }
     let depths: Vec<_> = planned
@@ -518,7 +518,7 @@ fn delrin_posts_no_dwell_g81_drilling() {
     assert!(!depths.is_empty());
     assert!(depths.iter().all(|depth| (depth - depths[0]).abs() < 1e-7));
     let code = check_posted(&planned, "bracket", "material-delrin");
-    assert!(code.starts_with("(Material - acetal)\n"));
+    assert!(code.lines().any(|line| line == "(Material - acetal)"));
     assert!(code.contains(" - no-dwell drill cycle)"));
     assert!(code.contains(" - single full-depth finish pass - 0 spring passes)"));
     assert!(code.contains("G81 "));
@@ -527,6 +527,54 @@ fn delrin_posts_no_dwell_g81_drilling() {
             .lines()
             .any(|line| line.starts_with("G4 ") || line.contains("G82 "))
     );
+}
+
+#[test]
+fn tool_and_operation_stickout_take_precedence_over_shortest_reach() {
+    let mut job = configured(
+        json!({"workholding":"none","tools":{"shortestStickout":true}}),
+        |op| op.kind == "facing",
+    );
+    let library = chipwise_cam::cutting::default_library();
+    let mut tool = library["tools"].as_array().unwrap().iter()
+        .find(|tool| tool["id"] == "em6").unwrap().clone();
+    tool["stickout"] = json!(34.);
+    job.tool_library.tools.push(tool);
+    let facing = job.operations.iter_mut().find(|op| op.kind == "facing").unwrap();
+    facing.overrides.insert("tool".into(), json!("em6"));
+    let tool_length = plan(bracket(), job.clone()).unwrap();
+    let op = operation(&tool_length, "facing");
+    assert_eq!(op.params["stickout"]["source"], "override");
+    assert_eq!(op.params["stickout"]["value"], 34.);
+    let code = &tool_length.programs[0].posted.as_ref().unwrap().text;
+    assert!(code.lines().any(|line| line.starts_with("(T4 D6") && line.ends_with("stickout 34 mm)")));
+    facing_override(&mut job, 32.);
+    let op_length = plan(bracket(), job).unwrap();
+    assert_eq!(operation(&op_length, "facing").params["stickout"]["source"], "override");
+    assert_eq!(operation(&op_length, "facing").params["stickout"]["value"], 32.);
+    let code = &op_length.programs[0].posted.as_ref().unwrap().text;
+    assert!(code.lines().any(|line| line.starts_with("(T4 D6") && line.ends_with("stickout 32 mm)")));
+
+    fn facing_override(job: &mut Job, length: f64) {
+        job.operations.iter_mut().find(|op| op.kind == "facing").unwrap()
+            .overrides.insert("stickout_mm".into(), json!(length));
+    }
+}
+
+#[test]
+fn plastic_finish_job_override_turns_the_material_default_off() {
+    let job = configured(
+        json!({"material":"machinable_wax","prefs":{"plasticFinish":false}}),
+        |op| op.kind == "facing",
+    );
+    let mut automatic = job.clone();
+    automatic.prefs.plastic_finish = None;
+    let automatic = plan(bracket(), automatic).unwrap();
+    assert!(automatic.programs[0].posted.is_some());
+    assert_eq!(automatic.plan["job_settings"]["plasticFinish"], json!({"value":true,"source":"auto"}));
+    let explicit = plan(bracket(), job).unwrap();
+    assert!(explicit.programs[0].posted.is_some());
+    assert_eq!(explicit.plan["job_settings"]["plasticFinish"], json!({"value":false,"source":"job"}));
 }
 
 #[test]
@@ -586,11 +634,13 @@ fn mold_restricted_carousel_exports_reachable_roughing_and_finishing() {
     for fixture in [None, Some(chipwise_cam::SetupFixture::Vise)] {
         let mut job = job.clone();
         job.default_setup_fixture = fixture;
-        assert_restricted_mold(plan(&mold, job).unwrap());
+        let mut planner = chipwise_cam::Planner::default();
+        let planned = planner.plan_preview(&mold, job).unwrap();
+        assert_restricted_mold(&mold, &mut planner, planned);
     }
 }
 
-fn assert_restricted_mold(planned: Planned) {
+fn assert_restricted_mold(mold: &chipwise_cam::Part, planner: &mut chipwise_cam::Planner, planned: Planned) {
     let rough = operation(&planned, "roughing");
     let floor = rough.params["floor_z_mm"]["value"].as_f64().unwrap();
     assert!((-13.2..=-13.).contains(&floor), "roughing floor Z={floor}");
@@ -624,19 +674,13 @@ fn assert_restricted_mold(planned: Planned) {
         "checked finishing depth Z{deepest_finish} from faced top Z{faced_top}"
     );
     let simulation = chipwise_cam::simulate(&planned);
-    assert!(
-        planned.export.eligible,
-        "{:?}\n{:?}",
-        planned.export.blocking_reasons,
-        simulation["problems"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|problem| problem["severity"] == "error")
-            .filter_map(|problem| problem["message"].as_str())
-            .take(12)
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(finish.status.as_deref(), Some("warning"), "{:?}", finish.reason);
+    assert!(finish.reason.as_deref().is_some_and(|reason| reason.contains("usable reach")));
+    let problems = simulation["problems"].as_array().unwrap();
+    let confirmed = problems.iter()
+        .find(|problem| problem["finishedSurface"] == true && problem["blocksPost"] == true)
+        .expect("stock above the finish tolerance must block until reviewed");
+    assert_eq!(simulation["export"]["eligible"], false);
     assert!(
         simulation["problems"]
             .as_array()
@@ -671,7 +715,11 @@ fn assert_restricted_mold(planned: Planned) {
         "residual warnings without a repair, cutter requirement, or stock review: {:?}",
         unexplained.iter().take(12).collect::<Vec<_>>()
     );
-    check_posted(&planned, "mold", "tool-limit");
+    let accepted = planned.accept_problem(confirmed["id"].as_str().unwrap()).unwrap();
+    let accepted = planner.plan_preview(mold, accepted).unwrap();
+    let checked = simulate(&accepted);
+    assert_eq!(checked["export"]["eligible"], true, "{}", checked["export"]);
+    check_posted(&accepted, "mold", "tool-limit");
 }
 
 #[test]
@@ -804,7 +852,8 @@ fn low_hp_mold_recomputes_load_at_effective_engagement() {
         "setups":[{"id":"top","side":"top"}]
     }))
     .unwrap();
-    let at_fifty = plan(&mold, job).unwrap();
+    let mut planner = chipwise_cam::Planner::default();
+    let at_fifty = planner.plan_preview(&mold, job).unwrap();
     check_posted(&at_fifty, "mold", "low-hp");
     let rough = operation(&at_fifty, "roughing");
     let profile = operation(&at_fifty, "outside_profile");
@@ -836,7 +885,7 @@ fn low_hp_mold_recomputes_load_at_effective_engagement() {
             ("max_engagement_pct".into(), json!(40.)),
             ("feed_mm_min".into(), rough.params["feed"]["value"].clone()),
         ]);
-    let at_forty = plan(&mold, edited).unwrap();
+    let at_forty = planner.plan_preview(&mold, edited).unwrap();
     check_posted(&at_forty, "mold", "low-hp");
     let lighter = operation(&at_forty, "roughing");
     assert_eq!(lighter.params["feed"]["value"], rough.params["feed"]["value"]);
@@ -862,7 +911,7 @@ fn oversized_stock_changes_the_cut_depth_and_clearing_area() {
         "setups":[{"id":"top","side":"top"}]
     }))
     .unwrap();
-    let planned = plan(&mold, job).unwrap();
+    let planned = chipwise_cam::Planner::default().plan_preview(&mold, job).unwrap();
     assert_eq!(
         planned.plan["stock_result"],
         "Facing removes 3 mm top; contour clears 5 mm sides"

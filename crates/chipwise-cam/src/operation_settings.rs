@@ -36,20 +36,28 @@ pub struct OperationPreferences {
     pub pocket_roughing: Option<String>,
     pub max_engagement_pct: Option<f64>,
     pub finish_allowance: FinishAllowance,
+    pub finish_tolerance_mm: Option<f64>,
     pub cut_direction: Option<String>,
     pub auto_chamfer: bool,
     pub plastic_finish: Option<bool>,
+    pub drill_breakthrough_mm: Option<f64>,
     pub keep_operation_order: bool,
 }
 
 impl OperationPreferences {
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.drill_breakthrough_mm.is_some_and(|mm| !(0.5..=1.).contains(&mm)) {
+            return Err("drill breakthrough must be between 0.5 and 1 mm past the exit at full diameter".into());
+        }
         let (walls, floors) = self.finish_allowance.values();
         if [walls, floors]
             .into_iter()
             .any(|mm| !mm.is_finite() || mm < 0.)
         {
             return Err("finish allowances must be finite and nonnegative".into());
+        }
+        if self.finish_tolerance_mm.is_some_and(|mm| !(1e-7..=1.).contains(&mm)) {
+            return Err("finish tolerance must be between 0.0000001 and 1 mm".into());
         }
         if let Some(strategy) = &self.pocket_roughing {
             enum_value(

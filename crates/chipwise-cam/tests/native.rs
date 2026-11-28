@@ -15,6 +15,45 @@ fn physical_units_normalize_before_planning() {
 }
 
 #[test]
+fn setup_work_offset_sources_survive_replanning() {
+    let part = analyse_step(MM).unwrap();
+    let job = serde_json::from_value(json!({
+        "post_options":{"work_offset":"G55"},
+        "setups":[{"id":"top","side":"top"},
+            {"id":"flip","side":"bottom","work_offset":"G57"},
+            {"id":"front","side":"front"}],
+    }))
+    .unwrap();
+    let planned = plan(&part, job).unwrap();
+    let offsets = |planned: &chipwise_cam::Planned| -> Value {
+        json!(planned.job.setups.iter().map(|setup| {
+            json!([setup.work_offset, setup.work_offset_source])
+        }).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        offsets(&planned),
+        json!([["G55", "job"], ["G57", "override"], ["G58", "auto"]])
+    );
+    assert!(planned.effective_post_options.work_offset.is_none());
+    let mut job: Job = serde_json::from_value(serde_json::to_value(planned.job).unwrap()).unwrap();
+    job.post_options.work_offset = None;
+    job.wcs = Some(chipwise_post::WorkOffset::G59);
+    let replanned = plan(&part, job).unwrap();
+    assert_eq!(
+        offsets(&replanned),
+        json!([["G59", "job"], ["G57", "override"], ["G58", "auto"]])
+    );
+    let post = chipwise_post::lookup("linuxcnc").unwrap();
+    for setup in &replanned.programs {
+        let posted = post
+            .post(&setup.program, &replanned.effective_post_options)
+            .unwrap();
+        assert!(posted.text.contains(&format!("(Work offset = {})", setup.work_offset)));
+        assert!(posted.text.lines().any(|line| line == setup.work_offset));
+    }
+}
+
+#[test]
 fn override_round_trip_preserves_ids_precedence_and_partial_programs() {
     let part = analyse_step(MM).unwrap();
     let baseline = plan(&part, Job::default()).unwrap();

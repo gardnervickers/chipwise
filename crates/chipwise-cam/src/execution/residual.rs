@@ -2,7 +2,7 @@
 use crate::Bounds;
 use camlib::{
     contour::Boundaries,
-    material::{Finding, Report},
+    material::{Finding, FootprintClass, Report},
     motion::{Curve, Motion, MoveKind},
     planar::{ConstructionOptions, PreparedRegion},
     pocket::Operation,
@@ -151,6 +151,7 @@ struct Deferred {
     feature: String,
     text: String,
     fix: Value,
+    blocks_post: bool,
     area: DeferredArea,
 }
 
@@ -172,7 +173,10 @@ enum DeferredArea {
         region: Option<PreparedRegion>,
         exterior: bool,
     },
-    ScopedFinish(PreparedRegion),
+    ScopedFinish {
+        region: PreparedRegion,
+        requested_floor: f64,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -195,6 +199,15 @@ struct Tab {
 }
 
 impl Intent {
+    pub(super) fn prioritize(&mut self) {
+        self.deferred.sort_by_key(|area| {
+            (
+                !matches!(area.area, DeferredArea::BlendTransition { .. }),
+                !area.blocks_post,
+            )
+        });
+    }
+
     pub(super) fn new(setup: &Value, calculated: &HashMap<String, Value>) -> Self {
         let keepouts = rows(&setup["fixtures"])
             .filter(|fixture| fixture["kind"] == "keepout" && fixture["appliesTo"] == "all")
@@ -286,6 +299,7 @@ impl Intent {
                     .as_str()
                     .or_else(|| design["kind"].as_str())
                     .unwrap_or("roughing");
+                let kind = if kind == "rest" { "rest_finish" } else { kind };
                 let mut fix = json!({"kind":kind, "after":design["id"]});
                 if limit["faces"]
                     .as_array()
@@ -296,14 +310,17 @@ impl Intent {
                 if requested >= stock_bottom {
                     fix["params"] = json!({"floorZ":requested});
                 }
-                let (text, area) = if limit["kind"].is_string()
-                    && let Some(region) = region
-                {
+                let blocks_post = limit["isSurfaceFinish"] == true;
+                let (text, area) = if blocks_post && let Some(region) = region {
                     (
-                        format!(
-                            "3D finishing is limited to Z {floor:.2} mm with this cutter. Add an operation to finish the remaining stock in this region."
-                        ),
-                        DeferredArea::ScopedFinish(region),
+                        calculated[id]["finishReachWarning"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .into(),
+                        DeferredArea::ScopedFinish {
+                            region,
+                            requested_floor: requested,
+                        },
                     )
                 } else {
                     (
@@ -323,6 +340,7 @@ impl Intent {
                     feature: format!("{id}-reach"),
                     text,
                     fix,
+                    blocks_post,
                     area,
                 });
             }
@@ -374,6 +392,7 @@ impl Intent {
                     feature: feature.into(),
                     text,
                     fix,
+                    blocks_post: false,
                     area: DeferredArea::DrillTip(Bore {
                         center,
                         radius: diameter / 2.,
@@ -402,6 +421,7 @@ impl Intent {
                 owner:id.into(), feature:feature.into(),
                 text:format!("{feature}: Square internal corners in the open pocket retain cutter-radius stock. Add a corner relief or a smaller rest operation."),
                 fix:json!({"kind":"flatFinish", "targets":{"faces":design["target_faces"]}}),
+                blocks_post: false,
                 area:DeferredArea::SharpCorners { floor, top, radius:tool.cutter.diameter_mm / 2., corners },
             });
         }
@@ -425,6 +445,7 @@ impl Intent {
                     owner:id.into(), feature:format!("face-{face}"),
                     text:format!("Inside floor blend on face {face} needs a ball or corner-radius cutter of Ø{} mm or smaller that reaches Z {} mm.", 2. * radius, corner["floor"]),
                     fix:corner["repair"].clone(),
+                    blocks_post: true,
                     area:DeferredArea::BlendTransition { triangles, maximum_residual:tool.cutter.diameter_mm / 2. - radius },
                 });
             }
@@ -626,15 +647,14 @@ impl Deferred {
                         })
                     })
             }
-            DeferredArea::ScopedFinish(region) => {
-                // A verified partial finish can leave stock on steep flanks as
-                // well as at its depth boundary. Only its scoped footprint
-                // carries that intent. Findings elsewhere keep their severity.
-                region.query(center).is_ok_and(|query| {
-                    query
-                        .signed_clearance_mm
-                        .is_some_and(|d| d >= -half_diagonal)
-                })
+            DeferredArea::ScopedFinish { region, requested_floor } => {
+                finding.target_class != FootprintClass::Outside
+                    && target >= *requested_floor - Z_MARGIN_MM
+                    && region.query(center).is_ok_and(|query| {
+                        query
+                            .signed_clearance_mm
+                            .is_some_and(|d| d >= -half_diagonal)
+                    })
             }
         }
     }
@@ -906,6 +926,7 @@ impl Review {
         frame: Option<Frame>,
         problems: &mut Vec<Value>,
         intent: &Intent,
+        tolerance_mm: f64,
     ) {
         if self.grid.is_empty() {
             return;
@@ -914,6 +935,7 @@ impl Review {
         identity.update(setup.as_str().unwrap_or_default());
         identity.update(&report.stock_sha256);
         identity.update(&report.target_sha256);
+        identity.update(tolerance_mm.to_le_bytes());
         let review = format!("{:x}", identity.finalize());
         let mut seeds: Vec<_> = self.grid.keys().copied().collect();
         seeds.sort_unstable();
@@ -976,9 +998,13 @@ impl Review {
                     finding["fix"] = json!({"label":"Add op", "patch":patch});
                 }
                 finding["feature"] = json!(area.feature);
-            } else {
+            }
+            if area.is_none_or(|area| area.blocks_post) {
                 finding["blocksPost"] = json!(true);
                 finding["stockReview"] = json!(review);
+            }
+            if area.is_some_and(|area| area.blocks_post) {
+                finding["finishedSurface"] = json!(true);
             }
             problems.push(finding);
         }
@@ -988,7 +1014,7 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use camlib::material::{Assessment, FootprintClass};
+    use camlib::material::Assessment;
     use camlib::planar::PlanarRegion;
 
     fn region_grid(dimensions: [usize; 2]) -> RegionGrid {

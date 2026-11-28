@@ -101,6 +101,7 @@ pub fn post(
     let mut file_infos = Vec::new();
     let mut sections = Vec::new();
     let mut setup_tools = Vec::new();
+    let mut setup_offsets = Vec::new();
     let mut posted_tools = BTreeSet::new();
     let mut checks = Vec::new();
     let mut line_maps = BTreeMap::new();
@@ -179,11 +180,13 @@ pub fn post(
         collect_sections(setup, &posted, &name, base, &mut sections, &mut line_maps);
         posted_tools.extend(posted.tool_assignments.iter().map(|tool| tool.number));
         setup_tools.push(json!({"setup":setup.setup, "assignments":posted.tool_assignments}));
+        setup_offsets.push(json!({"setup":setup.setup, "file":name, "wcs":setup.work_offset,
+            "source":planned.job.setups[setup_index].work_offset_source}));
         let verification =
             ProgramVerification::new(setup, &posted, &setup_options, allowed_tools.clone())?;
         checks.push(json!({
             "id":format!("{}-readback",setup.setup), "status":"pass", "setup":setup.setup, "file":name,
-            "text":format!("Native post checked {} motion blocks", posted.checks.readback_blocks),
+            "text":format!("Native post checked {} motion blocks using {}", posted.checks.readback_blocks, setup.work_offset),
             "evidence":posted.checks,
         }));
         for warning in posted.warnings {
@@ -274,10 +277,21 @@ pub fn post(
         sections.clear();
         line_maps.clear();
         setup_tools.clear();
+        setup_offsets.clear();
         posted_tools.clear();
     }
     if files.is_empty() && blockers.is_empty() {
         blockers.push("No checked program contains motions".into());
+    }
+    if setup_offsets.len() > 1 {
+        let offsets = setup_offsets
+            .iter()
+            .filter_map(|setup| setup["wcs"].as_str())
+            .collect::<Vec<_>>();
+        limitations.push(format!(
+            "Setup offsets in running order are {}. The first setup defaults to the job offset. Later setups default to the next available offset.",
+            offsets.join(", ")
+        ));
     }
     for blocker in &mut blockers {
         *blocker = labels.text(blocker);
@@ -302,6 +316,7 @@ pub fn post(
     Ok(Posted {
         response: json!({
             "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
+            "setupOffsets":setup_offsets,
             "toolNumbers":posted_tools, "setupTools":setup_tools, "programTools":program_tools,
             "export":{"eligible":blocked_reasons.is_empty() && !files.is_empty(), "canPostAnyway":can_review,
                 "blockedReasons":blocked_reasons, "mustResolveReasons":blockers,
@@ -489,10 +504,6 @@ pub(crate) fn configure_setup_post(
     tools: &BTreeMap<u32, Value>,
     options: &mut PostOptions,
 ) {
-    let offset = match options.work_offset {
-        Some(offset) => offset.code(),
-        None => &setup.work_offset,
-    };
     let material = presentation::libraries()["materials"]
         .as_array()
         .into_iter()
@@ -507,9 +518,9 @@ pub(crate) fn configure_setup_post(
         Some(PostCoolant::Air) => "air blast",
         Some(PostCoolant::Off) | None => "off - M9",
     };
-    options.setup_comments = vec![format!("Work offset = {offset}")];
+    options.setup_comments.clear();
     if let Some(context) = SetupContext::find(planned, &setup.setup) {
-        if let Some(note) = context.operator_note(offset) {
+        if let Some(note) = context.operator_note() {
             options.setup_comments.push(note);
         }
         options.setup_comments.push(context.touch_off());

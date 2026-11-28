@@ -52,6 +52,7 @@ pub struct Library<'a> {
     tools: Vec<&'a Value>,
     drill_tolerance: f64,
     breakthrough: f64,
+    drill_breakthrough: f64,
 }
 
 impl<'a> Library<'a> {
@@ -147,6 +148,9 @@ impl<'a> Library<'a> {
                 .get("breakthrough_mm")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.),
+            drill_breakthrough: data["drill_breakthrough_mm"]
+                .as_f64()
+                .unwrap_or(0.5),
         })
     }
     fn end_mills(&self) -> Vec<&'a Value> {
@@ -407,7 +411,7 @@ fn drill_depth(
     let tip = cutting::drill_tip_length(drill)?;
     let kind = op["bottom"].as_str().unwrap_or("unknown");
     if kind == "through" {
-        let want = library.breakthrough;
+        let want = library.drill_breakthrough;
         let (depth, reference, tip_z);
         match op.get("exit_clear_mm").and_then(Value::as_f64) {
             None => {
@@ -435,7 +439,6 @@ fn drill_depth(
         }
         let mut allow = 0.;
         if tip_z < stock_bottom - 1e-9 {
-            notes.push(format!("{op_id}: the drill tip goes {} mm below the stock bottom: support the part clear of the holes (spoilboard, parallels)", show(r(stock_bottom - tip_z))));
             allow = stock_bottom - tip_z + 0.01;
         }
         return Ok((depth, reference, allow));
@@ -1521,6 +1524,7 @@ fn build_jobs(
                     None
                 };
                 built["work_offset"] = json!(work_offset);
+                let unrestricted_profile_floor = built["floor_z_mm"].as_f64();
                 let vise_floor = crate::fixtures::limit_side_depth(setup, op, &mut built);
                 if let Some(floor) = vise_floor {
                     if settings.values.get("floor_z_mm").is_some() {
@@ -1600,7 +1604,7 @@ fn build_jobs(
                     material,
                     coolant_setting,
                     &setup["work_offset"],
-                    setup["work_offset_source"] == "job",
+                    setup["work_offset_source"].as_str().unwrap_or("auto"),
                 );
                 let mut engagement = built.clone();
                 let adaptive =
@@ -1716,13 +1720,17 @@ fn build_jobs(
                     .append(details.as_object_mut().unwrap());
                 details = values;
                 details["tool"] = json!(id(spec));
+                details["tool_number"] = spec["number"].clone();
                 details["tool_kind"] = spec["type"].clone();
                 details["operation_kind"] = built["kind"].clone();
                 details["stickout_mm"] = spec["stickout"].clone();
                 details["sources"]["stickout_mm"] = json!(if requested.is_some() {
                     "override"
                 } else {
-                    choice.map_or("auto", |reach| reach.source)
+                    choice.map_or_else(
+                        || spec["stickout_source"].as_str().unwrap_or("auto"),
+                        |reach| reach.source,
+                    )
                 });
                 if let Some(plan) = choice.and_then(|reach| reach.plan.as_ref()).filter(|plan| plan.blocker.is_none()) {
                     details["explanations"]
@@ -1792,6 +1800,7 @@ fn build_jobs(
                     faced_top,
                     no_dwell,
                     plastic_finish,
+                    library_data["plastic_finish_source"].as_str().unwrap_or("job"),
                 );
                 apply_changes(&mut built, wanted, &op_id)?;
                 if built["kind"] != "waterline"
@@ -1908,6 +1917,21 @@ fn build_jobs(
                 if limited.is_some() && vise_floor.is_none() {
                     notes.push(format!("{op_id}: depth limited by vise; finish in setup 2"));
                 }
+                if kind == "outside_profile"
+                    && let Some(requested) = unrestricted_profile_floor
+                {
+                    let floor = num(&built, "floor_z_mm")?
+                        + num(&built, "bottom_allowance_mm")?;
+                    if let Some(reason) =
+                        crate::fixtures::outside_profile_grip_warning(setup, floor, requested)
+                    {
+                        notes.push(format!("{op_id}: {reason}"));
+                        let mut issue =
+                            crate::problems::problem("workholding", &op_id, None, None, None, &reason);
+                        issue["severity"] = json!("warning");
+                        details["verificationProblem"] = issue;
+                    }
+                }
                 let requested_clearance = num(&built, "clearance_z_mm")?;
                 if wanted.get("clearance_z_mm").is_some() && requested_clearance < clearance {
                     job_policy::limit(
@@ -1995,6 +2019,51 @@ fn build_jobs(
                     if built["centers_mm"].as_array().is_some_and(Vec::is_empty) {
                         details["status"] = json!("skipped");
                         return Ok(None);
+                    }
+                }
+                let breakthrough = if kind == "outside_profile" {
+                    Some((
+                        num(&built, "floor_z_mm")? + num(&built, "bottom_allowance_mm")?,
+                        "Outside profile",
+                    ))
+                } else if kind == "holes" && op["bottom"] == "through" && built["kind"] == "drilling" {
+                    let full_diameter = built["depth_reference"] == "full_diameter";
+                    let depth = num(&built, "depth_z_mm")?;
+                    let tip_z = if full_diameter { depth - drill_tip } else { depth };
+                    settings.set(
+                        "drill_breakthrough_mm",
+                        json!(library.drill_breakthrough),
+                        if prefs["drillBreakthroughMm"].is_number() { "job" } else { "auto" },
+                    );
+                    Some((tip_z, "Drill tip"))
+                } else {
+                    None
+                };
+                if let Some((floor, cut)) = breakthrough
+                    && let Some((depth, reason)) =
+                        crate::fixtures::breakthrough_note(setup, floor, cut)
+                {
+                    notes.push(format!("{op_id}: {reason}"));
+                    details["breakthrough"] = json!({
+                        "below_part_mm": depth, "lowest_z_mm": floor,
+                        "under_part": setup["under_part"], "message": reason,
+                    });
+                    if kind == "outside_profile" {
+                        match crate::fixture_planning::profile_parallel_conflicts(
+                            &scoped, &built, num(spec, "diameter")?, floor,
+                        ) {
+                            Ok(conflicts) if !conflicts.is_empty() => {
+                                notes.push(format!(
+                                    "{op_id}: The outside profile breakthrough crosses modeled parallels {}. Move the parallels or finish this region in another setup.",
+                                    conflicts.join(", ")
+                                ));
+                                details["breakthrough"]["parallel_conflicts"] = json!(conflicts);
+                            }
+                            Err(_) => notes.push(format!(
+                                "{op_id}: Could not compare the profile footprint with the modeled parallels. Review their clearance in the setup."
+                            )),
+                            _ => {}
+                        }
                     }
                 }
                 if (built["kind"] == "drilling" && built["canned_cycle"] == true)
@@ -2181,6 +2250,29 @@ fn build_jobs(
                     }
                 }
                 details["effective"] = effective;
+                if matches!(kind, "holes" | "counterbore") {
+                    let coverage = match built["kind"].as_str() {
+                        Some("drilling") => Some((
+                            num(spec, "diameter")?,
+                            num(&built, "depth_z_mm")?
+                                + if built["depth_reference"] == "tip" {
+                                    cutting::drill_tip_length(spec)?
+                                } else {
+                                    0.
+                                },
+                        )),
+                        Some("bore") => Some((
+                            num(&built, "diameter_mm")? - 2. * num(&built, "radial_allowance_mm")?,
+                            num(&built, "floor_z_mm")? + num(&built, "bottom_allowance_mm")?,
+                        )),
+                        _ => None,
+                    };
+                    if let Some((diameter, z)) = coverage {
+                        details["holeCoverage"] = json!({
+                            "diameter":diameter, "z":z, "centers":built["centers_mm"],
+                        });
+                    }
+                }
                 if matches!(kind, "facing" | "flat_finish")
                     && crate::operation_patterns::lower(
                         &mut built,

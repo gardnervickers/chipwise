@@ -70,7 +70,9 @@ impl Draft {
             ("neck_length", &["neck_length_mm"]),
         ];
         for (key, _) in body.as_object().expect("validated tool request") {
-            if key != "copyFrom" && !fields.iter().any(|(field, _)| *field == key) {
+            if !matches!(key.as_str(), "copyFrom" | "number")
+                && !fields.iter().any(|(field, _)| *field == key)
+            {
                 return Err(format!("Unknown editable tool field {key:?}."));
             }
         }
@@ -95,7 +97,46 @@ impl Draft {
                 }
             }
         }
-        let tool_number = if let Some(existing) = existing {
+        let tool_number = if let Some(requested) = body.get("number") {
+            let number = requested
+                .as_u64()
+                .filter(|n| (1..=99).contains(n))
+                .ok_or("Enter a whole tool number from T1 to T99.")?;
+            if let Some(other) = tools
+                .iter()
+                .find(|row| row["number"] == number && row["id"] != id)
+            {
+                let other_id = string(&other["id"], "tool ID")?;
+                let custom = self
+                    .engine
+                    .tool_library
+                    .tools
+                    .iter()
+                    .any(|row| row["id"] == other_id);
+                let used = self.engine.operations.iter().any(|op| {
+                    !self.is_deleted(&op.id)
+                        && (op.tool_ids.iter().any(|id| id == other_id)
+                            || op
+                                .overrides
+                                .get("tool")
+                                .is_some_and(|tool| tool == other_id)
+                            || self
+                                .ops
+                                .get(&op.id)
+                                .and_then(|edit| edit.tool_id.as_deref())
+                                == Some(other_id))
+                });
+                if custom || used {
+                    return Err(format!("T{number} is already assigned to {other_id}."));
+                }
+            }
+            if existing.is_some_and(|row| {
+                !row["length_register"].is_null() && row["length_register"] == row["number"]
+            }) {
+                tool["length_register"] = json!(number);
+            }
+            json!(number)
+        } else if let Some(existing) = existing {
             existing["number"].clone()
         } else {
             json!(
@@ -126,6 +167,13 @@ impl Draft {
         }
         tool["id"] = json!(id);
         tool["number"] = tool_number;
+        let explicit_stickout = body["stickout"].is_number()
+            || base.is_some_and(|tool| tool["stickout_source"] == "override");
+        tool["stickout_source"] = json!(if explicit_stickout {
+            "override"
+        } else {
+            "auto"
+        });
         validate_tool(&mut tool)?;
         let records = &mut self.engine.tool_library.tools;
         if let Some(row) = records.iter_mut().find(|row| row["id"] == id) {

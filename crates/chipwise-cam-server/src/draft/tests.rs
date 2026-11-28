@@ -300,8 +300,15 @@ fn settings_patch_projects_e3_job_fields() {
     assert!(prepared.tools.restrict);
     assert_eq!(prepared.tools.allowed, ["T1"]);
     assert_eq!(prepared.tools.shortest_stickout, Some(false));
-    assert_eq!(prepared.prefs.plastic_finish, Some(true));
+    assert_eq!(prepared.prefs.plastic_finish, None);
+    assert_eq!(draft.settings["prefs"]["plasticFinish"], true);
     assert!(matches!(prepared.coolant, Coolant::Auto));
+
+    draft.edit("settings", None, &json!({"prefs":{"plasticFinish":false}}), None, &part).unwrap();
+    assert_eq!(draft.prepare(&part).unwrap().prefs.plastic_finish, Some(false));
+    draft.edit("settings", None, &json!({"prefs":{"plasticFinish":null}}), None, &part).unwrap();
+    assert_eq!(draft.prepare(&part).unwrap().prefs.plastic_finish, None);
+    assert_eq!(draft.settings["prefs"]["plasticFinish"], true);
 }
 
 #[test]

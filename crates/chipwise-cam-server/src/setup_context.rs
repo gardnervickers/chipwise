@@ -46,13 +46,14 @@ impl SetupContext {
         })
     }
 
-    pub(crate) fn operator_note(&self, wcs: &str) -> Option<String> {
+    pub(crate) fn operator_note(&self) -> Option<String> {
         let previous = self.previous_side.as_deref()?;
-        let orientation = if matches!(
+        let flipped = matches!(
             (previous, self.side.as_str()),
             ("top", "bottom") | ("bottom", "top")
-        ) {
-            "Flip 180 degrees about X. Back edge to front.".into()
+        );
+        let orientation = if flipped {
+            "Flip 180 degrees about X. Back edge to front.".to_owned()
         } else {
             format!(
                 "Refixture with the {} face up as shown on the sheet.",
@@ -60,9 +61,20 @@ impl SetupContext {
             )
         };
         let index = self.index + 1;
-        Some(format!(
-            "{orientation} Set {wcs} using the touch-off below before running setup {index}."
-        ))
+        let mut note = format!("{orientation} Set {} before setup {index}.", self.wcs);
+        if flipped && self.origin.custom.is_none() {
+            let inverse = match self.selectors() {
+                ("min", "min", _) => Some(("front-left", "back-left")),
+                ("max", "min", _) => Some(("front-right", "back-right")),
+                ("min", "max", _) => Some(("back-left", "front-left")),
+                ("max", "max", _) => Some(("back-right", "front-right")),
+                _ => None,
+            };
+            if let Some((now, before)) = inverse {
+                note.push_str(&format!(" New {now} was {before}."));
+            }
+        }
+        Some(note)
     }
 
     fn reference(&self) -> &'static str {
@@ -113,6 +125,7 @@ impl SetupContext {
         let z = match selected_z {
             "stockTop" if self.index > 0 => "the stock face now up".into(),
             "stockTop" => format!("{blank} top"),
+            "partTop" if self.index > 0 => "the part face now up".into(),
             "partTop" => "part top".into(),
             "bottom" => format!("{reference} bottom"),
             _ => format!("{reference} top"),
@@ -150,7 +163,7 @@ impl SetupContext {
         setup["frame"] = json!({"originModel":self.origin_model, "rotation":self.rotation});
         setup["wcs"] = json!(self.wcs);
         setup["touchOff"] = json!(self.touch_off());
-        if let Some(note) = self.operator_note(&self.wcs) {
+        if let Some(note) = self.operator_note() {
             setup["operatorNote"] = json!(note);
         }
     }

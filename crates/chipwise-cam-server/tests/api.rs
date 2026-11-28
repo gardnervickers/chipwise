@@ -151,7 +151,7 @@ async fn default_sample_jobs_report_cutter_fit_and_leftovers() {
         .await;
         assert_eq!(
             post["export"]["eligible"],
-            sample != "manifold",
+            sample == "bracket",
             "{sample}: {}",
             post["export"]
         );
@@ -1074,6 +1074,9 @@ async fn setup_sheet_uses_numbered_programs_and_checked_stock_for_each_setup() {
     } else {
         snapshot
     };
+    let snapshot = job
+        .settings(json!({"wcs":"G55", "coolant":"air"}), rev(&snapshot))
+        .await;
     let revision = rev(&snapshot);
     let post = json_request(
         "POST",
@@ -1106,7 +1109,8 @@ async fn setup_sheet_uses_numbered_programs_and_checked_stock_for_each_setup() {
     );
     let operator_note = flip["operatorNote"].as_str().unwrap();
     assert!(operator_note.contains("Flip 180 degrees about X"));
-    assert!(operator_note.contains("Set G55"));
+    assert!(operator_note.contains("Set G56"));
+    assert!(operator_note.contains("New front-left was back-left"));
 
     async fn positions(job: &Job, query: &str) -> Vec<[f64; 3]> {
         let mesh = request("GET", &job.path(query), "", Body::empty(), None).await;
@@ -1192,14 +1196,18 @@ async fn setup_sheet_uses_numbered_programs_and_checked_stock_for_each_setup() {
         assert_eq!(file["setup"], setup["id"]);
         let code = String::from_utf8(program(file).await).unwrap();
         assert!(code.contains(&format!("(Program {number})")));
-        let wcs = ["G54", "G55"][index];
+        let wcs = ["G55", "G56"][index];
         assert_eq!(setup["wcs"], wcs);
+        assert_eq!(setup["wcsSource"], ["job", "auto"][index]);
+        assert_eq!(post["setupOffsets"][index]["wcs"], wcs);
+        assert!(code.contains(&format!("(Work offset = {wcs})")));
         assert!(
             code.lines().any(|line| line == wcs),
             "posted work offset {wcs}"
         );
         let touch_off = setup["touchOff"].as_str().unwrap();
         assert!(code.contains(touch_off));
+        assert!(touch_off.contains("X0 Y0 = front-left"));
         let page = &sheet["setups"][index];
         assert_eq!(page["file"], file["name"]);
         assert_eq!(page["program"], number);
@@ -1240,6 +1248,32 @@ async fn setup_sheet_uses_numbered_programs_and_checked_stock_for_each_setup() {
             );
         }
     }
+    check_sample_ngc(
+        &json!({"files":[post["files"][0]]}),
+        "manifold",
+        "wcs-g55",
+        None,
+    )
+    .await;
+    check_sample_ngc(&post, "manifold", "no-coolant", None).await;
+    let single = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({"split":"single"}),
+        Some(revision),
+        StatusCode::OK,
+    )
+    .await;
+    let code = String::from_utf8(program(&single["files"][0]).await).unwrap();
+    let (first, second) = code.split_once("\nM0\n").expect("refixture stop");
+    assert!(first.lines().any(|line| line == "G55"));
+    assert!(second.lines().any(|line| line == "G56"));
+    assert!(second.contains("Work offset = G56") && second.contains(operator_note));
+    assert!(second.contains(flip["touchOff"].as_str().unwrap()));
+    assert_eq!(single["setupOffsets"][1]["wcs"], "G56");
+    let sheet = get(&job.path("/setup-sheet.json")).await;
+    assert_eq!(sheet["setups"][0]["wcs"], "G55");
+    assert_eq!(sheet["setups"][1]["wcs"], "G56");
 }
 
 #[tokio::test]
@@ -1253,7 +1287,7 @@ async fn finishing_library_and_selected_faces_reach_the_native_engine() {
         .unwrap();
     assert_eq!(
         parallel["finishStrategies"],
-        json!(["parallel", "waterline", "scallop"])
+        json!(["parallel", "waterline", "scallop", "pencil", "rest"])
     );
     assert!(
         parallel["editableParams"]
@@ -1397,6 +1431,25 @@ async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
     )
     .await;
     assert_eq!(rev(&get(&job.route).await), rev(&duplicate));
+
+    json_request(
+        "PUT",
+        &job.path(path),
+        json!({"number":copy["number"]}),
+        Some(rev(&duplicate)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let slot = (1..=12)
+        .find(|slot| !ops(&duplicate["job"]).any(|op| op["toolNumber"] == *slot))
+        .unwrap();
+    let renumbered = job
+        .edit("PUT", path, json!({"number":slot}), rev(&duplicate))
+        .await;
+    assert_eq!(find_tool(&renumbered["job"], tool_id)["number"], slot);
+    assert!(ops(&renumbered["job"]).any(|op| {
+        op["toolId"] == tool_id && op["toolNumber"] == slot && op["toolSource"] == "override"
+    }));
 }
 
 #[tokio::test]
@@ -2178,6 +2231,16 @@ async fn machine_rigid_tap_setting_changes_the_planned_and_posted_cycle() {
         assert_eq!(tap["params"]["rigidTap"]["value"], rigid);
         assert_eq!(tap["params"]["rigidTap"]["source"], "job");
         assert_eq!(tap["params"]["tapMode"]["value"], mode);
+        assert!(
+            snapshot["readiness"]["notes"]
+                .to_string()
+                .contains("below the last full thread")
+        );
+        let checked = job.verify(rev(&snapshot)).await;
+        assert!(checked["problems"].as_array().unwrap().iter().any(|problem| {
+            problem["kind"] == "tap_clearance" && problem["op"] == tap["id"]
+                && problem["severity"] == "warning"
+        }));
         let posted = job.post(rev(&snapshot)).await;
         let code = String::from_utf8(program(&posted["files"][0]).await).unwrap();
         let cycles = |word| {
@@ -2191,7 +2254,19 @@ async fn machine_rigid_tap_setting_changes_the_planned_and_posted_cycle() {
         };
         assert_eq!(cycles(cycle), 3);
         assert_eq!(cycles(unwanted), 0);
+        let (comment, sheet_label) = if rigid {
+            ("G33.1 rigid tapping", "rigid (G33.1)")
+        } else {
+            ("G84 floating tapping", "floating (G84)")
+        };
+        assert!(code.contains(comment));
+        let report = get(&job.path("/setup-sheet.json")).await;
+        assert!(report.to_string().contains(sheet_label));
+        assert!(report.to_string().contains("below the last full thread"));
         let warnings = posted["export"]["limitations"].as_array().unwrap();
+        assert!(warnings.iter().any(|note| {
+            note.as_str().is_some_and(|note| note.starts_with(comment))
+        }));
         assert_eq!(
             warnings.iter().any(|warning| {
                 warning
@@ -3124,10 +3199,8 @@ async fn bulk_cutting_edits_commit_once_for_tool_selection_and_material() {
     assert!(face["readouts"]["surfaceSpeed"].as_f64().unwrap() > 0.);
     assert!(face["readouts"]["powerPct"].as_f64().unwrap() > 0.);
     let curved = &bore["readouts"]["arcFeed"];
-    assert!(
-        curved["outerEdge"][0].as_f64().unwrap() > curved["center"][0].as_f64().unwrap(),
-        "{curved}"
-    );
+    assert!(curved["center"][0].as_f64().is_some(), "{curved}");
+    assert!(curved["innerEdge"].is_null() && curved["outerEdge"].is_null(), "{curved}");
 
     let path = "/ops/bulk-feeds";
     let tool_patch = job
@@ -3259,7 +3332,7 @@ async fn bulk_cutting_edits_commit_once_for_tool_selection_and_material() {
 #[tokio::test]
 async fn unavailable_and_invalid_target_adds_leave_the_revision_intact() {
     let kinds = get("/api/operation-kinds").await;
-    for id in ["rest", "restRough", "pencil"] {
+    for id in ["rest", "restRough"] {
         let entry = kinds
             .as_array()
             .unwrap()
@@ -3271,6 +3344,11 @@ async fn unavailable_and_invalid_target_adds_leave_the_revision_intact() {
             entry["reason"],
             chipwise_cam::unavailable_operation_reason(id).unwrap()
         );
+    }
+    for id in ["pencil", "rest_finish"] {
+        assert!(kinds.as_array().unwrap().iter().any(|kind| {
+            kind["id"] == id && kind["available"] == true
+        }), "missing {id}: {kinds}");
     }
     let profile = kinds
         .as_array()
@@ -3294,7 +3372,7 @@ async fn unavailable_and_invalid_target_adds_leave_the_revision_intact() {
     let initial = job.plan(1).await;
     let setup = &initial["setups"][0]["id"];
     for body in [
-        json!({"kind":"pencil","setup":setup}),
+        json!({"kind":"restRough","setup":setup}),
         json!({"kind":"flatFinish","setup":setup,"targets":{"faces":["face-9999"]}}),
     ] {
         json_request(

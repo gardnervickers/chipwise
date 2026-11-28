@@ -13,7 +13,7 @@ mod tool_library;
 
 use chipwise_cam::{
     Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ, Part,
-    Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
+    Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, UnderPart, WorkOffsetSource, cutting,
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -142,12 +142,19 @@ impl Draft {
         if let Some(choice) = workholding {
             job.workholding = Some(native_workholding(choice)?);
         }
+        if let Some(support) = settings.get("underPart") {
+            job.under_part = under_part(support)?;
+        }
         if let Some(first) = job.setups.first_mut() {
-            first.work_offset = wcs.into();
+            if first.work_offset_source != Some(WorkOffsetSource::Override) {
+                first.work_offset = wcs.into();
+                first.work_offset_source = Some(WorkOffsetSource::Job);
+            }
             first.origin = origin;
         } else if wcs != "G54" || !is_default_origin(&settings["origin"]) {
             job.setups.push(Setup {
                 work_offset: wcs.into(),
+                work_offset_source: Some(WorkOffsetSource::Job),
                 origin,
                 ..Setup::default()
             });
@@ -156,7 +163,11 @@ impl Draft {
         // saved assignments and have the engine allocate any duplicates.
         let mut used_offsets = BTreeSet::new();
         for (index, setup) in job.setups.iter_mut().enumerate() {
-            if !setup.work_offset.is_empty() && !used_offsets.insert(setup.work_offset.clone()) {
+            if (index == 0 || setup.has_work_offset_override())
+                && !setup.work_offset.is_empty()
+                && !used_offsets.insert(setup.work_offset.clone())
+                && setup.work_offset_source.is_none()
+            {
                 setup.work_offset.clear();
             }
             if index == 0 && legacy_job_mode {
@@ -180,6 +191,9 @@ impl Draft {
         )?;
 
         let mut job = compat::apply_job_settings(job, settings)?;
+        if !self.plastic_finish_edited {
+            job.prefs.plastic_finish = None;
+        }
         if settings["prefs"]["keepOperationOrder"].is_null() {
             // Older drafts recorded manual ordering only on their operations.
             job.prefs.keep_operation_order = self.ops.values().any(|edit| edit.ordered);
@@ -204,8 +218,17 @@ impl Draft {
             }
         }
 
+        let tool_catalog = self.tool_catalog()?;
+        let tools = tool_catalog["tools"].as_array().expect("native tool catalog");
         for op in &mut job.operations {
-            op.calculated = None;
+            op.calculated = op.calculated.take().and_then(|previous| {
+                (op.kind == "holes" && previous["operation_kind"].is_string()).then(|| {
+                    json!({
+                        "operation_kind":previous["operation_kind"],
+                        "holeStrategyNote":previous["holeStrategyNote"],
+                    })
+                })
+            });
             op.params = Value::Null;
             op.readouts = Value::Null;
             op.status = None;
@@ -215,15 +238,16 @@ impl Draft {
                 op.enabled = false;
             }
             if let Some(edit) = self.ops.get(&op.id) {
-                apply_op_edit(op, edit, settings)?;
+                apply_op_edit(op, edit, settings, tools)?;
             }
         }
         // A name or a saved, unsupported display parameter does not change the CAM inputs.
-        // Keep authored operations, disabled suggestions, and actual native edits.
+        // Keep authored operations, disabled suggestions, actual native edits, and hole strategy history.
         job.operations.retain(|op| {
             !op.enabled
                 || is_authored(op)
                 || !op.overrides.is_empty()
+                || op.calculated.is_some()
                 || self
                     .ops
                     .get(&op.id)
@@ -267,6 +291,10 @@ impl Draft {
             .collect();
         self.settings["machine"]["profileId"] = json!(engine.machine);
         self.settings["prefs"]["keepOperationOrder"] = json!(engine.prefs.keep_operation_order);
+        if !self.plastic_finish_edited {
+            self.settings["prefs"]["plasticFinish"] =
+                planned.plan["job_settings"]["plasticFinish"]["value"].clone();
+        }
         self.engine = engine;
     }
 
@@ -312,7 +340,8 @@ impl Draft {
                 object(&self.settings["prefs"], "prefs")?;
                 if !self.plastic_finish_edited {
                     self.settings["prefs"]["plasticFinish"] =
-                        json!(self.settings["material"] == "acetal");
+                        json!(self.settings["material"].as_str()
+                            .is_some_and(cutting::is_plastic_material));
                 }
                 if let Some(choice) = body.get("workholding") {
                     self.engine.workholding = Some(native_workholding(choice)?);
@@ -495,10 +524,17 @@ impl Draft {
                     return Err(format!("{side} setup already exists"));
                 }
                 let fixture = optional_text(body, "fixture")?;
+                let wcs = optional_text(body, "wcs")?;
+                if wcs.is_some_and(|wcs| !WorkOffset::CODES.contains(&wcs)) {
+                    return Err("work offset must be G54 through G59.3".into());
+                }
                 self.engine.setups.push(Setup {
                     id: side.into(),
                     side: side.into(),
                     fixture: fixture.map(setup_fixture).transpose()?,
+                    under_part: under_part(&body["underPart"])?,
+                    work_offset: wcs.unwrap_or_default().into(),
+                    work_offset_source: wcs.map(|_| WorkOffsetSource::Override),
                     secondary_roughing: side == "bottom",
                     ..Setup::default()
                 });
@@ -562,6 +598,11 @@ impl Draft {
 
     fn edit_op(&mut self, id: &str, body: &Value) -> Result<(), String> {
         let index = self.operation_index(id)?;
+        let selected_tool = optional_text(body, "toolId")?.map(|id| {
+            let catalog = self.tool_catalog()?;
+            let tools = catalog["tools"].as_array().expect("native tool catalog");
+            Ok::<_, String>(tool_reference(id, tools).to_owned())
+        }).transpose()?;
         let op = &mut self.engine.operations[index];
         let edit = self.ops.entry(id.into()).or_default();
         if let Some(reset) = body.get("reset") {
@@ -600,7 +641,7 @@ impl Draft {
             edit.name = Some(name.into());
         }
         if let Some(tool) = body.get("toolId") {
-            edit.tool_id = optional_text(body, "toolId")?.map(str::to_owned);
+            edit.tool_id = selected_tool;
             if tool.is_null() {
                 op.overrides.remove("tool");
             }
@@ -857,7 +898,7 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
                 "toolSlots",
             ][..],
         ),
-        ("prefs", &["maxEngagementPct"][..]),
+        ("prefs", &["maxEngagementPct", "drillBreakthroughMm"][..]),
         ("tools", &["maxStickout"][..]),
         ("simulation", &["tolerance"][..]),
     ] {
@@ -870,6 +911,9 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
             }
             if *field == "maxEngagementPct" && value > 100. {
                 return Err("prefs.maxEngagementPct must be at most 100".into());
+            }
+            if *field == "drillBreakthroughMm" && !(0.5..=1.).contains(&value) {
+                return Err("prefs.drillBreakthroughMm must be between 0.5 and 1 mm".into());
             }
             if *field == "toolSlots" && value.fract() != 0. {
                 return Err("machine.toolSlots must be an integer".into());
@@ -1037,6 +1081,11 @@ fn native_workholding(choice: &Value) -> Result<chipwise_cam::Workholding, Strin
         .map_err(|_| "workholding must be none, vise, clamps or plate".into())
 }
 
+fn under_part(value: &Value) -> Result<Option<UnderPart>, String> {
+    serde_json::from_value(value.clone())
+        .map_err(|_| "underPart must be spoilboard, parallels or air".into())
+}
+
 fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
     let mut native = authored.clone();
     object(&native, "fixtures")?;
@@ -1045,8 +1094,8 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
         .ok_or("fixtures.items must be an array")?;
     for record in records {
         object(record, "fixture")?;
-        if !["clamp", "keepout", "box"].contains(&string(&record["kind"], "fixture.kind")?) {
-            return Err("fixture kind must be clamp, keepout or box".into());
+        if !["clamp", "keepout", "box", "parallel"].contains(&string(&record["kind"], "fixture.kind")?) {
+            return Err("fixture kind must be clamp, keepout, box or parallel".into());
         }
         // Clearing an optional control sends null. Treat it like an absent field.
         if record["appliesTo"].is_null() {
@@ -1129,6 +1178,7 @@ fn native_kind(kind: &str) -> &str {
         "rough3d" | "adaptive" | "pocket" | "pocket_roughing" => "roughing",
         "rest" if supports_kind("rest_pocket") => "rest_pocket",
         "restRough" => "rest_rough",
+        "restFinish" => "rest_finish",
         "parallel" | "finish_3d" => "parallel_finish",
         "contour" | "profile" => "outside_profile",
         "wallFinish" => "wall_finish",
@@ -1157,7 +1207,12 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     }
 }
 
-fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
+fn apply_op_edit(
+    op: &mut Operation,
+    edit: &OpEdit,
+    settings: &Value,
+    tools: &[Value],
+) -> Result<(), String> {
     if edit.kind.as_deref() == Some("bore") {
         op.overrides.insert("hole_method".into(), json!("bore"));
     }
@@ -1211,19 +1266,8 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
         }
     }
     if let Some(tool_id) = &edit.tool_id {
-        let native_id = tool_id
-            .strip_prefix('T')
-            .and_then(|digits| digits.parse::<u64>().ok())
-            .and_then(|number| {
-                cutting::default_library()["tools"]
-                    .as_array()?
-                    .iter()
-                    .find(|tool| tool["number"].as_u64() == Some(number))?["id"]
-                    .as_str()
-                    .map(str::to_owned)
-            });
         op.overrides
-            .insert("tool".into(), json!(native_id.as_ref().unwrap_or(tool_id)));
+            .insert("tool".into(), json!(tool_reference(tool_id, tools)));
     }
     if let Some(targets) = &edit.targets {
         if supports_kind(&op.kind) || !is_authored(op) {
@@ -1231,6 +1275,17 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
         }
     }
     Ok(())
+}
+
+fn tool_reference<'a>(id: &'a str, tools: &'a [Value]) -> &'a str {
+    if tools.iter().any(|tool| tool["id"] == id) {
+        return id;
+    }
+    id.strip_prefix('T')
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .and_then(|number| tools.iter().find(|tool| tool["number"].as_u64() == Some(number)))
+        .and_then(|tool| tool["id"].as_str())
+        .unwrap_or(id)
 }
 
 fn awaiting_param(kind: &str, key: &str, value: &Value, all: &Map<String, Value>) -> bool {
@@ -1366,7 +1421,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             "threadMill",
             "manual",
         ]),
-        "finishStrategy" => Some(&["parallel", "waterline", "scallop"]),
+        "finishStrategy" => Some(&["parallel", "waterline", "scallop", "pencil", "rest"]),
         "pattern" => Some(&["parallel", "zigzag", "offset"]),
         "cutDirection" => Some(&["climb", "conventional"]),
         "linking" => Some(&["one-way", "oneWay", "zigzag"]),

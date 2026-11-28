@@ -8,6 +8,23 @@ struct Finish<'a> {
     faces: &'a [Value],
 }
 
+fn finish(op: &Value, span: Range<usize>) -> Option<Finish<'_>> {
+    // Facing determines reach. Roughing, rest passes, holes, edge breaks
+    // and the outside profile retain their relationship to other cuts.
+    if op["ball_rest"] == true
+        || !matches!(
+            op["kind"].as_str(),
+            Some("flat_finish" | "parallel_finish" | "waterline_finish" | "scallop_finish")
+        )
+    {
+        return None;
+    }
+    let faces = op["target_faces"]
+        .as_array()
+        .filter(|faces| !faces.is_empty())?;
+    Some(Finish { span, faces })
+}
+
 pub(super) fn group_tools(
     setup: &Value,
     native: &mut Vec<Value>,
@@ -22,34 +39,22 @@ pub(super) fn group_tools(
         start = end;
     }
     let operations = setup["operations"].as_array().expect("setup operations");
-    let finish = |index: usize| {
-        let op = &operations[index];
-        // Facing determines reach. Roughing, rest passes, holes, edge breaks
-        // and the outside profile all retain their relationship to other cuts.
-        // Keep a hand-authored pass and the pass it was inserted after in place.
-        if op["user_authored"] == true
-            || op["ball_rest"] == true
-            || operations
-                .get(index + 1)
-                .is_some_and(|next| next["user_authored"] == true)
-            || !matches!(
-                op["kind"].as_str(),
-                Some("flat_finish" | "parallel_finish" | "waterline_finish" | "scallop_finish")
-            )
-        {
-            return None;
-        }
-        let faces = op["target_faces"]
-            .as_array()
-            .filter(|faces| !faces.is_empty())?;
-        let span = spans.get(op["id"].as_str()?)?.clone();
-        Some(Finish { span, faces })
-    };
-
     let mut permutation: Vec<_> = (0..native.len()).collect();
     let mut passes = Vec::new();
     let mut grouped = false;
-    for candidate in (0..operations.len()).map(finish).chain([None]) {
+    // Disabled and unlowered operations have no motions or stock dependency.
+    let lowered = operations.iter().filter_map(|op| {
+        let span = spans.get(op["id"].as_str()?)?.clone();
+        let stock_dependent = native[span.clone()]
+            .iter()
+            .any(|op| op["rest_threshold_mm"].is_number() || op["rest_tolerance_mm"].is_number());
+        Some(if stock_dependent {
+            None
+        } else {
+            finish(op, span)
+        })
+    });
+    for candidate in lowered.chain([None]) {
         if let Some(candidate) = candidate {
             passes.push(candidate);
             continue;
@@ -112,7 +117,8 @@ fn schedule<'a>(
             .filter(|(index, pass)| {
                 !scheduled[*index]
                     && passes[..*index].iter().enumerate().all(|(prior, other)| {
-                        scheduled[prior] || pass.faces.iter().all(|face| !other.faces.contains(face))
+                        scheduled[prior]
+                            || pass.faces.iter().all(|face| !other.faces.contains(face))
                     })
             })
             .min_by_key(|(_, pass)| tool(pass.span.start) != current)
@@ -167,5 +173,50 @@ pub(super) fn publish_order(operations: &mut [Operation], native: &[job::Job]) {
         for ((slot, _), index) in slots.into_iter().zip(sequence) {
             local[index].planned_order = Some(slot as u32);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn groups_independent_authored_finishes_across_disabled_passes() {
+        let setup = json!({"operations":[
+            {"id":"rough","kind":"roughing"},
+            {"id":"finish-a","kind":"parallel_finish","target_faces":[1]},
+            {"id":"disabled","kind":"holes","enabled":false},
+            {"id":"finish-b","kind":"scallop_finish","target_faces":[2],"user_authored":true},
+            {"id":"finish-c","kind":"parallel_finish","target_faces":[1],"user_authored":true},
+            {"id":"outside","kind":"outside_profile"}
+        ]});
+        let native = vec![
+            json!({"id":"rough","tool":"T7"}),
+            json!({"id":"finish-a","tool":"T10"}),
+            json!({"id":"finish-b","tool":"T7"}),
+            json!({"id":"finish-c","tool":"T10"}),
+            json!({"id":"outside","tool":"T7"}),
+        ];
+        let mut grouped = native.clone();
+        group_tools(&setup, &mut grouped, &HashMap::new());
+        assert_eq!(
+            grouped
+                .iter()
+                .map(|op| op["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["rough", "finish-b", "finish-a", "finish-c", "outside"]
+        );
+
+        let mut shared = setup.clone();
+        shared["operations"][3]["target_faces"] = json!([1]);
+        let mut ordered = native.clone();
+        group_tools(&shared, &mut ordered, &HashMap::new());
+        assert_eq!(ordered, native);
+
+        let mut rest = native.clone();
+        rest[2]["rest_threshold_mm"] = json!(0.05);
+        group_tools(&setup, &mut rest, &HashMap::new());
+        assert_eq!(rest[2]["id"], "finish-b");
     }
 }

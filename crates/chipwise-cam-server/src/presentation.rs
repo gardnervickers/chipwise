@@ -6,7 +6,7 @@ use std::{
 };
 
 use camlib::motion::{Curve, Event, MoveKind};
-use chipwise_cam::{Operation, Part, Planned, cutting};
+use chipwise_cam::{ArcFeedSummary, Operation, Part, Planned, cutting};
 use chipwise_post::ToolChangePolicy;
 use serde_json::{Map, Value, json};
 
@@ -16,9 +16,7 @@ use crate::{
     setup_context::SetupContext,
 };
 
-mod arc_feed;
 mod diagnostics;
-use arc_feed::ArcFeedSummary;
 pub(crate) use diagnostics::{DiagnosticLabels, tool_description, tool_entry};
 
 pub fn libraries() -> &'static Value {
@@ -275,8 +273,9 @@ pub(crate) fn snapshot(
                 format!("{} ({workholding})", title(&setup.side))
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
+                "wcsSource":setup.work_offset_source,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
-                "workholding":workholding_setting});
+                "workholding":workholding_setting, "underPart":native["under_part"]});
             if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
                 context.add_snapshot_fields(&mut view);
             }
@@ -362,6 +361,15 @@ pub(crate) fn snapshot(
                 if let Some((id, message)) = warning.split_once(": ")
                     && let Some(op) = plan.job.operations.iter().find(|op| op.id == id)
                 {
+                    if message.starts_with("The full-diameter pilot leaves ")
+                        && verification.is_some_and(|verified| {
+                            rows(&verified["problems"]).any(|problem| {
+                                problem["kind"] == "tap_clearance" && problem["op"] == id
+                            })
+                        })
+                    {
+                        continue;
+                    }
                     if !draft.is_deleted(id)
                         && op.enabled
                         && !blockers.iter().any(|issue| issue["target"]["op"] == id)
@@ -400,7 +408,7 @@ pub(crate) fn snapshot(
                 }
                 if let Some(fix) = problem
                     .get("fix")
-                    .filter(|fix| fix["patch"]["kind"].is_string())
+                    .filter(|fix| fix["patch"]["kind"].is_string() || fix["toolId"].is_string())
                 {
                     target.insert("fix".into(), fix.clone());
                 }
@@ -474,6 +482,9 @@ pub(crate) fn snapshot(
     });
     if !working && let Some(plan) = planned {
         settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
+        settings["plasticFinishStatus"] = plan.plan["job_settings"]["plasticFinish"].clone();
+        settings["underPartStatus"] = plan.plan["job_settings"]["under_part"].clone();
+        settings["drillBreakthroughStatus"] = plan.plan["job_settings"]["drill_breakthrough_mm"].clone();
         settings["stockResult"] = plan.plan["stock_result"].clone();
     }
     json!({"jobId":id, "rev":rev,
@@ -699,6 +710,7 @@ fn operation_view(
     } else {
         match outcome["status"].as_str() {
             Some("generated") => "generated",
+            Some("warning") => "warning",
             Some("skipped") => "skipped",
             Some("manual") => "manual",
             Some("uncertain") => "uncertain",
@@ -847,6 +859,7 @@ fn operation_view(
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
         "targets":targets, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
+        "tabPreview":outcome["tabPreview"],
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)})
 }
 
@@ -1212,7 +1225,7 @@ pub(crate) fn operation_motion_summary(
                 let seconds = curve.length_mm() / feed * 60.;
                 match motion.kind {
                     MoveKind::Cut | MoveKind::Tap | MoveKind::Thread => summary.cutting += seconds,
-                    MoveKind::Plunge => summary.ramps += seconds,
+                    MoveKind::Plunge | MoveKind::EntryRamp => summary.ramps += seconds,
                     MoveKind::Lead if (position[2] - motion.curve.start()[2]).abs() > tolerance => {
                         summary.ramps += seconds;
                     }
@@ -1233,6 +1246,7 @@ pub(crate) fn operation_motion_summary(
                 MoveKind::Cut
                     | MoveKind::Lead
                     | MoveKind::Plunge
+                    | MoveKind::EntryRamp
                     | MoveKind::Tap
                     | MoveKind::Thread
             ) {

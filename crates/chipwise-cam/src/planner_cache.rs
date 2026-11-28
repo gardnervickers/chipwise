@@ -231,6 +231,7 @@ impl Planner {
                 program: None,
                 outcomes: Vec::new(),
                 cutting_operations: Vec::new(),
+                tab_previews: Default::default(),
                 simulation: execution::uncut(setup, surface)?,
                 clear_prefix: Vec::new(),
                 checkpoints: VecDeque::new(),
@@ -284,7 +285,7 @@ use execution::run as execute_setup;
 
 fn setup_context(setup: &Value, offset: &str) -> Result<Sha256, String> {
     let mut hash = Sha256::new();
-    for field in ["origin_model", "rotation", "stock"] {
+    for field in ["origin_model", "rotation", "stock", "finish_tolerance_mm"] {
         hash_value(&mut hash, &setup[field])?;
     }
     hash_value(&mut hash, &offset)?;

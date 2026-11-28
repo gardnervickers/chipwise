@@ -6,6 +6,48 @@ pub(crate) fn tap_designation(major: f64, pitch: f64) -> String {
     format!("M{major}x{pitch}")
 }
 
+pub(crate) fn record_hole_strategy(
+    prior: Option<&Value>,
+    current: &mut Value,
+    tool_override: bool,
+) {
+    let label = |value: &Value| match value["operation_kind"].as_str() {
+        Some("drilling") => Some("drill"),
+        Some("bore") => Some("helical boring"),
+        _ => None,
+    };
+    let Some(previous) = prior else {
+        return;
+    };
+    let (Some(old), Some(new)) = (label(previous), label(current)) else {
+        return;
+    };
+    let note = if old == new {
+        previous["holeStrategyNote"].as_str().map(str::to_owned)
+    } else {
+        let Some(tool) = current["tool"].as_str() else {
+            return;
+        };
+        let display_tool = current["tool_number"]
+            .as_u64()
+            .map_or_else(|| tool.to_owned(), |number| format!("T{number}"));
+        let reason = if tool_override {
+            format!("{display_tool} was selected")
+        } else {
+            format!("the current tool library selects {display_tool}")
+        };
+        Some(format!("Switched from {old} to {new} because {reason}."))
+    };
+    if let Some(note) = note {
+        current["holeStrategyNote"] = json!(note);
+        if let Some(notes) = current["notes"].as_array_mut() {
+            notes.push(json!(note));
+        } else {
+            current["notes"] = json!([note]);
+        }
+    }
+}
+
 pub(crate) fn name(kind: &str, geometry: &Value) -> String {
     let z = |label: &str, value: &Value| {
         value
@@ -105,7 +147,8 @@ pub(crate) fn name_operation(operation: &mut Operation, geometry: &Value) {
     {
         return;
     }
-    if operation.kind == "tap" && operation.overrides.get("tap_mode") == Some(&json!("threadMill")) {
+    if operation.kind == "tap" && operation.overrides.get("tap_mode") == Some(&json!("threadMill"))
+    {
         operation.name = name("thread", geometry);
         return;
     }
@@ -119,6 +162,8 @@ pub(crate) fn name_operation(operation: &mut Operation, geometry: &Value) {
                 Some("parallel") => Some("Parallel surface finish"),
                 Some("waterline") => Some("Waterline surface finish"),
                 Some("scallop") => Some("Scallop surface finish"),
+                Some("pencil") => Some("Pencil finish concave intersections"),
+                Some("rest") => Some("3D rest finishing"),
                 _ => None,
             }
         }
@@ -154,7 +199,9 @@ pub(crate) fn region(
 ) -> OperationRegion {
     let effective = &values["effective"];
     let mut params = values["params"].as_object().cloned().unwrap_or_default();
-    if let Some(stickout) = crate::settings::parameters(values, &serde_json::Map::new()).get("stickout") {
+    if let Some(stickout) =
+        crate::settings::parameters(values, &serde_json::Map::new()).get("stickout")
+    {
         params.insert("stickout_mm".into(), stickout.clone());
     }
     if let Some(rpm) = params.get_mut("spindle_rpm") {

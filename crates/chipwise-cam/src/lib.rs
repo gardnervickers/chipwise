@@ -1,10 +1,12 @@
 //! Native STEP recognition, operation planning and stock verification.
 
+mod arc_feed;
 mod catalogs;
 pub mod cutting;
 mod execution;
 mod feature_coverage;
 mod finish_scope;
+mod finish_entry;
 mod fixture_planning;
 pub mod fixtures;
 pub mod job;
@@ -26,20 +28,22 @@ mod problems;
 mod settings;
 pub mod strategy;
 mod timing;
+mod tool_slots;
 pub mod verification;
 
+pub use arc_feed::ArcFeedSummary;
 pub use catalogs::job_library as effective_tool_library;
 pub use model::{
     Bounds, Coolant, GeometryFrame, Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY,
     OriginZ, Reference, Setup, SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary,
-    Workholding,
+    UnderPart, WorkOffsetSource, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
 use camlib::motion::Motion;
-use chipwise_post::{OperationRange, PostOptions, Program};
+use chipwise_post::{OperationRange, PostOptions, Program, WorkOffset};
 pub use planner_cache::Planner;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -118,6 +122,8 @@ pub struct SetupProgram {
     pub work_offset: String,
     pub motions: Vec<Motion>,
     pub operations: Vec<OperationRange>,
+    #[serde(skip)]
+    pub(crate) finish_entries: Vec<finish_entry::OperationRange>,
     #[serde(skip)]
     pub program: Program,
     #[serde(skip)]
@@ -256,7 +262,10 @@ impl Planned {
             .reports
             .iter()
             .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
-            .filter(|issue| issue["severity"] == "error")
+            .filter(|issue| {
+                issue["severity"] == "error"
+                    || issue["finishedSurface"] == true && issue["accepted"] != true
+            })
         {
             let blocker = json!({
                 "kind":issue["kind"], "text":issue["message"], "fix":issue["fix"],
@@ -361,6 +370,8 @@ pub fn operation_catalog() -> Value {
                 "cut_direction",
             ],
         ),
+        ("pencil", "Pencil finish", &["tool", "plunge_mm_min", "stepover_mm", "floor_z_mm", "cut_direction"]),
+        ("rest_finish", "3D rest finishing", &["tool", "plunge_mm_min", "stepover_mm", "floor_z_mm", "cut_direction"]),
         (
             "flat_finish",
             "Finish flat faces",
@@ -460,8 +471,11 @@ pub fn operation_catalog() -> Value {
     let mut catalog: Vec<_> = kinds.into_iter().map(|(kind, name, extras)| {
         let fields = cut.iter().chain(extras).chain(["clearance_z_mm"].iter()).filter(|key| kind != "tap" || **key != "feed_mm_min");
         let mut result = json!({"id":kind, "display_name":name, "editable_params": fields.collect::<Vec<_>>()});
+        if matches!(kind, "pencil" | "rest_finish") {
+            result["available"] = json!(true);
+        }
         if matches!(kind, "parallel_finish" | "waterline_finish" | "scallop_finish") {
-            result["finish_strategies"] = json!(["parallel", "waterline", "scallop"]);
+            result["finish_strategies"] = json!(["parallel", "waterline", "scallop", "pencil", "rest"]);
         }
         if kind == "holes" {
             result["parameter_condition"] = json!({"peck_mm":"drilling", "plunge_mm_min":"bore", "stepdown_mm":"bore", "stepover_mm":"bore"});
@@ -474,7 +488,6 @@ pub fn operation_catalog() -> Value {
     catalog.extend([
         ("rest", "Rest pocket"),
         ("restRough", "Rest rough"),
-        ("pencil", "Pencil"),
     ].into_iter().map(|(id, name)| json!({
         "id":id, "display_name":name, "editable_params":[],
         "available":false, "reason":unavailable_operation_reason(id),
@@ -487,9 +500,7 @@ pub fn unavailable_operation_reason(kind: &str) -> Option<&'static str> {
         "rest" | "rest_pocket" =>
             Some("Rest pocket cannot yet limit a pass to stock left by a previous pocket. Select the remaining floor for a flat finish with a smaller cutter."),
         "restRough" | "rest_rough" | "rest-rough" =>
-            Some("Rest roughing cannot yet generate cuts from verified remaining stock. Limit a roughing operation to the remaining region."),
-        "pencil" =>
-            Some("Pencil finishing cannot yet trace concave intersections. Select the affected faces for a 3D finish with a smaller cutter."),
+            Some("The 3D rougher plans against the full stock and part envelope. For bulk cleanup, use a smaller cutter in an additional 3D roughing operation. For finishing, use 3D rest finishing to target stock verified above the part."),
         _ => None,
     }
 }
@@ -518,13 +529,15 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     let effective_post_options = settings::post_options(&job, effective_coolant)?;
     job.machine.clone_from(&machine.name);
     let machine_profile = job.machine_overrides.resolve(&job.machine)?;
+    let tool_slots = job.machine_overrides.effective_tool_slots(machine);
     let rigid_tap = job.rigid_tapping();
     let stock = job.stock.bounds(part.bbox)?;
     let rough_from = job
         .setups
         .first()
         .map_or_else(|| "top".to_owned(), |setup| setup.side.clone());
-    let plastic_finish = job.prefs.plastic_finish.unwrap_or(job.material == "acetal");
+    let plastic = cutting::is_plastic_material(&job.material);
+    let plastic_finish = job.prefs.plastic_finish.unwrap_or(plastic);
     let finish_outer = plastic_finish || settings::has_side_stock(part.bbox, stock, &rough_from);
     let primary_frame = plan::setup_coordinates(
         part.bbox,
@@ -581,7 +594,8 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     library["calculator_machine"] = json!(machine_profile);
     library["rigid_tap"] = json!(rigid_tap);
     library["plastic_finish"] = json!(plastic_finish);
-    library["no_dwell_drill"] = json!(job.material == "acetal");
+    library["plastic_finish_source"] = json!(if job.prefs.plastic_finish.is_some() { "job" } else { "auto" });
+    library["no_dwell_drill"] = json!(plastic);
     library["shortest_stickout"] = json!(
         job.tools
             .shortest_stickout
@@ -592,6 +606,8 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     library["machine"]["rigid_tapping"] = json!(rigid_tap);
     library["postprocessor"] = json!(job.postprocessor);
     library["prefs"] = json!(job.prefs);
+    let drill_breakthrough = job.prefs.drill_breakthrough_mm.unwrap_or(0.5);
+    library["drill_breakthrough_mm"] = json!(drill_breakthrough);
     let (walls, floors) = job.prefs.finish_allowance.values();
     library["finish_allowance_walls"] = json!(walls);
     library["finish_allowance_floors"] = json!(floors);
@@ -608,6 +624,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     library["coolant"] = json!(effective_coolant);
     library["coolant_setting"] = json!(coolant);
     let (workholding, workholding_source) = job.workholding_setting(None);
+    let (under_part, under_part_source) = job.under_part_setting(None);
     geometry["job_settings"] = json!({
         "material":{"value":job.material,"source":"job"},
         "coolant":coolant,
@@ -618,12 +635,17 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
             "rpmMax":machine_profile.max_rpm,
             "maxFeed":machine_profile.max_feed_mm_min,
             "rigidTap":library["rigid_tap"],
+            "toolSlots":tool_slots,
         },"source":"job"},
         "shortestStickout":{"value":library["shortest_stickout"],"source":if job.tools.shortest_stickout.is_some() {"job"} else {"auto"}},
         "maxStickout":{"value":library["max_stickout_mm"],"source":if job.tools.max_stickout.is_some() {"job"} else {"auto"}},
-        "plasticFinish":{"value":library["plastic_finish"],"source":if job.prefs.plastic_finish.is_some() {"job"} else {"auto"}},
+        "plasticFinish":{"value":library["plastic_finish"],"source":library["plastic_finish_source"]},
+        "finishToleranceMm":{"value":job.prefs.finish_tolerance_mm.unwrap_or(0.1),"source":if job.prefs.finish_tolerance_mm.is_some() {"job"} else {"auto"}},
         "stock":{"value":job.stock,"source":"job","result":geometry["stock_result"]},
         "workholding":{"value":workholding,"source":workholding_source},
+        "under_part":{"value":under_part,"source":under_part_source},
+        "drill_breakthrough_mm":{"value":drill_breakthrough,"unit":"mm",
+            "source":if job.prefs.drill_breakthrough_mm.is_some() {"job"} else {"auto"}},
         "wcs":{"value":job.post_options.work_offset.or(job.wcs).map(|wcs| wcs.code()),
             "source":if job.wcs.is_some() || job.post_options.work_offset.is_some() {"job"} else {"auto"}},
         "origin":{"value":job.origin,"source":if job.origin.is_some() {"job"} else {"auto"}},
@@ -651,6 +673,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         .as_array_mut()
         .ok_or("invalid setup geometry")?
     {
+        setup["finish_tolerance_mm"] = json!(job.prefs.finish_tolerance_mm.unwrap_or(0.1));
         let setup_id = setup["id"].as_str().ok_or("setup has no id")?.to_owned();
         let offset = setup["work_offset"].as_str().unwrap_or("G54").to_owned();
         let native = native_jobs.iter().find(|native| native.setup == setup_id);
@@ -687,8 +710,13 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         }
         cutting_operations.extend(result.cutting_operations.iter().cloned());
         if let Some(native) = native {
+            for (id, centers) in &result.tab_previews {
+                if let Some(values) = calculated.get_mut(id) {
+                    values["tabPreview"] = json!(centers);
+                }
+            }
             for (id, (status, reason)) in &result.outcomes {
-                if matches!(*status, "generated" | "skipped")
+                if matches!(*status, "generated" | "skipped" | "warning")
                     && let Some(reason) = reason
                 {
                     warnings.push(format!("{}: {reason}", native.operation_id(id)));
@@ -809,7 +837,18 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     for operation in &mut job.operations {
         operation.regions = grouped_regions.remove(&operation.id).unwrap_or_default();
         operation.tool_ids = operation_tools.remove(&operation.id).unwrap_or_default();
+        let prior = operation.calculated.take();
         operation.calculated = calculated.remove(&operation.id);
+        if operation.kind == "holes"
+            && operation.enabled
+            && let Some(details) = &mut operation.calculated
+        {
+            operation_metadata::record_hole_strategy(
+                prior.as_ref(),
+                details,
+                operation.overrides.contains_key("tool"),
+            );
+        }
         let manual_reason = operation.calculated.as_ref().and_then(|values| {
             (values["manual"] == true).then(|| {
                 values["reason"]
@@ -842,6 +881,9 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         operation.params["rigidTap"] = settings::rigid_tap_param(rigid_tap);
         operation.readouts = details["readouts"].clone();
         let mut outcome = operations.remove(&operation.id).expect("known operation");
+        if let Some(preview) = details.get("tabPreview").filter(|preview| preview.is_array()) {
+            outcome["tabPreview"] = preview.clone();
+        }
         if let Some(reason) = manual_reason {
             outcome["status"] = json!("manual");
             outcome["reason"] = json!(reason);
@@ -882,6 +924,16 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         }
         if details["issue"] == "note" && outcome["status"] == "refused" {
             outcome["status"] = json!("skipped");
+        }
+        if matches!(outcome["status"].as_str(), Some("generated" | "skipped" | "warning"))
+            && let Some(warning) = details["finishReachWarning"].as_str()
+        {
+            let reason = outcome["reason"].as_str().map_or_else(
+                || warning.to_owned(),
+                |reason| format!("{warning} {reason}"),
+            );
+            outcome["status"] = json!("warning");
+            outcome["reason"] = json!(reason);
         }
         if outcome["status"] == "refused" {
             for (key, value) in &operation.overrides {
@@ -964,6 +1016,9 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         {
             geometry["params"] = operation.params.clone();
             geometry["readouts"] = operation.readouts.clone();
+            if let Some(preview) = outcome.get("tabPreview") {
+                geometry["tabPreview"] = preview.clone();
+            }
             geometry["status"] = outcome["status"].clone();
             if let Some(reason) = &operation.reason {
                 geometry["reason"] = json!(reason);
@@ -971,7 +1026,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         }
         operation_outcomes.push(outcome);
     }
-    let explicit_problems = job
+    let mut explicit_problems: Vec<_> = job
         .operations
         .iter_mut()
         .filter_map(|operation| {
@@ -983,6 +1038,16 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
             Some((operation.setup.clone(), issue))
         })
         .collect();
+    if let Some(capacity) = tool_slots
+        && effective_post_options.tool_change_policy == chipwise_post::ToolChangePolicy::Machine
+    {
+        explicit_problems.extend(tool_slots::warnings(
+            capacity,
+            &programs,
+            &job.operations,
+            &job.tool_library.tools,
+        ));
+    }
     if simulations.len() > 1 {
         warnings.push("Each setup's tool contact is checked against its own stock envelope. Final margin review credits material that a checked opposing setup clears.".into());
     }
@@ -1032,6 +1097,12 @@ fn normalize_operations(
                     .entry("strategy")
                     .or_insert(json!("adaptive"));
             }
+            if let Some(strategy) = operation_targets::finish_alias(&operation.kind) {
+                operation
+                    .overrides
+                    .entry("finish_strategy")
+                    .or_insert(json!(strategy));
+            }
             if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
                 operation.kind = kind.into();
             }
@@ -1052,14 +1123,14 @@ fn normalize_operations(
     let mut outcomes = HashMap::new();
     let setups = plan["setups"].as_array_mut().ok_or("plan has no setups")?;
     let auto = job.setups.is_empty();
-    let mut used_offsets = settings::effective_setups(job)
-        .into_iter()
-        .map(|setup| setup.work_offset)
-        .filter(|offset| !offset.is_empty())
+    let mut used_offsets = job
+        .setups
+        .iter()
+        .filter(|setup| setup.has_work_offset_override())
+        .map(|setup| setup.work_offset.clone())
         .collect::<HashSet<_>>();
-    if auto && let Some(offset) = settings::setup_offset_override(job, true) {
-        used_offsets.insert(offset.code().into());
-    }
+    let job_offset = settings::job_work_offset(job);
+    let mut next_offset = job_offset.unwrap_or(WorkOffset::G54).number() as usize - 1;
     let mut normalized_setups = Vec::new();
     for (setup_index, document) in setups.iter_mut().enumerate() {
         let id = document["id"]
@@ -1088,31 +1159,39 @@ fn normalize_operations(
                 .clone()
         };
         let (workholding, source) = job.workholding_setting(Some(&setup));
-        let offset_override = settings::setup_offset_override(job, setup_index == 0);
-        let offset_source = if offset_override.is_some() || !setup.work_offset.is_empty() {
-            "job"
+        let offset_source = if setup.has_work_offset_override() {
+            WorkOffsetSource::Override
         } else {
-            "auto"
-        };
-        if setup.work_offset.is_empty() {
-            let offset = offset_override
-                .map(|offset| offset.code())
+            let codes = WorkOffset::CODES;
+            let inherited = job_offset.filter(|_| setup_index == 0);
+            let offset = inherited
+                .map(WorkOffset::code)
                 .or_else(|| {
-                    chipwise_post::WorkOffset::CODES
+                    codes[next_offset..]
                         .iter()
+                        .chain(&codes[..next_offset])
                         .copied()
                         .find(|offset| !used_offsets.contains(*offset))
                 })
                 .ok_or("no work offset is available for the setup")?;
             setup.work_offset = offset.into();
             used_offsets.insert(setup.work_offset.clone());
-        }
-        normalized_setups.push(setup.clone());
-        settings::configure_setup(job, setup_index == 0, &mut setup);
+            if inherited.is_some() {
+                WorkOffsetSource::Job
+            } else {
+                WorkOffsetSource::Auto
+            }
+        };
+        let offset_number = setup.offset_number()?;
+        next_offset = offset_number as usize % WorkOffset::CODES.len();
+        setup.work_offset_source = Some(offset_source);
         document["work_offset"] = json!(setup.work_offset);
-        document["work_offset_number"] = json!(setup.offset_number()?);
+        document["work_offset_number"] = json!(offset_number);
         document["work_offset_source"] = json!(offset_source);
+        normalized_setups.push(setup.clone());
         document["workholding"] = json!({"value":workholding,"source":source});
+        let (under_part, source) = job.under_part_setting(Some(&setup));
+        document["under_part"] = json!({"value":under_part,"source":source});
         fixtures::resolve(document, &job.fixtures, Some(workholding.into()), part)?;
         let frame = GeometryFrame {
             side: setup.side.clone(),

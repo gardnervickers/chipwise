@@ -1,7 +1,8 @@
 mod common;
 
 use chipwise_cam::{
-    Job, Planned, Planner, SetupFixture, Workholding, analyse_step, plan, simulate,
+    Job, Planned, Planner, SetupFixture, Stock, UnderPart, Workholding, analyse_step, plan,
+    simulate,
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
@@ -14,6 +15,10 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
     let part = analyse_step(BRACKET).unwrap();
     let job = Job {
         setups: vec![Default::default()],
+        stock: Stock::Offsets {
+            min: [2., 2., 0.],
+            max: [2., 2., 1.],
+        },
         ..Job::default()
     };
     let checked = plan(&part, job).unwrap();
@@ -37,6 +42,34 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
             .all(|item| item["kind"] == "vise")
     );
     check_program(&checked, "bracket", "vise-low-grip");
+    let warning = checked.readiness["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["kind"] == "workholding")
+        .expect("readiness must explain why the outside profile stops above the bottom");
+    let message = warning["message"].as_str().unwrap();
+    assert!(message.contains("vise grips the bottom 6 mm"), "{message}");
+    assert!(message.contains("part stays attached"), "{message}");
+    assert!(
+        message.contains("second setup") && message.contains("tabs"),
+        "{message}"
+    );
+    let profile = checked
+        .job
+        .operations
+        .iter()
+        .find(|op| warning["op"] == op.id)
+        .unwrap();
+    assert_eq!(profile.kind, "outside_profile");
+    assert!(
+        checked.programs[0]
+            .posted
+            .as_ref()
+            .unwrap()
+            .operation_lines
+            .contains_key(&profile.id)
+    );
 
     let mut job = checked.job;
     job.fixtures = serde_json::from_value(json!({"vise":{"gripDepth":6.}})).unwrap();
@@ -195,13 +228,307 @@ fn check_program(planned: &Planned, part: &str, challenge: &str) {
         .output()
         .unwrap();
     fs::remove_dir_all(directory).unwrap();
+    let allowed = output.status.success() || challenge == "tabs" && output.status.code() == Some(2);
     assert!(
-        output.status.success(),
+        allowed,
         "{part} {challenge}\n{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Overall PASS") || challenge == "tabs" && stdout.contains("Overall MANUAL")
+    );
+}
+
+#[test]
+fn bracket_breakthrough_reports_depth_and_respects_a_modeled_parallel() {
+    let part = analyse_step(BRACKET).unwrap();
+    let job = Job {
+        workholding: Some(Workholding::Plate),
+        under_part: Some(UnderPart::Spoilboard),
+        ..Job::default()
+    };
+    let baseline = plan(&part, job).unwrap();
+    let setup = &baseline.plan["setups"][0];
+    assert_eq!(
+        setup["under_part"],
+        json!({"value":"spoilboard","source":"job"})
+    );
+    let through = setup["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["kind"] == "holes" && op["diameter"] == 9.)
+        .unwrap();
+    let id = through["id"].as_str().unwrap();
+    let drill = baseline
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    assert_eq!(drill.params["drill_breakthrough_mm"]["value"], 0.5);
+    let depth = drill.calculated.as_ref().unwrap()["breakthrough"]["below_part_mm"]
+        .as_f64()
+        .expect("through drills publish deepest depth below the part");
+    let tip = drill.params["drill_tip_length_mm"]["value"]
+        .as_f64()
+        .unwrap();
+    assert!((depth - tip - 0.5).abs() < 1e-6);
+    assert!(
+        baseline.readiness["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| {
+                let text = note.as_str().unwrap();
+                text.starts_with(id)
+                    && text.contains("below the part bottom")
+                    && text.contains("spoilboard")
+            })
+    );
+    let posted = baseline.programs[0].posted.as_ref().unwrap();
+    assert!(posted.operation_lines.contains_key(id));
+    let center = through["centers"][0].clone();
+
+    let mut job = baseline.job;
+    job.setups[0].under_part = Some(UnderPart::Parallels);
+    job.prefs.drill_breakthrough_mm = Some(0.75);
+    job.fixtures = serde_json::from_value(json!({"items":[
+        {"id":"support-a","name":"A","kind":"parallel","center":center,
+            "size":[4.,4.],"height":4.,"appliesTo":[id]}
+    ]}))
+    .unwrap();
+    let changed = plan(&part, job).unwrap();
+    assert_eq!(
+        changed.plan["setups"][0]["under_part"],
+        json!({"value":"parallels","source":"setup"})
+    );
+    assert!(
+        changed.readiness["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| {
+                note.as_str()
+                    .unwrap()
+                    .contains("breakthrough lies over parallel A")
+            })
+    );
+    let outcome = changed
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert_eq!(outcome["skippedFeatures"][0]["center"], center);
+    assert_eq!(outcome["skippedFeatures"].as_array().unwrap().len(), 1);
+    assert!(
+        changed.programs[0]
+            .posted
+            .as_ref()
+            .unwrap()
+            .operation_lines
+            .contains_key(id)
+    );
+    let drill = changed
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    assert_eq!(drill.params["drill_breakthrough_mm"]["value"], 0.75);
+    assert_eq!(drill.params["drill_breakthrough_mm"]["source"], "job");
+    assert!(!changed.programs[0].motions.iter().any(|motion| {
+        motion.operation == id
+            && motion.kind == camlib::motion::MoveKind::Plunge
+            && json!(&motion.curve.end()[..2]) == center
+    }));
+}
+
+#[test]
+fn bracket_plate_posts_straight_auto_tabs_and_a_snapped_fillet_tab() {
+    let part = analyse_step(BRACKET).unwrap();
+    let job = Job {
+        workholding: Some(Workholding::Plate),
+        stock: Stock::Offsets {
+            min: [2., 2., 0.],
+            max: [2., 2., 1.],
+        },
+        ..Job::default()
+    };
+    let initial = Planner::default().plan_preview(&part, job).unwrap();
+    let geometry = initial.plan["setups"][0]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["kind"] == "outside_profile")
+        .expect("profile geometry");
+    let id = geometry["id"].as_str().unwrap();
+    let vertices: Vec<[f64; 3]> = serde_json::from_value(geometry["outer"].clone()).unwrap();
+    let strokes: Vec<_> = vertices
+        .iter()
+        .copied()
+        .zip(vertices.iter().copied().cycle().skip(1))
+        .collect();
+    let with_tabs = |job: &mut Job, tabs: Value| {
+        job.operations
+            .iter_mut()
+            .find(|op| op.id == id)
+            .unwrap()
+            .overrides
+            .insert("tabs".into(), tabs);
+    };
+    let centers = |planned: &Planned| -> Vec<[f64; 2]> {
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == id)
+            .unwrap();
+        assert_eq!(outcome["status"], "generated", "{outcome}");
+        serde_json::from_value(outcome["tabPreview"].clone()).unwrap()
+    };
+    let mut job = initial.job;
+    with_tabs(
+        &mut job,
+        json!({"placement":"auto", "count":4, "width":3., "height":1.}),
+    );
+    let automatic = plan(&part, job).unwrap();
+    assert!(
+        automatic.export.eligible,
+        "{:?}",
+        automatic.export.blocking_reasons
+    );
+    check_program(&automatic, "bracket", "tabs");
+    let previews = centers(&automatic);
+    assert_eq!(previews.len(), 4);
+    let library = chipwise_cam::effective_tool_library(&automatic.job).unwrap();
+    let profile = automatic
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    let diameter = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == profile.params["tool"]["value"])
+        .unwrap()["diameter"]
+        .as_f64()
+        .unwrap();
+    let margin = 3. + diameter / 2.;
+    for [x, y] in previews {
+        assert!(
+            strokes
+                .iter()
+                .copied()
+                .any(|([ax, ay, bulge], [bx, by, _])| {
+                    let dx = bx - ax;
+                    let dy = by - ay;
+                    let length = dx.hypot(dy);
+                    let along = ((x - ax) * dx + (y - ay) * dy) / length;
+                    let off = ((x - ax) * dy - (y - ay) * dx).abs() / length;
+                    bulge == 0.
+                        && off < 1e-5
+                        && along >= margin - 1e-4
+                        && along <= length - margin + 1e-4
+                }),
+            "({x}, {y}) is not a safe distance along a straight edge"
+        );
+    }
+    let setup = &automatic.programs[0];
+    let posted = setup.posted.as_ref().unwrap();
+    let interpreter = chipwise_gcode::linuxcnc::interpret(
+        &posted.text,
+        &chipwise_gcode::contract::MachineConfig {
+            work_offsets: [(setup.work_offset.clone(), [0.; 3])].into(),
+            initial_machine_xyz: setup.program.initial_position_mm,
+            ..Default::default()
+        },
+    );
+    let start_line = posted.operation_lines[id];
+    let end_line = posted
+        .operation_lines
+        .values()
+        .copied()
+        .filter(|line| *line > start_line)
+        .min()
+        .unwrap_or(usize::MAX);
+    let blank_bottom = automatic.plan["setups"][0]["stock"]["min"][2]
+        .as_f64()
+        .unwrap();
+    let near = |actual: f64, target: f64| (actual - target).abs() < 1e-4;
+    let mut width = None;
+    let mut plateaus = Vec::new();
+    for segment in interpreter
+        .segments
+        .iter()
+        .filter(|segment| (start_line..end_line).contains(&segment.line) && segment.is_feed())
+    {
+        let a = segment.start_work;
+        let b = segment.end_work;
+        if near(a[2], blank_bottom) && near(b[2], blank_bottom + 1.) && a[..2] == b[..2] {
+            width = Some(0.);
+        } else if near(a[2], blank_bottom + 1.) && near(b[2], blank_bottom + 1.) {
+            if let Some(width) = &mut width {
+                *width += (a[0] - b[0]).hypot(a[1] - b[1]);
+            }
+        } else if near(a[2], blank_bottom + 1.) && near(b[2], blank_bottom) && a[..2] == b[..2] {
+            plateaus.extend(width.take());
+        } else {
+            width = None;
+        }
+    }
+    assert_eq!(plateaus.len(), 4, "{plateaus:?}");
+    // The centerline must stay raised for a cutter diameter plus the material tab width.
+    assert!(
+        plateaus
+            .iter()
+            .all(|length| (*length - diameter - 3.).abs() < 0.01),
+        "{plateaus:?}"
+    );
+
+    let ([ax, ay, bulge], [bx, by, _]) = strokes
+        .iter()
+        .copied()
+        .filter(|(a, _)| a[2].abs() > 1e-5)
+        .max_by(|(a, b), (c, d)| {
+            (b[0] - a[0])
+                .hypot(b[1] - a[1])
+                .total_cmp(&(d[0] - c[0]).hypot(d[1] - c[1]))
+        })
+        .expect("a bracket profile fillet");
+    let dx = bx - ax;
+    let dy = by - ay;
+    let midpoint = [(ax + bx + bulge * dy) / 2., (ay + by - bulge * dx) / 2.];
+    let outside = 2. * bulge.signum() / dx.hypot(dy);
+    let typed = [midpoint[0] + outside * dy, midpoint[1] - outside * dx];
+    let mut job = automatic.job;
+    with_tabs(
+        &mut job,
+        json!({"placement":"typed", "positions":[typed], "width":3., "height":1.}),
+    );
+    let snapped = plan(&part, job).unwrap();
+    assert!(
+        snapped.export.eligible,
+        "{:?}",
+        snapped.export.blocking_reasons
+    );
+    let previews = centers(&snapped);
+    assert_eq!(previews.len(), 1);
+    assert!(
+        (previews[0][0] - midpoint[0]).hypot(previews[0][1] - midpoint[1]) < 0.01,
+        "expected {midpoint:?}, got {previews:?}"
+    );
+    assert!(
+        snapped.programs[0]
+            .posted
+            .as_ref()
+            .unwrap()
+            .operation_lines
+            .contains_key(id)
+    );
 }
 
 fn check_workholding(sample: &[u8], name: &str, width: f64, challenge: &str, fixtures: Value) {

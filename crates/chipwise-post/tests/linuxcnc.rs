@@ -527,9 +527,10 @@ fn setup_header_comments_are_passive_numbered_and_optional() {
     };
     let output = post.post(&program, &options).unwrap();
     assert!(output.text.starts_with(concat!(
-        "N1 (Facing removes 3 mm top; contour clears 5 mm sides)\n",
-        "N2 (CAM DEBUG,custom M0)\n",
-        "N3 G21\n",
+        "N1 (Work offset = G54)\n",
+        "N2 (Facing removes 3 mm top; contour clears 5 mm sides)\n",
+        "N3 (CAM DEBUG,custom M0)\n",
+        "N4 G21\n",
     )));
     assert_eq!(output.checks.verified_segments, 3);
     options.comments = false;

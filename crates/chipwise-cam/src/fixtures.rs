@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 pub enum FixtureKind {
     Clamp,
     Vise,
+    Parallel,
     Keepout,
     Box,
 }
@@ -38,6 +39,12 @@ impl Default for Fixtures {
 }
 
 impl Fixtures {
+    pub(crate) fn has_parallels(&self) -> bool {
+        let (boxes, _, items) = self.parts();
+        boxes.iter().any(|item| item.kind == FixtureKind::Parallel)
+            || items.iter().any(|item| item.kind == FixtureKind::Parallel)
+    }
+
     pub(crate) fn authored_workholding(&self) -> Option<Workholding> {
         let (boxes, vise, items) = self.parts();
         if vise.is_some() {
@@ -231,7 +238,8 @@ pub enum FixturePoint {
     Xyz([f64; 3]),
 }
 
-/// Coordinates are in the active setup work frame. Height starts at stock top.
+/// Coordinates are in the active setup work frame. Height extends above the
+/// stock top, or below the stock bottom for a parallel.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FixtureItem {
@@ -293,6 +301,9 @@ impl FixtureItem {
             || self.depth.is_some();
         let vertical = || match (self.z_min, self.z_max, self.height, self.depth.as_ref()) {
             (Some(lo), Some(hi), None, None) => Ok([lo, hi]),
+            (None, None, Some(height), None) if self.kind == FixtureKind::Parallel => {
+                Ok([stock.min[2] - height, stock.min[2]])
+            }
             (None, None, Some(height), None) => Ok([stock.max[2], stock.max[2] + height]),
             (None, None, None, Some(Depth::Mm(depth)))
                 if matches!(self.kind, FixtureKind::Keepout) =>
@@ -415,7 +426,15 @@ pub(crate) fn resolve(
         serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
     let mut boxes = Vec::new();
     let all = AppliesTo::default();
+    let include_parallel = |kind| {
+        kind != FixtureKind::Parallel
+            || setup["under_part"]["value"] == "parallels"
+            || setup["under_part"].is_null()
+    };
     for (index, fixture) in legacy.iter().enumerate() {
+        if !include_parallel(fixture.kind) {
+            continue;
+        }
         let bounds = transform_bounds(
             Bounds {
                 min: fixture.min,
@@ -432,6 +451,9 @@ pub(crate) fn resolve(
         ));
     }
     for (index, item) in items.iter().enumerate() {
+        if !include_parallel(item.kind) {
+            continue;
+        }
         let mut resolved = resolved_box(
             &format!("item-{index}"),
             item.name.as_deref().unwrap_or(&item.id),
@@ -553,6 +575,43 @@ pub(crate) fn limit_side_depth(
 
 pub(crate) fn lowest_side_depth(setup: &Value) -> Option<f64> {
     setup["vise_lowest_side_z"]["value"].as_f64()
+}
+
+pub(crate) fn outside_profile_grip_warning(
+    setup: &Value,
+    floor: f64,
+    requested: f64,
+) -> Option<String> {
+    let limit = lowest_side_depth(setup)?;
+    let bottom = setup["part_bounds"]["min"][2].as_f64()?;
+    let grip = setup["vise"]["gripDepth"].as_f64()?;
+    (requested < limit && floor >= limit && floor > bottom + 1e-6).then(|| {
+        format!(
+            "Outside profile stops at Z{floor:.2} because the vise grips the bottom {} mm. The part stays attached. Use a second setup, use tabs with plate workholding, or change the workholding.",
+            plan::r(grip)
+        )
+    })
+}
+
+pub(crate) fn breakthrough_note(setup: &Value, floor: f64, cut: &str) -> Option<(f64, String)> {
+    let bottom = setup["part_bounds"]["min"][2].as_f64()?;
+    let depth = bottom - floor;
+    (depth > 1e-6).then(|| {
+        let buried = setup["stock"]["min"][2]
+            .as_f64()
+            .is_some_and(|blank| floor >= blank - 1e-6);
+        let support = match (buried, setup["under_part"]["value"].as_str()) {
+            (true, _) => "The cut remains within the blank.",
+            (_, Some("spoilboard")) => "Check that the spoilboard can take this cut.",
+            (_, Some("parallels")) => "Keep the breakthrough between the parallels.",
+            (_, Some("air")) => "Confirm this air gap above the table and fixtures.",
+            _ => "Specify the support under the part and confirm clearance.",
+        };
+        (
+            depth,
+            format!("{cut} reaches {depth:.2} mm below the part bottom. {support}"),
+        )
+    })
 }
 
 fn slot_reaches_stock_edge(setup: &Value, geometry: &Value) -> bool {

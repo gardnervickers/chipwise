@@ -1,4 +1,5 @@
 //! Native calculator inputs for the STEP CAM operation builders.
+pub use chipwise_feeds::coolant::is_plastic_material;
 use chipwise_feeds::{
     CalculationOptions, CalculationOutcome, CoolantMode, CutPoint, CutResult, ExplainRequest,
     Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile, MaterialProfile,

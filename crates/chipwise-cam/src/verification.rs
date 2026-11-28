@@ -11,6 +11,7 @@ use chipwise_gcode::contract::{
     ArcDirection, Limits, MachineConfig, Plane, PlannedKind, PlannedMotion, PlannedProgram,
     PlannedToolChange, Report, Severity, Tolerances,
 };
+use chipwise_gcode::finish_entry::{FeedRole, FinishFeed};
 use chipwise_post::{
     LinuxCncPrecision, PostCoolant, PostOptions, PostedProgram, ToolChangePolicy,
     linuxcnc_verification_source,
@@ -242,6 +243,15 @@ impl ProgramVerification {
         } else {
             None
         };
+        let finish_entries = setup.finish_entries.iter().map(|entry| {
+            let strokes = entry.motions.clone().filter_map(|index| {
+                let motion = setup.motions.get(index)?;
+                let role = crate::finish_entry::role(motion.kind)?;
+                let lines = posted.motion_lines.get(index)?;
+                (!lines.stationary).then_some((lines.first, lines.last, role))
+            }).collect();
+            PostedFinishEntry { diameter_mm: entry.diameter_mm, strokes }
+        }).collect();
         Ok(ProgramVerification {
             machine,
             limits,
@@ -249,6 +259,7 @@ impl ProgramVerification {
             tolerances,
             motion_ids,
             fed_clearance,
+            finish_entries,
             digital_air,
         })
     }
@@ -261,7 +272,13 @@ pub struct ProgramVerification {
     tolerances: Tolerances,
     motion_ids: Vec<u64>,
     fed_clearance: BTreeSet<usize>,
+    finish_entries: Vec<PostedFinishEntry>,
     digital_air: Option<u32>,
+}
+
+struct PostedFinishEntry {
+    diameter_mm: f64,
+    strokes: Vec<(usize, usize, FeedRole)>,
 }
 
 impl ProgramVerification {
@@ -272,6 +289,13 @@ impl ProgramVerification {
                 .into_iter()
                 .map(|line| line_offset + line),
         );
+        self.finish_entries.extend(next.finish_entries.into_iter().map(|mut entry| {
+            for (first, last, _) in &mut entry.strokes {
+                *first += line_offset;
+                *last += line_offset;
+            }
+            entry
+        }));
         self.machine.tool_change_xyz_by_line.extend(
             next.machine
                 .tool_change_xyz_by_line
@@ -318,6 +342,19 @@ impl ProgramVerification {
                     .line
                     .is_some_and(|line| self.fed_clearance.contains(&line))
             });
+            let segments = &report.program.segments;
+            for entry in &self.finish_entries {
+                let feeds = entry.strokes.iter().filter_map(|&(first, last, role)| {
+                    let begin = segments.partition_point(|segment| segment.line < first);
+                    let end = begin + segments[begin..].partition_point(|segment| segment.line <= last);
+                    FinishFeed::readback(&segments[begin..end], role)
+                });
+                findings.extend(chipwise_gcode::finish_entry::check(
+                    feeds,
+                    entry.diameter_mm,
+                    self.tolerances.position_mm,
+                ));
+            }
         }
         report
     }
@@ -411,6 +448,7 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
         let problems = report["problems"].as_array_mut().expect("stock problems");
         match result.into_inner().expect("checked reference post") {
             Ok((posted, post_check, post_problems)) => {
+                problems.extend(duplicate_hole_cuts(planned, setup));
                 for issue in problems.iter_mut() {
                     if let Some(id) = issue["moveIndex"]
                         .as_u64()
@@ -444,7 +482,9 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
         record_ids(&setup, problems, &planned.job.accepted_problems);
         report["leftover"]["regions"] = json!(leftover_count(problems.iter()));
         let problems = report["problems"].as_array().expect("stock problems");
-        for issue in problems.iter().filter(|issue| issue["severity"] == "error") {
+        for issue in problems.iter().filter(|issue| {
+            issue["severity"] == "error" || issue["finishedSurface"] == true && issue["accepted"] != true
+        }) {
             let kind = if issue["kind"] == "gouge" {
                 "gouging: "
             } else {
@@ -464,6 +504,75 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
         posts,
         blocking_reasons,
     }
+}
+
+fn duplicate_hole_cuts(planned: &Planned, setup: &SetupProgram) -> Vec<Value> {
+    let operations: HashMap<_, _> = planned
+        .job
+        .operations
+        .iter()
+        .map(|operation| (operation.id.as_str(), operation))
+        .collect();
+    let tolerance = setup.program.machine.tolerance_mm.max(0.001);
+    let mut cut: Vec<(&str, f64, [f64; 3])> = Vec::new();
+    let mut findings = Vec::new();
+    for range in &setup.operations {
+        let Some(operation) = operations.get(range.id.as_str()) else {
+            continue;
+        };
+        if !matches!(operation.status.as_deref(), Some("generated" | "warning")) {
+            continue;
+        }
+        let Some(coverage) = operation
+            .calculated
+            .as_ref()
+            .and_then(|op| op.get("holeCoverage"))
+        else {
+            continue;
+        };
+        let (Some(diameter), Some(z), Some(centers)) = (
+            coverage["diameter"].as_f64(),
+            coverage["z"].as_f64(),
+            coverage["centers"].as_array(),
+        ) else {
+            continue;
+        };
+        let first_finding = findings.len();
+        for xy in centers {
+            let (Some(x), Some(y)) = (xy[0].as_f64(), xy[1].as_f64()) else {
+                continue;
+            };
+            let previous = cut.iter().find(|(id, size, center)| {
+                *id != operation.id
+                    && (*size - diameter).abs() <= tolerance
+                    && (center[2] - z).abs() <= tolerance
+                    && (center[0] - x).hypot(center[1] - y) <= tolerance
+            });
+            if let Some(&(previous, _, _)) = previous {
+                let message = format!(
+                    "Duplicate cut at X{x:.3} Y{y:.3}: both operations cut Ø{diameter:.3} mm to Z{z:.3}."
+                );
+                let first_move = setup
+                    .motions
+                    .get(range.start as usize)
+                    .map(|motion| motion.id);
+                let mut issue = problem(
+                    "duplicateCut", &operation.id, first_move, Some([x, y, z]), None, &message,
+                );
+                issue["severity"] = json!("warning");
+                issue["with"] = json!(previous);
+                issue["fix"] = json!({"label":"Remove this hole from the later operation's targets"});
+                findings.push(issue);
+            }
+            cut.push((&operation.id, diameter, [x, y, z]));
+        }
+        if findings.len() - first_finding == centers.len() {
+            for issue in &mut findings[first_finding..] {
+                issue["fix"] = json!({"label":"Disable the duplicate operation","patch":{"op":operation.id,"enabled":false}});
+            }
+        }
+    }
+    findings
 }
 
 type CheckedPost = (PostedProgram, Option<Value>, Vec<Value>);
@@ -521,7 +630,11 @@ fn append_post_problems(
             &finding.message,
         );
         if finding.severity == Severity::Warning {
-            issue["severity"] = json!("note");
+            issue["severity"] = json!(if finding.code.starts_with("finish_entry_") {
+                "warning"
+            } else {
+                "note"
+            });
         }
         issue["line"] = json!(finding.line);
         issue["what"] = json!(finding.code);

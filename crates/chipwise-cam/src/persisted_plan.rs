@@ -32,6 +32,8 @@ struct CachedProgram<'a> {
     setup: Cow<'a, str>,
     work_offset: Cow<'a, str>,
     program: Cow<'a, Program>,
+    #[serde(default)]
+    finish_entries: Cow<'a, [crate::finish_entry::OperationRange]>,
 }
 
 impl Planned {
@@ -52,6 +54,7 @@ impl Planned {
                     setup: Cow::Borrowed(&setup.setup),
                     work_offset: Cow::Borrowed(&setup.work_offset),
                     program: Cow::Borrowed(&setup.program),
+                    finish_entries: Cow::Borrowed(&setup.finish_entries),
                 })
                 .collect(),
             operation_outcomes: Cow::Borrowed(&self.operation_outcomes),
@@ -103,6 +106,10 @@ impl Planned {
                         .operations
                         .iter()
                         .any(|range| range.start > range.end || range.end > motions.len() as u64)
+                    || setup.finish_entries.iter().any(|entry| {
+                        entry.motions.start >= entry.motions.end
+                            || entry.motions.end > motions.len()
+                    })
                 {
                     return Err(invalid("invalid cached program motion ranges"));
                 }
@@ -111,6 +118,7 @@ impl Planned {
                     work_offset: setup.work_offset.into_owned(),
                     motions,
                     operations: program.operations.clone(),
+                    finish_entries: setup.finish_entries.into_owned(),
                     program,
                     // The checked reports carry reference readback evidence. The
                     // workbench generates actual output for the requested post options.

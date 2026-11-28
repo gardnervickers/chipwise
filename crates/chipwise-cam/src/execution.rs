@@ -22,7 +22,7 @@ use chipwise_post::{OperationRange, Program};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 
@@ -39,6 +39,7 @@ pub(crate) struct RunResult {
     pub program: Option<SetupProgram>,
     pub outcomes: Vec<(String, (&'static str, Option<String>))>,
     pub cutting_operations: Vec<String>,
+    pub tab_previews: BTreeMap<String, Vec<[f64; 2]>>,
     pub simulation: Simulation,
     pub clear_prefix: Vec<OperationPrefix>,
     pub checkpoints: VecDeque<(usize, Arc<MillingCheckpoint>)>,
@@ -101,8 +102,10 @@ pub(crate) fn run(
     let mut events = Vec::new();
     let mut motions = Vec::new();
     let mut operations: Vec<OperationRange> = Vec::new();
+    let mut finish_entries = Vec::new();
     let mut outcomes = Vec::new();
     let mut cutting_operations = Vec::new();
+    let mut tab_previews = BTreeMap::new();
     let mut timeline = Vec::new();
     let mut problems = Vec::new();
     let mut active_tool: Option<&str> = None;
@@ -182,6 +185,13 @@ pub(crate) fn run(
             Some(scene.prepare(Default::default())?)
         };
         let mut attempt = Attempt::default();
+        if let Some((result, length)) = prefix
+            && index < length
+            && let Some((_, (status, reason))) = result.outcomes.get(index)
+        {
+            attempt.entry_note = reason.clone();
+            attempt.entry_omitted = *status == "warning";
+        }
         let mut checkpoint = None;
         let mut end = None;
         let outcome = if index < restored {
@@ -211,12 +221,6 @@ pub(crate) fn run(
                 .flatten()
         }) {
             timing::reused(operation.id());
-            attempt.entry_note = prefix.and_then(|(result, _)| {
-                result
-                    .outcomes
-                    .get(index)
-                    .and_then(|(_, (_, reason))| reason.clone())
-            });
             let outcome = attempt.replay(
                 operation,
                 cached_events,
@@ -247,6 +251,7 @@ pub(crate) fn run(
             )
         };
         let end = end.unwrap_or_else(|| producer.completed());
+        let entry_status = attempt.entry_status();
         match outcome {
             Ok(()) if end == start => {
                 // A tool change without any motion is outside the checked
@@ -259,7 +264,7 @@ pub(crate) fn run(
                     &checkpoint,
                     DEFAULT_FRAME_LIMIT,
                 )?;
-                outcomes.push((operation.id().into(), ("generated", attempt.entry_note)));
+                outcomes.push((operation.id().into(), (entry_status, attempt.entry_note)));
             }
             Ok(()) => {
                 if let Operation::Roughing(roughing) = operation
@@ -302,6 +307,27 @@ pub(crate) fn run(
                 for motion in &mut attempt.motions {
                     motion.operation = op_id.into();
                 }
+                if let Some(tool) = manifest.tools.iter().find(|tool| tool.id == operation.tool())
+                    && let Some(entry) = crate::finish_entry::OperationRange::new(
+                        operation,
+                        motions.len()..motions.len() + attempt.motions.len(),
+                        tool.cutter.diameter_mm,
+                    )
+                {
+                    attempt.problems.extend(
+                        entry.stock_problems(&attempt.motions, manifest.sweep.tolerance_mm),
+                    );
+                    finish_entries.push(entry);
+                }
+                if attempt.entry_omitted
+                    && let Some(note) = &attempt.entry_note
+                {
+                    let mut issue = problem("limit", op_id, None, None, None, note);
+                    issue["severity"] = json!("warning");
+                    issue["what"] = json!("finish_entry_skipped");
+                    issue["with"] = json!("stock simulation");
+                    attempt.problems.push(issue);
+                }
                 if !attempt.uncertain
                     && attempt.motions.iter().any(|motion| {
                         matches!(
@@ -309,12 +335,23 @@ pub(crate) fn run(
                             MoveKind::Cut
                                 | MoveKind::Plunge
                                 | MoveKind::Lead
+                                | MoveKind::EntryRamp
                                 | MoveKind::Tap
                                 | MoveKind::Thread
                         )
                     })
                 {
                     cutting_operations.push(operation.id().into());
+                }
+                if !attempt.uncertain {
+                    if !attempt.tab_preview.is_empty() {
+                        tab_previews.insert(operation.id().into(), attempt.tab_preview);
+                    } else if let Some(centers) = prior
+                        .filter(|_| prefix.is_some_and(|(_, length)| index < length))
+                        .and_then(|prior| prior.tab_previews.get(operation.id()))
+                    {
+                        tab_previews.insert(operation.id().into(), centers.clone());
+                    }
                 }
                 events.extend(attempt.events);
                 motions.extend(attempt.motions);
@@ -341,7 +378,7 @@ pub(crate) fn run(
                     if let Some(allowance) = job.chamfer_allowances.get(operation.id()) {
                         allowances.push(allowance.clone());
                     }
-                    ("generated", attempt.entry_note)
+                    (entry_status, attempt.entry_note)
                 };
                 if !attempt.uncertain && clear_prefix.len() == index {
                     clear_prefix.push(OperationPrefix {
@@ -362,7 +399,7 @@ pub(crate) fn run(
                 }
                 outcomes.push((operation.id().into(), (status, reason)));
             }
-            Err(reason) => {
+            Err(mut reason) => {
                 // The failed operation may have emitted a prefix and removed material. Return
                 // stock and machine state to the last complete operation before trying the next.
                 producer = StreamProducer::from_checkpoint(
@@ -371,12 +408,22 @@ pub(crate) fn run(
                     DEFAULT_FRAME_LIMIT,
                 )?;
                 if attempt.problems.is_empty()
-                    && design.is_some_and(|op| op["ball_rest"] == true)
-                    && reason
-                        == "rest finishing found no stock above the target by more than the threshold"
+                    && let Operation::Parallel(finish) = operation
                 {
-                    outcomes.push((operation.id().into(), ("skipped", Some(reason))));
-                    continue;
+                    let empty = reason == "rest finishing found no stock above the target by more than the threshold";
+                    let pencil = finish.pattern.name() == "pencil";
+                    if empty && pencil || reason == "pencil finishing found no concave crease for this tool" {
+                        let reason = "Pencil finishing found no reachable concave crease for this tool in the machining region. Try a smaller ball or use 3D rest finishing to follow the remaining stock.";
+                        outcomes.push((operation.id().into(), ("skipped", Some(reason.into()))));
+                        continue;
+                    }
+                    if empty && finish.rest_threshold_mm.is_some() {
+                        outcomes.push((operation.id().into(), ("skipped", Some(reason))));
+                        continue;
+                    }
+                    if empty {
+                        reason = "No checked 3D finish path lies inside the machining region. Use a smaller cutter or adjust the target faces.".into();
+                    }
                 }
                 if attempt.problems.is_empty() {
                     let contact = if reason.contains("avoid")
@@ -484,6 +531,7 @@ pub(crate) fn run(
         work_offset,
         motions,
         operations: operations.clone(),
+        finish_entries,
         posted: None,
         program: Program {
             initial_position_mm: initial_position,
@@ -500,6 +548,7 @@ pub(crate) fn run(
         program,
         outcomes,
         cutting_operations,
+        tab_previews,
         simulation,
         clear_prefix,
         checkpoints,
@@ -529,6 +578,8 @@ struct Attempt {
     problems: Vec<Value>,
     uncertain: bool,
     entry_note: Option<String>,
+    entry_omitted: bool,
+    tab_preview: Vec<[f64; 2]>,
 }
 
 fn profile_floor(operation: &Operation) -> Option<f64> {
@@ -588,6 +639,10 @@ fn full_depth_profile_plunge(
 }
 
 impl Attempt {
+    fn entry_status(&self) -> &'static str {
+        if self.entry_omitted { "warning" } else { "generated" }
+    }
+
     fn generate(
         &mut self,
         operation: &Operation,
@@ -652,6 +707,7 @@ impl Attempt {
             camlib::operation::OperationReport::Parallel(report) => report.skipped_entries,
             camlib::operation::OperationReport::Waterline(report) => report.skipped_entries,
             camlib::operation::OperationReport::Contour(report) => {
+                self.tab_preview.clone_from(&report.tab_centers_mm);
                 if report.open_paths > 0 {
                     let omitted = if report.omitted_open_paths > 0 {
                         format!(
@@ -671,8 +727,9 @@ impl Attempt {
             _ => 0,
         };
         if omitted > 0 {
+            self.entry_omitted = true;
             self.entry_note = Some(format!(
-                "Some finish paths ({omitted}) have insufficient room for a checked ramp. Review remaining stock for a follow-up operation."
+                "Skipped {omitted} finish paths with no clear plunge or checked ramp. Clear an entry area first or review the remaining stock for a follow-up operation."
             ));
         }
         self.events.extend(operation_plan.suffix_events());
@@ -967,6 +1024,7 @@ struct SimulationInput {
     problems: Vec<Value>,
     has_program: bool,
     allowances: Vec<Allowance>,
+    finish_tolerance_mm: f64,
 }
 
 struct StockComparison {
@@ -983,9 +1041,10 @@ impl Simulation {
         problems: Vec<Value>,
         has_program: bool,
         allowances: Vec<Allowance>,
-        stock_intent: residual::Intent,
+        mut stock_intent: residual::Intent,
     ) -> Self {
-        let checked_stock = has_program && problems.is_empty();
+        let checked_stock = has_program && problems.iter().all(|issue| issue["severity"] != "error");
+        stock_intent.prioritize();
         Self {
             comparison: OnceLock::new(),
             input: std::sync::Mutex::new(Some(SimulationInput {
@@ -994,6 +1053,7 @@ impl Simulation {
                 problems,
                 has_program,
                 allowances,
+                finish_tolerance_mm: setup["finish_tolerance_mm"].as_f64().unwrap_or(0.1),
             })),
             setup: setup["id"].clone(),
             frame: residual::Frame::from_setup(setup),
@@ -1053,6 +1113,7 @@ impl Simulation {
                 input.problems,
                 input.has_program,
                 &input.allowances,
+                input.finish_tolerance_mm,
                 &self.stock_intent,
                 &AtomicBool::new(false),
             )
@@ -1062,6 +1123,7 @@ impl Simulation {
             let mut review = review.clone();
             review.exclude_cleared_margin(&self.stock, opposite);
             report["leftover"]["stock_review"] = review.summary();
+            let tolerance_mm = report["leftover"]["finish_tolerance_mm"].as_f64().unwrap_or(0.1);
             let problems = report["problems"].as_array_mut().expect("stock problems");
             review.append_problems(
                 &self.setup,
@@ -1070,6 +1132,7 @@ impl Simulation {
                 self.frame,
                 problems,
                 &self.stock_intent,
+                tolerance_mm,
             );
         }
         report
@@ -1108,6 +1171,7 @@ fn stock_summary(
     mut problems: Vec<Value>,
     has_program: bool,
     allowances: &[Allowance],
+    finish_tolerance_mm: f64,
     stock_intent: &residual::Intent,
     cancel: &AtomicBool,
 ) -> StockComparison {
@@ -1138,7 +1202,7 @@ fn stock_summary(
             finishing: None,
         }
         .prepare(MaterialOptions {
-            comparison_tolerance_mm: 0.1,
+            comparison_tolerance_mm: finish_tolerance_mm.min(0.1),
             max_findings: 32,
             ..Default::default()
         })?;
@@ -1163,7 +1227,11 @@ fn stock_summary(
             stock,
             (!allowances.is_empty() || !threads.is_empty())
                 .then_some((ceiling_sha256.as_str(), &ceiling as &dyn Fn(_, _) -> _)),
-            Some(&mut |finding| stock_review.observe(stock_intent, finding)),
+            Some(&mut |finding| {
+                if finding.residual_height_mm[0] > finish_tolerance_mm {
+                    stock_review.observe(stock_intent, finding);
+                }
+            }),
             cancel,
         )
     });
@@ -1210,6 +1278,7 @@ fn stock_summary(
                     "status":if report.complete {"compared"} else {"partial"}, "removed_mm3":removed,
                     "residual":report.residual,"gouge":report.gouge,
                     "tolerance_mm":report.comparison_tolerance_mm,
+                    "finish_tolerance_mm":finish_tolerance_mm,
                     "target_sha256":report.target_sha256,
                     "authorized_chamfer_groups":allowances.len(),
                 }),

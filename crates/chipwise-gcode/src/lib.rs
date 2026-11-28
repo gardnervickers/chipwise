@@ -3,6 +3,7 @@
 pub mod check;
 pub mod compare;
 pub mod contract;
+pub mod finish_entry;
 mod geometry;
 pub mod linuxcnc;
 

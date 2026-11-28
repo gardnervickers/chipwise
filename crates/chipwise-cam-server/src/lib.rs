@@ -222,9 +222,11 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
         results
             .warnings
             .extend(posted.warnings.iter().map(|warning| labels.text(warning)));
-        results
-            .checks
-            .push(json!({"setup": setup.setup, "checks": posted.checks, "readback":readback}));
+        results.checks.push(json!({
+            "setup":setup.setup, "wcs":setup.work_offset,
+            "wcs_source":planned.job.setups[setup_index].work_offset_source,
+            "checks":posted.checks, "readback":readback,
+        }));
     }
     Ok(results)
 }

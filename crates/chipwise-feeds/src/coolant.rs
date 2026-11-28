@@ -79,6 +79,12 @@ fn profile_key(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Whether the material uses the plastics family of machining data.
+pub fn is_plastic_material(material: &str) -> bool {
+    let key = profile_key(material);
+    key == "plastics" || table().families["plastics"].names.contains(&key)
+}
+
 /// Look up starting speed and chipload factors by material profile or family ID
 /// and cutter material. Unclassified inputs keep neutral factors and carry a
 /// note so a caller can disclose the absence of a matching row.

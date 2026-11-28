@@ -93,6 +93,18 @@
       {
         "path": "patches/camlib-hole-stock-reach.patch",
         "sha256": "ae3110704faa512b505d9324817e466db3cdb7c69462f04dab64460ecf456c0a"
+      },
+      {
+        "path": "patches/camlib-bounded-finish-ramps.patch",
+        "sha256": "60dff0f5789fbbf7815c3e8715f83a36cca01daab8d2c2c1776e0dd8dc99d358"
+      },
+      {
+        "path": "patches/camlib-tab-placement.patch",
+        "sha256": "7956045c83c7cb9c66733d10162943543463df2d5ee44cd15358f41095dfaf01"
+      },
+      {
+        "path": "patches/camlib-tool-change-approach.patch",
+        "sha256": "072a947066481afb04f13108fd393f64ca0bed7fe804904442f869e9f887564d"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

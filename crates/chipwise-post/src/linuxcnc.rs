@@ -331,6 +331,16 @@ impl<'a> Post<'a> {
         for comment in &options.setup_comments {
             post.inert_comment(comment);
         }
+        if (options.comments || !options.setup_comments.is_empty())
+            && let Some(offset) = options.work_offset.or_else(|| {
+                program.events.iter().find_map(|event| match event {
+                    Event::WorkOffset { number } => WorkOffset::from_number(*number),
+                    _ => None,
+                })
+            })
+        {
+            post.inert_comment(&format!("Work offset = {}", offset.code()));
+        }
         for comment in header_comments {
             post.comment(comment);
         }
@@ -795,7 +805,18 @@ impl<'a> Post<'a> {
         let vertical = start[..2] == end[..2]
             && distance(self.position, [end[0], end[1], self.position[2]])
                 <= self.machine.tolerance_mm / 2.;
-        self.write_line(end, motion.feed_mm_min, vertical, self.machine.tolerance_mm)?;
+        let axes = if vertical {
+            "Z"
+        } else if motion.feed_mm_min.is_none()
+            && start[2] == end[2]
+            && (self.position[2] - end[2]).abs() <= self.machine.tolerance_mm / 2.
+        {
+            // Leave Z at the tool-change/retract height through the XY traverse.
+            "XY"
+        } else {
+            "XYZ"
+        };
+        self.write_line(end, motion.feed_mm_min, axes, self.machine.tolerance_mm)?;
         if motion.kind.is_rapid() && motion.feed_mm_min.is_some() {
             self.fed_clearance_lines.push(self.lines.len());
         }
@@ -806,13 +827,14 @@ impl<'a> Post<'a> {
         &mut self,
         end: Vec3,
         feed: Option<f64>,
-        vertical: bool,
+        axes: &str,
         tolerance: f64,
     ) -> Result<(), String> {
-        let (mut addresses, mut values) = if vertical {
-            (String::from("Z"), vec![end[2]])
-        } else {
-            (String::from("XYZ"), end.to_vec())
+        let mut addresses = axes.to_owned();
+        let mut values = match axes {
+            "Z" => vec![end[2]],
+            "XY" => end[..2].to_vec(),
+            _ => end.to_vec(),
         };
         let code = if let Some(feed) = feed {
             addresses.push('F');
@@ -918,7 +940,7 @@ impl<'a> Post<'a> {
         let mut stationary = true;
         for index in 1..=count as u32 {
             let end = prepared.position(f64::from(index) / count)?;
-            self.write_line(end, motion.feed_mm_min, false, rounding)?;
+            self.write_line(end, motion.feed_mm_min, "XYZ", rounding)?;
             stationary &= self.position == posted_start;
         }
         Ok(stationary)
@@ -955,16 +977,10 @@ impl<'a> Post<'a> {
             );
         }
         if self.rigid_taps > 0 {
-            warnings.push(
-                "G33.1 requires configured spindle synchronization and clearance for spindle reversal overtravel."
-                    .into(),
-            );
+            warnings.push(tapping::operator_note(TappingMode::Rigid).into());
         }
         if self.floating_taps > 0 {
-            warnings.push(
-                "G84 programs feed as spindle RPM times pitch. Use a floating or tension-compression tapping holder on a controller that supports this cycle."
-                    .into(),
-            );
+            warnings.push(tapping::operator_note(TappingMode::FloatingHolder).into());
         }
         match self.air_control {
             Some(AirControl::DigitalOutput(pin)) => {

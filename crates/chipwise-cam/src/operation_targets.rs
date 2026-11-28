@@ -25,7 +25,9 @@ pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
         "face" | "facing" => "facing",
         "roughing" | "rough3d" | "adaptive" | "pocket" | "pocket_roughing" => "roughing",
         "flat_finish" | "flatFinish" | "floor_finish" | "finish" => "flat_finish",
-        "parallel_finish" | "parallel" | "finish_3d" => "parallel_finish",
+        "parallel_finish" | "parallel" | "finish_3d" | "pencil" | "rest_finish" | "restFinish" => {
+            "parallel_finish"
+        }
         "waterline_finish" | "waterline" => "waterline_finish",
         "scallop_finish" | "scallop" => "scallop_finish",
         "wall_finish" => "wall_finish",
@@ -39,6 +41,14 @@ pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
         "slot" => "slot",
         _ => return None,
     })
+}
+
+pub(crate) fn finish_alias(kind: &str) -> Option<&'static str> {
+    match kind {
+        "pencil" => Some("pencil"),
+        "rest_finish" | "restFinish" => Some("rest"),
+        _ => None,
+    }
 }
 
 impl Job {
@@ -65,6 +75,11 @@ impl Job {
         }
         if kind == "bore" {
             overrides.entry("hole_method").or_insert(json!("bore"));
+        }
+        if let Some(strategy) = finish_alias(kind) {
+            overrides
+                .entry("finish_strategy")
+                .or_insert(json!(strategy));
         }
         let operation = Operation {
             kind: canonical.into(),
@@ -242,6 +257,13 @@ pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Val
         && missing_faces.is_empty()
         && missing_edges.is_empty()
         && missing_features.is_empty();
+    let one_surface = matches!(
+        operation
+            .overrides
+            .get("finish_strategy")
+            .and_then(Value::as_str),
+        Some("pencil" | "rest")
+    );
     let mut matches = Vec::new();
     for candidate in templates.iter().filter(|candidate| {
         let candidate_kind = candidate["kind"].as_str().unwrap_or("");
@@ -251,6 +273,7 @@ pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Val
                 ("thread", "tap") | ("tap", "thread")
             ))
             && candidate.get("refusal").is_none()
+            && (!one_surface || candidate["cross_finish"] != true && candidate["ball_rest"] != true)
     }) {
         let filter_matches = filter.is_some_and(|filter| {
             candidate["target_filter"]

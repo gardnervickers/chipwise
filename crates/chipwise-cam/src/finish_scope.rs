@@ -153,17 +153,24 @@ pub(crate) fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value,
     Ok(geometry)
 }
 
-pub(crate) fn cutter_fits(region: &PlanarRegion, radius: f64) -> Result<(), String> {
+pub(crate) fn cutter_containment(
+    region: PlanarRegion,
+    radius: f64,
+) -> Result<PlanarRegion, String> {
     let prepared = region.prepare(ConstructionOptions::default())?;
-    if prepared
+    if !prepared
         .offset(radius + region.boundary_error_mm + 0.02)?
         .region
         .components
         .is_empty()
     {
-        return Err("cutter footprint cannot fit inside the selected 3D finishing faces".into());
+        return Ok(region);
     }
-    Ok(())
+    // The selected patch bounds contact, but a ball may need to approach
+    // from the neighboring surface. Full-part clearance still applies.
+    Ok(prepared
+        .offset(-(2. * radius + 2. * region.boundary_error_mm + 0.1))?
+        .region)
 }
 
 /// Group adjacent form faces in envelopes with room for side contact with the

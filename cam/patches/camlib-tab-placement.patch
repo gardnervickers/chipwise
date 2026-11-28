@@ -1,0 +1,313 @@
+diff --git a/src/contour.rs b/src/contour.rs
+--- a/src/contour.rs
++++ b/src/contour.rs
+@@ -87,7 +87,7 @@
+     pub count: Option<u32>,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub spacing_mm: Option<f64>,
+-    /// XY positions in the work frame, within half a tab width of the part edge.
++    /// XY positions in the work frame, snapped to the nearest selected part edge.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub positions_mm: Option<Vec<crate::Point>>,
+     pub shape: TabShape,
+@@ -132,6 +132,9 @@
+     pub open_paths: usize,
+     pub omitted_open_paths: usize,
+     pub skipped_entries: usize,
++    /// Tab centers snapped to the selected part edges, in work-frame XY.
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    pub tab_centers_mm: Vec<crate::Point>,
+     pub machining_scope: &'static str,
+     pub wall_completion: &'static str,
+     pub diagnostics: Vec<String>,
+@@ -496,6 +499,7 @@
+             open_paths,
+             omitted_open_paths,
+             skipped_entries: 0,
++            tab_centers_mm: tabs.as_ref().map_or_else(Vec::new, |tabs| tabs.preview.clone()),
+             machining_scope: "selected profile band; outside stock is not cleared",
+             wall_completion: "not_certified; concave/unreachable residual stock needs independent material checks",
+             diagnostics: prepared.diagnostics,
+diff --git a/src/contour/tabs.rs b/src/contour/tabs.rs
+--- a/src/contour/tabs.rs
++++ b/src/contour/tabs.rs
+@@ -48,16 +48,17 @@
+         .iter()
+         .map(|ring| ring.strokes.iter().map(stroke_length).sum())
+         .collect();
++    let components = &source.definition().components;
++    let edges: Vec<_> = profiles
++        .loops
++        .iter()
++        .map(|ring| {
++            let component = &components[ring.component];
++            Stroke::from_boundary(ring.hole.map_or(&component.outer, |i| &component.holes[i]))
++        })
++        .collect();
++    let mut preview = Vec::new();
+     let centers = if let Some(positions) = &tabs.positions_mm {
+-        let components = &source.definition().components;
+-        let edges: Vec<_> = profiles
+-            .loops
+-            .iter()
+-            .map(|ring| {
+-                let component = &components[ring.component];
+-                Stroke::from_boundary(ring.hole.map_or(&component.outer, |i| &component.holes[i]))
+-            })
+-            .collect();
+         if positions.is_empty() || positions.len() > 1000 {
+             return Err("explicit tabs need 1..1000 XY positions".into());
+         }
+@@ -72,31 +73,12 @@
+                     i + 1
+                 ));
+             }
+-            let mut matches = edges
++            let (ring, hit) = edges
+                 .iter()
+                 .enumerate()
+-                .filter_map(|(ring, edges)| {
+-                    let hit = nearest(edges, position);
+-                    (hit.distance <= (tabs.width_mm / 2.).max(op.boundary_tolerance_mm))
+-                        .then_some((ring, hit))
+-                })
+-                .collect::<Vec<_>>();
+-            matches.sort_by(|a, b| a.1.distance.total_cmp(&b.1.distance));
+-            let Some(&(ring, hit)) = matches.first() else {
+-                return Err(format!(
+-                    "tab position {} is too far from a selected part edge",
+-                    i + 1
+-                ));
+-            };
+-            if matches
+-                .get(1)
+-                .is_some_and(|b| b.1.distance - hit.distance <= guard)
+-            {
+-                return Err(format!(
+-                    "tab position {} is ambiguous between contour loops",
+-                    i + 1
+-                ));
+-            }
++                .map(|(ring, edges)| (ring, nearest(edges, position)))
++                .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance))
++                .ok_or("no selected contour for explicit tabs")?;
+             let center = nearest(&profiles.loops[ring].strokes, hit.point);
+             if center.distance > clearance + 2. * op.boundary_tolerance_mm {
+                 return Err(format!(
+@@ -105,6 +87,7 @@
+                 ));
+             }
+             centers[ring].push(center.along.rem_euclid(lengths[ring]));
++            preview.push(hit.point);
+         }
+         for ((ring, centers), length) in profiles.loops.iter_mut().zip(&mut centers).zip(lengths) {
+             if centers.is_empty() {
+@@ -134,7 +117,7 @@
+             }
+             if centers[0] <= reserve || centers.last().unwrap() + reserve >= length {
+                 let midway = (gap_at + largest_gap / 2.).rem_euclid(length);
+-                let seam = move_seam(&mut ring.strokes, midway, guard)?;
++                let seam = move_seam(&mut ring.strokes, midway, guard.max(0.008))?;
+                 for center in centers.iter_mut() {
+                     *center = (*center - seam).rem_euclid(length);
+                 }
+@@ -149,26 +132,102 @@
+             .count();
+         centers
+     } else {
+-        lengths.into_iter().map(|length| {
+-            let n = tabs.count.map_or_else(
+-                || (length / tabs.spacing_mm.unwrap()).round().max(1.) as usize,
+-                |n| n as usize,
+-            );
+-            if length / (2. * n as f64) <= reserve {
+-                return Err(format!(
+-                    "{n} tabs of width {} (plus the tool diameter and ramps) do not fit a loop {length:.3} mm long",
+-                    tabs.width_mm,
+-                ));
+-            }
+-            Ok((0..n).map(|k| (k as f64 + 0.5) * length / n as f64).collect())
+-        }).collect::<Result<Vec<_>, String>>()?
++        let margin = (tabs.width_mm + diameter / 2.).max(reserve);
++        profiles
++            .loops
++            .iter()
++            .zip(edges)
++            .zip(lengths)
++            .map(|((ring, source), length)| {
++                let n = tabs.count.map_or_else(
++                    || (length / tabs.spacing_mm.unwrap()).round().max(1.) as usize,
++                    |n| n as usize,
++                );
++                let (centers, points) = straight_centers(&ring.strokes, n, margin, 2. * reserve)?;
++                preview.extend(points.into_iter().map(|point| nearest(&source, point).point));
++                Ok(centers)
++            })
++            .collect::<Result<Vec<_>, String>>()?
+     };
+     Ok(Some(TabPlan {
+         top,
+         half,
+         ramp,
+         centers,
++        preview,
+     }))
++}
++
++/// Distribute the requested count over usable straight stretches. Adjacent
++/// collinear strokes may be separate source edges or subdivisions of one edge.
++fn straight_centers(
++    strokes: &[Stroke],
++    count: usize,
++    margin: f64,
++    separation: f64,
++) -> Result<(Vec<f64>, Vec<Point>), String> {
++    let mut stretches: Vec<(f64, f64, [f64; 2])> = Vec::new();
++    let mut along = 0.;
++    for stroke in strokes {
++        let length = stroke_length(stroke);
++        if stroke.arc.is_none() && length > 0. {
++            let tangent = stroke.tangent(false);
++            if let Some((_, end, axis)) = stretches.last_mut()
++                && (*end - along).abs() < 1e-9
++                && (tangent[0] - axis[0]).hypot(tangent[1] - axis[1]) < 1e-6
++            {
++                *end = along + length;
++            } else {
++                stretches.push((along, along + length, tangent));
++            }
++        }
++        along += length;
++    }
++    let mut eligible: Vec<_> = stretches
++        .into_iter()
++        .filter_map(|(start, end, _)| {
++            let span = end - start - 2. * margin;
++            (span >= 0.).then_some((start + margin, span, 0_usize))
++        })
++        .collect();
++    for _ in 0..count {
++        let (_, _, placed) = eligible
++            .iter_mut()
++            .filter(|(_, span, placed)| *placed as f64 * separation <= *span)
++            .max_by(|(_, a, i), (_, b, j)| {
++                ((a + 2. * margin) / (*i + 1) as f64)
++                    .total_cmp(&((b + 2. * margin) / (*j + 1) as f64))
++            })
++            .ok_or_else(|| {
++                format!(
++                    "{count} tabs do not fit on straight profile edges with {margin:.2} mm clearance at each end. Reduce the tab count or width, use a smaller cutter, or place tabs explicitly."
++                )
++            })?;
++        *placed += 1;
++    }
++    let centers: Vec<_> = eligible
++        .into_iter()
++        .flat_map(|(start, span, n)| {
++            let spacing = (span / (n + 1) as f64).max(separation);
++            let first = start + (span - spacing * n.saturating_sub(1) as f64) / 2.;
++            (0..n).map(move |index| first + index as f64 * spacing)
++        })
++        .collect();
++    let points = centers
++        .iter()
++        .map(|&center| {
++            let mut start = 0.;
++            for stroke in strokes {
++                let length = stroke_length(stroke);
++                if center <= start + length && length > 0. {
++                    return stroke_point(stroke, (center - start) / length);
++                }
++                start += length;
++            }
++            strokes.last().expect("profile loop").b
++        })
++        .collect();
++    Ok((centers, points))
+ }
+ 
+ #[derive(Clone, Copy)]
+diff --git a/src/profiles.rs b/src/profiles.rs
+--- a/src/profiles.rs
++++ b/src/profiles.rs
+@@ -128,6 +128,7 @@
+     pub half: f64,
+     pub ramp: bool,
+     pub centers: Vec<Vec<f64>>,
++    pub preview: Vec<crate::Point>,
+ }
+ pub(crate) fn stroke_length(s: &Stroke) -> f64 {
+     match s.arc {
+@@ -202,7 +203,25 @@
+             .collect());
+     }
+     let lengths: Vec<f64> = strokes.iter().map(stroke_length).collect();
+-    let total: f64 = lengths.iter().sum();
++    let joints: Vec<_> = lengths
++        .iter()
++        .scan(0., |along, length| {
++            *along += length;
++            Some(*along)
++        })
++        .collect();
++    let total = *joints.last().ok_or("empty profile loop")?;
++    // Avoid sub-resolution arcs left between a tab lift and a line/arc junction.
++    // Keep the existing junction so the cut remains continuous through the fillet.
++    let snap = |position: f64| {
++        const JOINT_TOLERANCE_MM: f64 = 0.002;
++        let index = joints.partition_point(|&joint| joint < position - JOINT_TOLERANCE_MM);
++        joints
++            .get(index)
++            .copied()
++            .filter(|joint| *joint < total && (*joint - position).abs() <= JOINT_TOLERANCE_MM)
++            .unwrap_or(position)
++    };
+     // The base height: z, or a ramp from start_z down to z along the loop.
+     let base = |s: f64| {
+         if s >= total {
+@@ -218,7 +237,7 @@
+     if let Some((plan, centers)) = tabs {
+         let ramp = if plan.ramp { plan.top - z } else { 0. };
+         for &c in centers {
+-            let (s0, s1) = (c - plan.half, c + plan.half);
++            let (s0, s1) = (snap(c - plan.half), snap(c + plan.half));
+             raised.push((
+                 s0 - ramp,
+                 s1 + ramp,
+@@ -297,7 +316,7 @@
+         };
+         for k in 0..strokes.len() {
+             let (from, to) = (sa.max(starts[k]), sb.min(starts[k] + lengths[k]));
+-            if to <= from {
++            if to <= from + 1e-10 {
+                 continue;
+             }
+             let t0 = (from - starts[k]) / lengths[k];
+diff --git a/tests/contour.rs b/tests/contour.rs
+--- a/tests/contour.rs
++++ b/tests/contour.rs
+@@ -294,9 +294,9 @@
+         op.tabs = Some(Tabs {
+             width_mm: 2.,
+             height_mm: 3.,
+-            count: Some(4),
++            count: None,
+             spacing_mm: None,
+-            positions_mm: None,
++            positions_mm: Some(vec![[28., 20.], [20., 28.], [12., 20.], [20., 12.]]),
+             shape,
+         });
+         let mut p = plan(op).unwrap();
+@@ -392,8 +392,10 @@
+         assert!(height(20., 30.).upper_mm < 2.01);
+         assert!(height(20., 10.).upper_mm < 2.01);
+ 
+-        op.tabs.as_mut().unwrap().positions_mm = Some(vec![[20., 20.]]);
+-        assert!(plan(op.clone()).err().unwrap().contains("too far"));
++        op.tabs.as_mut().unwrap().positions_mm = Some(vec![[20., 21.]]);
++        let snapped = plan(op.clone()).unwrap().report().tab_centers_mm[0];
++        assert!((snapped[0] - 20.).abs() < 1e-6);
++        assert!((snapped[1] - 28.).abs() < 1e-6);
+         op.tabs.as_mut().unwrap().positions_mm = Some(vec![[28., 20.], [28., 20.]]);
+         assert!(plan(op).err().unwrap().contains("overlap"));
+     }

@@ -37,7 +37,9 @@ impl ReachSelection {
             let available = number(&tool, "stickout");
             let limit = cap.unwrap_or(available).min(available);
             let (stickout, plan, source) = if let Some(requested) = requested {
-                (requested, None, "job")
+                (requested, None, "override")
+            } else if tool["stickout_source"] == "override" {
+                (limit, None, if limit < available { "job" } else { "override" })
             } else if shortest {
                 let (_, _, profile) = cutting::resolve_tool(&tool)?;
                 let plan = reach_plan(&ReachRequest {
@@ -149,7 +151,7 @@ pub(crate) fn configured_values(
     material: &str,
     coolant_setting: &Value,
     offset: &Value,
-    have_job_offset: bool,
+    offset_source: &str,
 ) {
     let coolant = &coolant_setting["value"];
     values["material"] = json!(material);
@@ -161,7 +163,7 @@ pub(crate) fn configured_values(
     values["sources"]["material"] = json!("job");
     values["sources"]["coolant"] = coolant_setting["source"].clone();
     values["sources"]["tool"] = json!("auto");
-    values["sources"]["work_offset"] = json!(if have_job_offset { "job" } else { "auto" });
+    values["sources"]["work_offset"] = json!(offset_source);
     // Camlib's intent enums carry the relay states. The post maps the wet
     // state used here for air to M7 or the configured digital output.
     operation["coolant"] = if coolant == "air" {
@@ -178,6 +180,7 @@ pub(crate) fn apply_preset(
     stock_top: f64,
     no_dwell: bool,
     full_depth: bool,
+    finish_source: &str,
 ) {
     if operation["kind"] == "drilling" && no_dwell {
         operation["canned_cycle"] = json!(true);
@@ -187,7 +190,7 @@ pub(crate) fn apply_preset(
     if operation["kind"] == "thread_mill" && full_depth {
         operation["spring_passes"] = json!(0);
         values["spring_passes"] = json!(0);
-        values["sources"]["spring_passes"] = json!("job");
+        values["sources"]["spring_passes"] = json!(finish_source);
     }
     if full_depth
         && matches!(
@@ -200,7 +203,7 @@ pub(crate) fn apply_preset(
             let depth = depth.min(number(tool, "flute_length"));
             operation["stepdown_mm"] = json!(depth);
             values["stepdown_mm"] = json!(depth);
-            values["sources"]["stepdown_mm"] = json!("job");
+            values["sources"]["stepdown_mm"] = json!(finish_source);
         }
         for (key, value) in [
             ("passes", json!(1)),
@@ -208,11 +211,11 @@ pub(crate) fn apply_preset(
             ("finish_stepdown_mode", json!("full")),
         ] {
             values[key] = value;
-            values["sources"][key] = json!("job");
+            values["sources"][key] = json!(finish_source);
         }
         if operation["kind"] == "contour" {
             values["finish_passes"] = json!(1);
-            values["sources"]["finish_passes"] = json!("job");
+            values["sources"]["finish_passes"] = json!(finish_source);
         }
     }
 }

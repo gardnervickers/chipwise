@@ -44,6 +44,13 @@ pub fn job_library(job: &Job) -> Result<Value, String> {
         .map_err(|e| e.to_string())?
         .library;
     let mut tools = cam_library(raw, &user)["tools"].as_array().unwrap().clone();
+    for (tool, authored) in tools.iter_mut().zip(&job.tool_library.tools) {
+        if authored["stickout_source"] != "auto"
+            && (authored["stickout"].is_number() || authored["stickout_mm"].is_number())
+        {
+            tool["stickout_source"] = json!("override");
+        }
+    }
     if !job.tool_library.only_use_these {
         for tool in library["tools"].as_array().expect("bundled tools") {
             if !tools.iter().any(|user_tool| {

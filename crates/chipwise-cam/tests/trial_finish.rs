@@ -181,7 +181,7 @@ fn contained_parallel_finish_ramps_into_solid_stock() {
         .find(|motion| motion.operation == id && motion.curve.end()[2] < top - 1e-6)
         .expect("solid stock should be cut");
     let (start, end) = (entry.curve.start(), entry.curve.end());
-    assert_eq!(entry.kind, MoveKind::Lead, "{entry:?}");
+    assert_eq!(entry.kind, MoveKind::EntryRamp, "{entry:?}");
     assert!(start[2] > end[2] && start[..2] != end[..2], "{entry:?}");
 }
 

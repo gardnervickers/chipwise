@@ -678,7 +678,7 @@ fn strategy(op: &Op) -> String {
     if let Some(value) = p.number(P::Ra) {
         items.push(format!("Ra {} µm", compact(value)));
     }
-    if let Some(cycle) = p.text(P::Cycle) {
+    if let Some(cycle) = p.text(P::TapMode).or_else(|| p.text(P::Cycle)) {
         items.push(match cycle {
             "peck" | "G83" => format!(
                 "peck{} (G83)",
@@ -686,6 +686,8 @@ fn strategy(op: &Op) -> String {
                     .map_or_else(String::new, |v| format!(" Q{}", compact(v)))
             ),
             "rigid" | "G33.1" => "rigid (G33.1)".into(),
+            "floating" | "floating_holder" | "G84" => "floating (G84)".into(),
+            "threadMill" => "thread milling".into(),
             other => other.into(),
         });
     }

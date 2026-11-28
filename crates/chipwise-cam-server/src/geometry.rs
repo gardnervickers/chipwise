@@ -623,7 +623,7 @@ fn write_display_operation(
         |(motion, parts)| {
             let kind = match motion.kind {
                 MoveKind::Rapid | MoveKind::Shift => "rapid",
-                MoveKind::Lead | MoveKind::Link | MoveKind::Retract => "lead",
+                MoveKind::Lead | MoveKind::EntryRamp | MoveKind::Link | MoveKind::Retract => "lead",
                 MoveKind::Plunge => "plunge",
                 _ => "cut",
             };

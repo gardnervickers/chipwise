@@ -298,9 +298,13 @@ pub struct Setup {
     pub side: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixture: Option<SetupFixture>,
+    #[serde(alias = "underPart", skip_serializing_if = "Option::is_none")]
+    pub under_part: Option<UnderPart>,
     /// Empty until the planner assigns this setup an available work offset.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub work_offset: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_offset_source: Option<WorkOffsetSource>,
     pub origin: Origin,
     pub secondary_roughing: bool,
 }
@@ -311,11 +315,21 @@ impl Default for Setup {
             id: "top".into(),
             side: "top".into(),
             fixture: None,
+            under_part: None,
             work_offset: String::new(),
+            work_offset_source: None,
             origin: Origin::default(),
             secondary_roughing: false,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkOffsetSource {
+    Auto,
+    Job,
+    Override,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -335,6 +349,14 @@ pub enum Workholding {
     Vise,
     Clamps,
     Plate,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum UnderPart {
+    Spoilboard,
+    Parallels,
+    Air,
 }
 
 impl From<SetupFixture> for Workholding {
@@ -360,14 +382,17 @@ impl From<Workholding> for SetupFixture {
 }
 
 impl Setup {
+    pub fn has_work_offset_override(&self) -> bool {
+        !self.work_offset.is_empty()
+            && matches!(self.work_offset_source, None | Some(WorkOffsetSource::Override))
+    }
+
     pub(crate) fn offset_number(&self) -> Result<u8, String> {
-        [
-            "G54", "G55", "G56", "G57", "G58", "G59", "G59.1", "G59.2", "G59.3",
-        ]
-        .iter()
-        .position(|offset| *offset == self.work_offset)
-        .map(|index| index as u8 + 1)
-        .ok_or_else(|| format!("setup {}: work_offset must be G54 through G59.3", self.id))
+        WorkOffset::CODES
+            .iter()
+            .position(|offset| *offset == self.work_offset)
+            .map(|index| index as u8 + 1)
+            .ok_or_else(|| format!("setup {}: work_offset must be G54 through G59.3", self.id))
     }
 }
 
@@ -501,6 +526,8 @@ pub struct Job {
     pub setups: Vec<Setup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workholding: Option<Workholding>,
+    #[serde(alias = "underPart", skip_serializing_if = "Option::is_none")]
+    pub under_part: Option<UnderPart>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_setup_fixture: Option<SetupFixture>,
     pub fixtures: Fixtures,
@@ -534,6 +561,7 @@ impl Default for Job {
             stock: Stock::default(),
             setups: Vec::new(),
             workholding: None,
+            under_part: None,
             default_setup_fixture: None,
             fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
@@ -550,6 +578,18 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Job {
+    pub fn under_part_setting(&self, setup: Option<&Setup>) -> (Option<UnderPart>, &'static str) {
+        if let Some(support) = setup.and_then(|setup| setup.under_part) {
+            (Some(support), "setup")
+        } else if let Some(support) = self.under_part {
+            (Some(support), "job")
+        } else if self.fixtures.has_parallels() {
+            (Some(UnderPart::Parallels), "job")
+        } else {
+            (None, "auto")
+        }
+    }
+
     pub fn effective_workholding(&self, setup: Option<&Setup>) -> Workholding {
         self.workholding_setting(setup).0
     }

@@ -2,6 +2,7 @@
 use camlib::{
     limits::{Limits, LinkGuard, REGION_CLEARANCE},
     motion::{Curve, Motion, MoveKind},
+    planar::{Boolean, ConstructionOptions, PlanarRegion},
     tool::ToolAssembly,
 };
 use serde_json::{Value, json};
@@ -107,6 +108,58 @@ fn xy_box_distance(fixture: &Value, xy: [f64; 2], margin: f64) -> f64 {
         (lo - margin - xy[axis]).max(xy[axis] - hi - margin).max(0.)
     });
     dx.hypot(dy)
+}
+
+/// Check the outside cutter's swept band against supports at the cut depth.
+/// Native contour limits independently trim or refuse any obstructed path.
+pub(crate) fn profile_parallel_conflicts<'a>(
+    fixtures: &[&'a Value],
+    profile: &Value,
+    diameter: f64,
+    floor: f64,
+) -> Result<Vec<&'a str>, String> {
+    let parallels = fixtures.iter().copied().filter(|fixture| {
+        fixture["kind"] == "parallel"
+            && fixture["max"][2]
+                .as_f64()
+                .is_some_and(|top| floor <= top + verification_margin())
+    });
+    if parallels.clone().next().is_none() {
+        return Ok(Vec::new());
+    }
+    let prepare = |value: &Value| {
+        serde_json::from_value::<PlanarRegion>(value.clone())
+            .map_err(|error| error.to_string())?
+            .prepare(ConstructionOptions::default())
+    };
+    let region = prepare(&profile["region"])?;
+    let radial = profile["radial_allowance_mm"].as_f64().unwrap_or(0.);
+    let offset = radial
+        + region.summary().boundary_error_mm
+        + profile["boundary_tolerance_mm"].as_f64().unwrap_or(0.) / 2.;
+    let margin = verification_margin();
+    // The planar kernel uses negative distances to expand the part region.
+    let inner = if offset > margin {
+        Some(region.offset_prepared(-(offset - margin))?)
+    } else {
+        None
+    };
+    let outer = region.offset_prepared(-(offset + diameter + margin))?;
+    let band = outer.region().boolean_prepared(
+        inner.as_ref().map_or(&region, |offset| offset.region()),
+        Boolean::Difference,
+    )?;
+    let mut conflicts = Vec::new();
+    for fixture in parallels {
+        let footprint = prepare(&fixture["avoid"]["region"])?;
+        let hit = band.region().boolean(&footprint, Boolean::Intersection)?;
+        if hit.after_components > 0
+            && let Some(label) = fixture["label"].as_str()
+        {
+            conflicts.push(label);
+        }
+    }
+    Ok(conflicts)
 }
 
 /// Link at the normal retract above the stock except where the complete tool
@@ -222,7 +275,7 @@ pub(crate) fn filter_holes(
     let needs_pilot = matches!(operation["kind"].as_str(), Some("thread_mill" | "tapping"));
     let keepouts = scoped_fixtures
         .iter()
-        .filter(|item| item["kind"] == "keepout");
+        .filter(|item| item["kind"] == "keepout" || item["kind"] == "parallel");
     if keepouts.clone().next().is_none() && (!needs_pilot || deferred_pilots.is_empty()) {
         return Ok(Vec::new());
     }
@@ -255,8 +308,13 @@ pub(crate) fn filter_holes(
                     return None;
                 }
                 let label = fixture["label"].as_str().expect("resolved fixture label");
-                (xy_box_distance(fixture, xy, margin) <= radius + 2. * tolerance)
-                    .then(|| format!("Hole footprint intersects keep-out {label}"))
+                (xy_box_distance(fixture, xy, margin) <= radius + 2. * tolerance).then(|| {
+                    if fixture["kind"] == "parallel" {
+                        format!("Hole breakthrough lies over parallel {label}. Move the parallel or change the setup.")
+                    } else {
+                        format!("Hole footprint intersects keep-out {label}")
+                    }
+                })
             })
         });
         if let Some(reason) = reason {

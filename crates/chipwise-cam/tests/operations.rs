@@ -1,7 +1,7 @@
 mod common;
 
 use camlib::motion::{Curve, MoveKind};
-use chipwise_cam::{Job, OperationTargets, Planned, analyse_step, plan};
+use chipwise_cam::{Job, OperationTargets, Planned, Planner, analyse_step, plan};
 use chipwise_gcode::contract::{Limits, MachineConfig, Severity, Tolerances};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -553,7 +553,8 @@ fn mold_roughing_and_freeform_finish_post() {
             .all(|feature| feature["family"] != "holes"),
         "the mold's spherical recess and drafted pocket are not drillable bores"
     );
-    let planned = plan(&part, Job::default()).unwrap();
+    let mut planner = Planner::default();
+    let planned = planner.plan_preview(&part, Job::default()).unwrap();
     for kind in [
         "facing",
         "roughing",
@@ -562,7 +563,8 @@ fn mold_roughing_and_freeform_finish_post() {
         "flat_finish",
         "outside_profile",
     ] {
-        generated(&planned, kind, "top");
+        let op = operation(&planned, kind, "top");
+        assert!(matches!(op.status.as_deref(), Some("generated" | "warning")), "{op:?}");
     }
     assert!(planned.job.operations.iter().all(|operation| !matches!(
         operation.kind.as_str(),
@@ -574,7 +576,7 @@ fn mold_roughing_and_freeform_finish_post() {
         ("parallel_finish", "parallel", 0., 90.),
         ("waterline_finish", "waterline", 45., 90.),
     ] {
-        let finish = generated(&planned, kind, "top");
+        let finish = operation(&planned, kind, "top");
         assert_eq!(finish.params["finish_strategy"]["value"], strategy);
         assert_eq!(finish.params["slope_from_deg"]["value"], from);
         assert_eq!(finish.params["slope_to_deg"]["value"], to);
@@ -632,7 +634,7 @@ fn mold_roughing_and_freeform_finish_post() {
             )
             .unwrap();
         assert!(Uuid::parse_str(&id).is_ok());
-        let planned = plan(&part, job).unwrap();
+        let planned = planner.plan_preview(&part, job).unwrap();
         let chosen = planned
             .job
             .operations
@@ -655,8 +657,8 @@ fn mold_roughing_and_freeform_finish_post() {
 #[test]
 fn mold_waterline_links_nearby_levels_at_cutting_depth() {
     let part = analyse_step(MOLD).unwrap();
-    let planned = plan(&part, Job::default()).unwrap();
-    let finish = generated(&planned, "waterline_finish", "top");
+    let planned = Planner::default().plan_preview(&part, Job::default()).unwrap();
+    let finish = operation(&planned, "waterline_finish", "top");
     let setup = &planned.programs[0];
     let stock_top = planned.plan["setups"][0]["stock"]["max"][2]
         .as_f64()

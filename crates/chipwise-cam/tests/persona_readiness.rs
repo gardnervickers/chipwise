@@ -20,7 +20,7 @@ fn verified_manifold_residual_is_a_readiness_warning_with_a_repair() {
         }),
         "{warnings:?}"
     );
-    for id in ["rest", "restRough", "pencil"] {
+    for id in ["rest", "restRough"] {
         let reason = chipwise_cam::unavailable_operation_reason(id).unwrap();
         assert!(
             chipwise_cam::operation_catalog()
@@ -138,4 +138,70 @@ fn flat_bottom_drill_suggests_and_accepts_a_following_helical_cleanup() {
             .iter()
             .all(|issue| { issue["op"] != id || issue["feature"] != feature })
     );
+}
+
+#[test]
+fn adding_t38_reports_the_auto_strategy_change_and_duplicate_bore() {
+    let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
+    let mut planner = Planner::default();
+    let base = planner.plan_preview(&part, Job {
+        workholding: Some(Workholding::None),
+        setups: vec![Setup::default()],
+        ..Job::default()
+    }).unwrap();
+    let group = base.plan["setups"][0]["operations"].as_array().unwrap().iter()
+        .find(|op| op["kind"] == "holes" && op["bottom"] == "flat" && op["diameter"] == 4.2)
+        .unwrap();
+    let id = group["id"].as_str().unwrap();
+    let targets: OperationTargets = serde_json::from_value(json!({"features":group["features"]})).unwrap();
+    fn find<'a>(planned: &'a chipwise_cam::Planned, id: &str) -> &'a chipwise_cam::Operation {
+        planned.job.operations.iter().find(|op| op.id == id).unwrap()
+    }
+    let mut job = base.job.clone();
+    let drill = find(&base, id).calculated.as_ref().unwrap()["tool"].clone();
+    assert_eq!(find(&base, id).calculated.as_ref().unwrap()["operation_kind"], "drilling");
+    let drill_order = find(&base, id).order;
+    for op in &mut job.operations {
+        op.enabled = op.setup == "top" && op.order <= drill_order;
+    }
+    let library = chipwise_cam::cutting::default_library();
+    let mut mill = library["tools"].as_array().unwrap().iter()
+        .find(|tool| tool["id"] == "em6").unwrap().clone();
+    mill["id"] = json!("long-reach-4");
+    mill["number"] = json!(38);
+    mill["length_register"] = json!(38);
+    mill["diameter"] = json!(4.);
+    mill["flute_length"] = json!(30.);
+    mill["stickout"] = json!(35.);
+    job.tool_library.tools.push(mill);
+    let extra = job.add_operation("bore", "top", targets, Some(id),
+        [("tool".into(), json!("long-reach-4"))].into_iter().collect()).unwrap();
+    let mut locked = job.clone();
+    locked.operations.iter_mut().find(|op| op.id == id).unwrap()
+        .overrides.insert("tool".into(), drill.clone());
+    let locked = planner.plan_preview(&part, locked).unwrap();
+    assert_eq!(find(&locked, id).params["tool"]["source"], "override");
+    assert_eq!(find(&locked, id).calculated.as_ref().unwrap()["operation_kind"], "drilling");
+    assert_eq!(find(&locked, id).calculated.as_ref().unwrap()["tool"], drill);
+    assert!(simulate(&locked)["problems"].as_array().unwrap().iter()
+        .all(|problem| problem["kind"] != "duplicateCut"));
+    let switched = planner.plan_preview(&part, job).unwrap();
+    let op = find(&switched, id);
+    let calc = op.calculated.as_ref().unwrap();
+    assert_eq!(calc["operation_kind"], "bore");
+    assert!(calc["notes"].as_array().unwrap().iter().any(|note| {
+        let note = note.as_str().unwrap();
+        note.contains("Switched from drill to helical boring") && note.contains("T38")
+    }));
+    let report = simulate(&switched);
+    let posted = chipwise_post::lookup("linuxcnc").unwrap()
+        .post(&switched.programs[0].program, &switched.effective_post_options).unwrap();
+    assert!(posted.text.contains("T38"));
+    assert!(posted.text.lines().any(|line| line.starts_with("G2 ") || line.starts_with("G3 ")));
+    assert!(report["problems"].as_array().unwrap().iter().any(|problem| {
+        problem["kind"] == "duplicateCut"
+            && problem["severity"] == "warning"
+            && problem["op"] == extra
+            && problem["with"] == id
+    }), "{report}");
 }

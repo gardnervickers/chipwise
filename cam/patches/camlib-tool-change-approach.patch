@@ -1,0 +1,169 @@
+--- a/src/adaptive.rs
++++ b/src/adaptive.rs
+@@ -1188,7 +1188,7 @@
+                     let end = [
+                         self.position[0],
+                         self.position[1],
+-                        self.op.pocket.clearance_z_mm,
++                        self.op.pocket.clearance_z_mm.max(self.position[2]),
+                     ];
+                     self.phase = Phase::Across;
+                     if end != self.position {
+--- a/src/facing.rs
++++ b/src/facing.rs
+@@ -426,7 +426,11 @@
+             let result = match self.phase {
+                 Phase::Lift => {
+                     let m = self.emit(
+-                        [self.position[0], self.position[1], self.heights.clearance],
++                        [
++                            self.position[0],
++                            self.position[1],
++                            self.heights.clearance.max(self.position[2]),
++                        ],
+                         MoveKind::Rapid,
+                     )?;
+                     self.phase = Phase::Approach;
+--- a/src/finishing.rs
++++ b/src/finishing.rs
+@@ -1805,7 +1805,11 @@
+             let result = match self.phase {
+                 Phase::Lift => {
+                     let result = self.emit(
+-                        [self.position[0], self.position[1], self.heights.clearance],
++                        [
++                            self.position[0],
++                            self.position[1],
++                            self.heights.clearance.max(self.position[2]),
++                        ],
+                         MoveKind::Rapid,
+                     )?;
+                     self.phase = Phase::Approach;
+--- a/src/flat.rs
++++ b/src/flat.rs
+@@ -1252,7 +1252,7 @@
+                     return Ok(None);
+                 }
+                 Phase::Lift => (
+-                    [p[0], p[1], self.heights.clearance],
++                    [p[0], p[1], self.heights.clearance.max(p[2])],
+                     MoveKind::Rapid,
+                     if self.runs.is_empty() {
+                         Phase::Done
+--- a/src/holes.rs
++++ b/src/holes.rs
+@@ -612,9 +612,9 @@
+                 .iter()
+                 .filter(|m| m.1 == MoveKind::Plunge)
+                 .count();
+-            // The cycle starts at the clearance level: the first hole's event
+-            // is due before any motion when no lift is needed.
+-            if plan.core.position[2] == plan.core.clearance {
++            // Initialize the first cycle at the current clearance height.
++            // Its first rapid traverses XY there before descending to R.
++            if plan.core.position[2] >= plan.core.clearance {
+                 plan.phase = DrillPhase::Traverse;
+                 plan.start_hole();
+             }
+@@ -809,14 +809,14 @@
+                     [
+                         self.core.position[0],
+                         self.core.position[1],
+-                        self.core.clearance,
++                        self.core.clearance.max(self.core.position[2]),
+                     ],
+                     MoveKind::Rapid,
+                     self.core.feed,
+                     DrillPhase::Traverse,
+                 ),
+                 DrillPhase::Traverse => (
+-                    [c[0], c[1], self.core.clearance],
++                    [c[0], c[1], self.core.position[2]],
+                     MoveKind::Rapid,
+                     self.core.feed,
+                     DrillPhase::Approach,
+@@ -1140,7 +1140,7 @@
+                     self.core.line([
+                         self.core.position[0],
+                         self.core.position[1],
+-                        self.core.clearance,
++                        self.core.clearance.max(self.core.position[2]),
+                     ]),
+                     MoveKind::Rapid,
+                     self.core.feed,
+--- a/src/holes/ream.rs
++++ b/src/holes/ream.rs
+@@ -260,7 +260,7 @@
+         if plan.op.canned_cycle {
+             // Lead-in: up to clearance, over the first hole, down to R.
+             let (p, c, r) = (plan.core.position, plan.core.centers[0], plan.heights.feed);
+-            let clearance = plan.heights.clearance;
++            let clearance = plan.heights.clearance.max(p[2]);
+             let mut at = p;
+             for end in [
+                 [p[0], p[1], clearance],
+@@ -493,7 +493,7 @@
+             let r_plane = self.heights.feed;
+             let (curve, kind, feed, next) = match self.phase {
+                 Phase::Lift => (
+-                    self.core.line([p[0], p[1], self.heights.clearance]),
++                    self.core.line([p[0], p[1], self.heights.clearance.max(p[2])]),
+                     MoveKind::Rapid,
+                     self.core.feed,
+                     Phase::Traverse,
+--- a/src/holes/tap.rs
++++ b/src/holes/tap.rs
+@@ -258,7 +258,7 @@
+             let r_plane = self.heights.feed;
+             let (curve, kind, next) = match self.phase {
+                 Phase::Lift => (
+-                    self.core.line([p[0], p[1], self.heights.clearance]),
++                    self.core.line([p[0], p[1], self.heights.clearance.max(p[2])]),
+                     MoveKind::Rapid,
+                     Phase::Traverse,
+                 ),
+--- a/src/holes/thread.rs
++++ b/src/holes/thread.rs
+@@ -462,7 +462,11 @@
+             let (curve, kind, feed, next) = match self.phase {
+                 Phase::Lift => (
+                     self.core
+-                        .line([position[0], position[1], self.heights.clearance]),
++                        .line([
++                            position[0],
++                            position[1],
++                            self.heights.clearance.max(position[2]),
++                        ]),
+                     MoveKind::Rapid,
+                     self.core.feed,
+                     Phase::Traverse,
+--- a/src/profiles.rs
++++ b/src/profiles.rs
+@@ -642,7 +642,11 @@
+                 Phase::Lift => (
+                     Curve::Line {
+                         start: self.position,
+-                        end: [self.position[0], self.position[1], s.heights.clearance],
++                        end: [
++                            self.position[0],
++                            self.position[1],
++                            s.heights.clearance.max(self.position[2]),
++                        ],
+                     },
+                     MoveKind::Rapid,
+                     Phase::Approach,
+--- a/src/slot.rs
++++ b/src/slot.rs
+@@ -417,7 +417,11 @@
+                 0 => (
+                     Curve::Line {
+                         start: self.position,
+-                        end: [self.position[0], self.position[1], self.op.clearance_z_mm],
++                        end: [
++                            self.position[0],
++                            self.position[1],
++                            self.op.clearance_z_mm.max(self.position[2]),
++                        ],
+                     },
+                     MoveKind::Rapid,
+                     false,
