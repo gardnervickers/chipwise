@@ -193,7 +193,6 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
     );
     for kind in [
         "facing",
-        "roughing",
         "flat_finish",
         "wall_finish",
         "spot",
@@ -205,6 +204,23 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
     ] {
         generated(&baseline, kind, "top");
     }
+    let raster = operation(&baseline, "roughing", "top");
+    assert_eq!(raster.status.as_deref(), Some("warning"));
+    assert!(
+        raster.reason.as_deref().is_some_and(|reason| {
+            reason.contains("Skipped") && reason.contains("no clear plunge or checked ramp")
+        }),
+        "{:?}",
+        raster.reason
+    );
+    assert!(
+        baseline.programs[0]
+            .posted
+            .as_ref()
+            .unwrap()
+            .operation_lines
+            .contains_key(&raster.id)
+    );
     for operation in baseline
         .job
         .operations
@@ -255,6 +271,7 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
     };
     let climb_winding = winding(&baseline);
     assert!(!climb_winding.is_empty());
+    let roughing_id = operation(&baseline, "roughing", "top").id.clone();
     let mut job = baseline.job;
     job.machine_overrides.rigid_tap = Some(true);
     job.prefs.auto_chamfer = false;
@@ -319,18 +336,38 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
             .collect::<Vec<_>>(),
         order
     );
+    let roughing = operation(&variant, "roughing", "top");
+    assert_eq!(roughing.id, roughing_id);
+    assert!(
+        matches!(roughing.status.as_deref(), Some("generated" | "warning")),
+        "{:?}",
+        roughing.reason
+    );
+    if roughing.status.as_deref() == Some("warning") {
+        assert!(roughing.reason.as_deref().is_some_and(|reason| {
+            reason.contains("Skipped") && reason.contains("no clear plunge or checked ramp")
+        }));
+    }
+    assert!(
+        variant.programs[0]
+            .motions
+            .iter()
+            .any(|motion| motion.operation == roughing_id && motion.kind == MoveKind::Cut)
+    );
+    assert!(
+        variant.programs[0]
+            .posted
+            .as_ref()
+            .unwrap()
+            .operation_lines
+            .contains_key(&roughing_id)
+    );
     assert_eq!(
-        generated(&variant, "roughing", "top").params["strategy"],
+        roughing.params["strategy"],
         json!({"value":"adaptive","source":"job","valid":true})
     );
-    assert_eq!(
-        generated(&variant, "roughing", "top").params["max_engagement_pct"]["value"],
-        10.
-    );
-    assert_eq!(
-        generated(&variant, "roughing", "top").params["bottom_allowance_mm"]["value"],
-        0.2
-    );
+    assert_eq!(roughing.params["max_engagement_pct"]["value"], 10.);
+    assert_eq!(roughing.params["bottom_allowance_mm"]["value"], 0.2);
     let flat_op = generated(&variant, "flat_finish", "top");
     assert_eq!(flat_op.id, flat);
     assert_eq!(flat_op.params["stepover_mm"]["source"], "calc");
@@ -693,7 +730,7 @@ fn mold_waterline_links_nearby_levels_at_cutting_depth() {
                 lifted = false;
                 previous_cut_z = Some(end[2]);
             }
-            MoveKind::Lead if start[2] > end[2] => {
+            MoveKind::EntryRamp if start[2] > end[2] => {
                 first_ramp_z.get_or_insert(start[2]);
                 let length = motion.curve.prepare(0.00001).unwrap().length_mm();
                 ramp_length += length;

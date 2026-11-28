@@ -67,9 +67,8 @@ fn mold_roughing_stepdown_edit_plans_and_posts() {
     roughing.overrides.insert("stepdown_mm".into(), json!(1.2));
     let edited = planner.plan_preview(&part, job).unwrap();
     let roughing = edited.job.operations.iter().find(|op| op.id == id).unwrap();
-    assert_eq!(
-        roughing.status.as_deref(),
-        Some("generated"),
+    assert!(
+        matches!(roughing.status.as_deref(), Some("generated" | "warning")),
         "{:?}",
         roughing.reason
     );
@@ -79,18 +78,34 @@ fn mold_roughing_stepdown_edit_plans_and_posts() {
         .iter()
         .find(|program| program.setup == roughing.setup)
         .unwrap();
+    let tool_id = roughing.params["tool"]["value"].as_str().unwrap();
+    let library = chipwise_cam::effective_tool_library(&edited.job).unwrap();
+    let diameter = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == tool_id)
+        .unwrap()["diameter"]
+        .as_f64()
+        .unwrap();
+    let mut consecutive = 0;
     let linear_ramps: Vec<_> = program
         .motions
         .iter()
         .filter_map(|motion| {
-            if motion.operation != id || motion.kind != MoveKind::Lead {
+            if motion.operation != id || motion.kind != MoveKind::EntryRamp {
+                consecutive = 0;
                 return None;
             }
+            consecutive += 1;
+            assert!(consecutive <= 24);
             let Curve::Line { start, end } = motion.curve else {
                 return None;
             };
             let depth = start[2] - end[2];
-            (depth > 1e-6).then_some(depth / (end[0] - start[0]).hypot(end[1] - start[1]))
+            let length = (end[0] - start[0]).hypot(end[1] - start[1]);
+            assert!(length >= diameter, "{motion:?}");
+            (depth > 1e-6).then_some(depth / length)
         })
         .collect();
     assert!(!linear_ramps.is_empty());
@@ -110,6 +125,7 @@ fn mold_roughing_stepdown_edit_plans_and_posts() {
     let posted = post
         .post(&program.program, &edited.effective_post_options)
         .unwrap();
+    assert!(posted.operation_lines.contains_key(&roughing.id));
     assert!(posted.checks.verified_segments > 0);
     assert_acceptance(&edited, &program.setup, &posted.text, "mold", "low-hp");
 }
@@ -131,8 +147,8 @@ fn delrin_small_ball_rest_and_scallop_post_bounded_entries() {
     ball["flute_length"] = json!(15.);
     ball["stickout"] = json!(20.);
     job.tool_library.tools.push(ball);
-    let geometry = chipwise_cam::plan::plan(&part.analysis, Some(&part.mesh), &Default::default())
-        .unwrap();
+    let geometry =
+        chipwise_cam::plan::plan(&part.analysis, Some(&part.mesh), &Default::default()).unwrap();
     let setup = &geometry["setups"][0];
     let initial_ops = setup["operations"].as_array().unwrap();
     let cross = initial_ops
@@ -141,10 +157,8 @@ fn delrin_small_ball_rest_and_scallop_post_bounded_entries() {
         .unwrap();
     let target = cross["blend_transitions"][0]["targets"].clone();
     let setup_id = setup["id"].as_str().unwrap();
-    job.setups.push(
-        serde_json::from_value(json!({"id":setup_id, "side":setup["side"]}))
-            .unwrap(),
-    );
+    job.setups
+        .push(serde_json::from_value(json!({"id":setup_id, "side":setup["side"]})).unwrap());
     let scallop_id = job
         .add_operation(
             "scallop",
@@ -177,21 +191,46 @@ fn delrin_small_ball_rest_and_scallop_post_bounded_entries() {
         .post(&program.program, &planned.effective_post_options)
         .unwrap();
     assert!(posted.operation_lines[rest_id] < posted.operation_lines[&scallop_id]);
+    if let Some(path) = std::env::var_os("CHIPWISE_MOLD_NGC") {
+        fs::write(path, &posted.text).unwrap();
+        for op in planned.job.operations.iter().filter(|op| op.enabled) {
+            eprintln!(
+                "{} {:?}: {}",
+                op.name,
+                op.status,
+                op.reason.as_deref().unwrap_or("")
+            );
+        }
+    }
     let verdict = assert_acceptance(&planned, setup_id, &posted.text, "mold", "material-delrin");
     eprintln!("material-delrin acceptance: {verdict}");
-    let report = simulate(&planned);
+    let stock_report = simulate(&planned);
+    let invalid_ramp = |code: &str| code.starts_with("finish_ramp_");
+    let stock_issues: Vec<_> = stock_report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| issue["what"].as_str().is_some_and(invalid_ramp))
+        .collect();
+    assert!(stock_issues.is_empty(), "{stock_issues:#?}");
+    let verification = chipwise_cam::verification::ProgramVerification::new(
+        program,
+        &posted,
+        &planned.effective_post_options,
+        None,
+    )
+    .unwrap()
+    .verify(&posted.text);
     assert!(
-        report["problems"].as_array().unwrap().iter().all(|issue| {
-            issue["op"] != rest_id && issue["op"] != scallop_id
-                || !issue["what"]
-                    .as_str()
-                    .is_some_and(|code| code.starts_with("finish_ramp_"))
-        }),
-        "{}",
-        report["problems"]
+        verification
+            .findings
+            .iter()
+            .flatten()
+            .all(|finding| !invalid_ramp(&finding.code)),
+        "{:?}",
+        verification.findings
     );
-    let decoded = chipwise_gcode::linuxcnc::interpret(&posted.text, &Default::default());
-    let mut entry_ratios = Vec::new();
+
     for id in [rest_id, &scallop_id] {
         let op = planned
             .job
@@ -203,20 +242,6 @@ fn delrin_small_ball_rest_and_scallop_post_bounded_entries() {
         assert_eq!(calculated["tool"], "delrin-ball-3");
         assert_eq!(calculated["passes"], 1);
         assert_eq!(calculated["spring_passes"], 0);
-        let planned_entry_feed = calculated["plunge_mm_min"].as_f64().unwrap();
-        let begin = posted.operation_lines[id];
-        let end = posted
-            .operation_lines
-            .values()
-            .copied()
-            .filter(|line| *line > begin)
-            .min()
-            .unwrap_or(usize::MAX);
-        let feed_moves: Vec<_> = decoded
-            .segments
-            .iter()
-            .filter(|seg| seg.line > begin && seg.line < end && seg.is_feed())
-            .collect();
         assert!(
             program
                 .motions
@@ -225,35 +250,134 @@ fn delrin_small_ball_rest_and_scallop_post_bounded_entries() {
             "{id}: {:?}",
             op.reason
         );
-        let entry_moves = feed_moves
+    }
+
+    use chipwise_gcode::finish_entry::{
+        FeedRole, FinishFeed, MAX_RAMP_ANGLE_DEG, MAX_RAMP_STROKES,
+    };
+    use std::collections::BTreeSet;
+    let catalog = chipwise_cam::effective_tool_library(&planned.job).unwrap();
+    let tools = catalog["tools"].as_array().unwrap();
+    let segments = &verification.program.segments;
+    let tolerance = program.program.machine.tolerance_mm;
+    let stock_top = planned.plan["setups"][0]["stock"]["max"][2]
+        .as_f64()
+        .unwrap();
+    let mut entry_ratios = Vec::new();
+    let mut posted_names = Vec::new();
+    for range in &program.operations {
+        let op = planned
+            .job
+            .operations
             .iter()
-            .filter(|seg| {
-                seg.feed_mm_min
-                    .is_some_and(|rate| (rate - planned_entry_feed).abs() < 0.51)
-            })
-            .count();
-        let ramps = program.motions.iter().filter(|motion| {
-            motion.operation == id && motion.kind == MoveKind::EntryRamp
-        }).count();
-        eprintln!("{id}: {entry_moves}/{} feed blocks at plunge feed, {ramps} ramp strokes", feed_moves.len());
-        entry_ratios.push((id, entry_moves, feed_moves.len()));
-        for motion in program
-            .motions
-            .iter()
-            .filter(|motion| motion.operation == id && motion.kind == MoveKind::EntryRamp)
-        {
-            let start = motion.curve.start();
-            let end = motion.curve.end();
-            let distance = (end[0] - start[0]).hypot(end[1] - start[1]);
+            .find(|op| op.id == range.id)
+            .unwrap();
+        posted_names.push(op.name.as_str());
+        let mut total = BTreeSet::new();
+        let mut at_entry_feed = BTreeSet::new();
+        let mut consecutive = 0;
+        let mut open_descent = false;
+        for index in range.start as usize..range.end as usize {
+            let motion = &program.motions[index];
+            let cutter = tools.iter().find(|tool| tool["id"] == motion.tool).unwrap();
+            let diameter = cutter["diameter"].as_f64().unwrap();
+            let rates = op
+                .regions
+                .iter()
+                .filter(|region| region.tool.as_deref() == Some(motion.tool.as_str()))
+                .filter_map(|region| region.plunge_mm_min)
+                .chain(op.params["plunge"]["value"].as_f64());
+            let lines = &posted.motion_lines[index];
+            let begin = segments.partition_point(|segment| segment.line < lines.first);
+            let end =
+                begin + segments[begin..].partition_point(|segment| segment.line <= lines.last);
+            if [rest_id, scallop_id.as_str()].contains(&op.id.as_str())
+                && !matches!(motion.kind, MoveKind::Cut | MoveKind::Plunge)
+                && motion.feed_mm_min.is_some()
+                && let Curve::Line { start, end } = motion.curve
+                && start[..2] == end[..2]
+                && end[2] < start[2]
+                && end[2] < stock_top
+            {
+                assert_eq!(
+                    motion.kind,
+                    MoveKind::Rapid,
+                    "unproven axial entry: {motion:?}"
+                );
+                open_descent = true;
+            }
+            for segment in &segments[begin..end] {
+                if !segment.is_feed() {
+                    consecutive = 0;
+                    continue;
+                }
+                total.insert(segment.line);
+                let at_entry = matches!(motion.kind, MoveKind::EntryRamp | MoveKind::Plunge)
+                    || segment.feed_mm_min.is_some_and(|feed| {
+                        rates.clone().any(|plunge| (plunge - feed).abs() < 0.51)
+                    });
+                if at_entry {
+                    at_entry_feed.insert(segment.line);
+                }
+                let feed = FinishFeed::readback([segment], FeedRole::Ramp).unwrap();
+                if at_entry
+                    && segment.end_machine[2] < segment.start_machine[2]
+                    && feed.xy_mm > 1e-9
+                {
+                    consecutive += 1;
+                    assert!(
+                        feed.xy_mm + tolerance >= diameter
+                            && feed.z_mm
+                                <= feed.xy_mm * MAX_RAMP_ANGLE_DEG.to_radians().tan() + tolerance
+                            && consecutive <= MAX_RAMP_STROKES,
+                        "{} line {}: XY {:.4}, dZ {:.4}, diameter {diameter}, consecutive {consecutive}",
+                        op.name,
+                        segment.line,
+                        feed.xy_mm,
+                        feed.z_mm,
+                    );
+                } else {
+                    consecutive = 0;
+                }
+            }
+        }
+        if open_descent {
             assert!(
-                distance >= 3.
-                    && (end[2] - start[2]).abs() <= distance * 3_f64.to_radians().tan() + 1e-8,
-                "{motion:?}"
+                op.reason.as_deref().is_some_and(
+                    |note| note.contains("Stock simulation verified open vertical approaches")
+                ),
+                "{}: {:?}",
+                op.name,
+                op.reason
             );
         }
+        if !total.is_empty() {
+            entry_ratios.push((op.name.as_str(), at_entry_feed.len(), total.len()));
+        }
     }
+    for expected in [
+        "Face stock",
+        "Rough stock",
+        "Finish top face",
+        "Finish floor Z-5",
+        "Finish floor Z-11",
+        "Parallel surface finish",
+        "Waterline",
+        "Finish floor Z-13",
+        "Cross finish surface",
+        "Rest finish shallow contours",
+        "Scallop surface finish",
+    ] {
+        assert!(
+            posted_names.iter().any(|name| name.starts_with(expected)),
+            "missing {expected}: {posted_names:?}"
+        );
+    }
+    eprintln!("entry block counts (operation, plunge, total): {entry_ratios:?}");
     assert!(
-        entry_ratios.iter().all(|&(_, entry, total)| entry * 10 < total),
+        entry_ratios
+            .iter()
+            .all(|&(_, entry, total)| entry * 10 < total),
         "entry block counts (operation, plunge, total): {entry_ratios:?}"
     );
 }

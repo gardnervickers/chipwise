@@ -87,8 +87,18 @@ fn mold_floor_uses_large_flat_tool_and_local_rest_cleanup() {
     };
     assert_eq!(main.tool.as_deref(), Some("em12"));
     assert_eq!(main.status, "generated", "{main:?}");
-    assert_eq!(main.reason, None, "the floor perimeter must have a checked entry");
-    assert_eq!(rest.status, "generated", "{rest:?}");
+    assert!(
+        main.reason
+            .as_deref()
+            .is_some_and(|note| note.contains("Stock simulation verified open vertical approaches")),
+        "the floor perimeter must have a checked entry: {main:?}"
+    );
+    assert!(matches!(rest.status.as_str(), "generated" | "warning"), "{rest:?}");
+    if rest.status == "warning" {
+        assert!(rest.reason.as_deref().is_some_and(|note| {
+            note.contains("paths with no clear plunge or checked ramp")
+        }), "{rest:?}");
+    }
     assert_ne!(main.tool, rest.tool);
     assert!((6. ..=8.4).contains(&main.params["stepover_mm"]["value"].as_f64().unwrap()));
     let mut lengths = [0.; 2];

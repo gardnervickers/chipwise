@@ -89,7 +89,7 @@ fn bull_nose_finish_follows_an_analytic_valley() {
 }
 
 #[test]
-fn standalone_floor_finish_ramps_into_solid_stock() {
+fn standalone_floor_finish_enters_solid_stock_safely() {
     let part = analyse_step(CUBE).unwrap();
     let baseline = plan(&part, Job::default()).unwrap();
     let mut job = baseline.job;
@@ -110,9 +110,8 @@ fn standalone_floor_finish_ramps_into_solid_stock() {
         .find(|op| op["id"] == id)
         .unwrap();
     assert_eq!(outcome["status"], "generated", "{outcome}");
-    let stock_top = planned.plan["setups"][0]["stock"]["max"][2]
-        .as_f64()
-        .unwrap();
+    let stock = &planned.plan["setups"][0]["stock"];
+    let stock_top = stock["max"][2].as_f64().unwrap();
     let floor = planned.plan["setups"][0]["part_bounds"]["max"][2]
         .as_f64()
         .unwrap();
@@ -126,13 +125,27 @@ fn standalone_floor_finish_ramps_into_solid_stock() {
         .find(|motion| motion.operation == id && motion.curve.end()[2] < stock_top - 1e-6)
         .expect("solid stock should be cut");
     let (start, end) = (motion.curve.start(), motion.curve.end());
-    let run = (end[0] - start[0]).hypot(end[1] - start[1]);
-    assert_eq!(motion.kind, MoveKind::Lead, "{motion:?}");
-    assert!(run > 0.01 && start[2] > end[2], "{motion:?}");
-    assert!(
-        (start[2] - end[2]) / run <= 3_f64.to_radians().tan() + 1e-8,
-        "{motion:?}"
-    );
+    assert!(start[2] > end[2], "{motion:?}");
+    match motion.kind {
+        MoveKind::Rapid => {
+            assert_eq!(start[..2], end[..2]);
+            let offset = |axis: usize| {
+                let min = stock["min"][axis].as_f64().unwrap();
+                let max = stock["max"][axis].as_f64().unwrap();
+                (min - end[axis]).max(end[axis] - max).max(0.)
+            };
+            assert!(offset(0).hypot(offset(1)) >= 6., "{motion:?}");
+        }
+        MoveKind::EntryRamp => {
+            let run = (end[0] - start[0]).hypot(end[1] - start[1]);
+            assert!(run >= 12., "{motion:?}");
+            assert!(
+                (start[2] - end[2]) / run <= 3_f64.to_radians().tan() + 1e-8,
+                "{motion:?}"
+            );
+        }
+        _ => panic!("expected a checked outside entry or bounded ramp: {motion:?}"),
+    }
 }
 
 #[test]
