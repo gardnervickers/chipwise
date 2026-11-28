@@ -68,7 +68,7 @@ pub fn libraries() -> &'static Value {
                 "travelZ":motion["travel_mm"][2],
                 "toolSlots":machine["tool_changer"]["capacity"],
                 "toolChangeSeconds":machine["tool_changer"]["tool_change_time_s"],
-                "coolant":machine["coolant"], "rigidTap":false})
+                "coolant":machine["coolant"], "rigidTap":machine["rigid_tapping"]})
             })
             .collect::<Vec<_>>();
         let tools = rows(&catalog["tool_library"]["tools"])
@@ -204,6 +204,7 @@ pub(crate) fn snapshot(
             let workholding = workholding_setting["value"].as_str().expect("workholding mode");
             let fixture = if workholding == "clamps" { "clamp" } else { workholding };
             let mut time = 0.;
+            let mut tool_change_time = 0.;
             let ops: Vec<Value> = draft
                 .ordered_operations(&setup.id)
                 .into_iter()
@@ -212,6 +213,7 @@ pub(crate) fn snapshot(
                     let motion = motion_summary.get(op.id.as_str());
                     let seconds = motion.map_or(0., OperationMotionSummary::seconds);
                     time += seconds;
+                    tool_change_time += motion.map_or(0., |motion| motion.tool_change);
                     let outcome = planned
                         .and_then(|plan| {
                             plan.operation_outcomes
@@ -267,7 +269,7 @@ pub(crate) fn snapshot(
                 format!("{} ({workholding})", title(&setup.side))
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
-                "fixture":fixture, "time":time.round(), "ops":ops,
+                "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "workholding":workholding_setting});
             if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
                 context.add_snapshot_fields(&mut view);
@@ -793,11 +795,20 @@ fn operation_view(
             "params":client_params(&region.params)})
         })
         .collect::<Vec<_>>();
+    let operation_tools = op
+        .tool_ids
+        .iter()
+        .map(|id| {
+            let tool = tool_entry(&draft.engine, id);
+            json!({"toolId":id,"toolDescription":tool.map(tool_description),
+                "toolNumber":tool.and_then(|tool| tool["number"].as_u64())})
+        })
+        .collect::<Vec<_>>();
     json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
-        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time.round(),
+        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
         "targets":targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
-        "regions":regions, "skippedFeatures":skipped_features})
+        "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features})
 }
 
 fn missing_tool(reason: &str) -> bool {
@@ -1155,7 +1166,7 @@ pub(crate) fn operation_motion_summary(
                             .and_then(|tool| tool["diameter"].as_f64())
                     });
                 if let Some(diameter) = *diameter {
-                    summary.arc_feed.record(motion, &curve, diameter);
+                    summary.arc_feed.record(motion, &curve, diameter, tolerance);
                 }
             }
             if let Some(feed) = motion.feed_mm_min.or(rapid).filter(|f| *f > 0.) {

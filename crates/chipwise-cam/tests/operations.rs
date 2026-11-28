@@ -1,3 +1,5 @@
+mod common;
+
 use camlib::motion::{Curve, MoveKind};
 use chipwise_cam::{Job, OperationTargets, Planned, analyse_step, plan};
 use chipwise_gcode::contract::{Limits, MachineConfig, Severity, Tolerances};
@@ -161,6 +163,14 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
         .collect::<std::collections::BTreeSet<_>>();
     assert!(region_tools.len() > 1);
     assert!(auto[0].calculated.as_ref().unwrap().get("tool").is_none());
+    let hole_edge_labels = baseline.plan["setups"][0]["hole_edge_labels"]
+        .as_object()
+        .expect("setup-local hole edge labels");
+    assert!(hole_edge_labels.values().any(|label| {
+        label.as_str().is_some_and(|name| {
+            name.starts_with("Hole Ø") && name.contains("counterbore floor edge @Z")
+        })
+    }));
     let job_json = serde_json::to_value(&baseline.job).unwrap();
     assert!(
         job_json["operations"]
@@ -390,6 +400,21 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
         "{:?}",
         variant.export.blocking_reasons
     );
+    let simulation = chipwise_cam::simulate(&variant);
+    assert!(
+        simulation["setups"][0]["leftover"]["authorized_chamfer_groups"]
+            .as_u64()
+            .is_some_and(|count| count > 0)
+    );
+    assert!(
+        simulation["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["kind"] != "gouge"),
+        "{}",
+        simulation["problems"]
+    );
     assert!(
         variant
             .operation_outcomes
@@ -415,9 +440,85 @@ fn bracket_finish_patterns_tabs_chamfers_and_adaptive_post() {
 }
 
 #[test]
+fn picked_counterbore_floor_chamfer_is_checked_against_the_edge_break() {
+    let part = analyse_step(BRACKET).unwrap();
+    let baseline = plan(&part, Job::default()).unwrap();
+    let (edge, name) = baseline.plan["setups"][0]["hole_edge_labels"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find_map(|(id, name)| {
+            name.as_str()
+                .filter(|name| name.contains("counterbore floor edge @Z"))
+                .map(|name| (id, name))
+        })
+        .expect("counterbore floor lip");
+    let z = name.rsplit_once('@').unwrap().1[1..]
+        .parse::<f64>()
+        .unwrap();
+    let mut job = baseline.job;
+    job.prefs.auto_chamfer = false;
+    let id = job
+        .add_operation(
+            "edge_chamfer",
+            "top",
+            OperationTargets {
+                edges: vec![edge.clone()],
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"width_mm":0.5,"angle_deg":45})).unwrap(),
+        )
+        .unwrap();
+    let checked = plan(&part, job.clone()).unwrap();
+    assert!(
+        checked.programs[0].motions.iter().any(|motion| {
+            motion.operation == id
+                && motion.kind == MoveKind::Cut
+                && matches!(motion.curve, Curve::Arc { .. })
+                && (motion.curve.end()[2] - (z - 1.)).abs() < 1e-6
+        }),
+        "{:?}",
+        checked.export.blocking_reasons
+    );
+    let verified = chipwise_cam::simulate(&checked);
+    assert_eq!(
+        verified["setups"][0]["leftover"]["authorized_chamfer_groups"],
+        1
+    );
+    let gcode = posted(&checked, "bracket", &["chamfers"]);
+    assert!(gcode[0].lines().any(|line| line == "T36"));
+    assert!(gcode[0].contains("G43 H36"));
+
+    // The large cutter may fit other rims but cannot clear this counterbore.
+    job.operations
+        .iter_mut()
+        .find(|op| op.id == id)
+        .unwrap()
+        .overrides
+        .insert("tool".into(), json!("cm10"));
+    let refused = plan(&part, job).unwrap();
+    let reason = refused
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap()["reason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains(&format!("Chamfer edge IDs {edge}")),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("the shank does not fit the counterbore opening"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn manifold_pockets_islands_and_holes_post_on_both_sides() {
     let part = analyse_step(MANIFOLD).unwrap();
-    let planned = plan(&part, Job::default()).unwrap();
+    let planned = plan(&part, common::with_manifold_cutter(Job::default())).unwrap();
     for kind in [
         "facing",
         "roughing",

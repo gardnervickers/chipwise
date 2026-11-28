@@ -39,6 +39,7 @@ pub struct OperationPreferences {
     pub cut_direction: Option<String>,
     pub auto_chamfer: bool,
     pub plastic_finish: Option<bool>,
+    pub keep_operation_order: bool,
 }
 
 impl OperationPreferences {

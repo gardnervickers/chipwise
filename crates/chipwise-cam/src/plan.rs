@@ -204,6 +204,21 @@ pub fn setup_coordinates(
         },
     })
 }
+pub(crate) fn stock_bounds(stock: Bounds, setup: &Value, to_model: bool) -> Option<Bounds> {
+    let origin = serde_json::from_value::<V3>(setup["origin_model"].clone()).ok()?;
+    let rotation = serde_json::from_value::<Rows>(setup["rotation"].clone()).ok()?;
+    let (min, max) = bounds(&box_corners(stock.min, stock.max).map(|point| {
+        if to_model {
+            std::array::from_fn(|axis| {
+                origin[axis] + (0..3).map(|i| rotation[i][axis] * point[i]).sum::<f64>()
+            })
+        } else {
+            rotate(&rotation, std::array::from_fn(|axis| point[axis] - origin[axis]))
+        }
+    }));
+    Some(Bounds { min, max })
+}
+
 fn bounds(points: &[V3]) -> (V3, V3) {
     let mut lo = points[0];
     let mut hi = points[0];
@@ -2350,6 +2365,14 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
             setup.insert("opposite_profile".into(), json!(true));
         }
         frame.describe(&mut setup);
+        let edge_labels = ops
+            .iter()
+            .filter_map(|op| op["edge_labels"].as_object())
+            .flat_map(|labels| labels.iter().map(|(id, label)| (id.clone(), label.clone())))
+            .collect::<Map<_, _>>();
+        if !edge_labels.is_empty() {
+            setup.insert("hole_edge_labels".into(), Value::Object(edge_labels));
+        }
         setup.insert("operations".into(), json!(ops));
         setups.push(Value::Object(setup));
     }

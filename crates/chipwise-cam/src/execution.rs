@@ -110,6 +110,7 @@ pub(crate) fn run(
     let mut allowances = Vec::new();
     let mut stock_intent = residual::Intent::new(setup, evidence.calculated);
     let mut verified_rough_floor: Option<f64> = None;
+    let mut faced_stock_top = None;
     let mut header = evidence::Header::new(evidence, &manifest);
 
     let native_operations = job.manifest["operations"]
@@ -127,6 +128,18 @@ pub(crate) fn run(
             .into_iter()
             .flatten()
             .find(|op| op["id"] == op_id);
+        if index >= restored
+            && let Some(top) = evidence.calculated.get(operation.id())
+                .and_then(|details| details["precedingFacingTop"].as_f64())
+            && producer.stock()?.cells().iter().any(|cell| {
+                cell.upper_mm > top + 16. * manifest.sweep.tolerance_mm
+            })
+        {
+            outcomes.push((operation.id().into(), ("refused", Some(format!(
+                "This cut was planned after facing the blank to Z {top:.3} mm. Complete the preceding facing pass before cutting at this tool reach."
+            )))));
+            continue;
+        }
         let needs_roughing = design.is_some_and(|op| op["needs_roughing"] == true);
         if needs_roughing
             && let Operation::Contour(contour) = operation
@@ -255,6 +268,15 @@ pub(crate) fn run(
                     verified_rough_floor = Some(roughing.floor_z_mm);
                 }
                 if !attempt.uncertain {
+                    if problems.is_empty() && matches!(operation, Operation::Facing(_)) {
+                        let top = producer
+                            .stock()?
+                            .cells()
+                            .iter()
+                            .map(|cell| cell.upper_mm)
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        faced_stock_top = Some(top);
+                    }
                     stock_intent.checked_operation(
                         operation,
                         design,
@@ -397,7 +419,21 @@ pub(crate) fn run(
                     }
                 }
                 problems.extend(attempt.problems);
-                let reason = if op_id == operation.id() {
+                let chamfer_edges = design
+                    .filter(|op| op["kind"] == "edge_chamfer")
+                    .map(|op| {
+                        operation.id()
+                            .strip_prefix(op_id)
+                            .and_then(|suffix| suffix.strip_prefix('-'))
+                            .and_then(|index| index.parse::<usize>().ok())
+                            .and_then(|index| op["regions"].get(index))
+                            .unwrap_or(op)
+                    })
+                    .map(crate::operation_chamfer::edge_ids)
+                    .filter(|ids| !ids.is_empty());
+                let reason = if let Some(edges) = chamfer_edges {
+                    format!("Chamfer edge IDs {edges}: {}", detail(&reason))
+                } else if op_id == operation.id() {
                     detail(&reason)
                 } else {
                     let region = operation.id().rsplit('-').next().unwrap_or("");
@@ -432,7 +468,7 @@ pub(crate) fn run(
         }
     }
     let timeline = Arc::new(timeline);
-    let simulation = Simulation::new(
+    let mut simulation = Simulation::new(
         setup,
         Stock::from_snapshot(producer.stock()?.snapshot())?,
         surface,
@@ -442,6 +478,7 @@ pub(crate) fn run(
         allowances,
         stock_intent,
     );
+    simulation.faced_stock_top = faced_stock_top;
     let program = (!motions.is_empty()).then(|| SetupProgram {
         setup: job.setup.clone(),
         work_offset,
@@ -453,6 +490,7 @@ pub(crate) fn run(
             machine: job.machine.clone(),
             header_comments: header.comments(),
             events,
+            operation_names: Default::default(),
             operations,
             tool_comments: job.tool_comments.clone(),
             notes: job.program_notes.clone(),
@@ -920,6 +958,7 @@ pub(crate) struct Simulation {
     stock_intent: residual::Intent,
     pub(crate) frame: Option<residual::Frame>,
     pub(crate) checked_stock: bool,
+    faced_stock_top: Option<f64>,
 }
 
 struct SimulationInput {
@@ -961,11 +1000,40 @@ impl Simulation {
             stock,
             stock_intent,
             checked_stock,
+            faced_stock_top: None,
         }
     }
 
     pub(crate) fn preview(&self) -> Value {
         json!({"setup":self.setup, "stock":sample_stock(&self.stock)})
+    }
+
+    pub(crate) fn remaining_stock(&self) -> Option<crate::Bounds> {
+        let spec = self.stock.spec();
+        if !self.checked_stock {
+            // Later refused or unresolved operations cannot invalidate a
+            // verified facing pass. Carry only that proven reduction.
+            let mut max = spec.max_mm;
+            max[2] = self.faced_stock_top?;
+            return Some(crate::Bounds { min: spec.min_mm, max });
+        }
+        let [dx, dy] = self.stock.cell_widths_mm();
+        let [nx, _] = self.stock.dimensions();
+        let mut lo = [f64::INFINITY, f64::INFINITY, spec.min_mm[2]];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for (index, cell) in self.stock.cells().iter().enumerate() {
+            if cell.upper_mm <= spec.min_mm[2] + 1e-6 {
+                continue;
+            }
+            let x = (index % nx) as f64;
+            let y = (index / nx) as f64;
+            lo[0] = lo[0].min(spec.min_mm[0] + x * dx);
+            lo[1] = lo[1].min(spec.min_mm[1] + y * dy);
+            hi[0] = hi[0].max(spec.min_mm[0] + (x + 1.) * dx);
+            hi[1] = hi[1].max(spec.min_mm[1] + (y + 1.) * dy);
+            hi[2] = hi[2].max(cell.upper_mm);
+        }
+        hi[2].is_finite().then_some(crate::Bounds { min: lo, max: hi })
     }
 
     pub(crate) fn report(&self, opposite: &[OppositeStock<'_>]) -> Value {

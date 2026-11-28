@@ -1,0 +1,192 @@
+--- a/src/entry.rs
++++ b/src/entry.rs
+@@ -1,4 +1,4 @@
+-//! Fitted helical entries and checked routes through existing pocket guides.
++//! Fitted ramps and checked routes through existing pocket guides.
+ use crate::{
+     Point,
+     motion::{Curve, MoveKind, Plane, Vec3},
+@@ -170,6 +170,7 @@
+     pub attachment: usize,
+     pub max_turns: usize,
+     pub stock_edge: bool,
++    pub ramp_end: Option<Point>,
+ }
+ pub(crate) struct EntryFit {
+     pub locations: Vec<EntryLocation>,
+@@ -228,6 +229,7 @@
+     pub max_depth: f64,
+     pub starting_work: usize,
+     pub policy: EntryPolicy,
++    pub allow_roughing_ramp: bool,
+ }
+ pub(crate) fn fit_entries(
+     pocket: &PocketPlan,
+@@ -243,6 +245,7 @@
+         max_depth,
+         starting_work,
+         policy,
++        allow_roughing_ramp,
+     } = options;
+     let mut chosen = vec![None; tours.len()];
+     let mut work = starting_work;
+@@ -373,6 +376,7 @@
+                                 attachment,
+                                 max_turns,
+                                 stock_edge,
++                                ramp_end: None,
+                             });
+                             break 'candidate;
+                         }
+@@ -381,7 +385,51 @@
+             }
+         }
+     }
+-    let locations=chosen.into_iter().enumerate().map(|(i,c)|c.ok_or_else(||format!("no source-admitted entry/route for component {i}; choose a smaller radius or another entry strategy"))).collect::<Result<_,_>>()?;
++    if allow_roughing_ramp && policy == EntryPolicy::StockEdgeOrHelix && h.radius_mm.is_none() {
++        for (location, tour) in chosen.iter_mut().zip(tours) {
++            if location.is_some() {
++                continue;
++            }
++            // A thin band may admit the cutter along an approved guide with
++            // no room to orbit. Descend on that same segment; its full
++            // swept disk already clears the retained body at the final Z.
++            let mut longest = None;
++            for (attachment, guide) in tour.iter().enumerate() {
++                if cancel.is_cancelled() {
++                    return Err("linear entry fit cancelled".into());
++                }
++                let length = dist(guide.stroke.a, guide.stroke.b);
++                if guide.stroke.arc.is_none()
++                    && length > 64. * pocket.operation_tolerance()
++                    && longest.is_none_or(|(previous, _)| length > previous)
++                {
++                    longest = Some((length, attachment));
++                }
++            }
++            if let Some((_, attachment)) = longest {
++                let stroke = tour[attachment].stroke;
++                *location = Some(EntryLocation {
++                    center: stroke.a,
++                    radius: 0.,
++                    attachment,
++                    max_turns: 0,
++                    stock_edge: false,
++                    ramp_end: Some(stroke.b),
++                });
++            }
++        }
++    }
++    let locations = chosen
++        .into_iter()
++        .zip(tours)
++        .map(|(location, tour)| {
++            location.ok_or_else(|| {
++                let [x, y] = tour[0].stroke.a;
++                let z = pocket.report().target_z_mm;
++                format!("No clear entry near X{x:.3} Y{y:.3} at Z{z:.3}. Use a smaller cutter or ramp radius, or clear a starting pocket first.")
++            })
++        })
++        .collect::<Result<_, _>>()?;
+     Ok(EntryFit { locations, work })
+ }
+ type RouteEdge = (usize, Stroke, f64, Option<usize>);
+@@ -760,6 +808,7 @@
+                 attachment,
+                 max_turns: 1,
+                 stock_edge: false,
++                ramp_end: None,
+             }],
+             work,
+         };
+--- a/src/pocket.rs
++++ b/src/pocket.rs
+@@ -1461,7 +1461,12 @@
+         {
+             let entries = result.prepare_entries(&result.strokes, cancel)?;
+             result.report.entry_geometry_work = entries.work;
+-            result.report.entry_radii_mm = entries.locations.iter().map(|e| e.radius).collect();
++            result.report.entry_radii_mm = entries
++                .locations
++                .iter()
++                .filter(|entry| entry.ramp_end.is_none())
++                .map(|entry| entry.radius)
++                .collect();
+             result.report.max_entry_turns_per_descent = entries
+                 .locations
+                 .iter()
+@@ -1635,6 +1640,7 @@
+                 max_depth: self.operation.top_z_mm - self.report.target_z_mm,
+                 starting_work: graph.work,
+                 policy: self.operation.entry.as_ref().unwrap().policy(),
++                allow_roughing_ramp: self.material_domain.is_some(),
+             },
+             cancel,
+         )?;
+@@ -1708,18 +1714,44 @@
+                     },
+                     feed,
+                 );
+-                result.extend(
+-                    h.curves(
+-                        c,
+-                        entry.radius,
+-                        entry_top,
+-                        z,
+-                        self.operation.boundary_clockwise.unwrap_or(true),
+-                        opposite,
+-                    )?
+-                    .into_iter()
+-                    .map(|c| (c, MoveKind::Lead, feed)),
+-                );
++                if let Some(end) = entry.ramp_end {
++                    let depth = entry_top - z;
++                    let advance = norm(c, end) * h.angle_rad.tan() * (1. - 128. * f64::EPSILON);
++                    // Pairs of traversals end at the fitted graph attachment.
++                    let pairs = (depth / (2. * advance)).ceil();
++                    if !pairs.is_finite() || pairs > 500. {
++                        return Err(format!(
++                            "The linear ramp near X{:.3} Y{:.3} is too short to reach Z{z:.3}. Use a smaller cutter or clear a starting pocket first.",
++                            c[0], c[1]
++                        ));
++                    }
++                    let passes = 2 * pairs as usize;
++                    let mut from = top;
++                    for pass in 1..=passes {
++                        let [x, y] = if pass % 2 == 0 { c } else { end };
++                        let height = if pass == passes {
++                            z
++                        } else {
++                            entry_top - depth * pass as f64 / passes as f64
++                        };
++                        let to = [x, y, height];
++                        entry_line(&mut result, from, to, MoveKind::Lead, feed);
++                        from = to;
++                    }
++                } else {
++                    result.extend(
++                        h.curves(
++                            c,
++                            entry.radius,
++                            entry_top,
++                            z,
++                            self.operation.boundary_clockwise.unwrap_or(true),
++                            opposite,
++                        )?
++                        .into_iter()
++                        .map(|c| (c, MoveKind::Lead, feed)),
++                    );
++                }
+             }
+             let center = [c[0], c[1], z];
+             entry_line(&mut result, bottom, center, MoveKind::Link, feed);
+--- a/src/adaptive.rs
++++ b/src/adaptive.rs
+@@ -602,6 +602,7 @@
+                     max_depth: op.pocket.top_z_mm - guides.report().target_z_mm,
+                     starting_work: graph.work,
+                     policy: entry.policy(),
++                    allow_roughing_ramp: false,
+                 },
+                 cancel,
+             )?;

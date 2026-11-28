@@ -31,6 +31,8 @@ pub struct SheetModel {
     pub status: Status,
     pub facts: Vec<Fact>,
     pub tools: Vec<ToolRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_length_note: Option<&'static str>,
     pub checks: Vec<Tagged>,
     pub setups: Vec<SetupPage>,
     pub total_time: String,
@@ -410,11 +412,15 @@ fn check_tag(status: &str, default: &'static str) -> &'static str {
 fn tool_for<'a>(input: &'a ReportInput, op: &Op) -> Option<&'a Tool> {
     input.tools.find(&op.tool_id, |t| &t.id).or_else(|| {
         let number = op.tool_number.or_else(|| input::tool_number(&op.tool_id))?;
-        input
-            .tools
-            .values()
-            .find(|t| t.number.or_else(|| input::tool_number(&t.id)) == Some(number))
+        tool_by_number(input, number)
     })
+}
+
+fn tool_by_number(input: &ReportInput, number: u32) -> Option<&Tool> {
+    input
+        .tools
+        .values()
+        .find(|t| t.number.or_else(|| input::tool_number(&t.id)) == Some(number))
 }
 
 fn tool_key(input: &ReportInput, op: &Op) -> Option<ToolKey> {
@@ -449,6 +455,7 @@ struct ToolUse<'a> {
     description: &'a str,
     stickout: Option<f64>,
     reduction: Option<f64>,
+    length_registers: BTreeSet<u32>,
     used_in: BTreeMap<usize, Vec<u32>>,
 }
 
@@ -499,32 +506,69 @@ fn long_reach_ratio(tool: Option<&Tool>, stickout: Option<f64>) -> Option<f64> {
     .then_some(ratio)
 }
 
+fn op_section<'a>(
+    input: &'a ReportInput,
+    setup: &Setup,
+    index: usize,
+    op: &Op,
+) -> Option<&'a input::Section> {
+    current_post(input)?.sections.iter().find(|section| {
+        !op.id.is_empty()
+            && section.op == op.id
+            && (section.setup.is_empty() || matching(&section.setup, setup, index))
+    })
+}
+
 fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
     let mut tools = BTreeMap::<ToolKey, ToolUse>::new();
+    let posted_tools = current_post(input).and_then(|post| post.setup_tools.as_ref());
+    if let Some(setups) = posted_tools {
+        for tool in setups.iter().flat_map(|setup| &setup.assignments) {
+            let row = tools.entry(ToolKey::Number(tool.number)).or_default();
+            row.item = tool_by_number(input, tool.number);
+            row.length_registers.insert(tool.length_register);
+        }
+    }
     for (i, setup) in input.job.setups.iter().enumerate() {
         for (j, op) in setup.ops.iter().enumerate().filter(|(_, op)| op.enabled) {
-            let Some(key) = tool_key(input, op) else {
-                continue;
+            let primary = tool_key(input, op);
+            let keys = match posted_tools {
+                Some(_) => op_section(input, setup, i, op)
+                    .and_then(|section| section.tool_numbers.as_deref())
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .map(ToolKey::Number)
+                    .collect(),
+                None => primary.iter().cloned().collect::<Vec<_>>(),
             };
-            let entry = tools.entry(key).or_default();
-            entry.item = entry.item.or_else(|| tool_for(input, op));
-            entry.description = first(entry.description, &op.tool_description);
-            let stickout = stickout(op, entry.item);
-            max(&mut entry.stickout, stickout);
-            if long_reach_ratio(entry.item, stickout).is_some() {
-                max(&mut entry.reduction, op.readouts.feed_reduction_pct);
+            for key in keys {
+                let describes_tool = primary.as_ref() == Some(&key);
+                let entry = tools.entry(key).or_default();
+                if describes_tool {
+                    entry.item = entry.item.or_else(|| tool_for(input, op));
+                    entry.description = first(entry.description, &op.tool_description);
+                    let stickout = stickout(op, entry.item);
+                    max(&mut entry.stickout, stickout);
+                    if long_reach_ratio(entry.item, stickout).is_some() {
+                        max(&mut entry.reduction, op.readouts.feed_reduction_pct);
+                    }
+                }
+                entry
+                    .used_in
+                    .entry(i + 1)
+                    .or_default()
+                    .push(op_number(op, j));
             }
-            entry
-                .used_in
-                .entry(i + 1)
-                .or_default()
-                .push(op_number(op, j));
         }
     }
     tools
         .into_iter()
         .map(|(key, usage)| {
             let dia = usage.item.and_then(|t| t.dia);
+            let stickout = usage
+                .stickout
+                .or_else(|| usage.item.and_then(|t| t.stickout));
             ToolRow {
                 tool: key.label(),
                 description: shown(first(
@@ -534,7 +578,7 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
                 .into(),
                 diameter: opt(dia, length),
                 flute_length: opt(usage.item.and_then(|t| t.flute_len), length),
-                stickout: opt(usage.stickout, length),
+                stickout: opt(stickout, length),
                 holder: shown(usage.item.map_or("", |t| &t.holder)).into(),
                 used_in: usage
                     .used_in
@@ -547,13 +591,24 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
                     })
                     .collect::<Vec<_>>()
                     .join(" · "),
-                note: long_reach_ratio(usage.item, usage.stickout).map_or_else(String::new, |r| {
-                    let mut note = format!("Long reach, L/D {}.", length(r));
-                    if let Some(reduction) = usage.reduction {
-                        note.push_str(&format!(" Feeds reduced {} %.", compact(reduction)));
-                    }
-                    note
-                }),
+                note: join(
+                    [
+                        usage
+                            .length_registers
+                            .iter()
+                            .map(|h| format!("H{h}"))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        long_reach_ratio(usage.item, stickout).map_or_else(String::new, |r| {
+                            let mut note = format!("Long reach, L/D {}.", length(r));
+                            if let Some(reduction) = usage.reduction {
+                                note.push_str(&format!(" Feeds reduced {} %.", compact(reduction)));
+                            }
+                            note
+                        }),
+                    ],
+                    " · ",
+                ),
             }
         })
         .collect()
@@ -748,7 +803,17 @@ fn op_row(
             }
         }
     }
-    let tool = tool_key(input, op).map_or_else(|| MISSING.into(), |key| key.label());
+    let tool = op_section(input, setup, i, op)
+        .and_then(|section| section.tool_numbers.as_deref())
+        .filter(|numbers| !numbers.is_empty())
+        .map(|numbers| {
+            numbers
+                .iter()
+                .map(|number| format!("T{number}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_else(|| tool_key(input, op).map_or_else(|| MISSING.into(), |key| key.label()));
     if let Some(reduction) = op.readouts.feed_reduction_pct.filter(|_| !has_reach_note) {
         let item = tool_for(input, op);
         let prefix = long_reach_ratio(item, stickout(op, item)).map_or_else(String::new, |r| {
@@ -1074,9 +1139,6 @@ fn origin_words(
     let x = axis_words(&origin.x, "left", "right");
     let y = axis_words(&origin.y, "front", "back");
     let (z, z_short, z_coordinate) = match origin.z.as_str() {
-        "stockTop" if later && native_frame => {
-            ("top of original blank", "original blank top", Some(0.))
-        }
         "stockTop" if later => (
             "top of remaining stock",
             "remaining stock top",
@@ -1221,7 +1283,7 @@ fn coolant(value: &str) -> (&str, &str) {
     }
 }
 
-fn tool_change_seconds(input: &ReportInput) -> f64 {
+fn tool_change_seconds(input: &ReportInput) -> Option<f64> {
     let selection = &input.job.settings.machine;
     let entry = input.machines.find(selection.id(|m| &m.id), |m| &m.id);
     selection
@@ -1229,7 +1291,14 @@ fn tool_change_seconds(input: &ReportInput) -> f64 {
         .and_then(|m| m.tool_change_time)
         .or_else(|| entry.and_then(|m| m.tool_change_time))
         .filter(|v| *v >= 0.0)
-        .unwrap_or(8.0)
+        .or_else(|| {
+            input
+                .job
+                .setups
+                .iter()
+                .all(|setup| setup.tool_change_time.is_none())
+                .then_some(8.)
+        })
 }
 
 fn post_files(input: &ReportInput) -> &[input::ProgramFile] {
@@ -1516,13 +1585,7 @@ fn setup_page(
         } else {
             all_timed = false;
         }
-        let section = current_post(input).and_then(|post| {
-            post.sections.iter().find(|section| {
-                !op.id.is_empty()
-                    && section.op == op.id
-                    && (section.setup.is_empty() || matching(&section.setup, setup, index))
-            })
-        });
+        let section = op_section(input, setup, index, op);
         let lines = section.and_then(|s| s.start_line.zip(s.end_line));
         let posted_z = section
             .zip(lines)
@@ -1533,6 +1596,13 @@ fn setup_page(
             .unwrap_or_default();
         let z_fallback = op.snapshot_z_bottom().or(posted_z.bottom);
         let mut row = op_row(input, setup, index, op, j, lines, z_fallback);
+        if let Some(numbers) = section.and_then(|section| section.tool_numbers.as_ref()) {
+            row.tool = numbers
+                .iter()
+                .map(|number| format!("T{number}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
         let z = op
             .z_bottom_param()
             .and_then(|p| input::number(p.value()))
@@ -1557,7 +1627,29 @@ fn setup_page(
         max(&mut retract, op.params.number(P::Retract));
         ops.push(row);
     }
-    let total = all_timed.then_some(total + changes as f64 * tool_change_seconds(input));
+    let posted_tools = current_post(input).and_then(|post| post.setup_tools.as_ref());
+    if let Some(posted) = posted_tools {
+        tools.clear();
+        changes = 0;
+        if let Some(setup) = posted
+            .iter()
+            .find(|post| matching(&post.setup, setup, index))
+        {
+            for tool in &setup.assignments {
+                tools.insert(ToolKey::Number(tool.number));
+                changes += usize::from(tool.changes_tool);
+            }
+        }
+    }
+    let change_time = changes as f64 * tool_change_seconds(input).unwrap_or(0.);
+    let total = setup
+        .time
+        .zip(setup.tool_change_time)
+        .map(|(total, planned_change_time)| match posted_tools {
+            Some(_) => total - planned_change_time + change_time,
+            None => total,
+        })
+        .or_else(|| all_timed.then_some(total + change_time));
 
     let mut holding = if has_vise {
         let mut text = grip.map_or_else(
@@ -1663,7 +1755,13 @@ fn setup_page(
             &origin.stock_top,
         ),
         Fact::new(
-            if index == 0 { "Stock" } else { "Size now" },
+            if index == 0 {
+                "Stock"
+            } else if native_frame {
+                "Stock on entry"
+            } else {
+                "Size now"
+            },
             opt(stock_size, |v| format!("{} mm", dimensions(v, compact))),
             "",
         ),
@@ -1785,7 +1883,12 @@ fn setup_page(
                         if h < 0.0 { "below" } else { "above" }
                     ),
                     piece.part.map_or_else(String::new, |p| {
-                        format!("Final thickness {} mm.", length(size(p)[2]))
+                        let label = if native_frame {
+                            "Target thickness"
+                        } else {
+                            "Final thickness"
+                        };
+                        format!("{label} {} mm.", length(size(p)[2]))
                     }),
                 ],
                 " ",
@@ -1967,10 +2070,15 @@ fn facts(input: &ReportInput, tools: &[ToolRow], total: &str, changes: usize) ->
         Fact::new(
             "Cycle time",
             total,
-            format!(
-                "incl. {changes} tool {} × {} s",
-                if changes == 1 { "change" } else { "changes" },
-                compact(tool_change_seconds(input))
+            tool_change_seconds(input).map_or_else(
+                || "Tool change duration unavailable".into(),
+                |seconds| {
+                    format!(
+                        "incl. {changes} tool {} × {} s",
+                        if changes == 1 { "change" } else { "changes" },
+                        compact(seconds)
+                    )
+                },
             ),
         ),
         Fact::new(
@@ -2065,6 +2173,9 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         status,
         facts,
         tools,
+        tool_length_note: current_post(input)
+            .and_then(|post| post.setup_tools.as_ref())
+            .map(|_| "G43 uses the H registers listed for each cutter."),
         checks,
         pages: setups.len() + 1,
         setups,

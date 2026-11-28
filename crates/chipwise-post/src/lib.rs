@@ -145,6 +145,8 @@ pub struct Program {
     pub events: Vec<Event>,
     pub operations: Vec<OperationRange>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_names: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_comments: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -172,6 +174,16 @@ pub struct PostedProgram {
     pub operation_lines: std::collections::BTreeMap<String, usize>,
     #[serde(skip)]
     pub tool_changes: Vec<ToolChangeLine>,
+    pub tool_assignments: Vec<PostedToolAssignment>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostedToolAssignment {
+    pub number: u32,
+    pub length_register: u32,
+    pub before_motion: usize,
+    pub changes_tool: bool,
 }
 
 #[derive(Debug)]

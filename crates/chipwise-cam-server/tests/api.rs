@@ -121,14 +121,15 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
 }
 
 #[tokio::test]
-async fn default_sample_jobs_export_without_acceptance() {
+async fn default_sample_jobs_report_cutter_fit_and_leftovers() {
     for (sample, remainder) in [
         ("bracket", "Square internal corners"),
         ("manifold", "blind bore floor"),
-        ("mold", "Concave floor blend"),
+        ("mold", "Inside floor blend"),
     ] {
         let job = Job::sample(sample).await;
-        let checked = job.verify(1).await;
+        let revision = 1;
+        let checked = job.verify(revision).await;
         let snapshot = get(&job.route).await;
         let count: u64 = checked["problems"]
             .as_array()
@@ -144,15 +145,21 @@ async fn default_sample_jobs_export_without_acceptance() {
             "POST",
             &format!("{}/post", job.route),
             json!({}),
-            Some(1),
+            Some(revision),
             StatusCode::OK,
         )
         .await;
         assert_eq!(
-            post["export"]["eligible"], true,
+            post["export"]["eligible"],
+            sample != "manifold",
             "{sample}: {}",
             post["export"]
         );
+        if sample == "manifold" {
+            // The facing allowance leaves a 22.2 mm cut for the 22 mm flute.
+            assert!(has_readiness_message(&snapshot, "inside corner needs Ø6"));
+            assert!(!post["files"].as_array().unwrap().is_empty());
+        }
         if sample == "bracket" {
             let tool_change_time = assert_cycle_time(&snapshot);
             let mut changes = 0;
@@ -167,7 +174,7 @@ async fn default_sample_jobs_export_without_acceptance() {
                 "POST",
                 &job.path("/post"),
                 json!({"options": {"units": "inch"}}),
-                Some(1),
+                Some(revision),
                 StatusCode::OK,
             )
             .await;
@@ -184,7 +191,7 @@ async fn default_sample_jobs_export_without_acceptance() {
                     "POST",
                     &job.path("/post"),
                     json!({"options": options}),
-                    Some(1),
+                    Some(revision),
                     StatusCode::OK,
                 )
                 .await;
@@ -205,13 +212,34 @@ async fn default_sample_jobs_export_without_acceptance() {
                 .any(|finding| {
                     finding["severity"] == "warning"
                         && finding["accepted"] == false
-                        && finding["fix"]["label"] == "Add op"
+                        && (finding["fix"]["label"] == "Add op"
+                            || sample == "mold" && finding["fix"].is_null())
                         && finding["text"]
                             .as_str()
                             .is_some_and(|text| text.contains(remainder))
                 }),
             "{sample}: {checked}"
         );
+        if sample == "mold" {
+            let blend: Vec<_> = checked["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|finding| {
+                    finding["nearestFeature"]["id"] == "face-18"
+                        && finding["regionDescription"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(remainder))
+                        && finding["depth"].as_f64().is_some_and(|depth| depth < 1.)
+                })
+                .collect();
+            assert_eq!(blend.len(), 1);
+            assert!(
+                blend[0]["regionCount"]
+                    .as_u64()
+                    .is_some_and(|count| count > 1)
+            );
+        }
     }
 }
 
@@ -534,12 +562,21 @@ async fn program(file: &Value) -> Vec<u8> {
 }
 
 async fn check_ngc(post: &Value, challenge: &str, stock: Option<&str>) -> bool {
+    check_sample_ngc(post, "bracket", challenge, stock).await
+}
+
+async fn check_sample_ngc(
+    post: &Value,
+    sample: &str,
+    challenge: &str,
+    stock: Option<&str>,
+) -> bool {
     let directory = tempfile::tempdir().unwrap();
     let checker = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/acceptance/check_ngc.py");
     let mut command = Command::new("python3");
     command
         .arg(checker)
-        .args(["--part", "bracket", "--challenge", challenge, "--json"]);
+        .args(["--part", sample, "--challenge", challenge, "--json"]);
     if let Some(stock) = stock {
         command.arg(format!("--stock={stock}"));
     }
@@ -1974,6 +2011,23 @@ async fn machine_rigid_tap_setting_changes_the_planned_and_posted_cycle() {
         };
         assert_eq!(cycles(cycle), 3);
         assert_eq!(cycles(unwanted), 0);
+        let warnings = posted["export"]["limitations"].as_array().unwrap();
+        assert_eq!(
+            warnings.iter().any(|warning| {
+                warning
+                    .as_str()
+                    .is_some_and(|text| text.contains("spindle synchronization"))
+            }),
+            rigid
+        );
+        assert_eq!(
+            warnings.iter().any(|warning| {
+                warning
+                    .as_str()
+                    .is_some_and(|text| text.contains("floating or tension-compression"))
+            }),
+            !rigid
+        );
         assert!(
             posted["checks"]
                 .as_array()
@@ -2121,6 +2175,11 @@ async fn challenge_chamfers() {
         && region["feed"].as_f64().is_some_and(|feed| feed > 0.)));
     let post = job.post(rev(&snapshot)).await;
     check_ngc(&post, "chamfers", None).await;
+    let numbers = assert_posted_tool_inventory(&job, &post).await;
+    assert!(
+        numbers.contains(&36),
+        "Expected the long-reach chamfer cutter"
+    );
 }
 
 const WORKHOLDING_STOCK: &str = "-62,-42,-25.5,62,42,0";
@@ -2370,17 +2429,97 @@ async fn challenge_low_power() {
 
 #[tokio::test]
 async fn challenge_oversize_stock() {
-    let (job, snapshot) = bracket().await;
+    let job = Job::sample("manifold").await;
+    let initial = job.plan(1).await;
     let snapshot = job
         .settings(
             json!({"stock":{"mode":"offset","sides":5,"top":3,"bottom":0}}),
-            rev(&snapshot),
+            rev(&initial),
         )
         .await;
     assert_eq!(snapshot["settings"]["stock"]["sides"], 5);
     assert_eq!(snapshot["settings"]["stock"]["top"], 3);
     let post = job.post(rev(&snapshot)).await;
-    check_ngc(&post, "oversize-stock", Some("-65,-45,-28,65,45,0")).await;
+    check_sample_ngc(
+        &post,
+        "manifold",
+        "oversize-stock",
+        Some("0,0,-43,110,80,0"),
+    )
+    .await;
+    assert_posted_tool_inventory(&job, &post).await;
+    let sheet = get(&job.path("/setup-sheet.json")).await;
+    let setups = snapshot["setups"].as_array().unwrap();
+    assert_eq!(setups.len(), 2);
+    assert_eq!(setups[0]["stockSize"], json!([110., 80., 43.]));
+    let flipped = &setups[1];
+    assert_eq!(flipped["wcs"], "G55");
+    assert!(
+        flipped["touchOff"]
+            .as_str()
+            .unwrap()
+            .starts_with("Z0 = the stock face now up")
+    );
+    let thickness = flipped["stockSize"][2].as_f64().unwrap();
+    assert!((39.95..=40.25).contains(&thickness), "{flipped}");
+    assert!(
+        sheet["setups"][1]["hold"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|fact| {
+                fact["label"] == "Stock on entry"
+                    && fact["value"]
+                        .as_str()
+                        .is_some_and(|size| size.ends_with("40 mm") || size.ends_with("40.2 mm"))
+            }),
+        "{}",
+        sheet["setups"][1]
+    );
+}
+
+async fn assert_posted_tool_inventory(job: &Job, post: &Value) -> std::collections::BTreeSet<u32> {
+    let sheet = get(&job.path("/setup-sheet.json")).await;
+    let summary = response_bytes(
+        request("GET", &job.path("/summary.txt"), "", Body::empty(), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let summary = String::from_utf8(summary).unwrap();
+    let mut tool_numbers = std::collections::BTreeSet::new();
+    let mut change_count = 0;
+    for file in post["files"].as_array().unwrap() {
+        let code = String::from_utf8(program(file).await).unwrap();
+        for line in code.lines().filter(|line| !line.contains('(')) {
+            for word in line.split_whitespace() {
+                if let Some(register) = word.strip_prefix('H').and_then(|h| h.parse::<u32>().ok()) {
+                    assert!(
+                        summary
+                            .split(|c: char| !c.is_alphanumeric())
+                            .any(|text| text == format!("H{register}")),
+                        "{word} missing from the setup sheet"
+                    );
+                }
+                if let Some(number) = word.strip_prefix('T').and_then(|t| t.parse::<u32>().ok()) {
+                    tool_numbers.insert(number);
+                }
+                change_count += usize::from(word == "M6");
+            }
+        }
+    }
+    assert!(!tool_numbers.is_empty());
+    assert_eq!(post["toolNumbers"], json!(tool_numbers));
+    let sheet_tools = sheet["tools"].as_array().unwrap();
+    assert_eq!(sheet_tools.len(), tool_numbers.len());
+    for number in &tool_numbers {
+        assert!(
+            sheet_tools
+                .iter()
+                .any(|tool| tool["tool"] == format!("T{number}"))
+        );
+    }
+    assert_eq!(sheet["total_changes"], change_count);
+    tool_numbers
 }
 
 #[tokio::test]
@@ -2841,6 +2980,7 @@ async fn bulk_cutting_edits_commit_once_for_tool_selection_and_material() {
         "scope":{"material":initial["settings"]["material"]}, "field":"scaleSpeeds", "value":90
     }), rev(&before_scale)).await;
     let snapshot = job.plan(rev(&material)).await;
+    assert_eq!(facing(&snapshot)["params"]["rpm"]["valid"], true);
     for key in ["rpm", "feed", "plunge"] {
         let before = facing(&before_scale)["params"][key]["value"]
             .as_f64()

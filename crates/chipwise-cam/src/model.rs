@@ -395,6 +395,9 @@ pub struct Operation {
     pub name: String,
     pub enabled: bool,
     pub order: Option<u32>,
+    /// Sequence after dependency-preserving tool grouping within this setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_order: Option<u32>,
     pub overrides: Map<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub targets: Option<crate::OperationTargets>,
@@ -410,6 +413,9 @@ pub struct Operation {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<OperationRegion>,
+    /// Cutters in order of first use by this operation's checked motions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -425,6 +431,7 @@ impl Default for Operation {
             name: String::new(),
             enabled: true,
             order: None,
+            planned_order: None,
             overrides: Map::new(),
             targets: None,
             calculated: None,
@@ -433,6 +440,7 @@ impl Default for Operation {
             status: None,
             reason: None,
             regions: Vec::new(),
+            tool_ids: Vec::new(),
             geometry: None,
             geometry_frame: None,
         }
@@ -558,7 +566,11 @@ impl Job {
     }
 
     pub(crate) fn rigid_tapping(&self) -> bool {
-        self.machine_overrides.rigid_tap.unwrap_or(self.rigid_tap)
+        self.machine_overrides.rigid_tap.unwrap_or_else(|| {
+            self.rigid_tap
+                || crate::catalogs::machine_profile(&self.machine)
+                    .is_ok_and(|machine| machine.rigid_tapping)
+        })
     }
 
     pub(crate) fn validate(&self, sha256: &str) -> Result<(), String> {

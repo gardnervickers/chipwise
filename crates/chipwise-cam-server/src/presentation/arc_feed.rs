@@ -11,7 +11,13 @@ pub(super) struct ArcFeedSummary {
 }
 
 impl ArcFeedSummary {
-    pub(super) fn record(&mut self, motion: &Motion, curve: &PreparedCurve, cutter_diameter: f64) {
+    pub(super) fn record(
+        &mut self,
+        motion: &Motion,
+        curve: &PreparedCurve,
+        cutter_diameter: f64,
+        tolerance_mm: f64,
+    ) {
         let (start, end, center, sweep) = match motion.curve {
             Curve::Arc {
                 start,
@@ -35,14 +41,19 @@ impl ArcFeedSummary {
         ) {
             return;
         }
-        let Some(feed) = motion.feed_mm_min else {
+        let Some(feed) = motion
+            .feed_mm_min
+            .filter(|feed| *feed > 0. && feed.is_finite())
+        else {
             return;
         };
         let time_min = curve.length_mm() / feed;
-        if time_min <= 0. || cutter_diameter <= 0. {
+        let radius = (start[0] - center[0]).hypot(start[1] - center[1]);
+        // At machine tolerance this circle is unresolved. Dividing the swept
+        // cutter circumference by its almost-zero travel time is misleading.
+        if radius <= tolerance_mm || time_min <= 0. || cutter_diameter <= 0. {
             return;
         }
-        let radius = (start[0] - center[0]).hypot(start[1] - center[1]);
         let cutter_radius = cutter_diameter / 2.;
         let rise = end[2] - start[2];
         let edge_feed = |r: f64| (r * sweep).hypot(rise) / time_min;
@@ -84,11 +95,32 @@ mod tests {
             feed_mm_min: Some(100.),
         };
         let mut summary = ArcFeedSummary::default();
-        summary.record(&motion, &motion.curve.prepare(0.01).unwrap(), 4.);
+        summary.record(&motion, &motion.curve.prepare(0.01).unwrap(), 4., 0.01);
         let result = summary.view().unwrap();
         let outer = 100. * (3. * sweep).hypot(2.) / sweep.hypot(2.);
         assert_eq!(result["center"], json!([100., 100.]));
         assert_eq!(result["innerEdge"], Value::Null);
         assert!((result["outerEdge"][0].as_f64().unwrap() - outer).abs() < 1e-9);
+    }
+
+    #[test]
+    fn unresolved_circles_do_not_inflate_arc_edge_feed() {
+        let motion = Motion {
+            id: 1,
+            operation: "finish".into(),
+            tool: "mill".into(),
+            kind: MoveKind::Cut,
+            curve: Curve::Arc {
+                start: [0.001, 0., -5.],
+                end: [0.001, 0., -5.],
+                center: [0., 0., -5.],
+                plane: Plane::Xy,
+                sweep_rad: std::f64::consts::TAU,
+            },
+            feed_mm_min: Some(305.3),
+        };
+        let mut summary = ArcFeedSummary::default();
+        summary.record(&motion, &motion.curve.prepare(0.01).unwrap(), 4., 0.01);
+        assert!(summary.view().is_none());
     }
 }

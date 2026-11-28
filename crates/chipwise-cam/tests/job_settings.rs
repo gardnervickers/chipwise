@@ -1,3 +1,5 @@
+mod common;
+
 use camlib::motion::{Curve, Event, MoveKind};
 use chipwise_cam::{Job, Operation, Part, Planned, analyse_step, plan, simulate};
 use serde_json::{Value, json};
@@ -234,18 +236,19 @@ fn titanium_recalculates_cutting_data_and_shortens_the_assembly() {
     let stickout = facing.params["stickout"]["value"].as_f64().unwrap();
     assert!(code.contains(&format!(
         "(Cut {} - T{number} {rpm:.4} rpm - feed {feed:.4} mm/min)",
-        facing.id
+        facing.name
     )));
     assert!(code.contains(&format!(
         "(Cut {} - T{number} modeled chipload {chip:.5} mm/tooth)",
-        facing.id
+        facing.name
     )));
     assert!(
         code.lines()
             .any(|line| line.starts_with(&format!("(T{number} D"))
                 && line.ends_with(&format!(" - stickout {stickout} mm)")))
     );
-    assert!(code.lines().any(|line| line.contains(&drilling.id)
+    let drilling_label = drilling.name.replace(" × ", " ").replace('Ø', "D");
+    assert!(code.lines().any(|line| line.contains(&drilling_label)
         && line.contains("modeled chipload")
         && line.ends_with(" mm/rev)")));
     assert!(!code.contains("contour clears"));
@@ -254,11 +257,16 @@ fn titanium_recalculates_cutting_data_and_shortens_the_assembly() {
 #[test]
 fn titanium_finish_rates_depend_on_cutter_diameter() {
     let part = analyse_step(MANIFOLD).unwrap();
-    let base = json!({"workholding":"none","setups":[{"id":"top","side":"top"}],"coolant":"flood"});
-    let aluminum = plan(&part, serde_json::from_value(base.clone()).unwrap()).unwrap();
+    let base = common::with_manifold_cutter(
+        serde_json::from_value(json!({
+            "workholding":"none","setups":[{"id":"top","side":"top"}],"coolant":"flood"
+        }))
+        .unwrap(),
+    );
+    let aluminum = plan(&part, base.clone()).unwrap();
     let mut titanium = base;
-    titanium["material"] = json!("titanium");
-    let titanium = plan(&part, serde_json::from_value(titanium).unwrap()).unwrap();
+    titanium.material = "titanium".into();
+    let titanium = plan(&part, titanium).unwrap();
     let library = chipwise_cam::cutting::default_library();
     let mut finish = Vec::new();
     let mut compared = 0;
@@ -540,7 +548,11 @@ fn short_roughing_tool_cuts_to_reach_and_reports_deeper_stock() {
         rough.reason
     );
     let floor = rough.params["floor_z_mm"]["value"].as_f64().unwrap();
-    assert!((floor + 5.99).abs() < 1e-6);
+    let faced_top = rough.calculated.as_ref().unwrap()["precedingFacingTop"]
+        .as_f64()
+        .unwrap();
+    assert!((faced_top + 0.8).abs() < 1e-6);
+    assert!((floor - (faced_top - 6. + 0.01)).abs() < 1e-6);
     let deepest = planned
         .programs
         .iter()
@@ -595,14 +607,21 @@ fn assert_restricted_mold(planned: Planned) {
         );
     }
     let finish = operation(&planned, "parallel_finish");
-    assert_eq!(finish.calculated.as_ref().unwrap()["tool"], "bm3");
+    let calculated = finish.calculated.as_ref().unwrap();
+    assert_eq!(calculated["tool"], "bm3");
+    let faced_top = calculated["precedingFacingTop"].as_f64().unwrap();
+    let reach_floor = faced_top - 10.;
+    let deepest_finish = planned
+        .programs
+        .iter()
+        .flat_map(|setup| &setup.motions)
+        .filter(|m| m.operation == finish.id && m.kind == MoveKind::Cut)
+        .map(|m| m.curve.start()[2].min(m.curve.end()[2]))
+        .reduce(f64::min)
+        .unwrap();
     assert!(
-        planned
-            .programs
-            .iter()
-            .flat_map(|setup| &setup.motions)
-            .filter(|m| m.operation == finish.id && m.kind == MoveKind::Cut)
-            .all(|m| m.curve.start()[2].min(m.curve.end()[2]) >= -10.)
+        (reach_floor..reach_floor + 0.15).contains(&deepest_finish),
+        "checked finishing depth Z{deepest_finish} from faced top Z{faced_top}"
     );
     let simulation = chipwise_cam::simulate(&planned);
     assert!(
@@ -635,6 +654,10 @@ fn assert_restricted_mold(planned: Planned) {
             problem["kind"] == "left"
                 && (problem["severity"] != "warning"
                     || !(problem["fix"]["patch"]["kind"].is_string()
+                        || problem["regionDescription"].as_str().is_some_and(|text| {
+                            text.starts_with("Inside floor blend")
+                                && text.contains("or smaller that reaches Z")
+                        })
                         || (problem["blocksPost"] == true
                             && problem["stockReview"].is_string()
                             && problem["message"]
@@ -645,7 +668,7 @@ fn assert_restricted_mold(planned: Planned) {
         .collect();
     assert!(
         unexplained.is_empty(),
-        "residual warnings without a repair or stock review: {:?}",
+        "residual warnings without a repair, cutter requirement, or stock review: {:?}",
         unexplained.iter().take(12).collect::<Vec<_>>()
     );
     check_posted(&planned, "mold", "tool-limit");
@@ -772,6 +795,65 @@ fn low_hp_machine_limits_drive_post_and_operation_readouts() {
 }
 
 #[test]
+fn low_hp_mold_recomputes_load_at_effective_engagement() {
+    let mold = analyse_step(MOLD).unwrap();
+    let job: Job = serde_json::from_value(json!({
+        "machine_overrides":{"powerKw":0.8,"rpmMin":6000.,"rpmMax":24000.},
+        "prefs":{"maxEngagementPct":50.},
+        "workholding":"none",
+        "setups":[{"id":"top","side":"top"}]
+    }))
+    .unwrap();
+    let at_fifty = plan(&mold, job).unwrap();
+    check_posted(&at_fifty, "mold", "low-hp");
+    let rough = operation(&at_fifty, "roughing");
+    let profile = operation(&at_fifty, "outside_profile");
+    for op in [rough, profile] {
+        assert!(op.readouts["powerKw"].as_f64().is_some(), "{}", op.readouts);
+    }
+    assert!(at_fifty.job.operations.iter().filter(|op| op.enabled).any(|op| {
+        op.calculated.as_ref().is_some_and(|calculated| {
+            calculated["explanations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|hint| {
+                    hint["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("limited by machine power"))
+                })
+        })
+    }));
+
+    let mut edited = at_fifty.job.clone();
+    edited
+        .operations
+        .iter_mut()
+        .find(|op| op.id == rough.id)
+        .unwrap()
+        .overrides
+        .extend([
+            ("max_engagement_pct".into(), json!(40.)),
+            ("feed_mm_min".into(), rough.params["feed"]["value"].clone()),
+        ]);
+    let at_forty = plan(&mold, edited).unwrap();
+    check_posted(&at_forty, "mold", "low-hp");
+    let lighter = operation(&at_forty, "roughing");
+    assert_eq!(lighter.params["feed"]["value"], rough.params["feed"]["value"]);
+    assert!(lighter.readouts["mrr"].as_f64().unwrap() < rough.readouts["mrr"].as_f64().unwrap());
+    assert!(lighter.readouts["powerKw"].as_f64().unwrap() < rough.readouts["powerKw"].as_f64().unwrap());
+    for planned in [&at_fifty, &at_forty] {
+        for op in planned.job.operations.iter().filter(|op| op.enabled) {
+            for key in ["powerKw", "peakPowerKw"] {
+                if let Some(power) = op.readouts[key].as_f64() {
+                    assert!(power <= 0.68 + 1e-7, "{}: {}", op.name, op.readouts);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn oversized_stock_changes_the_cut_depth_and_clearing_area() {
     let mold = analyse_step(MOLD).unwrap();
     let job = serde_json::from_value(json!({
@@ -819,7 +901,7 @@ fn oversized_stock_changes_the_cut_depth_and_clearing_area() {
     let blank_bottom = setup["stock"]["min"][2].as_f64().unwrap();
     assert!((floor - part_bottom).abs() < 1e-6);
     assert!((floor - blank_bottom - 1.).abs() < 1e-6);
-    assert!(code.contains(&format!("(Cut {} ", contour.id)));
+    assert!(code.contains(&format!("(Cut {} ", contour.name)));
     assert!(
         planned
             .programs

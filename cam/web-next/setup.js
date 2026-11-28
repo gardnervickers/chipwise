@@ -212,6 +212,7 @@ export function setupPanel(s) {
     number('prefs.finishAllowance.walls','Finish allowance on walls',allowance.walls,'mm') +
     number('prefs.finishAllowance.floors','Finish allowance on floors',allowance.floors,'mm') +
     setting('prefs.cutDirection','Cut direction',prefs.cutDirection ?? 'climb',{options:directions}) +
+    settingCheck('prefs.keepOperationOrder','Keep operation order',prefs.keepOperationOrder) +
     settingCheck('prefs.autoChamfer','Suggest deburr chamfers on all edges',prefs.autoChamfer) +
     settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish));
   const fixturesPanel = setupSection('fixtures','Fixtures & keep-out',fixtureSummary,

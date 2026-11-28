@@ -12,6 +12,7 @@ mod job_policy;
 mod model;
 mod operation_chamfer;
 mod operation_metadata;
+mod operation_order;
 mod operation_patterns;
 mod operation_settings;
 mod operation_targets;
@@ -194,8 +195,9 @@ impl Planned {
             .into_iter()
             .flatten()
             .flat_map(|setup| setup["operations"].as_array().into_iter().flatten())
-            .find(|op| op["id"] == id);
-        if let Some(reason) = target.and_then(|op| op["refusal"].as_str()) {
+            .find(|op| op["id"] == id)
+            .ok_or("Geometry selection was not applied. This setup no longer has the operation's geometry.")?;
+        if let Some(reason) = target["refusal"].as_str() {
             return Err(format!("Geometry selection was not applied. {reason}"));
         }
         Ok(())
@@ -587,7 +589,11 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     library["overrides"] = json!(
         job.operations
             .iter()
-            .map(|operation| (&operation.id, &operation.overrides))
+            .map(|operation| {
+                let mut overrides = operation.overrides.clone();
+                overrides.remove(operation_targets::WORKBENCH_TARGETS);
+                (&operation.id, overrides)
+            })
             .collect::<BTreeMap<_, _>>()
     );
     library["coolant"] = json!(effective_coolant);
@@ -625,10 +631,13 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         job::jobs(&geometry, &library)?
     };
     warnings.extend(notes);
+    operation_order::publish_order(&mut job.operations, &native_jobs);
     let mut programs = Vec::new();
     let mut grouped_regions = HashMap::new();
     let mut cutting_operations = HashSet::new();
+    let mut operation_tools = HashMap::<String, Vec<String>>::new();
     let mut simulations = Vec::new();
+    let mut incoming_stock = stock;
     for setup in geometry["setups"]
         .as_array_mut()
         .ok_or("invalid setup geometry")?
@@ -657,6 +666,16 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
             calculated: &calculated,
         };
         let result = cache.execute(native, setup, offset, evidence)?;
+        if let Some(bounds) = plan::stock_bounds(incoming_stock, setup, false) {
+            setup["incoming_stock"] = json!(bounds);
+        }
+        if job.setups.len() > 1
+            && simulations.is_empty()
+            && let Some(bounds) = result.simulation.remaining_stock()
+            && let Some(model) = plan::stock_bounds(bounds, setup, true)
+        {
+            incoming_stock = model;
+        }
         cutting_operations.extend(result.cutting_operations.iter().cloned());
         if let Some(native) = native {
             for (id, (status, reason)) in &result.outcomes {
@@ -694,8 +713,35 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
                 outcome["reason"] = json!(reason);
             }
         }
-        if let Some(program) = &result.program {
-            programs.push(program.clone());
+        if let Some(mut program) = result.program.clone() {
+            // Names are presentation data. Bind them even when the setup's
+            // motions were reused from the cache.
+            let names = &mut program.program.operation_names;
+            names.extend(
+                setup["operations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|op| {
+                        Some((op["id"].as_str()?.to_owned(), op["name"].as_str()?.to_owned()))
+                    }),
+            );
+            if let Some(native) = native {
+                for (id, parent) in &native.parents {
+                    if let Some(name) = names.get(parent).cloned() {
+                        names.insert(id.clone(), name);
+                    }
+                }
+            }
+            for range in &program.operations {
+                let tools = operation_tools.entry(range.id.clone()).or_default();
+                for motion in &program.motions[range.start as usize..range.end as usize] {
+                    if !tools.contains(&motion.tool) {
+                        tools.push(motion.tool.clone());
+                    }
+                }
+            }
+            programs.push(program);
         }
         simulations.push(result);
         setup.as_object_mut().expect("setup object").remove("avoid");
@@ -753,6 +799,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     let mut blockers = Vec::new();
     for operation in &mut job.operations {
         operation.regions = grouped_regions.remove(&operation.id).unwrap_or_default();
+        operation.tool_ids = operation_tools.remove(&operation.id).unwrap_or_default();
         operation.calculated = calculated.remove(&operation.id);
         let manual_reason = operation.calculated.as_ref().and_then(|values| {
             (values["manual"] == true).then(|| {
@@ -829,7 +876,13 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         }
         if outcome["status"] == "refused" {
             for (key, value) in &operation.overrides {
-                if details["field"] == "stepdown" && key != "stepdown_mm" {
+                let affected = match details["field"].as_str() {
+                    Some("stepdown") => key == "stepdown_mm",
+                    Some("floorZ") => key == "floor_z_mm",
+                    Some("clearance") => key == "clearance_z_mm",
+                    _ => true,
+                };
+                if !affected || key == operation_targets::WORKBENCH_TARGETS {
                     continue;
                 }
                 let calc = operation
@@ -871,7 +924,11 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
                 });
             }
             if let Some(name) = field
-                && let Some(parameter) = operation.params.get_mut(name)
+                && let Some(parameter) = operation.params.get_mut(match name {
+                    "floorZ" => "floor_z_mm",
+                    "clearance" => "clearance_z_mm",
+                    _ => name,
+                })
             {
                 parameter["valid"] = json!(false);
                 parameter["message"] = outcome["reason"].clone();
@@ -1105,7 +1162,7 @@ fn normalize_operations(
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
-            apply_workbench_targets(&mut geometry, &mut operation);
+            apply_workbench_targets(&mut geometry, &operation, &templates);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -1142,7 +1199,7 @@ fn normalize_operations(
                 }
                 Err(error) => json!({"refusal": error}),
             };
-            apply_workbench_targets(&mut geometry, &mut operation);
+            apply_workbench_targets(&mut geometry, &operation, &templates);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -1274,8 +1331,8 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
     Ok(geometry)
 }
 
-fn apply_workbench_targets(geometry: &mut Value, operation: &mut Operation) {
-    let Some(targets) = operation.overrides.remove("__workbench_targets") else {
+fn apply_workbench_targets(geometry: &mut Value, operation: &Operation, templates: &[Value]) {
+    let Some(targets) = operation.overrides.get(operation_targets::WORKBENCH_TARGETS) else {
         return;
     };
     if geometry.get("refusal").is_some() {
@@ -1288,7 +1345,7 @@ fn apply_workbench_targets(geometry: &mut Value, operation: &mut Operation) {
     if let Some(selection) = targets.get("selection") {
         let resolved = serde_json::from_value(selection.clone())
             .map_err(|error| format!("Invalid operation targets: {error}"))
-            .and_then(|selection| operation_targets::retarget(operation, geometry, selection));
+            .and_then(|selection| operation_targets::retarget(operation, geometry, templates, selection));
         match resolved {
             Ok(selected) => *geometry = selected,
             Err(refusal) => geometry["refusal"] = json!(refusal),

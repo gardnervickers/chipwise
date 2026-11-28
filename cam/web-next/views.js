@@ -213,7 +213,7 @@ function timeline(s) {
       ${button('‹ Prev','move',{name:'Previous move',value:-1,disabled:!count})}
       ${button('Next ›','move',{name:'Next move',value:1,disabled:!count})}
     </div>
-    <label for="program-position">Program position</label>
+    <label for="program-position" title="Playback measures motion time. The operation list also includes dwell and estimated tool changes.">Program position</label>
     <input id="program-position" type="range" min="0" max="${rangeEnd}" step="any" value="0" data-bind="scrub" ${!count ? 'disabled' : ''}>
     <output id="timeline-position" for="program-position" aria-live="off"></output>
     <div class="transport-field"><label for="move-number">Move</label>
@@ -309,7 +309,8 @@ export function postPanel(s, previewOpen = false) {
   const lineCount = files.reduce((count,file) => count + file.textLines.length,0);
   const opCount = allOps(s.job).filter((op) => op.enabled !== false).length;
   const setupCount = s.job.setups.length;
-  const toolCount = new Set(allOps(s.job).filter((op) => op.enabled !== false && op.toolId).map((op) => op.toolId)).size;
+  const toolNumbers = result?.toolNumbers;
+  const toolCount = toolNumbers?.length ?? '—';
   // A blocked job still has a setup sheet listing the findings that need review.
   const setupSheet = !s.pending && !s.offline ?
     `<a class="btn ghost" href="${h(api.setupSheet(s.job.jobId,'html'))}" target="_blank" rel="noopener">Setup sheet</a>
@@ -330,7 +331,8 @@ export function postPanel(s, previewOpen = false) {
         <p>${h(entry?.name || s.job.settings.post)} · ${h(s.postOptions.programNumber)}${lineCount ? ' · '+lineCount.toLocaleString('en-US')+' lines' : ''}</p>
       </div></div>
       <dl class="export-stats"><div><dt>Setups</dt><dd>${setupCount}</dd></div><div><dt>Operations</dt><dd>${opCount}</dd></div>
-        <div><dt>Tools</dt><dd>${toolCount}</dd></div><div><dt>Work offset</dt><dd>${h(s.job.settings.wcs || 'G54')}</dd></div></dl>
+        <div><dt>Tools</dt><dd>${toolCount}${toolNumbers?.length ? `<small>${h(toolNumbers.map((number) => `T${number}`).join(' '))}</small>` : ''}</dd></div>
+        <div><dt>Work offset</dt><dd>${h(s.job.settings.wcs || 'G54')}</dd></div></dl>
       <div class="export-actions">${button(files.length > 1 ? `Download ${files.length} ${entry?.ext || 'G-code'} files` : `Download ${entry?.ext || 'G-code'}`,'download',{
         id:'download',style:'primary',disabled:!ready,extra:message ? 'aria-describedby="download-state"' : '',
       })}${setupSheet}</div>

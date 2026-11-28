@@ -423,8 +423,8 @@ impl Intent {
                 };
                 self.deferred.push(Deferred {
                     owner:id.into(), feature:format!("face-{face}"),
-                    text:format!("Concave floor blend on face {face} needs a longer cutter of Ø{} mm or smaller.", 2. * radius),
-                    fix:json!({"kind":"parallel", "targets":{"faces":corner["targets"]}}),
+                    text:format!("Inside floor blend on face {face} needs a ball or corner-radius cutter of Ø{} mm or smaller that reaches Z {} mm.", 2. * radius, corner["floor"]),
+                    fix:corner["repair"].clone(),
                     area:DeferredArea::BlendTransition { triangles, maximum_residual:tool.cutter.diameter_mm / 2. - radius },
                 });
             }
@@ -694,6 +694,12 @@ struct Region {
     fingerprint: Sha256,
 }
 
+struct RegionFinding {
+    region: Region,
+    count: usize,
+    area: Option<NonZeroUsize>,
+}
+
 impl Region {
     fn include(&mut self, x: usize, y: usize, target: f64, top: f64) {
         self.xy = [
@@ -705,6 +711,57 @@ impl Region {
         self.z = [self.z[0].min(target), self.z[1].max(top)];
         self.depth = self.depth.max(top - target);
         self.cells += 1;
+    }
+}
+
+fn add_region(
+    findings: &mut Vec<RegionFinding>,
+    candidates: &mut HashMap<(Option<NonZeroUsize>, usize, usize), Vec<usize>>,
+    region: Region,
+    area: Option<NonZeroUsize>,
+) {
+    let mut group = None;
+    if region.depth < 1. {
+        // Explicit repair areas already refer to one feature. For general
+        // stock warnings, group only local footprints on the same surface.
+        let (x, y) = if area.is_some() {
+            (0, 0)
+        } else {
+            (region.xy[0] / 16, region.xy[1] / 16)
+        };
+        let nearby = candidates.entry((area, x, y)).or_default();
+        group = nearby.iter().copied().find(|&index| {
+            let other = &findings[index].region;
+            area.is_some()
+                || ((region.z[0] - other.z[0]).abs() <= 0.1
+                    && (region.z[1] - other.z[1]).abs() <= 0.2
+                    && (0..2).all(|axis| {
+                        region.xy[axis] <= other.xy[axis + 2] + 2
+                            && other.xy[axis] <= region.xy[axis + 2] + 2
+                    }))
+        });
+        if group.is_none() {
+            nearby.push(findings.len());
+        }
+    }
+    if let Some(index) = group {
+        let finding = &mut findings[index];
+        let other = &mut finding.region;
+        for axis in 0..2 {
+            other.xy[axis] = other.xy[axis].min(region.xy[axis]);
+            other.xy[axis + 2] = other.xy[axis + 2].max(region.xy[axis + 2]);
+        }
+        other.z = [other.z[0].min(region.z[0]), other.z[1].max(region.z[1])];
+        other.depth = other.depth.max(region.depth);
+        other.cells += region.cells;
+        other.fingerprint.update(region.fingerprint.finalize());
+        finding.count += 1;
+    } else {
+        findings.push(RegionFinding {
+            region,
+            count: 1,
+            area,
+        });
     }
 }
 
@@ -863,11 +920,21 @@ impl Review {
         let [x, y, _] = stock.spec().min_mm;
         let [dx, dy] = stock.cell_widths_mm();
         let grid = RegionGrid::new(stock, frame);
+        let mut findings = Vec::new();
+        let mut candidates = HashMap::new();
         for index in seeds {
             let Some(cell) = self.grid.remove(&index) else {
                 continue;
             };
             let region = self.take_region(index, cell, &grid);
+            add_region(&mut findings, &mut candidates, region, cell.deferred_area);
+        }
+        for RegionFinding {
+            region,
+            count,
+            area,
+        } in findings
+        {
             let [x0, y0, x1, y1] = region.xy.map(|i| i as f64);
             let [z0, z1] = region.z;
             let point = [
@@ -876,16 +943,17 @@ impl Review {
                 (z0 + z1) / 2.,
             ];
             let size = [(x1 - x0) * dx, (y1 - y0) * dy, z1 - z0];
-            let area = cell
-                .deferred_area
-                .map(|index| &intent.deferred[index.get() - 1]);
+            let area = area.map(|index| &intent.deferred[index.get() - 1]);
             let description = area.map_or(
                 "Unaddressed stock above tolerance. Add a finishing or rest pass for this region",
                 |area| area.text.as_str(),
             );
             let owner = area.map_or("", |area| area.owner.as_str());
-            let message =
+            let mut message =
                 crate::problems::stock_region_message(description, None, point, size, region.depth);
+            if count > 1 {
+                message.push_str(&format!(" {count} nearby stock patches."));
+            }
             let mut finding = crate::problems::problem(
                 "left",
                 owner,
@@ -898,12 +966,15 @@ impl Review {
             finding["regionDescription"] = json!(description);
             finding["regionSize"] = json!(size.map(|value| (value * 1000.).round() / 1000.));
             finding["residualCells"] = json!(region.cells);
+            finding["regionCount"] = json!(count);
             finding["regionFingerprint"] = json!(format!("{:x}", region.fingerprint.finalize()));
             finding["severity"] = json!("warning");
             if let Some(area) = area {
-                let mut patch = area.fix.clone();
-                patch["setup"] = setup.clone();
-                finding["fix"] = json!({"label":"Add op", "patch":patch});
+                if area.fix.is_object() {
+                    let mut patch = area.fix.clone();
+                    patch["setup"] = setup.clone();
+                    finding["fix"] = json!({"label":"Add op", "patch":patch});
+                }
                 finding["feature"] = json!(area.feature);
             } else {
                 finding["blocksPost"] = json!(true);
@@ -1044,8 +1115,9 @@ mod tests {
             finding.cell_index = index;
             review.observe(&Intent::default(), &finding);
         }
-        let first = review.grid.remove(&0).unwrap();
-        review.take_region(0, first, &grid)
+        let seed = *review.grid.keys().min().unwrap();
+        let first = review.grid.remove(&seed).unwrap();
+        review.take_region(seed, first, &grid)
     }
 
     #[test]
@@ -1071,6 +1143,38 @@ mod tests {
         let original = original.fingerprint.finalize();
         assert_eq!(original, other_region_edited.fingerprint.finalize());
         assert_ne!(original, region_edited.fingerprint.finalize());
+    }
+
+    #[test]
+    fn similar_thin_patches_share_one_finding_per_feature_and_height() {
+        let mut findings = Vec::new();
+        let mut candidates = HashMap::new();
+        let feature = NonZeroUsize::new(1);
+        add_region(
+            &mut findings,
+            &mut candidates,
+            measured_region(&[(0, 0.28)]),
+            feature,
+        );
+        let mut lower_patch = measured_region(&[(5, 0.35)]);
+        lower_patch.z = lower_patch.z.map(|z| z - 0.5);
+        add_region(&mut findings, &mut candidates, lower_patch, feature);
+        add_region(
+            &mut findings,
+            &mut candidates,
+            measured_region(&[(4, 0.32)]),
+            NonZeroUsize::new(2),
+        );
+        add_region(
+            &mut findings,
+            &mut candidates,
+            measured_region(&[(10, 1.25)]),
+            feature,
+        );
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0].count, 2);
+        assert_eq!(findings[0].region.cells, 2);
+        assert_eq!(findings[0].region.depth, 0.35);
     }
 
     #[test]

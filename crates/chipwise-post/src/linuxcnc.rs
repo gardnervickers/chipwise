@@ -83,14 +83,29 @@ impl Postprocessor for LinuxCnc {
     }
 
     fn post(&self, program: &Program, options: &PostOptions) -> Result<PostedProgram, PostError> {
-        let mut post = Post::new(
-            program,
-            options,
-            options
-                .evidence_comments
-                .as_deref()
-                .unwrap_or(&program.header_comments),
-        )?;
+        let display_headers;
+        let headers = if let Some(headers) = &options.evidence_comments {
+            headers
+        } else {
+            display_headers = program
+                .header_comments
+                .iter()
+                .map(|comment| {
+                    if let Some((id, evidence)) = comment
+                        .strip_prefix("Cut ")
+                        .and_then(|cut| cut.split_once(" - "))
+                        && let Some(name) = program.operation_names.get(id)
+                    {
+                        let room = 120usize.saturating_sub("Cut  - ".len() + evidence.chars().count());
+                        let label: String = name.chars().take(room).collect();
+                        return format!("Cut {label} - {evidence}");
+                    }
+                    comment.clone()
+                })
+                .collect::<Vec<_>>();
+            &display_headers
+        };
+        let mut post = Post::new(program, options, headers)?;
         let mut previous_operation = None;
         let mut operation_number = 0;
         let mut events = program.events.iter().peekable();
@@ -117,6 +132,10 @@ impl Postprocessor for LinuxCnc {
                             .operation_comments
                             .get(id)
                             .cloned()
+                            .or_else(|| {
+                                let name = program.operation_names.get(id)?;
+                                Some(format!("OP {operation_number}: {name}"))
+                            })
                             .unwrap_or_else(|| format!("OP {operation_number}"));
                         post.comment(&label);
                         post.operation_lines.entry(id.into()).or_insert(line);
@@ -187,6 +206,7 @@ struct Post<'a> {
     motion_lines: Vec<MotionLines>,
     operation_lines: BTreeMap<String, usize>,
     tool_changes: Vec<ToolChangeLine>,
+    tool_assignments: Vec<crate::PostedToolAssignment>,
     rigid_taps: u64,
     floating_taps: u64,
 }
@@ -296,6 +316,7 @@ impl<'a> Post<'a> {
             motion_lines: Vec::new(),
             operation_lines: BTreeMap::new(),
             tool_changes: Vec::new(),
+            tool_assignments: Vec::new(),
             rigid_taps: 0,
             floating_taps: 0,
         };
@@ -571,6 +592,12 @@ impl<'a> Post<'a> {
             }
         }
         self.block(format!("G43 H{length_register}"));
+        self.tool_assignments.push(crate::PostedToolAssignment {
+            number,
+            length_register,
+            before_motion: self.motion_lines.len(),
+            changes_tool: self.options.tool_change_policy == ToolChangePolicy::Machine,
+        });
         self.active_tool = Some(assignment);
         Ok(())
     }
@@ -967,6 +994,7 @@ impl<'a> Post<'a> {
             motion_lines: self.motion_lines,
             operation_lines: self.operation_lines,
             tool_changes: self.tool_changes,
+            tool_assignments: self.tool_assignments,
         })
     }
 }

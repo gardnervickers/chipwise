@@ -117,6 +117,16 @@ fn manifold_roughing_engagement_cap_does_not_limit_floor_stepover() {
     });
     job.prefs.pocket_roughing = Some("adaptive".into());
     job.prefs.max_engagement_pct = Some(12.);
+    let library = crate::cutting::default_library();
+    let mut tool = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == "em6")
+        .unwrap()
+        .clone();
+    tool["flute_length"] = serde_json::json!(24.);
+    job.tool_library.tools.push(tool);
     let planned = Planner::default().plan_preview(&part, job).unwrap();
     let rough = planned
         .job

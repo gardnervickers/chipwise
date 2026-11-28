@@ -42,6 +42,8 @@ pub struct Machine {
     pub coolant: Vec<Coolant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub controller: Option<String>,
+    #[serde(default, alias = "rigid_tap", alias = "rigidTap")]
+    pub rigid_tapping: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_post: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

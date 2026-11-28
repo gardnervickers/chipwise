@@ -28,7 +28,7 @@ impl SetupContext {
             .as_array()?
             .iter()
             .find(|setup| setup["id"] == id)?;
-        let stock: Bounds = serde_json::from_value(geometry["stock"].clone()).ok()?;
+        let stock: Bounds = serde_json::from_value(geometry["incoming_stock"].clone()).ok()?;
         let part = serde_json::from_value(geometry["part_bounds"].clone()).ok()?;
         Some(Self {
             origin: planned.job.origin.unwrap_or(setup.origin),
@@ -111,10 +111,21 @@ impl SetupContext {
         };
         let (x, y, selected_z) = self.selectors();
         let z = match selected_z {
+            "stockTop" if self.index > 0 => "the stock face now up".into(),
             "stockTop" => format!("{blank} top"),
             "partTop" => "part top".into(),
             "bottom" => format!("{reference} bottom"),
             _ => format!("{reference} top"),
+        };
+        let z = if selected_z == "stockTop" && self.stock.max[2].abs() > 0.001 {
+            format!("Touch {z} at Z{:.3} mm", self.stock.max[2])
+        } else if selected_z == "bottom"
+            && self.origin.reference == Reference::Stock
+            && self.stock.min[2].abs() > 0.001
+        {
+            format!("Stock underside is Z{:.3} mm", self.stock.min[2])
+        } else {
+            format!("Z0 = {z}")
         };
         let xy = match (x, y) {
             ("center", "center") => "center",
@@ -122,9 +133,9 @@ impl SetupContext {
             ("max", "min") => "front-right corner",
             ("min", "max") => "back-left corner",
             ("max", "max") => "back-right corner",
-            _ => return format!("Z0 = {z}, X0 = {x} X and Y0 = {y} Y of {reference}"),
+            _ => return format!("{z}, X0 = {x} X and Y0 = {y} Y of {reference}"),
         };
-        format!("Z0 = {z}, X0 Y0 = {xy} of {reference}")
+        format!("{z}, X0 Y0 = {xy} of {reference}")
     }
 
     pub(crate) fn add_snapshot_fields(&self, setup: &mut Value) {

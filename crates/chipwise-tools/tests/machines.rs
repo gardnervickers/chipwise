@@ -7,6 +7,19 @@ use chipwise_tools::{
     tool_fits_machine_with_holder, validate_machine,
 };
 
+#[test]
+fn machine_profiles_can_declare_rigid_tapping() {
+    let base = include_str!("../../../mymill_feeds/profiles/machines/generic-mill.yaml");
+    assert!(
+        !chipwise_tools::Machine::from_yaml(base)
+            .unwrap()
+            .rigid_tapping
+    );
+    let profile = format!("{base}\nrigid_tapping: true\n");
+    let machine = chipwise_tools::Machine::from_yaml(&profile).unwrap();
+    assert!(machine.rigid_tapping);
+}
+
 fn profiles_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mymill_feeds/profiles/machines")
 }

@@ -71,6 +71,10 @@ export function toolName(tool) {
     tool.fluteLength == null ? '' : `${fmt(tool.fluteLength,' mm')} flute`].filter(Boolean).join(' · ');
 }
 export function operationTool(s, op) {
+  const tools = op?.tools;
+  if (tools?.length > 1 || (!op?.toolId && tools?.length)) {
+    return tools.map((tool) => operationTool(s,tool)).join(' / ');
+  }
   if (!op?.toolId) return 'No tool';
   const tool = s.tools.find(({id}) => id === op.toolId);
   const description = op.toolDescription || tool?.description || tool?.name || 'Unlisted cutter';

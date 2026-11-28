@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
 mod fixture_paths;
-pub(crate) use fixture_paths::clip_fixture_paths;
+pub(crate) use fixture_paths::{clip_fixture_paths, clip_fixture_paths_with_indices};
 
 const MAX_PATHS: usize = 8_192;
 const MAX_SEGMENTS: usize = 100_000;

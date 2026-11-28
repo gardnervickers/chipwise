@@ -1,3 +1,5 @@
+mod common;
+
 use chipwise_cam::{
     Job, OperationTargets, Planner, Setup, Workholding, analyse_step, plan, simulate,
 };
@@ -6,7 +8,7 @@ use serde_json::{Value, json};
 #[test]
 fn verified_manifold_residual_is_a_readiness_warning_with_a_repair() {
     let part = analyse_step(include_bytes!("../../../cam/samples/manifold.step")).unwrap();
-    let planned = plan(&part, Job::default()).unwrap();
+    let planned = plan(&part, common::with_manifold_cutter(Job::default())).unwrap();
     assert!(planned.programs.iter().any(|setup| setup.posted.is_some()));
     let warnings = planned.readiness["warnings"].as_array().unwrap();
     assert!(

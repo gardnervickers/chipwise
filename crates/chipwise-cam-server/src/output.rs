@@ -8,7 +8,7 @@ use chipwise_cam::{
 use chipwise_gcode::contract::Severity;
 use chipwise_post::{PostCoolant, PostOptions, PostedProgram, ToolChangePolicy};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     presentation::{self, DiagnosticLabels},
@@ -93,6 +93,8 @@ pub fn post(
     let mut files = Vec::new();
     let mut file_infos = Vec::new();
     let mut sections = Vec::new();
+    let mut setup_tools = Vec::new();
+    let mut posted_tools = BTreeSet::new();
     let mut checks = Vec::new();
     let mut line_maps = BTreeMap::new();
     let mut limitations = Vec::new();
@@ -169,6 +171,8 @@ pub fn post(
         };
         let base = if single { joined.len() } else { 0 };
         collect_sections(setup, &posted, &name, base, &mut sections, &mut line_maps);
+        posted_tools.extend(posted.tool_assignments.iter().map(|tool| tool.number));
+        setup_tools.push(json!({"setup":setup.setup, "assignments":posted.tool_assignments}));
         let verification =
             ProgramVerification::new(setup, &posted, &setup_options, allowed_tools.clone())?;
         checks.push(json!({
@@ -263,6 +267,8 @@ pub fn post(
     } else if single && incomplete {
         sections.clear();
         line_maps.clear();
+        setup_tools.clear();
+        posted_tools.clear();
     }
     if files.is_empty() && blockers.is_empty() {
         blockers.push("No checked program contains motions".into());
@@ -282,6 +288,7 @@ pub fn post(
     Ok(Posted {
         response: json!({
             "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
+            "toolNumbers":posted_tools, "setupTools":setup_tools,
             "export":{"eligible":blockers.is_empty() && !files.is_empty(), "canPostAnyway":can_review,
                 "blockedReasons":blockers, "limitations":limitations},
         }),
@@ -428,7 +435,17 @@ fn collect_sections(
                 .copied()
                 .unwrap_or(lines[0].first);
         let end = offset + lines[lines.len() - 1].last;
-        sections.push(json!({"op":range.id, "setup":setup.setup, "file":file, "startLine":start, "endLine":end}));
+        let first = posted
+            .tool_assignments
+            .partition_point(|tool| tool.before_motion <= range.start as usize)
+            .saturating_sub(1);
+        let tool_numbers: BTreeSet<_> = posted.tool_assignments[first..]
+            .iter()
+            .take_while(|tool| tool.before_motion < range.end as usize)
+            .map(|tool| tool.number)
+            .collect();
+        sections.push(json!({"op":range.id, "setup":setup.setup, "file":file,
+            "startLine":start, "endLine":end, "toolNumbers":tool_numbers}));
         line_maps.insert(
             range.id.clone(),
             lines
@@ -551,16 +568,26 @@ pub(crate) fn configure_setup_post(
             let name: String = name.chars().take(60).collect();
             let mut label = format!("OP {number}: {name}");
             evidence_names.insert(range.id.as_str(), name);
-            if let Some(tool) = setup
-                .motions
-                .get(range.start as usize)
-                .and_then(|motion| tool_numbers.get(motion.tool.as_str()))
-            {
+            let mut cutters = Vec::new();
+            for motion in &setup.motions[range.start as usize..range.end as usize] {
+                if let Some(number) = tool_numbers.get(motion.tool.as_str())
+                    && !cutters.contains(number)
+                {
+                    cutters.push(*number);
+                }
+            }
+            if let [tool] = cutters.as_slice() {
                 label.push_str(&format!(" - T{tool}"));
                 if let Some(record) = tools.get(tool) {
                     label.push(' ');
                     label.extend(presentation::tool_description(record).chars().take(42));
                 }
+            } else if !cutters.is_empty() {
+                let labels = cutters
+                    .iter()
+                    .map(|tool| format!("T{tool}"))
+                    .collect::<Vec<_>>();
+                label.push_str(&format!(" - {}", labels.join(", ")));
             }
             (range.id.clone(), label)
         })
@@ -577,7 +604,10 @@ pub(crate) fn configure_setup_post(
                 else {
                     return comment.clone();
                 };
-                let Some(name) = evidence_names.get(id) else {
+                let Some(name) = evidence_names
+                    .get(id)
+                    .or_else(|| setup.program.operation_names.get(id))
+                else {
                     return comment.clone();
                 };
                 // Give the numeric evidence priority over long authored names.

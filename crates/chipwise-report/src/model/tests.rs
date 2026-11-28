@@ -105,6 +105,34 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
 }
 
 #[test]
+fn posted_assignments_supply_tool_numbers_registers_and_change_time() {
+    let mut value = ready();
+    value["job"]["settings"]["machine"] = json!({"toolChangeSeconds":8.});
+    value["job"]["setups"] = json!([{
+        "id":"top", "time":75., "toolChangeTime":24.,
+        "ops":[{"id":"multi", "time":75.}, {"id":"unused", "toolNumber":99}]
+    }]);
+    value["post"]["setupTools"] = json!([{"setup":"top","assignments":[
+        {"number":16,"lengthRegister":16,"changesTool":true},
+        {"number":36,"lengthRegister":37,"changesTool":true}
+    ]}]);
+    value["post"]["sections"] = json!([{"setup":"top","op":"multi","toolNumbers":[16,36]}]);
+    let sheet = build(value);
+    assert_eq!(
+        sheet
+            .tools
+            .iter()
+            .map(|tool| tool.tool.as_str())
+            .collect::<Vec<_>>(),
+        ["T16", "T36"]
+    );
+    assert_eq!(sheet.tools[1].note, "H37");
+    assert_eq!(sheet.setups[0].ops[0].tool, "T16 T36");
+    assert_eq!(sheet.total_changes, 2);
+    assert_eq!(sheet.total_time, time(51. + 2. * 8.));
+}
+
+#[test]
 fn missing_stock_and_vise_dimensions_do_not_produce_incomplete_instructions() {
     let sheet = build(json!({"job":{
         "file":{"name":"test.step","size":[20,20,40]},

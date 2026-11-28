@@ -33,6 +33,7 @@
 .export-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 28px 0 24px; padding-block: 18px; border-block: 1px solid var(--line); }
 .export-stats dt { font-size: 12px; color: var(--muted); }
 .export-stats dd { margin: 4px 0 0; font-size: 18px; font-variant-numeric: tabular-nums; font-weight: 520; }
+.export-stats dd small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
 .export-actions { flex-wrap: wrap; gap: 8px; }
 .export-actions .btn { min-height: 34px; }
 .export-actions a { text-decoration: none; }

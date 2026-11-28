@@ -77,6 +77,22 @@
       {
         "path": "patches/camlib-profile-entry.patch",
         "sha256": "7dbc0c25806e572e031296f87ded7e78f362dc76f9d16d353d90ca88722dbc34"
+      },
+      {
+        "path": "patches/camlib-chamfer-reach.patch",
+        "sha256": "1ecffcbc4ce43bdb3a98693a7fea12dd73e2e0961dab05538627ff6c69fbd0e0"
+      },
+      {
+        "path": "patches/camlib-roughing-entry-ramp.patch",
+        "sha256": "778b031fc8ed0701f9b99c8e02de2a81df67cbbfef6b9e64726d9c88b97f0fd8"
+      },
+      {
+        "path": "patches/camlib-contour-stock-reach.patch",
+        "sha256": "7b353c71dd0018272c0af8ab6fd777de619126e98ea14daf1a4c59b5ad628d52"
+      },
+      {
+        "path": "patches/camlib-hole-stock-reach.patch",
+        "sha256": "ae3110704faa512b505d9324817e466db3cdb7c69462f04dab64460ecf456c0a"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

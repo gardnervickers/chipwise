@@ -24,6 +24,7 @@ fn facing() -> Program {
         machine: Machine::default(),
         header_comments: Vec::new(),
         tool_comments: Default::default(),
+        operation_names: Default::default(),
         notes: Vec::new(),
         operations: vec![OperationRange {
             id: "face-top".into(),
@@ -692,6 +693,12 @@ fn air_and_preloaded_tool_use_explicit_machine_assignments() {
     program.machine.tool_changes = false;
     let output = post.post(&program, &options).unwrap();
     assert!(output.text.contains("\nG43 H4\n"));
+    assert!(output.tool_changes.is_empty());
+    let [assignment] = output.tool_assignments.as_slice() else {
+        panic!("expected one preloaded cutter assignment");
+    };
+    assert_eq!((assignment.number, assignment.length_register), (4, 4));
+    assert!(!assignment.changes_tool);
     assert!(output.text.contains("\nM64 P2\n"));
     assert_eq!(output.text.matches("M65 P2").count(), 2);
     assert!(

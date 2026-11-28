@@ -1,3 +1,5 @@
+mod common;
+
 use chipwise_cam::{
     Job, Planned, Planner, SetupFixture, Workholding, analyse_step, plan, simulate,
 };
@@ -56,13 +58,16 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
 
 #[test]
 fn vise_defaults_limit_side_cutting_unless_grip_is_disabled() {
-    for (name, sample, stock_top) in [("bracket", BRACKET, 1.), ("manifold", MANIFOLD, 0.)] {
+    for (name, sample, stock_top) in [("bracket", BRACKET, 1.), ("manifold", MANIFOLD, 0.5)] {
         let part = analyse_step(sample).unwrap();
         let mut job: Job = serde_json::from_value(json!({
             "stock":{"kind":"offsets","min":[2.,2.,0.],"max":[2.,2.,stock_top]},
             "setups":[{"id":"top","side":"top","fixture":"vise"}]
         }))
         .unwrap();
+        if name == "manifold" {
+            job = common::with_manifold_cutter(job);
+        }
         let mut planner = Planner::default();
         let checked = planner.plan_preview(&part, job.clone()).unwrap();
         let setup = &checked.plan["setups"][0];
@@ -213,6 +218,11 @@ fn check_workholding(sample: &[u8], name: &str, width: f64, challenge: &str, fix
         "fixtures":fixtures, "workholding":workholding,
     }))
     .unwrap();
+    let job = if name == "manifold" {
+        common::with_manifold_cutter(job)
+    } else {
+        job
+    };
     let planned = plan(&part, job).unwrap();
     assert!(
         planned.programs.len() == 1,

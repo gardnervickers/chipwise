@@ -302,6 +302,9 @@ pub(crate) fn parameters(values: &Value, overrides: &serde_json::Map<String, Val
         }
     }
     for (key, value) in overrides {
+        if key == crate::operation_targets::WORKBENCH_TARGETS {
+            continue;
+        }
         let name = mappings
             .iter()
             .find(|(raw, _, _)| raw == key)

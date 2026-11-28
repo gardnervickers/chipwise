@@ -70,7 +70,7 @@ impl Draft {
                 "wcs":"G54",
                 "origin":{"x":"min","y":"min","z":"stockTop"},
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
-                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,
+                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,"keepOperationOrder":false,
                     "finishAllowance":{"walls":0.3,"floors":0.2}},
                 "tools":{"restrict":false,"shortestStickout":true,
                     "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
@@ -98,7 +98,7 @@ impl Draft {
             .iter()
             .filter(|op| op.setup == setup && !self.is_deleted(&op.id))
             .collect::<Vec<_>>();
-        operations.sort_by_key(|op| (op.order.unwrap_or(u32::MAX), &op.id));
+        operations.sort_by_key(|op| (op.planned_order.or(op.order).unwrap_or(u32::MAX), &op.id));
         operations
     }
 
@@ -179,6 +179,10 @@ impl Draft {
         )?;
 
         let mut job = compat::apply_job_settings(job, settings)?;
+        if settings["prefs"]["keepOperationOrder"].is_null() {
+            // Older drafts recorded manual ordering only on their operations.
+            job.prefs.keep_operation_order = self.ops.values().any(|edit| edit.ordered);
+        }
         if job.tools.restrict {
             let available = chipwise_cam::effective_tool_library(&job)?;
             for id in &job.tools.allowed {
@@ -261,6 +265,7 @@ impl Draft {
             })
             .collect();
         self.settings["machine"]["profileId"] = json!(engine.machine);
+        self.settings["prefs"]["keepOperationOrder"] = json!(engine.prefs.keep_operation_order);
         self.engine = engine;
     }
 
@@ -475,6 +480,7 @@ impl Draft {
                     );
                 }
                 self.order_ops(&order);
+                self.settings["prefs"]["keepOperationOrder"] = json!(true);
                 json!({})
             }
             "suggest" => self.suggest(body)?,
@@ -519,20 +525,17 @@ impl Draft {
     }
 
     fn visible_in_setup(&self, setup: &str) -> Vec<String> {
-        let mut ops: Vec<_> = self
-            .engine
-            .operations
-            .iter()
-            .filter(|op| op.setup == setup && !self.is_deleted(&op.id))
-            .collect();
-        ops.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-        ops.into_iter().map(|op| op.id.clone()).collect()
+        self.ordered_operations(setup)
+            .into_iter()
+            .map(|op| op.id.clone())
+            .collect()
     }
 
     fn order_ops(&mut self, order: &[&str]) {
         for (position, id) in order.iter().enumerate() {
             if let Some(op) = self.engine.operations.iter_mut().find(|op| op.id == *id) {
                 op.order = Some(position as u32);
+                op.planned_order = None;
                 self.ops.entry((*id).into()).or_default().ordered = true;
             }
         }
@@ -610,9 +613,7 @@ impl Draft {
             } else {
                 edit.targets = Some(validate_targets(targets)?);
                 if is_authored(op) && supports_kind(&op.kind) {
-                    op.targets = Some(decode_targets(targets)?);
-                    op.geometry = None;
-                    op.geometry_frame = None;
+                    op.set_targets(decode_targets(targets)?);
                 }
             }
         }
@@ -894,7 +895,7 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
     }
     for (group, fields) in [
         ("machine", &["rigidTap"][..]),
-        ("prefs", &["autoChamfer", "plasticFinish"][..]),
+        ("prefs", &["autoChamfer", "plasticFinish", "keepOperationOrder"][..]),
         ("tools", &["restrict", "shortestStickout"][..]),
     ] {
         for field in fields {
@@ -1223,16 +1224,8 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
             .insert("tool".into(), json!(native_id.as_ref().unwrap_or(tool_id)));
     }
     if let Some(targets) = &edit.targets {
-        let targets = decode_targets(targets)?;
-        if is_authored(op) {
-            if supports_kind(&op.kind) {
-                op.targets = Some(targets);
-                op.geometry = None;
-                op.geometry_frame = None;
-            }
-        } else {
-            op.overrides
-                .insert("__workbench_targets".into(), json!({"selection":targets}));
+        if supports_kind(&op.kind) || !is_authored(op) {
+            op.set_targets(decode_targets(targets)?);
         }
     }
     Ok(())

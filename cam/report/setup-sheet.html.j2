@@ -89,7 +89,7 @@
       </tbody>
       <tfoot></tfoot>
     </table>
-    <p class="table-footnote">"Used in" lists setup: operation numbers. Tool length offsets are read from the tool table (G43 H = tool number). Stickout is the minimum length out of the holder.</p>
+    <p class="table-footnote">"Used in" lists setup: operation numbers. {{ sheet.tool_length_note|default("Tool length offsets are read from the tool table (G43 H = tool number).") }} Stickout is the minimum length out of the holder.</p>
   </section>
 
   <section id="checks" aria-labelledby="t-checks">

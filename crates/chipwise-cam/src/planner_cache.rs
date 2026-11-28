@@ -54,6 +54,9 @@ impl PrefixKey {
             let id = operation["id"].as_str().ok_or("operation has no ID")?;
             let parent = native.operation_id(id);
             hash_operation_policy(&mut op_hash, setup, parent)?;
+            if let Some(details) = evidence.calculated.get(id) {
+                hash_value(&mut op_hash, &details["precedingFacingTop"])?;
+            }
             // The exact scene can change without changing the planner's avoid areas.
             // Bind it to the operation that checks it so earlier work stays reusable.
             for fixture in fixtures::applicable(setup, parent) {
@@ -184,6 +187,7 @@ impl Planner {
                             &values["passes"],
                             &values["spring_passes"],
                             &values["finishes_stock_top"],
+                            &values["unreachableBlendTransitions"],
                         ],
                     )?;
                 }

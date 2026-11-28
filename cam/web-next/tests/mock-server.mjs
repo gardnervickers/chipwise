@@ -294,6 +294,7 @@ function postJob(record, input) {
   if (!post) throw new Error('Unknown postprocessor.');
   const options = input.options || {};
   const files = [], sections = [];
+  const toolNumbers = new Set();
   const single = input.split === 'single';
   const split = single ? [{ops:ops(job)}] : job.setups;
   const programId = ++record.postSerial;
@@ -310,6 +311,8 @@ function postJob(record, input) {
       if (options.comments) lines.push(`(OP ${op.n} ${op.name} — ${op.toolId})`);
       if (options.g28) lines.push('G28 G91 Z0','G90');
       lines.push(`${op.toolId} M6`,`S${op.params.rpm.value} M3`);
+      const number = Number(op.toolId?.match(/^T(\d+)$/)?.[1]);
+      if (Number.isInteger(number)) toolNumbers.add(number);
       for (const {xyz,kind} of moves) {
         const [x,y,z] = xyz.map(formatted);
         lines.push(`${kind === 'rapid' ? 'G0' : 'G1'} X${x} Y${y} Z${z}${kind === 'rapid' ? '' : ' F'+op.params.feed.value}`);
@@ -329,7 +332,8 @@ function postJob(record, input) {
     {id:'resim',status:eligible ? 'pass' : 'fail',text:eligible ? 'Posted code re-simulated: matches toolpaths (canned).' : 'Posted code cannot be approved.'},
     ...job.readiness.notes.map((notes,i) => ({id:'note-'+i,status:'note',text:notes.text,ack:false})),
   ];
-  return {rev:job.rev,files,sections,checks,export:{eligible,blockedReasons:job.readiness.blockers.map((b) => b.text),limitations:[]}};
+  return {rev:job.rev,files,sections,checks,toolNumbers:[...toolNumbers].sort((a,b) => a-b),
+    export:{eligible,blockedReasons:job.readiness.blockers.map((b) => b.text),limitations:[]}};
 }
 
 export function mockServer() {

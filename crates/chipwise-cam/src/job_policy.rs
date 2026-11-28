@@ -108,7 +108,11 @@ pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) ->
 }
 
 pub(crate) fn reaches(tool: &Value, depth: f64) -> bool {
-    number(tool, "stickout") + 1e-7 >= depth + holder_clearance(tool, depth)
+    number(tool, "stickout") + 1e-7 >= required_stickout(tool, depth)
+}
+
+pub(crate) fn required_stickout(tool: &Value, depth: f64) -> f64 {
+    depth + holder_clearance(tool, depth)
 }
 
 pub(crate) fn milling_floor(tool: &Value, stock_top: f64) -> Result<f64, String> {

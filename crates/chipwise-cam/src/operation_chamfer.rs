@@ -10,12 +10,99 @@ use serde_json::{Value, json};
 mod allowance;
 pub(crate) use allowance::{Allowance, allowance};
 
+/// Distance out from the tip where the flank cuts the bottom of the bevel.
+pub(crate) const TIP_CLEARANCE: f64 = 0.5;
+const TIP_RESERVE_MM: f64 = 0.005;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ChamferPath {
     pub edge_id: String,
     pub start: [f64; 2],
     pub end: [f64; 2],
     pub arc: Option<([f64; 2], f64)>,
+}
+
+pub(crate) fn edge_ids(geometry: &Value) -> String {
+    geometry
+        .get("selected_edge_ids")
+        .unwrap_or(&geometry["edge_ids"])
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(crate) fn tool_fits(
+    geometry: &Value,
+    tool: &Value,
+    stock_top: f64,
+    top_z: f64,
+    depth: f64,
+    width: f64,
+    angle: f64,
+) -> Result<(), String> {
+    use crate::job::num;
+
+    let diameter = num(tool, "diameter")?;
+    let envelope = diameter.max(tool["shank_diameter"].as_f64().unwrap_or(diameter));
+    let offset = num(tool, "tip_diameter")? / 2. + TIP_CLEARANCE + TIP_RESERVE_MM;
+    let needed_diameter = 2. * (offset + width);
+    let reach = (stock_top - top_z + depth).max(0.);
+    if (num(tool, "angle")? / 2. - angle).abs() > 0.01 {
+        return Err(format!("use a {}° included-angle chamfer mill", 2. * angle));
+    }
+    if diameter <= needed_diameter {
+        return Err(format!(
+            "the cone is too narrow for this bevel. Use a chamfer mill larger than Ø{needed_diameter:.2} mm with this tip size"
+        ));
+    }
+    if let Some(hole) = geometry["hole_diameter"].as_f64()
+        && hole / 2. - offset < 0.05
+    {
+        let max_tip = hole - 2. * (TIP_CLEARANCE + TIP_RESERVE_MM + 0.05);
+        return if max_tip > 0. {
+            Err(format!(
+                "the tip does not fit the bore. Use a chamfer mill with a tip Ø{max_tip:.2} mm or smaller"
+            ))
+        } else {
+            Err("the bore is too small for the planned chamfer path. Deburr it separately".into())
+        };
+    }
+    if let Some(clearance) = geometry["opening_radial_clearance"].as_f64() {
+        if width + TIP_RESERVE_MM >= clearance {
+            return Err(format!(
+                "the requested bevel reaches the counterbore wall. Reduce the chamfer width below {clearance:.2} mm"
+            ));
+        }
+        let maximum_diameter = 2. * (clearance + offset - 0.01);
+        if envelope > maximum_diameter {
+            return Err(format!(
+                "the shank does not fit the counterbore opening. Use Ø{maximum_diameter:.2} mm or smaller with this tip size"
+            ));
+        }
+    }
+    if let Some(maximum_diameter) = geometry["max_tool_diameter"].as_f64()
+        && envelope > maximum_diameter
+    {
+        return Err(format!(
+            "the shank cannot clear the shoulder. Use Ø{maximum_diameter:.2} mm or smaller"
+        ));
+    }
+    if num(tool, "flute_length")? < depth + 0.005 {
+        return Err(format!(
+            "the cone cannot cut deep enough. Use at least {:.2} mm of flute length",
+            depth + 0.005
+        ));
+    }
+    if !crate::job_policy::reaches(tool, reach) {
+        let stickout = crate::job_policy::required_stickout(tool, reach);
+        return Err(format!(
+            "the holder cannot clear the stock at the cut depth. Use at least {stickout:.2} mm of stickout or change the setup"
+        ));
+    }
+    Ok(())
 }
 
 fn selected_paths(geometry: &Value) -> Result<Vec<ChamferPath>, String> {
@@ -34,7 +121,10 @@ fn select(geometry: &Value, source: &str) -> Result<Vec<ChamferPath>, String> {
         })
         .collect::<Vec<_>>();
     if paths.is_empty() {
-        return Err("no reachable chamfer path matched the selected edge IDs".into());
+        let ids = edge_ids(geometry);
+        return Err(format!(
+            "Chamfer edge IDs {ids} are too close to a raised shoulder in this setup. Choose another setup or chamfer other edges."
+        ));
     }
     Ok(paths)
 }
@@ -125,9 +215,13 @@ impl ChamferPath {
 
 /// Lower the calculated chamfer to trace paths. The axial depth follows the
 /// selected cutter's included angle, and its flat tip stays alongside the wall.
-pub(crate) fn lower(built: &mut Value, geometry: &Value, tool: &Value) -> Result<bool, String> {
+pub(crate) fn lower(
+    built: &mut Value,
+    geometry: &Value,
+    tool: &Value,
+) -> Result<Vec<String>, String> {
     if geometry.get("chamfer_paths").is_none() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let paths = if geometry.get("machining_paths").is_some() {
         select(geometry, "machining_paths")?
@@ -145,10 +239,12 @@ pub(crate) fn lower(built: &mut Value, geometry: &Value, tool: &Value) -> Result
     let half_angle = number(tool, "angle")?.to_radians() / 2.;
     let tip_radius = number(tool, "tip_diameter")? / 2.;
     let tip_clearance = number(built, "tip_clearance_mm")?;
-    let shank_radius = number(tool, "diameter")? / 2.;
+    let radius = number(tool, "diameter")? / 2.;
+    let shank_radius = tool["shank_diameter"].as_f64().map_or(radius, |d| d / 2.);
+    let envelope_radius = radius.max(shank_radius);
     if geometry["max_tool_diameter"]
         .as_f64()
-        .is_some_and(|max| 2. * shank_radius > max)
+        .is_some_and(|max| 2. * envelope_radius > max)
     {
         return Err("selected chamfer mill is too wide for the recessed edge".into());
     }
@@ -156,7 +252,7 @@ pub(crate) fn lower(built: &mut Value, geometry: &Value, tool: &Value) -> Result
         || width <= 0.
         || tip_radius < 0.
         || tip_clearance <= 0.
-        || tip_radius + tip_clearance + width >= shank_radius
+        || tip_radius + tip_clearance + width >= radius
     {
         return Err("selected cutter cannot form the requested chamfer width and angle".into());
     }
@@ -164,9 +260,10 @@ pub(crate) fn lower(built: &mut Value, geometry: &Value, tool: &Value) -> Result
         return Err("a modeled bevel requires the model's chamfer width".into());
     }
     let mut traces = Vec::new();
+    let mut edge_ids = Vec::new();
     for mut path in paths {
         // The 0.005 mm reserve stays outside both CAD and authored chamfer surfaces.
-        let distance = tip_radius + tip_clearance + 0.005;
+        let distance = tip_radius + tip_clearance + TIP_RESERVE_MM;
         let (start, segment) = if built["reverse"] == true {
             path.reverse();
             path.offset(-distance)?
@@ -177,13 +274,19 @@ pub(crate) fn lower(built: &mut Value, geometry: &Value, tool: &Value) -> Result
             start_mm: start,
             segments: vec![segment],
         });
+        edge_ids.push(path.edge_id);
     }
     let depth = (width + tip_clearance) / half_angle.tan();
     if depth > number(tool, "flute_length")? - 0.005 {
         return Err("selected chamfer cutter is too short for the requested bevel".into());
     }
-    let (traces, restricted) =
-        crate::operation_patterns::clip_fixture_paths(traces, built, top - depth, shank_radius)?;
+    let (traces, restricted) = crate::operation_patterns::clip_fixture_paths_with_indices(
+        traces,
+        built,
+        top - depth,
+        envelope_radius,
+    )
+    .map_err(|reason| format!("Chamfer edge IDs {}: {reason}", edge_ids.join(", ")))?;
     let mut trace = json!({
         "kind":"trace", "paths":traces, "top_z_mm":top, "depth_z_mm":top - depth, "stepdown_mm":depth,
     });
@@ -208,5 +311,36 @@ pub(crate) fn lower(built: &mut Value, geometry: &Value, tool: &Value) -> Result
         }
     }
     *built = trace;
+    let mut restricted: Vec<_> = restricted
+        .into_iter()
+        .map(|index| edge_ids[index].clone())
+        .collect();
+    restricted.sort_unstable();
+    restricted.dedup();
     Ok(restricted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recessed_hole_chamfer_distinguishes_shank_fit_flutes_and_holder_clearance() {
+        let geometry = json!({"hole_diameter":5., "opening_radial_clearance":2.});
+        let mut tool = json!({
+            "diameter":6., "angle":90., "tip_diameter":0.5, "flute_length":2., "stickout":23.,
+        });
+        let fit = |tool: &Value| tool_fits(&geometry, tool, 0., -11., 1., 0.5, 45.);
+        let reason = fit(&tool).unwrap_err();
+        assert!(reason.contains("shank does not fit the counterbore opening"));
+        assert!(reason.contains("Ø5.49 mm or smaller"));
+        tool["diameter"] = json!(4.);
+        assert!(fit(&tool).is_ok());
+        tool["stickout"] = json!(12.);
+        let reason = fit(&tool).unwrap_err();
+        assert!(reason.contains("holder cannot clear the stock"));
+        assert!(reason.contains("13.00 mm of stickout"));
+        tool["flute_length"] = json!(0.8);
+        assert!(fit(&tool).unwrap_err().contains("flute length"));
+    }
 }

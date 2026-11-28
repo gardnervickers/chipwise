@@ -58,6 +58,7 @@ pub(crate) fn feature_kind(family: &str) -> Option<&str> {
         // A pattern already contains individually counted holes.
         "" | "hole_patterns" => return None,
         "bosses" => "boss",
+        "recesses" => "recess",
         "open_pockets" | "closed_pockets" => "pocket",
         "oriented_chamfers" => "chamfer",
         family => family.strip_suffix('s').unwrap_or(family),
@@ -213,7 +214,9 @@ pub(crate) fn features(
     planned: &Planned,
     setup: Option<&str>,
 ) -> Result<Value, String> {
-    let frame = display_frame(planned, setup)?;
+    let setup = display_setup(planned, setup)?;
+    let frame = Frame::from_setup(setup)?;
+    let hole_edge_labels = &setup["hole_edge_labels"];
     let vertices = part_positions(part)?;
     let indices = part_indices(part)?;
     let face_ranges = face_triangles(part)?;
@@ -241,13 +244,9 @@ pub(crate) fn features(
             "tags": if is_top {vec!["top"]} else {vec![]}
         }));
     }
-    let mut hole_faces = BTreeSet::new();
     let mut pocket_faces = BTreeSet::new();
     for (feature, kind) in machining_features(part) {
         let face_numbers: Vec<usize> = read(&feature["faces"], "recognised feature faces")?;
-        if kind == "hole" {
-            hole_faces.extend(face_numbers.iter().copied());
-        }
         if matches!(kind, "pocket" | "slot") {
             pocket_faces.extend(face_numbers.iter().copied());
         }
@@ -291,7 +290,8 @@ pub(crate) fn features(
         if top_edge {
             tags.push("top");
         }
-        if neighbors.iter().any(|index| hole_faces.contains(index)) && max - min <= 0.05 {
+        let hole_edge_label = hole_edge_labels[index.to_string()].as_str();
+        if hole_edge_label.is_some() {
             tags.push("hole-edge");
         } else if top_edge
             && neighbors.iter().any(|index| top_faces.contains(index))
@@ -299,10 +299,14 @@ pub(crate) fn features(
         {
             tags.push("outer");
         }
-        result.push(json!({
+        let mut edge = json!({
             "id":edge_id(index), "kind":"edge", "z":rounded((min + max) / 2., 100.),
             "faces":neighbors.into_iter().map(face_id).collect::<Vec<_>>(), "tags":tags,
-        }));
+        });
+        if let Some(label) = hole_edge_label {
+            edge["name"] = json!(label);
+        }
+        result.push(edge);
     }
     Ok(json!(result))
 }

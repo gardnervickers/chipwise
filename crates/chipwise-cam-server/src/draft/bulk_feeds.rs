@@ -131,7 +131,7 @@ impl Field {
             Self::SurfaceSpeed => {
                 let rpm = effective(op, "rpm")?;
                 let speed = readout(op, "surfaceSpeed")?;
-                single("rpm", rpm * value / speed)
+                single("rpm", (rpm * value / speed).round())
             }
             Self::ChipLoad => {
                 if matches!(op.kind.as_str(), "tap" | "spot")
@@ -157,7 +157,9 @@ impl Field {
                     if key == "plunge" && !has_effective_value(op, key) {
                         continue;
                     }
-                    params.insert(key.into(), json!(effective(op, key)? * factor));
+                    let scaled = effective(op, key)? * factor;
+                    let value = if key == "rpm" { scaled.round() } else { scaled };
+                    params.insert(key.into(), json!(value));
                 }
                 if params.is_empty() {
                     return Err("This operation has no editable cutting speeds.");

@@ -119,10 +119,14 @@ pub fn verification(
                     || "Centred".into(),
                     |feature| format!("Near {}, centred", feature.name),
                 );
-                Some(format!(
+                let mut text = format!(
                     "{}. {location} at X {x}, Y {y}, Z {z} mm. Footprint spans {width} × {length} mm, with up to {depth} mm of excess stock.",
                     description.trim_end_matches('.')
-                ))
+                );
+                if let Some(count) = issue["regionCount"].as_u64().filter(|count| *count > 1) {
+                    text.push_str(&format!(" {count} nearby stock patches."));
+                }
+                Some(text)
             });
             let nearest_op = issue["op"]
                 .as_str()
@@ -156,6 +160,7 @@ pub fn verification(
                 "blocksPost",
                 "stockReview",
                 "residualCells",
+                "regionCount",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
@@ -389,6 +394,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         }
         if let Some(size) = first.get("regionSize") {
             group["regionSize"] = size.clone();
+            group["regionCount"] = first["regionCount"].clone();
         }
         if first["regionFingerprint"].is_string() {
             group["regionFingerprint"] = first["regionFingerprint"].clone();
