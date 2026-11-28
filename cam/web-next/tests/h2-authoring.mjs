@@ -5,7 +5,20 @@ export async function checkH2Authoring(page) {
   const dialog = (name) => page.getByRole('dialog',{name,exact:true});
 
   await button('Tool library…').click();
-  await dialog('Tool library').getByRole('button',{name:'Add tool…',exact:true}).click();
+  const library = dialog('Tool library');
+  await library.getByText('Tool changer capacity · 12 pockets',{exact:true}).waitFor();
+  const renumber = library.getByRole('button',{name:/^Renumber/}).first();
+  await renumber.click();
+  const pocket = dialog('Edit tool').getByRole('spinbutton',{name:'Pocket / T number'});
+  assert.ok(Number(await pocket.inputValue()) > 12);
+  assert.equal(await dialog('Edit tool').locator('#pocket-warning').isVisible(),true);
+  await pocket.fill('1');
+  assert.equal(await dialog('Edit tool').locator('#pocket-warning').isVisible(),false);
+  await dialog('Edit tool').getByRole('checkbox',{name:/Swap numbers .*\(T1\)/}).waitFor();
+  await button('Cancel').click();
+
+  await button('Tool library…').click();
+  await library.getByRole('button',{name:'Add tool…',exact:true}).click();
   const tool = dialog('Add tool');
   for (const label of ['Diameter','Flute length','Overall length','Holder diameter','Holder length']) {
     assert.equal(await tool.getByRole('spinbutton',{name:`${label} (mm)`,exact:true}).isVisible(),true);

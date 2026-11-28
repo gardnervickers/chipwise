@@ -44,6 +44,8 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
             )),
         )
         .route("/api/jobs/{id}", get(job))
+        .route("/api/jobs/recent", get(recent_jobs))
+        .route("/api/jobs/{id}/resume", post(resume_job))
         .route("/api/jobs/{id}/events", get(events))
         .route("/api/jobs/{id}/mesh", get(mesh))
         .route("/api/jobs/{id}/features", get(features))
@@ -51,6 +53,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         .route("/api/jobs/{id}/settings", patch(settings))
         .route("/api/jobs/{id}/tools/{tool}", put(save_tool))
         .route("/api/jobs/{id}/fixtures", put(fixtures))
+        .route("/api/jobs/{id}/workholding", put(workholding))
         .route("/api/jobs/{id}/ops", post(add_op))
         .route("/api/jobs/{id}/ops/bulk-feeds", patch(bulk_feeds))
         .route("/api/jobs/{id}/ops/reorder", post(reorder))
@@ -58,6 +61,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
         .route("/api/jobs/{id}/suggest", post(suggest))
         .route("/api/jobs/{id}/setups", post(setup))
+        .route("/api/jobs/{id}/setups/{setup}", patch(setup_offset))
         .route("/api/jobs/{id}/verify", get(verification).post(verify))
         .route("/api/jobs/{id}/verify/stock", get(deviation))
         .route(
@@ -130,6 +134,7 @@ async fn asset(uri: Uri) -> Response {
         "ui.js",
         "views.js",
         "operations.js",
+        "tabs.js",
         "viewport.js",
         "simulation.js",
         "chipwise.css",
@@ -268,6 +273,26 @@ async fn create(
 async fn job(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     let job = app.find(&id)?;
     Ok(Json(job.lock()?.snapshot(&id)))
+}
+
+async fn recent_jobs(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({"jobs":app.recent_jobs()?})))
+}
+
+async fn resume_job(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let job = app.find(&id)?;
+    let state = job.lock()?;
+    if state.current_plan().is_none() {
+        return Err(ApiError::new(
+            StatusCode::TOO_EARLY,
+            "Wait for the job to open",
+        ));
+    }
+    app.remember_opened(&id, &state.draft.engine.step)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn events(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, ApiError> {
@@ -554,8 +579,8 @@ async fn mutate(
         let mut draft = state.draft.clone();
         let extra = match edit.action {
             "restore" => {
-                draft =
-                    serde_json::from_value::<Draft>(edit.body).map_err(ApiError::internal_json)?;
+                draft = serde_json::from_value::<Draft>(std::mem::take(&mut edit.body))
+                    .map_err(ApiError::internal_json)?;
                 if draft.engine.step.sha256 != part.sha256 {
                     return Err(ApiError::invalid(
                         "Job file SHA-256 does not match the uploaded STEP",
@@ -645,6 +670,20 @@ async fn mutate(
             }
         }
         job.begin_revision(&mut state, draft, rev);
+        if let Some(op) = extra["opId"].as_str() {
+            let name = if edit.action == "add" {
+                presentation::operation_name(
+                    edit.body["kind"].as_str().unwrap_or_default(),
+                    &Value::Null,
+                )
+            } else {
+                previous_operation_name(&before, op).unwrap_or_else(|| "Edited operation".into())
+            };
+            job.event(
+                &mut state,
+                json!({"type":"plan-operation","rev":rev,"op":op,"name":name}),
+            );
+        }
         (rev, before, extra)
     };
     log_timing(rev, "authoring mutation", started);
@@ -690,6 +729,16 @@ async fn mutate(
     Ok(Json(result))
 }
 
+fn previous_operation_name(snapshot: &Value, id: &str) -> Option<String> {
+    snapshot["setups"]
+        .as_array()?
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().into_iter().flatten())
+        .find(|op| op["id"] == id)?["name"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 macro_rules! job_edit {
     ($handler:ident, $action:literal, $label:literal) => {
         async fn $handler(
@@ -715,11 +764,32 @@ macro_rules! job_edit {
 }
 job_edit!(settings, "settings", "Change job settings");
 job_edit!(fixtures, "fixtures", "Change fixtures");
+job_edit!(workholding, "workholding", "Choose workholding");
 job_edit!(add_op, "add", "Add operation");
 job_edit!(bulk_feeds, "bulk_feeds", "Edit cutting values in bulk");
 job_edit!(reorder, "reorder", "Reorder operations");
 job_edit!(suggest, "suggest", "Suggest operations");
 job_edit!(setup, "setup", "Add setup");
+
+async fn setup_offset(
+    State(app): State<Arc<App>>,
+    Path((id, setup)): Path<(String, String)>,
+    headers: HeaderMap,
+    JsonInput(body): JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    mutate(
+        app,
+        id,
+        headers,
+        Edit {
+            action: "setup_offset",
+            label: "Change setup work offset",
+            target: Some(setup),
+            body,
+        },
+    )
+    .await
+}
 
 async fn save_tool(
     State(app): State<Arc<App>>,

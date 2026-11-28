@@ -125,14 +125,22 @@ pub fn post(
         .into_iter()
         .flatten()
     {
-        let reason = blocker["text"]
-            .as_str()
-            .unwrap_or("Unresolved job blocker")
-            .to_owned();
-        if blocker["postDisposition"] == "confirm" {
-            review.insert(reason, blocker["safetyCritical"] == true);
-        } else {
-            blockers.push(reason);
+        let reason = blocker["text"].as_str().unwrap_or("Unresolved job blocker");
+        // Readiness groups equivalent causes. The posted review still binds
+        // the individual witnesses, including each stock region's location.
+        let reasons = std::iter::once(reason).chain(
+            blocker["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|target| target["text"].as_str()),
+        );
+        for reason in reasons {
+            if blocker["postDisposition"] == "confirm" {
+                review.insert(reason.to_owned(), blocker["safetyCritical"] == true);
+            } else {
+                blockers.push(reason.to_owned());
+            }
         }
     }
     let mut joined: Vec<String> = Vec::new();

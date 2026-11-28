@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { checkReload, checkRestoredFindingJump } from './session.mjs';
+import { checkReload, checkRestoredFindingJump, checkWorkspaceReopen } from './session.mjs';
 import { checkFeeds } from './g2-feeds.mjs';
 import { checkPlaybackEnd, checkSetupSheetHtml, checkVerifiedStockLegend } from './g2-playback.mjs';
-import { checkReadinessStockSummary, checkStockReview } from './g2-stock.mjs';
+import { checkReadinessOperationDraft, checkReadinessStockSummary, checkStockReview } from './g2-stock.mjs';
 import { checkCycleTime } from './g2-timing.mjs';
 import { checkReadinessDrawer, checkSetupWorkflow } from './g2-workflow.mjs';
 import { checkH2Authoring } from './h2-authoring.mjs';
+import { checkLiveTabs } from './i2-tabs.mjs';
 
 const url = process.env.CHIPWISE_WEB_URL || 'http://127.0.0.1:8737/';
 const executablePath = process.env.CHROMIUM_PATH;
@@ -178,8 +179,23 @@ try {
     const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
     return Number.isInteger((await response.json()).planRevision);
   });
+  if (native) {
+    const prompt = page.getByRole('group',{name:'Import workholding'});
+    const held = prompt.getByRole('combobox',{name:'How is the part held?'});
+    assert.equal(await held.inputValue(),'vise');
+    const consequence = prompt.locator('#workholding-consequence');
+    assert.match(await consequence.textContent(),/Profile stops at Z.*attached/);
+    await held.selectOption('plate');
+    assert.match(await consequence.textContent(),/Use tabs/);
+    await held.selectOption('vise');
+    await prompt.getByRole('button',{name:'Use workholding'}).click();
+    await prompt.waitFor({state:'hidden'});
+    await ready();
+    await checkWorkspaceReopen(page);
+  }
   assert.equal(await page.locator('#readiness button:visible').count(),1);
   await checkReadinessDrawer(page);
+  if (native) await checkReadinessOperationDraft(page);
   assert.equal(await page.locator('#dock').isVisible(),false);
   assert.equal(await control('Delete').count(),0);
   await control('Operation actions').click();
@@ -254,7 +270,15 @@ try {
     assert.equal(await page.locator('#download').isDisabled(),true);
     await control('Readiness details').click();
     if (native) await checkReadinessStockSummary(page);
-    await page.getByRole('dialog').locator('[data-action="show-readiness-target"][data-value^="blocker:"]').first().click();
+    const show = page.getByRole('dialog').locator('[data-action="show-readiness-target"][data-value^="blocker:"]').first();
+    const grouped = await show.textContent() === 'Show occurrences';
+    if (!grouped) assert.match(await show.textContent(),/Show in Simulate/);
+    await show.click();
+    if (grouped) {
+      await page.locator('#step-post[aria-current="step"]').waitFor();
+      await page.getByRole('dialog').getByRole('button',{name:'Show in Simulate',exact:true}).first().click();
+    }
+    await page.locator('#step-sim[aria-current="step"]').waitFor();
     await checkStockReview(page);
     await ready();
     await setupSection('fixtures');
@@ -336,8 +360,9 @@ try {
     assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-tabWidth',3.5)),{params:{tabWidth:3.5}});
     assert.deepEqual(await patchBody(opPath,() => page.locator('#param-tabPlacement').selectOption('typed')),
       {params:{tabPlacement:'typed'},reset:['tabCount']});
-    assert.deepEqual(await patchBody(opPath,() => control('+ Typed position').click()),
-      {params:{tabPositions:[[0,0]]},reset:['tabCount']});
+    const tabPatch = await patchBody(opPath,() => control('+ Typed position').click());
+    assert.equal(tabPatch.params.tabPositions.length,1);
+    assert.deepEqual(tabPatch.reset,['tabCount']);
     await page.getByRole('spinbutton',{name:'Tab 1 X (mm)'}).waitFor();
 
     await page.getByRole('option',{name:/Chamfer all top edges/}).click();
@@ -545,6 +570,7 @@ try {
   if (native) {
     await checkPostedPathCache();
     await checkSetupWorkflow(context,url);
+    await checkLiveTabs(context,url);
   }
   assert.deepEqual(errors,[]);
   console.log(`Chipwise CAM smoke passed · ${filename}${extended ? ' · extended mock scenarios' : ''}`);

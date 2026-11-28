@@ -61,3 +61,5 @@
 .tool-selection > span { margin-right: auto; color: var(--muted); }
 .setup-fields .tool-list { margin-bottom: 12px; }
 .setup-fields .tool-list .check { padding-block: 4px; }
+
+.pocket-warning { color: var(--warn-ink); }

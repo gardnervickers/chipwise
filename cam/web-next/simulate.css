@@ -37,13 +37,21 @@
 .sim-disclosure > div { display:grid; gap:9px; padding:0 0 16px 16px; }
 .sim-disclosure .seg, .sim-disclosure .actions { justify-self:start; }
 .issue-summary { display:block; margin-top:3px; color:var(--muted); }
-.finding-map, .deviation-legend {
+.issue-occurrences { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.readiness-occurrences { list-style:none; padding:0; }
+.readiness-occurrences li + li { margin-top:9px; }
+.finding-context, .finding-map, .deviation-legend {
   position:absolute; bottom:38px; margin:0; padding:8px 10px; pointer-events:none;
   background:#f4f7f4f2; color:#30403c; border:1px solid #52625c30; border-radius:5px;
   font-size:11px;
 }
 .finding-map { right:16px; text-align:center; }
 #scene .finding-map canvas { width:140px; height:76px; }
+.finding-context { right:16px; bottom:152px; text-align:center; }
+.finding-context:not([hidden]) { display:flex; align-items:center; gap:6px; }
+#scene .finding-context canvas { width:54px; height:52px; }
+.finding-context i { display:block; margin:0 auto 3px; border:1px solid currentColor; border-top:0; height:5px; }
+.finding-context figcaption { font:11px var(--mono); white-space:nowrap; }
 .deviation-legend { left:16px; list-style:none; }
 .deviation-legend li + li { margin-top:3px; }
 .sim-disclosure #move-status { color:var(--muted); white-space:normal; font-size:11.5px; overflow-wrap:anywhere; }

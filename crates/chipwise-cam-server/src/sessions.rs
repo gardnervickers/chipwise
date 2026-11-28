@@ -6,11 +6,11 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    time::Instant,
+    time::{Instant, UNIX_EPOCH},
 };
 
 use axum::http::StatusCode;
-use chipwise_cam::{Part, Planned, Planner, analyse_step};
+use chipwise_cam::{Part, Planned, Planner, StepReference, analyse_step};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -29,6 +29,8 @@ const RETAINED_PARTS: usize = 8;
 const RETAINED_HISTORY: usize = 48;
 const RETAINED_EVENTS: usize = 32;
 const RETAINED_POSTS: usize = 8;
+const RETAINED_RECENT_JOBS: usize = 12;
+const RECENT_JOBS_FILE: &str = ".chipwise-recent.json";
 
 pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
     if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
@@ -43,9 +45,11 @@ pub(crate) struct App {
     workspace: Option<PathBuf>,
     plan_cache: Option<PlanCache>,
     jobs: Mutex<HashMap<String, Arc<Session>>>,
+    recent: Mutex<Vec<RecentJob>>,
     parts: Mutex<VecDeque<(String, Analyzed)>>,
     planners: Arc<Semaphore>,
     verifiers: Arc<Semaphore>,
+    cache_writers: Arc<Semaphore>,
 }
 
 impl App {
@@ -58,11 +62,13 @@ impl App {
             .transpose()?;
         Ok(Arc::new(Self {
             plan_cache: workspace.as_deref().map(PlanCache::new),
+            recent: Mutex::new(workspace.as_deref().map(load_recent).unwrap_or_default()),
             workspace,
             jobs: Mutex::default(),
             parts: Mutex::default(),
             planners: Arc::new(Semaphore::new(1)),
             verifiers: Arc::new(Semaphore::new(1)),
+            cache_writers: Arc::new(Semaphore::new(1)),
         }))
     }
 
@@ -112,7 +118,7 @@ impl App {
         let id = Uuid::new_v4().to_string();
         let sha = draft.engine.step.sha256.clone();
         self.persist(&id, 1, &draft)?;
-        let job = Arc::new(Session::new(id.clone(), 1, draft));
+        let job = Arc::new(Session::new(id.clone(), 1, draft, true));
         self.jobs
             .lock()
             .map_err(ApiError::internal)?
@@ -183,7 +189,12 @@ impl App {
         }
         let sha = step.sha256.clone();
         let bytes = self.workspace_step(&step.filename, &sha)?;
-        let job = Arc::new(Session::new(id.into(), persisted.rev, persisted.draft));
+        let job = Arc::new(Session::new(
+            id.into(),
+            persisted.rev,
+            persisted.draft,
+            false,
+        ));
         jobs.insert(id.into(), job.clone());
         self.start_plan(&job, persisted.rev, Some((sha, bytes)));
         Ok(job)
@@ -195,6 +206,35 @@ impl App {
             write_atomic(&workspace.join(format!("{id}.job.json")), &bytes)
                 .map_err(ApiError::internal)?;
         }
+        Ok(())
+    }
+
+    pub fn recent_jobs(&self) -> Result<Vec<RecentJob>, ApiError> {
+        let recent = self.recent.lock().map_err(ApiError::internal)?;
+        Ok(self
+            .workspace
+            .as_deref()
+            .map_or_else(Vec::new, |workspace| {
+                recent
+                    .iter()
+                    .filter(|job| job.exists(workspace))
+                    .cloned()
+                    .collect()
+            }))
+    }
+
+    pub fn remember_opened(&self, id: &str, step: &StepReference) -> Result<(), ApiError> {
+        let Some(workspace) = self.workspace.as_deref() else {
+            return Ok(());
+        };
+        let mut recent = self.recent.lock().map_err(ApiError::internal)?;
+        let mut next = recent.clone();
+        next.retain(|job| job.file.sha256 != step.sha256);
+        next.insert(0, RecentJob::new(id, step));
+        next.truncate(RETAINED_RECENT_JOBS);
+        let bytes = serde_json::to_vec(&next).map_err(ApiError::internal)?;
+        write_atomic(&workspace.join(RECENT_JOBS_FILE), &bytes).map_err(ApiError::internal)?;
+        *recent = next;
         Ok(())
     }
 
@@ -417,6 +457,15 @@ impl App {
         }
         state.plan = Some(plan);
         state.working = false;
+        if !editing
+            && job.newly_created
+            && let Err(error) = self.remember_opened(&job.id, &state.draft.engine.step)
+        {
+            eprintln!(
+                "chipwise-cam: could not remember the opened job: {}",
+                error.message
+            );
+        }
         job.phase(&mut state, "planning", 100);
         job.phase(&mut state, "feeds", 100);
         job.event(
@@ -478,17 +527,7 @@ impl App {
                 progress(5);
                 let result = output::verification(&part, &plan, &draft, rev, &mesh_url, progress);
                 log_timing(rev, "verification", started);
-                if let Some((cache, keys)) = cache_write {
-                    let started = Instant::now();
-                    match cache.store(keys, &plan) {
-                        Ok(true) => log_timing(rev, "plan disk store", started),
-                        Ok(false) => {}
-                        Err(error) => {
-                            eprintln!("chipwise-cam: could not cache checked plan: {error}")
-                        }
-                    }
-                }
-                Some(result)
+                Some((result, cache_write.map(|(cache, keys)| (cache, keys, plan))))
             })
             .await;
             let Ok(mut state) = job.lock() else {
@@ -498,8 +537,10 @@ impl App {
                 return;
             }
             state.verifying = false;
+            let mut disk_write = None;
             match result {
-                Ok(Some(mut verification)) => {
+                Ok(Some((mut verification, cache_write))) => {
+                    disk_write = cache_write;
                     let persisted = if let Some(reviews) = state.retain_stock_reviews(&verification)
                     {
                         let previous = std::mem::replace(&mut state.draft.stock_reviews, reviews);
@@ -530,6 +571,24 @@ impl App {
                     &mut state,
                     json!({"type":"rev", "rev":rev, "state":"error", "message":message}),
                 );
+            }
+            drop(state);
+            if let Some((cache, keys, plan)) = disk_write
+                && let Ok(permit) = app.cache_writers.clone().try_acquire_owned()
+            {
+                // The immutable checked plan is reusable after publication.
+                // Disk compression must not delay the verification report.
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let started = Instant::now();
+                    match cache.store(keys, &plan) {
+                        Ok(true) => log_timing(rev, "plan disk store", started),
+                        Ok(false) => {}
+                        Err(error) => {
+                            eprintln!("chipwise-cam: could not cache checked plan: {error}")
+                        }
+                    }
+                });
             }
         });
         true
@@ -586,8 +645,80 @@ struct SavedRef<'a> {
     draft: &'a Draft,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecentJob {
+    job_id: String,
+    file: RecentStep,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct RecentStep {
+    name: String,
+    sha256: String,
+}
+
+impl RecentJob {
+    fn new(id: &str, step: &StepReference) -> Self {
+        Self {
+            job_id: id.into(),
+            file: RecentStep {
+                name: step.filename.clone(),
+                sha256: step.sha256.clone(),
+            },
+        }
+    }
+
+    fn exists(&self, workspace: &Path) -> bool {
+        Uuid::parse_str(&self.job_id).is_ok()
+            && valid_sha(&self.file.sha256)
+            && check_filename(&self.file.name).is_ok()
+            && workspace
+                .join(format!("{}.job.json", self.job_id))
+                .is_file()
+            && (workspace
+                .join(format!("{}.step", self.file.sha256))
+                .is_file()
+                || workspace.join(&self.file.name).is_file())
+    }
+}
+
+fn load_recent(workspace: &Path) -> Vec<RecentJob> {
+    if let Ok(bytes) = fs::read(workspace.join(RECENT_JOBS_FILE))
+        && let Ok(recent) = serde_json::from_slice::<Vec<RecentJob>>(&bytes)
+    {
+        return recent;
+    }
+    // Workspaces created before the recent list recover the most recently saved
+    // draft for each STEP. After the first successful open, the list uses open order.
+    let mut existing = fs::read_dir(workspace)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let id = name.to_str()?.strip_suffix(".job.json")?;
+            Uuid::parse_str(id).ok()?;
+            let modified = entry.metadata().ok()?.modified().unwrap_or(UNIX_EPOCH);
+            Some((modified, id.to_owned(), entry.path()))
+        })
+        .collect::<Vec<_>>();
+    existing.sort_unstable_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
+    let mut seen = HashSet::new();
+    existing
+        .into_iter()
+        .filter_map(|(_, id, path)| {
+            let saved: Saved = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            let entry = RecentJob::new(&id, &saved.draft.engine.step);
+            (entry.exists(workspace) && seen.insert(entry.file.sha256.clone())).then_some(entry)
+        })
+        .take(RETAINED_RECENT_JOBS)
+        .collect()
+}
+
 pub(crate) struct Session {
     pub id: String,
+    newly_created: bool,
     inner: Mutex<JobState>,
     channel: broadcast::Sender<Value>,
 }
@@ -786,7 +917,7 @@ fn legacy_note_key(problem: &Value) -> String {
 }
 
 impl Session {
-    fn new(id: String, rev: u64, draft: Draft) -> Self {
+    fn new(id: String, rev: u64, draft: Draft, newly_created: bool) -> Self {
         let (channel, _) = broadcast::channel(RETAINED_EVENTS);
         let events = VecDeque::from([
             json!({"type":"rev", "rev":rev, "state":"planning"}),
@@ -794,6 +925,7 @@ impl Session {
         ]);
         Self {
             id,
+            newly_created,
             channel,
             inner: Mutex::new(JobState {
                 rev,

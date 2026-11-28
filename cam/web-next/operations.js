@@ -1,4 +1,5 @@
 import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
+import { tabOperation } from './tabs.js';
 
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
@@ -93,7 +94,7 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   return field(`param-${key}`,label,value,{
     ...attrs, type:synchronized ? 'text' : attrs.type, extra:value == null && attrs.type === 'number' ? `placeholder="${h(placeholder)}"` : undefined, disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
     source, invalid:p?.valid === false,
-  }) + (source === 'override' ? resetControl(key,label,p.calc,attrs.unit || p.unit) : '') +
+  }) + (source === 'override' && !p.assemblyOverride ? resetControl(key,label,key === 'stickout' && p.calc === p.value ? null : p.calc,attrs.unit || p.unit) : '') +
     (p?.valid === false ? `<p class="note bad">${h(p.message || 'The server marked this value invalid.')}
       ${p.suggested == null ? '' : link(`Use ${fmt(p.suggested,attrs.unit ? ' '+attrs.unit : '')} (calculated)`,'fix-param',{value:key})}</p>` : '');
 }
@@ -121,8 +122,9 @@ function tabs(op) {
       ${positions.map((xy, i) => `<tr><th>${i+1}</th>${['X','Y'].map((axis,j) =>
         `<td><input type="number" step="any" id="tab-${i}-${j}" aria-label="Tab ${i+1} ${axis} (mm)" value="${h(displayNumber(xy[j],2))}" data-bind="tab:${op.id}:${i}:${j}"></td>`).join('')}
         <td>${button('Delete','tab-delete',{name:`Delete tab ${i+1}`,value:i})}</td></tr>`).join('')}
-      </tbody></table><p>${button('+ Typed position','tab-add')}</p>
-      ${op.params?.tabPositions?.source === 'override' ? resetControl('tabPositions','Tab positions') : ''}${placement === 'pick' ? hint('Click a location on the part, or type a position above.') : ''}` : ''}
+      </tbody></table><p>${button('+ Typed position','tab-add',{disabled:!op.tabContour})}</p>
+      ${op.params?.tabPositions?.source === 'override' ? resetControl('tabPositions','Tab positions') : ''}${placement === 'pick' ? hint('Click near the profile to place a tab.') : ''}
+      ${hint('Positions snap to the outside profile.')}` : ''}
     </fieldset>`;
 }
 
@@ -133,7 +135,8 @@ function regions(s, op) {
   const headings = ['Region','Tool',...(showStickout ? ['Stickout'] : []),'Spindle','Feed','Plunge','Status'];
   return section('Machining regions',`<div class="table-scroll"><table class="t"><thead><tr>${headings.map((title) => `<th scope="col">${title}</th>`).join('')}</tr></thead>
     <tbody>${op.regions.map((region) => `<tr><th scope="row">${h(region.name)}</th><td>${h(operationTool(s,region))}</td>
-      ${showStickout ? `<td>${value(region.params?.stickout?.value,' mm')}</td>` : ''}
+      ${showStickout ? `<td>${value(region.params?.stickout?.value,' mm')}${region.params?.stickout?.catalogValue == null ? ''
+        : ` <span class="muted" title="Shortest stickout reduced the library value from ${h(fmt(region.params.stickout.catalogValue,' mm'))}">Shortest</span>`}</td>` : ''}
       <td>${value(region.rpm,' rpm')}</td><td>${value(region.feed,' mm/min')}</td><td>${value(region.plunge,' mm/min')}</td>
       <td>${h(titleCase(region.status))}${region.reason ? `<br>${h(region.reason)}` : ''}</td></tr>`).join('')}</tbody></table></div>`);
 }
@@ -155,7 +158,7 @@ function cycleTime(op) {
 }
 
 export function opPanel(s) {
-  const op = activeOp(s);
+  const op = tabOperation(s,activeOp(s));
   if (!op) return `<header class="phead"><h2>Operations</h2></header><div class="sect">${note('Select an operation to inspect its geometry, tool and parameters.')}
     <p>${button('+ Add operation…','add-op')} ${button('Choose geometry…','choose-targets')}</p></div>`;
   const [status, color] = opState(op,s.planning);
@@ -229,7 +232,7 @@ export function opPanel(s) {
   const finishNote = (['flatFinish','facing'].includes(kind) && ['oneWay','one-way'].includes(op.params?.linking?.value)
     ? hint(op.params?.passAngle?.value === 0 ? 'Every pass runs in +X, with retracts between passes.' : 'Every pass runs in the same direction, with retracts between passes.') : '') +
     (['flatFinish','wallFinish'].includes(kind) ? `<p>Job finish allowance ${h(fmt(kind === 'wallFinish' ? allowance.walls : allowance.floors,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
-  const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
+  const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override' && !p.assemblyOverride);
   const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>
     p?.valid === false && !keyFields.has(key) && !['rpm','feed'].includes(key));
   const regionalReasons = kind === 'chamfer' ? [] : (op.regions || [])
@@ -248,9 +251,14 @@ export function opPanel(s) {
     return [`<li><strong>${h(label)}</strong> · ${h(lines.join(' '))}</li>`];
   });
   explanations.push(...[...new Set(calculationNotes)].filter((text) => !explained.has(text)).map((text) => `<li>${h(text)}</li>`));
+  const stickout = op.params?.stickout;
+  const stickoutNote = stickout?.source === 'override' && stickout.valid !== false
+    ? hint(`Specified ${stickout.assemblyOverride ? 'assembly ' : ''}stickout · ${fmt(stickout.value,' mm')}`)
+    : stickout?.catalogValue != null
+      ? hint(`Shortest stickout · ${fmt(stickout.catalogValue,' mm')} → ${fmt(stickout.value,' mm')}`) : '';
   const toolField = field('op-tool','Tool',op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:toolId`,
     disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
-    (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
+    (op.toolSource === 'override' ? resetControl('toolId','Tool') : '') + stickoutNote;
   const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
   return `<header class="op-heading">
       <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status ${color}">${h(statusText)}</span></div>

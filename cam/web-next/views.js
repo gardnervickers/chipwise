@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, featureLabel, field, h, hint, link, note, opState, operationTool, problemList, problemLocations, section, segmented, stockGroupSummary, time, titleCase } from './ui.js';
 import { pathColor } from './viewport.js';
 import { stockResolutions } from './simulation.js';
+import { workholdingPrompt } from './setup.js';
 
 export const steps = [['setup','Job setup'],['paths','Toolpaths'],['sim','Simulate'],['post','Post']];
 export const activeProblems = (s) => (s.verification?.problems || []).filter((p) => !p.accepted);
@@ -16,7 +17,8 @@ export function topBar(s) {
   const job = s.job;
   if (!job) return `<div class="identity">${brand}<span class="product">CAM</span></div>`;
   const menu = [
-    button('Open STEP…','open'), button('Save job','save',{disabled:s.pending || s.offline}),
+    button('Open STEP…','open'), button('Recent jobs…','recent-jobs',{disabled:s.pending || s.offline}),
+    button('Save job','save',{disabled:s.pending || s.offline}),
     button('Job summary (text)','job-summary'),button('Log','job-log'),
   ].join('');
   const history = [['undo','Undo',s.undoLabel],['redo','Redo',s.redoLabel]].map(([action,label,edit]) =>
@@ -26,17 +28,20 @@ export function topBar(s) {
     <nav class="stepper" aria-label="Workflow steps">${steps.map(([id,label],index) =>
       `<button type="button" data-action="step" data-value="${id}" id="step-${id}" aria-label="Step ${index+1}: ${label}" ${id === s.step ? 'aria-current="step"' : ''}>${label}</button>`).join('')}</nav>
     <div class="job-tools"><div role="group" aria-label="Edit history">${history}</div>
-    <details class="popover job-menu" id="job-menu"><summary>Job menu</summary><div class="menu-list">${menu}</div></details></div>`;
+    <details class="popover job-menu" id="job-menu"><summary>Job menu</summary><div class="menu-list">${menu}</div></details></div>
+    ${workholdingPrompt(s)}`;
 }
 
 function verificationStatus(s) {
   if (s.verifyPct === 100) return 'Loading verification results…';
   if (s.verifyPct != null) return `Verifying toolpaths · ${s.verifyPct}%`;
+  if (s.planning && s.planningOperation) return `Replanning after editing ${s.planningOperation}…`;
   return s.planning ? 'Planning toolpaths…' : 'Verifying toolpaths…';
 }
 
 function readinessRows(s, issues) {
   const groups = new Map();
+  const operations = new Map(allOps(s.job).map((op) => [op.id,op]));
   if (s.verified) for (const group of s.verification?.problemGroups || []) {
     if (group.kind !== 'left') continue;
     for (const {problem} of group.locations) groups.set(String(problem),group);
@@ -50,8 +55,21 @@ function readinessRows(s, issues) {
     const feature = group?.nearestFeature?.name;
     const text = group?.locations[0]?.regionDescription ||
       (feature && group.count > 1 ? `Material left near ${feature}` : issue.text || issue);
-    return [{issue,index,text,summary:group && stockGroupSummary(group)}];
+    const op = operations.get(issue.target?.op);
+    const operation = op && !text.startsWith(op.name) ? `Op ${op.n} · ${op.name}` : '';
+    const regions = issue.targets?.flatMap(({problem}) => groups.get(String(problem)) || []) || [];
+    const summary = regions.length > 1
+      ? stockGroupSummary({count:regions.length},regions.flatMap(({locations}) => locations))
+      : group && stockGroupSummary(group);
+    return [{issue,index,text,operation,summary}];
   });
+}
+
+export function readinessDestination(target = {}) {
+  if (target.problem != null) return 'Simulate';
+  if (target.feature || target.op) return 'Toolpaths';
+  if (target.field) return 'Job setup';
+  return '';
 }
 
 export function readiness(s) {
@@ -74,15 +92,21 @@ export function readiness(s) {
 
 export function readinessDetails(s) {
   const { blockers = [], notes = [] } = s.job.readiness || {};
-  const list = (items, action) => items.map(({issue,index,text,summary}) => `<li><div>
+  const list = (items, action) => items.map(({issue,index,text,operation,summary}) => {
+    const destination = readinessDestination(issue.target);
+    const show = issue.targets?.length > 1 ? 'Show occurrences' : destination ? `Show in ${destination}` : '';
+    return `<li><div>
     ${issue.safetyCritical ? '<strong>Safety-critical · </strong>' : issue.severity === 'warning' ? 'Warning · ' : ''}${h(text)}
+    ${issue.count > 1 ? ` <span class="issue-occurrences" title="${h(issue.count)} occurrences">×${h(issue.count)}</span>` : ''}
+    ${operation ? `<small class="issue-summary">${h(operation)}</small>` : ''}
     ${summary ? `<small class="issue-summary">${h(summary)}</small>` : ''}
     ${issue.postDisposition === 'confirm' ? '<small class="issue-summary">Eligible for typed confirmation</small>' : ''}
     </div><div class="actions">
-    ${button('Show','show-readiness-target',{value:`${action}:${index}`,name:`Show ${issue.text || issue}`})}
+    ${show ? button(show,'show-readiness-target',{value:`${action}:${index}`,name:`${show} — ${issue.text || issue}`}) : ''}
     ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(issue.fix.label,'fix-blocker',{value:index,disabled:s.pending || !s.verified}) : ''}
-    ${action === 'note' && issue.targets?.length === 1 && issue.target?.fix?.patch?.kind ? button(issue.target.fix.label,'fix',{value:issue.target.problem,disabled:s.pending || !s.verified}) : ''}
-    </div></li>`).join('');
+    ${(issue.targets?.length ?? 0) <= 1 && issue.target?.fix?.patch?.kind ? button('Add op','readiness-add-op',{value:`${action}:${index}`,disabled:s.pending || !s.verified}) : ''}
+    </div></li>`;
+  }).join('');
   return `<div class="readiness-list">${[['Blockers',readinessRows(s,blockers),'blocker'],['Notes and warnings',readinessRows(s,notes),'note']].map(([title,items,action]) =>
     `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`).join('')}
     ${button('Review post','go-post',{disabled:s.pending || !s.verified})}</div>`;
@@ -100,12 +124,12 @@ export function tree(s) {
       const problems = activeProblems(s).filter((p) => p.op === op.id);
       const problem = problems.some(blocksPosting) ? 'Blocked' : problems.length ? 'Review' : '';
       const glyph = op.enabled === false ? '−' : problem || ['bad','warn'].includes(tone) ? '!' : tone === 'info' ? '…' : '✓';
-      return `<li role="presentation"><button type="button" role="option" id="tree-${h(op.id)}" data-action="op" data-value="${h(op.id)}"
+      return `<li role="presentation"><button type="button" role="option" id="tree-${h(op.id)}" data-action="op" data-value="${h(op.id)}" draggable="${setup.ops.length > 1}"${setup.ops.length > 1 ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : ''}
         class="op${selected ? ' sel' : ''}${op.enabled === false ? ' disabled' : ''}" aria-selected="${selected}" tabindex="${selected || (!setup.ops.some((item) => item.id === s.op) && index === 0) ? 0 : -1}">
         <span class="row-status ${glyph === '!' ? 'attention' : ''}" title="${h([problem,status,reason].filter(Boolean).join(' · '))}">
           <span aria-hidden="true">${glyph}</span><span class="sr-only">${h([problem,status,reason].filter(Boolean).join(' · '))}</span></span>
         <span class="name">${h(op.name)}</span><span class="time">${time(op.time)}${op.dominatesTime ?
-          ` <span class="time-share" title="${h(op.timeSharePct)}% of estimated job time">${h(Math.round(op.timeSharePct))}%</span>` : ''}</span>
+          ` <span class="time-share" title="${h(op.timeSharePct)}% of estimated job time"><span aria-hidden="true">${h(Math.round(op.timeSharePct))}% of job</span><span class="sr-only">${h(op.timeSharePct)}% of estimated job time</span></span>` : ''}</span>
         <span class="meta" title="${h(operationTool(s,op))}">${h(operationTool(s,op))}</span></button></li>`;
     }).join('')}</ul>
     </section>`).join('')}</div>
@@ -119,6 +143,7 @@ export function viewportControls(s) {
     const welcome = `<h1>${s.importError ? 'Could not open this file' : 'Open a STEP file to start'}</h1>
       ${s.importError ? note(s.importError,'bad') : ''}
       <div class="drop-zone">${button(s.importError ? 'Open another file' : 'Open STEP…','open',{style:'primary'})}
+      ${s.recentJobs?.length ? button('Recent jobs…','recent-jobs') : ''}
       <p class="muted">Or drag and drop a STEP file or saved Chipwise job.</p></div>
       <h2>Try a sample</h2><p class="actions">${['bracket','manifold','mold'].map((sample) => button(titleCase(sample),'sample',{value:sample,name:`Try a sample: ${titleCase(sample)}`})).join('')}</p>`;
     return `<section class="welcome" aria-label="Open a job">${welcome}</section>`;
@@ -172,7 +197,7 @@ export function viewportControls(s) {
           .map(([text,action,value]) => button(text,action,{value})).join('')}</div>` : ''}</div>` : ''}
     ${s.meshError ? `<div class="scene-status note warn">${h(s.meshError)}</div>` : ''}
     ${sim ? deviationLegend(s) : ''}
-    <div class="scene-caption"><span>${h(dimensions)} mm</span>${sim ? '<span id="stock-seek-state" role="status" hidden>Updating stock…</span>' : ''}<span>${h(s.job.settings.wcs || 'G54')}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
+    <div class="scene-caption"><span>${h(dimensions)} mm</span>${sim ? '<span id="stock-seek-state" role="status" hidden>Updating stock…</span>' : ''}<span>${h(s.job.setups[0]?.wcs || s.job.settings.wcs || 'G54')}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
 }
 
 function deviationLegend(s) {
@@ -338,6 +363,8 @@ export function postPanel(s, previewOpen = false) {
   const lineCount = files.reduce((count,file) => count + file.textLines.length,0);
   const opCount = allOps(s.job).filter((op) => op.enabled !== false).length;
   const setupCount = s.job.setups.length;
+  const jobOffset = s.job.settings.wcs || 'G54';
+  const offsetDisagreements = s.job.setups.filter(({wcs}) => wcs && wcs !== jobOffset);
   const programTools = result?.programTools;
   const programNumbers = new Set(programTools?.map(({number}) => number));
   const sheetTools = s.postSheet?.tools;
@@ -367,7 +394,11 @@ export function postPanel(s, previewOpen = false) {
         <p>${h(entry?.name || s.job.settings.post)} · ${h(s.postOptions.programNumber)}${lineCount ? ' · '+lineCount.toLocaleString('en-US')+' lines' : ''}</p>
       </div></div>
       <dl class="export-stats"><div><dt>Setups</dt><dd>${setupCount}</dd></div><div><dt>Operations</dt><dd>${opCount}</dd></div>
-        <div><dt>Tools</dt><dd data-program-tool-count>${programTools?.length ?? '—'}</dd></div><div><dt>Work offset</dt><dd>${h(s.job.settings.wcs || 'G54')}</dd></div></dl>
+        <div><dt>Tools</dt><dd data-program-tool-count>${programTools?.length ?? '—'}</dd></div><div><dt>Job work offset</dt><dd>${h(jobOffset)}</dd></div></dl>
+      <ul class="post-setup-offsets" aria-label="Work offsets by setup">${s.job.setups.map((setup,i) => `<li>
+        <strong>Setup ${i+1} · ${h(setup.wcs || jobOffset)}</strong>${setup.touchOff ? `<span>${h(setup.touchOff)}</span>` : ''}
+      </li>`).join('')}</ul>
+      ${offsetDisagreements.length ? note(`Setup offsets differ from the job setting (${jobOffset}). Touch off each listed offset before running its setup.`,'warn') : ''}
       ${programTools?.length ? `<details id="program-tools"><summary>Tools in program · ${h(toolList([...programNumbers]))}</summary><ul>${programTools.map(({number,description}) => `<li>T${h(number)}${description ? ` · ${h(description)}` : ''}</li>`).join('')}</ul></details>` : ''}
       ${toolMismatch ? note(`Setup sheet and program tool lists differ. ${[programOnly.length && `${toolList(programOnly)} only in the program.`,sheetOnly.length && `${toolList(sheetOnly)} only on the sheet.`].filter(Boolean).join(' ')}`,'warn') : ''}
       ${s.postSheet?.error ? note('Could not compare tools with the setup sheet.','warn') : ''}

@@ -65,6 +65,18 @@ pub fn verification(
                 .as_u64()
                 .and_then(|index| index.checked_add(1))
                 .and_then(|id| geometry::display_move_index(planned, setup_id, id));
+            let op = issue["op"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .or_else(|| {
+                    let motion_id = issue["moveIndex"].as_u64()?.checked_add(1)?;
+                    let program = program?;
+                    let index = program
+                        .motions
+                        .binary_search_by_key(&motion_id, |motion| motion.id)
+                        .ok()?;
+                    Some(program.motions[index].operation.as_str())
+                });
             let witness: Option<Vec3> = serde_json::from_value(issue["xyz"].clone()).ok();
             let xyz = witness
                 .and_then(|xyz| geometry::display_point(planned, setup_id, xyz))
@@ -133,9 +145,7 @@ pub fn verification(
                 }
                 Some(text)
             });
-            let nearest_op = issue["op"]
-                .as_str()
-                .filter(|id| !id.is_empty())
+            let nearest_op = op
                 .or_else(|| nearest_cut(program?, witness?))
                 .and_then(|id| {
                     labels
@@ -144,7 +154,7 @@ pub fn verification(
                 });
             let mut problem = json!({
                 "id":problems.len() + 1, "kind":kind, "severity":issue["severity"],
-                "setup":setup_id, "op":issue["op"], "line":issue["line"], "moveIndex":move_index,
+                "setup":setup_id, "op":op, "line":issue["line"], "moveIndex":move_index,
                 "xyz":xyz, "depth":issue["depth"],
                 "text":labels.text(region_text.as_deref().unwrap_or(message)),
                 "what":labels.text(what), "with":target, "contactBody":issue["contact_body"],
@@ -153,6 +163,17 @@ pub fn verification(
                 "nearestOp":nearest_op,
                 "accepted":issue["accepted"],
             });
+            if kind == "duplicateCut" {
+                problem["title"] = json!("Duplicate cut");
+                problem["otherOperation"] = issue["with"]
+                    .as_str()
+                    .and_then(|id| {
+                        labels
+                            .operation(id)
+                            .map(|name| json!({"id":id,"name":name}))
+                    })
+                    .unwrap_or(Value::Null);
+            }
             if kind == "left"
                 && issue["blocksPost"] != true
                 && chipwise_cam::verification::can_accept(issue)
@@ -199,6 +220,23 @@ pub fn verification(
             if let Some(feature) = named_feature {
                 problem["feature"] = json!(feature.id);
             }
+            if problem["fix"]["patch"]["kind"].is_string() {
+                let patch = &mut problem["fix"]["patch"];
+                if patch["after"].is_null()
+                    && let Some(op) = op
+                {
+                    patch["after"] = json!(op);
+                }
+                if patch["targets"].is_null()
+                    && let Some(feature) = named_feature
+                {
+                    patch["targets"] = if feature.id.starts_with("face-") {
+                        json!({"faces":[feature.id]})
+                    } else {
+                        json!({"features":[feature.id]})
+                    };
+                }
+            }
             problems.push(problem);
         }
     }
@@ -216,7 +254,7 @@ pub fn verification(
         problems.push(json!({
             "id":problems.len() + 1, "kind":"limit", "severity":"error",
             "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text),
-            "accepted":false,
+            "accepted":false, "source":"planning",
             "fix":{"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}},
         }));
     }

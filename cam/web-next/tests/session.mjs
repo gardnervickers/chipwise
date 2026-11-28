@@ -2,6 +2,26 @@ import assert from 'node:assert/strict';
 
 const key = 'chipwise.cam.open-job.v1';
 
+export async function checkWorkspaceReopen(page) {
+  const {jobId} = await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)),key);
+  const fresh = await page.context().newPage();
+  try {
+    const created = [];
+    fresh.on('request',(request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/jobs') created.push(request);
+    });
+    await fresh.goto(page.url());
+    await fresh.locator('#step-paths[aria-current="step"]').waitFor();
+    assert.equal(await fresh.evaluate((key) => JSON.parse(sessionStorage.getItem(key)).jobId,key),jobId);
+    assert.equal(created.length,0,'a fresh browser should reopen the same saved job without reimporting');
+    await fresh.locator('#job-menu summary').click();
+    await fresh.getByRole('button',{name:'Recent jobs…',exact:true}).click();
+    await fresh.getByRole('dialog',{name:'Recent jobs'}).locator(`[aria-current="true"][data-value="${jobId}"]`).waitFor();
+  } finally {
+    await fresh.close();
+  }
+}
+
 export async function checkReload(page) {
   const step = await page.locator('[aria-current="step"]').getAttribute('id');
   const selected = page.locator('[role="option"][aria-selected="true"]');

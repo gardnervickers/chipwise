@@ -67,6 +67,7 @@ pub fn libraries() -> &'static Value {
                 "travelX":motion["travel_mm"][0], "travelY":motion["travel_mm"][1],
                 "travelZ":motion["travel_mm"][2],
                 "toolSlots":machine["tool_changer"]["capacity"],
+                "toolChanger":machine["tool_changer"]["kind"],
                 "toolChangeSeconds":machine["tool_changer"]["tool_change_time_s"],
                 "coolant":machine["coolant"], "rigidTap":machine["rigid_tapping"]})
             })
@@ -266,6 +267,11 @@ pub(crate) fn snapshot(
                             view["params"]["retract"] = parameter(json!(z), "calc", "mm");
                         }
                     }
+                    if op.kind == "outside_profile" && geometry["outer"].is_array() {
+                        let loops = std::iter::once(&geometry["outer"])
+                            .chain(rows(&geometry["islands"])).collect::<Vec<_>>();
+                        view["tabContour"] = json!({"loops":loops,"z":geometry["top_z"]});
+                    }
                     view
                 })
                 .collect();
@@ -276,9 +282,18 @@ pub(crate) fn snapshot(
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
-                "workholding":workholding_setting});
+                "workholding":workholding_setting,
+                "workOffsetOverride":draft.setup_offsets.get(&setup.id)});
             if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
                 context.add_snapshot_fields(&mut view);
+            }
+            view["workOffsetSource"] = if draft.setup_offsets.contains_key(&setup.id) {
+                json!("override")
+            } else {
+                native["work_offset_source"].clone()
+            };
+            if let Some(support) = native.get("under_part") {
+                view["underPart"] = support.clone();
             }
             if let Some(boxes) = native["fixtures"].as_array() {
                 let items: Vec<_> = boxes.iter().filter(|item| item["kind"] != "vise").filter_map(|item| {
@@ -386,6 +401,15 @@ pub(crate) fn snapshot(
             for problem in
                 rows(&verification["problems"]).filter(|problem| problem["accepted"] != true)
             {
+                // A planner refusal also appears in verification as a fallback
+                // finding. Keep the existing field-level repair in Readiness.
+                if problem["source"] == "planning"
+                    && blockers
+                        .iter()
+                        .any(|issue| issue["target"]["op"] == problem["op"])
+                {
+                    continue;
+                }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
                 let message = ["message", "text", "what"]
                     .into_iter()
@@ -394,6 +418,23 @@ pub(crate) fn snapshot(
                 let mut target = Map::new();
                 if let Some(op) = problem["op"].as_str().filter(|op| !op.is_empty()) {
                     target.insert("op".into(), json!(op));
+                }
+                for key in [
+                    "setup",
+                    "feature",
+                    "nearestFeature",
+                    "regionDescription",
+                    "regionFingerprint",
+                    "regionSize",
+                    "xyz",
+                    "what",
+                    "with",
+                    "contactBody",
+                    "contactStatus",
+                ] {
+                    if let Some(value) = problem.get(key).filter(|value| !value.is_null()) {
+                        target.insert(key.into(), value.clone());
+                    }
                 }
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
@@ -465,7 +506,16 @@ pub(crate) fn snapshot(
     if settings["workholding"].is_null() {
         settings["workholding"] = workholding["value"].clone();
     }
+    settings["chooseWorkholding"] = json!(
+        job.workholding.is_none()
+            && draft.settings.get("workholding").is_none()
+            && workholding["source"] == "auto"
+    );
     settings["workholdingStatus"] = workholding;
+    settings["underPartSupported"] = json!(crate::draft::compat::under_part());
+    if let Some(support) = planned.and_then(|plan| plan.plan["job_settings"].get("under_part")) {
+        settings["underPartStatus"] = support.clone();
+    }
     let post_options = planned.map_or(&job.post_options, |plan| &plan.effective_post_options);
     settings["postPathOptions"] = json!({
         "pathMode":post_options.path_mode,
@@ -482,18 +532,65 @@ pub(crate) fn snapshot(
             "featureCount":part.map(geometry::feature_count)},
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
-        "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes),
+        "readiness":{"state":state, "blockers":group_blockers(blockers), "notes":group_notes(notes),
             "leftoverCount":verification.map(|report| chipwise_cam::verification::leftover_count(rows(&report["problems"])))}})
+}
+
+fn group_blockers(blockers: Vec<Value>) -> Vec<Value> {
+    let mut indices = HashMap::new();
+    let mut groups: Vec<Value> = Vec::new();
+    for mut issue in blockers {
+        let target = &issue["target"];
+        let reason = target.get("regionDescription").unwrap_or(&issue["text"]);
+        let key = [
+            &issue["kind"],
+            reason,
+            &issue["postDisposition"],
+            &target["setup"],
+            &target["op"],
+            &target["field"],
+            &target["feature"],
+            &target["what"],
+            &target["with"],
+            &target["contactBody"],
+            &target["contactStatus"],
+        ]
+        .map(|value| value.as_str().map(str::to_owned));
+        // Readiness groups the cause. Simulate still uses the individual
+        // region or motion witness for review and acceptance.
+        let index = indices.entry(key).or_insert(groups.len());
+        if let Some(group) = groups.get_mut(*index) {
+            group["count"] = json!(group["count"].as_u64().unwrap_or(1) + 1);
+            let mut target = target.clone();
+            if issue["text"] != group["text"] {
+                target["text"] = issue["text"].clone();
+            }
+            let targets = group["targets"].as_array_mut().expect("group targets");
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        } else {
+            issue["targets"] = json!([target]);
+            issue["count"] = json!(1);
+            groups.push(issue);
+        }
+    }
+    groups
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
     let mut groups = BTreeMap::<_, Vec<Value>>::new();
     for note in notes {
         let kind = note["kind"].as_str().unwrap_or("plan").to_owned();
-        let region = (kind == "left")
-            .then(|| note["target"]["problem"].as_u64())
-            .flatten();
-        groups.entry((kind, region)).or_default().push(note);
+        let target = &note["target"];
+        let finding = (!target["problem"].is_null()).then(|| {
+            if kind == "left" {
+                target["problem"].to_string()
+            } else {
+                json!([target["setup"], target["op"], note["text"]]).to_string()
+            }
+        });
+        groups.entry((kind, finding)).or_default().push(note);
     }
     groups
         .into_iter()
@@ -506,7 +603,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                 ("chamfer", count, true) if first_text.starts_with("chamfer: no operation") => {
                     format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
                 }
-                (_, 1, _) => first_text.to_owned(),
+                (_, _, true) => first_text.to_owned(),
                 (_, count, _) => format!("{count} {} notes", kind.replace('_', " ")),
             };
             let targets = entries
@@ -577,6 +674,16 @@ fn operation_view(
     };
 
     let mut params = calculated_params(op, setup, geometry, calculated, tool);
+    if let Some(stickout) = params.get_mut("stickout") {
+        let source = calculated["sources"]["stickout_mm"].as_str();
+        explain_stickout(stickout, tool, source);
+        if source == Some("override")
+            && !op.overrides.contains_key("stickout_mm")
+            && edit.is_none_or(|edit| !edit.params.contains_key("stickout"))
+        {
+            stickout["assemblyOverride"] = json!(true);
+        }
+    }
     // Tool selection already has dedicated ID, source and description fields.
     // Keeping the native tool parameter here leaks the ID into report overrides.
     params.remove("tool");
@@ -824,12 +931,18 @@ fn operation_view(
                 .tool
                 .as_deref()
                 .and_then(|id| tool_entry(&draft.engine, id));
+            let mut params = client_params(&region.params);
+            if let Some(stickout) = params.get_mut("stickout")
+                && let Some(tool) = tool
+            {
+                explain_stickout(stickout, tool, None);
+            }
             json!({"id":region.id,"name":region.name,"status":region.status,
             "reason":region.reason.as_deref().map(|reason| labels.text(reason)),
             "toolId":region.tool,"toolDescription":tool.map(tool_description),
             "toolNumber":tool.and_then(|tool| tool["number"].as_u64()),
             "rpm":region.spindle_rpm,"feed":region.feed_mm_min,"plunge":region.plunge_mm_min,
-            "params":client_params(&region.params),
+            "params":params,
             "calculationNotes":region.calculation_notes.iter().map(|note| labels.text(note)).collect::<Vec<_>>()})
         })
         .collect::<Vec<_>>();
@@ -847,7 +960,20 @@ fn operation_view(
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
         "targets":targets, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
+        "tabPreview":outcome.get("tabPreview"),
+        "strategyChange":calculated.get("holeStrategyNote"),
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)})
+}
+
+fn explain_stickout(param: &mut Value, tool: &Value, engine_source: Option<&str>) {
+    let source = engine_source.or_else(|| param["source"].as_str());
+    if source == Some("calc")
+        && let Some(configured) = tool["stickout"].as_f64()
+        && let Some(effective) = param["value"].as_f64()
+        && rounded(effective, 100.) < rounded(configured, 100.)
+    {
+        param["catalogValue"] = json!(rounded(configured, 100.));
+    }
 }
 
 fn missing_tool(reason: &str) -> bool {
@@ -1492,6 +1618,30 @@ pub fn changed(before: &Value, after: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_blockers_keep_their_witnesses_and_separate_other_operations() {
+        let issues = (1..=5).map(|id| {
+            let op = if id == 5 { "second" } else { "first" };
+            issue(
+                "holder",
+                "Holder contacts clamp",
+                json!({"op":op, "problem":id}),
+            )
+        });
+        let groups = group_blockers(issues.collect());
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["count"], 4);
+        assert_eq!(
+            groups[0]["targets"],
+            json!(
+                (1..=4)
+                    .map(|id| json!({"op":"first","problem":id}))
+                    .collect::<Vec<_>>()
+            )
+        );
+        assert_eq!(groups[1]["target"], json!({"op":"second","problem":5}));
+    }
 
     #[test]
     fn operation_view_rounds_display_fields_without_changing_native_values() {

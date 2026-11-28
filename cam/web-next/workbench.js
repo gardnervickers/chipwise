@@ -23,7 +23,7 @@ export class Workbench extends EventTarget {
       simulation:{ stock:true, tool:true, trail:false }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Deviation',
       postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{...defaultPostOptions} },
       postFiles:[], postBusy:false, fileIndex:0, ackChecks:new Set(), codeQuery:'',
-      materialSearch:'', toolSearch:'', log:[], setupSections:new Set(),
+      materialSearch:'', toolSearch:'', log:[], setupSections:new Set(), recentJobs:[],
     };
     this.epoch = 0;
     this.revFloor = 0;
@@ -31,6 +31,7 @@ export class Workbench extends EventTarget {
     this.auxToken = 0;
     this.syncSequence = 0;
     this.postToken = 0;
+    this.recentSequence = 0;
     this.undo = [];
     this.redo = [];
     this.defaultTools = [];
@@ -88,13 +89,15 @@ export class Workbench extends EventTarget {
     this.auxToken++;
     this.resumeView = resumeView;
     Object.assign(this.s, {
-      job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
+      job:null, op:null, verification:null, verified:false, pending:false, planning:false, planningOperation:null, offline:null,
       importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], cursor:0, features:[],
       timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0}, toolPosition:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
       drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null,
       geometryPick:null, selectionActive:false, selectionMode:'Faces',
       addingFixture:false, setupSections:new Set(Array.isArray(resumeView?.setupSections) ? resumeView.setupSections : []),
+      workholdingChoice:null, workholdingGrip:null,
+      tabEdits:new Map(),
       camera:'Iso', selectionFilterByStep:{paths:true}, selectedOnly:true, verifyPct:null, verifyProgressRev:null, layersByStep:initialLayers(),
       postOptions:{ programNumber:'O1001',fileName:'',split:'perSetup',options:{...defaultPostOptions} },
     });
@@ -113,8 +116,32 @@ export class Workbench extends EventTarget {
 
   async resumeSession() {
     let view;
-    try { view = JSON.parse(sessionStorage.getItem(sessionKey)); } catch { return; }
-    if (typeof view?.jobId !== 'string' || !view.jobId) return;
+    try { view = JSON.parse(sessionStorage.getItem(sessionKey)); } catch { /* A workspace can still reopen a job. */ }
+    if (typeof view?.jobId === 'string' && view.jobId) {
+      void this.refreshRecent();
+      return this.reopen(view);
+    }
+    const epoch = this.epoch;
+    const recent = await this.refreshRecent();
+    if (epoch === this.epoch && recent[0]) await this.reopen({jobId:recent[0].jobId});
+  }
+
+  async refreshRecent(opened) {
+    const sequence = ++this.recentSequence;
+    try {
+      if (opened) await api.resumeJob(opened);
+      const {jobs} = await api.recentJobs();
+      if (sequence !== this.recentSequence) return [];
+      this.s.recentJobs = jobs;
+      this.emit();
+      return jobs;
+    } catch (error) {
+      if (error.status !== 404) this.log(`Could not load recent jobs: ${error.message}`);
+      return [];
+    }
+  }
+
+  async reopen(view) {
     this.beginLoad(view);
     this.sample = view.sample;
     this.jobId = view.jobId;
@@ -146,6 +173,8 @@ export class Workbench extends EventTarget {
 
   cancel() {
     this.abandon();
+    this.resumeView = null;
+    this.s.job = null;
     this.s.loading = false;
     this.emit();
   }
@@ -174,7 +203,14 @@ export class Workbench extends EventTarget {
       }
       if (event.type === 'phase') {
         this.s.phase[event.phase] = event.pct;
-        if (event.phase === 'planning' && event.pct >= 100) this.scheduleSync(15);
+        if (event.phase === 'planning' && event.pct >= 100) {
+          this.s.planningOperation = null;
+          this.scheduleSync(15);
+        }
+      }
+      if (event.type === 'plan-operation') {
+        this.s.planningOperation = event.name;
+        this.emit('phase');
       }
       if (progressEvent && Number.isFinite(event.pct) && event.pct >= 0 && event.pct <= 100) {
         this.s.verifyProgressRev = event.rev;
@@ -194,6 +230,7 @@ export class Workbench extends EventTarget {
   }
 
   markStale(rev, planning = false) {
+    if (rev !== this.revFloor) this.s.planningOperation = null;
     if (planning || rev !== this.s.verifyProgressRev) this.s.verifyPct = null;
     this.revFloor = Math.max(this.revFloor,rev ?? 0);
     this.s.verified = false;
@@ -243,7 +280,7 @@ export class Workbench extends EventTarget {
     try { sessionStorage.removeItem(sessionKey); } catch { /* Storage may be unavailable. */ }
     this.resumeView = null;
     this.abandon();
-    Object.assign(this.s,{ job:null, loading:false, offline:null, message:'The previous job is no longer available in this workspace. Open a STEP file to continue.' });
+    Object.assign(this.s,{ job:null, loading:false, offline:null, message:'The previous job is no longer available in this workspace. Open a STEP file or choose a recent job to continue.' });
     this.emit();
   }
 
@@ -259,6 +296,7 @@ export class Workbench extends EventTarget {
     s.op = ops.find((op) => op.id === view?.op)?.id || ops[1]?.id || ops[0]?.id || null;
     if (view?.postOptions) Object.assign(s.postOptions,view.postOptions);
     this.rememberSession();
+    void this.refreshRecent(view?.selectedFromRecent ? this.jobId : undefined);
     this.emit('loaded');
   }
 

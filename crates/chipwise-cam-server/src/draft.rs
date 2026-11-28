@@ -6,7 +6,7 @@ use std::{
 };
 
 mod bulk_feeds;
-mod compat;
+pub(crate) mod compat;
 #[cfg(test)]
 mod tests;
 mod tool_library;
@@ -29,6 +29,8 @@ pub struct Draft {
     pub ops: BTreeMap<String, OpEdit>,
     #[serde(default)]
     pub setup_fixtures: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setup_offsets: BTreeMap<String, String>,
     #[serde(default)]
     deleted: BTreeSet<String>,
     #[serde(default)]
@@ -81,6 +83,7 @@ impl Draft {
             fixtures: json!({"items":[]}),
             ops: BTreeMap::new(),
             setup_fixtures: BTreeMap::new(),
+            setup_offsets: BTreeMap::new(),
             deleted: BTreeSet::new(),
             accepted: BTreeSet::new(),
             stock_reviews: BTreeMap::new(),
@@ -132,7 +135,13 @@ impl Draft {
             return Err("work offset must be G54 through G59.3".into());
         }
         job.post_options.work_offset = None;
-        job.wcs = Some(serde_json::from_value(json!(wcs)).map_err(|error| error.to_string())?);
+        let primary_wcs = job
+            .setups
+            .first()
+            .and_then(|setup| self.setup_offsets.get(&setup.id))
+            .map_or(wcs, String::as_str);
+        job.wcs =
+            Some(serde_json::from_value(json!(primary_wcs)).map_err(|error| error.to_string())?);
         let origin =
             compat::configure_origin(native_origin(&settings["origin"])?, &settings["origin"])?;
         job.origin = None; // The workbench owns the primary setup origin and preserves each side's frame.
@@ -143,7 +152,7 @@ impl Draft {
             job.workholding = Some(native_workholding(choice)?);
         }
         if let Some(first) = job.setups.first_mut() {
-            first.work_offset = wcs.into();
+            first.work_offset = primary_wcs.into();
             first.origin = origin;
         } else if wcs != "G54" || !is_default_origin(&settings["origin"]) {
             job.setups.push(Setup {
@@ -154,9 +163,26 @@ impl Draft {
         }
         // Older workbench files used one offset for every setup. Keep distinct
         // saved assignments and have the engine allocate any duplicates.
-        let mut used_offsets = BTreeSet::new();
+        let mut used_offsets = BTreeSet::from([primary_wcs.to_owned()]);
+        for (id, offset) in &self.setup_offsets {
+            self.setup(id)?;
+            if !WorkOffset::CODES.contains(&offset.as_str()) {
+                return Err("work offset must be G54 through G59.3".into());
+            }
+            if job.setups.first().is_some_and(|setup| setup.id == *id) {
+                continue;
+            }
+            if !used_offsets.insert(offset.clone()) {
+                return Err(format!("{offset} is already assigned to another setup."));
+            }
+        }
         for (index, setup) in job.setups.iter_mut().enumerate() {
-            if !setup.work_offset.is_empty() && !used_offsets.insert(setup.work_offset.clone()) {
+            if let Some(offset) = self.setup_offsets.get(&setup.id) {
+                setup.work_offset.clone_from(offset);
+            } else if index != 0
+                && !setup.work_offset.is_empty()
+                && !used_offsets.insert(setup.work_offset.clone())
+            {
                 setup.work_offset.clear();
             }
             if index == 0 && legacy_job_mode {
@@ -180,6 +206,7 @@ impl Draft {
         )?;
 
         let mut job = compat::apply_job_settings(job, settings)?;
+        job = compat::apply_setup_settings(job, settings, &self.setup_offsets)?;
         if settings["prefs"]["keepOperationOrder"].is_null() {
             // Older drafts recorded manual ordering only on their operations.
             job.prefs.keep_operation_order = self.ops.values().any(|edit| edit.ordered);
@@ -315,11 +342,7 @@ impl Draft {
                         json!(self.settings["material"] == "acetal");
                 }
                 if let Some(choice) = body.get("workholding") {
-                    self.engine.workholding = Some(native_workholding(choice)?);
-                    if let Some(primary) = self.engine.setups.first_mut() {
-                        primary.fixture = None;
-                        self.setup_fixtures.remove(&primary.id);
-                    }
+                    self.set_workholding(native_workholding(choice)?);
                 }
                 self.prepare(part)?;
                 json!({})
@@ -331,6 +354,35 @@ impl Draft {
                     return Err(reason);
                 }
                 json!({})
+            }
+            "workholding" => {
+                let mode = native_workholding(&body["mode"])?;
+                self.set_workholding(mode);
+                if mode == chipwise_cam::Workholding::Vise
+                    && let Some(grip) = optional_number(body, "gripDepth")?
+                {
+                    self.fixtures["vise"]["gripDepth"] = json!(grip);
+                }
+                self.prepare(part)?;
+                json!({})
+            }
+            "setup_offset" => {
+                let id = op_id.ok_or("missing setup ID")?;
+                self.setup(id)?;
+                if let Some(offset) = optional_text(body, "workOffset")? {
+                    self.setup_offsets.insert(id.into(), offset.into());
+                } else {
+                    self.setup_offsets.remove(id);
+                    self.engine
+                        .setups
+                        .iter_mut()
+                        .find(|setup| setup.id == id)
+                        .expect("validated setup")
+                        .work_offset
+                        .clear();
+                }
+                self.prepare(part)?;
+                json!({"setupId":id})
             }
             "tool" => self.save_tool(op_id.ok_or("missing tool ID")?, body)?,
             "add" => {
@@ -347,23 +399,7 @@ impl Draft {
                 let after = optional_text(body, "after")?;
                 let id = Uuid::new_v4().to_string();
                 let base = crate::presentation::operation_name(kind, &Value::Null);
-                let existing: BTreeSet<_> = self
-                    .engine
-                    .operations
-                    .iter()
-                    .filter(|op| !self.is_deleted(&op.id))
-                    .map(|op| {
-                        crate::presentation::operation_display_name(Some(self), op, &Value::Null)
-                    })
-                    .collect();
-                let name = if existing.contains(&base) {
-                    (2..)
-                        .map(|n| format!("{base} {n}"))
-                        .find(|candidate| !existing.contains(candidate))
-                        .unwrap()
-                } else {
-                    base
-                };
+                let name = self.available_operation_name(&base);
                 let edit = OpEdit {
                     kind: Some(kind.into()),
                     targets: Some(validate_targets(body.get("targets").unwrap_or(&json!({})))?),
@@ -517,6 +553,15 @@ impl Draft {
             .ok_or_else(|| format!("unknown setup {id:?}"))
     }
 
+    fn set_workholding(&mut self, mode: chipwise_cam::Workholding) {
+        self.settings["workholding"] = json!(mode);
+        self.engine.workholding = Some(mode);
+        if let Some(primary) = self.engine.setups.first_mut() {
+            primary.fixture = None;
+            self.setup_fixtures.remove(&primary.id);
+        }
+    }
+
     fn operation_index(&self, id: &str) -> Result<usize, String> {
         if !self.is_deleted(id)
             && let Some(index) = self.engine.operations.iter().position(|op| op.id == id)
@@ -531,6 +576,24 @@ impl Draft {
             .into_iter()
             .map(|op| op.id.clone())
             .collect()
+    }
+
+    fn available_operation_name(&self, base: &str) -> String {
+        let existing: BTreeSet<_> = self
+            .engine
+            .operations
+            .iter()
+            .filter(|op| !self.is_deleted(&op.id))
+            .map(|op| crate::presentation::operation_display_name(Some(self), op, &Value::Null))
+            .collect();
+        if existing.contains(base) {
+            (2..)
+                .map(|n| format!("{base} {n}"))
+                .find(|candidate| !existing.contains(candidate))
+                .expect("a finite set of existing operations")
+        } else {
+            base.into()
+        }
     }
 
     fn order_ops(&mut self, order: &[&str]) {
@@ -551,6 +614,11 @@ impl Draft {
                 .position(|id| id == after)
                 .map(|index| index + 1)
                 .ok_or("after must refer to an operation in the same setup")?,
+            None if op.kind != "outside_profile" => self
+                .ordered_operations(&op.setup)
+                .into_iter()
+                .position(|op| op.enabled && op.kind == "outside_profile")
+                .unwrap_or(order.len()),
             None => order.len(),
         };
         order.insert(index, op.id.clone());
@@ -562,8 +630,27 @@ impl Draft {
 
     fn edit_op(&mut self, id: &str, body: &Value) -> Result<(), String> {
         let index = self.operation_index(id)?;
+        let op = &self.engine.operations[index];
+        // Strategy changes can give several suggestions the same native name.
+        // Keep the workbench name for the existing operation identity.
+        let strategy =
+            |key: &str| matches!(client_param(key), "strategy" | "finishStrategy" | "tapMode");
+        let strategy_edit = body["params"]
+            .as_object()
+            .is_some_and(|params| params.keys().map(String::as_str).any(strategy))
+            || body["reset"]
+                .as_array()
+                .is_some_and(|keys| keys.iter().filter_map(Value::as_str).any(strategy))
+            || body["reset"] == "all" && op.overrides.keys().map(String::as_str).any(strategy);
+        let preserved_name = (strategy_edit
+            && !op.name.is_empty()
+            && self.ops.get(id).is_none_or(|edit| edit.name.is_none()))
+        .then(|| op.name.clone());
         let op = &mut self.engine.operations[index];
         let edit = self.ops.entry(id.into()).or_default();
+        if edit.name.is_none() {
+            edit.name = preserved_name;
+        }
         if let Some(reset) = body.get("reset") {
             if reset == "all" {
                 edit.params.clear();
@@ -663,6 +750,11 @@ impl Draft {
         let mut limitations = Vec::new();
         let settings = &self.settings;
         let rules = [
+            (
+                !settings["underPart"].is_null() && !compat::under_part(),
+                "underPart",
+                "Support beneath the part",
+            ),
             (
                 settings["origin"]["custom"].is_array() && !compat::independent_origin(),
                 "origin.custom",
@@ -839,6 +931,14 @@ fn merge(target: &mut Value, patch: &Value) {
 }
 
 fn validate_settings(settings: &Value) -> Result<(), String> {
+    if !settings["underPart"].is_null()
+        && !matches!(
+            settings["underPart"].as_str(),
+            Some("spoilboard" | "parallels" | "air")
+        )
+    {
+        return Err("Under-part support must be spoilboard, parallels or air.".into());
+    }
     for group in ["machine", "origin", "stock", "prefs", "tools", "simulation"] {
         object(&settings[group], group)?;
     }
@@ -897,7 +997,10 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
     }
     for (group, fields) in [
         ("machine", &["rigidTap"][..]),
-        ("prefs", &["autoChamfer", "plasticFinish", "keepOperationOrder"][..]),
+        (
+            "prefs",
+            &["autoChamfer", "plasticFinish", "keepOperationOrder"][..],
+        ),
         ("tools", &["restrict", "shortestStickout"][..]),
     ] {
         for field in fields {

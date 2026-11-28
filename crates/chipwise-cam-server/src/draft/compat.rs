@@ -42,6 +42,54 @@ pub(super) fn independent_origin() -> bool {
         .get_or_init(|| serde_json::from_value::<Origin>(json!({"x":"center","y":"min"})).is_ok())
 }
 
+pub(crate) fn under_part() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| serde_json::from_value::<Job>(json!({"under_part":"air"})).is_ok())
+}
+
+fn offset_sources() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        serde_json::from_value::<chipwise_cam::Setup>(json!({"work_offset_source":"override"}))
+            .is_ok()
+    })
+}
+
+pub(super) fn apply_setup_settings(
+    job: Job,
+    settings: &Value,
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> Result<Job, String> {
+    let under_part = settings.get("underPart");
+    if !offset_sources() && !(under_part.is_some() && self::under_part()) {
+        return Ok(job);
+    }
+    let mut native = serde_json::to_value(job).map_err(|error| error.to_string())?;
+    if let Some(value) = under_part.filter(|_| self::under_part()) {
+        native["under_part"] = value.clone();
+    }
+    if offset_sources() {
+        native["wcs"] = settings["wcs"].clone();
+        if let Some(setups) = native["setups"].as_array_mut() {
+            for (index, setup) in setups.iter_mut().enumerate() {
+                let source = if setup["id"]
+                    .as_str()
+                    .is_some_and(|id| overrides.contains_key(id))
+                {
+                    "override"
+                } else if index == 0 {
+                    "job"
+                } else {
+                    // Preserve explicitly authored offsets from native jobs.
+                    continue;
+                };
+                setup["work_offset_source"] = json!(source);
+            }
+        }
+    }
+    serde_json::from_value(native).map_err(|error| format!("native setup settings: {error}"))
+}
+
 pub(super) fn configure_origin(origin: Origin, raw: &Value) -> Result<Origin, String> {
     if !independent_origin() {
         return Ok(origin);

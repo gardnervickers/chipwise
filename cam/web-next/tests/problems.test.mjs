@@ -19,7 +19,7 @@ test('matching findings share one summary and keep individually actionable locat
   assert.match(inspector, /id="inspector-problem-group-left" open/);
   assert.equal(inspector.match(/Stock remains above the target/g)?.length,1);
   assert.match(inspector, /XYZ 2\.1, 3, -4/);
-  assert.match(inspector, /Near Ø6 mm hole · Op 3 Drill Ø6 mm/);
+  assert.match(inspector, /Near Ø6 mm hole · Near op 3 Drill Ø6 mm/);
   assert.match(inspector, /data-action="problem" [^>]*data-value="2"[^>]*>Show location/);
   assert.equal(inspector.match(/Accept this note…/g)?.length,1);
   assert.match(problemList(state,'dock'), /id="dock-problem-group-left"/);

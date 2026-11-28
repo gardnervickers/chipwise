@@ -158,6 +158,14 @@ async fn default_sample_jobs_report_cutter_fit_and_leftovers() {
         if sample == "manifold" {
             // The facing allowance leaves a 22.2 mm cut for the 22 mm flute.
             assert!(has_readiness_message(&snapshot, "inside corner needs Ø6"));
+            let blockers = snapshot["readiness"]["blockers"].as_array().unwrap();
+            assert_eq!(blockers.len(), 2, "{blockers:?}");
+            let remaining_stock = blockers
+                .iter()
+                .find(|issue| issue["kind"] == "left")
+                .unwrap();
+            assert_eq!(remaining_stock["count"], 4);
+            assert_eq!(remaining_stock["targets"].as_array().unwrap().len(), 4);
             assert!(!post["files"].as_array().unwrap().is_empty());
         }
         if sample == "bracket" {
@@ -1388,15 +1396,52 @@ async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
             .any(|tool| tool["id"] == "long-5-copy" && tool["holder_length"] == 40.)
     );
 
+    let pocket = find_tool(&duplicate["job"], "em6")["number"].clone();
     json_request(
         "PUT",
         &job.path(path),
-        json!({"overall_length":10}),
+        json!({"number":pocket}),
         Some(rev(&duplicate)),
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
-    assert_eq!(rev(&get(&job.route).await), rev(&duplicate));
+    let swapped = job
+        .edit(
+            "PUT",
+            path,
+            json!({"number":pocket,"swapWith":"em6"}),
+            rev(&duplicate),
+        )
+        .await;
+    assert_eq!(find_tool(&swapped["job"], tool_id)["number"], pocket);
+    assert_eq!(find_tool(&swapped["job"], "em6")["number"], tool["number"]);
+    assert_eq!(
+        find_tool(&swapped["job"], "em6")["stickout_is_estimate"],
+        true
+    );
+    assert_ne!(
+        find_tool(&swapped["job"], tool_id)["stickout_is_estimate"],
+        true
+    );
+    let finish = ops(&swapped["job"])
+        .find(|op| op["kind"] == "flatFinish")
+        .unwrap();
+    assert_eq!(finish["toolId"], tool_id);
+    assert_eq!(finish["toolNumber"], pocket);
+
+    let renumbered = job
+        .edit("PUT", path, json!({"number":99}), rev(&swapped))
+        .await;
+    assert_eq!(find_tool(&renumbered["job"], tool_id)["number"], 99);
+    json_request(
+        "PUT",
+        &job.path(path),
+        json!({"overall_length":10}),
+        Some(rev(&renumbered)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(rev(&get(&job.route).await), rev(&renumbered));
 }
 
 #[tokio::test]
@@ -1731,13 +1776,18 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
         assert_eq!(region["blocksPost"], true);
         assert_eq!(group["regionFingerprint"], region["regionFingerprint"]);
         assert_stock_region_message(region);
-        let blocker = unaccepted["readiness"]["blockers"]
+        let blocker_target = unaccepted["readiness"]["blockers"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|issue| issue["target"]["problem"] == region["id"])
-            .expect("each stock region has its own blocker");
-        assert_eq!(blocker["text"], region["text"]);
+            .flat_map(|issue| issue["targets"].as_array().unwrap())
+            .find(|target| target["problem"] == region["id"])
+            .expect("each stock region remains individually navigable from Readiness");
+        assert_eq!(blocker_target["xyz"], region["xyz"]);
+        assert_eq!(
+            blocker_target["regionFingerprint"],
+            region["regionFingerprint"]
+        );
         assert!(
             preview["export"]["blockedReasons"]
                 .as_array()
@@ -1975,6 +2025,7 @@ async fn facing_gouge_fix_round_trips_through_the_revisioned_api() {
         .unwrap();
     assert_eq!(blocker["safetyCritical"], true);
     assert_eq!(blocker["postDisposition"], "confirm");
+    assert_eq!(blocker["target"]["op"], id);
     let post_route = job.path("/post");
     let preview = json_request(
         "POST",
@@ -2361,7 +2412,9 @@ async fn challenge_chamfers() {
     assert!(hole["dia"].as_f64().is_some_and(|diameter| diameter > 0.));
     let modeled = ops(&snapshot)
         .find(|op| {
-            op["kind"] == "chamfer" && op["status"] == "generated" && op["targets"]["edges"].is_array()
+            op["kind"] == "chamfer"
+                && op["status"] == "generated"
+                && op["targets"]["edges"].is_array()
         })
         .expect("generated modeled chamfer with reachable edges");
     let modeled_id = modeled["id"].as_str().unwrap().to_owned();
@@ -2379,7 +2432,11 @@ async fn challenge_chamfers() {
     assert_eq!(op["status"], "generated", "{op}");
     let resolved = op["resolvedTargets"]["edges"].as_array().unwrap();
     assert!(resolved.len() > 1);
-    assert!(resolved.iter().all(|id| edges.iter().any(|row| row["id"] == *id)));
+    assert!(
+        resolved
+            .iter()
+            .all(|id| edges.iter().any(|row| row["id"] == *id))
+    );
     let regions = op["regions"].as_array().unwrap();
     assert!(regions.len() > 1);
     assert!(regions.iter().all(|region| region["name"].is_string()
@@ -2804,6 +2861,51 @@ async fn challenge_no_coolant_air_blast() {
 }
 
 #[tokio::test]
+async fn imported_workholding_and_setup_offset_reach_the_post() {
+    let (job, snapshot) = bracket().await;
+    assert_eq!(snapshot["settings"]["chooseWorkholding"], true);
+    let choice = job
+        .edit(
+            "PUT",
+            "/workholding",
+            json!({"mode":"vise","gripDepth":1.5}),
+            rev(&snapshot),
+        )
+        .await;
+    let snapshot = job.plan(rev(&choice)).await;
+    assert_eq!(snapshot["settings"]["chooseWorkholding"], false);
+    assert_eq!(snapshot["settings"]["wcs"], "G54");
+    assert_eq!(snapshot["setups"][0]["fixtures"]["vise"]["gripDepth"], 1.5);
+    let id = snapshot["setups"][0]["id"].as_str().unwrap();
+    let route = format!("/setups/{id}");
+    let edited = job
+        .edit("PATCH", &route, json!({"workOffset":"G55"}), rev(&snapshot))
+        .await;
+    let snapshot = job.plan(rev(&edited)).await;
+    let setup = &snapshot["setups"][0];
+    assert_eq!(snapshot["settings"]["wcs"], "G54");
+    assert_eq!(setup["wcs"], "G55");
+    assert_eq!(setup["workOffsetOverride"], "G55");
+    assert!(setup["frame"]["originModel"].is_array());
+    let posted = job.post(rev(&snapshot)).await;
+    let text = String::from_utf8(program(&posted["files"][0]).await).unwrap();
+    assert!(text.lines().any(|line| {
+        let mut words = line.split_ascii_whitespace();
+        match words.next() {
+            Some("G55") => true,
+            Some(sequence) if sequence.starts_with('N') => words.next() == Some("G55"),
+            _ => false,
+        }
+    }));
+    assert!(text.contains(setup["touchOff"].as_str().unwrap()));
+    let reset = job
+        .edit("PATCH", &route, json!({"workOffset":null}), rev(&snapshot))
+        .await;
+    assert_eq!(reset["setup"]["wcs"], "G54");
+    assert!(reset["setup"]["workOffsetOverride"].is_null());
+}
+
+#[tokio::test]
 async fn roughing_accepts_a_corrected_stepdown_and_the_calculated_fix() {
     let (job, initial) = bracket().await;
     let roughing = ops(&initial).find(|op| op["kind"] == "rough3d").unwrap();
@@ -2862,6 +2964,131 @@ async fn roughing_accepts_a_corrected_stepdown_and_the_calculated_fix() {
 }
 
 #[tokio::test]
+async fn operations_insert_before_release_and_keep_edited_setup_order() {
+    let (job, initial) = bracket().await;
+    let setup = initial["setups"][0]["id"].as_str().unwrap();
+    let profile = ops(&initial)
+        .find(|op| op["kind"] == "contour")
+        .expect("bracket outside profile");
+    let profile_id = profile["id"].as_str().unwrap();
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"setup":setup,"kind":"facing","enabled":false,"targets":{"filter":"allTopFaces"}}),
+            rev(&initial),
+        )
+        .await;
+    let first = added["op"]["id"].as_str().unwrap();
+    let current = job.plan(rev(&added)).await;
+    let order = |snapshot: &Value| {
+        snapshot["setups"][0]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|op| op["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let ids = order(&current);
+    assert!(
+        ids.windows(2).any(|pair| pair == [first, profile_id]),
+        "{ids:?}"
+    );
+
+    let source = facing(&current)["id"].as_str().unwrap();
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"setup":setup,"kind":"facing","enabled":false,"after":source,
+                "targets":{"filter":"allTopFaces"}}),
+            rev(&current),
+        )
+        .await;
+    let second = added["op"]["id"].as_str().unwrap();
+    let current = job.plan(rev(&added)).await;
+    let mut ids = order(&current);
+    assert!(
+        ids.windows(2).any(|pair| pair == [source, second]),
+        "{ids:?}"
+    );
+
+    ids.retain(|id| id != second);
+    ids.push(second.into());
+    let edited = job
+        .edit(
+            "POST",
+            "/ops/reorder",
+            json!({"setup":setup,"order":ids}),
+            rev(&current),
+        )
+        .await;
+    assert_eq!(order(&job.plan(rev(&edited)).await), ids);
+}
+
+#[tokio::test]
+async fn finish_strategy_edits_keep_distinct_operation_names() {
+    let job = Job::sample("mold").await;
+    let initial = job.plan(1).await;
+    let first = ops(&initial)
+        .find(|op| op["kind"] == "parallel")
+        .expect("mold parallel finish");
+    let second = ops(&initial)
+        .find(|op| op["kind"] == "waterline")
+        .expect("mold waterline finish");
+    assert_ne!(first["name"], second["name"]);
+    let first_id = first["id"].as_str().unwrap();
+    let second_id = second["id"].as_str().unwrap();
+    let changed = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{first_id}"),
+            json!({"params":{"finishStrategy":"waterline"}}),
+            rev(&initial),
+        )
+        .await;
+    let changed = job.plan(rev(&changed)).await;
+    assert_eq!(op_by_id(&changed, first_id)["name"], first["name"]);
+    assert_eq!(op_by_id(&changed, second_id)["name"], second["name"]);
+    let changed = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{second_id}"),
+            json!({"name":"Inspect steep faces","params":{"finishStrategy":"parallel"}}),
+            rev(&changed),
+        )
+        .await;
+    assert_eq!(changed["op"]["name"], "Inspect steep faces");
+}
+
+#[tokio::test]
+async fn shortest_stickout_reports_reduction_and_honors_explicit_setting() {
+    let (job, initial) = bracket().await;
+    let op = ops(&initial)
+        .find(|op| op["params"]["stickout"]["catalogValue"].is_number())
+        .expect("the bracket has a cutter shortened for reach");
+    let shorter = &op["params"]["stickout"];
+    let authored = shorter["catalogValue"].as_f64().unwrap();
+    assert_eq!(shorter["source"], "calc", "{shorter}");
+    assert!(authored > shorter["value"].as_f64().unwrap(), "{shorter}");
+    let id = op["id"].as_str().unwrap();
+    let changed = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"stickout":authored}}),
+            rev(&initial),
+        )
+        .await;
+    let current = job.plan(rev(&changed)).await;
+    let op = op_by_id(&current, id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["stickout"]["value"], authored, "{op}");
+    assert_eq!(op["params"]["stickout"]["source"], "override", "{op}");
+    assert!(op["params"]["stickout"]["catalogValue"].is_null(), "{op}");
+}
+
+#[tokio::test]
 async fn manifold_adaptive_recalculates_depth_feed_and_cycle_time() {
     let job = Job::sample("manifold").await;
     let initial = job.plan(1).await;
@@ -2877,6 +3104,7 @@ async fn manifold_adaptive_recalculates_depth_feed_and_cycle_time() {
         .await;
     let updated = job.plan(rev(&edit)).await;
     let adaptive = op_by_id(&updated, id);
+    assert_eq!(adaptive["name"], baseline["name"], "{adaptive}");
     let tools = chipwise_cam::cutting::default_library();
     let tool = tools["tools"]
         .as_array()
@@ -3048,8 +3276,9 @@ async fn authored_refusal_names_survive_every_diagnostic_surface() {
     readable(operation["reason"].as_str().unwrap());
     let scoped = |entry: &&Value| entry["target"]["op"] == id;
     let blockers = snapshot["readiness"]["blockers"].as_array().unwrap();
-    assert!(blockers.iter().any(|entry| scoped(&entry)));
-    for blocker in blockers.iter().filter(scoped) {
+    let scoped_blockers: Vec<_> = blockers.iter().filter(scoped).collect();
+    assert_eq!(scoped_blockers.len(), 1, "{scoped_blockers:?}");
+    for blocker in scoped_blockers {
         readable(blocker["text"].as_str().unwrap());
     }
     let verification_problem = verified["problems"]

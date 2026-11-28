@@ -82,6 +82,8 @@ export const api = {
     return request('/api/jobs', { method:'POST', body:form, signal });
   },
   events(id, progress) { return new EventSource(url(progress || jobPath(id, '/events'))); },
+  recentJobs: () => request('/api/jobs/recent'),
+  resumeJob: (id) => request(jobPath(id, '/resume'), { method:'POST' }),
   job: (id) => request(jobPath(id)),
   mesh: (id, what) => request(jobPath(id, `/mesh?what=${what}`), { format:'arrayBuffer' }),
   deviation: (path) => request(path, { format:'arrayBuffer' }),
@@ -92,6 +94,7 @@ export const api = {
   settings: (id, body) => request(jobPath(id, '/settings'), { method:'PATCH', body }),
   saveTool: (id, tool, body) => request(jobPath(id, `/tools/${encodeURIComponent(tool)}`), { method:'PUT', body }),
   fixtures: (id, body) => request(jobPath(id, '/fixtures'), { method:'PUT', body }),
+  workholding: (id, body) => request(jobPath(id, '/workholding'), { method:'PUT', body }),
   addOp: (id, body) => request(jobPath(id, '/ops'), { method:'POST', body }),
   bulkFeeds: (id, body) => request(jobPath(id, '/ops/bulk-feeds'), { method:'PATCH', body }),
   editOp: (id, op, body) => request(opPath(id, op), { method:'PATCH', body }),
@@ -100,6 +103,9 @@ export const api = {
   reorder: (id, body) => request(jobPath(id, '/ops/reorder'), { method:'POST', body }),
   suggest: (id, body) => request(jobPath(id, '/suggest'), { method:'POST', body }),
   addSetup: (id, body) => request(jobPath(id, '/setups'), { method:'POST', body }),
+  setupOffset: (id, setup, workOffset) => request(jobPath(id, `/setups/${encodeURIComponent(setup)}`), {
+    method:'PATCH', body:{workOffset},
+  }),
   verify: (id) => request(jobPath(id, '/verify'), { method:'POST', body:{} }),
   verification: (id) => request(jobPath(id, '/verify')),
   accept: (id, problem) => request(jobPath(id, `/verify/problems/${encodeURIComponent(problem)}/accept`), { method:'POST', body:{} }),

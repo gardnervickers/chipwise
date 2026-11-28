@@ -212,8 +212,10 @@ export function problemList(s, scope = 'inspector') {
     const depth = p.depth == null ? '' : p.regionCount > 1 ? stockGroupSummary({...p,maxThickness:p.depth}) :
       region ? `Up to ${displayNumber(p.depth,2)} mm thick` :
       `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,2)} mm`;
+    const operation = op ? `${p.op ? 'Op' : 'Near op'} ${op.n} ${op.name}` : p.nearestOp?.name && `Near ${p.nearestOp.name}`;
     const detail = [!grouped && xyz,region && `${regionFootprint(p)} footprint`,depth,
-      !region && p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name,
+      !region && p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,operation,
+      p.otherOperation?.name && `Also cut by ${p.otherOperation.name}`,
       p.line != null && `line ${p.line}`,p.detail].filter(Boolean).join(' · ');
     const review = p.kind === 'left' && p.regionFingerprint;
     const caption = region && p.nearestFeature?.name ? `Near ${p.nearestFeature.name}` :

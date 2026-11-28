@@ -1,4 +1,5 @@
 use std::{
+    env,
     error::Error,
     fs,
     path::{Path, PathBuf},
@@ -37,7 +38,7 @@ enum Action {
         host: String,
         #[arg(long)]
         open: bool,
-        /// Save jobs to this directory.
+        /// Save jobs to this directory (defaults to the current user's app state).
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
@@ -104,6 +105,23 @@ fn open_browser(url: &str) {
     }
 }
 
+fn default_workspace() -> Option<PathBuf> {
+    let home = env::home_dir();
+    if cfg!(target_os = "macos") {
+        return home.map(|home| home.join("Library/Application Support/Chipwise/CAM"));
+    }
+    if cfg!(windows) {
+        return env::var_os("LOCALAPPDATA")
+            .filter(|path| !path.is_empty())
+            .map(|path| PathBuf::from(path).join("Chipwise/CAM"));
+    }
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".local/state")))
+        .map(|path| path.join("chipwise/cam"))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     match Cli::parse().action {
@@ -113,7 +131,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             open,
             workspace,
         } => {
-            let routes = router(workspace)?;
+            let routes = router(workspace.or_else(default_workspace))?;
             let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
             let url = format!("http://{}", listener.local_addr()?);
             println!("Chipwise CAM at {url}");

@@ -175,8 +175,15 @@ export async function checkSetupWorkflow(context, url) {
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
   try {
+    const created = await page.request.post(new URL('/api/jobs',url).href,{data:{sample:'bracket'}});
+    assert.equal(created.status(),202);
+    const {jobId} = await created.json();
+    await page.addInitScript((jobId) => {
+      if (!sessionStorage.getItem('chipwise.cam.open-job.v1')) {
+        sessionStorage.setItem('chipwise.cam.open-job.v1',JSON.stringify({jobId,step:'paths'}));
+      }
+    },jobId);
     await page.goto(url);
-    await button(page,'Try a sample: Bracket').click();
     await page.locator('#step-paths[aria-current=step]').waitFor();
     await settled(page);
     const path = await snapshotPath(page);
@@ -186,6 +193,16 @@ export async function checkSetupWorkflow(context, url) {
     const openSections = page.locator('.setup-section[open]');
     await button(page,'Expand all').click();
     assert.equal(await openSections.count(),8);
+    const setupOffset = page.getByRole('combobox',{name:'Setup 1 work offset'});
+    assert.match(await page.locator('.setup-touch-off').first().textContent(),/Z0|Touch/);
+    await setupOffset.selectOption('G55');
+    await settled(page);
+    await page.locator('#step-post').click();
+    assert.match(await page.getByRole('list',{name:'Work offsets by setup'}).textContent(),/Setup 1 · G55/);
+    await page.getByText(/Setup offsets differ from the job setting/).waitFor();
+    await page.locator('#step-setup').click();
+    await setupOffset.selectOption('');
+    await settled(page);
     await button(page,'Collapse all').click();
     assert.equal(await openSections.count(),0);
     await page.locator('#setup-stock > summary').click();

@@ -70,7 +70,9 @@ impl Draft {
             ("neck_length", &["neck_length_mm"]),
         ];
         for (key, _) in body.as_object().expect("validated tool request") {
-            if key != "copyFrom" && !fields.iter().any(|(field, _)| *field == key) {
+            if !matches!(key.as_str(), "copyFrom" | "number" | "swapWith")
+                && !fields.iter().any(|(field, _)| *field == key)
+            {
                 return Err(format!("Unknown editable tool field {key:?}."));
             }
         }
@@ -95,7 +97,29 @@ impl Draft {
                 }
             }
         }
-        let tool_number = if let Some(existing) = existing {
+        let swap_with = optional_text(body, "swapWith")?;
+        let mut reassigned = None;
+        let tool_number = if let Some(value) = body.get("number").filter(|value| !value.is_null()) {
+            let number = value
+                .as_u64()
+                .filter(|number| (1..=u64::from(u32::MAX)).contains(number))
+                .ok_or("Tool number must be a positive whole number.")?;
+            if let Some(occupant) = tools
+                .iter()
+                .find(|tool| tool["id"] != id && tool["number"] == number)
+            {
+                let current = existing
+                    .filter(|_| swap_with == occupant["id"].as_str())
+                    .ok_or_else(|| {
+                        format!(
+                            "T{number} already belongs to {}.",
+                            occupant["name"].as_str().unwrap_or("another tool")
+                        )
+                    })?;
+                reassigned = Some((occupant, current["number"].clone()));
+            }
+            json!(number)
+        } else if let Some(existing) = existing {
             existing["number"].clone()
         } else {
             json!(
@@ -104,6 +128,11 @@ impl Draft {
                     .ok_or("Every tool number from T1 to T99 is in use.")?
             )
         };
+        if swap_with.is_some() && reassigned.is_none() {
+            return Err(
+                "The tool in the requested pocket changed. Choose the pocket again.".into(),
+            );
+        }
         let record = tool.as_object_mut().unwrap();
         // The catalog also accepts these keys as serde aliases.
         record.remove("kind");
@@ -111,6 +140,22 @@ impl Draft {
         record.remove("tool_number");
         if record.contains_key("tool_material") {
             record.remove("material");
+        }
+        // Copying a bundled record to change its pocket or other geometry does
+        // not make the inherited stickout an authored assembly measurement.
+        if body.get("stickout").is_some_and(Value::is_number) {
+            record.remove("stickout_is_estimate");
+            record.insert("stickout_source".into(), json!("override"));
+        } else if base.is_some_and(|base| {
+            !self
+                .engine
+                .tool_library
+                .tools
+                .iter()
+                .any(|row| row["id"] == base["id"])
+        }) {
+            record.insert("stickout_is_estimate".into(), json!(true));
+            record.insert("stickout_source".into(), json!("auto"));
         }
         if body.get("type").is_some() && base.is_some_and(|source| source["type"] != tool["type"]) {
             // A different cutter family cannot inherit the previous family's
@@ -125,19 +170,44 @@ impl Draft {
             }
         }
         tool["id"] = json!(id);
-        tool["number"] = tool_number;
+        tool["number"] = tool_number.clone();
         validate_tool(&mut tool)?;
         let records = &mut self.engine.tool_library.tools;
+        if let Some((occupant, number)) = &reassigned {
+            let index = records
+                .iter()
+                .position(|row| row["id"] == occupant["id"])
+                .unwrap_or_else(|| {
+                    let mut inherited = (*occupant).clone();
+                    inherited["stickout_is_estimate"] = json!(true);
+                    inherited["stickout_source"] = json!("auto");
+                    records.push(inherited);
+                    records.len() - 1
+                });
+            let other = &mut records[index];
+            other.as_object_mut().unwrap().remove("tool_number");
+            other["number"] = number.clone();
+        }
         if let Some(row) = records.iter_mut().find(|row| row["id"] == id) {
             *row = tool;
         } else {
             records.push(tool);
         }
         Library::new(&self.tool_catalog()?)?;
-        if existing.is_none()
-            && let Some(allowed) = self.settings["tools"]["allowed"].as_array_mut()
-        {
-            if !allowed.iter().any(|value| value == id) {
+        if let Some(allowed) = self.settings["tools"]["allowed"].as_array_mut() {
+            let reassigned_tools = existing
+                .filter(|tool| tool["number"] != tool_number)
+                .into_iter()
+                .chain(reassigned.map(|(tool, _)| tool));
+            // Older saved allowlists can refer to T numbers. Preserve the
+            // selected cutter when its physical pocket changes.
+            for tool in reassigned_tools {
+                let alias = format!("T{}", tool["number"]);
+                for entry in allowed.iter_mut().filter(|entry| **entry == alias) {
+                    *entry = tool["id"].clone();
+                }
+            }
+            if existing.is_none() && !allowed.iter().any(|value| value == id) {
                 allowed.push(json!(id));
             }
         }

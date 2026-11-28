@@ -70,6 +70,7 @@ export function makeOp(index,kind,selected,params = {}) {
   const [id,name,time,toolId,values] = template;
   return {
     id:'op-'+index,n:index,kind:id,name,enabled:true,edited:false,status:'generated',time,toolId,
+    ...(id === 'contour' ? {tabContour:{loops:[[[-60,-40,0],[60,-40,0],[60,40,0],[-60,40,0]]],z:-1}} : {}),
     targets:copy(selected || targets[at] || {}),
     params:{ rpm:param(10000,'calc','rpm'),feed:param(2130,'calc','mm/min'),plunge:param(640,'calc','mm/min'),stickout:param(22),
       stepdown:param(4),cutDirection:param('climb','job'),clearance:param(8,'auto'),retract:param(3,'auto'),...copy(values),

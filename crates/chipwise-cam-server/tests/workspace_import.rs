@@ -127,10 +127,81 @@ async fn wait_for_verification(app: &Router, job: &str) -> Value {
 
 fn plan_files(workspace: &Path) -> Vec<PathBuf> {
     fs::read_dir(workspace.join(".chipwise-cache/plans-v1"))
-        .unwrap()
+        .into_iter()
+        .flatten()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "plan"))
         .collect()
+}
+
+async fn wait_for_plan_files(workspace: &Path, count: usize) -> Vec<PathBuf> {
+    timeout(Duration::from_secs(15), async {
+        loop {
+            let files = plan_files(workspace);
+            if files.len() == count {
+                return files;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("checked plan cache filled")
+}
+
+#[tokio::test]
+async fn recent_workspace_jobs_restore_by_step_fingerprint_after_restart() {
+    let workspace = tempfile::tempdir().unwrap();
+    let new_app = || router(Some(workspace.path().to_owned())).unwrap();
+    let app = new_app();
+    let original = route(&upload(&app, CUBE, None, StatusCode::ACCEPTED).await);
+    let original_snapshot = wait_for_plan(&app, &original).await;
+    let original_edited = json_request(
+        &app,
+        "PATCH",
+        &format!("{original}/settings"),
+        json!({"rev":original_snapshot["rev"], "stock":{"sides":3}}),
+        StatusCode::OK,
+    )
+    .await;
+
+    let centimeter_cube = include_bytes!("../../../cam/fixtures/step-units/cube-cm.step");
+    let other = route(&upload(&app, centimeter_cube, None, StatusCode::ACCEPTED).await);
+    let other_snapshot = wait_for_plan(&app, &other).await;
+    let same_step = route(&upload(&app, CUBE, None, StatusCode::ACCEPTED).await);
+    let same_snapshot = wait_for_plan(&app, &same_step).await;
+    assert_ne!(original, same_step);
+    assert_eq!(
+        original_snapshot["file"]["sha256"],
+        same_snapshot["file"]["sha256"]
+    );
+
+    let list = async |app: &Router| {
+        json_request(app, "GET", "/api/jobs/recent", Value::Null, StatusCode::OK).await
+    };
+    let expected = |first: &Value, second: &Value| {
+        json!({"jobs":[
+            {"jobId":first["jobId"], "file":{"name":first["file"]["name"], "sha256":first["file"]["sha256"]}},
+            {"jobId":second["jobId"], "file":{"name":second["file"]["name"], "sha256":second["file"]["sha256"]}},
+        ]})
+    };
+    assert_eq!(list(&app).await, expected(&same_snapshot, &other_snapshot));
+    drop(app);
+
+    let app = new_app();
+    assert_eq!(list(&app).await, expected(&same_snapshot, &other_snapshot));
+    let restored = wait_for_plan(&app, &original).await;
+    assert_eq!(restored["rev"], original_edited["job"]["rev"]);
+    assert_eq!(restored["settings"]["stock"]["sides"], 3.);
+    request(
+        &app,
+        "POST",
+        &format!("{original}/resume"),
+        "application/json",
+        "",
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(list(&new_app()).await, expected(&restored, &other_snapshot));
 }
 
 #[tokio::test]
@@ -148,7 +219,7 @@ async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input()
         StatusCode::OK,
     )
     .await;
-    let plan_files_before = plan_files(workspace.path());
+    let plan_files_before = wait_for_plan_files(workspace.path(), 1).await;
     let [path] = plan_files_before.as_slice() else {
         panic!("one checked plan: {plan_files_before:?}")
     };
@@ -201,7 +272,7 @@ async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input()
     );
     wait_for_verification(&app, &job).await;
     assert_eq!(before.metadata().unwrap().modified().unwrap(), marker);
-    assert_eq!(plan_files(workspace.path()).len(), 2);
+    wait_for_plan_files(workspace.path(), 2).await;
     drop(app);
 
     fs::write(path, b"corrupt checked plan").unwrap();
@@ -211,7 +282,13 @@ async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input()
         wait_for_verification(&app, &repaired).await["problems"],
         original_check["problems"]
     );
-    assert!(fs::metadata(path).unwrap().len() > 32);
+    timeout(Duration::from_secs(15), async {
+        while fs::metadata(path).unwrap().len() <= 32 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("corrupt plan replaced");
 }
 
 async fn get_mesh(app: &Router, route: &str) -> Vec<u8> {

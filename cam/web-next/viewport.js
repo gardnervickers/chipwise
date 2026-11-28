@@ -48,7 +48,7 @@ export class Viewport {
     light.position.set(1, -3, 5);
     this.scene.add(light);
     this.layers = {};
-    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Deviation','Playback','Selection','Hover']) {
+    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Deviation','Playback','Selection','Hover','Tabs']) {
       this.layers[name] = new THREE.Group();
       this.scene.add(this.layers[name]);
     }
@@ -132,11 +132,33 @@ export class Viewport {
     this.hoverKey = undefined;
     this.setPicking(null);
     this.fitted = false;
+    this.tabMarkerKey = undefined;
     this.cutter = undefined;
     this.trail = undefined;
     this.deviationRevision = undefined;
     this.displayedHead = undefined;
     this.finding.visible = false;
+    if (this.findingContext) this.findingContext.hidden = true;
+    if (this.findingMap) this.findingMap.hidden = true;
+    this.partMaterials = undefined;
+    this.render();
+  }
+
+  tabMarkers(points) {
+    const key = JSON.stringify(points);
+    if (this.tabMarkerKey === key) return;
+    this.tabMarkerKey = key;
+    const layer = this.layers.Tabs;
+    clear(layer);
+    this.host.dataset.tabPreview = key;
+    if (points.length) {
+      const geometry = new THREE.BufferGeometry().setFromPoints(points.map(vector));
+      const markers = new THREE.Points(geometry,new THREE.PointsMaterial({
+        color:0xffc276, size:9, sizeAttenuation:false, depthTest:false, depthWrite:false,
+      }));
+      markers.renderOrder = 11;
+      layer.add(markers);
+    }
     this.render();
   }
 
@@ -174,6 +196,17 @@ export class Viewport {
       this.bounds = new THREE.Box3().setFromObject(group);
       this.partOutline = undefined;
       this.mappedFinding = undefined;
+      this.partGhosted = false;
+      this.partMaterials = new Map();
+      scene.traverse((object) => {
+        for (const material of [object.material].flat().filter(Boolean)) {
+          this.partMaterials.set(material,{
+            opacity:material.opacity, transparent:material.transparent, depthWrite:material.depthWrite,
+            depthTest:material.depthTest, edge:Boolean(object.isLine),
+          });
+        }
+      });
+      this.stockVisibility();
     }
     if (layer === 'Stock') {
       const bounds = new THREE.Box3().setFromObject(group);
@@ -361,7 +394,55 @@ export class Viewport {
       this.finding.scale.setScalar(this.span * .007);
       this.finding.material.color.setHex(danger ? 0xff6b6b : 0xffbd60);
     }
+    if (this.findingContext) this.findingContext.hidden = !this.finding.visible;
     this.showFindingMap(this.finding.visible && xyz,danger);
+  }
+
+  drawFindingContext() {
+    if (!this.finding.visible) return;
+    if (!this.findingContext) {
+      const figure = document.createElement('figure');
+      figure.className = 'finding-context';
+      figure.setAttribute('aria-label','Finding axes and scale');
+      figure.innerHTML = '<canvas width="108" height="104" aria-hidden="true"></canvas><figcaption><i></i><span></span></figcaption>';
+      this.host.append(figure);
+      this.findingContext = figure;
+    }
+    const pixelsPerMm = this.height / (this.camera.top - this.camera.bottom);
+    const key = `${this.cameraMode}:${pixelsPerMm}`;
+    if (key === this.findingContextKey) return;
+    this.findingContextKey = key;
+    const figure = this.findingContext;
+    const canvas = figure.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.font = 'bold 21px system-ui';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3;
+    const rotation = this.camera.quaternion.clone().invert();
+    for (const [axis,color] of ['#9f343a','#26734c','#245f9b'].entries()) {
+      const direction = new THREE.Vector3().setComponent(axis,1).applyQuaternion(rotation);
+      const x = direction.x * 27, y = -direction.y * 27;
+      ctx.fillStyle = ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(51,55);
+      ctx.lineTo(51+x,55+y);
+      ctx.stroke();
+      if (Math.hypot(x,y) < 1) {
+        ctx.beginPath();
+        ctx.arc(51,55,4,0,Math.PI*2);
+        ctx.fill();
+        ctx.fillText('XYZ'[axis],39,66);
+      } else {
+        ctx.fillText('XYZ'[axis],51+x*1.48,55+y*1.48);
+      }
+    }
+    const length = 68 / pixelsPerMm;
+    const magnitude = 10 ** Math.floor(Math.log10(length));
+    const mm = ([5,2,1].find((multiple) => multiple * magnitude <= length) ?? 1) * magnitude;
+    figure.querySelector('i').style.width = `${pixelsPerMm * mm}px`;
+    figure.querySelector('figcaption > span').textContent = `${Number(mm.toPrecision(1))} mm`;
   }
 
   showFindingMap(xyz, danger) {
@@ -450,7 +531,15 @@ export class Viewport {
     if (!this.stockLayers) return;
     const { sim, simulation, part } = this.stockLayers;
     const deviation = this.canShowDeviation() && this.atEnd;
-    this.layers.Part.visible = part && !deviation;
+    const ghost = Boolean(part && sim && this.finding.visible);
+    this.layers.Part.visible = part && (!deviation || ghost);
+    if (ghost !== this.partGhosted && this.partMaterials) {
+      this.partGhosted = ghost;
+      for (const [material,{edge,...original}] of this.partMaterials) {
+        Object.assign(material,ghost ? {opacity:edge ? .52 : .17,transparent:true,depthWrite:false,depthTest:!edge} : original);
+        material.needsUpdate = true;
+      }
+    }
     this.layers.Deviation.visible = Boolean(simulation.stock && deviation);
     this.layers.Playback.visible = sim && simulation.stock && !deviation;
   }
@@ -571,6 +660,7 @@ export class Viewport {
       this.camera.updateProjectionMatrix();
     }
     this.renderer.render(this.scene,this.camera);
+    this.drawFindingContext();
   }
 }
 

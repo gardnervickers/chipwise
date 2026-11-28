@@ -9,6 +9,36 @@ function number(path, label, value, unit) {
 }
 const settingCheck = (path, label, value) => check(path.split('.').at(-1), label, value, `settings:${path}`);
 const wcs = choices(...Array.from({ length:6 }, (_,i) => `G${54+i}`), 'G59.1','G59.2','G59.3');
+const workholdingOptions = choices(['none','None'],['vise','Vise'],['clamps','Clamps'],['plate','Plate / spoilboard']);
+
+export function workholdingPrompt(s) {
+  if (s.loading || !s.job.settings.chooseWorkholding) return '';
+  const setup = s.job.setups[0];
+  if (!setup?.stockBounds) return '';
+  const vise = setup.fixtures?.vise;
+  const mode = s.workholdingChoice ?? 'vise';
+  const grip = s.workholdingGrip ?? vise?.gripDepth ?? 0;
+  const stockBottom = setup.stockBounds.min[2];
+  const partBottom = setup.partBounds?.min[2] ?? stockBottom;
+  const jawFloor = stockBottom + grip + Math.max(.03,vise?.clearance ?? 1);
+  const jawLimited = mode === 'vise' && grip > 0 && jawFloor > partBottom;
+  const floor = jawLimited ? jawFloor : partBottom;
+  const consequence = jawLimited
+    ? `Profile stops at Z${displayNumber(floor,2)} mm above the jaws. The part stays attached to the blank.`
+    : floor > stockBottom + 1e-6
+      ? `Profile stops at Z${displayNumber(floor,2)} mm. Stock below it keeps the part attached.`
+      : 'The profile can release the part. Secure it before a through-cut.';
+  const detail = {
+    clamps:' Add clamp locations in Fixtures & keep-out.',
+    plate:' Use tabs if the part must stay attached.',
+    none:' No workholding will be modeled.',
+  };
+  return `<div class="workholding-prompt" role="group" aria-label="Import workholding">
+    ${field('import-workholding','How is the part held?',mode,{options:workholdingOptions,bind:'ui:workholdingChoice'})}
+    ${mode === 'vise' ? field('import-grip','Grip depth',grip,{type:'number',min:0,unit:'mm',bind:'workholding-grip'}) : ''}
+    <p id="workholding-consequence" aria-live="polite">${h(consequence + (detail[mode] || ''))}</p>
+    ${button('Use workholding','confirm-workholding',{disabled:s.pending || Boolean(s.offline)})}</div>`;
+}
 const stocks = choices(['offset','Box: offset from part'],['box','Box: fixed size'],['explicit','Box: explicit bounds'],['cylinder','Cylinder'],['body','From STEP body']);
 
 export function stockSize(job) {
@@ -130,7 +160,6 @@ export function setupPanel(s, stockPreview = s.job) {
   const items = fixtures?.items || [];
   const workholding = settings.workholdingStatus?.value ?? settings.workholding ?? 'vise';
   const setupWorkholding = job.setups?.[0]?.workholding?.value ?? workholding;
-  const workholdingOptions = choices(['none','None'],['vise','Vise'],['clamps','Clamps'],['plate','Plate']);
   const showVise = setupWorkholding === 'vise';
   const size = stockSize(job);
   const stockBounds = stockModelBounds(job);
@@ -199,7 +228,15 @@ export function setupPanel(s, stockPreview = s.job) {
     }).join('') +
     check('custom-origin','Custom origin', Boolean(origin.custom),'custom-origin') +
     (origin.custom ? ['X','Y','Z'].map((axis, i) => field(`custom-origin-${i}`,`Custom origin ${axis}`,origin.custom[i],{type:'number',unit:'mm',bind:`custom-origin:${i}`})).join('') : '') +
-    hint('Origin referenced to stock unless Part top is selected.'));
+    hint('Origin referenced to stock unless Part top is selected.') +
+    job.setups.map((setup,i) => `<fieldset class="setup-work-offset"><legend>Setup ${i+1} · ${h(setup.name)}</legend>
+      ${field(`setup-offset-${setup.id}`,`Setup ${i+1} work offset`,setup.workOffsetOverride || '',{
+        options:[['',`Automatic (${setup.wcs || settings.wcs || 'G54'})`],...wcs],
+        bind:`setup-offset:${setup.id}`,disabled:s.planning,
+      })}
+      ${setup.frame ? hint(`Origin in STEP (mm) · ${setup.frame.originModel.map(mm).join(', ')}`) : ''}
+      ${setup.touchOff ? `<p class="setup-touch-off">${h(setup.touchOff)}</p>` : ''}
+    </fieldset>`).join(''));
   const coolant = setupSection('coolant','Coolant',
     coolantStatus?.source === 'auto' ? `Automatic · ${coolantName(coolantStatus.value)}` : coolantName(settings.coolant ?? 'auto'),
     setting('coolant','Coolant',settings.coolant ?? 'auto',{options:coolantModes}) +
@@ -219,6 +256,9 @@ export function setupPanel(s, stockPreview = s.job) {
     settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish));
   const fixturesPanel = setupSection('fixtures','Fixtures & keep-out',fixtureSummary,
     setting('workholding','Workholding',workholding,{options:workholdingOptions}) +
+    (settings.underPartSupported || settings.underPart ? setting('underPart','Support beneath part',settings.underPart ?? '',{
+      options:choices(['','Automatic'],['spoilboard','Spoilboard'],['parallels','Parallels'],['air','Air']),
+    }) : '') +
     (showVise ? field('vise-grip','Vise grip depth',vise.gripDepth,{type:'number',unit:'mm',bind:'vise:gripDepth'}) +
     field('vise-width','Vise jaws',vise.jawWidth,{type:'number',unit:'mm',bind:'vise:jawWidth'}) +
     field('vise-axis','Vise jaw axis',vise.axis || 'X',{options:choices('X','Y'),bind:'vise:axis'}) +
@@ -271,8 +311,40 @@ export function toolTypeFields(tool) {
   }
 }
 
-export function toolEditor(tool) {
-  return field('name','Tool name',tool.name,{extra:'required maxlength="200"'}) +
+export function toolChanger(s) {
+  const machine = s.job.settings.machine;
+  const profile = s.machines.find(({id}) => id === machine?.profileId);
+  return {capacity:machine?.toolSlots ?? profile?.toolSlots, manual:machine?.toolSlots == null && profile?.toolChanger === 'manual'};
+}
+
+export function pocketWarning(number, {capacity,manual}) {
+  return !manual && capacity > 0 && Number(number) > capacity ? `Outside the ${capacity}-pocket changer.` : '';
+}
+
+export function pocketOccupant(number, id, tools) {
+  return tools.find((tool) => tool.number === Number(number) && tool.id !== id);
+}
+
+export function pocketSwap(occupant, canSwap, selected) {
+  if (!occupant) return '';
+  if (!canSwap) return hint(`T${occupant.number} belongs to ${occupant.name}.`);
+  return `<label class="check"><input type="checkbox" name="swapWith" value="${h(occupant.id)}"${selected === occupant.id ? ' checked' : ''}>
+    <span>Swap numbers with ${h(occupant.name)} (T${h(occupant.number)})</span></label>`;
+}
+
+function changerCapacity({capacity,manual}) {
+  if (manual) return hint('Manual tool change · one tool loaded at a time');
+  return capacity > 0 ? hint(`Tool changer capacity · ${capacity} pockets`) : '';
+}
+
+export function toolEditor(tool, changer, occupant, canSwap) {
+  const warning = pocketWarning(tool.number,changer);
+  return changerCapacity(changer) +
+    field('number',changer.manual ? 'Tool number' : 'Pocket / T number',tool.number,{
+      type:'number',min:1,max:4294967295,bind:'tool-number',extra:'aria-describedby="pocket-warning"',
+    }) + `<p class="pocket-warning" id="pocket-warning" role="status"${warning ? '' : ' hidden'}>${h(warning)}</p>
+    <div id="pocket-swap">${pocketSwap(occupant,canSwap,tool.swapWith)}</div>` +
+    field('name','Tool name',tool.name,{extra:'required maxlength="200"'}) +
     field('type','Cutter type',tool.type,{options:cutterTypes,bind:'tool-type'}) +
     toolMeasure(tool,'diameter','Diameter') +
     field('flutes','Flutes',tool.flutes,{type:'number',min:1,max:1000,extra:'required'}) +
@@ -286,15 +358,21 @@ export function toolEditor(tool) {
       ${toolMeasure(tool,'holder_length','Holder length')}</fieldset>`;
 }
 
-export function toolLibraryDialog(tools) {
-  return `<div class="actions">${button('Add tool…','add-tool',{style:'primary'})}</div>
+export function toolLibraryDialog(tools, changer) {
+  return `${changerCapacity(changer)}<div class="actions">${button('Add tool…','add-tool',{style:'primary'})}</div>
     <div class="table-scroll"><table class="t"><thead><tr><th scope="col">Tool</th>
+    <th scope="col">${changer.manual ? 'T number' : 'Pocket'}</th>
     <th scope="col">Diameter</th><th scope="col">Flute length</th><th scope="col">Actions</th></tr></thead>
-    <tbody>${tools.map((tool) => `<tr>
-      <th scope="row">T${h(tool.number)} · ${h(tool.name)}</th><td>${h(fmt(tool.diameter,' mm'))}</td>
+    <tbody>${tools.map((tool) => {
+      const warning = pocketWarning(tool.number,changer);
+      return `<tr>
+      <th scope="row">${h(tool.name)}</th><td>T${h(tool.number)}${warning ? `<br><small class="pocket-warning" title="${h(warning)}">Outside changer</small>` : ''}</td>
+      <td>${h(fmt(tool.diameter,' mm'))}</td>
       <td>${h(fmt(tool.fluteLength,' mm'))}</td><td><div class="actions">
       ${button('Edit','edit-tool',{value:tool.id,name:`Edit ${tool.name}`})}
-      ${button('Duplicate','duplicate-tool',{value:tool.id,name:`Duplicate ${tool.name}`})}</div></td></tr>`).join('')}</tbody></table></div>`;
+      ${warning ? button('Renumber','renumber-tool',{value:tool.id,name:`Renumber ${tool.name}`}) : ''}
+      ${button('Duplicate','duplicate-tool',{value:tool.id,name:`Duplicate ${tool.name}`})}</div></td></tr>`;
+    }).join('')}</tbody></table></div>`;
 }
 
 export function keepoutDialog() {
