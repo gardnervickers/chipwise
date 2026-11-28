@@ -177,6 +177,20 @@ pub(crate) fn region(
         spindle_rpm: effective["spindle_rpm"].as_f64(),
         feed_mm_min: effective["feed_mm_min"].as_f64(),
         plunge_mm_min: effective["plunge_mm_min"].as_f64(),
+        calculation_notes: values["notes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        restricted_chamfer_edges: values["restrictedChamferEdges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
         params,
     }
 }

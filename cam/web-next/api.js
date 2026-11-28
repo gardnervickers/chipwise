@@ -6,9 +6,10 @@ const opPath = (id, op) => jobPath(id, `/ops/${encodeURIComponent(op)}`);
 const revisions = new Map();
 
 export class ApiError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, details) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -34,11 +35,13 @@ async function request(path, { method = 'GET', body, format = 'json', signal } =
   if (!response.ok) {
     const text = await response.text();
     let message = text;
+    let details;
     try {
       const payload = JSON.parse(text);
       message = payload.message || payload.error?.message || payload.error || text;
+      details = payload.details;
     } catch { /* Keep a plain-text server error. */ }
-    throw new ApiError(message || response.statusText, response.status);
+    throw new ApiError(message || response.statusText, response.status, details);
   }
   if (response.status === 204) return undefined;
   if (format === 'json' && response.status === 202) {
@@ -70,10 +73,12 @@ export function readToolpaths({ ops }) {
 
 export const api = {
   setRevision(id, rev) { if (id && rev != null) revisions.set(id,rev); },
-  create(input, signal) {
+  create(input, signal, saved) {
+    if (!input) return request('/api/jobs', { method:'POST', body:{ saved }, signal });
     if (typeof input === 'string') return request('/api/jobs', { method:'POST', body:{ sample:input }, signal });
     const form = new FormData();
     form.append('file', input);
+    if (saved) form.append('saved', JSON.stringify(saved));
     return request('/api/jobs', { method:'POST', body:form, signal });
   },
   events(id, progress) { return new EventSource(url(progress || jobPath(id, '/events'))); },
@@ -85,6 +90,7 @@ export const api = {
     return readToolpaths(await request(jobPath(id, `/toolpaths?ops=${ops.join(',')}`), {signal}));
   },
   settings: (id, body) => request(jobPath(id, '/settings'), { method:'PATCH', body }),
+  saveTool: (id, tool, body) => request(jobPath(id, `/tools/${encodeURIComponent(tool)}`), { method:'PUT', body }),
   fixtures: (id, body) => request(jobPath(id, '/fixtures'), { method:'PUT', body }),
   addOp: (id, body) => request(jobPath(id, '/ops'), { method:'POST', body }),
   bulkFeeds: (id, body) => request(jobPath(id, '/ops/bulk-feeds'), { method:'PATCH', body }),
@@ -101,9 +107,14 @@ export const api = {
   post: (id, body) => request(jobPath(id, '/post'), { method:'POST', body }),
   program: (file) => request(file.url, { format:'text' }),
   summary: (id) => request(jobPath(id, '/summary.txt'), { format:'text' }),
-  setupSheet: (id, ext, download = false) => url(jobPath(id, `/setup-sheet.${ext}${download ? '?download=1' : ''}`)),
+  setupSheet(id, ext, download = false, post) {
+    const query = new URLSearchParams();
+    if (download) query.set('download','1');
+    if (post) query.set('post',post);
+    return url(jobPath(id, `/setup-sheet.${ext}?${query}`));
+  },
+  sheetData: (id, post) => request(jobPath(id, `/setup-sheet.json?post=${encodeURIComponent(post)}`)),
   save: (id) => request(jobPath(id, '/file'), { format:'text' }),
-  restore: (id, body) => request(jobPath(id, '/file'), { method:'PUT', body }),
   library: (name) => request(`/api/${name}`),
   history: (id, action) => request(`/api/${action}`, { method:'POST', body:{ jobId:id } }),
 };

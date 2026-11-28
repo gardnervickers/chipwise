@@ -118,7 +118,7 @@ function setupDisclosure(id, title, summary, content, open) {
     <div class="setup-fields">${content}</div></details>`;
 }
 
-export function setupPanel(s) {
+export function setupPanel(s, stockPreview = s.job) {
   const { job } = s;
   const { settings, fixtures } = job;
   const { machine = {}, origin = {}, stock = {}, prefs = {}, tools = {} } = settings;
@@ -171,8 +171,9 @@ export function setupPanel(s) {
     field('post-processor','Postprocessor',settings.post,{ options:s.posts.map((post) => [post.id,post.name]), bind:'settings:post' }) +
     `<p class="actions">${link('Manage machines…','machines')} ${link('Save as machine','save-machine')}</p>` +
     hint('Profile changes apply to this job.'));
+  const stockMode = stockPreview.settings.stock?.mode || 'offset';
   const stockPanel = setupSection('stock','Stock',
-    `${stocks.find(([key]) => key === (stock.mode || 'offset'))?.[1] || stock.mode} · ${size.map(mm).join(' × ')} mm`,
+    `${stocks.find(([key]) => key === stockMode)?.[1] || stockMode} · ${stockSize(stockPreview).map(mm).join(' × ')} mm`,
     setting('stock.mode','Stock shape',stock.mode ?? 'offset',{ options:stocks }) +
     ((stock.mode ?? 'offset') === 'offset' ? [
       number('stock.sides','Sides (X, Y)',stock.sides ?? 0,'mm'),
@@ -186,7 +187,7 @@ export function setupPanel(s) {
       field(`stock-${bound}-${i}`,`${titleCaseBound(bound)} ${axis}`,stockBounds[bound][i],{
         type:'number',unit:'mm',bind:`stock-bound:${bound}:${i}`,
       }))).join('') : stock.mode === 'cylinder' ? number('stock.diameter','Diameter',size[0],'mm') + number('stock.height','Height',size[2],'mm') : '') +
-    (settings.stockResult ? hint(settings.stockResult) : ''));
+    (stockPreview === job && settings.stockResult ? hint(settings.stockResult) : ''));
   const workOffset = setupSection('origin','Work offset & origin',`${settings.wcs || 'G54'} · ${originSummary}`,
     setting('wcs','Work offset',settings.wcs || 'G54',{ options:wcs }) +
     ['x','y','z'].map((axis) => {
@@ -206,13 +207,14 @@ export function setupPanel(s) {
       ? hint(coolantStatus.reason)
       : hint('Coolant applies to all operations using the job setting.')));
   const preferences = setupSection('prefs','Machining preferences',
-    `${titleCase(prefs.pocketRoughing || 'zig-zag')} roughing · ${prefs.maxEngagementPct ?? 50}% engagement`,
+    `${titleCase(prefs.pocketRoughing || 'zig-zag')} roughing · ${prefs.maxEngagementPct ?? 50}% engagement${prefs.keepOperationOrder ? ' · User order' : ''}`,
     setting('prefs.pocketRoughing','Pocket roughing',prefs.pocketRoughing ?? '',{options:choices(['','Automatic (Zig-zag)'],['adaptive','Adaptive'],['offset','Offset'],['zigzag','Zig-zag'])}) +
     number('prefs.maxEngagementPct','Max engagement',prefs.maxEngagementPct ?? 50,'%') +
     number('prefs.finishAllowance.walls','Finish allowance on walls',allowance.walls,'mm') +
     number('prefs.finishAllowance.floors','Finish allowance on floors',allowance.floors,'mm') +
     setting('prefs.cutDirection','Cut direction',prefs.cutDirection ?? 'climb',{options:directions}) +
     settingCheck('prefs.keepOperationOrder','Keep operation order',prefs.keepOperationOrder) +
+    (!prefs.keepOperationOrder ? hint('The planner groups compatible passes by cutter.') : '') +
     settingCheck('prefs.autoChamfer','Suggest deburr chamfers on all edges',prefs.autoChamfer) +
     settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish));
   const fixturesPanel = setupSection('fixtures','Fixtures & keep-out',fixtureSummary,
@@ -245,6 +247,54 @@ export function setupPanel(s) {
     ${button(expanded ? 'Collapse all' : 'Expand all','setup-sections',{value:expanded ? 'collapse' : 'expand',style:'text-action'})}
     ${button('Close','close-setup',{name:'Close job setup'})}</header>
     <div class="pbody setup-sheet">${sections.join('')}</div>`;
+}
+
+const cutterTypes = choices(
+  ['end_mill','Flat end mill'],['bull_mill','Corner-radius end mill'],['ball_mill','Ball end mill'],
+  ['face_mill','Face mill'],['chamfer_mill','Chamfer mill'],['drill','Drill'],
+  ['spot_drill','Spot drill'],['tap','Tap'],['thread_mill','Thread mill'],
+);
+
+const toolMeasure = (tool,key,label,{unit = 'mm',min = 0.000001,required = true} = {}) =>
+  field(key,label,String(tool[key] ?? ''),{type:'number',unit,min,extra:required ? 'required' : ''});
+
+export function toolTypeFields(tool) {
+  const angle = (key) => toolMeasure(tool,key,'Included angle',{unit:'°'});
+  switch (tool.type) {
+    case 'bull_mill': return toolMeasure(tool,'corner_radius','Corner radius');
+    case 'ball_mill': return hint('Ball radius is half the cutter diameter.');
+    case 'chamfer_mill': return angle('angle') + toolMeasure(tool,'tip_diameter','Tip diameter',{min:0});
+    case 'drill': case 'spot_drill': return angle('point_angle');
+    case 'tap': return toolMeasure(tool,'pitch_mm','Thread pitch');
+    case 'thread_mill': return toolMeasure(tool,'neck_diameter','Neck diameter') + toolMeasure(tool,'neck_length','Neck length');
+    default: return toolMeasure(tool,'corner_radius','Corner radius',{min:0,required:false});
+  }
+}
+
+export function toolEditor(tool) {
+  return field('name','Tool name',tool.name,{extra:'required maxlength="200"'}) +
+    field('type','Cutter type',tool.type,{options:cutterTypes,bind:'tool-type'}) +
+    toolMeasure(tool,'diameter','Diameter') +
+    field('flutes','Flutes',tool.flutes,{type:'number',min:1,max:1000,extra:'required'}) +
+    toolMeasure(tool,'flute_length','Flute length') +
+    toolMeasure(tool,'overall_length','Overall length') +
+    `<div id="tool-type-fields">${toolTypeFields(tool)}</div>` +
+    toolMeasure(tool,'shank_diameter','Shank diameter',{required:false}) +
+    toolMeasure(tool,'stickout','Stickout') +
+    `<fieldset><legend>Holder envelope</legend>
+      ${toolMeasure(tool,'holder_diameter','Holder diameter')}
+      ${toolMeasure(tool,'holder_length','Holder length')}</fieldset>`;
+}
+
+export function toolLibraryDialog(tools) {
+  return `<div class="actions">${button('Add tool…','add-tool',{style:'primary'})}</div>
+    <div class="table-scroll"><table class="t"><thead><tr><th scope="col">Tool</th>
+    <th scope="col">Diameter</th><th scope="col">Flute length</th><th scope="col">Actions</th></tr></thead>
+    <tbody>${tools.map((tool) => `<tr>
+      <th scope="row">T${h(tool.number)} · ${h(tool.name)}</th><td>${h(fmt(tool.diameter,' mm'))}</td>
+      <td>${h(fmt(tool.fluteLength,' mm'))}</td><td><div class="actions">
+      ${button('Edit','edit-tool',{value:tool.id,name:`Edit ${tool.name}`})}
+      ${button('Duplicate','duplicate-tool',{value:tool.id,name:`Duplicate ${tool.name}`})}</div></td></tr>`).join('')}</tbody></table></div>`;
 }
 
 export function keepoutDialog() {

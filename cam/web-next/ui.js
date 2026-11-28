@@ -112,6 +112,13 @@ export function featureTargets(feature) {
   return 'features';
 }
 
+export function featureLabel(feature) {
+  if (feature.kind === 'edge' && feature.name) return feature.name;
+  const size = feature.size == null ? '' : `${[].concat(feature.size).map((value) => displayNumber(value,2)).join(' × ')} mm`;
+  return [feature.name || titleCase(feature.kind),size,feature.dia ? `Ø${fmt(feature.dia,' mm')}` : '',
+    feature.z == null ? '' : `Z ${fmt(feature.z,' mm')}`].filter(Boolean).join(' · ');
+}
+
 export function hasProblemMove(s, problem) {
   if (!s.verified || !Number.isInteger(problem.moveIndex)) return false;
   const move = s.moves?.[problem.moveIndex];
@@ -122,10 +129,28 @@ export const blocksPosting = (problem) => !problem.accepted && (problem.severity
 
 export function problemLocations(verification) {
   const groups = new Map((verification?.problemGroups || []).map((group) => [group.id,group]));
-  return (verification?.problems || []).flatMap((summary) => {
-    const locations = summary.count > 1 && groups.get(summary.id)?.locations;
-    return locations ? locations.map(({problem,...location}) => ({...summary,...location,id:problem})) : [summary];
+  const summaries = verification?.problems || [];
+  const byId = new Map(summaries.map((summary) => [summary.id,summary]));
+  const expanded = new Set();
+  return summaries.flatMap((summary) => {
+    if (expanded.has(summary.id)) return [];
+    const locations = summary.kind === 'left' && groups.get(summary.id)?.locations;
+    if (!locations) return [summary];
+    return locations.map(({problem,...location}) => {
+      expanded.add(problem);
+      return {...(byId.get(problem) || summary),...location,id:problem};
+    });
   });
+}
+
+export function stockGroupSummary(group, members = group.locations || []) {
+  const count = group.regionCount ?? group.count ?? members.length;
+  const noun = group.regionCount != null ? (count === 1 ? 'stock patch' : 'stock patches') :
+    (count === 1 ? 'location' : 'locations');
+  const maximum = group.maxThickness ?? members.reduce((max, member) =>
+    Number.isFinite(member.depth) ? Math.max(max ?? 0,member.depth) : max,null);
+  return [`${count} ${noun}`,
+    maximum != null && `up to ${displayNumber(maximum,2)} mm thick`].filter(Boolean).join(' · ');
 }
 
 function findingName(p) {
@@ -148,8 +173,9 @@ function stockRegionSummary(members) {
   const area = (p) => p.regionSize[0]*p.regionSize[1];
   const largest = regions.reduce((a,b) => area(b) > area(a) ? b : a);
   const [x,y] = largest.xyz.map((value) => displayNumber(value,2));
+  const maximum = Math.max(...regions.map((p) => p.depth ?? 0));
   return `${regions.length} region${regions.length === 1 ? '' : 's'} · ${regions.length === 1 ? 'Footprint' : 'Largest footprint'} ${regionFootprint(largest)}` +
-    ` at X ${x}, Y ${y} · up to ${displayNumber(largest.depth,2)} mm thick`;
+    ` at X ${x}, Y ${y} · up to ${displayNumber(maximum,2)} mm thick`;
 }
 
 export function acceptanceScope(s, p) {
@@ -183,7 +209,8 @@ export function problemList(s, scope = 'inspector') {
     const op = allOps(s.job).find(({id}) => id === (p.op || p.nearestOp?.id));
     const xyz = findingCoordinates(p);
     const region = p.kind === 'left' && p.regionSize;
-    const depth = p.depth == null ? '' : region ? `Up to ${displayNumber(p.depth,2)} mm thick` :
+    const depth = p.depth == null ? '' : p.regionCount > 1 ? stockGroupSummary({...p,maxThickness:p.depth}) :
+      region ? `Up to ${displayNumber(p.depth,2)} mm thick` :
       `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,2)} mm`;
     const detail = [!grouped && xyz,region && `${regionFootprint(p)} footprint`,depth,
       !region && p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name,
@@ -191,7 +218,7 @@ export function problemList(s, scope = 'inspector') {
     const review = p.kind === 'left' && p.regionFingerprint;
     const caption = region && p.nearestFeature?.name ? `Near ${p.nearestFeature.name}` :
       grouped ? xyz || findingName(p) : findingName(p);
-    const text = region ? (p.fix && p.regionDescription) : !grouped && p.text;
+    const text = region ? p.regionDescription : !grouped && p.text;
     return `<li class="finding-location ${selected(p) ? 'sel' : ''}">
       <div class="finding-caption"><strong>${h(caption)}</strong><span>#${h(p.id)}</span></div>
       <p class="finding-status">${status(p)}</p>${p.stockReviewChanged ? '<p class="d">Previous acceptance covers different checked stock. Review this result before accepting.</p>' : ''}${detail ? `<p class="d">${h(detail)}</p>` : ''}
@@ -210,22 +237,24 @@ export function problemList(s, scope = 'inspector') {
     if (!members.length) continue;
     const key = members[0].kind;
     if (!families.has(key)) families.set(key,[]);
-    families.get(key).push(members);
+    families.get(key).push({group,members});
   }
   const rows = [...families].map(([kind,groups]) => {
-    groups.sort(([a],[b]) => priority(a) - priority(b));
-    const members = groups.flat();
+    groups.sort((a,b) => priority(a.members[0]) - priority(b.members[0]));
+    const members = groups.flatMap(({members}) => members);
     const first = members[0];
     const title = {left:'Material left',gouge:'Gouges',collision:'Collisions',holder:'Holder collisions',limit:'Machine limits'}[kind] || titleCase(kind || 'Other findings');
     const count = (kind === 'left' && stockRegionSummary(members)) || `${members.length} location${members.length === 1 ? '' : 's'}`;
-    const locations = groups.map((group) => {
-      const first = group[0];
-      const list = `<ol class="problems">${group.map((p) => location(p,group.length > 1)).join('')}</ol>`;
-      if (group.length === 1) return list;
-      const witnessList = `${first.text ? `<p class="hint">${h(first.text)}</p>` : ''}${list}`;
-      return groups.length === 1 ? witnessList :
-        `<details class="finding-witnesses" id="${h(scope)}-witnesses-${h(first.id)}" ${group.some(selected) ? 'open' : ''}>
-          <summary>${h(status(first))} · ${group.length} locations</summary>${witnessList}</details>`;
+    const locations = groups.map(({group,members}) => {
+      const first = members[0];
+      const list = `<ol class="problems">${members.map((p) => location(p,members.length > 1)).join('')}</ol>`;
+      if (members.length === 1) return list;
+      const groupText = first.regionDescription || group.text || first.text;
+      const feature = group.nearestFeature?.name || first.nearestFeature?.name;
+      const witnessList = `${groupText ? `<p class="hint">${h(groupText)}</p>` : ''}${list}`;
+      const summary = kind === 'left' ? stockGroupSummary(group,members) : `${members.length} locations`;
+      return `<details class="finding-witnesses" id="${h(scope)}-witnesses-${h(first.id)}" ${members.some(selected) ? 'open' : ''}>
+        <summary>${h([feature,summary,status(first)].filter(Boolean).join(' · '))}</summary>${witnessList}</details>`;
     }).join('');
     return {priority:priority(first),html:`<li class="problem-group finding-family">
       <details id="${h(scope)}-problem-group-${h(kind)}" ${members.some(selected) ? 'open' : ''}>

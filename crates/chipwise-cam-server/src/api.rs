@@ -27,20 +27,21 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use crate::{
-    ApiError, JsonInput, check_filename,
+    ApiError, JsonInput, MAX_STEP_BYTES, check_filename,
     draft::Draft,
     geometry, output, presentation,
     sessions::{App, JobState, log_timing, problem_key},
 };
 
-const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
     Ok(Router::new()
         .route(
             "/api/jobs",
-            post(create).layer(DefaultBodyLimit::max(MAX_STEP_BYTES + 8192)),
+            post(create).layer(DefaultBodyLimit::max(
+                MAX_STEP_BYTES + MAX_JSON_BYTES + 8192,
+            )),
         )
         .route("/api/jobs/{id}", get(job))
         .route("/api/jobs/{id}/events", get(events))
@@ -48,6 +49,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         .route("/api/jobs/{id}/features", get(features))
         .route("/api/jobs/{id}/toolpaths", get(toolpaths))
         .route("/api/jobs/{id}/settings", patch(settings))
+        .route("/api/jobs/{id}/tools/{tool}", put(save_tool))
         .route("/api/jobs/{id}/fixtures", put(fixtures))
         .route("/api/jobs/{id}/ops", post(add_op))
         .route("/api/jobs/{id}/ops/bulk-feeds", patch(bulk_feeds))
@@ -158,8 +160,10 @@ fn library(name: &str) -> Json<&'static Value> {
 }
 
 #[derive(Deserialize)]
-struct Sample {
-    sample: String,
+#[serde(rename_all = "camelCase")]
+enum Import {
+    Sample(String),
+    Saved(Box<Draft>),
 }
 
 async fn create(
@@ -171,16 +175,34 @@ async fn create(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    let (filename, bytes) = if content_type.starts_with("multipart/form-data;") {
+    let job = if content_type.starts_with("multipart/form-data;") {
         let mut multipart = Multipart::from_request(request, &app)
             .await
             .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
         let mut step = None;
+        let mut saved = None;
         while let Some(field) = multipart
             .next_field()
             .await
             .map_err(|error| ApiError::new(error.status(), error.body_text()))?
         {
+            if field.name() == Some("saved") {
+                if saved.is_some() {
+                    return Err(ApiError::invalid("Upload one saved draft per request"));
+                }
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
+                if bytes.len() > MAX_JSON_BYTES {
+                    return Err(ApiError::new(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "Saved draft exceeds 2 MiB",
+                    ));
+                }
+                saved = Some(serde_json::from_slice(&bytes).map_err(ApiError::internal_json)?);
+                continue;
+            }
             if field.name() != Some("file") {
                 continue;
             }
@@ -201,30 +223,39 @@ async fn create(
             }
             step = Some((filename, bytes.to_vec()));
         }
-        step.ok_or_else(|| ApiError::invalid("Multipart upload requires a file field"))?
+        let (filename, bytes) =
+            step.ok_or_else(|| ApiError::invalid("Multipart upload requires a file field"))?;
+        if let Some(draft) = saved {
+            app.reopen(draft, Some(bytes))?
+        } else {
+            app.create(&filename, bytes)?
+        }
     } else {
         let body = to_bytes(request.into_body(), MAX_JSON_BYTES)
             .await
             .map_err(|_| {
                 ApiError::new(
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    "Sample request exceeds 2 MiB",
+                    "Import request exceeds 2 MiB",
                 )
             })?;
-        let Sample { sample } = serde_json::from_slice(&body).map_err(ApiError::internal_json)?;
-        let step: &[u8] = match sample.as_str() {
-            "bracket" => include_bytes!("../../../cam/samples/bracket.step"),
-            "manifold" => include_bytes!("../../../cam/samples/manifold.step"),
-            "mold" => include_bytes!("../../../cam/samples/mold.step"),
-            _ => {
-                return Err(ApiError::invalid(
-                    "Select the bracket, manifold or mold sample",
-                ));
+        match serde_json::from_slice(&body).map_err(ApiError::internal_json)? {
+            Import::Sample(sample) => {
+                let step: &[u8] = match sample.as_str() {
+                    "bracket" => include_bytes!("../../../cam/samples/bracket.step"),
+                    "manifold" => include_bytes!("../../../cam/samples/manifold.step"),
+                    "mold" => include_bytes!("../../../cam/samples/mold.step"),
+                    _ => {
+                        return Err(ApiError::invalid(
+                            "Select the bracket, manifold or mold sample",
+                        ));
+                    }
+                };
+                app.create(&format!("{sample}.step"), step.to_vec())?
             }
-        };
-        (format!("{sample}.step"), step.to_vec())
+            Import::Saved(draft) => app.reopen(*draft, None)?,
+        }
     };
-    let job = app.create(&filename, bytes)?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({
@@ -621,7 +652,8 @@ async fn mutate(
         .start_plan(&job, rev, None)
         .await
         .map_err(ApiError::internal)?;
-    check_rev(&*job.lock()?, Some(rev))?;
+    // The snapshot describes this committed edit even if another client has
+    // edited the job since publication. A conflict here would invite a replay.
     let snapshot = snapshot.ok_or_else(|| ApiError::internal("Plan snapshot was unavailable"))?;
     let mut result = json!({
         "rev":rev, "job":snapshot,
@@ -688,6 +720,26 @@ job_edit!(bulk_feeds, "bulk_feeds", "Edit cutting values in bulk");
 job_edit!(reorder, "reorder", "Reorder operations");
 job_edit!(suggest, "suggest", "Suggest operations");
 job_edit!(setup, "setup", "Add setup");
+
+async fn save_tool(
+    State(app): State<Arc<App>>,
+    Path((id, tool)): Path<(String, String)>,
+    headers: HeaderMap,
+    JsonInput(body): JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    mutate(
+        app,
+        id,
+        headers,
+        Edit {
+            action: "tool",
+            label: "Change job tool library",
+            target: Some(tool),
+            body,
+        },
+    )
+    .await
+}
 job_edit!(restore, "restore", "Restore job");
 
 async fn edit_op(
@@ -862,6 +914,14 @@ async fn post_program(
     let confirmation = body
         .as_object_mut()
         .and_then(|options| options.remove("confirmPost"));
+    if confirmation.as_ref().is_some_and(|value| {
+        value["text"].as_str() != Some(output::POST_CONFIRMATION) || !value["key"].is_string()
+    }) {
+        return Err(ApiError::invalid(format!(
+            "Type {} to confirm this program override",
+            output::POST_CONFIRMATION
+        )));
+    }
     let job = app.find(&id)?;
     let (rev, planned, verification, snapshot, key) = {
         let mut state = job.lock()?;
@@ -876,7 +936,7 @@ async fn post_program(
             Sha256::digest(json!([&id, rev, &body, &verification]).to_string())
         );
         let key = if let Some(token) = &confirmation {
-            if token.as_str() != Some(&key) {
+            if token["key"].as_str() != Some(&key) {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "The reviewed output changed. Review the current program before posting.",
@@ -896,6 +956,10 @@ async fn post_program(
     };
     let base = format!("/api/jobs/{id}/posted/{key}");
     let post_verification = verification.clone();
+    let confirmed_key = confirmation
+        .as_ref()
+        .and_then(|value| value["key"].as_str())
+        .map(str::to_owned);
     let mut posted = tokio::task::spawn_blocking(move || {
         output::post(
             &planned,
@@ -904,6 +968,7 @@ async fn post_program(
             rev,
             &base,
             post_verification.as_ref(),
+            confirmed_key.as_deref(),
         )
     })
     .await
@@ -931,8 +996,10 @@ async fn post_program(
         export["canPostAnyway"] = json!(false);
     } else if export["canPostAnyway"] == true {
         export["confirmationKey"] = json!(key);
+        export["confirmationText"] = json!(output::POST_CONFIRMATION);
     }
     posted.response["changed"] = json!({"opsRecalculated":0, "opsNoTool":[]});
+    posted.response["postKey"] = json!(key);
     let response = posted.response.clone();
     if state.saved_post(&key).is_none() {
         state.save_post(key, posted);
@@ -960,6 +1027,7 @@ async fn program(
 #[derive(Deserialize)]
 struct SetupSheetQuery {
     download: Option<String>,
+    post: Option<String>,
 }
 
 async fn setup_sheet(
@@ -971,13 +1039,26 @@ async fn setup_sheet(
     let job = app.find(&id)?;
     let (job, verification, post) = {
         let state = job.lock()?;
+        let posted = match &query.post {
+            Some(key) => Some(
+                state
+                    .saved_post(key)
+                    .filter(|post| post.response["rev"] == state.rev)
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            StatusCode::NOT_FOUND,
+                            "This posted program is no longer current",
+                        )
+                    })?,
+            ),
+            None => state
+                .latest_post()
+                .filter(|post| post.response["rev"] == state.rev),
+        };
         (
             state.snapshot(&id),
             state.verification.clone(),
-            state
-                .latest_post()
-                .filter(|post| post.response["rev"] == state.rev)
-                .cloned(),
+            posted.cloned(),
         )
     };
     let sheet = output::setup_sheet(
@@ -996,7 +1077,11 @@ async fn setup_sheet(
             if html_download {
                 chipwise_report::render_html(&sheet)
             } else {
-                chipwise_report::render_html_with_text_link(&sheet, "setup-sheet.txt")
+                let text = query.post.as_ref().map_or_else(
+                    || "setup-sheet.txt".to_owned(),
+                    |key| format!("setup-sheet.txt?post={key}"),
+                );
+                chipwise_report::render_html_with_text_link(&sheet, &text)
             },
         )
     } else if uri.path().ends_with(".json") {

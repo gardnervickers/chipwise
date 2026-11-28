@@ -36,6 +36,19 @@ test('shows a possible shank strike as uncertain with the named contact body', (
   assert.doesNotMatch(text,/Accept this note…/);
 });
 
+test('native stock patches share one finding and repair', () => {
+  const summary = {id:1, kind:'left', severity:'warning', regionCount:5,
+    xyz:[2,3,-4], regionSize:[12,4,1], depth:.4, regionFingerprint:'region-a',
+    regionDescription:'Inside floor blend needs a longer Ø4 cutter.',
+    fix:{label:'Add op',patch:{kind:'parallel'}}};
+  const state = {verified:true,verification:{problems:[summary],
+    problemGroups:[{id:1,kind:'left',count:1,regionCount:5,maxThickness:.4,locations:[{problem:1}]}]}};
+  const inspector = problemList(state);
+  assert.match(inspector,/5 stock patches · up to 0\.4 mm thick/);
+  assert.match(inspector,/Inside floor blend needs a longer Ø4 cutter/);
+  assert.equal(inspector.match(/Fix: Add op/g)?.length,1);
+});
+
 test('a material-left blocker remains actionable until accepted', () => {
   const leftover = { id:2, kind:'left', severity:'warning', blocksPost:true, regionFingerprint:'region-a',
     xyz:[2,3,-4], regionSize:[12,4,1], depth:0.4 };

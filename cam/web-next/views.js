@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, field, h, hint, link, note, opState, operationTool, problemList, problemLocations, section, segmented, time, titleCase } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, featureLabel, field, h, hint, link, note, opState, operationTool, problemList, problemLocations, section, segmented, stockGroupSummary, time, titleCase } from './ui.js';
 import { pathColor } from './viewport.js';
 import { stockResolutions } from './simulation.js';
 
@@ -17,14 +17,16 @@ export function topBar(s) {
   if (!job) return `<div class="identity">${brand}<span class="product">CAM</span></div>`;
   const menu = [
     button('Open STEP…','open'), button('Save job','save',{disabled:s.pending || s.offline}),
-    button(s.undoLabel ? `Undo: ${s.undoLabel}` : 'Undo','undo',{disabled:s.pending}),
-    button(s.redoLabel ? `Redo: ${s.redoLabel}` : 'Redo','redo',{disabled:s.pending}),
     button('Job summary (text)','job-summary'),button('Log','job-log'),
   ].join('');
+  const history = [['undo','Undo',s.undoLabel],['redo','Redo',s.redoLabel]].map(([action,label,edit]) =>
+    button(label,action,{disabled:s.pending || s.offline || (job.history && !edit),
+      extra:`title="${h(edit ? `${label} ${edit}` : label)}" aria-keyshortcuts="${action === 'undo' ? 'Control+Z Meta+Z' : 'Control+Shift+Z Meta+Shift+Z'}"` })).join('');
   return `<div class="identity">${brand}<span class="file-name">${h(job.file.name)}</span></div>
     <nav class="stepper" aria-label="Workflow steps">${steps.map(([id,label],index) =>
       `<button type="button" data-action="step" data-value="${id}" id="step-${id}" aria-label="Step ${index+1}: ${label}" ${id === s.step ? 'aria-current="step"' : ''}>${label}</button>`).join('')}</nav>
-    <details class="popover job-menu" id="job-menu"><summary>Job menu</summary><div class="menu-list">${menu}</div></details>`;
+    <div class="job-tools"><div role="group" aria-label="Edit history">${history}</div>
+    <details class="popover job-menu" id="job-menu"><summary>Job menu</summary><div class="menu-list">${menu}</div></details></div>`;
 }
 
 function verificationStatus(s) {
@@ -33,12 +35,31 @@ function verificationStatus(s) {
   return s.planning ? 'Planning toolpaths…' : 'Verifying toolpaths…';
 }
 
+function readinessRows(s, issues) {
+  const groups = new Map();
+  if (s.verified) for (const group of s.verification?.problemGroups || []) {
+    if (group.kind !== 'left') continue;
+    for (const {problem} of group.locations) groups.set(String(problem),group);
+  }
+  const seen = new Set();
+  return issues.flatMap((issue,index) => {
+    if (issue.accepted) return [];
+    const group = groups.get(String(issue.target?.problem));
+    if (group && seen.has(group.id)) return [];
+    if (group) seen.add(group.id);
+    const feature = group?.nearestFeature?.name;
+    const text = group?.locations[0]?.regionDescription ||
+      (feature && group.count > 1 ? `Material left near ${feature}` : issue.text || issue);
+    return [{issue,index,text,summary:group && stockGroupSummary(group)}];
+  });
+}
+
 export function readiness(s) {
   if (s.offline) return ['offline',`<span>${h(s.offline)}. Retrying in 3 seconds.</span>${button('Retry now','retry')}`];
   if (!s.job) return ['empty',''];
   const { blockers = [], notes = [] } = s.job.readiness || {};
-  const activeNotes = notes.filter((item) => !item.accepted);
-  const warningCount = activeNotes.filter((item) => item.severity === 'warning').length;
+  const activeNotes = readinessRows(s,notes);
+  const warningCount = activeNotes.filter(({issue}) => issue.severity === 'warning').length;
   const noteCount = activeNotes.length - warningCount;
   const reviews = [warningCount && countLabel(warningCount,'warning'), noteCount && countLabel(noteCount,'note')].filter(Boolean).join(' and ');
   const working = s.pending || s.planning || !s.verified;
@@ -46,20 +67,23 @@ export function readiness(s) {
   const blockedLabel = s.verification?.problems?.some((issue) => issue.stockReviewChanged && !issue.accepted) ?
     'Checked stock changed since acceptance' : 'Posting blocked';
   const sentence = working ? verificationStatus(s) :
-    s.blocked ? `${blockedLabel} · ${countLabel(blockers.length,'blocker')}${reviews ? ' and '+reviews : ''}` :
+    s.blocked ? `${blockedLabel} · ${countLabel(readinessRows(s,blockers).length,'blocker')}${reviews ? ' and '+reviews : ''}` :
     `Ready to post · ${reviews ? reviews+' to review' : countLabel(allOps(s.job).filter((op) => op.enabled !== false).length,'operation')+' verified'}`;
   return [state,`<span class="readiness-mark" aria-hidden="true"></span><span>${sentence}</span>${button('Readiness details','readiness-details',{style:'text-action'})}`];
 }
 
 export function readinessDetails(s) {
   const { blockers = [], notes = [] } = s.job.readiness || {};
-  const list = (items, action) => items.map((issue,index) => `<li><div>${issue.severity === 'warning' ? 'Warning · ' : ''}${h(issue.text || issue)}</div><div class="actions">
+  const list = (items, action) => items.map(({issue,index,text,summary}) => `<li><div>
+    ${issue.safetyCritical ? '<strong>Safety-critical · </strong>' : issue.severity === 'warning' ? 'Warning · ' : ''}${h(text)}
+    ${summary ? `<small class="issue-summary">${h(summary)}</small>` : ''}
+    ${issue.postDisposition === 'confirm' ? '<small class="issue-summary">Eligible for typed confirmation</small>' : ''}
+    </div><div class="actions">
     ${button('Show','show-readiness-target',{value:`${action}:${index}`,name:`Show ${issue.text || issue}`})}
     ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(issue.fix.label,'fix-blocker',{value:index,disabled:s.pending || !s.verified}) : ''}
     ${action === 'note' && issue.targets?.length === 1 && issue.target?.fix?.patch?.kind ? button(issue.target.fix.label,'fix',{value:issue.target.problem,disabled:s.pending || !s.verified}) : ''}
     </div></li>`).join('');
-  const activeNotes = notes.filter((item) => !item.accepted);
-  return `<div class="readiness-list">${[['Blockers',blockers,'blocker'],['Notes and warnings',activeNotes,'note']].map(([title,items,action]) =>
+  return `<div class="readiness-list">${[['Blockers',readinessRows(s,blockers),'blocker'],['Notes and warnings',readinessRows(s,notes),'note']].map(([title,items,action]) =>
     `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`).join('')}
     ${button('Review post','go-post',{disabled:s.pending || !s.verified})}</div>`;
 }
@@ -103,11 +127,12 @@ export function viewportControls(s) {
   const sim = s.step === 'sim';
   const selectedType = ['faces','edges','features'].find((type) => s.selected[type]?.length);
   const layers = Object.keys(s.layers).filter((name) => !sim || name !== 'Stock');
-  const context = selectionCount(s) || s.pickPoint;
+  const picking = s.geometryPick || s.selectionActive;
+  const context = selectionCount(s) || s.pickPoint || picking;
   const count = selectionCount(s);
-  const names = Object.values(s.selected).flat().map((id) => {
+  const names = Object.values(s.selected).flat().slice(0,2).map((id) => {
     const entry = s.features.find((feature) => feature.id === id);
-    return `${id}${entry ? ` ${entry.name || entry.kind}${entry.z == null ? '' : `, Z ${entry.z} mm`}` : ''}`;
+    return entry ? featureLabel(entry) : id;
   });
   const contextActions = {
     faces:[['+ Finish pass','new-op','flatFinish'],['+ Chamfer edges','new-op','chamfer'],['+ Operation for faces…','add-op'],
@@ -133,25 +158,30 @@ export function viewportControls(s) {
   const cameras = ['Iso','Top','Front','Right'].map((name) => button(name,'camera',{pressed:s.camera === name,value:name})).join('') + button('Fit (F)','fit');
   const dimensions = (s.job.file.size || []).map((mm) => displayNumber(mm,2)).join(' × ');
   return `<div class="scene-toolbar"><div class="scene-tools">
-    ${sim ? popover('display','Display',display) : popover('geometry','Geometry',geometry)}
+    ${sim ? popover('display','Display',display) : popover('geometry',picking ? `Geometry · ${s.selectionMode}` : 'Geometry',geometry)}
     ${popover('layers','Layers',layerItems + (legend ? `<ul class="path-key" aria-label="Toolpath colours">${legend}</ul>` : ''))}</div><div class="scene-tools">${popover('camera',`View · ${s.camera}`,cameras)}</div></div>
     ${s.drawing ? '<p class="view-note note">Drag a rectangle in the top view. Press Escape to cancel.</p>' : ''}
-    ${!sim && context ? `<div class="ctxbar"><div class="t"><b>Selected:</b> ${h(count ? names.join(' · ') : 'Vertex')}
-      ${link('Clear (Esc)','clear-selection')}</div><div class="acts">${(contextActions[selectedType] || [['Set as origin','set-origin']])
-        .map(([text,action,value]) => button(text,action,{value})).join('')}</div></div>` : ''}
+    ${!sim && context ? `<div class="ctxbar">
+      <div class="t" role="status"><b>${picking ? `Pick ${s.selectionMode.toLowerCase()} · ` : ''}${count} selected</b>
+      ${h(count ? names.join(' · ') + (count > names.length ? ' …' : '') : picking ? 'Click geometry to toggle it.' : 'Vertex')}
+      ${count || (!s.geometryPick && picking) ? link(picking && !s.geometryPick ? 'Exit picking' : 'Clear','clear-selection') : ''}</div>
+      ${s.geometryPick ? `<div class="acts">
+        ${button(s.geometryPick.add ? 'Add operation' : 'Use selected geometry','apply-picked-targets',{disabled:Boolean(s.geometryPick.add && !count),style:'primary'})}
+        ${button('Checklist…','choose-targets')}${button('Cancel','cancel-picked-targets')}</div>`
+        : count || s.pickPoint ? `<div class="acts">${(contextActions[selectedType] || [['Set as origin','set-origin']])
+          .map(([text,action,value]) => button(text,action,{value})).join('')}</div>` : ''}</div>` : ''}
     ${s.meshError ? `<div class="scene-status note warn">${h(s.meshError)}</div>` : ''}
+    ${sim ? deviationLegend(s) : ''}
     <div class="scene-caption"><span>${h(dimensions)} mm</span>${sim ? '<span id="stock-seek-state" role="status" hidden>Updating stock…</span>' : ''}<span>${h(s.job.settings.wcs || 'G54')}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
 }
 
 function deviationLegend(s) {
-  const problems = activeProblems(s);
-  const tolerance = s.job.settings.simulation?.tolerance ?? .02;
-  return s.colour === 'Deviation' ? [
-    ['#4ade80',`On size (±${tolerance} mm)`],
-    ['#5aa9ff',`Material left (>${tolerance} mm) · ${problems.filter((p) => p.kind === 'left').length} areas`],
-    ['#ff6b6b',`Gouge: cut into part · ${problems.filter((p) => p.kind === 'gouge').length} areas`],
-    ['#c792ff','Fixture'],
-  ].map(([color,text]) => `<div><i class="sw" style="background:${color}"></i>${h(text)}</div>`).join('') : hint(s.colour === 'Operation' ? 'Removed areas use the toolpath colours for each operation.' : 'Stock is shown in a single colour.');
+  const tolerance = s.verification?.deviationTolerance ?? 0.1;
+  return `<ul id="deviation-legend" class="deviation-legend" aria-label="Verified stock colours" hidden>${[
+    ['#4be37d',`Stock remaining within ±${tolerance} mm`],
+    ['#599fff',`Leftover above +${tolerance} mm`],
+    ['#ff6565',`Gouge below −${tolerance} mm`],
+  ].map(([color,text]) => `<li><i class="sw" style="background:${color}"></i>${h(text)}</li>`).join('')}</ul>`;
 }
 
 export function simPanel(s) {
@@ -172,7 +202,6 @@ export function simPanel(s) {
       <section class="sim-findings" aria-label="Verification problems"><h3>Problems <span>${active.length}</span></h3>${problemList(s)}</section>
       <details id="verification-settings" class="sim-disclosure"><summary>Verification settings</summary><div>
         <span>Colour stock by</span>${segmented('Colour stock by',choices('Deviation','Operation','Plain'),s.colour,'colour')}
-        <div id="deviation-legend">${deviationLegend(s)}</div>
         ${field('tolerance','Tolerance',s.job.settings.simulation?.tolerance ?? .02,{type:'number',unit:'mm',bind:'settings:simulation.tolerance'})}
         <p class="actions">${button('Run verification','verify',{disabled:s.pending})}${button('Show verified stock','verified-stock',{disabled:!s.verified || !s.timeline.moves.length})}</p>
       </div></details>
@@ -302,20 +331,27 @@ export function postPanel(s, previewOpen = false) {
   else if (s.postError) message = s.postError;
   else if (!s.job.settings.post) message = 'Choose a postprocessor in Postprocessor & options.';
   else if (!result || s.postBusy) message = 'Generating G-code and checking the posted motions.';
-  else if (needsReview) message = 'Confirmed excess stock remains. Review it before downloading this program.';
+  else if (needsReview) message = 'Review the remaining findings before downloading this program.';
   else if (!ready) message = reasons[0] || 'The postprocessor produced no downloadable program. Review the export checks.';
-  else if (result.export.reviewedReasons?.length) message = 'Remaining stock confirmed for this output. The job still lists the findings for review.';
+  else if (result.export.reviewedReasons?.length) message = 'Override recorded in this program. The findings remain in readiness.';
   const files = s.postFiles;
   const lineCount = files.reduce((count,file) => count + file.textLines.length,0);
   const opCount = allOps(s.job).filter((op) => op.enabled !== false).length;
   const setupCount = s.job.setups.length;
-  const toolNumbers = result?.toolNumbers;
-  const toolCount = toolNumbers?.length ?? '—';
+  const programTools = result?.programTools;
+  const programNumbers = new Set(programTools?.map(({number}) => number));
+  const sheetTools = s.postSheet?.tools;
+  const sheetNumbers = new Set(sheetTools?.map(({tool}) => /^T(\d+)$/i.exec(tool)?.[1]).filter(Boolean).map(Number));
+  const programOnly = [...programNumbers].filter((number) => !sheetNumbers.has(number));
+  const sheetOnly = [...sheetNumbers].filter((number) => !programNumbers.has(number));
+  const toolMismatch = programTools && sheetTools && (programOnly.length > 0 || sheetOnly.length > 0);
+  const toolList = (numbers) => numbers.map((number) => `T${number}`).join(', ');
+  const sheetUrl = (ext, download) => h(api.setupSheet(s.job.jobId,ext,download,result?.postKey));
   // A blocked job still has a setup sheet listing the findings that need review.
   const setupSheet = !s.pending && !s.offline ?
-    `<a class="btn ghost" href="${h(api.setupSheet(s.job.jobId,'html'))}" target="_blank" rel="noopener">Setup sheet</a>
-    <a class="btn ghost" href="${h(api.setupSheet(s.job.jobId,'html',true))}" download="${h(basename(s.job.file.name))}-setup-sheet.html">Download setup sheet (HTML)</a>
-    <a class="btn ghost" href="${h(api.setupSheet(s.job.jobId,'txt'))}" download="${h(basename(s.job.file.name))}-setup-sheet.txt">Download setup sheet (text)</a>` :
+    `<a class="btn ghost" href="${sheetUrl('html')}" target="_blank" rel="noopener">Setup sheet</a>
+    <a class="btn ghost" href="${sheetUrl('html',true)}" download="${h(basename(s.job.file.name))}-setup-sheet.html">Download setup sheet (HTML)</a>
+    <a class="btn ghost" href="${sheetUrl('txt')}" download="${h(basename(s.job.file.name))}-setup-sheet.txt">Download setup sheet (text)</a>` :
     ['HTML','text'].map((format) => button(`Download setup sheet (${format})`,'sheet',{disabled:true,extra:'aria-describedby="download-state"'})).join('');
   const checkSummary = [
     ['pass','passed'], ['fail','failed'], ['note','notes'], ['info','informational'],
@@ -331,8 +367,10 @@ export function postPanel(s, previewOpen = false) {
         <p>${h(entry?.name || s.job.settings.post)} · ${h(s.postOptions.programNumber)}${lineCount ? ' · '+lineCount.toLocaleString('en-US')+' lines' : ''}</p>
       </div></div>
       <dl class="export-stats"><div><dt>Setups</dt><dd>${setupCount}</dd></div><div><dt>Operations</dt><dd>${opCount}</dd></div>
-        <div><dt>Tools</dt><dd>${toolCount}${toolNumbers?.length ? `<small>${h(toolNumbers.map((number) => `T${number}`).join(' '))}</small>` : ''}</dd></div>
-        <div><dt>Work offset</dt><dd>${h(s.job.settings.wcs || 'G54')}</dd></div></dl>
+        <div><dt>Tools</dt><dd data-program-tool-count>${programTools?.length ?? '—'}</dd></div><div><dt>Work offset</dt><dd>${h(s.job.settings.wcs || 'G54')}</dd></div></dl>
+      ${programTools?.length ? `<details id="program-tools"><summary>Tools in program · ${h(toolList([...programNumbers]))}</summary><ul>${programTools.map(({number,description}) => `<li>T${h(number)}${description ? ` · ${h(description)}` : ''}</li>`).join('')}</ul></details>` : ''}
+      ${toolMismatch ? note(`Setup sheet and program tool lists differ. ${[programOnly.length && `${toolList(programOnly)} only in the program.`,sheetOnly.length && `${toolList(sheetOnly)} only on the sheet.`].filter(Boolean).join(' ')}`,'warn') : ''}
+      ${s.postSheet?.error ? note('Could not compare tools with the setup sheet.','warn') : ''}
       <div class="export-actions">${button(files.length > 1 ? `Download ${files.length} ${entry?.ext || 'G-code'} files` : `Download ${entry?.ext || 'G-code'}`,'download',{
         id:'download',style:'primary',disabled:!ready,extra:message ? 'aria-describedby="download-state"' : '',
       })}${setupSheet}</div>

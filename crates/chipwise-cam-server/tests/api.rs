@@ -899,6 +899,25 @@ async fn sample_plan_verify_post_and_download() {
     let file = &post["files"][0];
     assert!(file["name"].as_str().unwrap().ends_with(".ngc"));
     let code = String::from_utf8(program(file).await).unwrap();
+    let emitted = code
+        .lines()
+        .filter_map(|line| {
+            let block = line.split('(').next()?;
+            block
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix('T')?.parse::<u64>().ok())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(!emitted.is_empty());
+    assert_eq!(
+        post["programTools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["number"].as_u64().unwrap())
+            .collect::<std::collections::BTreeSet<_>>(),
+        emitted
+    );
     let lines = code.lines().count();
     assert_eq!(file["lines"], lines);
     assert!(code.contains("G21") && code.contains("G54") && code.contains("M2"));
@@ -1015,6 +1034,12 @@ async fn sample_plan_verify_post_and_download() {
     assert_ne!(renamed["files"][0]["url"], file["url"]);
     assert_eq!(renamed["files"][0]["name"], "another-preview-setup1.ngc");
     assert_eq!(renamed["files"][0]["program"], "O1001");
+    let sheet = get(&job.path(&format!(
+        "/setup-sheet.json?post={}",
+        post["postKey"].as_str().unwrap()
+    )))
+    .await;
+    assert_eq!(sheet["setups"][0]["file"], file["name"]);
     assert!(
         String::from_utf8(program(&renamed["files"][0]).await)
             .unwrap()
@@ -1281,6 +1306,100 @@ async fn finishing_library_and_selected_faces_reach_the_native_engine() {
 }
 
 #[tokio::test]
+async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let tool_id = "long-5";
+    let path = "/tools/long-5";
+    let added = job
+        .edit(
+            "PUT",
+            path,
+            json!({
+                "name":"Long 5 mm end mill","type":"end_mill","diameter":5,
+                "flutes":3,"flute_length":25,"overall_length":75,
+                "shank_diameter":6,"stickout":35,"holder_diameter":20,"holder_length":35
+            }),
+            rev(&initial),
+        )
+        .await;
+    assert_eq!(added["toolId"], tool_id);
+    let find_tool = |snapshot: &Value, id: &str| {
+        snapshot["toolLibrary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let tool = find_tool(&added["job"], tool_id);
+    assert_eq!(tool["diameter"], 5.);
+    assert_eq!(tool["fluteLength"], 25.);
+    assert!(
+        added["job"]["settings"]["tools"]["allowed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(tool_id))
+    );
+
+    let finish = ops(&added["job"])
+        .find(|op| op["kind"] == "flatFinish")
+        .unwrap();
+    let changed = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", finish["id"].as_str().unwrap()),
+            json!({
+                "toolId":tool_id
+            }),
+            rev(&added),
+        )
+        .await;
+    assert_eq!(changed["op"]["status"], "generated", "{}", changed["op"]);
+    assert_eq!(changed["op"]["toolId"], tool_id);
+    assert_eq!(changed["op"]["toolNumber"], tool["number"]);
+
+    let edited = job
+        .edit(
+            "PUT",
+            path,
+            json!({"flute_length":26,"holder_length":40}),
+            rev(&changed),
+        )
+        .await;
+    assert_eq!(find_tool(&edited["job"], tool_id)["holder_length"], 40.);
+    let duplicate = job
+        .edit(
+            "PUT",
+            "/tools/long-5-copy",
+            json!({"copyFrom":tool_id}),
+            rev(&edited),
+        )
+        .await;
+    let copy = find_tool(&duplicate["job"], "long-5-copy");
+    assert_eq!(copy["name"], "Long 5 mm end mill copy");
+    assert_eq!(copy["fluteLength"], 26.);
+    assert_ne!(copy["number"], tool["number"]);
+    let saved = get(&job.path("/file")).await;
+    let rows = saved["engine"]["tool_library"]["tools"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|tool| tool["id"] == "long-5-copy" && tool["holder_length"] == 40.)
+    );
+
+    json_request(
+        "PUT",
+        &job.path(path),
+        json!({"overall_length":10}),
+        Some(rev(&duplicate)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(rev(&get(&job.route).await), rev(&duplicate));
+}
+
+#[tokio::test]
 async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_faces() {
     let job = Job::cube().await;
     let mut current = job.plan(1).await;
@@ -1542,10 +1661,11 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
     let token = preview["export"]["confirmationKey"]
         .as_str()
         .expect("reviewable output");
+    let confirmation = json!({"key":token,"text":"POST ANYWAY"});
     json_request(
         "POST",
         &route,
-        json!({"confirmPost":token, "fileName":"different"}),
+        json!({"confirmPost":confirmation, "fileName":"different"}),
         Some(revision),
         StatusCode::CONFLICT,
     )
@@ -1561,10 +1681,18 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
     assert_eq!(refused["export"]["eligible"], false);
     assert_eq!(refused["export"]["canPostAnyway"], false);
     assert!(refused["export"]["confirmationKey"].is_null());
+    json_request(
+        "POST",
+        &route,
+        json!({"confirmPost":{"key":token,"text":"post anyway"}}),
+        Some(revision),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
     let posted = json_request(
         "POST",
         &route,
-        json!({"confirmPost":token}),
+        json!({"confirmPost":confirmation}),
         Some(revision),
         StatusCode::OK,
     )
@@ -1575,6 +1703,9 @@ async fn unaddressed_stock_blocks_until_the_verified_stock_is_accepted() {
         preview["export"]["blockedReasons"]
     );
     assert!(posted["files"][0]["url"].is_string());
+    let text = String::from_utf8(program(&posted["files"][0]).await).unwrap();
+    assert!(text.contains("Operator override: POST ANYWAY"));
+    assert!(text.contains(token));
     assert_eq!(job.plan(revision).await["readiness"]["state"], "blocked");
     let unconfirmed = json_request("POST", &route, json!({}), Some(revision), StatusCode::OK).await;
     assert_eq!(unconfirmed["export"]["eligible"], false);
@@ -1826,7 +1957,55 @@ async fn facing_gouge_fix_round_trips_through_the_revisioned_api() {
     assert_eq!(gouge["what"], "cutter");
     assert_eq!(gouge["with"], "part");
     assert_eq!(gouge["accepted"], false);
+    assert_eq!(gouge["xyz"].as_array().unwrap().len(), 3);
+    let min = gouge["bounds"]["min"][2].as_f64().unwrap();
+    let max = gouge["bounds"]["max"][2].as_f64().unwrap();
+    assert_eq!(
+        max - min,
+        2.,
+        "gouge bounds include the refused facing depth"
+    );
     let problem_id = gouge["id"].as_u64().unwrap();
+    let snapshot = job.plan(revision).await;
+    let blocker = snapshot["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["target"]["problem"] == problem_id)
+        .unwrap();
+    assert_eq!(blocker["safetyCritical"], true);
+    assert_eq!(blocker["postDisposition"], "confirm");
+    let post_route = job.path("/post");
+    let preview = json_request(
+        "POST",
+        &post_route,
+        json!({"options":{"comments":false}}),
+        Some(revision),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(preview["export"]["eligible"], false);
+    assert!(
+        preview["export"]["criticalReviewReasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason == &blocker["text"])
+    );
+    let token = &preview["export"]["confirmationKey"];
+    assert!(token.is_string(), "{}", preview["export"]);
+    let confirmed = json_request(
+        "POST",
+        &post_route,
+        json!({"confirmPost":{"key":token,"text":"POST ANYWAY"}, "options":{"comments":false}}),
+        Some(revision),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(confirmed["export"]["eligible"], true);
+    let text = String::from_utf8(program(&confirmed["files"][0]).await).unwrap();
+    assert!(text.contains("Operator override: POST ANYWAY"));
+    assert!(text.contains("safety-critical"));
     let location = checked["problemGroups"]
         .as_array()
         .unwrap()
@@ -1836,6 +2015,7 @@ async fn facing_gouge_fix_round_trips_through_the_revisioned_api() {
         .expect("the repairable gouge is also grouped");
     assert_eq!(location["op"], id);
     assert_eq!(location["nearestOp"]["name"], face["name"]);
+    assert_eq!(location["bounds"], gouge["bounds"]);
     json_request(
         "POST",
         &job.path(&format!("/verify/problems/{problem_id}/accept")),
@@ -2158,6 +2338,35 @@ async fn challenge_finish_pattern() {
 #[tokio::test]
 async fn challenge_chamfers() {
     let (job, snapshot) = bracket().await;
+    let geometry = get(&job.path("/features")).await;
+    let edges = geometry
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "edge")
+        .collect::<Vec<_>>();
+    assert!(!edges.is_empty());
+    assert!(edges.iter().all(|row| {
+        row["name"].as_str().is_some_and(|name| name.contains("@Z"))
+            && row["size"].as_f64().is_some_and(|length| length > 0.)
+    }));
+    let hole = edges
+        .iter()
+        .find(|row| {
+            row["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("Hole Ø") && name.contains(" top edge"))
+        })
+        .expect("recognized hole top edge label");
+    assert!(hole["dia"].as_f64().is_some_and(|diameter| diameter > 0.));
+    let modeled = ops(&snapshot)
+        .find(|op| {
+            op["kind"] == "chamfer" && op["status"] == "generated" && op["targets"]["edges"].is_array()
+        })
+        .expect("generated modeled chamfer with reachable edges");
+    let modeled_id = modeled["id"].as_str().unwrap().to_owned();
+    let edge_id = modeled["targets"]["edges"][0].clone();
+    assert!(edges.iter().any(|row| row["id"] == edge_id));
     let targets = json!({"filter":["allOuterTopEdges","allHoleEdges"]});
     let params = json!({"chamferWidth":0.5,"angle":45});
     let added = job.edit("POST", "/ops", json!({
@@ -2168,6 +2377,9 @@ async fn challenge_chamfers() {
     let op = op_by_id(&snapshot, id);
     assert_params(op, &params);
     assert_eq!(op["status"], "generated", "{op}");
+    let resolved = op["resolvedTargets"]["edges"].as_array().unwrap();
+    assert!(resolved.len() > 1);
+    assert!(resolved.iter().all(|id| edges.iter().any(|row| row["id"] == *id)));
     let regions = op["regions"].as_array().unwrap();
     assert!(regions.len() > 1);
     assert!(regions.iter().all(|region| region["name"].is_string()
@@ -2179,6 +2391,20 @@ async fn challenge_chamfers() {
     assert!(
         numbers.contains(&36),
         "Expected the long-reach chamfer cutter"
+    );
+    let selected = json!({"edges":[edge_id]});
+    let geometry_edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{modeled_id}"),
+            json!({"targets":selected}),
+            rev(&snapshot),
+        )
+        .await;
+    assert_eq!(geometry_edit["op"]["targets"], selected);
+    assert_eq!(
+        op_by_id(&get(&job.route).await, &modeled_id)["targets"],
+        selected
     );
 }
 
@@ -2509,6 +2735,15 @@ async fn assert_posted_tool_inventory(job: &Job, post: &Value) -> std::collectio
     }
     assert!(!tool_numbers.is_empty());
     assert_eq!(post["toolNumbers"], json!(tool_numbers));
+    assert_eq!(
+        post["programTools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["number"].as_u64().unwrap() as u32)
+            .collect::<std::collections::BTreeSet<_>>(),
+        tool_numbers
+    );
     let sheet_tools = sheet["tools"].as_array().unwrap();
     assert_eq!(sheet_tools.len(), tool_numbers.len());
     for number in &tool_numbers {

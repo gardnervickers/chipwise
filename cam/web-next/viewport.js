@@ -48,7 +48,7 @@ export class Viewport {
     light.position.set(1, -3, 5);
     this.scene.add(light);
     this.layers = {};
-    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Deviation','Playback','Selection']) {
+    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Deviation','Playback','Selection','Hover']) {
       this.layers[name] = new THREE.Group();
       this.scene.add(this.layers[name]);
     }
@@ -84,7 +84,14 @@ export class Viewport {
       canvas.setPointerCapture(event.pointerId);
     });
     canvas.addEventListener('pointermove', (event) => {
-      if (!this.pointer || !this.drawing) return;
+      if (!this.pointer || !this.drawing) {
+        if (!this.pointer && this.pickMode && !this.drawing) {
+          const hit = this.hitTest([event.clientX,event.clientY]);
+          const preview = hit && this.resolveHover(hit);
+          this.showHover(preview);
+        }
+        return;
+      }
       const rect = canvas.getBoundingClientRect();
       const [x, y] = this.pointer;
       Object.assign(this.marker.style, {
@@ -97,6 +104,7 @@ export class Viewport {
       this.pointer = null;
       this.marker.hidden = true;
     });
+    canvas.addEventListener('pointerleave', () => this.showHover());
     canvas.addEventListener('pointerup', (event) => {
       if (!this.pointer) return;
       const from = this.pointer;
@@ -121,6 +129,8 @@ export class Viewport {
     this.playback = undefined;
     this.pathMaterials = [];
     this.atEnd = false;
+    this.hoverKey = undefined;
+    this.setPicking(null);
     this.fitted = false;
     this.cutter = undefined;
     this.trail = undefined;
@@ -143,6 +153,7 @@ export class Viewport {
   setMesh(layer, scene, color, opacity = 1) {
     const group = this.layers[layer];
     clear(group);
+    if (layer === 'Part') this.showHover();
     let hasPartEdges = false;
     if (layer === 'Part') scene.traverse((object) => {
       if (object.isLine && object.userData.edgeId) hasPartEdges = true;
@@ -159,7 +170,11 @@ export class Viewport {
       ));
     });
     group.add(scene);
-    if (layer === 'Part') this.bounds = new THREE.Box3().setFromObject(group);
+    if (layer === 'Part') {
+      this.bounds = new THREE.Box3().setFromObject(group);
+      this.partOutline = undefined;
+      this.mappedFinding = undefined;
+    }
     if (layer === 'Stock') {
       const bounds = new THREE.Box3().setFromObject(group);
       if (!this.stock?.equals(bounds)) this.resetStock();
@@ -179,7 +194,8 @@ export class Viewport {
 
   zoomToRegion(center, size) {
     this.center.set(...center);
-    this.span = Math.max(2,Math.hypot(...size)*1.45);
+    const partSpan = this.bounds?.getSize(new THREE.Vector3()).length() || 20;
+    this.span = Math.max(2,partSpan*.18,Math.hypot(...size)*3);
     this.cameraDirty = true;
     if (this.finding.visible) this.finding.scale.setScalar(this.span*.007);
     this.render();
@@ -204,8 +220,14 @@ export class Viewport {
   }
 
   pick(point, extend) {
+    const hit = this.hitTest(point);
+    if (hit) this.onPick(hit,extend);
+  }
+
+  hitTest(point) {
+    if (!this.layers.Part.visible) return;
     const ray = this.ray(point);
-    const threshold = this.span * 0.003;
+    const threshold = this.span * 0.005;
     ray.params.Line.threshold = threshold;
     const hits = ray.intersectObject(this.layers.Part, true);
     const hit = hits.find((item) => item.object.isMesh);
@@ -221,8 +243,7 @@ export class Viewport {
       }
     }
     if (!hit) {
-      if (edgeHit) this.onPick({edge:edgeHit.object.userData.edgeId,xyz:edgeHit.point.toArray()},extend);
-      return;
+      return edgeHit && {edge:edgeHit.object.userData.edgeId,xyz:edgeHit.point.toArray()};
     }
     const data = hit.object.userData;
     const geometry = hit.object.geometry;
@@ -230,22 +251,45 @@ export class Viewport {
     const vertex = [hit.face.a, hit.face.b, hit.face.c].map((index) => new THREE.Vector3()
       .fromBufferAttribute(geometry.attributes.position, index).applyMatrix4(hit.object.matrixWorld))
       .sort((a,b) => a.distanceToSquared(hit.point)-b.distanceToSquared(hit.point))[0];
-    this.onPick({
+    return {
       face: (data.faceIds || primitiveIds.faceIds)?.[hit.faceIndex] ?? data.faceId,
       edge: edgeHit?.object.userData.edgeId ?? (data.edgeIds || primitiveIds.edgeIds)?.[hit.faceIndex] ?? data.edgeId,
       feature: data.featureId,
       xyz: hit.point.toArray(), vertex: vertex.distanceTo(hit.point) < this.span * 0.012 ? vertex.toArray() : undefined,
-    }, extend);
+    };
   }
 
-  highlight(selection) {
-    clear(this.layers.Selection);
+  setPicking(mode, resolveHover) {
+    if (mode === this.pickMode) return;
+    this.pickMode = mode;
+    this.resolveHover = resolveHover;
+    this.host.classList.toggle('geometry-picking',Boolean(mode));
+    this.showHover();
+  }
+
+  showHover(preview) {
+    if (preview?.id === this.hoverKey) return;
+    this.hoverKey = preview?.id;
+    this.highlight(preview?.selection || {},true);
+  }
+
+  highlight(selection, hover = false) {
+    const layer = this.layers[hover ? 'Hover' : 'Selection'];
+    const color = hover ? 0x915416 : 0x5aa9ff;
+    const selectedFaces = new Set(selection.faces);
+    const selectedEdges = new Set(selection.edges);
+    const selectedFeatures = new Set(selection.features);
+    clear(layer);
+    if (!selectedFaces.size && !selectedEdges.size && !selectedFeatures.size) {
+      this.render();
+      return;
+    }
     this.layers.Part.traverse((object) => {
-      if (object.isLine && selection.edges?.includes(object.userData.edgeId)) {
+      if (object.isLine && selectedEdges.has(object.userData.edgeId)) {
         const geometry = object.geometry.clone().applyMatrix4(object.matrixWorld);
-        const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color:0x5aa9ff,depthTest:false }));
-        line.renderOrder = 1;
-        this.layers.Selection.add(line);
+        const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color,depthTest:hover }));
+        line.renderOrder = hover ? 2 : 1;
+        layer.add(line);
       }
       if (!object.isMesh) return;
       const { faceId, faceIds, featureId, edgeId, edgeIds } = object.userData;
@@ -254,10 +298,10 @@ export class Viewport {
       const position = object.geometry.attributes.position;
       const index = object.geometry.index;
       const vertices = [];
-      const whole = selection.features?.includes(featureId) || selection.faces?.includes(faceId) || selection.edges?.includes(edgeId);
+      const whole = selectedFeatures.has(featureId) || selectedFaces.has(faceId) || selectedEdges.has(edgeId);
       if (!whole && !faces && !edges) return;
       for (let i = 0; i < (index?.count ?? position.count); i += 3) {
-        if (!whole && !selection.faces?.includes(faces?.[i/3]) && !selection.edges?.includes(edges?.[i/3])) continue;
+        if (!whole && !selectedFaces.has(faces?.[i/3]) && !selectedEdges.has(edges?.[i/3])) continue;
         for (let corner = 0; corner < 3; corner++) {
           const vertex = index ? index.getX(i+corner) : i+corner;
           vertices.push(position.getX(vertex), position.getY(vertex), position.getZ(vertex));
@@ -266,9 +310,9 @@ export class Viewport {
       if (!vertices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
       geometry.applyMatrix4(object.matrixWorld);
-      this.layers.Selection.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
-        color:0x5aa9ff, opacity:0.45, transparent:true, depthWrite:false, side:THREE.DoubleSide,
-        polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2,
+      layer.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+        color, opacity:hover ? 0.27 : 0.45, transparent:true, depthWrite:false, side:THREE.DoubleSide,
+        polygonOffset:true, polygonOffsetFactor:hover ? -3 : -2, polygonOffsetUnits:-2,
       })));
     });
     this.render();
@@ -317,6 +361,68 @@ export class Viewport {
       this.finding.scale.setScalar(this.span * .007);
       this.finding.material.color.setHex(danger ? 0xff6b6b : 0xffbd60);
     }
+    this.showFindingMap(this.finding.visible && xyz,danger);
+  }
+
+  showFindingMap(xyz, danger) {
+    if (!xyz || !this.bounds || this.bounds.isEmpty()) {
+      if (this.findingMap) this.findingMap.hidden = true;
+      return;
+    }
+    if (!this.findingMap) {
+      const map = document.createElement('figure');
+      map.className = 'finding-map';
+      map.setAttribute('aria-label','Finding location on the part');
+      map.innerHTML = '<canvas width="280" height="152"></canvas><figcaption>Part overview · Top</figcaption>';
+      this.host.append(map);
+      this.findingMap = map;
+    }
+    this.findingMap.hidden = false;
+    const key = `${xyz.join(',')}:${danger}`;
+    if (this.mappedFinding === key) return;
+    this.mappedFinding = key;
+    const canvas = this.findingMap.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const {min,max} = this.bounds;
+    this.partOutline ||= this.topOutline();
+
+    const minX = Math.min(xyz[0],min.x), maxX = Math.max(xyz[0],max.x);
+    const minY = Math.min(xyz[1],min.y), maxY = Math.max(xyz[1],max.y);
+    const scale = Math.min((canvas.width-30)/Math.max(1,maxX-minX),(canvas.height-24)/Math.max(1,maxY-minY));
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.setTransform(scale,0,0,-scale,canvas.width/2-scale*(minX+maxX)/2,canvas.height/2+scale*(minY+maxY)/2);
+    ctx.strokeStyle = '#52625c';
+    ctx.lineWidth = 1.6/scale;
+    ctx.stroke(this.partOutline);
+    ctx.beginPath();
+    ctx.arc(xyz[0],xyz[1],6/scale,0,Math.PI*2);
+    ctx.fillStyle = danger ? '#b02b34' : '#885618';
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2/scale;
+    ctx.stroke();
+  }
+
+  topOutline() {
+    const outline = new Path2D();
+    const point = new THREE.Vector3();
+    let hasEdges = false;
+    this.layers.Part.traverse((edge) => {
+      if (!edge.isLine) return;
+      const position = edge.geometry.attributes.position;
+      for (let i = 0; i < position.count; i++) {
+        point.fromBufferAttribute(position,i).applyMatrix4(edge.matrixWorld);
+        if (i === 0 || (edge.isLineSegments && i % 2 === 0)) outline.moveTo(point.x,point.y);
+        else outline.lineTo(point.x,point.y);
+      }
+      hasEdges ||= position.count > 1;
+    });
+    if (!hasEdges) {
+      const {min,max} = this.bounds;
+      outline.rect(min.x,min.y,max.x-min.x,max.y-min.y);
+    }
+    return outline;
   }
 
   visibility(layers, selected, { sim, simulation, colour, drawing, verifiedRevision }) {

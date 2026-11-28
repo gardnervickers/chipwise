@@ -37,6 +37,7 @@ test('time follows 3D line distance, programmed feed, plunge rate and machine ra
   assert.equal(fallback.total,.5);
   assert.equal(buildTimeline([{id:'test',moves:[motion([0,0,0],[10,0,0],{kind:'rapid'})]}],[],[],
     {rapid:600},{rapid:1200}).total,.5);
+  assert.equal(timelineFor([motion([0,0,0],[10,0,0],{kind:'lead',feed:null})],null,{rapid:600}).total,1);
 });
 
 test('clockwise arcs and helices follow their signed sweep and axial rise', () => {

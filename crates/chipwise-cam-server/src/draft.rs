@@ -9,6 +9,7 @@ mod bulk_feeds;
 mod compat;
 #[cfg(test)]
 mod tests;
+mod tool_library;
 
 use chipwise_cam::{
     Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ, Part,
@@ -331,6 +332,7 @@ impl Draft {
                 }
                 json!({})
             }
+            "tool" => self.save_tool(op_id.ok_or("missing tool ID")?, body)?,
             "add" => {
                 let kind = string(&body["kind"], "kind")?;
                 let native_kind = native_kind(kind);

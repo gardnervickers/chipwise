@@ -2373,6 +2373,32 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         if !edge_labels.is_empty() {
             setup.insert("hole_edge_labels".into(), Value::Object(edge_labels));
         }
+        let hole_edge_diameters = ops
+            .iter()
+            .filter_map(|op| {
+                Some((
+                    op["edge_labels"].as_object()?,
+                    op["hole_diameter"].as_f64()?,
+                ))
+            })
+            .flat_map(|(labels, diameter)| {
+                labels.keys().map(move |id| (id.clone(), json!(diameter)))
+            })
+            .collect::<Map<_, _>>();
+        if !hole_edge_diameters.is_empty() {
+            setup.insert(
+                "hole_edge_diameters".into(),
+                Value::Object(hole_edge_diameters),
+            );
+        }
+        let exterior_edge_ids: Vec<_> = ops
+            .iter()
+            .filter(|op| op["target_filter"] == "allOuterTopEdges")
+            .flat_map(|op| op["edge_ids"].as_array().into_iter().flatten())
+            .collect();
+        if !exterior_edge_ids.is_empty() {
+            setup.insert("outer_top_edge_ids".into(), json!(exterior_edge_ids));
+        }
         setup.insert("operations".into(), json!(ops));
         setups.push(Value::Object(setup));
     }

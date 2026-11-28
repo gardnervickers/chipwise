@@ -4,10 +4,11 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { checkReload, checkRestoredFindingJump } from './session.mjs';
 import { checkFeeds } from './g2-feeds.mjs';
-import { checkPlaybackEnd, checkSetupSheetHtml } from './g2-playback.mjs';
-import { checkStockReview } from './g2-stock.mjs';
+import { checkPlaybackEnd, checkSetupSheetHtml, checkVerifiedStockLegend } from './g2-playback.mjs';
+import { checkReadinessStockSummary, checkStockReview } from './g2-stock.mjs';
 import { checkCycleTime } from './g2-timing.mjs';
 import { checkReadinessDrawer, checkSetupWorkflow } from './g2-workflow.mjs';
+import { checkH2Authoring } from './h2-authoring.mjs';
 
 const url = process.env.CHIPWISE_WEB_URL || 'http://127.0.0.1:8737/';
 const executablePath = process.env.CHROMIUM_PATH;
@@ -106,13 +107,13 @@ async function closeDialog() {
   await page.getByRole('dialog').waitFor({state:'hidden'});
 }
 
-async function downloadProgram(pathMode) {
+async function downloadProgram(pattern) {
   const [file] = await Promise.all([page.waitForEvent('download'),page.locator('#download').click()]);
   assert.equal(file.suggestedFilename(),'bracket-setup1.ngc');
   assert.equal(await file.failure(),null);
   const program = await readFile(await file.path(),'utf8');
   assert.match(program,/\bG(?:20|21|90)\b/i);
-  if (pathMode) assert.match(program,pathMode);
+  if (pattern) assert.match(program,pattern);
   return file.suggestedFilename();
 }
 async function downloadSetupSheet() {
@@ -152,6 +153,18 @@ async function checkPostedPathCache() {
   assert.ok((await freshPaths.json()).ops.every(({lineMap}) => lineMap.every((line) => line == null)));
 }
 
+async function checkSpindlePower() {
+  const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+  const snapshot = await (await page.request.get(new URL(`/api/jobs/${jobId}`,page.url()).href)).json();
+  const op = snapshot.setups.flatMap(({ops}) => ops).find(({kind,readouts}) => kind === 'facing' && readouts.powerPct > 0);
+  assert.ok(op,'the current facing plan should report spindle power');
+  await page.locator('#step-paths').click();
+  await page.locator(`[id="tree-${op.id}"]`).click();
+  const power = page.locator('.feed-readouts div').filter({hasText:'Spindle power'}).locator('dd');
+  assert.equal(await power.textContent(),`${op.readouts.powerPct}%`);
+  return op.readouts.powerPct;
+}
+
 try {
   await page.goto(url);
   await page.getByRole('heading',{name:'Open a STEP file to start'}).waitFor();
@@ -177,6 +190,7 @@ try {
   if (native) {
     await checkCycleTime(page);
     await checkFeeds(page);
+    await checkH2Authoring(page);
   }
   await screenshot('01-workbench');
   if (extended) await checkRestoredFindingJump(page);
@@ -197,6 +211,7 @@ try {
   await page.locator('#setup-coolant').getByText(/material profile recommends flood\./i).waitFor();
   await ready();
   await page.locator('#step-paths').click();
+  const previousPower = native ? await checkSpindlePower() : null;
 
   await setupSection('material');
   const titanium = page.locator('#material option').filter({hasText:/Ti-6Al-4V|Titanium/i}).first();
@@ -205,6 +220,7 @@ try {
   await page.locator('#material').selectOption(titaniumId);
   await page.waitForFunction((id) => document.querySelector('#material')?.value === id,titaniumId);
   await ready();
+  if (native) assert.notEqual(await checkSpindlePower(),previousPower);
   await setupSection('fixtures');
   await control('+ Keep-out at part corner…').click();
   const corner = page.getByRole('dialog',{name:'Keep-out at part corner'});
@@ -221,14 +237,15 @@ try {
     assert.match(await downloadSetupSheet(),/NOT READY/i);
     const postAnyway = page.locator('#post-anyway');
     await postAnyway.click();
-    const consent = page.getByRole('dialog',{name:'Post with remaining material?'});
+    const consent = page.getByRole('dialog',{name:'Confirm program override'});
     await consent.waitFor();
     await closeDialog();
     assert.equal(await page.locator('#download').isDisabled(),true);
     await postAnyway.click();
+    await consent.getByRole('textbox',{name:'Type POST ANYWAY'}).fill('POST ANYWAY');
     await consent.getByRole('button',{name:'Post anyway',exact:true}).click();
     await page.locator('#download:enabled').waitFor();
-    await downloadProgram();
+    await downloadProgram(/Operator override: POST ANYWAY/);
     assert.equal(await page.locator('#readiness').getAttribute('data-state'),'blocked');
     await disclosure('#post-options');
     await page.locator('#program-number').fill('O1234');
@@ -236,6 +253,7 @@ try {
     await postAnyway.waitFor();
     assert.equal(await page.locator('#download').isDisabled(),true);
     await control('Readiness details').click();
+    if (native) await checkReadinessStockSummary(page);
     await page.getByRole('dialog').locator('[data-action="show-readiness-target"][data-value^="blocker:"]').first().click();
     await checkStockReview(page);
     await ready();
@@ -251,11 +269,12 @@ try {
   await closeDialog();
 
   if (extended) {
-    await jobAction('Undo: Add keep-out');
+    const history = page.getByRole('group',{name:'Edit history'});
+    await history.getByRole('button',{name:'Undo',exact:true}).click();
     await ready();
     assert.doesNotMatch(await summary(),/K1 keep-out/);
     await closeDialog();
-    await jobAction('Redo: Add keep-out');
+    await history.getByRole('button',{name:'Redo',exact:true}).click();
     await ready();
     assert.match(await summary(),/K1 keep-out/);
     await closeDialog();
@@ -431,6 +450,7 @@ try {
     }
   }
   await control('Show verified stock').click();
+  if (native) await checkVerifiedStockLegend(page);
   await screenshot('04-simulate');
   await ready();
   await page.locator('#step-post').click();
@@ -476,7 +496,7 @@ try {
   await page.getByRole('textbox',{name:'Search G-code'}).waitFor();
   const filename = await downloadProgram();
   const sheet = page.getByRole('link',{name:'Setup sheet',exact:true});
-  assert.match(await sheet.getAttribute('href'),/\/setup-sheet\.html$/);
+  assert.match(await sheet.getAttribute('href'),/\/setup-sheet\.html(?:\?|$)/);
   assert.equal(await sheet.getAttribute('target'),'_blank');
   const setupText = await downloadSetupSheet();
   await checkSetupSheetHtml(page,!native);

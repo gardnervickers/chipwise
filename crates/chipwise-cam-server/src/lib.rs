@@ -25,11 +25,15 @@ mod api;
 mod draft;
 mod geometry;
 mod output;
+mod part_cache;
+mod plan_cache;
 mod presentation;
 mod sessions;
 mod setup_context;
 
 pub use api::router;
+
+const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug)]
 struct ApiError {

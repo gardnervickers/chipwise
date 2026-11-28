@@ -463,6 +463,10 @@ pub struct OperationRegion {
     pub feed_mm_min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plunge_mm_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calculation_notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restricted_chamfer_edges: Vec<String>,
     pub params: Map<String, Value>,
 }
 

@@ -43,11 +43,15 @@ export function buildTimeline(paths, ops, tools, machine, profile) {
   let time = 0;
   for (const [colorIndex, path] of paths.entries()) {
     const op = opsById.get(path.id);
+    const feed = positive(op?.params?.feed?.value, 600);
+    const plunge = positive(op?.params?.plunge?.value, feed);
     const toolAxis = path.toolAxis || [0,0,1];
     const start = time;
     for (const motion of path.motions || path.moves) {
-      // The native program represents all feed moves with an explicit feed.
-      const rate = positive(motion.feed, rapid);
+      // Native null means rapid travel, including un-fed links and retracts.
+      // Preview paths that omit the field inherit the operation's rates.
+      const rate = positive(motion.feed,
+        motion.feed === null || motion.kind === 'rapid' ? rapid : motion.kind === 'plunge' ? plunge : feed);
       const tool = toolsById.get(motion.tool) || toolsById.get(op?.toolId);
       const move = prepareMove({ ...motion, tool, toolAxis, colorIndex, displayStart:displayToMotion.length }, rate);
       move.start = time;

@@ -2195,6 +2195,7 @@ fn build_jobs(
                 if kind == "edge_chamfer" {
                     let restricted = crate::operation_chamfer::lower(&mut built, op, spec)?;
                     if !restricted.is_empty() {
+                        details["restrictedChamferEdges"] = json!(restricted);
                         notes.push(format!("{parent}: Workholding blocks part or all of chamfer edges {}. Deburr those areas after refixturing.", restricted.join(", ")));
                     }
                     if built["kind"] == "trace" {

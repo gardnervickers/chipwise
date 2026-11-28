@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict';
+import { stockGroupSummary } from '../ui.js';
+
+export async function checkReadinessStockSummary(page) {
+  const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+  const response = await page.request.get(new URL(`/api/jobs/${encodeURIComponent(jobId)}/verify`,page.url()).href);
+  assert.ok(response.ok());
+  const {problemGroups} = await response.json();
+  const groups = problemGroups.filter((group) => group.kind === 'left' && group.blocksPost && !group.accepted);
+  assert.ok(groups.length,'expected real server remaining-stock blockers');
+  const summaries = await page.getByRole('dialog',{name:'Readiness details'}).locator('.issue-summary').allTextContents();
+  for (const group of groups) assert.ok(summaries.includes(stockGroupSummary(group)));
+}
 
 export async function checkStockReview(page) {
   const group = page.locator('#inspector-problem-group-left');
   const selected = group.locator('.finding-location.sel');
   await selected.getByRole('button',{name:'Zoom to region',exact:true}).click();
+  await page.getByRole('figure',{name:'Finding location on the part'}).waitFor();
   assert.match(await group.locator(':scope > summary').textContent(),/\d+ regions? · (?:Largest footprint|Footprint).* at X .*?, Y .*? · up to .*? mm thick/);
   assert.match(await selected.textContent(),/XYZ .* · .* × .* mm footprint · Up to .* mm thick/);
 

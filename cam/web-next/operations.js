@@ -1,4 +1,4 @@
-import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
+import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
@@ -187,8 +187,8 @@ export function opPanel(s) {
   const toolSettings = s.job.settings.tools || {};
   const allowed = (tool) => !toolSettings.restrict || toolAllowed(tool,toolSettings.allowed);
   const toolOptions = s.tools.map((tool) => {
-    const reason = op.toolReasons?.[tool.id] || (!allowed(tool) ? 'Outside carousel' : kind === 'chamfer' && tool.kind && !/chamfer|spot/i.test(tool.kind) ? 'Needs a chamfer mill or spot drill' : '');
-    return [tool.id,toolName(tool) + (reason ? ` — ${reason}` : ''), Boolean(reason)];
+    const restricted = !allowed(tool);
+    return [tool.id,toolName(tool) + (restricted ? ' — Outside carousel' : ''),restricted];
   });
   const regionalTools = new Set((op.regions || []).map((region) => region.toolId).filter(Boolean));
   if (!op.toolId && regionalTools.size) toolOptions.unshift(['',`Automatic · ${regionalTools.size} regional tool${regionalTools.size === 1 ? '' : 's'}`,true]);
@@ -232,12 +232,22 @@ export function opPanel(s) {
   const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
   const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>
     p?.valid === false && !keyFields.has(key) && !['rpm','feed'].includes(key));
+  const regionalReasons = kind === 'chamfer' ? [] : (op.regions || [])
+    .filter(({status,reason}) => reason && reason !== op.reason && ['blocked','noTool','refused','uncertain'].includes(status));
+  const calculationNotes = op.calculationNotes || [];
+  const powerNotes = [...new Set([...calculationNotes,
+    ...(op.regions || []).flatMap((region) => region.calculationNotes || [])]
+    .filter((text) => text.includes('limited by machine power')))];
+  const explained = new Set(powerNotes);
   const explanations = Object.entries(op.params || {}).flatMap(([key,p]) => {
-    const lines = [p?.reason,...(p?.explanations || []).map(({text}) => text)].filter(Boolean);
+    const lines = [...new Set([p?.reason,...(p?.explanations || []).map(({text}) => text)])]
+      .filter((text) => text && !explained.has(text));
     if (!lines.length) return [];
+    lines.forEach((text) => explained.add(text));
     const label = [...common,...strategy].find(([id]) => id === key)?.[1] || titleCase(key);
-    return [`<li><strong>${h(label)}</strong> · ${h([...new Set(lines)].join(' '))}</li>`];
+    return [`<li><strong>${h(label)}</strong> · ${h(lines.join(' '))}</li>`];
   });
+  explanations.push(...[...new Set(calculationNotes)].filter((text) => !explained.has(text)).map((text) => `<li>${h(text)}</li>`));
   const toolField = field('op-tool','Tool',op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:toolId`,
     disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
     (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
@@ -248,13 +258,18 @@ export function opPanel(s) {
     </header>
     <div class="pbody op-inspector">
       ${op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
+      ${regionalReasons.length ? `<div class="sect">${regionalReasons.map(({name,reason}) => note(`${name} · ${reason}`,'warn')).join('')}</div>` : ''}
       ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
       <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
         ${button('Edit geometry…','edit-targets',{name:'Edit geometry…'})}
         ${!hasTargets(op.targets) ? button('Pick in view','pick-in-view') : ''}</section>
+      ${op.edgeNotes?.length ? section('Edges to review',`<ul>${op.edgeNotes.map(({id,reason}) => {
+        const edge = s.features.find((feature) => feature.id === id);
+        return `<li>${h(edge ? `${featureLabel(edge)} · ${id}` : id)}. ${h(reason)}</li>`;
+      }).join('')}</ul>`) : ''}
       ${section('Cutting parameters',toolField + strategyFields(true) + (op.params?.ra?.overriddenBy
-        ? hint(`Ra ${fmt(op.params.ra.value,' µm')} (overridden by ${op.params.ra.overriddenBy})`) : ''))}
-      ${section('Feeds & speeds',common.slice(0,2).map(param).join('') + feedReadouts(readouts),
+        ? hint(`Ra ${fmt(op.params.ra.value,' µm')} (overridden by ${op.params.ra.overriddenBy})`) : ''),{extra:link('Tool library…','tools')})}
+      ${section('Feeds & speeds',common.slice(0,2).map(param).join('') + feedReadouts(readouts) + powerNotes.map(hint).join(''),
         {extra:link('Bulk edit…','bulk-feeds')})}
       ${cycleTime(op)}
       <details class="op-more" id="more-${h(op.id)}" ${invalidAdvanced ? 'open' : ''}>
@@ -325,22 +340,22 @@ export function matchesFilter(feature, filter) {
   const tags = feature.tags || [];
   return (filter === 'allTopFaces' && feature.kind === 'face' && tags.includes('top')) ||
     (filter === 'allHoleEdges' && feature.kind === 'edge' && tags.includes('hole-edge')) ||
-    (filter === 'allOuterTopEdges' && feature.kind === 'edge' && tags.includes('outer') && tags.includes('top'));
+    (filter === 'allOuterTopEdges' && feature.kind === 'edge' && tags.includes('outer'));
 }
 
 export function featuresPanel(s, draft, filter, query) {
   const list = s.features.filter((feature) => {
     const category = featureTargets(feature);
     return (!filter || (filter === 'holes' ? feature.kind === 'hole' : filter === 'faces' || filter === 'edges' || filter === 'features' ? category === filter : matchesFilter(feature,filter))) &&
-      `${feature.id} ${feature.kind} ${feature.dia ?? ''} ${feature.name || ''} ${feature.tags?.join(' ') || ''}`.toLowerCase().includes(query.toLowerCase());
+      `${feature.id} ${featureLabel(feature)} ${feature.tags?.join(' ') || ''}`.toLowerCase().includes(query.toLowerCase());
   });
   const count = Object.values(draft).flat().length;
   return field('target-filter','Show geometry',filter,{options:choices(['','All geometry'],['faces','Faces'],['edges','Edges'],['features','Features'],...filters,['holes','All holes']),bind:'target-filter'}) +
     field('target-search','Find by ID, size, or hole diameter',query,{bind:'target-search'}) +
     `<p class="actions">${button('Select all shown','all-targets')}${button('Clear checked','clear-targets')} <span>${count} selected</span></p>
     <div class="target-list">${list.map((feature) => check(`geometry-${feature.id}`,
-      [feature.id,feature.name || titleCase(feature.kind),feature.z == null ? '' : `Z ${fmt(feature.z,' mm')}`,feature.size ? `${[].concat(feature.size).map((v) => displayNumber(v,2)).join(' × ')} mm` : '',
-        feature.dia ? `Ø${fmt(feature.dia,' mm')}` : ''].filter(Boolean).join(' · '), draft[featureTargets(feature)]?.includes(feature.id),`target-row:${feature.id}`)).join('') || hint('No matching geometry.')}</div>`;
+      `${featureLabel(feature)} · ${feature.id}`,draft[featureTargets(feature)]?.includes(feature.id),
+      `target-row:${feature.id}`)).join('') || hint('No matching geometry.')}</div>`;
 }
 
 export function setupForOp(job, id) {
@@ -349,10 +364,19 @@ export function setupForOp(job, id) {
 
 export function fillAddDialog(s, setup) {
   const selected = Object.entries(s.selected).filter(([,ids]) => ids.length).map(([key, ids]) => `${ids.length} ${key}`).join(' · ');
+  const chamfer = operationKind(s,'chamfer');
+  const canDeburr = chamfer?.available !== false && (!s.operationKinds?.length || Boolean(chamfer));
   return field('operation-setup','Setup',setup,{options:s.job.setups.map(({id,name}) => [id,name]),bind:'dialog-setup'}) +
     hint(selected ? `Targets: ${selected}` : 'Choose an operation type, then pick its machining targets.') +
+    (canDeburr ? `<fieldset><legend>Chamfer / deburr</legend><div class="actions">
+      ${button('All outer top edges','deburr-preset',{value:'allOuterTopEdges'})}
+      ${button('All hole edges','deburr-preset',{value:'allHoleEdges'})}
+      ${button('Outer top and hole edges','deburr-preset',{value:'allOuterTopEdges,allHoleEdges'})}
+      ${button('Pick edges…','deburr-pick')}</div>
+      ${check('suggest-deburr','Suggest deburr chamfers on all edges',s.job.settings.prefs?.autoChamfer,'settings:prefs.autoChamfer')}
+      </fieldset>` : '') +
     Object.entries(operationGroups).map(([group,entries]) => {
-      const items = entries.map(([kind,label]) => {
+      const items = entries.filter(([kind]) => kind !== 'chamfer' || !canDeburr).map(([kind,label]) => {
         const entry = operationKind(s,kind);
         const unavailable = entry?.available === false || Boolean(s.operationKinds?.length && !entry);
         const reason = unavailable ? entry?.reason || 'The planner has no native operation for this strategy.' : null;

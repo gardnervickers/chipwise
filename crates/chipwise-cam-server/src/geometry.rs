@@ -2,7 +2,7 @@
 
 use base64::Engine;
 use camlib::motion::{Curve, Motion, MoveKind, Vec3};
-use chipwise_cam::{Bounds, Part, Planned};
+use chipwise_cam::{Bounds, Operation, Part, Planned};
 use serde::{Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -217,6 +217,8 @@ pub(crate) fn features(
     let setup = display_setup(planned, setup)?;
     let frame = Frame::from_setup(setup)?;
     let hole_edge_labels = &setup["hole_edge_labels"];
+    let hole_edge_diameters = &setup["hole_edge_diameters"];
+    let outer_top_edges = values(&setup["outer_top_edge_ids"]);
     let vertices = part_positions(part)?;
     let indices = part_indices(part)?;
     let face_ranges = face_triangles(part)?;
@@ -244,12 +246,8 @@ pub(crate) fn features(
             "tags": if is_top {vec!["top"]} else {vec![]}
         }));
     }
-    let mut pocket_faces = BTreeSet::new();
     for (feature, kind) in machining_features(part) {
         let face_numbers: Vec<usize> = read(&feature["faces"], "recognised feature faces")?;
-        if matches!(kind, "pocket" | "slot") {
-            pocket_faces.extend(face_numbers.iter().copied());
-        }
         let record = &feature["record"];
         let z = ["location", "center", "origin", "at"]
             .into_iter()
@@ -281,34 +279,165 @@ pub(crate) fn features(
             continue;
         }
         let neighbors = incident_faces(&incidence, &polyline);
-        let elevations = polyline.iter().map(|point| frame.work(*point)[2]);
-        let (min, max) = elevations.fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), z| {
-            (min.min(z), max.max(z))
-        });
+        let (min, max) = extent(polyline.iter().map(|point| frame.work(*point)[2]));
+        let z = rounded((min + max) / 2., 100.);
+        let length = rounded(
+            polyline
+                .windows(2)
+                .map(|points| {
+                    let [a, b] = [points[0], points[1]];
+                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+                })
+                .sum::<f64>(),
+            100.,
+        );
         let top_edge = (min - top).abs() <= 0.05 && (max - top).abs() <= 0.05;
         let mut tags = Vec::new();
         if top_edge {
             tags.push("top");
         }
-        let hole_edge_label = hole_edge_labels[index.to_string()].as_str();
-        if hole_edge_label.is_some() {
+        let native_id = index.to_string();
+        let hole_name = hole_edge_labels[&native_id].as_str();
+        let outer = outer_top_edges
+            .iter()
+            .any(|id| id.as_str() == Some(native_id.as_str()));
+        if hole_name.is_some() {
             tags.push("hole-edge");
-        } else if top_edge
-            && neighbors.iter().any(|index| top_faces.contains(index))
-            && !neighbors.iter().any(|index| pocket_faces.contains(index))
-        {
+        } else if outer {
             tags.push("outer");
         }
-        let mut edge = json!({
-            "id":edge_id(index), "kind":"edge", "z":rounded((min + max) / 2., 100.),
-            "faces":neighbors.into_iter().map(face_id).collect::<Vec<_>>(), "tags":tags,
-        });
-        if let Some(label) = hole_edge_label {
-            edge["name"] = json!(label);
-        }
-        result.push(edge);
+        let name = hole_name.map_or_else(
+            || {
+                let edge = if outer {
+                    "Outer top edge"
+                } else if polyline.len() == 2 {
+                    "Straight edge"
+                } else {
+                    "Curved edge"
+                };
+                format!("{edge}, {length} mm @Z{z}")
+            },
+            str::to_owned,
+        );
+        result.push(json!({
+            "id":edge_id(index), "kind":"edge", "name":name, "z":z, "size":length,
+            "dia":hole_edge_diameters[&native_id], "faces":neighbors.into_iter().map(face_id).collect::<Vec<_>>(),
+            "tags":tags,
+        }));
     }
     Ok(json!(result))
+}
+
+fn extent(values: impl Iterator<Item = f64>) -> (f64, f64) {
+    values.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+        (low.min(value), high.max(value))
+    })
+}
+
+pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Value) -> Vec<Value> {
+    if op.kind != "edge_chamfer" || !op.enabled {
+        return Vec::new();
+    }
+    let mut notes = BTreeSet::new();
+    let mut collect =
+        |region: &Value, status: &str, reason: Option<&str>, restricted: &[String]| {
+            let selected = region["selected_edge_ids"].as_array();
+            let selected_ids = |key| {
+                values(&region[key])
+                    .iter()
+                    .filter(|id| selected.is_none_or(|selected| selected.contains(id)))
+                    .filter_map(Value::as_str)
+            };
+            if matches!(status, "refused" | "noTool" | "skipped" | "uncertain") {
+                if let Some(reason) = reason {
+                    for id in selected_ids("edge_ids") {
+                        notes.insert((format!("edge-{id}"), "deferred", reason.to_owned()));
+                    }
+                }
+            } else if status == "generated" {
+                for id in selected_ids("edge_stop_limits") {
+                    notes.insert((
+                        format!("edge-{id}"),
+                        "limited",
+                        "Stops short of a raised shoulder. Deburr the remaining ends separately."
+                            .into(),
+                    ));
+                }
+                for id in restricted {
+                    notes.insert((
+                        format!("edge-{id}"),
+                        "limited",
+                        "Workholding blocks some or all of this edge. Deburr after refixturing."
+                            .into(),
+                    ));
+                }
+            }
+        };
+    if let Some(regions) = geometry["regions"].as_array() {
+        for (region, result) in regions.iter().zip(&op.regions) {
+            collect(
+                region,
+                &result.status,
+                result.reason.as_deref(),
+                &result.restricted_chamfer_edges,
+            );
+        }
+    } else {
+        let restricted = op
+            .calculated
+            .as_ref()
+            .map_or(&[][..], |params| values(&params["restrictedChamferEdges"]))
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        collect(
+            geometry,
+            outcome["status"].as_str().unwrap_or_default(),
+            outcome["reason"].as_str(),
+            &restricted,
+        );
+    }
+    notes
+        .into_iter()
+        .map(|(id, status, reason)| json!({"id":id,"status":status,"reason":reason}))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chamfer_presets_explain_deferred_and_limited_edges() {
+        let geometry = json!({"regions":[
+            {"edge_ids":["1","2"],"selected_edge_ids":["2"]},
+            {"edge_ids":["3","4","5"],"selected_edge_ids":["3","4"],"edge_stop_limits":["3","5"]},
+        ]});
+        let op = serde_json::from_value(json!({"kind":"edge_chamfer","regions":[
+            {"id":"chamfer-0","name":"Counterbore floor","status":"noTool","params":{},
+             "reason":"The shank does not fit the counterbore opening. Use Ø4 mm or smaller."},
+            {"id":"chamfer-1","name":"Outer edges","status":"generated","params":{},
+             "restricted_chamfer_edges":["4"]},
+        ]}))
+        .unwrap();
+        let notes = chamfer_edge_notes(&geometry, &op, &Value::Null);
+        assert_eq!(notes.len(), 3);
+        assert_eq!(notes[0]["id"], "edge-2");
+        assert_eq!(notes[0]["status"], "deferred");
+        assert!(notes[0]["reason"].as_str().unwrap().contains("Use Ø4 mm"));
+        assert_eq!(notes[1]["id"], "edge-3");
+        assert_eq!(notes[1]["status"], "limited");
+        assert!(
+            notes[1]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("raised shoulder")
+        );
+        assert_eq!(notes[2]["id"], "edge-4");
+        assert_eq!(notes[2]["status"], "limited");
+        assert!(notes[2]["reason"].as_str().unwrap().contains("Workholding"));
+    }
 }
 
 // Specify exposes display edge polylines and per-face triangles separately. Use

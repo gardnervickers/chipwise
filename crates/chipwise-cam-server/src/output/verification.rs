@@ -3,7 +3,7 @@
 use camlib::motion::{Curve, MoveKind, Vec3};
 use chipwise_cam::verification::leftover_count;
 pub(crate) use chipwise_cam::verification::stock_review;
-use chipwise_cam::{Part, Planned};
+use chipwise_cam::{Bounds, Part, Planned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -43,10 +43,15 @@ pub fn verification(
     let labels = DiagnosticLabels::new(Some(draft), Some(planned));
     let features = feature_anchors(part, planned);
     let faces = face_anchors(part, planned);
+    let display_setup = planned.plan["setups"].get(0).map(|setup| &setup["id"]);
+    let mut deviation_tolerance = None;
     let mut problems = Vec::new();
     let mut compared_setups = Vec::new();
     for setup in values(&simulation["setups"]) {
         let setup_id = setup["setup"].as_str().unwrap_or_default();
+        if Some(&setup["setup"]) == display_setup {
+            deviation_tolerance = setup["leftover"]["tolerance_mm"].as_f64();
+        }
         if setup["leftover"]["status"] == "compared" {
             compared_setups.push(setup_id);
         }
@@ -168,12 +173,31 @@ pub fn verification(
             }
             if let Some(size) = region_size {
                 problem["regionSize"] = json!(size);
+                if let Some(center) = xyz {
+                    problem["bounds"] = json!({
+                        "min": std::array::from_fn::<_, 3, _>(|i| center[i] - size[i] / 2.),
+                        "max": std::array::from_fn::<_, 3, _>(|i| center[i] + size[i] / 2.),
+                    });
+                }
                 if let Some(description) = issue["regionDescription"].as_str() {
                     problem["regionDescription"] = json!(labels.text(description));
                 }
             }
+            if problem["bounds"].is_null()
+                && let Some(bounds) = display_problem_bounds(planned, setup_id, issue)
+            {
+                if xyz.is_none() {
+                    problem["xyz"] = json!(std::array::from_fn::<_, 3, _>(|i| {
+                        rounded((bounds.min[i] + bounds.max[i]) / 2., 1000.)
+                    }));
+                }
+                problem["bounds"] = json!(bounds);
+            }
             if let Some(fingerprint) = region_fingerprint(setup_id, issue) {
                 problem["regionFingerprint"] = json!(fingerprint);
+            }
+            if let Some(feature) = named_feature {
+                problem["feature"] = json!(feature.id);
             }
             problems.push(problem);
         }
@@ -198,7 +222,39 @@ pub fn verification(
     }
     json!({
         "rev":rev, "current":true, "pct":100, "problems":problems,
-        "deviationMesh":deviation_mesh, "comparedStockSetups":compared_setups,
+        "deviationMesh":deviation_mesh, "deviationTolerance":deviation_tolerance,
+        "comparedStockSetups":compared_setups,
+    })
+}
+
+fn display_problem_bounds(planned: &Planned, setup_id: &str, issue: &Value) -> Option<Bounds> {
+    let bounds: Bounds = serde_json::from_value(issue["bounds"].clone())
+        .ok()
+        .or_else(|| {
+            // A refused facing cut has no motion or contact witness. The affected
+            // volume is the part's top footprint down to the requested floor.
+            let op = issue["op"].as_str()?;
+            if issue["kind"] != "gouge"
+                || !planned
+                    .job
+                    .operations
+                    .iter()
+                    .any(|entry| entry.id == op && entry.kind == "facing")
+            {
+                return None;
+            }
+            let setup = values(&planned.plan["setups"])
+                .iter()
+                .find(|setup| setup["id"] == setup_id)?;
+            let mut bounds: Bounds = serde_json::from_value(setup["part_bounds"].clone()).ok()?;
+            bounds.min[2] = bounds.max[2] - issue["depth"].as_f64()?;
+            Some(bounds)
+        })?;
+    let a = geometry::display_point(planned, setup_id, bounds.min)?;
+    let b = geometry::display_point(planned, setup_id, bounds.max)?;
+    Some(Bounds {
+        min: std::array::from_fn(|i| rounded(a[i].min(b[i]), 1000.)),
+        max: std::array::from_fn(|i| rounded(a[i].max(b[i]), 1000.)),
     })
 }
 
@@ -382,6 +438,12 @@ pub(crate) fn verification_response(report: &Value) -> Value {
             "op":problem["op"], "line":problem["line"], "moveIndex":problem["moveIndex"],
             "attemptedMoveIndex":problem["attemptedMoveIndex"], "depth":problem["depth"],
             "accepted":problem["accepted"], "fix":problem["fix"],
+            "bounds":problem["bounds"], "regionSize":problem["regionSize"],
+            "regionFingerprint":problem["regionFingerprint"],
+            "regionDescription":problem["regionDescription"],
+            "residualCells":problem["residualCells"], "regionCount":problem["regionCount"],
+            "stockReviewChanged":problem["stockReviewChanged"],
+            "text":problem["text"],
         })).collect();
         let accepted = members.iter().all(|problem| problem["accepted"] == true);
         let mut group = json!({
@@ -394,15 +456,24 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         }
         if let Some(size) = first.get("regionSize") {
             group["regionSize"] = size.clone();
-            group["regionCount"] = first["regionCount"].clone();
         }
         if first["regionFingerprint"].is_string() {
             group["regionFingerprint"] = first["regionFingerprint"].clone();
         }
         if first["kind"] == "left" {
+            let maximum = members
+                .iter()
+                .filter_map(|problem| problem["depth"].as_f64())
+                .reduce(f64::max);
+            group["maxThickness"] = json!(maximum);
+            group["nearestFeature"] = first["nearestFeature"].clone();
+            if let Some(count) = first["regionCount"].as_u64() {
+                group["regionCount"] = json!(count);
+            }
             let mut summary = first.clone();
             summary["count"] = json!(members.len());
             summary["accepted"] = json!(accepted);
+            summary["maxThickness"] = json!(maximum);
             summaries.push(summary);
         } else {
             summaries.extend(members.into_iter().cloned());
@@ -414,6 +485,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
     }
     json!({
         "rev":report["rev"], "current":report["current"], "pct":report["pct"], "deviationMesh":report["deviationMesh"],
+        "deviationTolerance":report["deviationTolerance"],
         "problems":summaries, "problemGroups":groups, "leftoverCount":leftover_count(problems),
     })
 }

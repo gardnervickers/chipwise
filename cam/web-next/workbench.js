@@ -33,6 +33,7 @@ export class Workbench extends EventTarget {
     this.postToken = 0;
     this.undo = [];
     this.redo = [];
+    this.defaultTools = [];
   }
 
   emit(reason) {
@@ -47,7 +48,12 @@ export class Workbench extends EventTarget {
     const libraries = ['materials','machines','tools','posts','operationKinds'];
     const results = await Promise.allSettled(libraries.map((name) => name === 'posts' ? api.posts() : api.library(name === 'operationKinds' ? 'operation-kinds' : name)));
     results.forEach((result,i) => {
-      if (result.status === 'fulfilled') this.s[libraries[i]] = result.value;
+      if (result.status === 'fulfilled') {
+        if (libraries[i] === 'tools') {
+          this.defaultTools = result.value;
+          this.s.tools = this.s.job?.toolLibrary ?? this.defaultTools;
+        } else this.s[libraries[i]] = result.value;
+      }
       else if (libraries[i] !== 'operationKinds' || result.reason.status !== 404) this.log(`Could not load ${libraries[i]}: ${result.reason.message}`);
     });
     if (!this.s.job && results.every((row) => row.status === 'rejected' && row.reason.status === 0)) {
@@ -81,13 +87,13 @@ export class Workbench extends EventTarget {
     this.revFloor = 0;
     this.auxToken++;
     this.resumeView = resumeView;
-    this.restoreData = null;
     Object.assign(this.s, {
       job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
       importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], cursor:0, features:[],
       timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0}, toolPosition:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
-      drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null, pickForOp:null,
+      drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null,
+      geometryPick:null, selectionActive:false, selectionMode:'Faces',
       addingFixture:false, setupSections:new Set(Array.isArray(resumeView?.setupSections) ? resumeView.setupSections : []),
       camera:'Iso', selectionFilterByStep:{paths:true}, selectedOnly:true, verifyPct:null, verifyProgressRev:null, layersByStep:initialLayers(),
       postOptions:{ programNumber:'O1001',fileName:'',split:'perSetup',options:{...defaultPostOptions} },
@@ -115,22 +121,25 @@ export class Workbench extends EventTarget {
     await this.sync();
   }
 
-  async open(input, saved, postOptions) {
+  async open(input, saved, postOptions, missingStep) {
     this.beginLoad();
     const epoch = this.epoch;
-    this.restoreData = saved;
     this.sample = typeof input === 'string' ? input : undefined;
     if (postOptions) Object.assign(this.s.postOptions,postOptions);
     try {
-      const created = await api.create(input,this.controller.signal);
+      const created = await api.create(input,this.controller.signal,saved);
       if (epoch !== this.epoch) return;
       this.jobId = created.jobId;
       this.revFloor = created.rev;
-      this.log(`Opened ${typeof input === 'string' ? input + ' sample' : input.name}`);
+      this.log(`Opened ${typeof input === 'string' ? input + ' sample' : input?.name || 'saved job'}`);
       this.listen(created.progress,epoch);
       await this.sync(epoch);
     } catch (error) {
       if (epoch !== this.epoch || error.name === 'AbortError') return;
+      if (error.status === 404 && !input && error.details?.file && missingStep) {
+        this.cancel();
+        return missingStep(error.details.file);
+      }
       this.failImport(error.message);
     }
   }
@@ -215,12 +224,6 @@ export class Workbench extends EventTarget {
         if (this.resumeView && !this.stream) this.listen(undefined,epoch);
         const planned = job.readiness?.state !== 'working' || this.s.phase.planning >= 100 ||
           this.s.phase.verifying != null || (allOps(job).length > 0 && allOps(job).every((op) => op.status !== 'planning'));
-        if (planned && this.restoreData) {
-          const state = this.restoreData;
-          this.restoreData = null;
-          this.enqueue('Restore job',(jobId) => api.restore(jobId,state), { after:() => this.finishLoad(), affectsGeometry:true });
-          return;
-        }
         if (planned) this.finishLoad();
         else { this.scheduleSync(); return; }
       }
@@ -267,8 +270,10 @@ export class Workbench extends EventTarget {
       if (this.s.verifyProgressRev !== job.rev) this.s.verifyPct = null;
     }
     this.s.job = job;
+    this.s.tools = job.toolLibrary ?? this.defaultTools;
     this.s.blocked = job.readiness?.state === 'blocked';
-    this.s.planning = allOps(job).some((op) => op.status === 'planning');
+    this.s.planning = job.planning ?? allOps(job).some((op) => op.status === 'planning');
+    if (job.history) Object.assign(this.s,{undoLabel:job.history.undo,redoLabel:job.history.redo});
     if (this.s.op && !allOps(job).some((op) => op.id === this.s.op)) this.s.op = allOps(job)[0]?.id || null;
     return true;
   }
@@ -305,11 +310,16 @@ export class Workbench extends EventTarget {
       }
       s.verification = result;
       s.verified = result.current === true && s.job.readiness?.state !== 'working';
-      if (s.verified) {
-        if (result.deviationMesh && this.deviationRev !== `${epoch}:${rev}`) {
-          this.deviationRev = `${epoch}:${rev}`;
-          this.dispatchEvent(new CustomEvent('mesh',{detail:{layer:'Deviation',bytes:api.deviation(result.deviationMesh),guard:() => this.epoch === epoch && s.job?.rev === rev && s.verified}}));
-        }
+      const key = `${epoch}:${rev}`;
+      if (s.verified && result.deviationMesh && this.deviationRev !== key && this.deviationPending !== key) {
+        this.deviationPending = key;
+        // Re-verification can hide the mesh temporarily. Its revision and geometry are unchanged.
+        const guard = () => this.epoch === epoch && s.job?.rev === rev && this.revFloor <= rev;
+        this.dispatchEvent(new CustomEvent('mesh',{detail:{
+          layer:'Deviation',bytes:api.deviation(result.deviationMesh),guard,
+          applied:() => { if (guard()) this.deviationRev = key; },
+          settled:() => { if (this.deviationPending === key) this.deviationPending = null; },
+        }}));
       }
       this.emit('verification');
     });
@@ -385,21 +395,33 @@ export class Workbench extends EventTarget {
     void this.drain();
   }
 
+  stockPreview() {
+    return this.queue.reduce((job, entry) => entry.previewStock ? entry.previewStock(job) : job,this.s.job);
+  }
+
   async drain() {
     if (this.editing || this.s.offline || !this.queue.length) return;
     const epoch = this.epoch;
     this.editing = true;
     while (this.queue.length && epoch === this.epoch) {
       const entry = this.queue[0];
+      let submitting = false;
       try {
-        if (this.s.job?.rev < this.revFloor) {
+        if (entry.waitForPlan || this.s.job?.rev < this.revFloor) {
           const latest = await api.job(this.jobId);
           if (epoch !== this.epoch) return;
           if (!this.apply(latest)) break;
+          if (this.s.planning) break;
+          entry.waitForPlan = false;
+        }
+        if (entry.uncertainRev != null && entry.uncertainRev !== this.s.job?.rev) {
+          throw new Error(`Could not confirm “${entry.label}” after reconnecting. Check the current job before repeating the edit.`);
         }
         entry.priorRev = this.s.job?.rev;
         api.setRevision(this.jobId,entry.priorRev);
+        submitting = true;
         const result = await entry.execute(this.jobId,this.s.job);
+        submitting = false;
         if (epoch !== this.epoch) return;
         this.queue.shift();
         entry.settled?.();
@@ -407,35 +429,44 @@ export class Workbench extends EventTarget {
         const next = result?.job && result.job.rev >= this.revFloor ? result.job : await api.job(this.jobId);
         if (epoch !== this.epoch) return;
         this.apply(next);
-        if (entry.history !== false && (result?.rev == null || result.rev !== entry.priorRev)) {
+        if (!next.history && entry.history !== false && (result?.rev == null || result.rev !== entry.priorRev)) {
           this.undo.push(entry.label);
           this.redo.length = 0;
           this.historyLabels();
         }
         entry.after?.(result,next);
         this.log(entry.label);
+        if (this.queue.length) this.emit('plan');
       } catch (error) {
         if (epoch !== this.epoch) return;
-        if (error.status === 0) { this.connectionIssue(error); break; }
+        if (error.status === 0) {
+          if (submitting && entry.history !== false) entry.uncertainRev = entry.priorRev;
+          this.connectionIssue(error);
+          break;
+        }
+        if (error.status === 425 || (entry.uncertainRev == null && entry.retryConflict !== false && error.status === 409 && Number.isInteger(error.details?.rev))) {
+          entry.waitForPlan = true;
+          break;
+        }
         if (this.queue[0] === entry) {
           this.queue.shift();
           entry.settled?.();
         }
         if (this.s.loading) { this.failImport(error.message); return; }
         this.report(error);
+        entry.failed?.(error);
       }
     }
     if (epoch !== this.epoch) return;
     this.editing = false;
     this.s.pending = this.queue.length > 0;
-    this.s.planning = allOps(this.s.job).some((op) => op.status === 'planning');
+    this.s.planning = this.s.job?.planning ?? allOps(this.s.job).some((op) => op.status === 'planning');
     this.emit();
-    if (!this.s.offline) {
-      await this.sync(epoch);
-      if (this.queue.length && epoch === this.epoch && !this.s.offline) {
-        clearTimeout(this.queueTimer);
-        this.queueTimer = setTimeout(() => { if (epoch === this.epoch) void this.drain(); },250);
-      }
+    if (this.s.offline) return;
+    if (!this.queue.length) await this.sync(epoch);
+    else {
+      clearTimeout(this.queueTimer);
+      this.queueTimer = setTimeout(() => { if (epoch === this.epoch) void this.drain(); },250);
     }
   }
 
@@ -446,15 +477,20 @@ export class Workbench extends EventTarget {
 
   history(action) {
     if (this.s.pending || !this.s.job) return;
-    this.enqueue(action === 'undo' ? 'Undo' : 'Redo',(id) => api.history(id,action),{
-      history:false,
+    if (this.s.job.history && !this.s.job.history[action]) return;
+    const rev = this.s.job.rev;
+    this.enqueue(action === 'undo' ? 'Undo' : 'Redo',(id,job) => {
+      if (job.rev !== rev) throw new Error('The job changed. Check the current Undo and Redo actions.');
+      return api.history(id,action);
+    },{
+      history:false, retryConflict:false,
       after:(result) => {
         const from = action === 'undo' ? this.undo : this.redo;
         const to = action === 'undo' ? this.redo : this.undo;
         const label = from.pop() || result?.label;
         if (label) to.push(label);
         this.s.materialChange = null;
-        this.historyLabels();
+        if (!result?.job?.history) this.historyLabels();
       },
     });
   }
@@ -501,7 +537,7 @@ export class Workbench extends EventTarget {
   invalidatePost() {
     clearTimeout(this.postTimer);
     this.postToken++;
-    Object.assign(this.s,{postResult:null,postFiles:[],postError:null,postBusy:false,postConfirmation:null,ackChecks:new Set()});
+    Object.assign(this.s,{postResult:null,postFiles:[],postError:null,postBusy:false,postConfirmation:null,postSheet:null,ackChecks:new Set()});
   }
 
   maybePost() {
@@ -541,6 +577,11 @@ export class Workbench extends EventTarget {
         s.postFiles = files;
         s.fileIndex = Math.min(s.fileIndex,Math.max(0,files.length-1));
         this.log(`Posted ${files.length} program file${files.length === 1 ? '' : 's'}`);
+        if (result.postKey) void api.sheetData(this.jobId,result.postKey).then((sheet) => {
+          if (current()) { s.postSheet = sheet; this.emit('summary'); }
+        }).catch((error) => {
+          if (current()) { s.postSheet = {error:error.message}; this.emit('summary'); }
+        });
         void api.summary(this.jobId).then((summary) => {
           if (current()) {
             s.summary = summary;
