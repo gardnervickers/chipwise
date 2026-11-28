@@ -123,7 +123,7 @@ pub struct SetupProgram {
     pub motions: Vec<Motion>,
     pub operations: Vec<OperationRange>,
     #[serde(skip)]
-    pub(crate) finish_entries: Vec<finish_entry::OperationRange>,
+    pub(crate) entry_ranges: Vec<finish_entry::OperationRange>,
     #[serde(skip)]
     pub program: Program,
     #[serde(skip)]

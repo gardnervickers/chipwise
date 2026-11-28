@@ -105,6 +105,14 @@
       {
         "path": "patches/camlib-tool-change-approach.patch",
         "sha256": "072a947066481afb04f13108fd393f64ca0bed7fe804904442f869e9f887564d"
+      },
+      {
+        "path": "patches/camlib-bounded-machining-ramps.patch",
+        "sha256": "33bcacde092bc0f351866a82d8efde12f49748dcfa18fc4d67a8206e0eafebac"
+      },
+      {
+        "path": "patches/camlib-checked-profile-entries.patch",
+        "sha256": "d70d2c540cc53b5f643a5b2190a316df44ed136b3ffbe105f57fb61763753577"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

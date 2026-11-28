@@ -237,6 +237,48 @@ struct TapLoad {
 }
 
 impl CutData {
+    pub(crate) fn roughing_route_feed(&self, op: &Value) -> Option<(f64, f64)> {
+        let (request, base, _) = self.model.as_ref()?;
+        let rpm = op["spindle_rpm"].as_f64()?;
+        let cutting_feed = op["feed_mm_min"].as_f64()?;
+        let plunge_feed = op["plunge_mm_min"].as_f64()?;
+        let stepdown = op["stepdown_mm"].as_f64()?;
+        let axial_guard = 4. * op["tolerance_mm"].as_f64()?;
+        let remaining_depth = op["top_z_mm"].as_f64()? - op["floor_z_mm"].as_f64()?;
+        let diameter = request.profiles.tool.diameter_mm;
+        let axial_limit = remaining_depth.min(request.constraints.doc_mm.maximum);
+        let check_deflection = long_roughing(&request.profiles.tool, "roughing");
+        // The route may open a full slot. Use the slotting model at the
+        // programmed speed, and have native stock verification enforce the
+        // resulting axial limit at each horizontal route chord.
+        for doc in [axial_limit, (stepdown + axial_guard).min(axial_limit)] {
+            let evaluate = |feed| cut_at_feed(request, base, doc, diameter, rpm, feed);
+            let allowed = |cut: &CutResult| cut.valid && !exceeds_load(cut, check_deflection);
+            let nominal = evaluate(cutting_feed);
+            if allowed(&nominal) {
+                return Some((cutting_feed, doc));
+            }
+            let mut lower =
+                cutting_feed * request.constraints.chipload_mm.minimum / nominal.chipload_mm;
+            let mut upper = cutting_feed;
+            if !lower.is_finite() || lower >= upper || !allowed(&evaluate(lower)) {
+                continue;
+            }
+            for _ in 0..24 {
+                let feed = (lower + upper) / 2.;
+                if allowed(&evaluate(feed)) {
+                    lower = feed;
+                } else {
+                    upper = feed;
+                }
+            }
+            if lower > plunge_feed {
+                return Some((lower, doc));
+            }
+        }
+        None
+    }
+
     /// Resolve effective readouts from the accepted feed and engagement overrides.
     pub fn readouts(
         &self,

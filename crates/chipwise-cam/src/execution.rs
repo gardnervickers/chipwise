@@ -102,7 +102,7 @@ pub(crate) fn run(
     let mut events = Vec::new();
     let mut motions = Vec::new();
     let mut operations: Vec<OperationRange> = Vec::new();
-    let mut finish_entries = Vec::new();
+    let mut entry_ranges = Vec::new();
     let mut outcomes = Vec::new();
     let mut cutting_operations = Vec::new();
     let mut tab_previews = BTreeMap::new();
@@ -269,6 +269,7 @@ pub(crate) fn run(
             Ok(()) => {
                 if let Operation::Roughing(roughing) = operation
                     && !attempt.uncertain
+                    && (!attempt.entry_omitted || !attempt.timeline.is_empty())
                 {
                     verified_rough_floor = Some(roughing.floor_z_mm);
                 }
@@ -307,17 +308,17 @@ pub(crate) fn run(
                 for motion in &mut attempt.motions {
                     motion.operation = op_id.into();
                 }
-                if let Some(tool) = manifest.tools.iter().find(|tool| tool.id == operation.tool())
-                    && let Some(entry) = crate::finish_entry::OperationRange::new(
+                if let Some(tool) = manifest.tools.iter().find(|tool| tool.id == operation.tool()) {
+                    let entry = crate::finish_entry::OperationRange::new(
                         operation,
+                        source,
                         motions.len()..motions.len() + attempt.motions.len(),
                         tool.cutter.diameter_mm,
-                    )
-                {
+                    );
                     attempt.problems.extend(
                         entry.stock_problems(&attempt.motions, manifest.sweep.tolerance_mm),
                     );
-                    finish_entries.push(entry);
+                    entry_ranges.push(entry);
                 }
                 if attempt.entry_omitted
                     && let Some(note) = &attempt.entry_note
@@ -531,7 +532,7 @@ pub(crate) fn run(
         work_offset,
         motions,
         operations: operations.clone(),
-        finish_entries,
+        entry_ranges,
         posted: None,
         program: Program {
             initial_position_mm: initial_position,
@@ -579,6 +580,7 @@ struct Attempt {
     uncertain: bool,
     entry_note: Option<String>,
     entry_omitted: bool,
+    verified_entry_point: Option<[f64; 3]>,
     tab_preview: Vec<[f64; 2]>,
 }
 
@@ -702,11 +704,31 @@ impl Attempt {
             self.events.extend(operation_plan.take_events());
         }
         operation_plan.finish_report(cancel)?;
-        let omitted = match operation_plan.report() {
-            camlib::operation::OperationReport::Trace(report) => report.skipped_entries,
-            camlib::operation::OperationReport::Parallel(report) => report.skipped_entries,
-            camlib::operation::OperationReport::Waterline(report) => report.skipped_entries,
-            camlib::operation::OperationReport::Contour(report) => {
+        use camlib::operation::OperationReport;
+        let (omitted, omitted_point) = match operation_plan.report() {
+            OperationReport::Roughing(report) => {
+                let layers = || report.layers.iter().map(|layer| &layer.clearing);
+                let count = layers()
+                    .filter_map(|layer| layer["skipped_entries"].as_u64())
+                    .map(|count| count as usize)
+                    .sum();
+                let point = layers().find_map(|layer| {
+                    serde_json::from_value(layer["skipped_entry_points_mm"][0].clone()).ok()
+                });
+                (count, point)
+            }
+            OperationReport::Adaptive(report) => (
+                report.skipped_entries,
+                report.skipped_entry_points_mm.first().copied(),
+            ),
+            OperationReport::Pocket(report) => (
+                report.skipped_entries,
+                report.skipped_entry_points_mm.first().copied(),
+            ),
+            OperationReport::Trace(report) => (report.skipped_entries, None),
+            OperationReport::Parallel(report) => (report.skipped_entries, None),
+            OperationReport::Waterline(report) => (report.skipped_entries, None),
+            OperationReport::Contour(report) => {
                 self.tab_preview.clone_from(&report.tab_centers_mm);
                 if report.open_paths > 0 {
                     let omitted = if report.omitted_open_paths > 0 {
@@ -722,14 +744,26 @@ impl Attempt {
                         report.open_paths,
                     ));
                 }
-                report.skipped_entries
+                (report.skipped_entries, None)
             }
-            _ => 0,
+            _ => (0, None),
         };
         if omitted > 0 {
             self.entry_omitted = true;
+            let location = omitted_point.map_or_else(String::new, |[x, y, z]| {
+                format!(" First skipped entry near X{x:.3} Y{y:.3} Z{z:.3} mm.")
+            });
             self.entry_note = Some(format!(
-                "Skipped {omitted} finish paths with no clear plunge or checked ramp. Clear an entry area first or review the remaining stock for a follow-up operation."
+                "Skipped {omitted} paths with no clear plunge or checked ramp.{location} Clear an entry area first or review the remaining stock for a follow-up operation."
+            ));
+        }
+        if let Some([x, y, z]) = self.verified_entry_point {
+            let note = format!(
+                "Stock simulation verified open vertical approaches at cutting feed. The first ends at X{x:.3} Y{y:.3} Z{z:.3} mm."
+            );
+            self.entry_note = Some(self.entry_note.take().map_or_else(
+                || note.clone(),
+                |previous| format!("{previous} {note}"),
             ));
         }
         self.events.extend(operation_plan.suffix_events());
@@ -852,6 +886,18 @@ impl Attempt {
                 .decode(&raw, producer.completed(), Some(&motion))?
                 .check;
             let status = check.motion_status();
+            if motion.kind == MoveKind::Rapid
+                && motion.feed_mm_min.is_some()
+                && let Curve::Line { start, end } = motion.curve
+                && start[..2] == end[..2]
+                && end[2] < start[2]
+                && end[2] < producer.stock()?.spec().max_mm[2]
+                && matches!(&check, Check::Motion { stock_contact: Some(report), .. }
+                    if report.status == Status::Clear)
+                && self.verified_entry_point.is_none()
+            {
+                self.verified_entry_point = Some(end);
+            }
             if !matches!(status, None | Some(Status::Clear)) {
                 self.add_findings(check, &motion);
             }

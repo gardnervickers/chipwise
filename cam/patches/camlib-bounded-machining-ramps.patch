@@ -1,0 +1,1535 @@
+diff --git a/src/entry.rs b/src/entry.rs
+--- a/src/entry.rs
++++ b/src/entry.rs
+@@ -18,6 +18,7 @@
+ /// Tours longer than this are compacted (duplicate guide edges removed) to
+ /// keep entry search efficient. A performance threshold, not a limit.
+ pub(crate) const COMPACT_TOURS_ABOVE: usize = 8192;
++pub(crate) const MAX_ENTRY_RAMP_STROKES: usize = 24;
+ fn angle_default() -> f64 {
+     PI / 60.
+ }
+@@ -100,17 +101,36 @@
+         }
+         radii
+     }
++    fn gradient(&self) -> f64 {
++        self.angle_rad.min(angle_default()).tan() * (1. - 128. * f64::EPSILON)
++    }
++
++    fn stroke_count(&self, length: f64, depth: f64) -> f64 {
++        (depth / (length * self.gradient())).ceil().max(1.)
++    }
++
+     pub(crate) fn turns(&self, h: f64, depth: f64) -> Result<usize, String> {
+-        let advance = TAU * h * self.angle_rad.tan() * (1. - 128. * f64::EPSILON);
+-        let count = (depth / advance).ceil().max(1.);
+-        if !count.is_finite() || count > 1000. {
+-            return Err(
+-                "helical entry exceeds 1000-turn bound; increase radius/angle or reduce depth"
+-                    .into(),
+-            );
++        let count = self.stroke_count(TAU * h, depth);
++        if !count.is_finite() || count > MAX_ENTRY_RAMP_STROKES as f64 {
++            return Err(format!(
++                "Helical entry needs more than {MAX_ENTRY_RAMP_STROKES} turns. Use a larger ramp radius, reduce entry depth, or clear a starting pocket first."
++            ));
+         }
+         Ok(count as usize)
+     }
++
++    pub(crate) fn linear_strokes(&self, length: f64, depth: f64, diameter: f64) -> Option<usize> {
++        if length < diameter {
++            return None;
++        }
++        if depth <= 0. {
++            return Some(0);
++        }
++        // The second traversal returns to the admitted graph attachment.
++        let pairs = self.stroke_count(2. * length, depth);
++        (pairs <= (MAX_ENTRY_RAMP_STROKES / 2) as f64).then(|| 2 * pairs as usize)
++    }
++
+     pub(crate) fn curves(
+         &self,
+         center: Point,
+@@ -120,7 +140,11 @@
+         clockwise: bool,
+         opposite: bool,
+     ) -> Result<Vec<Curve>, String> {
+-        let turns = self.turns(h, top - bottom)?;
++        let turns = if top > bottom {
++            self.turns(h, top - bottom)?
++        } else {
++            0
++        };
+         let start = [center[0] + if opposite { -h } else { h }, center[1], top];
+         let end = [start[0], start[1], bottom];
+         let sweep = if self.clockwise.unwrap_or(clockwise) {
+@@ -171,6 +195,7 @@
+     pub max_turns: usize,
+     pub stock_edge: bool,
+     pub ramp_end: Option<Point>,
++    pub skipped: bool,
+ }
+ pub(crate) struct EntryFit {
+     pub locations: Vec<EntryLocation>,
+@@ -230,6 +255,7 @@
+     pub starting_work: usize,
+     pub policy: EntryPolicy,
+     pub allow_roughing_ramp: bool,
++    pub allow_skipped_entries: bool,
+ }
+ pub(crate) fn fit_entries(
+     pocket: &PocketPlan,
+@@ -246,6 +272,7 @@
+         starting_work,
+         policy,
+         allow_roughing_ramp,
++        allow_skipped_entries,
+     } = options;
+     let mut chosen = vec![None; tours.len()];
+     let mut work = starting_work;
+@@ -280,18 +307,46 @@
+         EntryPolicy::StockEdge => &[true],
+         EntryPolicy::StockEdgeOrHelix => &[true, false],
+     };
++    let tolerance = pocket.operation_tolerance();
++    // A complete orbit is one downward stroke. Keep a small XY reserve so
++    // the compensated radius still meets the diameter limit after posting.
++    let min_ramp_orbit = ((2. * cutter + 2. * tolerance) / TAU).max(65. * tolerance);
+     for &stock_edge in stages {
+-        for radius in h.radii(cutter, preferred_cap, minimum) {
++        let mut radii = h.radii(
++            cutter,
++            preferred_cap,
++            if stock_edge {
++                minimum
++            } else {
++                minimum.max(min_ramp_orbit)
++            },
++        );
++        if !stock_edge {
++            if h.radius_mm.is_none()
++                && radii
++                    .iter()
++                    .all(|&radius| h.turns(radius, max_depth).is_err())
++                && preferred_cap >= min_ramp_orbit
++                && radii.iter().all(|&radius| radius != preferred_cap)
++            {
++                radii.insert(0, preferred_cap);
++            }
++            radii.retain(|&radius| radius >= min_ramp_orbit);
++            radii.sort_by_key(|&radius| h.turns(radius, max_depth).is_err());
++        }
++        for radius in radii {
+             if chosen.iter().all(Option::is_some) {
+                 break;
+             }
+-            if radius <= 64. * pocket.operation_tolerance() {
++            if radius <= 64. * tolerance {
+                 return Err("automatic helical radius is below numerical resolution".into());
+             }
+             let max_turns = if stock_edge {
+                 0
+             } else {
+-                h.turns(radius, max_depth)?
++                // Later descents can start in previously cleared stock. The
++                // actual entry is checked against this budget before emitting.
++                h.turns(radius, max_depth).unwrap_or(MAX_ENTRY_RAMP_STROKES)
+             };
+             let swept_radius = cutter + radius.max(minimum);
+             let mut candidates = pocket.entry_centers(swept_radius, cancel)?;
+@@ -368,7 +423,10 @@
+                             continue;
+                         }
+                         if pocket.link_geometry_fits_with_hint(
+-                            center, node, cutter + minimum, &mut blocking_edge,
++                            center,
++                            node,
++                            cutter + minimum,
++                            &mut blocking_edge,
+                         ) {
+                             chosen[component] = Some(EntryLocation {
+                                 center,
+@@ -377,6 +435,7 @@
+                                 max_turns,
+                                 stock_edge,
+                                 ramp_end: None,
++                                skipped: false,
+                             });
+                             break 'candidate;
+                         }
+@@ -400,7 +459,7 @@
+                 }
+                 let length = dist(guide.stroke.a, guide.stroke.b);
+                 if guide.stroke.arc.is_none()
+-                    && length > 64. * pocket.operation_tolerance()
++                    && length >= 2. * cutter + 2. * tolerance
+                     && longest.is_none_or(|(previous, _)| length > previous)
+                 {
+                     longest = Some((length, attachment));
+@@ -415,6 +474,7 @@
+                     max_turns: 0,
+                     stock_edge: false,
+                     ramp_end: Some(stroke.b),
++                    skipped: false,
+                 });
+             }
+         }
+@@ -423,10 +483,21 @@
+         .into_iter()
+         .zip(tours)
+         .map(|(location, tour)| {
++            if location.is_none() && allow_skipped_entries && policy == EntryPolicy::StockEdgeOrHelix {
++                return Ok(EntryLocation {
++                    center: tour[0].stroke.a,
++                    radius: 0.,
++                    attachment: 0,
++                    max_turns: 0,
++                    stock_edge: false,
++                    ramp_end: None,
++                    skipped: true,
++                });
++            }
+             location.ok_or_else(|| {
+                 let [x, y] = tour[0].stroke.a;
+                 let z = pocket.report().target_z_mm;
+-                format!("No clear entry near X{x:.3} Y{y:.3} at Z{z:.3}. Use a smaller cutter or ramp radius, or clear a starting pocket first.")
++                format!("No clear entry near X{x:.3} Y{y:.3} at Z{z:.3} can fit a ramp stroke of at least one tool diameter. Use a smaller cutter, reduce entry depth, or clear a starting pocket first.")
+             })
+         })
+         .collect::<Result<_, _>>()?;
+@@ -599,13 +670,14 @@
+         work: &mut usize,
+         cancel: &impl CancelSignal,
+     ) -> Result<RouteTree, String> {
+-        self.shortest_tree(from, None, work, cancel)
++        self.shortest_tree(from, None, work, |_, length| length, cancel)
+     }
+     fn shortest_tree(
+         &self,
+         from: Point,
+         to: Option<Point>,
+         work: &mut usize,
++        move_cost: impl Fn(Stroke, f64) -> f64,
+         cancel: &impl CancelSignal,
+     ) -> Result<RouteTree, String> {
+         let &(component, start) = self
+@@ -645,7 +717,7 @@
+             }
+             for &(next, stroke, length, group) in &w.adjacent[node] {
+                 *work = work.checked_add(1).ok_or("entry route work overflow")?;
+-                let cost = cost + length;
++                let cost = cost + move_cost(stroke, length);
+                 if cost < distances[next] {
+                     distances[next] = cost;
+                     previous[next] = Some((node, stroke, group));
+@@ -665,9 +737,10 @@
+         from: Point,
+         to: Point,
+         z: f64,
++        move_cost: impl Fn(Stroke, f64) -> f64,
+         cancel: &impl CancelSignal,
+     ) -> Result<Vec<Curve>, String> {
+-        let tree = self.shortest_tree(from, Some(to), &mut 0, cancel)?;
++        let tree = self.shortest_tree(from, Some(to), &mut 0, move_cost, cancel)?;
+         let &(_, mut b) = self
+             .points
+             .get(&point_key(to))
+@@ -809,12 +882,13 @@
+                 max_turns: 1,
+                 stock_edge: false,
+                 ramp_end: None,
++                skipped: false,
+             }],
+             work,
+         };
+         let entries = PocketEntries::new(tours, fit, 1e-5).unwrap();
+         let route = entries
+-            .route([2., 0.], [-1., PI.sin()], 3., &|| false)
++            .route([2., 0.], [-1., PI.sin()], 3., |_, length| length, &|| false)
+             .unwrap();
+         assert_eq!(route.first().unwrap().start(), [2., 0., 3.]);
+         assert_eq!(route.last().unwrap().end(), [-1., PI.sin(), 3.]);
+diff --git a/src/pocket.rs b/src/pocket.rs
+--- a/src/pocket.rs
++++ b/src/pocket.rs
+@@ -18,10 +18,23 @@
+ pub use routing::{RasterRouting, RoutingReport};
+ use serde::{Deserialize, Serialize};
+ use std::{
+-    collections::VecDeque,
++    collections::{HashMap, VecDeque},
+     f64::consts::{FRAC_PI_2, PI, TAU},
+     sync::Arc,
+ };
++
++type EntryLineKey = [[u64; 2]; 2];
++type CommittedFlatLines = Arc<HashMap<(u64, EntryLineKey), f64>>;
++
++fn entry_line_key(curve: &Curve) -> Option<(EntryLineKey, f64)> {
++    let Curve::Line { start, end } = *curve else { return None };
++    if start[2] != end[2] || start[..2] == end[..2] {
++        return None;
++    }
++    let mut ends = [[start[0], start[1]], [end[0], end[1]]].map(crate::entry::point_key);
++    ends.sort_unstable();
++    Some((ends, start[2]))
++}
+ 
+ #[derive(Clone, Copy)]
+ enum GuideMode {
+@@ -421,11 +434,19 @@
+     pub helical_entries: usize,
+     pub entry_turns: usize,
+     pub entry_navigation_moves: usize,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub entry_route_feed_mm_min: Option<f64>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub entry_route_max_axial_mm: Option<f64>,
+     #[serde(skip_serializing_if = "air_entry::none")]
+     pub cleared_entry_descents: usize,
+     pub entry_geometry_work: usize,
+     pub entry_radii_mm: Vec<f64>,
+     pub max_entry_turns_per_descent: usize,
++    #[serde(skip_serializing_if = "air_entry::none")]
++    pub skipped_entries: usize,
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    pub skipped_entry_points_mm: Vec<Vec3>,
+     pub depth_passes: usize,
+     pub target_z_mm: f64,
+     pub xy_strokes: usize,
+@@ -973,6 +994,7 @@
+         Option<(
+             crate::engagement::EngagementScene,
+             crate::stock::ClearanceCursor,
++            CommittedFlatLines,
+         )>,
+     >,
+ >;
+@@ -1012,6 +1034,10 @@
+     /// End of the previous entry helix turn; a helix starting there continues
+     /// the same descent rather than beginning a new helical entry.
+     entry_helix_end: Option<crate::motion::Vec3>,
++    /// Exact horizontal sweeps certified by matching complete stock receipts
++    /// in this pocket layer, keyed independently of travel direction.
++    committed_entry_lines: HashMap<EntryLineKey, f64>,
++    incoming_entry_lines: CommittedFlatLines,
+     stock_top: Option<StockTop>,
+ }
+ 
+@@ -1033,6 +1059,10 @@
+             plan.expected_stock_generation = Some(stock.generation());
+         }
+         Ok(plan)
++    }
++    pub(crate) fn set_entry_route_feed(&mut self, feed: Option<(f64, f64)>) {
++        self.report.entry_route_feed_mm_min = feed.map(|(feed, _)| feed);
++        self.report.entry_route_max_axial_mm = feed.map(|(_, axial)| axial);
+     }
+     pub(crate) fn enable_empty_cuts(&mut self) {
+         self.report.empty_cuts = Some(Default::default());
+@@ -1126,7 +1156,7 @@
+         // Limits restrict the region itself: the planner then routes around
+         // avoid areas and stays inside the containment.
+         let mut op = op;
+-        if let Some(limits) = op.limits.take().filter(|l| !l.is_empty()) {
++        if let Some(limits) = op.limits.as_ref().filter(|l| !l.is_empty()) {
+             op.region = limits.restrict_region(&op.region, op.floor_z_mm, op.tolerance_mm)?;
+         }
+         stock.grid()?;
+@@ -1357,10 +1387,14 @@
+             helical_entries: 0,
+             entry_turns: 0,
+             entry_navigation_moves: 0,
++            entry_route_feed_mm_min: None,
++            entry_route_max_axial_mm: None,
+             cleared_entry_descents: 0,
+             entry_geometry_work: 0,
+             entry_radii_mm: vec![],
+             max_entry_turns_per_descent: 0,
++            skipped_entries: 0,
++            skipped_entry_points_mm: Vec::new(),
+             rest_tolerance_mm: op.rest_tolerance_mm,
+             rest_candidates: 0,
+             rest_skipped_strokes: 0,
+@@ -1416,6 +1450,8 @@
+             rest_stock_identity: None,
+             rest_pending: None,
+             entry_helix_end: None,
++            committed_entry_lines: HashMap::new(),
++            incoming_entry_lines: CommittedFlatLines::default(),
+             operation: op,
+             source,
+             source_owner: Arc::new(()),
+@@ -1464,7 +1500,7 @@
+             result.report.entry_radii_mm = entries
+                 .locations
+                 .iter()
+-                .filter(|entry| entry.ramp_end.is_none())
++                .filter(|entry| !entry.skipped && entry.ramp_end.is_none())
+                 .map(|entry| entry.radius)
+                 .collect();
+             result.report.max_entry_turns_per_descent = entries
+@@ -1473,6 +1509,11 @@
+                 .map(|e| e.max_turns)
+                 .max()
+                 .unwrap_or(0);
++            result.report.skipped_entry_points_mm = entries.locations.iter()
++                .filter(|entry| entry.skipped)
++                .map(|entry| [entry.center[0], entry.center[1], result.report.target_z_mm])
++                .collect();
++            result.report.skipped_entries = result.report.skipped_entry_points_mm.len();
+             result.entries = Some(entries);
+         }
+         if matches!(mode, GuideMode::Offset { .. }) {
+@@ -1637,14 +1678,78 @@
+                 cutter_radius: self.radius,
+                 minimum_orbit: 0.,
+                 preferred_cap: self.radius,
+-                max_depth: self.operation.top_z_mm - self.report.target_z_mm,
++                max_depth: (self.operation.top_z_mm - self.report.target_z_mm).min(self.operation.stepdown_mm),
+                 starting_work: graph.work,
+                 policy: self.operation.entry.as_ref().unwrap().policy(),
+                 allow_roughing_ramp: self.material_domain.is_some(),
++                allow_skipped_entries: self.material_domain.is_some(),
+             },
+             cancel,
+         )?;
+         PocketEntries::new(graph.tours, fit, self.operation.tolerance_mm)
++    }
++    fn previously_swept_entry_line(&self, curve: &Curve, height: f64) -> bool {
++        entry_line_key(curve).is_some_and(|(key, _)| {
++            self.committed_entry_lines.get(&key).is_some_and(|&depth| depth <= height)
++                || self.incoming_entry_lines.get(&(self.radius.to_bits(), key))
++                    .is_some_and(|&depth| depth <= height)
++        })
++    }
++    fn verified_entry_route_feed(
++        &self,
++        curve: &Curve,
++        stock: Option<&Stock>,
++        cancel: &impl CancelSignal,
++    ) -> Result<Option<f64>, String> {
++        let (Some(feed), Some(axial), Some(stock)) = (
++            self.report.entry_route_feed_mm_min,
++            self.report.entry_route_max_axial_mm,
++            stock,
++        ) else {
++            return Ok(None);
++        };
++        // Probe the entire cutter footprint at the top of the maximum
++        // modeled axial engagement. A stock upper bound at or below this
++        // height establishes the modeled depth for this whole route move.
++        let height = curve.start()[2] + axial;
++        if height >= stock.spec().max_mm[2]
++            || self.previously_swept_entry_line(curve, height)
++        {
++            return Ok(Some(feed));
++        }
++        let raised = |mut point: Vec3| {
++            point[2] = height;
++            point
++        };
++        let curve = match *curve {
++            Curve::Line { start, end } => Curve::Line {
++                start: raised(start),
++                end: raised(end),
++            },
++            Curve::Arc { start, end, center, plane: Plane::Xy, sweep_rad } => Curve::Arc {
++                start: raised(start),
++                end: raised(end),
++                center: raised(center),
++                plane: Plane::Xy,
++                sweep_rad,
++            },
++            _ => return Ok(None),
++        };
++        let probe = Motion {
++            id: self.next_id,
++            operation: self.operation.id.clone(),
++            tool: self.operation.tool.clone(),
++            kind: MoveKind::Link,
++            curve,
++            feed_mm_min: Some(feed),
++        };
++        let mut work = 100_000;
++        let above = stock.may_remove_material(
++            &probe, self.radius, 0., self.operation.tolerance_mm, &mut work, cancel,
++        )?;
++        let measured_by_receipts = above && matches!(probe.curve, Curve::Line { .. })
++            && self.analytic_entry_line_clear(stock, probe.curve.start(), probe.curve.end(), false, cancel)?;
++        Ok((!above || measured_by_receipts).then_some(feed))
+     }
+     fn helical_moves(
+         &self,
+@@ -1652,7 +1757,7 @@
+         z: f64,
+         stock: Option<&Stock>,
+         cancel: &impl CancelSignal,
+-    ) -> Result<Vec<PendingMove>, String> {
++    ) -> Result<Option<Vec<PendingMove>>, String> {
+         #[cfg(feature = "profile-planning")]
+         let _profile = crate::planning_profile::span("pocket.route");
+         let entries = self
+@@ -1660,14 +1765,32 @@
+             .as_ref()
+             .ok_or("missing helical entry geometry")?;
+         let h = self.operation.entry.as_ref().unwrap().helix();
+-        let feed = Some(h.feed_mm_min.unwrap_or(self.operation.plunge_mm_min));
++        let entry_feed = h.feed_mm_min.unwrap_or(self.operation.plunge_mm_min);
++        let feed = Some(entry_feed);
++        // Preflight chooses guides geometrically. At emission, each edge's
++        // estimate credits exact committed stock certificates only.
++        let move_cost = |stroke: Stroke, length: f64| {
++            let curve = stroke.curve(z);
++            let rate = if self.previously_swept_entry_line(&curve, z) {
++                self.operation.feed_mm_min
++            } else if let Some((rated, axial)) = self.report.entry_route_feed_mm_min
++                .zip(self.report.entry_route_max_axial_mm)
++                && (self.previously_swept_entry_line(&curve, z + axial)
++                    || stock.is_some_and(|stock| stock.spec().max_mm[2] <= z + axial))
++            {
++                rated
++            } else {
++                entry_feed
++            };
++            length / rate
++        };
+         let component = entries.component(target)?;
+         let current = [self.position[0], self.position[1]];
+         let mut result = vec![];
+         if self.position[2] == z && entries.component(current).ok() == Some(component) {
+             result.extend(
+                 entries
+-                    .route(current, target, z, cancel)?
++                    .route(current, target, z, move_cost, cancel)?
+                     .into_iter()
+                     .map(|c| (c, MoveKind::Link, feed)),
+             );
+@@ -1676,9 +1799,23 @@
+             let c = entry.center;
+             let (entry_top, opposite) = if entry.stock_edge {
+                 (self.operation.top_z_mm, false)
++            } else if stock.is_none() && self.pass > 0 {
++                // The serialized path completed every previous pass at this
++                // same fitted entry. Stock-aware planning instead proves it
++                // even when its prior routes omitted already empty cuts.
++                (self.operation.top_z_mm - self.pass as f64 * self.operation.stepdown_mm, false)
+             } else {
+                 self.cleared_entry_start(c, entry.radius, z, stock, cancel)?
+             };
++            let depth = entry_top - z;
++            let over_limit = if let Some(end) = entry.ramp_end {
++                h.linear_strokes(norm(c, end), depth, 2. * self.radius).is_none()
++            } else {
++                !entry.stock_edge && depth > 0. && h.turns(entry.radius, depth).is_err()
++            };
++            if over_limit && self.material_domain.is_some() {
++                return Ok(None);
++            }
+             // Leave at feed to the feed height, rapid to the retract height,
+             // travel, then rapid down to the feed height. With default heights
+             // (feed = retract = clearance) the extra lines have zero length.
+@@ -1716,16 +1853,12 @@
+                 );
+                 if let Some(end) = entry.ramp_end {
+                     let depth = entry_top - z;
+-                    let advance = norm(c, end) * h.angle_rad.tan() * (1. - 128. * f64::EPSILON);
+-                    // Pairs of traversals end at the fitted graph attachment.
+-                    let pairs = (depth / (2. * advance)).ceil();
+-                    if !pairs.is_finite() || pairs > 500. {
++                    let Some(passes) = h.linear_strokes(norm(c, end), depth, 2. * self.radius) else {
+                         return Err(format!(
+                             "The linear ramp near X{:.3} Y{:.3} is too short to reach Z{z:.3}. Use a smaller cutter or clear a starting pocket first.",
+                             c[0], c[1]
+                         ));
+-                    }
+-                    let passes = 2 * pairs as usize;
++                    };
+                     let mut from = top;
+                     for pass in 1..=passes {
+                         let [x, y] = if pass % 2 == 0 { c } else { end };
+@@ -1735,7 +1868,7 @@
+                             entry_top - depth * pass as f64 / passes as f64
+                         };
+                         let to = [x, y, height];
+-                        entry_line(&mut result, from, to, MoveKind::Lead, feed);
++                        entry_line(&mut result, from, to, MoveKind::EntryRamp, feed);
+                         from = to;
+                     }
+                 } else {
+@@ -1749,7 +1882,14 @@
+                             opposite,
+                         )?
+                         .into_iter()
+-                        .map(|c| (c, MoveKind::Lead, feed)),
++                        .map(|c| {
++                            let kind = if matches!(c, Curve::Helix { .. }) {
++                                MoveKind::EntryRamp
++                            } else {
++                                MoveKind::Lead
++                            };
++                            (c, kind, feed)
++                        }),
+                     );
+                 }
+             }
+@@ -1760,18 +1900,24 @@
+             entry_line(&mut result, center, root3, MoveKind::Link, feed);
+             result.extend(
+                 entries
+-                    .route(root, target, z, cancel)?
++                    .route(root, target, z, move_cost, cancel)?
+                     .into_iter()
+                     .map(|c| (c, MoveKind::Link, feed)),
+             );
+         }
++        if self.material_domain.is_some()
++            && let Some(stock) = stock
++            && let Some(shorter) = self.shorten_entry_route(target, z, &result, stock, cancel)?
++        {
++            result = shorter;
++        }
+         for (curve, _, _) in &result {
+             if cancel.is_cancelled() {
+                 return Err("helical pocket route cancelled".into());
+             }
+             curve.prepare(self.operation.tolerance_mm)?;
+         }
+-        Ok(result)
++        Ok(Some(result))
+     }
+     pub fn report(&self) -> &PocketReport {
+         &self.report
+@@ -2203,6 +2349,10 @@
+         if !self.finished || !self.pending.is_empty() {
+             return Err("drain pocket motions before final report".into());
+         }
++        if self.report.skipped_entries > 0 {
++            // Geometry for skipped entries is not evidence of material removal.
++            self.report.geometric_residual_status = ResidualStatus::Unknown;
++        }
+         if self.report.geometric_residual_status != ResidualStatus::Pending {
+             return Ok(&self.report);
+         }
+@@ -2381,6 +2531,11 @@
+                 self.report.rest_through_generation = Some(stock.generation());
+             }
+         }
++        if self.material_domain.is_some() && self.rest_stock_identity.is_none() {
++            // Seed from the native stock lineage at layer entry. New moves
++            // within the layer are recorded by matching complete receipts.
++            self.incoming_entry_lines = self.incoming_flat_lines(stock, cancel)?;
++        }
+         if let Some(tool) = &self.rest_tool {
+             // Skipped pieces and queued links assume every preceding emitted
+             // move was fully committed to this stock with this cutter. A mere
+@@ -2395,6 +2550,17 @@
+                     });
+                     if !valid {
+                         return Err("commit the complete preceding rest motion with the matching cutter and stock before continuing".into());
++                    }
++                    if self.material_domain.is_some()
++                        && stock.departs_clear(&pending.tool, pending.curve.end())
++                        && let Some((key, depth)) = entry_line_key(&pending.curve)
++                    {
++                        const MAX_COMMITTED_ENTRY_LINES: usize = 32_768;
++                        if let Some(known) = self.committed_entry_lines.get_mut(&key) {
++                            *known = known.min(depth);
++                        } else if self.committed_entry_lines.len() < MAX_COMMITTED_ENTRY_LINES {
++                            self.committed_entry_lines.insert(key, depth);
++                        }
+                     }
+                 } else if stock.identity() != base {
+                     return Err("rest planning stock changed during an interrupted query".into());
+@@ -2493,6 +2659,13 @@
+                     - (self.pass + 1) as f64 * self.operation.stepdown_mm)
+                     .max(self.report.target_z_mm);
+                 let mut s = self.strokes[self.stroke];
++                if self.report.skipped_entries > 0
++                    && let Some(entries) = &self.entries
++                    && entries.locations[entries.component(s.a)?].skipped
++                {
++                    self.advance_stroke();
++                    continue;
++                }
+                 let mut next = self.stroke + 1;
+                 if let Some(proof) = &mut self.report.empty_cuts {
+                     let candidate = Motion {
+@@ -2622,38 +2795,16 @@
+                 if link {
+                     self.queue_line(self.position, start, MoveKind::Link);
+                 } else if self.entries.is_some() {
+-                    let mut moves = self.helical_moves(s.a, z, stock, cancel)?;
+-                    if let Some(proof) = &mut self.report.empty_cuts {
+-                        for (curve, kind, feed) in &mut moves {
+-                            if *kind != MoveKind::Link
+-                                || curve.start()[2] != curve.end()[2]
+-                                || feed.is_none_or(|f| f >= self.operation.feed_mm_min)
+-                            {
+-                                continue;
+-                            }
+-                            let candidate = Motion {
+-                                id: self.next_id,
+-                                operation: self.operation.id.clone(),
+-                                tool: self.operation.tool.clone(),
+-                                kind: MoveKind::Link,
+-                                curve: curve.clone(),
+-                                feed_mm_min: Some(self.operation.feed_mm_min),
+-                            };
+-                            if proof.may_link(
+-                                stock.ok_or("missing empty-route stock")?,
+-                                &candidate,
+-                                self.radius,
+-                                self.operation.tolerance_mm,
+-                                cancel,
+-                            )? {
+-                                // These graph edges are already source-admitted
+-                                // navigation. Empty travel uses the authored
+-                                // linking/cutting feed; actual entry stays at
+-                                // its independently authored entry feed.
+-                                *feed = None;
+-                            }
+-                        }
+-                    }
++                    let Some(moves) = self.helical_moves(s.a, z, stock, cancel)? else {
++                        let entries = self.entries.as_mut().ok_or("missing pocket entry geometry")?;
++                        let component = entries.component(s.a)?;
++                        entries.locations[component].skipped = true;
++                        let [x, y] = entries.locations[component].center;
++                        self.report.skipped_entry_points_mm.push([x, y, z]);
++                        self.report.skipped_entries += 1;
++                        self.advance_to(next);
++                        continue;
++                    };
+                     self.pending.extend(moves);
+                 } else {
+                     self.queue_relink(start);
+@@ -2662,10 +2813,46 @@
+                 self.advance_to(next);
+             }
+         }
+-        let Some((curve, kind, entry_feed)) = self.pending.pop_front() else {
++        let Some((curve, kind, mut entry_feed)) = self.pending.pop_front() else {
+             return Ok(None);
+         };
+         curve.prepare(self.operation.tolerance_mm)?;
++        if kind == MoveKind::Link
++            && curve.start()[2] == curve.end()[2]
++            && entry_feed.is_some_and(|feed| {
++                feed < self.operation.feed_mm_min || self.report.entry_route_feed_mm_min.is_some()
++            })
++        {
++            // The queued entry route is admitted against the source. Check
++            // stock only when emitting each horizontal segment, after the
++            // preceding ramp and route moves have committed.
++            let empty = if self.previously_swept_entry_line(&curve, curve.start()[2]) {
++                true
++            } else if let Some(proof) = &mut self.report.empty_cuts {
++                let candidate = Motion {
++                    id: self.next_id,
++                    operation: self.operation.id.clone(),
++                    tool: self.operation.tool.clone(),
++                    kind,
++                    curve: curve.clone(),
++                    feed_mm_min: Some(self.operation.feed_mm_min),
++                };
++                proof.may_link(
++                    stock.ok_or("missing committed route stock")?,
++                    &candidate,
++                    self.radius,
++                    self.operation.tolerance_mm,
++                    cancel,
++                )?
++            } else {
++                false
++            };
++            if empty {
++                entry_feed = None;
++            } else if let Some(feed) = self.verified_entry_route_feed(&curve, stock, cancel)? {
++                entry_feed = Some(feed);
++            }
++        }
+         let motion = Motion {
+             id: self.next_id,
+             operation: self.operation.id.clone(),
+diff --git a/src/pocket/air_entry.rs b/src/pocket/air_entry.rs
+--- a/src/pocket/air_entry.rs
++++ b/src/pocket/air_entry.rs
+@@ -12,7 +12,178 @@
+     pub(crate) fn share_entry_scene(&mut self, cache: &EntrySceneCache) {
+         self.entry_scene = cache.clone();
+     }
+-    pub(super) fn cleared_entry_start(
++    /// Replace an expensive admitted approach only when every shortcut move
++    /// is proven empty for the whole assembly against current committed stock.
++    pub(super) fn shorten_entry_route(
++        &self,
++        target: Point,
++        floor: f64,
++        route: &[PendingMove],
++        stock: &Stock,
++        cancel: &impl CancelSignal,
++    ) -> Result<Option<Vec<PendingMove>>, String> {
++        const MIN_LINKS_TO_SHORTEN: usize = 8;
++        const WAYPOINT_PROBE_LIMIT: usize = 24;
++        let horizontal_start = route.iter().position(|(curve, kind, feed)| {
++            *kind == MoveKind::Link
++                && feed.is_some_and(|feed| feed < self.operation.feed_mm_min)
++                && curve.start()[2] == floor
++                && curve.end()[2] == floor
++        });
++        let Some(start) = horizontal_start else {
++            return Ok(None);
++        };
++        if route.len() - start < MIN_LINKS_TO_SHORTEN {
++            return Ok(None);
++        }
++        let Some(tool) = &self.rest_tool else {
++            return Ok(None);
++        };
++        let prepared = tool.prepare()?;
++        let tolerance = self.operation.tolerance_mm;
++        let limits = self
++            .operation
++            .limits
++            .as_ref()
++            .filter(|limits| !limits.is_empty())
++            .map(|limits| crate::limits::PreparedLimits::new(limits, self.radius, tolerance))
++            .transpose()?;
++        let allowed = |curve: &Curve, cutting: bool| -> Result<bool, String> {
++            limits
++                .as_ref()
++                .map_or(Ok(true), |limits| limits.allows_curve(curve, cutting))
++        };
++        let clear = |from: Vec3, to: Vec3, check_containment: bool| -> Result<bool, String> {
++            if from == to {
++                return Ok(true);
++            }
++            let curve = Curve::Line {
++                start: from,
++                end: to,
++            };
++            if !allowed(&curve, check_containment)? {
++                return Ok(false);
++            }
++            let probe = Motion {
++                id: self.next_id,
++                operation: self.operation.id.clone(),
++                tool: self.operation.tool.clone(),
++                kind: MoveKind::Rapid,
++                curve,
++                feed_mm_min: None,
++            };
++            crate::stock_contact::entry_clear(stock, &prepared, &probe, tolerance, cancel)
++        };
++        let current = [self.position[0], self.position[1]];
++        let end = [target[0], target[1], floor];
++        if self.position[2] == floor
++            && self
++                .operation
++                .max_stay_down_mm
++                .is_none_or(|limit| norm(current, target) <= limit)
++            && self.link_geometry_fits(current, target)
++            && (clear(self.position, end, true)?
++                || (allowed(
++                    &Curve::Line {
++                        start: self.position,
++                        end,
++                    },
++                    true,
++                )? && self.analytic_entry_line_clear(
++                    stock,
++                    self.position,
++                    end,
++                    true,
++                    cancel,
++                )?))
++        {
++            let mut moves = Vec::new();
++            entry_line(&mut moves, self.position, end, MoveKind::Link, None);
++            return Ok(Some(moves));
++        }
++        let clearance = self.operation.clearance_z_mm.max(self.position[2]);
++        let lift = [self.position[0], self.position[1], clearance];
++        if clear(self.position, lift, false)? {
++            for i in (start + MIN_LINKS_TO_SHORTEN - 1..route.len())
++                .rev()
++                .take(WAYPOINT_PROBE_LIMIT)
++            {
++                let waypoint = route[i].0.end();
++                let above = [waypoint[0], waypoint[1], clearance];
++                let descent = if clear(above, waypoint, false)? {
++                    MoveKind::Rapid
++                } else if allowed(
++                    &Curve::Line {
++                        start: above,
++                        end: waypoint,
++                    },
++                    false,
++                )? && self
++                    .analytic_entry_line_clear(stock, above, waypoint, true, cancel)?
++                {
++                    // The analytic receipt proof establishes clearance that the
++                    // rapid checker's conservative height cells could not decide.
++                    MoveKind::Link
++                } else {
++                    continue;
++                };
++                if clear(lift, above, false)? {
++                    let mut moves = Vec::with_capacity(route.len() - i + 2);
++                    entry_line(&mut moves, self.position, lift, MoveKind::Rapid, None);
++                    entry_line(&mut moves, lift, above, MoveKind::Rapid, None);
++                    entry_line(&mut moves, above, waypoint, descent, None);
++                    moves.extend_from_slice(&route[i + 1..]);
++                    return Ok(Some(moves));
++                }
++            }
++        }
++        // An alternative chord must clear the retained part and operation
++        // limits throughout. Unless it exactly traces the existing route, it
++        // also needs committed-stock clearance or a full-slot load proof.
++        const MAX_CHORD_LINKS: usize = 32;
++        let mut moves = route[..start].to_vec();
++        let mut i = start;
++        while i < route.len() {
++            let (curve, _, feed) = &route[i];
++            let a = curve.start();
++            let from = [a[0], a[1]];
++            let mut last = i;
++            for j in (i + 1..route.len().min(i + MAX_CHORD_LINKS)).rev() {
++                let b = route[j].0.end();
++                let to = [b[0], b[1]];
++                let chord = Curve::Line { start: a, end: b };
++                if a == b
++                    || b[2] != floor
++                    || !self.link_geometry_fits(from, to)
++                    || !allowed(&chord, true)?
++                {
++                    continue;
++                }
++                let feed = if same_centerline(a, b, &route[i..=j]) {
++                    *feed
++                } else if let Some(verified) =
++                    self.verified_entry_route_feed(&chord, Some(stock), cancel)?
++                {
++                    // Even if a later bounded query cannot reproduce this
++                    // proof, never queue the alternate above its proven load.
++                    Some(feed.map_or(verified, |feed| feed.min(verified)))
++                } else if self.analytic_entry_line_clear(stock, a, b, true, cancel)? {
++                    None
++                } else {
++                    continue;
++                };
++                moves.push((chord, MoveKind::Link, feed));
++                last = j;
++                break;
++            }
++            if last == i {
++                moves.push(route[i].clone());
++            }
++            i = last + 1;
++        }
++        Ok((moves.len() < route.len()).then_some(moves))
++    }
++    pub(crate) fn cleared_entry_start(
+         &self,
+         center: Point,
+         orbit: f64,
+@@ -26,6 +197,80 @@
+         let Some(stock) = stock else {
+             return Ok((top, false));
+         };
++        self.with_entry_scene(stock, cancel, |scene, _| {
++            if scene.support_count() == 0 {
++                return Ok((top, false));
++            }
++            let height = |point: Point| -> Result<f64, String> {
++                let guard = 32. * self.operation.tolerance_mm
++                    + 4096. * f64::EPSILON * (1. + point[0].abs() + point[1].abs() + top.abs());
++                let mut work = 100_000;
++                let (mut low, mut high) = (floor, top);
++                // A supported flat pocket has cylindrical cutter/neck/shank sections
++                // and linear holder tapers. Maximum endpoint radius encloses every
++                // section, from its lowest Z through the entire vertical descent.
++                for _ in 0..12 {
++                    if cancel.is_cancelled() {
++                        return Err("committed entry search cancelled".into());
++                    }
++                    if high - low <= 0.01_f64.max(64. * self.operation.tolerance_mm) {
++                        break;
++                    }
++                    let middle = (low + high) / 2.;
++                    let mut clear = true;
++                    for &(radius, bottom) in &self.air_entry_parts {
++                        let height = middle + bottom - guard;
++                        if height > stock.spec().max_mm[2] {
++                            continue;
++                        }
++                        match scene.clear_disk(
++                            point,
++                            radius + guard,
++                            height,
++                            self.operation.tolerance_mm,
++                            &mut work,
++                            cancel,
++                        ) {
++                            Ok(true) => (),
++                            Ok(false) => {
++                                clear = false;
++                                break;
++                            }
++                            Err(_) if work == 0 && !cancel.is_cancelled() => return Ok(high),
++                            Err(e) => return Err(e),
++                        }
++                    }
++                    if clear {
++                        high = middle;
++                    } else {
++                        low = middle;
++                    }
++                }
++                // High is either the unchanged authored top or a whole-assembly proof.
++                // Stock uncertainty/work exhaustion can only retain more cutting entry.
++                Ok(high)
++            };
++            let positive = height([center[0] + orbit, center[1]])?;
++            // The fitted disk admits the complete circle, independent of phase.
++            // Its +X extremity may sit on an old sweep's uncertainty band. Try the
++            // opposite phase before deciding to repeat a deep cutting descent.
++            if orbit == 0. || positive - floor <= 0.01_f64.max(64. * self.operation.tolerance_mm) {
++                return Ok((positive, false));
++            }
++            let negative = height([center[0] - orbit, center[1]])?;
++            Ok(if negative < positive - 0.01 {
++                (negative, true)
++            } else {
++                (positive, false)
++            })
++        })
++    }
++    fn with_entry_scene<T>(
++        &self,
++        stock: &Stock,
++        cancel: &impl CancelSignal,
++        query: impl FnOnce(&EngagementScene, &CommittedFlatLines) -> Result<T, String>,
++    ) -> Result<T, String> {
+         // Reuse the scene across entries and append only sweeps committed
+         // since the last entry; rebuilding it from the whole history at every
+         // entry made long jobs quadratic. A failed update drops the cache.
+@@ -34,15 +279,38 @@
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+         let cached = cache.take();
+-        let (mut scene, mut cursor) = match cached {
+-            Some((scene, cursor)) if scene.stock_spec() == stock.spec() => (scene, cursor),
++        let (mut scene, mut cursor, mut lines) = match cached {
++            Some((scene, cursor, lines)) if scene.stock_spec() == stock.spec() => {
++                (scene, cursor, lines)
++            }
+             _ => (
+                 EngagementScene::new_with_cancel(stock.spec().clone(), vec![], cancel)?,
+                 crate::stock::ClearanceCursor::default(),
++                CommittedFlatLines::default(),
+             ),
+         };
+         let (rebuild, sweeps) =
+             stock.committed_clearance_since(&mut cursor, self.operation.tolerance_mm, cancel)?;
++        if rebuild {
++            lines = CommittedFlatLines::default();
++        }
++        if !sweeps.is_empty() {
++            const MAX_HISTORY_LINES: usize = 32_768;
++            let lines = Arc::make_mut(&mut lines);
++            for sweep in &sweeps {
++                let Some((ends, radius, depth)) = sweep.exact_flat_line() else {
++                    continue;
++                };
++                let mut key = ends.map(crate::entry::point_key);
++                key.sort_unstable();
++                let key = (radius.to_bits(), key);
++                if let Some(known) = lines.get_mut(&key) {
++                    *known = known.min(depth);
++                } else if lines.len() < MAX_HISTORY_LINES {
++                    lines.insert(key, depth);
++                }
++            }
++        }
+         if rebuild {
+             scene = EngagementScene::new_with_cancel(stock.spec().clone(), sweeps, cancel)?;
+         } else {
+@@ -50,71 +318,83 @@
+                 scene.append(sweep)?;
+             }
+         }
+-        let scene = &cache.insert((scene, cursor)).0;
+-        if scene.support_count() == 0 {
+-            return Ok((top, false));
+-        }
+-        let height = |point: Point| -> Result<f64, String> {
+-            let guard = 32. * self.operation.tolerance_mm
+-                + 4096. * f64::EPSILON * (1. + point[0].abs() + point[1].abs() + top.abs());
+-            let mut work = 100_000;
+-            let (mut low, mut high) = (floor, top);
+-            // A supported flat pocket has cylindrical cutter/neck/shank sections
+-            // and linear holder tapers. Maximum endpoint radius encloses every
+-            // section, from its lowest Z through the entire vertical descent.
+-            for _ in 0..12 {
+-                if cancel.is_cancelled() {
+-                    return Err("committed entry search cancelled".into());
+-                }
+-                if high - low <= 0.01_f64.max(64. * self.operation.tolerance_mm) {
+-                    break;
+-                }
+-                let middle = (low + high) / 2.;
+-                let mut clear = true;
+-                for &(radius, bottom) in &self.air_entry_parts {
+-                    let height = middle + bottom - guard;
+-                    if height > stock.spec().max_mm[2] {
+-                        continue;
+-                    }
+-                    match scene.clear_disk(
+-                        point,
+-                        radius + guard,
+-                        height,
+-                        self.operation.tolerance_mm,
+-                        &mut work,
+-                        cancel,
+-                    ) {
+-                        Ok(true) => (),
+-                        Ok(false) => {
+-                            clear = false;
+-                            break;
+-                        }
+-                        Err(_) if work == 0 && !cancel.is_cancelled() => return Ok(high),
+-                        Err(e) => return Err(e),
+-                    }
+-                }
+-                if clear {
+-                    high = middle;
++        let (scene, _, lines) = cache.insert((scene, cursor, lines));
++        query(scene, lines)
++    }
++
++    pub(super) fn incoming_flat_lines(
++        &self,
++        stock: &Stock,
++        cancel: &impl CancelSignal,
++    ) -> Result<CommittedFlatLines, String> {
++        self.with_entry_scene(stock, cancel, |_, lines| Ok(lines.clone()))
++    }
++
++    /// Refine a conservative height-cell veto using the accumulated receipts
++    /// for actual, complete cutter sweeps.
++    pub(super) fn analytic_entry_line_clear(
++        &self,
++        stock: &Stock,
++        a: Vec3,
++        b: Vec3,
++        whole_assembly: bool,
++        cancel: &impl CancelSignal,
++    ) -> Result<bool, String> {
++        let floor = a[2].min(b[2]);
++        let tolerance = self.operation.tolerance_mm;
++        let guard = 32. * tolerance
++            + 4096. * f64::EPSILON * (1. + a.iter().chain(&b).map(|x| x.abs()).sum::<f64>());
++        let from = [a[0], a[1]];
++        let to = [b[0], b[1]];
++        let cutter = [(self.radius, 0.)];
++        let sections = if whole_assembly {
++            &self.air_entry_parts
++        } else {
++            &cutter[..]
++        };
++        if sections.is_empty() {
++            return Ok(false);
++        }
++        self.with_entry_scene(stock, cancel, |scene, _| {
++            let mut work = 8192;
++            for &(radius, bottom) in sections {
++                let z = floor + bottom - guard;
++                if z > stock.spec().max_mm[2] {
++                    continue;
++                }
++                let proved = if from == to {
++                    scene.clear_disk(from, radius + guard, z, tolerance, &mut work, cancel)
+                 } else {
+-                    low = middle;
+-                }
+-            }
+-            // High is either the unchanged authored top or a whole-assembly proof.
+-            // Stock uncertainty/work exhaustion can only retain more cutting entry.
+-            Ok(high)
+-        };
+-        let positive = height([center[0] + orbit, center[1]])?;
+-        // The fitted disk admits the complete circle, independent of phase.
+-        // Its +X extremity may sit on an old sweep's uncertainty band. Try the
+-        // opposite phase before deciding to repeat a deep cutting descent.
+-        if positive - floor <= 0.01_f64.max(64. * self.operation.tolerance_mm) {
+-            return Ok((positive, false));
+-        }
+-        let negative = height([center[0] - orbit, center[1]])?;
+-        Ok(if negative < positive - 0.01 {
+-            (negative, true)
+-        } else {
+-            (positive, false)
++                    scene.clear_line(from, to, radius + guard, z, tolerance, &mut work, cancel)
++                };
++                match proved {
++                    Ok(true) => {}
++                    Ok(false) => return Ok(false),
++                    Err(_) if work == 0 && !cancel.is_cancelled() => return Ok(false),
++                    Err(error) => return Err(error),
++                }
++            }
++            Ok(true)
+         })
+     }
+ }
++
++/// All original segments lie on the candidate's closed, monotone line.
++/// Use a robust orientation predicate so no uncut adjacent material is
++/// admitted by a tolerance-based widening of the original swept footprint.
++fn same_centerline(a: Vec3, b: Vec3, route: &[PendingMove]) -> bool {
++    let coord = |p: Vec3| Coord { x: p[0], y: p[1] };
++    let axis = usize::from((a[1] - b[1]).abs() > (a[0] - b[0]).abs());
++    let direction = (b[axis] - a[axis]).signum();
++    let inside = |p: Vec3| {
++        p[2] == a[2]
++            && (a[axis].min(b[axis])..=a[axis].max(b[axis])).contains(&p[axis])
++            && orient2d(coord(a), coord(b), coord(p)) == 0.
++    };
++    route.iter().all(|(curve, _, _)| match *curve {
++        Curve::Line { start, end } => {
++            inside(start) && inside(end) && (end[axis] - start[axis]) * direction >= 0.
++        }
++        _ => false,
++    })
++}
+diff --git a/src/adaptive.rs b/src/adaptive.rs
+--- a/src/adaptive.rs
++++ b/src/adaptive.rs
+@@ -211,6 +211,9 @@
+     pub entry_navigation_links: usize,
+     pub entry_radii_mm: Vec<f64>,
+     pub max_entry_turns_per_descent: usize,
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    pub skipped_entry_points_mm: Vec<Vec3>,
++    pub skipped_entries: usize,
+     pub strategy: &'static str,
+     pub geometric_residual_status: ResidualStatus,
+     pub geometric_residual: Option<PlanarRegion>,
+@@ -410,6 +413,8 @@
+     disk_radius: f64,
+     /// (emitted, total) one-turn helices of the current helical entry.
+     entry_turn: Option<(usize, usize)>,
++    entry_top_z_mm: f64,
++    skip_entry_on_limit: bool,
+     cleared_edges: HashMap<usize, f64>,
+     compact_cleared_returns: bool,
+     pass: usize,
+@@ -445,6 +450,9 @@
+             plan.generation = Some(stock.generation());
+         }
+         Ok(plan)
++    }
++    pub(crate) fn share_entry_scene(&mut self, cache: &crate::pocket::EntrySceneCache) {
++        self.guides.share_entry_scene(cache);
+     }
+     pub(crate) fn enable_empty_cuts(&mut self) {
+         self.report.empty_cuts = Some(Default::default());
+@@ -599,10 +607,12 @@
+                     cutter_radius: r,
+                     minimum_orbit: min_radius,
+                     preferred_cap: radius,
+-                    max_depth: op.pocket.top_z_mm - guides.report().target_z_mm,
++                    max_depth: (op.pocket.top_z_mm - guides.report().target_z_mm)
++                        .min(op.pocket.stepdown_mm),
+                     starting_work: graph.work,
+                     policy: entry.policy(),
+                     allow_roughing_ramp: false,
++                    allow_skipped_entries: stock_domain_requested,
+                 },
+                 cancel,
+             )?;
+@@ -616,6 +626,9 @@
+                 .unwrap_or(0)
+                 + 1;
+             for (tour, location) in graph.tours.iter_mut().zip(&fit.locations) {
++                if location.skipped {
++                    continue;
++                }
+                 tour.rotate_left(location.attachment);
+                 let target = tour[0].stroke.a;
+                 if location.center != target {
+@@ -646,7 +659,15 @@
+         } else {
+             targets
+         };
++        let skip_entry_on_limit = stock_domain_requested
++            && op.pocket.entry.as_ref().is_some_and(|entry| entry.policy() == crate::entry::EntryPolicy::StockEdgeOrHelix);
++        let skipped_entry_points_mm: Vec<_> = helical.iter()
++            .flatten()
++            .filter(|entry| entry.skipped)
++            .map(|entry| [entry.center[0], entry.center[1], guides.report().target_z_mm])
++            .collect();
+         let mut report=AdaptiveReport {
++            skipped_entries: skipped_entry_points_mm.len(), skipped_entry_points_mm,
+             stock_top:None,
+             front:None,
+             stock_edge_entries:0,helical_entries:0,entry_turns:0,entry_geometry_work:entry_work,entry_navigation_links:entry_links,
+@@ -708,6 +729,8 @@
+             active_radius: radius,
+             disk_radius: 0.,
+             entry_turn: None,
++            entry_top_z_mm: 0.,
++            skip_entry_on_limit,
+             cleared_edges: HashMap::new(),
+             compact_cleared_returns: false,
+             pass: 0,
+@@ -744,6 +767,9 @@
+         }
+         if self.phase != Phase::Done {
+             return Err("drain adaptive motions before report".into());
++        }
++        if self.report.skipped_entries > 0 {
++            self.report.geometric_residual_status = ResidualStatus::Unknown;
+         }
+         if self.report.geometric_residual_status != ResidualStatus::Pending {
+             return Ok(());
+@@ -1204,6 +1230,10 @@
+                     }
+                 }
+                 Phase::Across => {
++                    if self.helical.as_ref().is_some_and(|locations| locations[self.component].skipped) {
++                        self.phase = Phase::Retract;
++                        continue;
++                    }
+                     let first = self.tours[self.component][0];
+                     let s = first.stroke;
+                     self.active_radius = self
+@@ -1277,21 +1307,48 @@
+                     return Ok(result);
+                 }
+                 Phase::EntryTop => {
+-                    let end = self.tip(self.center, self.normal, self.op.pocket.top_z_mm);
+-                    self.phase = Phase::EntryHelix;
++                    let authored_top = self.op.pocket.top_z_mm;
++                    let floor = self.z();
++                    // Re-enter the same orbit at the previous completed pass.
++                    // Its start and full floor circle have already been cut,
++                    // and each preceding motion was committed to this stock.
++                    let mut top = authored_top - self.pass as f64 * self.op.pocket.stepdown_mm;
++                    let entry = self.op.pocket.entry.as_ref().unwrap().helix();
++                    if entry.turns(self.active_radius, top - floor).is_err() {
++                        // Independent roughing layers may have different
++                        // centers. Only a whole-assembly stock proof permits
++                        // lowering the entry start in an existing clearance.
++                        let xy = [self.position[0], self.position[1]];
++                        let (proved, _) =
++                            self.guides.cleared_entry_start(xy, 0., floor, Some(stock), cancel)?;
++                        top = top.min(proved);
++                        if let Err(reason) = entry.turns(self.active_radius, top - floor) {
++                            if !self.skip_entry_on_limit {
++                                return Err(format!("At X{:.3} Y{:.3} to Z{floor:.3}, {reason}", xy[0], xy[1]));
++                            }
++                            self.helical.as_mut().ok_or("missing adaptive entry geometry")?[self.component].skipped = true;
++                            self.report.skipped_entry_points_mm.push([xy[0], xy[1], floor]);
++                            self.report.skipped_entries += 1;
++                            self.phase = Phase::Retract;
++                            continue;
++                        }
++                    }
++                    self.entry_top_z_mm = top;
++                    self.phase = if top > floor { Phase::EntryHelix } else { Phase::Seed };
++                    let end = self.tip(self.center, self.normal, top);
++                    if end == self.position {
++                        continue;
++                    }
+                     return self.emit(
+-                        Curve::Line {
+-                            start: self.position,
+-                            end,
+-                        },
+-                        MoveKind::Plunge,
++                        Curve::Line { start: self.position, end },
++                        if top < authored_top { MoveKind::Link } else { MoveKind::Plunge },
+                         true,
+                         stock,
+                     );
+                 }
+                 Phase::EntryHelix => {
+                     let h = self.op.pocket.entry.as_ref().unwrap().helix();
+-                    let turns = h.turns(self.active_radius, self.op.pocket.top_z_mm - self.z())?;
++                    let turns = h.turns(self.active_radius, self.entry_top_z_mm - self.z())?;
+                     let default_clockwise = if self.front.is_some() {
+                         self.op.cutting_sense.unwrap_or(CuttingSense::Climb)
+                             == CuttingSense::Conventional
+@@ -1306,7 +1363,7 @@
+                     // One motion per full turn: every controller can represent
+                     // a <=one-turn helix as a single G2/G3 block.
+                     let (done, total) = self.entry_turn.unwrap_or((0, turns));
+-                    let top = self.op.pocket.top_z_mm;
++                    let top = self.entry_top_z_mm;
+                     let bottom = self.z();
+                     let end_z = if done + 1 == total {
+                         bottom
+@@ -1320,7 +1377,7 @@
+                         plane: Plane::Xy,
+                         sweep_rad: sweep,
+                     };
+-                    let result = self.emit(curve, MoveKind::Lead, true, stock)?;
++                    let result = self.emit(curve, MoveKind::EntryRamp, true, stock)?;
+                     if done + 1 < total {
+                         self.entry_turn = Some((done + 1, total));
+                         return Ok(result);
+diff --git a/src/roughing.rs b/src/roughing.rs
+--- a/src/roughing.rs
++++ b/src/roughing.rs
+@@ -335,6 +335,13 @@
+     pub clearance_z_mm: f64,
+     pub feed_mm_min: f64,
+     pub plunge_mm_min: f64,
++    /// Full-width lateral feed, verified for the authored RPM and stepdown.
++    /// Used only by raster/offset entry routes when material may be present.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub entry_route_feed_mm_min: Option<f64>,
++    /// Maximum axial engagement certified by the full-width route feed model.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub entry_route_max_axial_mm: Option<f64>,
+     pub radial_allowance_mm: f64,
+     pub bottom_allowance_mm: f64,
+     pub tolerance_mm: f64,
+@@ -377,6 +384,8 @@
+             clearance_z_mm: self.clearance_z_mm,
+             feed_mm_min: self.feed_mm_min,
+             plunge_mm_min: self.plunge_mm_min,
++            entry_route_feed_mm_min: self.entry_route_feed_mm_min,
++            entry_route_max_axial_mm: self.entry_route_max_axial_mm,
+             radial_allowance_mm: self.radial_allowance_mm,
+             bottom_allowance_mm: self.bottom_allowance_mm,
+             tolerance_mm: self.tolerance_mm,
+@@ -680,6 +689,18 @@
+                 ),
+             ],
+         )?;
++        let route_feed = match (op.entry_route_feed_mm_min, op.entry_route_max_axial_mm) {
++            (Some(feed), Some(axial))
++                if feed.is_finite() && feed > 0. && feed <= op.feed_mm_min
++                    && axial.is_finite() && axial > 0. && axial <= tool.cutter.cutting_length_mm =>
++            {
++                Some((feed, axial))
++            }
++            (None, None) => None,
++            _ => return Err(
++                "Full-slot entry routes require a positive feed no higher than the roughing feed and a positive axial limit within the cutting length.".into()
++            ),
++        };
+         for p in target.mesh.triangles.iter().flatten() {
+             if (0..3).any(|i| {
+                 p[i] < spec.min_mm[i] - target.mesh.surface_error_mm - guard
+@@ -982,6 +1003,9 @@
+                         &cancel,
+                     )?)),
+                 };
++                if let LayerPlan::Pocket(pocket) = &mut plan {
++                    pocket.set_entry_route_feed(route_feed);
++                }
+                 if op.omit_empty_cuts {
+                     match &mut plan {
+                         LayerPlan::Pocket(p) => p.enable_empty_cuts(),
+@@ -1034,8 +1058,9 @@
+         let entry_scene = crate::pocket::EntrySceneCache::default();
+         for (mut plan, report, _, _, _, error) in prepared {
+             maximum_error = maximum_error.max(error);
+-            if let LayerPlan::Pocket(p) = &mut plan {
+-                p.share_entry_scene(&entry_scene);
++            match &mut plan {
++                LayerPlan::Pocket(p) => p.share_entry_scene(&entry_scene),
++                LayerPlan::Adaptive(p) => p.share_entry_scene(&entry_scene),
+             }
+             plans.push_back(plan);
+             reports.push(report);
+diff --git a/src/engagement.rs b/src/engagement.rs
+--- a/src/engagement.rs
++++ b/src/engagement.rs
+@@ -56,6 +56,13 @@
+     r.is_finite() && (1e-6..=1e6).contains(&r)
+ }
+ impl ClearedSweep {
++    pub(crate) fn exact_flat_line(&self) -> Option<([Point; 2], f64, f64)> {
++        match self.shape {
++            Shape::Line { a, b, .. } => Some(([a, b], self.radius, self.floor)),
++            Shape::Arc { .. } => None,
++        }
++    }
++
+     /// Stable geometry only; runtime identities and reissued motion IDs are
+     /// not part of a clearance premise.
+     pub(crate) fn fingerprint(&self) -> [u8; 32] {
+diff --git a/tests/pocket.rs b/tests/pocket.rs
+--- a/tests/pocket.rs
++++ b/tests/pocket.rs
+@@ -1136,3 +1136,60 @@
+             .contains("coverage margin")
+     );
+ }
++#[test]
++fn caps_angle_and_rejects_tiny_or_excessive_ramps() {
++    let cancel = AtomicBool::new(false);
++    let assembly = tool();
++    let spec = stock();
++    let make = |radius, stepdown| {
++        let mut op = operation(PlanarRegion::circle("round", [10., 8.], 6.).unwrap());
++        op.entry = Some(PocketEntry::Helix(HelicalEntry {
++            radius_mm: Some(radius),
++            angle_rad: 20_f64.to_radians(),
++            ..Default::default()
++        }));
++        op.stepdown_mm = stepdown;
++        PocketPlan::prepare(op, &assembly, &spec, [0., 0., 12.], 1, &cancel)
++    };
++    assert!(make(0.2, 3.).err().unwrap().contains("one tool diameter"));
++    let mut excessive = make(0.7, 7.).unwrap();
++    assert!(
++        excessive
++            .next_motion(&cancel)
++            .unwrap_err()
++            .contains("more than 24 turns")
++    );
++    let mut valid = make(0.7, 3.).unwrap();
++    let mut n = 0;
++    let mut longest = 0;
++    let mut run = 0;
++    let mut slope = 0_f64;
++    while let Some(motion) = valid.next_motion(&cancel).unwrap() {
++        if motion.kind != MoveKind::EntryRamp {
++            run = 0;
++            continue;
++        }
++        n += 1;
++        run += 1;
++        longest = longest.max(run);
++        let Curve::Helix {
++            start,
++            end,
++            center,
++            sweep_rad,
++            ..
++        } = motion.curve
++        else {
++            panic!("Not a helix");
++        };
++        let length = (start[0] - center[0]).hypot(start[1] - center[1]) * sweep_rad.abs();
++        assert!(length >= 4.);
++        slope = slope.max((start[2] - end[2]) / length);
++    }
++    assert!(n > 0 && longest <= 24);
++    assert!(slope > 2_f64.to_radians().tan() && slope <= 3_f64.to_radians().tan() + 1e-10);
++    eprintln!(
++        "{n} ramp turns, longest run {longest}, maximum angle {}",
++        slope.atan().to_degrees()
++    );
++}

@@ -144,6 +144,16 @@ fn rectangle(lo: Point, hi: Point, clockwise: bool) -> [Point; 4] {
     }
 }
 
+fn stock_xy(stock: &Value) -> Result<(Point, Point), String> {
+    let xy = |name: &str| -> Result<Point, String> {
+        Ok([
+            stock[name][0].as_f64().ok_or("missing stock X")?,
+            stock[name][1].as_f64().ok_or("missing stock Y")?,
+        ])
+    };
+    Ok((xy("min")?, xy("max")?))
+}
+
 fn face_paths(
     stock: &Value,
     settings: &PatternSettings,
@@ -153,14 +163,9 @@ fn face_paths(
     overlap: f64,
 ) -> Result<Vec<TracePath>, String> {
     let frame = settings.frame();
-    let xy = |name: &str| -> Result<Point, String> {
-        Ok([
-            stock[name][0].as_f64().ok_or("missing stock X")?,
-            stock[name][1].as_f64().ok_or("missing stock Y")?,
-        ])
-    };
+    let (lo, hi) = stock_xy(stock)?;
     let (lo, hi) = bounds(
-        rectangle(xy("min")?, xy("max")?, false)
+        rectangle(lo, hi, false)
             .into_iter()
             .map(|point| frame.scan(point)),
     )?;
@@ -352,6 +357,17 @@ fn flat_region(
     options: ConstructionOptions,
     strict: bool,
 ) -> Result<PlanarRegion, String> {
+    flat_regions(level, surface, depth, radius, options, strict).map(|(cuts, _)| cuts)
+}
+
+fn flat_regions(
+    level: FlatLevel,
+    surface: SurfaceMesh,
+    depth: f64,
+    radius: f64,
+    options: ConstructionOptions,
+    strict: bool,
+) -> Result<(PlanarRegion, PlanarRegion), String> {
     let tolerance = options.tolerance_mm;
     if level.triangles.is_empty()
         || level
@@ -421,7 +437,7 @@ fn flat_region(
     // Leave a centerline reserve for finite-precision Boolean/offset output,
     // chordal scan boundaries and posted coordinates.
     let error = safe.definition().boundary_error_mm + 2. * CHORD_ERROR;
-    Ok(safe.offset(error)?.region)
+    Ok((safe.offset(error)?.region, safe.definition().clone()))
 }
 
 fn line_chords(boundary: &Boundary, frame: ScanFrame) -> Result<Vec<Point>, String> {
@@ -785,19 +801,44 @@ pub(crate) fn lower(
     let options = ConstructionOptions {
         tolerance_mm: number(built, "tolerance_mm")?,
     };
-    let region = if let Some(rest) = geometry.get("floor_rest_region") {
-        serde_json::from_value(rest.clone())
-            .map_err(|e| format!("invalid floor rest region: {e}"))?
-    } else {
-        flat_region(
-            level,
-            surface,
-            depth,
-            radius,
-            options,
-            geometry["selected_flat_faces"] == true,
-        )?
-    };
+    let strict = geometry["selected_flat_faces"] == true;
+    let (mut region, mut entry_region) =
+        flat_regions(level, surface, depth, radius, options, strict)?;
+    if let Some(rest) = geometry.get("floor_rest_region") {
+        region = serde_json::from_value(rest.clone())
+            .map_err(|e| format!("invalid floor rest region: {e}"))?;
+    }
+    if !strict
+        && geometry["top_face"] == true
+        && setup["part_bounds"]["max"][2]
+            .as_f64()
+            .is_some_and(|top| top <= depth + options.tolerance_mm)
+    {
+        // An automatic face at the model's top has a clear horizontal plane
+        // beyond the part. Let a cutter descend outside the physical blank
+        // and enter the facing rows from that plane.
+        let (low, high) = stock_xy(stock)?;
+        let pad = radius + 16. * options.tolerance_mm + 0.03;
+        entry_region = PlanarRegion {
+            version: 1,
+            units: "mm".into(),
+            name: "Open top face entry".into(),
+            boundary_error_mm: 0.,
+            components: vec![Component {
+                outer: Boundary {
+                    vertices: rectangle(
+                        low.map(|coordinate| coordinate - pad),
+                        high.map(|coordinate| coordinate + pad),
+                        false,
+                    )
+                    .map(|[x, y]| [x, y, 0.])
+                    .to_vec(),
+                },
+                holes: vec![],
+            }],
+            source: Value::Null,
+        };
+    }
     let mut paths = match settings.pattern {
         Pattern::Rows => flat_rows(&region, stepover, &settings)?,
         Pattern::Offset => flat_offset(&region, stepover, &settings, options)?,
@@ -817,6 +858,7 @@ pub(crate) fn lower(
     let (paths, restricted) = clip_fixture_paths(paths, built, depth, radius)?;
     trace(built, paths, top, depth, top - depth)?;
     built["ramp_entry"] = json!(true);
+    built["entry_region"] = json!(entry_region);
     Ok(restricted)
 }
 

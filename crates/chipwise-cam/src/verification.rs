@@ -243,14 +243,18 @@ impl ProgramVerification {
         } else {
             None
         };
-        let finish_entries = setup.finish_entries.iter().map(|entry| {
+        let entry_ranges = setup.entry_ranges.iter().map(|entry| {
             let strokes = entry.motions.clone().filter_map(|index| {
                 let motion = setup.motions.get(index)?;
-                let role = crate::finish_entry::role(motion.kind)?;
+                let role = entry.role(motion);
                 let lines = posted.motion_lines.get(index)?;
                 (!lines.stationary).then_some((lines.first, lines.last, role))
             }).collect();
-            PostedFinishEntry { diameter_mm: entry.diameter_mm, strokes }
+            PostedEntryRange {
+                diameter_mm: entry.diameter_mm,
+                audit_entry_time: entry.audit_entry_time,
+                strokes,
+            }
         }).collect();
         Ok(ProgramVerification {
             machine,
@@ -259,7 +263,7 @@ impl ProgramVerification {
             tolerances,
             motion_ids,
             fed_clearance,
-            finish_entries,
+            entry_ranges,
             digital_air,
         })
     }
@@ -272,12 +276,13 @@ pub struct ProgramVerification {
     tolerances: Tolerances,
     motion_ids: Vec<u64>,
     fed_clearance: BTreeSet<usize>,
-    finish_entries: Vec<PostedFinishEntry>,
+    entry_ranges: Vec<PostedEntryRange>,
     digital_air: Option<u32>,
 }
 
-struct PostedFinishEntry {
+struct PostedEntryRange {
     diameter_mm: f64,
+    audit_entry_time: bool,
     strokes: Vec<(usize, usize, FeedRole)>,
 }
 
@@ -289,7 +294,7 @@ impl ProgramVerification {
                 .into_iter()
                 .map(|line| line_offset + line),
         );
-        self.finish_entries.extend(next.finish_entries.into_iter().map(|mut entry| {
+        self.entry_ranges.extend(next.entry_ranges.into_iter().map(|mut entry| {
             for (first, last, _) in &mut entry.strokes {
                 *first += line_offset;
                 *last += line_offset;
@@ -343,16 +348,17 @@ impl ProgramVerification {
                     .is_some_and(|line| self.fed_clearance.contains(&line))
             });
             let segments = &report.program.segments;
-            for entry in &self.finish_entries {
+            for entry in &self.entry_ranges {
                 let feeds = entry.strokes.iter().filter_map(|&(first, last, role)| {
                     let begin = segments.partition_point(|segment| segment.line < first);
                     let end = begin + segments[begin..].partition_point(|segment| segment.line <= last);
                     FinishFeed::readback(&segments[begin..end], role)
                 });
-                findings.extend(chipwise_gcode::finish_entry::check(
+                findings.extend(chipwise_gcode::finish_entry::check_entry(
                     feeds,
                     entry.diameter_mm,
                     self.tolerances.position_mm,
+                    entry.audit_entry_time,
                 ));
             }
         }

@@ -32,8 +32,7 @@ struct CachedProgram<'a> {
     setup: Cow<'a, str>,
     work_offset: Cow<'a, str>,
     program: Cow<'a, Program>,
-    #[serde(default)]
-    finish_entries: Cow<'a, [crate::finish_entry::OperationRange]>,
+    entry_ranges: Cow<'a, [crate::finish_entry::OperationRange]>,
 }
 
 impl Planned {
@@ -54,7 +53,7 @@ impl Planned {
                     setup: Cow::Borrowed(&setup.setup),
                     work_offset: Cow::Borrowed(&setup.work_offset),
                     program: Cow::Borrowed(&setup.program),
-                    finish_entries: Cow::Borrowed(&setup.finish_entries),
+                    entry_ranges: Cow::Borrowed(&setup.entry_ranges),
                 })
                 .collect(),
             operation_outcomes: Cow::Borrowed(&self.operation_outcomes),
@@ -100,16 +99,17 @@ impl Planned {
                         _ => None,
                     })
                     .collect();
+                let audited_motions = setup.entry_ranges.iter().try_fold(0, |start, entry| {
+                    (entry.motions.start == start && entry.motions.end > start)
+                        .then_some(entry.motions.end)
+                });
                 if motions.is_empty()
                     || !motions.windows(2).all(|pair| pair[0].id < pair[1].id)
                     || program
                         .operations
                         .iter()
                         .any(|range| range.start > range.end || range.end > motions.len() as u64)
-                    || setup.finish_entries.iter().any(|entry| {
-                        entry.motions.start >= entry.motions.end
-                            || entry.motions.end > motions.len()
-                    })
+                    || audited_motions != Some(motions.len())
                 {
                     return Err(invalid("invalid cached program motion ranges"));
                 }
@@ -118,7 +118,7 @@ impl Planned {
                     work_offset: setup.work_offset.into_owned(),
                     motions,
                     operations: program.operations.clone(),
-                    finish_entries: setup.finish_entries.into_owned(),
+                    entry_ranges: setup.entry_ranges.into_owned(),
                     program,
                     // The checked reports carry reference readback evidence. The
                     // workbench generates actual output for the requested post options.

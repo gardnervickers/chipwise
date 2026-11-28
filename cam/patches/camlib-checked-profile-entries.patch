@@ -1,0 +1,1083 @@
+--- a/src/profiles.rs
++++ b/src/profiles.rs
+@@ -98,7 +98,10 @@
+     /// Ramp: the first pass of each loop descends from this height to its
+     /// depth along the loop (entered at this height).
+     pub ramp_from: Option<f64>,
+-    pub entry_radius: Option<f64>,
++    pub entry_tool: Option<std::sync::Arc<crate::tool::PreparedAssembly>>,
++    pub entry_region: Option<crate::limits::PreparedLimits>,
++    entry_lead: Option<(Stroke, f64)>,
++    last_cut: [Option<crate::motion::Vec3>; 2],
+     pub skipped_entries: usize,
+     /// Optional entry/exit strokes for contours using checked profile entries.
+     pub profile_leads: Vec<[Option<Stroke>; 2]>,
+@@ -384,7 +387,10 @@
+             cut: None,
+             limits: None,
+             ramp_from: None,
+-            entry_radius: None,
++            entry_tool: None,
++            entry_region: None,
++            entry_lead: None,
++            last_cut: [None; 2],
+             skipped_entries: 0,
+             profile_leads: Vec::new(),
+             entry_ramp: Vec::new().into_iter(),
+@@ -509,101 +515,300 @@
+     }
+ }
+ impl ProfileMotion {
++    fn open_descent(
++        &self,
++        stock: &crate::stock::Stock,
++        start: crate::motion::Vec3,
++        end: crate::motion::Vec3,
++        cancel: &impl CancelSignal,
++    ) -> Result<bool, String> {
++        use crate::motion::{Curve, Motion, MoveKind};
++        let Some(tool) = &self.entry_tool else {
++            return Ok(false);
++        };
++        if start[..2] != end[..2] || end[2] >= start[2] {
++            return Ok(false);
++        }
++        let probe = Motion {
++            id: self.next_id,
++            operation: self.settings.id.clone(),
++            tool: self.settings.tool.clone(),
++            kind: MoveKind::Rapid,
++            curve: Curve::Line { start, end },
++            feed_mm_min: None,
++        };
++        crate::stock_contact::entry_clear(stock, tool, &probe, self.settings.tolerance, cancel)
++    }
++
++    fn clear_at(
++        &self,
++        stock: &crate::stock::Stock,
++        at: crate::Point,
++        depth: f64,
++        cancel: &impl CancelSignal,
++    ) -> Result<bool, String> {
++        let Some(tool) = &self.entry_tool else {
++            return Ok(false);
++        };
++        let pad = tool.cutter().definition().diameter_mm / 2. + 8. * self.settings.tolerance;
++        if stock.axial_clear(&self.settings.tool, at, depth)
++            || stock
++                .upper_height_in([at[0] - pad, at[1] - pad], [at[0] + pad, at[1] + pad])
++                .is_none_or(|top| top <= depth)
++        {
++            return Ok(true);
++        }
++        self.open_descent(
++            stock,
++            [at[0], at[1], self.settings.heights.feed],
++            [at[0], at[1], depth],
++            cancel,
++        )
++    }
++
++    fn bridge_clear(
++        &self,
++        curve: &crate::motion::Curve,
++        certify: &mut impl FnMut(&crate::motion::Curve) -> Result<bool, String>,
++    ) -> Result<bool, String> {
++        if let Some(limits) = &self.limits
++            && !limits.allows_curve(curve, true)?
++        {
++            return Ok(false);
++        }
++        if let Some(region) = &self.entry_region {
++            return region.allows_curve(curve, true);
++        }
++        certify(curve)
++    }
++
++    fn prepare_entry(
++        &mut self,
++        stock: &crate::stock::Stock,
++        depth: f64,
++        cancel: &impl CancelSignal,
++        certify: &mut impl FnMut(&crate::motion::Curve) -> Result<bool, String>,
++    ) -> Result<(), String> {
++        self.entry_lead = None;
++        let Some(tool) = &self.entry_tool else {
++            return Ok(());
++        };
++        if !self.profile_leads.is_empty()
++            || !self.sides.is_empty()
++            || self
++                .level_entries
++                .as_ref()
++                .is_some_and(|entries| entries[self.ring].is_some())
++        {
++            return Ok(());
++        }
++        let radius = tool.cutter().definition().diameter_mm / 2.;
++        let a = self.loops[self.ring][0].a;
++        if self.clear_at(stock, a, depth, cancel)? {
++            return Ok(());
++        }
++        let strokes = &self.loops[self.ring];
++        if self.tabs.is_none() && a == strokes.last().expect("profile stroke").b {
++            // Relocating a seam keeps the exact contour and its winding.
++            for index in (1..strokes.len()).step_by((strokes.len() / 12).max(1)) {
++                if self.clear_at(stock, self.loops[self.ring][index].a, depth, cancel)? {
++                    self.loops[self.ring].rotate_left(index);
++                    return Ok(());
++                }
++            }
++        }
++        let min_run = 2. * radius + 16. * self.settings.tolerance;
++        let grad = FINISH_RAMP_ANGLE_DEG.to_radians().tan();
++        let shell = radius + 16. * self.settings.tolerance + 0.01;
++        let stock_edges = [
++            [self.spec.min_mm[0] - shell, a[1]],
++            [self.spec.max_mm[0] + shell, a[1]],
++            [a[0], self.spec.min_mm[1] - shell],
++            [a[0], self.spec.max_mm[1] + shell],
++        ];
++        let candidates = self
++            .last_cut
++            .into_iter()
++            .flatten()
++            .filter(|p| (p[2] - depth).abs() <= self.settings.tolerance)
++            .map(|p| [p[0], p[1]])
++            .chain(stock_edges)
++            .chain(
++                [radius, min_run, 4. * radius]
++                    .into_iter()
++                    .flat_map(|distance| {
++                        [
++                            [1., 0.],
++                            [-1., 0.],
++                            [0., 1.],
++                            [0., -1.],
++                            [0.70710678, 0.70710678],
++                            [-0.70710678, 0.70710678],
++                            [0.70710678, -0.70710678],
++                            [-0.70710678, -0.70710678],
++                        ]
++                        .into_iter()
++                        .map(move |[dx, dy]| [a[0] + dx * distance, a[1] + dy * distance])
++                    }),
++            );
++        let mut inclined = Vec::new();
++        for p in candidates {
++            let run = (p[0] - a[0]).hypot(p[1] - a[1]);
++            if run <= self.settings.tolerance || run > 8. * radius {
++                continue;
++            }
++            let stroke = Stroke::line(p, a);
++            // Test the bridge at cutting depth. Raising it along the same
++            // XY segment keeps clearance from the downward protected solid.
++            if !self.bridge_clear(&stroke.curve(depth), certify)? {
++                continue;
++            }
++            if self.clear_at(stock, p, depth, cancel)? {
++                self.entry_lead = Some((stroke, depth));
++                return Ok(());
++            }
++            if run >= min_run {
++                inclined.push((stroke, run));
++            }
++        }
++        for (stroke, run) in inclined {
++            for fraction in [0.5, 1.] {
++                let height = depth + fraction * run * grad;
++                if self.clear_at(stock, stroke.a, height, cancel)? {
++                    self.entry_lead = Some((stroke, height));
++                    return Ok(());
++                }
++            }
++        }
++
++        // An intact contour with a long initial stroke can enter on that
++        // same proven curve from a point farther along it.
++        let first = self.loops[self.ring][0];
++        let length = stroke_length(&first);
++        if length >= min_run {
++            let run = length.min(8. * radius);
++            let fraction = run / length;
++            let p = stroke_point(&first, fraction);
++            let height = depth + run * grad;
++            let curve = sub_curve(&first, fraction, 0., height, depth);
++            let allowed = self
++                .limits
++                .as_ref()
++                .map_or(Ok(true), |limits| limits.allows_curve(&curve, true))?;
++            if allowed && self.clear_at(stock, p, height, cancel)? {
++                self.entry_lead = Some((
++                    Stroke {
++                        a: p,
++                        b: a,
++                        arc: first.arc.map(|(center, sweep)| (center, -fraction * sweep)),
++                    },
++                    height,
++                ));
++            }
++        }
++        Ok(())
++    }
++
+     fn plan_entry_ramp(
+         &self,
+         stock: &crate::stock::Stock,
+         depth: f64,
++        cancel: &impl CancelSignal,
++        certify: &mut impl FnMut(&crate::motion::Curve) -> Result<bool, String>,
+     ) -> Result<EntryRamp<crate::motion::Curve>, String> {
+-        let Some(radius) = self.entry_radius else {
++        let Some(tool) = &self.entry_tool else {
+             return Ok(EntryRamp::Clear);
+         };
+         let [x, y, _] = self.position;
+-        let pad = radius + 8. * self.settings.tolerance;
+-        let top = stock.upper_height_in([x - pad, y - pad], [x + pad, y + pad]);
+-        if top.is_none_or(|top| top <= depth)
+-            || stock.axial_clear(&self.settings.tool, [x, y], depth)
+-        {
++        if self.clear_at(stock, [x, y], depth, cancel)? {
+             return Ok(EntryRamp::Clear);
+         }
+-
+-        // Use a prefix of the proven tool-center path. Retrace it at constant
+-        // ramp angle and return to its start before the actual finish pass.
+-        let mut spans = Vec::new();
+-        let mut length = 0.;
++        let radius = tool.cutter().definition().diameter_mm / 2.;
+         let tolerance = self.settings.tolerance;
+-        let ramp_gradient = 3_f64.to_radians().tan();
+-        let mut max_length: f64 = 8. * radius;
+-        if self.position[2] < self.settings.heights.feed {
+-            // A linked level only needs to descend by the local stepdown.
+-            // Use the shortest prefix that allows one out-and-back ramp.
+-            let descent = self.position[2] - depth;
+-            max_length = max_length.min((descent / (2. * ramp_gradient)).max(2. * tolerance));
++        let pad = radius + 8. * tolerance;
++        let top = stock
++            .upper_height_in([x - pad, y - pad], [x + pad, y + pad])
++            .ok_or("finish ramp has no stock envelope")?;
++        let mut height = (top + tolerance).min(self.position[2]);
++        let min_run = 2. * radius + 16. * tolerance;
++        let grad = FINISH_RAMP_ANGLE_DEG.to_radians().tan();
++        for strokes in [2., 4., 8.] {
++            let trial = depth + strokes * min_run * grad;
++            if trial < height && self.clear_at(stock, [x, y], trial, cancel)? {
++                height = trial;
++                break;
++            }
+         }
+-        let mut min = [x, y];
+-        let mut max = min;
+-        let path = self
++
++        let main = self
+             .profile_leads
+             .get(self.ring)
+-            .and_then(|leads| leads[0].as_ref())
+-            .map_or(self.loops[self.ring].as_slice(), std::slice::from_ref);
+-        for stroke in path {
+-            let stroke_len = stroke_length(stroke);
+-            let span = stroke_len.min(max_length - length);
+-            if span <= tolerance {
+-                break;
++            .and_then(|leads| leads[0])
++            .unwrap_or(self.loops[self.ring][0]);
++        let length = stroke_length(&main);
++        let mut proven = None;
++        if length >= min_run {
++            proven = Some(main);
++        } else {
++            // Short polygon chords or arc fragments can still belong to a
++            // contour with room for one long, independently certified move.
++            let points = &self.loops[self.ring];
++            for piece in points
++                .iter()
++                .step_by((points.len() / 12).max(1))
++                .chain(points.last())
++            {
++                let line = Stroke::line([x, y], piece.b);
++                let run = stroke_length(&line);
++                if (min_run..=8. * radius).contains(&run)
++                    && self.bridge_clear(&line.curve(depth), certify)?
++                {
++                    proven = Some(line);
++                    break;
++                }
+             }
+-            let end = (span / stroke_len).min(1.);
+-            let bounds = sub_curve(stroke, 0., end, depth, depth)
+-                .prepare(tolerance)?
+-                .bounds();
+-            for axis in 0..2 {
+-                min[axis] = min[axis].min(bounds.min[axis]);
+-                max[axis] = max[axis].max(bounds.max[axis]);
++            if proven.is_none() {
++                // A flat-floor entry region can provide a longer chord
++                // than the selected raster row at an island or a corner.
++                for [dx, dy] in [[1., 0.], [-1., 0.], [0., 1.], [0., -1.]] {
++                    let line = Stroke::line([x, y], [x + min_run * dx, y + min_run * dy]);
++                    if self.bridge_clear(&line.curve(depth), certify)? {
++                        proven = Some(line);
++                        break;
++                    }
++                }
+             }
+-            spans.push((stroke, end, span));
+-            length += span;
+         }
+-        if length <= tolerance {
++        let Some(stroke) = proven else {
+             return Ok(EntryRamp::Omit);
+-        }
+-        let top = stock
+-            .upper_height_in(min.map(|v| v - pad), max.map(|v| v + pad))
+-            .ok_or("finish ramp has no stock envelope")?;
+-        let start_z = (top + tolerance).min(self.position[2]);
+-        let rounds = ((start_z - depth) / (2. * length * ramp_gradient))
+-            .ceil()
+-            .max(1.) as usize;
+-        let count = rounds.saturating_mul(spans.len()).saturating_mul(2);
+-        if count > 4_096 {
+-            // A tiny isolated trace can require thousands of short
+-            // reversals from the stock top. Leave it for residual review and
+-            // continue with the remaining safe paths in this finish.
++        };
++        let available = stroke_length(&stroke);
++        let run = available.min(8. * radius);
++        let end = run / available;
++        let rounds = ((height - depth) / (2. * run * grad)).ceil().max(1.) as usize;
++        let count = rounds.saturating_mul(2);
++        if count > MAX_FINISH_RAMP_STROKES.min(8) {
+             return Ok(EntryRamp::Omit);
+         }
+-        let run = rounds as f64 * 2. * length;
++        let mut z = height;
+         let mut moves = Vec::with_capacity(count);
+-        let mut walked = 0.;
+-        let mut z = start_z;
+-        for _ in 0..rounds {
+-            let forward = spans
+-                .iter()
+-                .map(|&(stroke, end, span)| (stroke, 0., end, span));
+-            let back = spans
+-                .iter()
+-                .rev()
+-                .map(|&(stroke, end, span)| (stroke, end, 0., span));
+-            for (stroke, a, b, span) in forward.chain(back) {
+-                walked += span;
+-                let next = if moves.len() + 1 == count {
+-                    depth
+-                } else {
+-                    start_z + (depth - start_z) * (walked / run).min(1.)
+-                };
+-                moves.push(sub_curve(stroke, a, b, z, next));
+-                z = next;
++        for i in 1..=count {
++            let next = if i == count {
++                depth
++            } else {
++                height + (depth - height) * (i as f64 / count as f64)
++            };
++            let (from, to) = if i % 2 == 1 { (0., end) } else { (end, 0.) };
++            let curve = sub_curve(&stroke, from, to, z, next);
++            if let Some(limits) = &self.limits
++                && !limits.allows_curve(&curve, true)?
++            {
++                return Ok(EntryRamp::Omit);
+             }
++            moves.push(curve);
++            z = next;
+         }
+-        Ok(EntryRamp::Planned(start_z, moves))
++        Ok(EntryRamp::Planned(height, moves))
+     }
+ 
+     pub fn next(
+@@ -611,6 +816,15 @@
+         stock: &crate::stock::Stock,
+         cancel: &impl CancelSignal,
+     ) -> Result<Option<crate::motion::Motion>, String> {
++        self.next_with_entry_check(stock, cancel, &mut |_| Ok(false))
++    }
++
++    pub fn next_with_entry_check(
++        &mut self,
++        stock: &crate::stock::Stock,
++        cancel: &impl CancelSignal,
++        certify: &mut impl FnMut(&crate::motion::Curve) -> Result<bool, String>,
++    ) -> Result<Option<crate::motion::Motion>, String> {
+         use crate::motion::*;
+         loop {
+             self.check_stock(stock, cancel)?;
+@@ -648,6 +862,9 @@
+                 Some(from) if self.pass == 0 => from.max(z),
+                 _ => z,
+             };
++            if self.phase == Phase::Approach {
++                self.prepare_entry(stock, entry_z, cancel, certify)?;
++            }
+             let first = self.loops[self.ring][0].curve(entry_z).start();
+             let leads = self
+                 .profile_leads
+@@ -695,7 +912,10 @@
+                 Phase::Approach => {
+                     // Travel at the current rapid height (clearance before the
+                     // first pass, the retract height between passes).
+-                    let mut end = resume.unwrap_or(lead_start);
++                    let mut end = resume.unwrap_or_else(|| {
++                        self.entry_lead
++                            .map_or(lead_start, |(stroke, z)| [stroke.a[0], stroke.a[1], z])
++                    });
+                     end[2] = self.position[2];
+                     (
+                         Curve::Line {
+@@ -718,33 +938,52 @@
+                         Phase::Entry
+                     },
+                 ),
+-                Phase::Resume => (
+-                    Curve::Line {
+-                        start: self.position,
+-                        end: resume.ok_or("missing prior-level entry")?,
+-                    },
+-                    MoveKind::Plunge,
+-                    Phase::Link,
+-                ),
++                Phase::Resume => {
++                    let end = resume.ok_or("missing prior-level entry")?;
++                    let kind = if self.open_descent(stock, self.position, end, cancel)? {
++                        MoveKind::Rapid
++                    } else {
++                        MoveKind::Plunge
++                    };
++                    (
++                        Curve::Line {
++                            start: self.position,
++                            end,
++                        },
++                        kind,
++                        Phase::Link,
++                    )
++                }
+                 Phase::Entry => {
+-                    let (height, next) = match self.plan_entry_ramp(stock, entry_z)? {
+-                        EntryRamp::Planned(height, ramp) => {
+-                            self.entry_ramp = ramp.into_iter();
+-                            (height, Phase::EntryRamp)
+-                        }
+-                        EntryRamp::Clear => (entry_z, Phase::LeadIn),
+-                        EntryRamp::Omit => {
+-                            self.skipped_entries += 1;
+-                            self.phase = Phase::Rise;
+-                            continue;
+-                        }
++                    let (end, next) = if let Some((stroke, height)) = self.entry_lead {
++                        ([stroke.a[0], stroke.a[1], height], Phase::LeadIn)
++                    } else {
++                        let (height, next) =
++                            match self.plan_entry_ramp(stock, entry_z, cancel, certify)? {
++                                EntryRamp::Planned(height, ramp) => {
++                                    self.entry_ramp = ramp.into_iter();
++                                    (height, Phase::EntryRamp)
++                                }
++                                EntryRamp::Clear => (entry_z, Phase::LeadIn),
++                                EntryRamp::Omit => {
++                                    self.skipped_entries += 1;
++                                    self.phase = Phase::Rise;
++                                    continue;
++                                }
++                            };
++                        ([lead_start[0], lead_start[1], height], next)
+                     };
++                    let kind = if self.open_descent(stock, self.position, end, cancel)? {
++                        MoveKind::Rapid
++                    } else {
++                        MoveKind::Plunge
++                    };
+                     (
+                         Curve::Line {
+                             start: self.position,
+-                            end: [lead_start[0], lead_start[1], height],
++                            end,
+                         },
+-                        MoveKind::Plunge,
++                        kind,
+                         next,
+                     )
+                 }
+@@ -755,19 +994,30 @@
+                     } else {
+                         Phase::EntryRamp
+                     };
+-                    (curve, MoveKind::Lead, next)
++                    (curve, MoveKind::EntryRamp, next)
+                 }
+-                Phase::LeadIn => (
+-                    leads[0].map_or(
+-                        Curve::Line {
+-                            start: self.position,
+-                            end: first,
+-                        },
+-                        |stroke| stroke.curve(entry_z),
+-                    ),
+-                    MoveKind::Lead,
+-                    Phase::Cut,
+-                ),
++                Phase::LeadIn => {
++                    let (curve, kind) = if let Some((stroke, height)) = self.entry_lead.take() {
++                        let kind = if height > entry_z {
++                            MoveKind::EntryRamp
++                        } else {
++                            MoveKind::Lead
++                        };
++                        (sub_curve(&stroke, 0., 1., height, entry_z), kind)
++                    } else {
++                        (
++                            leads[0].map_or(
++                                Curve::Line {
++                                    start: self.position,
++                                    end: first,
++                                },
++                                |stroke| stroke.curve(entry_z),
++                            ),
++                            MoveKind::Lead,
++                        )
++                    };
++                    (curve, kind, Phase::Cut)
++                }
+                 Phase::Cut => {
+                     if self
+                         .cut
+@@ -867,15 +1117,13 @@
+                     kind,
+                     curve,
+                     feed_mm_min: if kind == MoveKind::Rapid {
+-                        None
++                        matches!(self.phase, Phase::Resume | Phase::Entry).then_some(s.feed)
+                     } else {
+-                        Some(
+-                            if kind == MoveKind::Plunge || self.phase == Phase::EntryRamp {
+-                                s.plunge
+-                            } else {
+-                                s.feed
+-                            },
+-                        )
++                        Some(if matches!(kind, MoveKind::Plunge | MoveKind::EntryRamp) {
++                            s.plunge
++                        } else {
++                            s.feed
++                        })
+                     },
+                 };
+                 self.position = m.curve.end();
+@@ -894,6 +1142,14 @@
+                 });
+             }
+             if phase == Phase::Cut {
++                if let Some(motion) = &motion
++                    && kind == MoveKind::Cut
++                {
++                    if self.edge == 0 {
++                        self.last_cut[0] = Some(motion.curve.start());
++                    }
++                    self.last_cut[1] = Some(self.position);
++                }
+                 if self.edge == 0 && self.level_entries.is_some() {
+                     self.cut_starts.push(first);
+                 }
+--- a/src/trace.rs
++++ b/src/trace.rs
+@@ -47,10 +47,13 @@
+     /// access through the recess with the complete tool and stock.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub checked_recess: bool,
+-    /// Follow the trace back and forth at the entry feed when stock blocks
+-    /// a direct descent to cutting height.
++    /// Seek a checked open descent or a bounded ramp into the trace.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub ramp_entry: bool,
++    /// Optional caller-certified, cutter-center region for flat entry leads.
++    /// The complete cutter footprint must clear the part at the final depth.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub entry_region: Option<crate::planar::PlanarRegion>,
+     /// Final tool tip Z.
+     pub depth_z_mm: f64,
+     pub stepdown_mm: f64,
+@@ -353,7 +356,17 @@
+         };
+         let mut motion =
+             ProfileMotion::new(settings, spec, initial, loops, depths, passes, first_id);
+-        motion.entry_radius = op.ramp_entry.then_some(cutter.diameter_mm / 2.);
++        if let Some(region) = op.entry_region {
++            let entry_limits = crate::limits::Limits {
++                contain: Some(region),
++                avoid: vec![],
++            };
++            motion.entry_region = Some(crate::limits::PreparedLimits::new(
++                &entry_limits,
++                0.,
++                trace_tolerance,
++            )?);
++        }
+         if let Some(limits) = trace_limits {
+             motion.limits = Some(crate::limits::PreparedLimits::new(
+                 &limits,
+@@ -361,6 +374,7 @@
+                 trace_tolerance,
+             )?);
+         }
++        motion.entry_tool = op.ramp_entry.then(|| std::sync::Arc::new(tool));
+         Ok(Self { motion, report })
+     }
+     pub fn report(&self) -> &TraceReport {
+--- a/src/waterline.rs
++++ b/src/waterline.rs
+@@ -708,6 +708,7 @@
+     flat_corner: f64,
+     flat_link: Option<FlatLinkClearance>,
+     previous_cut_starts: Vec<Vec3>,
++    entry_tool: Option<std::sync::Arc<crate::tool::PreparedAssembly>>,
+     op: WaterlineOperation,
+     spec: StockSpec,
+     surface: PreparedSurface,
+@@ -995,6 +996,7 @@
+             },
+             surface_completion: "not_certified; waterline bands do not clear shallow/unreachable regions; independent remaining-stock checks required",
+         };
++        let entry_tool = op.ramp_entry.then(|| std::sync::Arc::new(prepared));
+         Ok(Self {
+             op,
+             spec: spec.clone(),
+@@ -1019,6 +1021,7 @@
+             flat_corner,
+             flat_link,
+             previous_cut_starts: Vec::new(),
++            entry_tool,
+         })
+     }
+     fn level_options(&self, level: usize) -> (f64, ContourOptions) {
+@@ -1121,7 +1124,20 @@
+                 return Err("waterline motion id space exhausted".into());
+             }
+             if let Some(profile) = &mut self.profile {
+-                if let Some(motion) = profile.next(stock, cancel)? {
++                let mut certify = |curve: &Curve| {
++                    Self::clear_entry_bridge(
++                        curve.start(),
++                        curve.end(),
++                        &mut self.flat_link,
++                        &self.surface,
++                        self.radius,
++                        self.inflated,
++                        self.protected,
++                        &mut self.report.work,
++                        cancel,
++                    )
++                };
++                if let Some(motion) = profile.next_with_entry_check(stock, cancel, &mut certify)? {
+                     self.position = motion.curve.end();
+                     self.next_id = motion.id + 1;
+                     self.expected_generation = Some(stock.generation() + 1);
+@@ -1362,7 +1378,7 @@
+             self.next_id,
+         );
+         profile.ramp_from = ramp_from;
+-        profile.entry_radius = self.op.ramp_entry.then_some(self.radius);
++        profile.entry_tool = self.entry_tool.clone();
+         if let Some(limits) = self.op.limits.as_ref().filter(|l| !l.is_empty()) {
+             profile.limits = Some(crate::limits::PreparedLimits::new(
+                 limits,
+@@ -1435,33 +1451,17 @@
+             {
+                 continue;
+             }
+-            let clear = if let Some(flat) = &mut self.flat_link {
+-                let lift = self.protected - self.radius;
+-                let corner = if flat.corner == 0. {
+-                    0.
+-                } else {
+-                    flat.corner - self.inflated + self.protected
+-                };
+-                flat.index.bull_chord_clear(
+-                    start,
+-                    end,
+-                    self.protected,
+-                    corner,
+-                    lift,
+-                    &mut flat.seen,
+-                    &mut flat.stamp,
+-                    &mut self.report.work.distance_tests,
+-                )
+-            } else {
+-                let center = |[x, y, z]: Vec3| [x, y, z + self.radius];
+-                self.surface.segment_clear(
+-                    center(start),
+-                    center(end),
+-                    self.protected,
+-                    &mut self.report.work,
+-                    cancel,
+-                )?
+-            };
++            let clear = Self::clear_entry_bridge(
++                start,
++                end,
++                &mut self.flat_link,
++                &self.surface,
++                self.radius,
++                self.inflated,
++                self.protected,
++                &mut self.report.work,
++                cancel,
++            )?;
+             if clear {
+                 return Ok(Some(link));
+             }
+@@ -1469,6 +1469,41 @@
+         Ok(None)
+     }
+ 
++    #[allow(clippy::too_many_arguments)]
++    fn clear_entry_bridge(
++        start: Vec3,
++        end: Vec3,
++        flat_link: &mut Option<FlatLinkClearance>,
++        surface: &PreparedSurface,
++        radius: f64,
++        inflated: f64,
++        protected: f64,
++        work: &mut SurfaceWork,
++        cancel: &impl CancelSignal,
++    ) -> Result<bool, String> {
++        if let Some(flat) = flat_link {
++            let lift = protected - radius;
++            let corner = if flat.corner == 0. {
++                0.
++            } else {
++                flat.corner - inflated + protected
++            };
++            Ok(flat.index.bull_chord_clear(
++                start,
++                end,
++                protected,
++                corner,
++                lift,
++                &mut flat.seen,
++                &mut flat.stamp,
++                &mut work.distance_tests,
++            ))
++        } else {
++            let center = |[x, y, z]: Vec3| [x, y, z + radius];
++            surface.segment_clear(center(start), center(end), protected, work, cancel)
++        }
++    }
++
+     /// Ramp: the current level descends from the one above (none for the
+     /// first level); the lowest level is cut once more flat.
+     fn ramp_setup(&self) -> (Option<f64>, usize) {
+--- a/src/finishing.rs
++++ b/src/finishing.rs
+@@ -1737,7 +1737,7 @@
+             kind,
+             curve,
+             feed_mm_min: if kind == MoveKind::Rapid {
+-                None
++                matches!(self.phase, Phase::Entry).then_some(self.op.feed_mm_min)
+             } else {
+                 Some(if matches!(kind, MoveKind::Plunge | MoveKind::EntryRamp) {
+                     self.op.plunge_mm_min
+@@ -1788,16 +1788,12 @@
+             },
+             feed_mm_min: None,
+         };
+-        let options = crate::stock_contact::Options {
+-            tolerance_mm: self.op.tolerance_mm,
+-            max_nodes: 2048,
+-            max_cell_reads: 8192,
+-            max_findings: 1,
+-            ..Default::default()
+-        };
+-        Ok(
+-            crate::stock_contact::check(stock, &self.entry_tool, &probe, options, cancel)?.status
+-                == crate::verification::Status::Clear,
++        crate::stock_contact::entry_clear(
++            stock,
++            &self.entry_tool,
++            &probe,
++            self.op.tolerance_mm,
++            cancel,
+         )
+     }
+ 
+@@ -2103,14 +2099,33 @@
+                             continue;
+                         }
+                     };
+-                    // In a checked ramp entry, the axial move stops in
+-                    // proven air. Plunge feed begins with the actual cut.
+-                    let kind = if self.op.ramp_entry {
+-                        MoveKind::Link
++                    let end = [self.air_start[0], self.air_start[1], height];
++                    let probe = Motion {
++                        id: self.next_id,
++                        operation: self.op.id.clone(),
++                        tool: self.op.tool.clone(),
++                        kind: MoveKind::Rapid,
++                        curve: Curve::Line {
++                            start: self.position,
++                            end,
++                        },
++                        feed_mm_min: Some(self.op.feed_mm_min),
++                    };
++                    let clear = self.op.ramp_entry
++                        && end[2] < self.position[2]
++                        && crate::stock_contact::entry_clear(
++                            stock,
++                            &self.entry_tool,
++                            &probe,
++                            self.op.tolerance_mm,
++                            cancel,
++                        )?;
++                    let kind = if clear {
++                        MoveKind::Rapid
+                     } else {
+                         MoveKind::Plunge
+                     };
+-                    let result = self.emit([self.air_start[0], self.air_start[1], height], kind)?;
++                    let result = self.emit(end, kind)?;
+                     self.phase = next;
+                     result
+                 }
+--- a/src/stock_contact.rs
++++ b/src/stock_contact.rs
+@@ -651,6 +651,26 @@
+         }
+         Ok(uncertain)
+     }
++}
++
++pub(crate) fn entry_clear(
++    stock: &Stock,
++    tool: &PreparedAssembly,
++    probe: &Motion,
++    tolerance_mm: f64,
++    cancel: &impl CancelSignal,
++) -> Result<bool, String> {
++    if stock.contact_index().is_none() {
++        return Ok(false);
++    }
++    let options = Options {
++        tolerance_mm,
++        spatial_resolution_mm: tolerance_mm.max(0.001),
++        max_nodes: 2048,
++        max_cell_reads: 8192,
++        max_findings: 1,
++    };
++    Ok(check(stock, tool, probe, options, cancel)?.status == Status::Clear)
+ }
+ 
+ pub fn check(
+@@ -712,12 +732,14 @@
+         stats: Stats::default(),
+         cancel,
+     };
+-    // A vertical move above the deepest committed plunge of this tool on the
+-    // same axis keeps its cutting part in certified empty space (a canned
+-    // cycle's rapid retracts and re-entries).
++    // Re-entry on an axis cleared by this cutter's plunge or a recent
++    // swept endpoint keeps its cutting part in certified empty space.
+     let axial = match motion.curve {
+         Curve::Line { start, end } if start[0] == end[0] && start[1] == end[1] => {
+-            stock.axial_clear(&motion.tool, [start[0], start[1]], start[2].min(end[2]))
++            let xy = [start[0], start[1]];
++            let z = start[2].min(end[2]);
++            stock.axial_clear(&motion.tool, xy, z)
++                || stock.recent_cut_axis_clear(&motion.tool, xy, z)
+                 || (end[2] > start[2] && stock.departs_clear(&motion.tool, start))
+         }
+         _ => false,
+--- a/src/contour.rs
++++ b/src/contour.rs
+@@ -153,7 +153,15 @@
+         first_id: u64,
+         cancel: &impl CancelSignal,
+     ) -> Result<Self, String> {
+-        Self::prepare_at_stock_top(op, assembly, spec, spec.max_mm[2], initial, first_id, cancel)
++        Self::prepare_at_stock_top(
++            op,
++            assembly,
++            spec,
++            spec.max_mm[2],
++            initial,
++            first_id,
++            cancel,
++        )
+     }
+ 
+     pub(crate) fn prepare_with_stock(
+@@ -499,7 +507,9 @@
+             open_paths,
+             omitted_open_paths,
+             skipped_entries: 0,
+-            tab_centers_mm: tabs.as_ref().map_or_else(Vec::new, |tabs| tabs.preview.clone()),
++            tab_centers_mm: tabs
++                .as_ref()
++                .map_or_else(Vec::new, |tabs| tabs.preview.clone()),
+             machining_scope: "selected profile band; outside stock is not cleared",
+             wall_completion: "not_certified; concave/unreachable residual stock needs independent material checks",
+             diagnostics: prepared.diagnostics,
+@@ -542,7 +552,6 @@
+         motion.tabs = tabs;
+         if op.profile_entry.is_some() {
+             motion.profile_leads = leads;
+-            motion.entry_radius = Some(cutter.diameter_mm / 2.);
+         }
+         if let Some(limits) = limits {
+             motion.limits = Some(crate::limits::PreparedLimits::new(
+@@ -551,6 +560,10 @@
+                 motion_tolerance,
+             )?);
+         }
++        motion.entry_tool = op
++            .profile_entry
++            .is_some()
++            .then(|| std::sync::Arc::new(tool));
+         Ok(Self { motion, report })
+     }
+ 
+--- a/src/stock.rs
++++ b/src/stock.rs
+@@ -107,9 +107,9 @@
+     pub(crate) cleared_column: Option<CommittedColumn>,
+     #[serde(skip)]
+     pub(crate) axial_column: Option<AxialColumn>,
+-    /// The tool and end pose of this (fully swept) motion: native authority.
++    /// The tool and endpoint poses of this (fully swept) motion: native authority.
+     #[serde(skip)]
+-    pub(crate) departure: Option<(String, Vec3)>,
++    pub(crate) departure: Option<(String, [Vec3; 2])>,
+     /// This motion is an oriented-spindle shift (keeps the bore record).
+     #[serde(skip)]
+     pub(crate) shift: bool,
+@@ -495,6 +495,7 @@
+     heightfield_unproven: bool,
+     /// Where the last committed motion left its tool (that pose is empty).
+     departure: Option<(String, Vec3)>,
++    recent_cut_poses: std::collections::VecDeque<(String, [Vec3; 2])>,
+     /// During oriented-spindle shifts: the tool and the bottom pose of the
+     /// plunge they started from (the bore axis).
+     bore: Option<(String, Vec3)>,
+@@ -581,6 +582,7 @@
+             axial_columns: Default::default(),
+             heightfield_unproven: false,
+             departure: None,
++            recent_cut_poses: Default::default(),
+             bore: None,
+         })
+     }
+@@ -711,6 +713,15 @@
+                 .axial_columns
+                 .get(&(tool.to_string(), xy.map(f64::to_bits)))
+                 .is_some_and(|z| tip_z >= *z)
++    }
++    /// A committed cutter pose is empty, and the heightfield premise makes
++    /// the space immediately above that exact cutter pose empty as well.
++    /// The stock-contact checker still examines all noncutting tool parts.
++    pub(crate) fn recent_cut_axis_clear(&self, tool: &str, xy: [f64; 2], tip_z: f64) -> bool {
++        !self.heightfield_unproven
++            && self.recent_cut_poses.iter().rev().any(|(id, ends)| {
++                id == tool && ends.iter().any(|pose| pose[..2] == xy && tip_z >= pose[2])
++            })
+     }
+     pub(crate) fn committed_clearance_fingerprint(&self) -> [u8; 32] {
+         let mut hash = Sha256::new();
+@@ -928,6 +939,7 @@
+             // A snapshot does not carry its history: no height-field proof.
+             heightfield_unproven: true,
+             departure: None,
++            recent_cut_poses: Default::default(),
+             bore: None,
+         })
+     }
+@@ -1074,8 +1086,12 @@
+         delta.native_identity = Some(self.identity);
+         delta.cleared_column = column;
+         delta.axial_column = AxialColumn::from_motion(tool, motion, self.spec.max_mm[2]);
+-        delta.departure = (!motion.kind.is_rapid() && !undercut)
+-            .then(|| (motion.tool.clone(), motion.curve.end()));
++        delta.departure = (!motion.kind.is_rapid() && !undercut).then(|| {
++            (
++                motion.tool.clone(),
++                [motion.curve.start(), motion.curve.end()],
++            )
++        });
+         delta.shift = motion.kind == MoveKind::Shift;
+         delta.receipt = None;
+         Ok(stats)
+@@ -1419,7 +1435,10 @@
+         delta.stats = stats;
+         if fraction == 1. && !buried {
+             delta.axial_column = AxialColumn::from_motion(tool, motion, self.spec.max_mm[2]);
+-            delta.departure = Some((motion.tool.clone(), motion.curve.end()));
++            delta.departure = Some((
++                motion.tool.clone(),
++                [motion.curve.start(), motion.curve.end()],
++            ));
+         }
+         // An undercut leaves material above the swept area: no cleared column.
+         if analytic && fraction == 1. && !buried {
+@@ -1485,7 +1504,19 @@
+             } else {
+                 None
+             };
+-            self.departure = delta.departure.clone();
++            self.departure = delta
++                .departure
++                .as_ref()
++                .map(|(tool, ends)| (tool.clone(), ends[1]));
++            if let Some((tool, ends)) = &delta.departure
++                && !self.heightfield_unproven
++            {
++                const RECENT_LIMIT: usize = 64;
++                if self.recent_cut_poses.len() == RECENT_LIMIT {
++                    self.recent_cut_poses.pop_front();
++                }
++                self.recent_cut_poses.push_back((tool.clone(), *ends));
++            }
+             if let Some(a) = &delta.axial_column
+                 && self.axial_columns.len() < MAX_AXIAL_COLUMNS
+             {
+@@ -1500,6 +1531,7 @@
+             // preserve the native prefix binding, even if their heights agree.
+             self.committed_columns = CommittedColumns::default();
+             self.axial_columns.clear();
++            self.recent_cut_poses.clear();
+             self.departure = None;
+             self.bore = None;
+             if !reverse {
+--- a/tests/trace.rs
++++ b/tests/trace.rs
+@@ -19,6 +19,7 @@
+         paths,
+         checked_recess: false,
+         ramp_entry: false,
++        entry_region: None,
+         top_z_mm: m.stock.height().unwrap().max_mm[2],
+         depth_z_mm: m.stock.height().unwrap().max_mm[2] - 1.5,
+         stepdown_mm: 0.6,
+@@ -152,7 +153,11 @@
+     let (motions, _, plan) = run(op);
+     assert_eq!(plan.report().skipped_entries, 1);
+     assert_eq!(plan.report().cut_segments_emitted, 6);
+-    assert!(motions.iter().any(|motion| motion.kind == MoveKind::Lead));
++    assert!(
++        motions
++            .iter()
++            .any(|motion| motion.kind == MoveKind::EntryRamp)
++    );
+ }
+ 
+ #[test]

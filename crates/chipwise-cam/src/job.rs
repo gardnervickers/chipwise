@@ -2249,6 +2249,19 @@ fn build_jobs(
                         return Err("stepover exceeds max engagement".into());
                     }
                 }
+                if built["kind"] == "roughing"
+                    && built["clearing"]["kind"] != "adaptive"
+                    && let Some((feed, axial)) = result.roughing_route_feed(&built)
+                {
+                    built["entry_route_feed_mm_min"] = json!(feed);
+                    built["entry_route_max_axial_mm"] = json!(axial);
+                    if let Some(notes) = details["notes"].as_array_mut() {
+                        notes.push(json!(format!(
+                            "Horizontal roughing approaches use the full-slot cutting feed of {} mm/min where the stock model proves at most {} mm of axial engagement.",
+                            show(r(feed)), show(r(axial)),
+                        )));
+                    }
+                }
                 details["effective"] = effective;
                 if matches!(kind, "holes" | "counterbore") {
                     let coverage = match built["kind"].as_str() {
