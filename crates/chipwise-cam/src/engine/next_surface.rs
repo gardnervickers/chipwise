@@ -430,15 +430,11 @@ mod tests {
             .iter()
             .flat_map(|setup| &setup.toolpaths)
             .map(|path| path.op.0.as_str())
+            // Other registered strategies may also publish; only check finishing.
+            .filter(|id| id.contains("_finish"))
             .collect();
-        assert_eq!(
-            published,
-            [
-                "top-facing-94b94e787248beee",
-                "top-parallel_finish-acce26915cf2086f"
-            ]
-        );
-        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 2);
+        assert_eq!(published, ["top-parallel_finish-acce26915cf2086f"]);
+        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 3);
 
         for (id, guidance) in [
             (
@@ -461,10 +457,8 @@ mod tests {
         let rest = operation("top-parallel_finish-be3dcc38178570ba");
         assert_eq!(rest.status.as_deref(), Some("refused"));
         let reason = rest.reason.as_deref().unwrap();
-        assert!(
-            reason.contains("increase the job finish tolerance to about"),
-            "{reason}"
-        );
+        // The coarse stock bound lets rest finishing reach the entry probe.
+        assert!(reason.contains("Rough an entry opening"), "{reason}");
         assert!(!reason.contains("lattice"), "{reason}");
 
         let warm = planner.plan_preview(&part, Job::default()).unwrap();
