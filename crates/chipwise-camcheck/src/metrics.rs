@@ -307,6 +307,15 @@ pub fn measure(
         let end_s = moves.next_back().unwrap_or(first).t1;
         let operation = Some((index, id.as_str(), end_s));
         let allowance = op.allowance_mm;
+        // With only one operation and all removal attributed to it, the
+        // zero-allowance checkpoint is exactly the final stock measurement.
+        let reuse_final = allowance == 0.0
+            && case.operations.len() == 1
+            && sweep
+                .motion
+                .moves
+                .iter()
+                .all(|movement| movement.op == Some(index));
         let volume_sim = if allowance == 0.0 {
             sim
         } else {
@@ -318,6 +327,27 @@ pub fn measure(
                 }
             }
         };
+        let checkpoint =
+            |final_deviation: &Deviation, ids, samples, mean| -> Result<Deviation, Error> {
+                if reuse_final {
+                    let mut observed = final_deviation.clone();
+                    if let Some(location) = &mut observed.leftover_location {
+                        location.op_id = Some(id.clone());
+                    }
+                    return Ok(observed);
+                }
+                deviation(
+                    sweep,
+                    volume_sim,
+                    Scope {
+                        ids,
+                        samples,
+                        operation,
+                        allowance_mm: allowance,
+                        mean,
+                    },
+                )
+            };
         let mut op_faces = BTreeMap::new();
         for name in &op.target_faces {
             let (ids, samples) = face_inputs
@@ -325,34 +355,14 @@ pub fn measure(
                 .ok_or_else(|| Error::Invalid(format!("Unknown operation face set {name}")))?;
             op_faces.insert(
                 name.clone(),
-                deviation(
-                    sweep,
-                    volume_sim,
-                    Scope {
-                        ids: Some(ids),
-                        samples,
-                        operation,
-                        allowance_mm: allowance,
-                        mean: benchmark,
-                    },
-                )?,
+                checkpoint(&faces[name], Some(ids), samples, benchmark)?,
             );
         }
         per_operation.insert(
             id.clone(),
             OperationMetrics {
                 allowance_mm: allowance,
-                deviation: deviation(
-                    sweep,
-                    volume_sim,
-                    Scope {
-                        ids: None,
-                        samples: &whole_samples,
-                        operation,
-                        allowance_mm: allowance,
-                        mean: false,
-                    },
-                )?,
+                deviation: checkpoint(&whole, None, &whole_samples, false)?,
                 faces: op_faces,
                 collision_count: collisions
                     .iter()

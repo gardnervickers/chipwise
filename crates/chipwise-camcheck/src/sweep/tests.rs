@@ -220,6 +220,7 @@ fn fixture_sweep_resolves_the_link_to_its_canonical_span_and_item() {
         &motion,
         7,
         SweepOptions::default(),
+        None,
         &mut collisions,
     )
     .unwrap();
@@ -277,4 +278,68 @@ fn finished_part_clearance_checks_the_shank_independently_of_the_cutter() {
     assert_eq!(shank_hits.len(), 1);
     assert_eq!(shank_hits[0].component, "shank");
     assert!(run(1.3).is_empty());
+}
+
+#[test]
+fn swept_boxes_keep_a_collision_between_clear_rotary_endpoints() {
+    use chipwise_contact::{ToolPose, clearance};
+
+    let centre = Vec3::new(3.0, 3.0, 0.0) / 2.0_f64.sqrt();
+    let min = centre - Vec3::splat(0.15);
+    let max = centre + Vec3::splat(0.15);
+    let obstacle = Fixture::box_from_bounds("jaw", min, max).unwrap();
+    let bounds = [obstacle.mesh.bounds()];
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_mesh(obstacle.name, ObstacleKind::Fixture, &obstacle.mesh, 0.0)
+        .unwrap();
+    let assembly =
+        crate::coupon::tool("rotary-tool", 7, ToolKind::FlatEndmill, 0.2, 1.0, 4.0, None)
+            .assembly()
+            .unwrap();
+    let options = SweepOptions::default();
+    for axis in [Unit3::X, Unit3::Y] {
+        assert!(
+            clearance(
+                &scene,
+                &assembly,
+                ToolPose {
+                    tip: Point3::ZERO,
+                    axis,
+                },
+                options.tolerance
+            )
+            .unwrap()
+            .ok
+        );
+    }
+    let mut motion = Motion::default();
+    span(&mut motion, &mut None, 5)
+        .interpolate(
+            11,
+            pose(Point3::ZERO, Unit3::X),
+            pose(Point3::ZERO, Unit3::Y),
+            Intent::untagged(MoveKind::Link, Feed::Rapid),
+            None,
+        )
+        .unwrap();
+    let bands = assembly.bounding_cylinders();
+    let run = |separation| {
+        let mut collisions = Vec::new();
+        fixture::collect_collisions(
+            &scene,
+            &assembly,
+            &motion,
+            7,
+            options,
+            separation,
+            &mut collisions,
+        )
+        .unwrap();
+        collisions
+    };
+    let exact = run(None);
+    assert_eq!(exact.len(), 1);
+    assert_eq!(exact[0].component, "shank");
+    assert_eq!(run(Some((&bounds, &bands))), exact);
 }
