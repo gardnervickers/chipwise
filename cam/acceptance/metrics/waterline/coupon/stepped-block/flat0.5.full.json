@@ -1,0 +1,312 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/stepped-block/flat0.5",
+  "tier": "full",
+  "level": "l3",
+  "spacing_mm": 0.08,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.0,
+    "leftover_p95_mm": 0.028824,
+    "leftover_volume_mm3": 0.0,
+    "faces": {
+      "ledge": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.028824,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "top": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.024118,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      }
+    },
+    "per_operation": {
+      "finish-flats": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.0,
+          "leftover_p95_mm": 0.028824,
+          "leftover_volume_mm3": 0.0,
+          "leftover_location": null
+        },
+        "faces": {
+          "ledge": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.028824,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "top": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.024118,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 11.304284
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 0,
+      "gouge_count": 0,
+      "max_mm": 0,
+      "volume_mm3": 0
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 3.234777,
+    "cycle_time_s": 11.304284,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "finish-flats": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 43,
+    "sim_spacing_mm": 0.08,
+    "validation": [],
+    "expectations": {
+      "boss-height": {
+        "value": 0.024118,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.0,
+            0.0,
+            0.794118
+          ]
+        }
+      },
+      "ledge-height": {
+        "value": 0.028824,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.74,
+            0.0,
+            0.258824
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.225,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/finish-flats/ledge",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.225,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/finish-flats/top",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.225,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "ledge-height",
+      "metric": "absolute_error",
+      "value": 0.028824,
+      "limit": 0.065,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "boss-height",
+      "metric": "absolute_error",
+      "value": 0.024118,
+      "limit": 0.065,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "missing-first-flat-feed",
+      "kind": "feed_missing",
+      "failed_gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "finish-flats",
+            "span": 0,
+            "item": 1,
+            "point_mm": [
+              -1.4,
+              -0.25,
+              0.77
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "validation",
+            "window": {
+              "op_id": "finish-flats",
+              "spans": {
+                "start": 0,
+                "end": 0
+              },
+              "items": {
+                "start": 1,
+                "end": 1
+              },
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "omit-exact-ledge",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "leftover/finish-flats/ledge",
+          "metric": "leftover_max_mm",
+          "value": 0.831765,
+          "limit": 0.225,
+          "pass": false,
+          "location": {
+            "op_id": "finish-flats",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -0.96,
+              -0.96,
+              1.061765
+            ]
+          }
+        },
+        {
+          "name": "ledge-height",
+          "metric": "absolute_error",
+          "value": 0.564118,
+          "limit": 0.065,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.74,
+              0.0,
+              0.794118
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "ledge-height",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                0.3,
+                -1.0,
+                0.23
+              ],
+              "max_mm": [
+                1.0,
+                1.0,
+                1.1
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}
