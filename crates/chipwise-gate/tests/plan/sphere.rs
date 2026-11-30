@@ -36,6 +36,7 @@ impl Pattern for Contours {
                 Pass::Guide {
                     info: PassInfo::cut(id as u32, 0.0),
                     path: Polyline3::new(points).unwrap(),
+                    projection: None,
                 }
             })
             .collect())

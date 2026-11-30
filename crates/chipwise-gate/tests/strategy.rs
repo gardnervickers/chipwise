@@ -71,6 +71,8 @@ fn operation<'a>(
         region: None,
         pattern,
         policy,
+        projection: Default::default(),
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance,
         depth: -0.5,

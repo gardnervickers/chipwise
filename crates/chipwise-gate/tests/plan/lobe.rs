@@ -87,9 +87,11 @@ impl Pattern for Rings {
         Ok([-0.8, 0.0, 0.8]
             .into_iter()
             .enumerate()
-            .map(|(id, x)| Pass::Chart {
-                info: PassInfo::cut(id as u32, RING_DEPTH),
-                path: Polyline2::new(vec![Point2::new(x, 0.0), Point2::new(x, period)]).unwrap(),
+            .map(|(id, x)| {
+                Pass::chart_polyline(
+                    PassInfo::cut(id as u32, RING_DEPTH),
+                    Polyline2::new(vec![Point2::new(x, 0.0), Point2::new(x, period)]).unwrap(),
+                )
             })
             .collect())
     }

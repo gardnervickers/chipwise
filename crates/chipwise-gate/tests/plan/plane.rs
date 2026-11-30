@@ -239,16 +239,27 @@ impl Pattern for IndexedRows {
             .iter()
             .enumerate()
             .map(|(i, pass)| {
-                let Pass::Chart { info, path } = pass else {
+                let Pass::Chart {
+                    info,
+                    path,
+                    projection,
+                } = pass
+                else {
                     unreachable!("parallel lines generate chart passes");
                 };
+                let mut path = path.clone();
+                path.segments.reverse();
+                for segment in &mut path.segments {
+                    *segment = segment.reversed();
+                }
                 Pass::Chart {
                     info: PassInfo {
                         id: first_reverse_id + i as u32,
                         direction: DirectionHint::Reverse,
                         ..*info
                     },
-                    path: path.reversed(),
+                    path,
+                    projection: projection.clone(),
                 }
             })
             .collect();

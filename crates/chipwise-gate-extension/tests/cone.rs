@@ -201,10 +201,10 @@ impl Ring {
                         error.to_string(),
                     )
                 })?;
-                Ok(Pass::Chart {
-                    info: PassInfo::cut(id as u32, ctx.depth),
+                Ok(Pass::chart_polyline(
+                    PassInfo::cut(id as u32, ctx.depth),
                     path,
-                })
+                ))
             })
             .collect()
     }
@@ -501,6 +501,8 @@ fn verify_ring(case: &Case, assembly: &Assembly, pattern: &dyn Pattern) -> Resul
         region: None,
         pattern,
         policy: &LeadNormal,
+        projection: Default::default(),
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: DEPTH,
