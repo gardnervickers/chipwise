@@ -6,6 +6,7 @@ A job identifies one editable document. Two jobs created from the same STEP
 have independent revisions, settings and history. The server reuses STEP
 recognition and its mesh by SHA-256. The job's `planRevision` identifies the
 revision that built the current plan and is null while planning is pending.
+Workspaces cache same-input canonical plans in `.chipwise-cache/plans-v2`.
 
 The strategy registry is the sole planner. A setup's program consists of
 canonical toolpaths in operation order. The production registry is empty
