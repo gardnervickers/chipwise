@@ -1,0 +1,13 @@
+{
+  "defaults": {
+    "mm": {"absolute": 0.000002, "spacing": 0.0001},
+    "mm3": {"absolute": 0.000002, "relative": 0.00001},
+    "s": {"absolute": 0.000002, "relative": 0.00001},
+    "deg": {"absolute": 0.000002, "relative": 0.00001},
+    "fraction": {"absolute": 0.000002},
+    "float": {"absolute": 0.000002},
+    "exact": {},
+    "growth": {"factor": 2}
+  },
+  "case_overrides": {}
+}

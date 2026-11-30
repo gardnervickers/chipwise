@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -30,6 +30,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
     let mut tier = Tier::Fast;
     let mut selected = BTreeSet::new();
     let mut out = None;
+    let mut baseline = false;
     while let Some(flag) = args.next() {
         match (cmd.as_str(), flag.as_str()) {
             ("run", "--tier") => {
@@ -39,6 +40,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
                     _ => return Err(usage()),
                 };
             }
+            ("run", "--baseline") => baseline = true,
             ("run" | "export", "--case") => {
                 if !selected.insert(args.next().ok_or_else(usage)?) {
                     return Err(usage());
@@ -68,7 +70,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
                 }
                 cases.retain(|case| selected.contains(&case.id));
             }
-            run(&cases, tier, out.as_deref())
+            run(&cases, tier, out.as_deref(), baseline)
         }
         "export" if selected.len() == 1 => {
             let out = out.ok_or_else(usage)?;
@@ -90,7 +92,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
 }
 
 fn usage() -> Box<dyn std::error::Error> {
-    "usage: chipwise-camcheck list | run [--tier fast|full] [--case ID]... [--out DIR] | export --case ID --out DIR".into()
+    "usage: chipwise-camcheck list | run [--tier fast|full] [--case ID]... [--out DIR] [--baseline] | export --case ID --out DIR".into()
 }
 
 #[derive(Serialize)]
@@ -118,9 +120,10 @@ struct Entry {
     error: Option<String>,
 }
 
-fn run(cases: &[Case], tier: Tier, out: Option<&Path>) -> CliResult<bool> {
+fn run(cases: &[Case], tier: Tier, out: Option<&Path>, baseline: bool) -> CliResult<bool> {
     let start = Instant::now();
     let mut entries = Vec::new();
+    let mut timings = BTreeMap::new();
     let options = RunOptions {
         tier,
         include_timing: true,
@@ -158,9 +161,19 @@ fn run(cases: &[Case], tier: Tier, out: Option<&Path>) -> CliResult<bool> {
                     .map(|t| t.name.clone())
                     .collect();
                 if let Some(out) = out {
-                    let name = PathBuf::from(&case.id).with_extension("json");
-                    write_json(&out.join(&name), &report)?;
+                    let name = if baseline {
+                        let name = PathBuf::from("cases").join(format!("{}.json", case.id));
+                        write_bytes(&out.join(&name), report.baseline_json()?)?;
+                        name
+                    } else {
+                        let name = PathBuf::from(&case.id).with_extension("json");
+                        write_json(&out.join(&name), &report)?;
+                        name
+                    };
                     entry.report = Some(name);
+                }
+                if baseline && let Some(timing) = report.timing {
+                    timings.insert(case.id.clone(), timing);
                 }
             }
             Err(err) => entry.error = Some(err.to_string()),
@@ -177,6 +190,9 @@ fn run(cases: &[Case], tier: Tier, out: Option<&Path>) -> CliResult<bool> {
         },
     };
     if let Some(out) = out {
+        if baseline {
+            write_json(&out.join("timings.json"), &timings)?;
+        }
         write_json(&out.join("summary.json"), &summary)?;
     }
     serde_json::to_writer_pretty(io::stdout().lock(), &summary)?;
@@ -185,10 +201,13 @@ fn run(cases: &[Case], tier: Tier, out: Option<&Path>) -> CliResult<bool> {
 }
 
 fn write_json(path: &Path, data: &impl Serialize) -> CliResult<()> {
+    write_bytes(path, serde_json::to_vec_pretty(data)?)
+}
+
+fn write_bytes(path: &Path, mut contents: Vec<u8>) -> CliResult<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut contents = serde_json::to_vec_pretty(data)?;
     contents.push(b'\n');
     fs::write(path, contents)?;
     Ok(())
