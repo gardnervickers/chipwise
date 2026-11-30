@@ -72,7 +72,7 @@ def dashboard_command():
 FETCH = ("python", "cam/scripts/fetch_camlib.py")
 FEEDS_BIN = ("cargo", "build", "--locked", "--release", "-p", FEEDS,
              "--bin", "chipwise-feeds-native")
-RUST_TEST = ("cargo", "test", "--locked", "--release")
+RUST_TEST = ("cargo", "test", "--locked", "--profile", "ci")
 PYTEST = ("python", "-m", "pytest", "-q")
 FEEDS_FIXTURES = ("python", "scripts/generate-rust-feeds-fixtures.py", "--check")
 BUILD_DISTRIBUTIONS = ("python", "-m", "build", "--no-isolation")

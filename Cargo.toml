@@ -21,6 +21,14 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 
+# Test builds for scripts/check.sh: release optimization without the
+# whole-program link-time work, which dominated cold test builds.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = false
+
 # The CAM integration tests tessellate STEP and verify production toolpaths.
 [profile.test]
 opt-level = 2

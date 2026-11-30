@@ -7,8 +7,9 @@ uses the merge base with `origin/main` and includes staged, unstaged and
 untracked files. Use `--since REF` to choose the comparison ref, `--all` to
 select every check or `--dry-run` to inspect the plan. The planner always
 checks crate layers. Cargo metadata selects affected crates and their workspace
-reverse dependents for tests. Tests use the existing release profile to keep
-geometry tests optimized and share builds with the full suite. Cargo defaults
+reverse dependents for tests. Rust tests and the camcheck CLI build with the
+`ci` profile in the workspace `Cargo.toml`: release optimization without LTO
+and with 16 codegen units, shared with the full suite. Cargo defaults
 to half the logical CPUs. Set `CARGO_BUILD_JOBS` to override it.
 
 Measured on the arm64 Mac for WP-08.
@@ -22,6 +23,15 @@ Measured on the arm64 Mac for WP-08.
 The camcheck measurement includes rebuilding the changed CLI and used seven
 Cargo jobs. The full measurement includes 29m 21s for the Rust workspace
 test build and used four Cargo jobs.
+
+Those Mac numbers predate the `ci` profile. The workspace has about 100 test
+binaries, and with `lto = "thin"` and `codegen-units = 1` each one paid for
+a whole-program link. On a 4-core Linux cloud machine, a cold workspace test
+build took 2,511 s with the release profile and 571 s with `ci`. Running the
+tests took 965 s and 943 s, all passing. About 900 s of that is the
+`chipwise-cam` and `chipwise-cam-server` integration tests (`api` alone is
+327 s). The new library crates take about 60 s together. The camcheck fast
+and full baselines match under both profiles.
 
 ## Baseline review
 
@@ -42,7 +52,11 @@ The default is `.cache/cam-acceptance/<tier>/`. Read `diff.md` for the old and
 new values, deltas, allowed bands, verdicts and structural changes.
 `diff.json` contains the same evidence in machine-readable form.
 
-The tracked reports use camcheck's 1e-6 quantization. The oracle evaluates gates
+The tracked reports are camcheck's baseline JSON with each `regions` list
+reduced to its count, gouge count, largest depth and total volume. The
+unreduced report sits beside each tracked one in the run directory as
+`<case>.<tier>.json.raw` for diagnosis. The tracked reports use camcheck's
+1e-6 quantization. The oracle evaluates gates
 before rounding. [Bands](bands.json) apply to the diff. For symmetric bands,
 use the largest of the absolute allowance, the relative allowance times the old
 value's magnitude, and the spacing allowance times the old case pitch. Distance

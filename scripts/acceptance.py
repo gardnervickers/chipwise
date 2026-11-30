@@ -70,9 +70,9 @@ def baseline_path(registry, case_id, tier):
 def build_cli():
     env = dict(os.environ)
     env.setdefault("CARGO_BUILD_JOBS", str(max(1, (os.cpu_count() or 1) // 2)))
-    print(f"Building release camcheck with {env['CARGO_BUILD_JOBS']} Cargo jobs", flush=True)
+    print(f"Building camcheck (ci profile) with {env['CARGO_BUILD_JOBS']} Cargo jobs", flush=True)
     result = subprocess.run(
-        ["cargo", "build", "--locked", "--release", "-p", "chipwise-camcheck",
+        ["cargo", "build", "--locked", "--profile", "ci", "-p", "chipwise-camcheck",
          "--bin", "chipwise-camcheck", "--message-format=json"],
         cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
     )
@@ -102,6 +102,35 @@ def output_lock(out):
     with (out / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def summarize_regions(regions):
+    """Reduce per-region diagnostics to stable totals.
+
+    The full region list (hundreds of witnesses per case) stays in the camcheck
+    report for diagnosis. Tracking every witness made baselines megabytes large
+    and sensitive to how the simulator splits one leftover area into regions.
+    """
+    return {
+        "count": len(regions),
+        "gouge_count": sum(1 for region in regions if region.get("gouge")),
+        "max_mm": max((region.get("max_mm") or 0 for region in regions), default=0),
+        "volume_mm3": round(sum(region.get("volume_mm3") or 0 for region in regions), 6),
+    }
+
+
+def tracked(value):
+    """Project a camcheck baseline report onto the fields the baseline tracks."""
+    if isinstance(value, dict):
+        return {key: summarize_regions(item) if key == "regions" and isinstance(item, list)
+                else tracked(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [tracked(item) for item in value]
+    return value
+
+
+def tracked_bytes(raw):
+    return (json.dumps(tracked(json.loads(raw)), indent=2, allow_nan=False) + "\n").encode()
 
 
 def run(tier, selected, out, registry):
@@ -137,8 +166,9 @@ def run(tier, selected, out, registry):
             case_id = entry["case_id"]
             report_name = case_path(case_id, tier)
             if entry["report"] is not None:
-                report = (stage / entry["report"]).read_bytes()
-                write_bytes(out / report_name, report)
+                raw = (stage / entry["report"]).read_bytes()
+                write_bytes(out / f"{report_name}.raw", raw)
+                write_bytes(out / report_name, tracked_bytes(raw))
             entries[case_id] = {"report": entry["report"] is not None, "error": entry["error"]}
             status = "PASS" if entry["passed"] else "FAIL"
             print(f"{status} {case_id}" + (f" — {entry['error']}" if entry["error"] else ""))
