@@ -102,6 +102,21 @@ type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
 #[derive(Default)]
 pub(super) struct LineCertificates(Mutex<BTreeSet<LineKey>>);
 
+type StationKey = ([u64; 3], [u64; 3]);
+
+#[derive(Default)]
+pub(super) struct EntryCertificates {
+    pub(super) stations: BTreeMap<StationKey, Result<bool, PlanError>>,
+    pub(super) approaches: BTreeMap<(StationKey, StationKey), Result<bool, PlanError>>,
+}
+
+pub(super) fn station_key(pose: ToolPose) -> StationKey {
+    (
+        pose.tip.to_array().map(f64::to_bits),
+        pose.axis.get().to_array().map(f64::to_bits),
+    )
+}
+
 pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
@@ -110,6 +125,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) stock_support: &'a [Point3],
     pub(super) support_cache: &'a SupportCache,
     pub(super) line_certificates: &'a LineCertificates,
+    pub(super) entry_certificates: Option<&'a EntryCertificates>,
     pub(super) virtual_stock: bool,
     #[cfg(test)]
     pub(super) test_fault: super::TestFault,
@@ -362,6 +378,24 @@ impl Checks<'_, '_, '_> {
         let path = LinearMove::new(pose, pose, self.env.assembly)
             .map_err(|e| self.contact(pose.tip, e))?;
         self.stock_sweep(&path, false, margin)
+    }
+
+    pub(super) fn entry_air(&self, pose: ToolPose) -> Result<bool, PlanError> {
+        self.entry_certificates
+            .and_then(|cache| cache.stations.get(&station_key(pose)))
+            .cloned()
+            .unwrap_or_else(|| self.station_air(pose, self.options.stock_margin))
+    }
+
+    pub(super) fn approach_stock_clear(&self, motion: Motion) -> Result<bool, PlanError> {
+        self.entry_certificates
+            .and_then(|cache| {
+                cache
+                    .approaches
+                    .get(&(station_key(motion.start()), station_key(motion.end())))
+            })
+            .cloned()
+            .unwrap_or_else(|| self.stock_clear(motion, false, 0.0))
     }
 
     pub(super) fn checked(

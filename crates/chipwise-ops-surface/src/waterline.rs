@@ -60,6 +60,7 @@ impl<'a> Waterline<'a> {
             waterline: self,
             axis,
             cut_feed,
+            pass_limit: None,
         }
     }
 }
@@ -69,6 +70,15 @@ pub struct FixedWaterline<'p, 'a> {
     waterline: &'p Waterline<'a>,
     axis: Unit3,
     cut_feed: f64,
+    pass_limit: Option<usize>,
+}
+
+impl FixedWaterline<'_, '_> {
+    /// Limit generation to an initial prefix for a planning probe.
+    pub fn prefix(mut self, passes: usize) -> Self {
+        self.pass_limit = Some(passes);
+        self
+    }
 }
 
 impl Pattern for Waterline<'_> {
@@ -142,6 +152,7 @@ impl Waterline<'_> {
             .transpose()
             .map_err(|error| contact_error(ctx, None, error))?;
         let mut passes = Vec::new();
+        let pass_limit = fixed.and_then(|fixed| fixed.pass_limit);
         // Check cancellation between small batches, retaining level order.
         for batch in schedule.chunks(8) {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
@@ -222,6 +233,12 @@ impl Waterline<'_> {
                             |_| true,
                         )?;
                     }
+                }
+                if let Some(limit) = pass_limit
+                    && passes.len() >= limit
+                {
+                    passes.truncate(limit);
+                    return Ok(passes);
                 }
             }
         }

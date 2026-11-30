@@ -1,3 +1,8 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use chipwise_geom::Point3;
 use chipwise_toolpath::Clearance;
 use serde::{Deserialize, Serialize};
@@ -130,6 +135,31 @@ pub enum EntryStyle {
     Plunge,
 }
 
+/// Result of checking rolling stock on a prefix of a fixed-axis pattern.
+#[derive(Clone, Debug, Default)]
+pub struct StockBatchProbe(Arc<AtomicBool>);
+
+impl StockBatchProbe {
+    /// Maximum useful number of resolved pieces for the probe, including one
+    /// piece beyond the last replayed batch.
+    pub const PIECES: usize = super::PROBE_BATCHES * super::BATCH_PIECES + 1;
+
+    /// The production linker would fail to open a required rolling snapshot.
+    pub fn stock_refused(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn refuse(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for StockBatchProbe {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Shared linking parameters. Missing fields take the defaults documented here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -168,6 +198,11 @@ pub struct LinkOptions {
     pub stock_margin: f64,
     /// Permit rapids within the original stock bound when the stock is proved clear. Default is false.
     pub allow_rapids_inside_stock_bound: bool,
+    /// Probe an initial prefix without publishing motion. The caller must
+    /// supply an initial segment of a depth-descending pattern with monotone
+    /// pass IDs and the same fixed axis throughout the full operation.
+    #[serde(skip)]
+    pub stock_batch_probe: Option<StockBatchProbe>,
 }
 
 impl Default for LinkOptions {
@@ -199,6 +234,7 @@ impl Default for LinkOptions {
             reposition_axis_change: 10.0_f64.to_radians(),
             stock_margin: 0.4,
             allow_rapids_inside_stock_bound: false,
+            stock_batch_probe: None,
         }
     }
 }

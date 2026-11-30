@@ -3,9 +3,9 @@
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::{EntryStyle, LinkOptions, OrderingMode},
-    pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
+    link::{EntryStyle, LinkOptions, OrderingMode, StockBatchProbe},
+    pattern::{Pass, Pattern, PatternCtx},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
 };
 use chipwise_geom::{Aabb2, Aabb3, Bvh, Point3, PointIn, Rigid, Unit3};
 use chipwise_ops_surface::{
@@ -120,7 +120,7 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
-        let submit = |pattern: &dyn Pattern, options: LinkOptions| {
+        let run = |pattern: &dyn Pattern, options: LinkOptions| {
             chain(
                 &OpInput {
                     op: OpId(operation.id.clone()),
@@ -140,6 +140,22 @@ impl NextPlanner for FinishingPlanner {
                 },
                 options,
             )
+        };
+        let submit = |pattern: &dyn Pattern, prefix: &dyn Pattern, options: LinkOptions| {
+            let probe = StockBatchProbe::default();
+            let result = run(
+                &RollingStockPrefix(prefix),
+                LinkOptions {
+                    stock_batch_probe: Some(probe.clone()),
+                    ..options.clone()
+                },
+            );
+            if probe.stock_refused() {
+                return result;
+            }
+            #[cfg(test)]
+            let pattern = &tests::CountFullGeneration(pattern);
+            run(pattern, options)
         };
 
         // The current PatternCtx doesn't borrow the chain's part BVH.
@@ -172,17 +188,15 @@ impl NextPlanner for FinishingPlanner {
                 EntryStyle::RampAlongPass { .. } => 1,
                 _ => 2,
             });
-            submit(
-                &ParallelFinish {
-                    angle: angle.to_radians(),
-                    stepover: positive("stepover_mm")?,
-                    direction,
-                    slope,
-                    part: part.as_ref(),
-                    allowance,
-                },
-                options,
-            )
+            let pattern = ParallelFinish {
+                angle: angle.to_radians(),
+                stepover: positive("stepover_mm")?,
+                direction,
+                slope,
+                part: part.as_ref(),
+                allowance,
+            };
+            submit(&pattern, &pattern, options)
         } else {
             let Some(part) = &part else {
                 return Err(error("Waterline needs a part mesh".into()));
@@ -199,12 +213,27 @@ impl NextPlanner for FinishingPlanner {
             };
             submit(
                 &pattern.fixed(z, feed),
+                &pattern.fixed(z, feed).prefix(StockBatchProbe::PIECES),
                 LinkOptions {
                     ordering: OrderingMode::ByRegion,
                     ..LinkOptions::default()
                 },
             )
         }
+    }
+}
+
+struct RollingStockPrefix<'a>(&'a dyn Pattern);
+
+impl Pattern for RollingStockPrefix<'_> {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        // An analytic blank cannot produce a rolling snapshot.
+        if ctx.stock.and_then(|stock| stock.last_commit()).is_none() {
+            return Ok(Vec::new());
+        }
+        let mut passes = self.0.generate(ctx)?;
+        passes.truncate(StockBatchProbe::PIECES);
+        Ok(passes)
     }
 }
 
@@ -261,4 +290,118 @@ fn bounds_in_chart(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, time::Instant};
+
+    use super::*;
+    use crate::{Job, OperationPlanningSource, Part, Planned, Planner, analyse_step};
+    use serde_json::json;
+
+    thread_local! {
+        static FULL_GENERATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) struct CountFullGeneration<'a>(pub(super) &'a dyn Pattern);
+
+    impl Pattern for CountFullGeneration<'_> {
+        fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+            FULL_GENERATIONS.set(FULL_GENERATIONS.get() + 1);
+            self.0.generate(ctx)
+        }
+    }
+
+    #[test]
+    fn mold_stock_refusals_skip_full_finishing_generation() {
+        let part = analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
+        let mut planner = Planner::default();
+        let cold = plan(
+            &mut planner,
+            &part,
+            Job::default(),
+            OperationPlanningSource::Planned,
+        );
+
+        let warm = plan(
+            &mut planner,
+            &part,
+            Job::default(),
+            OperationPlanningSource::Reused,
+        );
+        assert_eq!(
+            serde_json::to_vec(&cold).unwrap(),
+            serde_json::to_vec(&warm).unwrap()
+        );
+
+        let mut edit = cold.job;
+        let facing = edit
+            .operations
+            .iter_mut()
+            .find(|op| op.kind == "facing")
+            .unwrap();
+        facing.overrides.insert("pass_angle_deg".into(), json!(7.0));
+        let edited = plan(&mut planner, &part, edit, OperationPlanningSource::Planned);
+        assert_ne!(warm.programs[0].toolpaths, edited.programs[0].toolpaths);
+    }
+
+    fn plan(
+        planner: &mut Planner,
+        part: &Part,
+        job: Job,
+        expected_source: OperationPlanningSource,
+    ) -> Planned {
+        let start = Instant::now();
+        FULL_GENERATIONS.set(0);
+        let planned = planner.plan_preview(part, job).unwrap();
+        eprintln!("Mold preview took {:.3} s", start.elapsed().as_secs_f64());
+        let attempted = planned
+            .operation_outcomes
+            .iter()
+            .filter_map(|outcome| {
+                let activity = outcome.planning?;
+                let id = outcome["id"].as_str().unwrap();
+                let operation = planned
+                    .job
+                    .operations
+                    .iter()
+                    .find(|op| op.id == id)
+                    .unwrap();
+                assert_eq!(activity.source, expected_source, "{id}");
+                eprintln!(
+                    "{} {:.1} ms {:?}",
+                    operation.name, activity.time_ms, operation.reason
+                );
+                Some((
+                    operation.id.as_str(),
+                    operation.status.as_deref().unwrap(),
+                    operation.reason.as_deref(),
+                ))
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(attempted.len(), 5);
+        assert_eq!(
+            attempted[0],
+            ("top-facing-94b94e787248beee", "planned", None)
+        );
+        for ((id, status, reason), expected_id) in attempted[1..].iter().zip([
+            "top-parallel_finish-94b94e787248beee",
+            "top-waterline_finish-94b94e787248beee",
+            "top-parallel_finish-acce26915cf2086f",
+            "top-parallel_finish-be3dcc38178570ba",
+        ]) {
+            assert_eq!((*id, *status), (expected_id, "refused"));
+            assert!(
+                reason
+                    .unwrap()
+                    .contains("exceeds the planning boundary budget"),
+                "{reason:?}"
+            );
+        }
+        assert_eq!(planned.programs[0].toolpaths.len(), 1);
+        assert_eq!(FULL_GENERATIONS.get(), 0);
+        planned
+    }
 }
