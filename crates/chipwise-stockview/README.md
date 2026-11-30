@@ -1,0 +1,305 @@
+# Planning against in-process stock
+
+StockView is WP-13 of the [CAM library plan](../../cam/design/multiaxis/cam-library-plan.md).
+All geometry lives in the right-handed part frame. Lengths are millimetres,
+time is seconds, and angles are radians unless a field names another unit.
+
+`DexelStock` replays part-frame motion through the same tri-dexel ray kernel
+as `chipwise-sim`. A snapshot owns three orthogonal grids, the removal
+history, and its derived views. Cloning a snapshot shares its data. A commit
+returns a successor. Dropping or rejecting it takes no stock replay and leaves
+the original queries and cached values available. A continuation keeps the same
+lattice, original ray votes, and removal records. It copies the ray arrays and
+native removal history and sweeps only the new moves. Commanded pose and slab
+geometry is shared in immutable operation blocks. Constructing new geometry uses memory
+proportional to the lattice and its accumulated interval history.
+
+`AnalyticStock` takes the same `StockBlank` and computes occupancy, signed
+boundary distance, line intervals and angular intersections from the solid's
+inequalities. It is suitable for testing strategy and chart logic with a
+fixed blank. Its `commit` returns `StockError::AnalyticCommit`. Call
+`DexelStock::from_analytic` to replay material removal.
+
+## API
+
+| Type or method | What the caller supplies or receives |
+|---|---|
+| `StockBlank`, `AnalyticStock::new`, `DexelStock::new` | A part-aligned `Aabb3` or a finite cylinder with endpoints and radius. The analytic tolerance controls curved output tessellation and the requested rest sampling pitch. `DexelSettings` aliases the simulator settings. `spacing()` gives the three actual native pitches. |
+| `StockView::occupied`, `Occupancy` | A part-frame point. Analytic occupancy includes the solid boundary and returns the unsigned boundary distance. Dexel occupancy follows the simulator's majority rule and half-open lattice bounds. Outside the blank AABB, its optional distance is a certified lower bound to the reconstructed boundary. |
+| `DexelStock::occupied_at` | Occupancy on the continuous planning clock, including previous commits. At a recorded removal time, the simulator classifies the selected projected removal as already gone. Use `occupied` for final stock. |
+| `PlaneFrame`, `Grid2` | `Rigid<Chart, Part>` supplies the origin and basis. `Grid2` takes a positive-area chart rectangle and dimensions or a maximum pitch. Samples sit at cell centres. |
+| `heightfield`, `HeightField` | The largest signed height on the line through each cell along frame Z. Each `None` is an empty ray. Overhangs contribute their uppermost intersection. |
+| `drop_field`, `DropField` | On every output cell, the tip height at first contact when descending from frame +Z. Supply the cutter profile or the whole assembly profile, and a nonnegative spherical allowance. An empty footprint gives `None`. |
+| `section`, `PlaneSection` | The material section in chart XY at chart Z = 0, optionally clipped to a chart rectangle. Its `Region2` has CCW outer contours, their immediate CW holes, and separate components for islands inside holes. Positive `Region2::offset` dilates this material. |
+| `CylinderChart`, `cylinder_section`, `CylinderSection` | Stock on an arbitrary cylindrical shell. The caller supplies an origin, oriented axis, reference direction, radius, optional axial clip and contour pitch. |
+| `PeriodicComponent`, `PeriodicLoop` | A connected material component with a canonical material seed and oriented boundaries in continuous lifted coordinates. See the periodic convention below. |
+| `section_raster`, `cylinder_section_raster`, `Bitmap` | Exact occupancy of the respective model at the supplied grid's cell centres. The caller supplies the full chart rectangle for a plane or the axial range for a cylinder. |
+| `rest_regions`, `RestRegion` | Six-connected voxel components with nearest-part distance strictly greater than the supplied tolerance. Each result contains voxel bounds, volume, maximum and mean thickness, sorted closest-face IDs, and the centre of a deepest voxel. `finishing_rest_regions` uses the configured `finish_tolerance`. |
+| `engagement`, `EngagementDensity` | Static leading-surface engagement for a cutting `Profile`, tool `Pose`, and unit direction of tool travel. Configure circumferential, axial and optional path sample spacing. |
+| `Engagement`, `EngagementHeading`, `EngagementBand`, `BandResolution`, `AngleInterval` | Signed angular intervals and resolution per axial ring, max angular coverage, axial contact interval and extent, and equivalent radial immersion for lateral travel. |
+| `commit`, `ToolTable`, `CommitOptions` | Validate and replay one `Toolpath`. The table maps canonical `ToolId` strings to assemblies. Options carry the tolerance budget, feed assumptions and optional initial spindle RPM. |
+| `commit_with_engagement`, `EngagementSample` | A successor and ordered cutting-pose results against the moving stock. Each sample gives a source span and item, lowered move, time, pose and engagement. |
+| `CommitRecord`, `last_commit`, `history` | Accepted operation ID, lowered move count, incremental removal estimate, time range, lowering bounds and simulator collision findings. History is returned in execution order. |
+| `distance_source`, `StockDistance` | A snapshot-bound `chipwise_contact::DistanceSource` for `ObstacleKind::Stock`. |
+| `StockError` | Non-exhaustive typed failures for invalid or oversized queries, invalid paths, missing tools or RPM, unsupported profiles, analytic commits and geometry/simulator failures. |
+
+`StockView` is object-safe, `Send + Sync`, and has no mutable query inputs.
+Views return `Arc`s. Each state caches height, drop, plane, shell and raster
+views keyed by input dimensions and numeric bit patterns. Each view cache
+holds up to 16 keys. Motion commits create a fresh cache. Event-only commits
+share the same geometry, so they also share the geometry cache. Derived values
+and output ordering are independent of Rayon worker count. The caller owns
+the order of candidate evaluation and acceptance. Supply between-operation motion explicitly when it needs clearance review.
+
+## Periodic charts and raster indexing
+
+Cylinder chart `x` is axial distance from the chart origin. Chart `s = R·θ`
+increases right-handed around the axis from the projected unit reference
+direction. The period is `2πR`, as in the simulator's `CylinderGrid`.
+StockView uses the canonical strip `0 ≤ s < 2πR` for point sampling and
+seeds. `CylinderChart::lift` accepts any lift `s + k·2πR`.
+
+Each boundary keeps material on its left. The final point equals the first
+point plus `(0, winding·2πR)`. A contractible boundary has winding zero
+and may extend outside the canonical strip. Interior holes are clockwise
+in their lift. An annular band has two axial edges with opposite winding
+and can have contractible holes. The seed identifies which side belongs to
+the component. There are no edges at the display seam. An explicit axial
+clip introduces an axial edge where it intersects material.
+
+The bitmap is row-major, index `column + width * row`, with rows counting
+upward in chart Y or S. Columns increase in chart X. `Bitmap::at` wraps
+the row for a cylinder. Its period covers exactly one full revolution.
+Both kinds sample cell centres. The dexel contour builder uses a padded
+lattice and resolves diagonal ambiguity consistently with four-connected
+material samples. The angular row wraps during boundary tracing and
+component labeling. Positive-area analytic shell sections intersect a
+generator line with the blank and trace the resulting axial endpoints.
+Cap, tangent and active-constraint angles split the intervals before
+tessellation. Coaxial bands have exact straight lifted edges. Other
+curves are adaptively chorded to the requested chart tolerance.
+
+## Accuracy and planning margins
+
+Let `h` be the largest effective dexel pitch and `g` the largest effective
+query-grid pitch. Each dexel vote is projected by at most half its
+transverse diagonal, `eₛ ≤ h/√2`. Away from that boundary neighbourhood
+all votes agree with the modeled initial and swept solids. The bound applies
+to occupancy, even when the boundary is tilted. Independently add
+tool-profile and tip chording deviations. For changing orientations, the
+simulator also uses mean axes over short spans. With axis swing `a` and
+tool reach `D`, that substitution can contribute up to `2D sin(a/4)` in
+a monotone shortest-axis interpolation. See the [simulator stock
+model](../chipwise-sim/README.md) for sweep subdivision and reconstruction.
+
+- **Plane and cylinder contours.** Interpolated lattice crossings have a
+  chart-width sampling allowance of up to one cell diagonal through an
+  identified transition. A spatial occupancy error `eₛ` becomes roughly
+  `eₛ / |n projected into the chart tangent plane|` at a transverse
+  boundary with unit normal `n`. Tangencies, islands narrower than a
+  grid cell and topological changes need independent checks at finer
+  resolution. Analytic planar box boundaries are linear. Circular and
+  elliptical analytic boundaries use a circumscribed radial polygon with
+  tolerance reduced by plane inclination. Parallel cuts use the exact
+  chord and caps.
+- **Height.** Analytic heights are closed form. Dexel heights intersect
+  the reconstructed interval votes along the actual query line. A
+  Cartesian fast path jumps across dexel cells and reproduces the same
+  votes. For a locally transverse top face, the height error can amplify
+  by `1 / |n·frame_Z|`. A grid also introduces sampling error between
+  cells, which depends on top slope and features missed by the grid.
+- **Drop field.** Compute `max(source_height + inverted_profile_height)`
+  over grid offsets within the cutter envelope. This includes source
+  cells just outside the output rectangle. The inverse profile is offset
+  by the allowance, then normalized in Z and translated back in the
+  convolution. For a smooth contact on a top and an inverse profile kernel
+  whose respective local Lipschitz constants are `Lh` and `Lk`,
+  replacing a continuous source by its nearest cell contributes at most
+  `(Lh + Lk)·g/√2` when that cell remains within the kernel. Near a vertical
+  wall or cutter rim the error may be larger, and small ledges can be
+  missed. Use an allowance or finer grid before using a drop field to
+  admit a close approach.
+- **Rest.** Centre-based grouping can omit a narrow rib or merge nearby
+  features. Volume uses whole selected cells. Mesh thickness can change
+  by up to half a voxel diagonal within a cell. Rest review skips closed
+  part-interior spans and certified empty stock blocks. The distance index
+  combines padded oriented bounds with the verifier BVH and seeds each
+  worker's exact nearest-triangle search from nearby queries. An incumbent
+  point on a triangle gives a distance upper bound for a whole vertical
+  run. A node whose distance lower bound is strictly greater at both
+  endpoints can be dropped for the run. The squared-distance difference
+  is a concave minimum of affine functions along the line. A short
+  candidate list lets the exact triangle evaluations share traversal.
+  Dense lists fall back to the seeded point search. A distance bound can
+  also discard a short block whose entire thickness is below tolerance. The simulator's part parity sign tests reuse vertical
+  crossings and fall back to both
+  orthogonal directions on a bad crossing count. Unresolved samples
+  are omitted. The mesh tessellation budget and the mold's observed
+  0.004 mm STEP seam gaps are separate from the voxel spacing. Analytic
+  rest uses the same review grid with pitch at least the longest side
+  divided by 256.
+- **Clearance.** Nearest points and candidates use a lazy voxel-centre
+  marching-tetrahedra boundary for dexel stock. Occupancy uses native
+  intervals, including between voxel centres. For resolved surfaces,
+  budget the dexel projection error and a voxel diagonal for the
+  boundary mesh, with extra floating-point rounding from the simulator's
+  vertex precision. A subvoxel component can disappear from the mesh.
+  Analytic clearance uses the exact sign with a tessellated cylinder
+  boundary. The adapter reports `signed_distance_is_lipschitz() == false`.
+  Its outside-radius certificate tests that all potentially intersecting
+  native rays lack uncut intervals in a box around the probe. This gives
+  swept clearance a way to certify interior voids. Treat close or
+  indeterminate results as unresolved, and leave margin before relying
+  on a clearance decision.
+
+Default spacing, budgets and timing data are in the
+[spacing study](tests/fixtures/stockview/measurements.md).
+
+## Engagement convention
+
+A ring samples the profile boundary at its axial band midpoint. A cutting
+radial face uses concentric rings at the same Z. Side samples use the
+normal proportional to `radial − r′(z)·axis`. A probe counts only where the
+instantaneous velocity faces into that normal and the stock contains the
+probe. Thus a horizontal full slot has a leading 180° angle and a straight
+wall cut at immersion `ae` has `acos(1 − ae/r)` on its material side.
+For simultaneous paths, the local velocity includes the rotating axis.
+Angle zero follows the projected lateral tip heading, with positive
+angles toward `axis × forward`. This is the left side of travel looking
+from the spindle. For a clockwise spindle and stock on just one side,
+negative angles are the climb side and positive angles are the conventional
+side, with the roles reversed for a counterclockwise spindle. Axial-only
+and swing-only headings carry an explicit reference and have no `ae`.
+A plunge into solid may engage a full disc. A flat plunge can report a
+nonempty zero-height band at the tip.
+
+Every band retains sorted intervals in `[-π,π]`. For dexel stock a ring
+is marked `Unresolved` if its height is within `eₛ` of the profile's
+lowest point or its leading sector centres bracket a material-to-air
+transition within `±eₛ` along the tool axis, with the upper probe still in
+the original analytic blank. This detects a machined floor. The known
+boundary of the original blank is excluded from the floor test.
+The maximum angle is the largest sum of widths on any engaged **resolved**
+ring. `ae` takes the maximum `r·(1−cos(min(π, coverage)))` over the same
+set. When all engaged rings are unresolved, the two maxima use those rings
+and `summary_uses_unresolved` is true. A thin cut with sampled contact
+therefore still reports a load. `ap` spans all engaged axial bands, including
+intervening gaps and unresolved bands. The ring data stays available for
+feed policies that need a different treatment of uncertain contact.
+
+Static analytic queries intersect the ring with the blank using linear
+trigonometric roots and polynomial roots for the cylinder side. Static
+dexel queries sample native occupancy. With `N` sectors a feature
+narrower than `2π/N` can fall between samples. Six bisections refine each
+detected transition. For a transverse crossing with spatial clearance
+slope `|d(clearance)/dθ|`, the first-order angular error from dexel
+projection is `eₛ / |d(clearance)/dθ|`. At straight-wall grazing the
+corresponding scale is `acos(1 − eₛ/r)`. Axial bands can miss contact
+thinner than the axial step. A resolved isolated axial crossing is
+quantized to half the band step, with an additional spatial error from
+projected occupancy for static dexel queries.
+
+`commit_with_engagement` samples the midpoint of each lowered cutting move.
+A `path_step_mm` adds uniformly spaced midpoint samples according to tip
+travel plus tool reach times axis swing. For each probe, start with the
+analytic blank and ask whether any earlier tool envelope contained the
+point's **interior**. A spatial index visits only envelopes overlapping
+the point. The test includes the prefix of the current move, every
+earlier move and commit, and the geometry of rapids and non-cutting
+layers. This is subtraction of the union of earlier envelopes at the
+probe itself. It is independent of the ordering of dexel votes and of
+whether the same trajectory is represented by short chords. A reversal,
+overlapping lap, or corner keeps all actual earlier removal.
+
+For a fixed axis the inside test minimizes a quadratic over the
+intersection of the axial slab and the time prefix. For a changing axis
+it subdivides continuous slerp and bounds the departure from the
+interval's midpoint axis by tool reach times the maximum angle to that
+axis. Expanding the midpoint envelope by that bound can prove a miss.
+Eroding it can prove an interior hit. An inconclusive bounded search
+retains material, as do coplanar contacts that lack a strict interior
+witness. This bias can overestimate stock near tangencies or layer
+interfaces. The test uses the lowered chorded tip path and the simulator
+profile slabs, so their documented approximation budgets still apply.
+Chronological engagement can differ from native stock queries near
+dexel boundaries or where native orientation subdivision moves the
+boundary. The chronological query avoids using that shifted boundary to
+price a leading surface.
+
+## Replay and rollback
+
+- The canonical toolpath validator checks continuity, finite geometry,
+  feeds, span intent and the supplied tolerance budget. The simultaneous
+  axis-lever check uses a farthest-point bound for the whole assembly
+  from its tip, including the holder. An empty path
+  returns `StockError::Toolpath`. An event-only path records a zero-move
+  commit. A path outside stock records zero removed volume.
+- Constant-axis lines replay directly. Arcs and helices chord to one
+  quarter of the fitting share, capped at its unused portion. Their times use the analytic curve
+  length divided among chords.
+- Simultaneous spans use the destination sample's kind and feed and the
+  simulator's linear-tip and shortest-axis slerp. Pure rotation uses a
+  nominal rate of 1800°/min. Setting a different rate changes the clock.
+- Canned holes replay as a rapid approach from the return plane, feed
+  plunge, optional dwell and rapid withdrawal along the tool axis,
+  with straight rapids between return poses.
+  Controller-specific pecks, fine-bore shifts and spindle reversal are
+  outside this planning replay.
+- Reposition is a straight rapid with slerp from its start to its end.
+  The caller resolves machine, fixture and joint-space clearance before
+  accepting it. Every traverse is checked against stock. The default
+  nominal rapid rate is 3000 mm/min.
+- Events add no geometry. Spindle starts and stops update RPM for
+  per-revolution feeds. Dwells advance the clock. Unknown RPM when
+  needed returns a typed error.
+- Tool geometry comes from the assembly profile, including shank,
+  holder and optional spindle nose. Linear and on-axis spherical
+  slabs replay exactly. Off-axis meridian arcs chord to one quarter
+  of the unused tessellation budget (capped at a quarter of the stage share), in the meridian plane, with the same
+  geometric deviation after revolution. Extremely fine or
+  unrepresentable subdivisions and conflicting roles on a disc and
+  its supporting slab return `UnsupportedProfile`. The
+  simulator records feed collisions on non-cutting layers and any
+  collisions on traverses. A finding is data on the candidate. The
+  simulator subtracts the intersecting envelope, including a collision
+  envelope, so reject the candidate before publishing it if the
+  findings violate the operation's rules.
+- Per-commit removed volume is the sum of newly removed dexel lengths
+  weighted by transverse area, averaged over the three grids.
+  Move counts and collision lines refer to lowered moves and restart
+  for each commit. Time and operation index increase across the branch
+  of accepted snapshots.
+
+The simulator additions are `stock::planning::sweep` with `ProfileSlab` /
+`SlabRadius`, an immutable `PlanningStock` continuation with native grid,
+volume, historical containment, height, boundary mesh and exterior-box
+queries. The planning replay also exposes `EngagementReplay` for
+strict time-prefix swept geometry, and `PartMesh` exposes the column
+crossing/parity and seeded nearest-surface queries used by rest review.
+The legacy G-code, pose simulation and setup-transfer entry points keep
+their existing semantics.
+
+## Differences from the §5.8 sketch
+
+1. Fallible queries return `StockError`. Heights, drop fields and contours
+   return shared cached results. All chart inputs and tolerances are typed
+   or validated before sampling.
+2. Plane frames are `Rigid<Chart, Part>`. Plane output uses `Region2` rather
+   than an unstructured loop list. Cylinders have a separate chart type and
+   a periodic component/loop representation. Both expose rasters.
+3. Engagement takes a cutter `Profile` and sample density. Assemblies
+   provide a profile for this API and the full stack for collision replay.
+   `commit_with_engagement` adds stock history, move identity and time.
+4. Commit takes an assembly table and options and returns a new
+   `DexelStock`. An analytic snapshot can be converted explicitly.
+   Historical occupancy, drop fields and the clearance adapter extend the
+   sketch.
+
+| Consumer | Calls |
+|---|---|
+| WP-15 linker | `occupied` and `distance_source` on the same snapshot for cleared-stock linking. Add the adapter as `ObstacleKind::Stock` and use the clearance result with the stock approximation margin. |
+| WP-17 feeds | `commit_with_engagement`. Use signed intervals, per-ring radii, `ap_mm`, and optional `ae_mm`. Retain candidate ordering when replanning a suffix. |
+| WP-22 adaptive 2D/chart | `section` or `cylinder_section` for material boundaries and islands, plus their raster forms for cleared-area stepping. Preserve lifted coordinates and winding. Publish one accepted stock successor per sequential pass. |
+| WP-25 adaptive 3D | `heightfield` and `drop_field` along the current tool axis, plus planar or radial level sections. |
+| WP-28 rest finishing | `rest_regions` or `finishing_rest_regions`, using the target mesh's face IDs and thickness values to scope rest passes. |
+| WP-30 indexed orchestration | Chain commits on a shared part-frame `DexelStock`. Change query/cutter frames with the setup. Review `history` and retained removal before publishing an indexed operation. |

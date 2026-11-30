@@ -16,6 +16,41 @@ use chipwise_feeds::{EngagementRequest, deflection_limited_engagement};
 pub const DEFAULT_MATERIAL: &str = "aluminum";
 pub const DEFAULT_MACHINE: &str = "generic-mill";
 
+/// The selected tool, engagement and nominal calculator result for one
+/// operation resolved during job preparation.
+pub struct CutCalculation<'a> {
+    /// Native operation and the engagement settings sent to the calculator.
+    pub operation: &'a Value,
+    /// Native tool and selected stickout for this operation.
+    pub tool: &'a Value,
+    /// Material catalog key.
+    pub material: &'a str,
+    /// Resolved machine, including job overrides.
+    pub machine: &'a MachineProfile,
+    /// Effective job coolant.
+    pub coolant: CoolantMode,
+    /// Nominal calculator feeds, speeds and readouts.
+    pub values: &'a Value,
+    /// The milling or drilling model's accepted tip feed and engagement,
+    /// after downstream path settings and overrides.
+    pub effective: Option<(CutReadoutParameters, &'a Value)>,
+}
+
+pub(crate) type CutObserver<'a> = dyn FnMut(CutCalculation<'_>) + 'a;
+
+/// Inputs used to evaluate a programmed milling or drilling cut.
+#[derive(Clone, Copy)]
+pub struct CutReadoutParameters {
+    /// Axial engagement in millimetres.
+    pub doc_mm: f64,
+    /// Radial engagement in millimetres.
+    pub woc_mm: f64,
+    /// Programmed revolutions per minute.
+    pub rpm: f64,
+    /// Programmed tool-tip feed in millimetres per minute.
+    pub tip_feed_mm_min: f64,
+}
+
 const POWER_FRACTION: f64 = 0.85;
 
 fn reserve_power(machine: &mut MachineProfile) {
@@ -166,7 +201,8 @@ fn tool_profile(tool: &Value, family: &ToolFamilyProfile) -> Result<ToolProfile,
     .map_err(|error| format!("tool {tool_id:?}: {error}"))
 }
 
-pub(crate) fn resolve_tool(
+/// Convert an app catalog row to the calculator's normalized tool and family.
+pub fn resolve_tool(
     tool: &Value,
 ) -> Result<(&'static str, &'static ToolFamilyProfile, ToolProfile), String> {
     let family_name = match tool["type"].as_str() {
@@ -242,12 +278,14 @@ impl CutData {
         op: &Value,
         overrides: &Value,
         machine: &MachineProfile,
-    ) -> (Value, bool) {
+    ) -> (Value, bool, Option<CutReadoutParameters>) {
         if let Some(tap) = &self.tap {
-            return tap.readouts(op, machine);
+            let (values, exceeds) = tap.readouts(op, machine);
+            return (values, exceeds, None);
         }
         let Some((request, base, conversion)) = &self.model else {
-            return self.holemaking_readouts(op, overrides);
+            let (values, exceeds) = self.holemaking_readouts(op, overrides);
+            return (values, exceeds, None);
         };
         let kind = op["kind"].as_str().unwrap_or("");
         let stepdown = op["stepdown_mm"].as_f64().unwrap_or(base.doc_mm);
@@ -275,9 +313,8 @@ impl CutData {
         }
         .unwrap_or(base.woc_mm);
         let rpm = op["spindle_rpm"].as_f64().unwrap_or(base.rpm);
-        let feed = op["feed_mm_min"]
-            .as_f64()
-            .map_or(base.feed_mm_min, |feed| feed / conversion);
+        let programmed_feed = op["feed_mm_min"].as_f64();
+        let feed = programmed_feed.map_or(base.feed_mm_min, |feed| feed / conversion);
         let result = cut_at_feed(request, base, doc, width, rpm, feed);
         let mut values = readouts(&result, machine);
         let check_deflection = long_roughing(&request.profiles.tool, kind);
@@ -292,7 +329,16 @@ impl CutData {
             values["peakPowerPct"] = json!(100. * peak.power_kw / machine.spindle_power_kw);
             exceeds |= exceeds_load(&peak, check_deflection);
         }
-        (values, exceeds)
+        (
+            values,
+            exceeds,
+            Some(CutReadoutParameters {
+                doc_mm: doc,
+                woc_mm: width,
+                rpm,
+                tip_feed_mm_min: programmed_feed.unwrap_or(base.feed_mm_min * conversion),
+            }),
+        )
     }
 
     fn holemaking_readouts(&self, operation: &Value, overrides: &Value) -> (Value, bool) {

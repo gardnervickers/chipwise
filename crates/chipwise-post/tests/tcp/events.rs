@@ -1,0 +1,293 @@
+//! Multi-tool sequencing and readback failures for authored modal events.
+
+use chipwise_gcode::contract::{EventKind, Severity};
+use chipwise_kinematics::{LoweredTool, Setup, TcpMotion};
+use chipwise_sim::motion::{decode_with_tools, interpret_with_kinematics};
+use chipwise_toolpath::{CoolantMode, MachineEvent, SpindleDirection};
+
+use super::{
+    ErrorKind, Job, LoweredItem, OpId, Options, ToolAssignment, ToolId, WorkOffset, movement,
+    mutate,
+};
+
+fn program() -> Job {
+    let first = movement(
+        TcpMotion::Linear,
+        [1.0, 2.0, 3.0, 0.0, 10.0, 12.0],
+        [5.0, 4.0, 6.0, 0.0, 15.0, 14.0],
+    );
+    let mut second = movement(
+        TcpMotion::Linear,
+        first.to,
+        [8.0, 9.0, 4.0, 0.0, 19.0, 16.0],
+    );
+    second.tool = 1;
+    second.op = 1;
+    second.spindle_rpm = Some(923.7654321);
+    let mut first = first;
+    first.spindle_rpm = Some(1200.1234567);
+    let event = LoweredItem::Event;
+    let mut job = Job::new(
+        "xyzbc-head-head",
+        vec![
+            event(MachineEvent::ToolChange {
+                tool: ToolId("tool".into()),
+                number: 3,
+                length_register: 7,
+            }),
+            event(MachineEvent::Spindle {
+                rpm: 1200.1234567,
+                direction: SpindleDirection::Cw,
+            }),
+            event(MachineEvent::Coolant(CoolantMode::Flood)),
+            event(MachineEvent::Dwell { seconds: 0.3123456 }),
+            event(MachineEvent::Stop { optional: true }),
+            LoweredItem::Move(first),
+            event(MachineEvent::ToolChange {
+                tool: ToolId("tool-b".into()),
+                number: 8,
+                length_register: 13,
+            }),
+            event(MachineEvent::Spindle {
+                rpm: 923.7654321,
+                direction: SpindleDirection::Ccw,
+            }),
+            event(MachineEvent::Coolant(CoolantMode::Mist)),
+            event(MachineEvent::Coolant(CoolantMode::Off)),
+            event(MachineEvent::Stop { optional: false }),
+            LoweredItem::Move(second),
+            event(MachineEvent::SpindleStop),
+        ],
+    );
+    job.work_offset = WorkOffset::G54;
+    job.setup.work_offset = Some([10.0, -5.0, 17.0]);
+    job.setup.start_joints = Some([1.0, 2.0, 3.0, 0.0, 10.0, 12.0]);
+    job.setup.gauge_lengths.insert("tool-b".into(), 27.0);
+    job.lowered.tools.push(LoweredTool {
+        id: ToolId("tool-b".into()),
+        gauge_length: Some(27.0),
+    });
+    job.lowered.ops.push(OpId("finish".into()));
+    job.names.insert("finish".into(), "Finish operation".into());
+    job.tools.insert(
+        "tool-b".into(),
+        ToolAssignment {
+            number: 8,
+            length_register: 13,
+            comment: Some("Finish tool".into()),
+        },
+    );
+    job
+}
+
+fn options() -> Options {
+    Options {
+        g28: true,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
+    let job = program();
+    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
+        let post = job.post(dialect, &options());
+        let linux = dialect == "linuxcnc-tcp";
+        let mut expected = vec![
+            "(TOOL T3 H7 Test tool)",
+            "(TOOL T8 H13 Finish tool)",
+            "G21 G90 G94 G17 G91.1 G40 G80 G61 G97",
+            "G54",
+        ];
+        let mut item_ranges = Vec::new();
+        for sequence in [
+            (
+                "(OP 1: Fixture operation)",
+                "T3 M6",
+                "G43 H7",
+                "G43.4 H7",
+                &[
+                    "S1200.123457 M3",
+                    "M8",
+                    "G4 P0.312346",
+                    "M1",
+                    "G1 X5 Y4 Z6 B15 C14 G94 F120",
+                ][..],
+            ),
+            (
+                "(OP 2: Finish operation)",
+                "T8 M6",
+                "G43 H13",
+                "G43.4 H13",
+                &[
+                    "S923.765432 M4",
+                    "M7",
+                    "M9",
+                    "M0",
+                    "G1 X8 Y9 Z4 B19 C16 G94 F120",
+                ][..],
+            ),
+        ] {
+            let start = expected.len() + 1;
+            expected.push(sequence.0);
+            if linux {
+                expected.push("M429");
+            }
+            expected.extend([
+                "G49",
+                "G91 G28 Z0",
+                "G90",
+                sequence.1,
+                if linux { sequence.2 } else { sequence.3 },
+            ]);
+            if linux {
+                expected.push("M428");
+            }
+            item_ranges.push((start, expected.len()));
+            for block in sequence.4 {
+                expected.push(block);
+                item_ranges.push((expected.len(), expected.len()));
+            }
+        }
+        expected.push("M5");
+        item_ranges.push((expected.len(), expected.len()));
+        expected.push("M5 M9");
+        if linux {
+            expected.push("M429");
+        }
+        expected.extend(["G49", "M2"]);
+        assert_eq!(post.text.lines().collect::<Vec<_>>(), expected, "{dialect}");
+        assert_eq!(
+            post.item_lines
+                .iter()
+                .map(|r| (r.unwrap().first, r.unwrap().last))
+                .collect::<Vec<_>>(),
+            item_ranges
+        );
+        for (i, (change, item)) in post.tool_changes.iter().zip([0, 6]).enumerate() {
+            let tool_range = post.item_lines[item].unwrap();
+            assert!(tool_range.contains(change.line));
+            assert_eq!(
+                expected[change.line - 1],
+                if i == 0 { "T3 M6" } else { "T8 M6" }
+            );
+            assert_eq!(expected[change.retract_line.unwrap() - 1], "G91 G28 Z0");
+            assert_eq!(change.length_line, change.line + 1);
+            let warning = post
+                .warnings
+                .iter()
+                .find(|w| w.starts_with(&format!("Line {}:", change.line)))
+                .unwrap();
+            assert!(warning.contains("unchecked controller-managed M6"));
+            assert!(warning.contains("G28 retract is unchecked"));
+        }
+        assert_eq!(post.tool_changes.len(), 2);
+        for (i, (map, item)) in post.move_lines.iter().zip([5, 11]).enumerate() {
+            assert_eq!(map.item, item);
+            assert_eq!(map.operation, i);
+            assert_eq!(map.lines, post.item_lines[item]);
+        }
+        let kin = job.machine.kinematics(&Setup::default()).unwrap();
+        let sim = decode_with_tools(
+            &post.text,
+            &post.machine_config,
+            kin.as_ref(),
+            &[],
+            None,
+            &post.gauge_lengths,
+        );
+        assert!(
+            sim.findings.iter().all(|f| f.severity != Severity::Error),
+            "{:?}",
+            sim.findings
+        );
+        assert_eq!(sim.tools, [3, 8]);
+        assert_eq!(sim.moves.len(), 2);
+        let second = sim.moves[1];
+        assert_eq!(second.tool, Some(1));
+        assert_eq!(second.gauge_length, 27.0);
+        assert_eq!(second.op, Some(1));
+        for (actual, expected) in second
+            .from
+            .into_iter()
+            .zip([5.0, 4.0, 6.0, 0.0, 15.0, 14.0])
+        {
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "{dialect}: second tool entry {actual} vs {expected}"
+            );
+        }
+        let parsed = interpret_with_kinematics(
+            &post.text,
+            &post.machine_config,
+            kin.as_ref(),
+            &post.gauge_lengths,
+        );
+        let active = parsed
+            .segments
+            .iter()
+            .filter(|s| !s.is_dwell())
+            .nth(1)
+            .unwrap()
+            .tool_length_offset
+            .unwrap();
+        assert_eq!((active.h, active.length_mm), (13, 27.0));
+        assert_eq!(
+            parsed
+                .events
+                .iter()
+                .filter(|event| event.kind == EventKind::ProgramStop)
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn modal_readback_rejects_event_feed_offset_and_tcp_mutations_at_the_source_line() {
+    let job = program();
+    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
+        let post = job.post(dialect, &options());
+        let find = |prefix: &str| {
+            post.text
+                .lines()
+                .position(|line| line.starts_with(prefix))
+                .unwrap()
+                + 1
+        };
+        let m6_off = post.item_lines[6].unwrap().first + 1;
+        let mut edits = vec![
+            (find("S1200"), "S1200.123457 M4", 1),
+            (find("S923"), "S924 M4", 7),
+            (find("M8"), "(missing flood)", 2),
+            (find("M8"), "M7", 2),
+            (find("M1"), "(missing optional stop)", 4),
+            (find("M1"), "M0", 4),
+            (find("M0"), "(missing mandatory stop)", 10),
+            (find("M9"), "(missing coolant off)", 9),
+            (find("G54"), "G55", 5),
+            (find("G4 P"), "G4 P0.5", 3),
+            (find("G1 X5"), "G1 X5 Y4 Z6 B15 C14 G94 F121", 5),
+            (m6_off, "(missing TCP cancellation before M6)", 6),
+        ];
+        if dialect == "iso-tcp" {
+            edits.push((find("G43.4 H7"), "G43 H7", 0));
+        }
+        for (line, replacement, item) in edits {
+            let edit = mutate(&post.text, line, |_| replacement.into());
+            let error = job.verify(dialect, &options(), &edit);
+            assert_eq!(
+                error.kind,
+                ErrorKind::Readback,
+                "{dialect}/{replacement}: {error}"
+            );
+            assert_eq!(error.line, Some(line), "{dialect}/{replacement}: {error}");
+            assert_eq!(error.item, Some(item), "{dialect}/{replacement}: {error}");
+            assert_eq!(
+                error.operation.as_deref(),
+                Some(if item < 6 { "fixture-op" } else { "finish" }),
+                "{error}"
+            );
+        }
+    }
+}

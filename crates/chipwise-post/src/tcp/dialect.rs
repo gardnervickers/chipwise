@@ -1,0 +1,270 @@
+//! TCP dialect capabilities and controller-specific block rendering.
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use std::collections::BTreeMap;
+
+use chipwise_gcode::contract::Plane;
+use chipwise_kinematics::MachineModel;
+use chipwise_toolpath::CycleKind;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// Serialization of the commanded tool orientation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// Write physical, unwrapped rotary joint coordinates.
+    #[default]
+    Angles,
+    /// Write a unit tool vector in the work frame and let the control choose joints.
+    Vector,
+}
+
+/// Settings common to the built-in TCP dialects.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Options {
+    /// Orientation encoding, when supported by the dialect.
+    pub orientation: Orientation,
+    /// XYZ and IJK centre decimal places. The dialect supplies the default.
+    pub linear_decimals: Option<usize>,
+    /// Optional override for LinuxCNC's TCP-engage remap.
+    pub tcp_on_m: Option<u16>,
+    /// Optional override for LinuxCNC's TCP-disengage remap.
+    pub tcp_off_m: Option<u16>,
+    /// Request a controller-configured G28 Z tool-change retract.
+    pub g28: bool,
+    /// Optional extension settings interpreted by an external dialect.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub controller: BTreeMap<String, Value>,
+}
+
+/// How the controller separates tool length from TCP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// The G word takes H itself. Its cancellation clears tool length.
+    LengthG {
+        /// G code encoded in tenths.
+        on: u16,
+        /// Cancellation G code encoded in tenths.
+        off: u16,
+    },
+    /// G43 applies H before the remapped M-code engages TCP.
+    SeparateM {
+        /// TCP engage M-code.
+        on: u16,
+        /// TCP disengage M-code, followed by G49 at a tool change.
+        off: u16,
+    },
+}
+
+/// Degree distance used for a pure-angular G94 command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AngularFeed {
+    /// Feed in the ABC Euclidean coordinate system, in degrees per minute.
+    Euclidean,
+    /// The dialect cannot time a fed pure-angular command.
+    Unsupported,
+}
+
+/// Capabilities and common blocks consumed by the TCP core.
+#[derive(Clone, Copy, Debug)]
+pub struct Descriptor {
+    /// Legal rotary addresses, in uppercase.
+    pub rotary_letters: &'static [u8],
+    /// Maximum installed rotary count.
+    pub max_rotaries: usize,
+    /// Default XYZ decimal places.
+    pub linear_decimals: usize,
+    /// Minimum decimal places for physical angles.
+    pub rotary_decimals: usize,
+    /// Feed in mm or degrees per minute, including converted feeds.
+    pub feed_decimals: usize,
+    /// Accepts G95 feed per revolution on non-cycle motion.
+    pub per_rev: bool,
+    /// Pure rotary feed semantics.
+    pub angular_feed: AngularFeed,
+    /// Principal arc planes supported while TCP is active.
+    pub tcp_arc_planes: &'static [Plane],
+    /// Principal cycle planes supported while TCP is active.
+    pub tcp_cycle_planes: &'static [Plane],
+    /// Canned-cycle support, including for XYZ programs.
+    pub cycles: &'static [CycleKind],
+    /// Maximum printed bytes per physical line.
+    pub max_line_bytes: usize,
+    /// Blocks after the program comments and before the work offset.
+    pub start: &'static [&'static str],
+    /// Terminal blocks after TCP cancellation.
+    pub end: &'static [&'static str],
+}
+
+const PLANES: &[Plane] = &[Plane::Xy, Plane::Zx, Plane::Yz];
+const CYCLES: &[CycleKind] = &[
+    CycleKind::Drill,
+    CycleKind::Dwell,
+    CycleKind::Peck,
+    CycleKind::ChipBreak,
+    CycleKind::Bore,
+    CycleKind::BoreDwell,
+    CycleKind::RigidTap,
+];
+const ISO: Descriptor = Descriptor {
+    rotary_letters: b"ABC",
+    max_rotaries: 2,
+    linear_decimals: 4,
+    rotary_decimals: 4,
+    feed_decimals: 6,
+    per_rev: true,
+    angular_feed: AngularFeed::Euclidean,
+    tcp_arc_planes: PLANES,
+    tcp_cycle_planes: PLANES,
+    cycles: CYCLES,
+    max_line_bytes: 240,
+    start: &["G21 G90 G94 G17 G91.1 G40 G80 G61 G97"],
+    end: &["M2"],
+};
+
+/// A TCP dialect backed by the common RS274 readback grammar.
+pub trait Dialect: Send + Sync {
+    /// Stable programmatic identifier.
+    fn id(&self) -> &'static str;
+    /// Human-readable controller name.
+    fn display_name(&self) -> &'static str;
+    /// JSON Schema for the dialect options.
+    fn options_schema(&self) -> Value;
+    /// NC file extension, without a dot.
+    fn file_extension(&self) -> &'static str {
+        "ngc"
+    }
+    /// Capabilities and fixed blocks.
+    fn descriptor(&self) -> Descriptor;
+    /// Select and validate the controller's TCP switches.
+    fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String>;
+}
+
+struct Iso;
+struct LinuxCnc;
+
+fn schema(vector: bool, remap: bool) -> Value {
+    let orientation = if vector {
+        vec!["angles", "vector"]
+    } else {
+        vec!["angles"]
+    };
+    let mut schema = json!({
+        "type": "object", "additionalProperties": false,
+        "properties": {
+            "orientation": {"enum": orientation, "default": "angles"},
+            "linear_decimals": {"type": "integer", "minimum": 0, "maximum": 9, "default": 4},
+            "g28": {"type": "boolean", "default": false}
+        }
+    });
+    if remap {
+        for (key, code) in [("tcp_on_m", 428), ("tcp_off_m", 429)] {
+            schema["properties"][key] =
+                json!({"type": "integer", "minimum": 100, "maximum": 999, "default": code});
+        }
+    }
+    schema
+}
+
+impl Dialect for Iso {
+    fn id(&self) -> &'static str {
+        "iso-tcp"
+    }
+    fn display_name(&self) -> &'static str {
+        "Generic ISO TCP"
+    }
+    fn options_schema(&self) -> Value {
+        schema(true, false)
+    }
+    fn descriptor(&self) -> Descriptor {
+        ISO
+    }
+    fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String> {
+        if !options.controller.is_empty() {
+            return Err("ISO TCP does not define additional controller options".into());
+        }
+        if options.tcp_on_m.is_some() || options.tcp_off_m.is_some() {
+            return Err("ISO TCP expects G-code switches".into());
+        }
+        let (on, word) = match options.orientation {
+            Orientation::Angles => (434, "G43.4"),
+            Orientation::Vector => (435, "G43.5"),
+        };
+        if !machine
+            .tcp()
+            .on
+            .iter()
+            .any(|code| code.eq_ignore_ascii_case(word))
+            || !machine
+                .tcp()
+                .off
+                .iter()
+                .any(|code| code.eq_ignore_ascii_case("G49"))
+        {
+            return Err(format!("Profile must declare {word} and G49 for ISO TCP"));
+        }
+        Ok(Switch::LengthG { on, off: 490 })
+    }
+}
+
+impl Dialect for LinuxCnc {
+    fn id(&self) -> &'static str {
+        "linuxcnc-tcp"
+    }
+    fn display_name(&self) -> &'static str {
+        "LinuxCNC TCP (switchkins)"
+    }
+    fn options_schema(&self) -> Value {
+        schema(false, true)
+    }
+    fn descriptor(&self) -> Descriptor {
+        Descriptor {
+            cycles: &CYCLES[..6],
+            ..ISO
+        }
+    }
+    fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String> {
+        if !options.controller.is_empty() {
+            return Err("LinuxCNC TCP does not define additional controller options".into());
+        }
+        if options.orientation != Orientation::Angles {
+            return Err("LinuxCNC switchkins requires rotary angles".into());
+        }
+        let codes = machine.tcp();
+        let profile_code = |words: &[String]| {
+            words.iter().find_map(|word| {
+                word.strip_prefix(['M', 'm'])
+                    .and_then(|number| number.parse::<u16>().ok())
+            })
+        };
+        let on = options
+            .tcp_on_m
+            .or_else(|| profile_code(&codes.on))
+            .unwrap_or(428);
+        let off = options
+            .tcp_off_m
+            .or_else(|| profile_code(&codes.off))
+            .unwrap_or(429);
+        if on == off
+            || ![on, off]
+                .into_iter()
+                .all(|code| (100..=999).contains(&code))
+        {
+            return Err("TCP remaps must be distinct M100 through M999 codes".into());
+        }
+        Ok(Switch::SeparateM { on, off })
+    }
+}
+
+/// Discover the built-in TCP posts independently of the camlib post registry.
+pub fn registry() -> Vec<Box<dyn Dialect>> {
+    vec![Box::new(Iso), Box::new(LinuxCnc)]
+}
+
+/// Resolve a TCP post by stable dialect ID.
+pub fn lookup(id: &str) -> Option<Box<dyn Dialect>> {
+    registry().into_iter().find(|dialect| dialect.id() == id)
+}

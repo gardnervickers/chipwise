@@ -666,6 +666,21 @@ fn builtins() -> &'static Value {
             .expect("bundled profile baselines")
     })
 }
+
+/// Return a material from the bundled calculator catalog.
+pub fn builtin_material(name: &str) -> Option<MaterialProfile> {
+    serde_json::from_value(builtins().get("materials")?.get(name)?.clone()).ok()
+}
+
+/// Return a tool family from the bundled calculator catalog.
+pub fn builtin_tool_family(name: &str) -> Option<ToolFamilyProfile> {
+    serde_json::from_value(builtins().get("tool_families")?.get(name)?.clone()).ok()
+}
+
+/// Return a strategy from the bundled calculator catalog.
+pub fn builtin_strategy(name: &str) -> Option<StrategyProfile> {
+    serde_json::from_value(builtins().get("strategies")?.get(name)?.clone()).ok()
+}
 fn builtin_override_notes(profiles: &ProfileSnapshot) -> Vec<String> {
     let mut notes = Vec::new();
     let mut strategy = profiles

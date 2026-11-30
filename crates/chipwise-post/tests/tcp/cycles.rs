@@ -1,0 +1,308 @@
+//! Validate canned and expanded cycles against the lowered moves.
+
+use chipwise_gcode::{
+    contract::{Interpolation, Severity},
+    linuxcnc::PECK_BACKOFF_MM,
+};
+use chipwise_kinematics::Setup;
+use chipwise_sim::motion::{decode_with_tools, interpret_with_kinematics};
+use chipwise_toolpath::{MachineEvent, SpindleDirection};
+
+use super::{
+    CycleKind, ErrorKind, Feed, HoleCycle, HoleTarget, Job, LoweredItem, OpId, Options, Point3,
+    Posted, Span, ToolId, Toolpath, Unit3, Vec3, lower, mount_rx, tcp,
+};
+
+const DIALECTS: [&str; 2] = ["iso-tcp", "linuxcnc-tcp"];
+
+fn program(kind: CycleKind, angle: f64, retract: f64, depth: f64, peck: f64) -> Job {
+    let mut job = Job::new("xyzac-table-table", vec![]);
+    let mut machine = job.machine.machine().clone();
+    machine.rigid_tapping = true;
+    job.machine = chipwise_kinematics::MachineModel::from_machine(&machine).unwrap();
+    job.setup.work_from_part = mount_rx(0.23, [16.0, 1.0, -3.0]);
+    job.setup.work_offset = Some([13.0, -22.0, 31.0]);
+    let kin = job.machine.kinematics(&job.setup).unwrap();
+    let rotary_reference = [2.0, 4.0, 6.0, angle, 0.0, 0.0];
+    let axis = Unit3::new(kin.forward(rotary_reference).axis.into()).unwrap();
+    let top = Point3::new(2.0, 4.0, 6.0);
+    let entry = top + axis.get() * retract;
+    job.setup.start_joints = Some([entry.x, entry.y, entry.z, angle, 0.0, 0.0]);
+    let intent = HoleCycle {
+        kind,
+        feed: Feed::PerMinute(120.0),
+        dwell_s: matches!(kind, CycleKind::Dwell | CycleKind::BoreDwell).then_some(0.3123456),
+        peck: matches!(kind, CycleKind::Peck | CycleKind::ChipBreak).then_some(peck),
+        reentry: (kind == CycleKind::Peck).then_some(PECK_BACKOFF_MM),
+        lift: (kind == CycleKind::ChipBreak).then_some(PECK_BACKOFF_MM),
+        shift: (kind == CycleKind::FineBore).then_some(0.1),
+        shift_angle: (kind == CycleKind::FineBore).then_some(0.0),
+        pitch: (kind == CycleKind::RigidTap).then_some(1.0),
+    };
+    let path = Toolpath {
+        op: OpId("fixture-op".into()),
+        tool: ToolId("tool".into()),
+        spans: vec![
+            Span::Event(MachineEvent::Spindle {
+                rpm: 120.0,
+                direction: SpindleDirection::Cw,
+            }),
+            Span::Cycle {
+                axis,
+                cycle: intent,
+                holes: vec![
+                    HoleTarget {
+                        top,
+                        depth,
+                        retract,
+                    },
+                    HoleTarget {
+                        top: top + Vec3::X * 3.0,
+                        depth,
+                        retract,
+                    },
+                ],
+            },
+        ],
+        tolerance: Default::default(),
+    };
+    job.lowered = lower(&[path], &job.machine, &job.setup, &job.options, None)
+        .unwrap_or_else(|e| panic!("{kind:?}, {angle}, {retract}: {e}"));
+    job
+}
+
+fn check_decode(job: &Job, post: &Posted, canned: Option<&str>) {
+    let kin = job.machine.kinematics(&Setup::default()).unwrap();
+    let decoded = interpret_with_kinematics(
+        &post.text,
+        &post.machine_config,
+        kin.as_ref(),
+        &post.gauge_lengths,
+    );
+    assert!(decoded.diagnostics.is_empty(), "{:?}", decoded.diagnostics);
+    let cycle = job
+        .lowered
+        .items
+        .iter()
+        .find_map(|item| match item {
+            LoweredItem::Cycle(c) => Some(c),
+            _ => None,
+        })
+        .unwrap();
+    let moving: Vec<_> = decoded.segments.iter().filter(|s| !s.is_dwell()).collect();
+    assert_eq!(moving.len(), cycle.expanded.len());
+    let to_work = chipwise_geom::glam::DMat4::from_cols_array(&std::array::from_fn(|i| {
+        job.setup.work_from_part[4 * (i % 4) + i / 4]
+    }));
+    for (i, (step, reference)) in moving.iter().zip(&cycle.expanded).enumerate() {
+        assert_eq!(step.interpolation, Interpolation::Tcp);
+        let last_leg = cycle
+            .expanded
+            .get(i + 1)
+            .is_none_or(|m| m.source.index != reference.source.index);
+        let separate_tap_return = canned == Some("G84")
+            && last_leg
+            && cycle.holes[reference.source.index as usize].retract > 0.0;
+        assert_eq!(
+            step.cycle.as_deref(),
+            if separate_tap_return { None } else { canned }
+        );
+        assert_eq!(step.is_rapid(), reference.feed == Feed::Rapid);
+        if let Feed::PerMinute(feed) = reference.feed {
+            assert_eq!(step.feed_mm_min, Some(feed));
+        }
+        assert_eq!(step.start_rotary(), step.end_rotary());
+        for (part, work) in [
+            (reference.from, step.start_work),
+            (reference.to, step.end_work),
+        ] {
+            let expected = to_work.transform_point3(Vec3::new(part[0], part[1], part[2]));
+            assert!(
+                expected.distance(work.into()) < 0.0002,
+                "{expected:?}, {work:?}"
+            );
+        }
+    }
+    let dwell: Vec<_> = decoded
+        .segments
+        .iter()
+        .filter_map(|s| s.dwell_seconds)
+        .collect();
+    if let Some(seconds) = cycle.cycle.dwell_s {
+        assert_eq!(dwell.len(), 2);
+        assert!(dwell.iter().all(|d| (d - seconds).abs() < 0.000001));
+        // Every dwell sits between the last feed down and the withdrawal.
+        for (i, step) in decoded
+            .segments
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.is_dwell())
+        {
+            let prior = &decoded.segments[i - 1];
+            let next = &decoded.segments[i + 1];
+            assert!(prior.feed_mm_min.is_some());
+            assert_eq!(prior.end_work, step.end_work);
+            assert_eq!(next.start_work, step.end_work);
+        }
+    } else {
+        let zero_dwell = if canned == Some("G84") {
+            vec![0.0, 0.0]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(dwell, zero_dwell);
+    }
+}
+
+#[test]
+fn tcp_cycle_matrix_matches_two_hole_expansions_dwell_pecks_and_retracts() {
+    for dialect in DIALECTS {
+        for (kind, code) in [
+            (CycleKind::Dwell, "G82"),
+            (CycleKind::Peck, "G83"),
+            (CycleKind::ChipBreak, "G73"),
+            (CycleKind::Bore, "G85"),
+            (CycleKind::BoreDwell, "G89"),
+        ] {
+            for angle in [90.0, 30.0] {
+                for retract in [0.0, 1.0] {
+                    let job = program(kind, angle, retract, 3.5, 1.25);
+                    // G89 feeds to the G98 level; lowering feeds up to R and
+                    // then rapids to that level. Preserve those separate legs.
+                    let canned = angle == 90.0 && (kind != CycleKind::BoreDwell || retract == 0.0);
+                    let post = job.post(dialect, &Options::default());
+                    let blocks: Vec<_> = post
+                        .text
+                        .lines()
+                        .filter(|line| line.split_ascii_whitespace().any(|word| word == code))
+                        .collect();
+                    assert_eq!(
+                        blocks.len(),
+                        if canned { 2 } else { 0 },
+                        "{dialect}, {kind:?}, {angle}, {retract}\n{}",
+                        post.text
+                    );
+                    assert!(blocks.iter().all(|b| b.starts_with(if retract == 0.0 {
+                        "G18 G99"
+                    } else {
+                        "G18 G98"
+                    })));
+                    assert_eq!(post.checks.cycles, usize::from(canned));
+                    assert_eq!(post.checks.expanded_cycles, usize::from(!canned));
+                    check_decode(&job, &post, canned.then_some(code));
+                    if canned && kind == CycleKind::Peck {
+                        let kin = job.machine.kinematics(&Setup::default()).unwrap();
+                        let parsed = interpret_with_kinematics(
+                            &post.text,
+                            &post.machine_config,
+                            kin.as_ref(),
+                            &post.gauge_lengths,
+                        );
+                        assert!(
+                            parsed
+                                .segments
+                                .iter()
+                                .all(|s| s.cycle.as_deref() == Some("G83"))
+                        );
+                        let sim = decode_with_tools(
+                            &post.text,
+                            &post.machine_config,
+                            kin.as_ref(),
+                            &[],
+                            None,
+                            &post.gauge_lengths,
+                        );
+                        assert_eq!(sim.moves.len(), parsed.segments.len());
+                        assert!(
+                            sim.moves
+                                .iter()
+                                .all(|m| m.interp == chipwise_sim::motion::Interpolation::Tcp)
+                        );
+                        assert!(
+                            sim.findings.iter().all(|f| f.severity != Severity::Error),
+                            "{:?}",
+                            sim.findings
+                        );
+                        assert!(
+                            sim.moves
+                                .iter()
+                                .any(|m| (m.to[1] - m.from[1]).abs() > 1.0 && m.to[2] == m.from[2])
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn negative_plane_and_peck_count_rounding_expand() {
+    for dialect in DIALECTS {
+        let exact = program(CycleKind::Peck, 90.0, 0.0, 2.0, 1.0);
+        let posted = exact.post(dialect, &Options::default());
+        assert_eq!(posted.checks.cycles, 1, "{dialect}: {}", posted.text);
+        check_decode(&exact, &posted, Some("G83"));
+        for (kind, angle, depth, peck) in [
+            (CycleKind::Dwell, -90.0, 3.5, 1.25),
+            (CycleKind::Peck, 90.0, 2.0, 0.99996),
+        ] {
+            let job = program(kind, angle, 0.0, depth, peck);
+            let post = job.post(dialect, &Options::default());
+            assert_eq!(
+                post.checks.expanded_cycles, 1,
+                "{dialect}/{kind:?}/{angle}\n{}",
+                post.text
+            );
+            check_decode(&job, &post, None);
+        }
+    }
+}
+
+#[test]
+fn iso_g84_replays_and_unsupported_tap_or_fine_bore_has_a_typed_item() {
+    for retract in [0.0, 1.0] {
+        let aligned = program(CycleKind::RigidTap, 90.0, retract, 3.5, 1.25);
+        let post = aligned.post("iso-tcp", &Options::default());
+        assert_eq!(post.text.matches("G18 G99 G84").count(), 2);
+        assert_eq!(
+            post.text
+                .lines()
+                .filter(|line| line.starts_with("G0 "))
+                .count(),
+            if retract == 0.0 { 0 } else { 2 }
+        );
+        check_decode(&aligned, &post, Some("G84"));
+    }
+    for (dialect, kind, angle, retract) in [
+        ("linuxcnc-tcp", CycleKind::RigidTap, 90.0, 0.0),
+        ("linuxcnc-tcp", CycleKind::RigidTap, 90.0, 1.0),
+        ("linuxcnc-tcp", CycleKind::RigidTap, 30.0, 0.0),
+        ("linuxcnc-tcp", CycleKind::RigidTap, 30.0, 1.0),
+        ("iso-tcp", CycleKind::RigidTap, 30.0, 0.0),
+        ("iso-tcp", CycleKind::RigidTap, 30.0, 1.0),
+        ("iso-tcp", CycleKind::FineBore, 90.0, 0.0),
+        ("linuxcnc-tcp", CycleKind::FineBore, 30.0, 1.0),
+    ] {
+        let job = program(kind, angle, retract, 3.5, 1.25);
+        let at = job
+            .lowered
+            .items
+            .iter()
+            .position(|item| matches!(item, LoweredItem::Cycle(_)))
+            .unwrap();
+        let error = tcp::post(
+            &job.request(),
+            tcp::lookup(dialect).unwrap().as_ref(),
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Input, "{error}");
+        assert_eq!(error.item, Some(at), "{error}");
+        assert_eq!(error.operation.as_deref(), Some("fixture-op"), "{error}");
+        assert!(error.location.is_some(), "{error}");
+        assert!(
+            error.message.contains("synchronized or oriented spindle"),
+            "{error}"
+        );
+    }
+}

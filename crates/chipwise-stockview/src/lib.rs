@@ -1,6 +1,342 @@
-//! Planning queries on in-process stock.
-//!
-//! Owned by WP-13.
-
+//! Planning queries over immutable part-frame stock snapshots.
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+
+#[cfg(test)]
+extern crate self as chipwise_stockview;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod fixtures;
+
+mod analytic;
+mod analytic_shell;
+mod clearance;
+mod commit;
+mod engagement;
+mod rest;
+mod section;
+mod views;
+
+pub use analytic::{AnalyticStock, StockBlank};
+pub use clearance::StockDistance;
+pub use commit::{CommitOptions, CommitRecord, DexelStock, ToolTable};
+pub use engagement::{
+    AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
+    EngagementHeading, EngagementSample,
+};
+pub use rest::RestRegion;
+pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
+pub use views::{Bitmap, DropField, Grid2, HeightField};
+
+pub use chipwise_cutter::{Assembly, Profile};
+pub use chipwise_sim::stock::Settings as DexelSettings;
+pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
+
+use chipwise_geom::{Aabb2, Aabb3, Chart, Part, Point3, Rigid, TriMesh, Unit3};
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+pub type PlaneFrame = Rigid<Chart, Part>;
+
+/// The side of the current material boundary and an optional certified lower
+/// bound on distance to it, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Occupancy {
+    pub inside: bool,
+    pub distance_lower_bound_mm: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum StockError {
+    InvalidInput(&'static str),
+    LimitExceeded(&'static str),
+    Toolpath(Vec<chipwise_toolpath::ValidationError>),
+    UnknownTool(ToolId),
+    MissingSpindleSpeed,
+    UnsupportedProfile { tool: ToolId, detail: String },
+    AnalyticCommit,
+    Geometry(String),
+    Simulation(String),
+}
+
+impl fmt::Display for StockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidInput(reason) | Self::LimitExceeded(reason) => f.write_str(reason),
+            Self::Toolpath(errors) => {
+                write!(f, "Invalid stock toolpath")?;
+                for error in errors {
+                    write!(f, "\n{error}")?;
+                }
+                Ok(())
+            }
+            Self::UnknownTool(tool) => write!(f, "No assembly for tool {}", tool.0),
+            Self::MissingSpindleSpeed => f.write_str("Per-revolution feed requires spindle RPM"),
+            Self::UnsupportedProfile { tool, detail } => write!(f, "Tool {}: {detail}", tool.0),
+            Self::AnalyticCommit => {
+                f.write_str("Convert with DexelStock::from_analytic before committing")
+            }
+            Self::Geometry(reason) | Self::Simulation(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for StockError {}
+type Result<T> = std::result::Result<T, StockError>;
+
+/// Part-frame planning queries. Returned views share immutable cached data.
+pub trait StockView: Send + Sync {
+    fn occupied(&self, point: Point3) -> Result<Occupancy>;
+    fn heightfield(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Arc<HeightField>>;
+    fn drop_field(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        cutter: &Profile,
+        allowance: f64,
+    ) -> Result<Arc<DropField>>;
+    fn section(
+        &self,
+        frame: &PlaneFrame,
+        clip: Option<Aabb2>,
+        pitch: f64,
+    ) -> Result<Arc<PlaneSection>>;
+    fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>>;
+    fn cylinder_section(
+        &self,
+        chart: &CylinderChart,
+        axial_clip: Option<[f64; 2]>,
+        pitch: f64,
+    ) -> Result<Arc<CylinderSection>>;
+    fn cylinder_section_raster(
+        &self,
+        chart: &CylinderChart,
+        axial_domain: [f64; 2],
+        pitch: f64,
+    ) -> Result<Arc<Bitmap>>;
+    fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Result<Vec<RestRegion>>;
+    fn engagement(
+        &self,
+        cutter: &Profile,
+        pose: Pose,
+        heading: Unit3,
+        density: EngagementDensity,
+    ) -> Result<Engagement>;
+    fn distance_source(&self) -> Result<StockDistance<'_>>;
+    fn commit(
+        &self,
+        toolpath: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<DexelStock>;
+}
+
+const MAX_CELLS: usize = 64_000_000;
+
+trait Model: Sync + Sized {
+    fn bounds(&self) -> Aabb3;
+    fn pitch(&self) -> f64;
+    fn native_dimensions(&self) -> Option<[usize; 3]> {
+        None
+    }
+    fn occupancy(&self, point: Point3) -> Occupancy;
+
+    fn contains(&self, point: Point3) -> bool {
+        self.occupancy(point).inside
+    }
+    fn height(&self, point: Point3, direction: Unit3) -> Result<Option<f64>>;
+    fn cache(&self) -> &Cache;
+
+    fn is_empty(&self) -> bool {
+        false
+    }
+
+    fn exterior_radius(&self, point: Point3, distance: f64) -> f64;
+    fn excludes_box(&self, _bounds: Aabb3) -> bool {
+        false
+    }
+
+    fn dexel_blank(&self) -> Option<StockBlank> {
+        None
+    }
+
+    fn analytic(&self) -> Option<&AnalyticStock> {
+        None
+    }
+
+    fn mesh(&self) -> Result<Option<TriMesh>>;
+
+    fn commit(
+        &self,
+        _path: &Toolpath,
+        _tools: &ToolTable,
+        _options: CommitOptions,
+    ) -> Result<DexelStock> {
+        Err(StockError::AnalyticCommit)
+    }
+}
+
+#[derive(Default)]
+struct Cache {
+    heights: Cached<HeightField>,
+    drops: Cached<DropField>,
+    planes: Cached<PlaneSection>,
+    cylinders: Cached<CylinderSection>,
+    bitmaps: Cached<Bitmap>,
+    engagement: Cached<engagement::Prepared>,
+    mesh: OnceLock<Result<Option<TriMesh>>>,
+}
+
+struct Cached<T>(Mutex<BTreeMap<Key, Arc<T>>>);
+
+impl<T> Default for Cached<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T> Cached<T> {
+    fn get(&self, key: Key, build: impl FnOnce() -> Result<T>) -> Result<Arc<T>> {
+        let lock = || self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(value) = lock().get(&key).cloned() {
+            return Ok(value);
+        }
+        // Allow independent expensive queries to run concurrently. Equal
+        // concurrent keys produce the same value and publish just one Arc.
+        let value = Arc::new(build()?);
+        let mut values = lock();
+        if values.len() >= 16 && !values.contains_key(&key) {
+            values.pop_first();
+        }
+        Ok(values.entry(key).or_insert(value).clone())
+    }
+}
+
+type Key = Vec<u64>;
+
+fn bits(numbers: impl IntoIterator<Item = f64>) -> impl Iterator<Item = u64> {
+    numbers.into_iter().map(f64::to_bits)
+}
+
+fn positive(value: f64, message: &'static str) -> Result<()> {
+    if value.is_finite() && value > 0.0 {
+        Ok(())
+    } else {
+        Err(StockError::InvalidInput(message))
+    }
+}
+
+fn nonnegative(value: f64, message: &'static str) -> Result<()> {
+    if value.is_finite() && value >= 0.0 {
+        Ok(())
+    } else {
+        Err(StockError::InvalidInput(message))
+    }
+}
+
+impl<M: Model + Send> StockView for M {
+    fn occupied(&self, point: Point3) -> Result<Occupancy> {
+        if !point.is_finite() {
+            return Err(StockError::InvalidInput("Invalid occupancy point"));
+        }
+        Ok(self.occupancy(point))
+    }
+
+    fn heightfield(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Arc<HeightField>> {
+        views::heightfield(self, frame, grid)
+    }
+
+    fn drop_field(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        cutter: &Profile,
+        allowance: f64,
+    ) -> Result<Arc<DropField>> {
+        views::drop_field(self, frame, grid, cutter, allowance)
+    }
+
+    fn section(
+        &self,
+        frame: &PlaneFrame,
+        clip: Option<Aabb2>,
+        pitch: f64,
+    ) -> Result<Arc<PlaneSection>> {
+        section::plane(self, frame, clip, pitch)
+    }
+
+    fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>> {
+        section::plane_bitmap(self, frame, domain, pitch)
+    }
+
+    fn cylinder_section(
+        &self,
+        chart: &CylinderChart,
+        axial_clip: Option<[f64; 2]>,
+        pitch: f64,
+    ) -> Result<Arc<CylinderSection>> {
+        section::cylinder(self, chart, axial_clip, pitch)
+    }
+
+    fn cylinder_section_raster(
+        &self,
+        chart: &CylinderChart,
+        axial_domain: [f64; 2],
+        pitch: f64,
+    ) -> Result<Arc<Bitmap>> {
+        section::cylinder_bitmap(self, chart, axial_domain, pitch)
+    }
+
+    fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Result<Vec<RestRegion>> {
+        rest::regions(self, part, tolerance)
+    }
+
+    fn engagement(
+        &self,
+        cutter: &Profile,
+        pose: Pose,
+        heading: Unit3,
+        density: EngagementDensity,
+    ) -> Result<Engagement> {
+        let key = [
+            density.angular_samples as u64,
+            density.axial_step_mm.to_bits(),
+        ]
+        .into_iter()
+        .chain(views::profile_key(cutter))
+        .collect();
+        density.validate()?;
+        let analytic = self.analytic();
+        let prepared = self.cache().engagement.get(key, || {
+            engagement::Prepared::new(cutter, density, analytic.is_some())
+        })?;
+        prepared.evaluate(
+            pose,
+            heading.get(),
+            chipwise_geom::Vec3::ZERO,
+            analytic,
+            self.dexel_blank()
+                .map(|blank| (self.pitch() / 2.0_f64.sqrt(), blank)),
+            |point| self.contains(point),
+        )
+    }
+
+    fn distance_source(&self) -> Result<StockDistance<'_>> {
+        let mesh = self.cache().mesh.get_or_init(|| self.mesh());
+        clearance::source(self, mesh.as_ref().map_err(Clone::clone)?.as_ref())
+    }
+
+    fn commit(
+        &self,
+        toolpath: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<DexelStock> {
+        Model::commit(self, toolpath, tools, options)
+    }
+}

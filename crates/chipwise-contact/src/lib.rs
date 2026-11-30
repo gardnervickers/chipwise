@@ -8,15 +8,20 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+// Lets the shared clearance test fixtures name this crate the same way
+// from unit tests and integration tests.
+#[cfg(test)]
+extern crate self as chipwise_contact;
+
 // WP-12
 pub mod clearance;
 pub use clearance::{
     AccessibilityOptions, BoundaryPoint, BoundaryTriangle, ClearanceChecker, ClearanceOptions,
-    ClearanceReport, ClearanceScene, Contact, DirectionAccess, DistanceSource,
-    GougeReport, GougeTool, LinearMove, MeshSource, ObstacleClearance, ObstacleKind, PolylineMove,
-    PoseCurve, PoseReport, SweepOptions, SweepStatus, SweptClearance, SweptGouge, SweptReport,
-    accessibility, clearance, clearance_batch, clearance_with_options, gouge,
-    gouge_batch, hemisphere, swept_clearance, swept_clearance_batch, swept_gouge,
+    ClearanceReport, ClearanceScene, Contact, DirectionAccess, DistanceSource, GougeReport,
+    GougeTool, LinearMove, MeshSource, ObstacleClearance, ObstacleKind, PolylineMove, PoseCurve,
+    PoseReport, SweepOptions, SweepStatus, SweptClearance, SweptGouge, SweptReport, accessibility,
+    clearance, clearance_batch, clearance_with_options, gouge, gouge_batch, hemisphere,
+    swept_clearance, swept_clearance_batch, swept_gouge,
 };
 
 // WP-10
@@ -34,4 +39,12 @@ pub use {
         Locator, PushFibre,
     },
     pose::ToolPose,
+};
+
+// WP-11
+pub mod level;
+pub use level::{
+    CylinderLevel, Fibre, FibreDirection, LevelChart, LevelContact, LevelLoop, LevelOptions,
+    LevelResult, LevelStats, PlanarLevel, UnresolvedReason, UnresolvedSpot, build_level,
+    build_level_stack, build_level_stack_with_domains,
 };

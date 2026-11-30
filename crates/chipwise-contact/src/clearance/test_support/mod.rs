@@ -1,9 +1,12 @@
 #![allow(dead_code)] // Shared by the pose and motion acceptance tests.
 
-use chipwise_contact::{ClearanceScene, ObstacleKind, ToolPose};
+use chipwise_contact::{
+    BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactError, DistanceSource, MeshSource,
+    ObstacleKind, ToolPose,
+};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
-    FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh, Unit3, Vec3,
+    Aabb3, FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh, Unit3, Vec3,
 };
 use std::f64::consts::TAU;
 
@@ -11,6 +14,40 @@ pub mod mold;
 
 pub const TOL: f64 = 0.0004;
 pub const TOP: FaceId = FaceId(11);
+
+// Forward the original source interface only. The default broad phase calls
+// the old whole-solid AABB query on the same mesh and in the same order.
+pub struct LegacyMesh<'mesh>(pub MeshSource<'mesh>);
+
+impl DistanceSource for LegacyMesh<'_> {
+    fn bounds(&self) -> Option<Aabb3> {
+        self.0.bounds()
+    }
+
+    fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
+        self.0.nearest_boundary(point)
+    }
+
+    fn boundary_candidates(
+        &self,
+        bounds: &Aabb3,
+        visit: &mut dyn FnMut(BoundaryTriangle),
+    ) -> Result<(), ContactError> {
+        self.0.boundary_candidates(bounds, visit)
+    }
+
+    fn contains(&self, point: Point3) -> bool {
+        self.0.contains(point)
+    }
+
+    fn signed_distance_is_lipschitz(&self) -> bool {
+        self.0.signed_distance_is_lipschitz()
+    }
+
+    fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
+        self.0.outside_radius(point, distance)
+    }
+}
 
 #[derive(Default)]
 struct Mesh {
@@ -144,19 +181,44 @@ pub fn bore() -> TriMesh {
 }
 
 pub fn boss() -> TriMesh {
+    tessellated_boss(48, 1)
+}
+
+pub fn tessellated_boss(sides: usize, levels: usize) -> TriMesh {
     let mut mesh = Mesh::default();
-    let n = 48;
-    let bottom = mesh.ring(1.0, 0.0, n);
-    let top = mesh.ring(1.0, 4.0, n);
+    let bottom = mesh.ring(1.0, 0.0, sides);
+    let mut rings = vec![bottom];
+    for level in 1..=levels {
+        rings.push(mesh.ring(1.0, 4.0 * level as f64 / levels as f64, sides));
+    }
     let base = mesh.vertex(Point3::ZERO);
     let cap = mesh.vertex(Point3::Z * 4.0);
-    for i in 0..n {
-        let j = (i + 1) % n;
-        mesh.quad([bottom[i], bottom[j], top[j], top[i]], FaceId(21));
-        mesh.triangle([base, bottom[j], bottom[i]], FaceId(10));
-        mesh.triangle([cap, top[i], top[j]], TOP);
+    for i in 0..sides {
+        let j = (i + 1) % sides;
+        for pair in rings.windows(2) {
+            let bottom = &pair[0];
+            let top = &pair[1];
+            mesh.quad([bottom[i], bottom[j], top[j], top[i]], FaceId(21));
+        }
+        mesh.triangle([base, rings[0][j], rings[0][i]], FaceId(10));
+        mesh.triangle([cap, rings[levels][i], rings[levels][j]], TOP);
     }
     mesh.build()
+}
+
+pub fn long_tool() -> Assembly {
+    serde_json::from_value(serde_json::json!({
+        "cutter": Cutter::new(CutterShape::Flat { diameter: 2.0 }, 8.0).unwrap(),
+        "geometry": {
+            "stickout": 65.0, "shank_diameter": 4.0, "neck": null,
+            "gauge_length": null, "spindle_nose": null
+        },
+        "holder": {
+            "id": "long-holder", "name": "Long holder",
+            "segments": [{"lower_diameter": 16.0, "upper_diameter": 24.0, "height": 35.0}]
+        }
+    }))
+    .unwrap()
 }
 
 pub fn peak() -> TriMesh {

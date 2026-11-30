@@ -1690,3 +1690,7 @@ mod tests {
         assert!(distance.abs() <= search.tolerance);
     }
 }
+
+#[path = "../level/push_narrow.rs"]
+mod push_narrow;
+pub(crate) use push_narrow::PushNarrow;

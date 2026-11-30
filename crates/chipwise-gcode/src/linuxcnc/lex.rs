@@ -27,7 +27,7 @@ impl Problem {
 pub(super) struct Block {
     words: BTreeMap<u8, f64>,
     g: [Option<u16>; 14],
-    m: [Option<u16>; 9],
+    m: [Option<u16>; 10],
     pub message: Option<(&'static str, String)>,
     pub semantic: Option<MoveSemantic>,
 }
@@ -49,6 +49,7 @@ pub(super) const STOP: usize = 4;
 pub(super) const TOOL_CHANGE: usize = 6;
 pub(super) const SPINDLE: usize = 7;
 pub(super) const COOLANT: usize = 8;
+pub(super) const TCP_SWITCH: usize = 9;
 
 impl Block {
     pub fn word(&self, letter: u8) -> Option<f64> {
@@ -83,7 +84,13 @@ impl Block {
         self.words.is_empty() && self.g.iter().chain(&self.m).all(Option::is_none)
     }
 
-    fn insert(&mut self, letter: u8, value: f64, tcp: Option<&TcpCodes>) -> Result<(), Problem> {
+    fn insert(
+        &mut self,
+        letter: u8,
+        value: f64,
+        tcp: Option<&TcpCodes>,
+        tcp_m: Option<[u16; 2]>,
+    ) -> Result<(), Problem> {
         let (slot, code) = match letter {
             b'G' => {
                 let code = numeric_code(letter, value, 10.0)?;
@@ -109,6 +116,7 @@ impl Block {
                     6 => TOOL_CHANGE,
                     7..=9 => COOLANT,
                     64 | 65 => DIGITAL_OUTPUT,
+                    _ if tcp_m.is_some_and(|pair| pair.contains(&code)) => TCP_SWITCH,
                     _ => return Err(unsupported_code(letter, value)),
                 };
                 (&mut self.m[group], code)
@@ -371,6 +379,7 @@ pub(super) fn parse_with_rotary(
     block_delete: bool,
     allow_rotary: [bool; 3],
     tcp: Option<&TcpCodes>,
+    tcp_m: Option<[u16; 2]>,
 ) -> Result<Line, Problem> {
     let raw = raw.trim_ascii();
     if raw == "%" {
@@ -433,7 +442,7 @@ pub(super) fn parse_with_rotary(
             ));
         }
         let (value, rest) = take_number(&body[1..], letter)?;
-        block.insert(letter, value, tcp)?;
+        block.insert(letter, value, tcp, tcp_m)?;
         body = rest;
     }
     block.message = comments.last.and_then(last_message);
@@ -446,7 +455,7 @@ mod tests {
     use super::*;
 
     fn parse(raw: &str, block_delete: bool) -> Result<Line, Problem> {
-        parse_with_rotary(raw, block_delete, [false; 3], None)
+        parse_with_rotary(raw, block_delete, [false; 3], None, None)
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fmt};
 
 mod numbers;
 mod options;
+pub mod tcp;
 
 pub use linuxcnc::{LinuxCncPrecision, verification_source as linuxcnc_verification_source};
 pub use options::{PathMode, PostCoolant, PostOptions, ToolChangePolicy, WorkOffset};

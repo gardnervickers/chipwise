@@ -9,8 +9,9 @@ use crate::{
     gate::{DEFAULT_SPACING_FACTOR, Gate, Threshold, standard_gates, validation_gate},
     metrics::{self, Metrics, ValidationFinding},
     mutation::run_mutations,
+    posted::{self, L4Options, PostedCase},
     report::{CaseReport, REPORT_VERSION, Timing, TransformReport, quantize},
-    sweep::{Level, sweep},
+    sweep::{Level, posted as posted_sweep, sweep},
 };
 
 /// Standard oracle tiers.
@@ -82,6 +83,23 @@ pub fn run_case(case: &Case, options: &RunOptions) -> Result<CaseReport, Error> 
     if options.level == Level::L4 {
         return Err(Error::LevelUnavailable);
     }
+    run(case, options, None)
+}
+
+/// Run posted L4 verification with a borrowed machine, dialect, and mounting selection.
+pub fn run_case_with_l4(
+    case: &Case,
+    options: &RunOptions,
+    l4: L4Options<'_>,
+) -> Result<CaseReport, Error> {
+    let options = RunOptions {
+        level: Level::L4,
+        ..*options
+    };
+    run(case, &options, Some(l4))
+}
+
+fn run(case: &Case, options: &RunOptions, l4: Option<L4Options<'_>>) -> Result<CaseReport, Error> {
     let spacing = options
         .spacing_mm
         .unwrap_or_else(|| options.tier.spacing_mm());
@@ -96,11 +114,11 @@ pub fn run_case(case: &Case, options: &RunOptions) -> Result<CaseReport, Error> 
         ));
     }
     let start = Instant::now();
-    let reference = evaluate(case, options, spacing)?;
+    let reference = evaluate(case, options, spacing, l4, None, true)?;
     let reference_pass = reference.gates.iter().all(|g| g.pass);
     let mutations = if options.run_mutations {
         let mut results = run_mutations(case, |mutated| {
-            Ok(evaluate(mutated, options, spacing)?.gates)
+            Ok(evaluate(mutated, options, spacing, l4, None, false)?.gates)
         });
         if !reference_pass {
             for result in &mut results {
@@ -117,8 +135,32 @@ pub fn run_case(case: &Case, options: &RunOptions) -> Result<CaseReport, Error> 
     let mut transforms = Vec::new();
     if options.tier == Tier::Full {
         for setup in &case.transforms {
-            let transformed = case.transformed(&setup.rigid)?;
-            let mut evaluated = evaluate(&transformed, options, spacing)?;
+            let mut evaluated = if l4.is_some() {
+                match evaluate(case, options, spacing, l4, Some(setup.rigid), true) {
+                    Ok(evaluated) => evaluated,
+                    Err(Error::Lowering(message)) => {
+                        // Use the existing gate shape so stable L3 report bytes and
+                        // consumers of TransformReport keep the same contract.
+                        transforms.push(TransformReport {
+                            name: setup.name.clone(),
+                            metrics: None,
+                            gates: vec![Gate::at_least(
+                                "rigid/lowering",
+                                format!("Lowering failed: {message}"),
+                                None,
+                                1.0,
+                                None,
+                            )],
+                            passed: false,
+                        });
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                let transformed = case.transformed(&setup.rigid)?;
+                evaluate(&transformed, options, spacing, None, None, true)?
+            };
             let names_match = reference.gates.len() == evaluated.gates.len()
                 && reference
                     .gates
@@ -170,7 +212,14 @@ pub fn run_case(case: &Case, options: &RunOptions) -> Result<CaseReport, Error> 
     Ok(report)
 }
 
-fn evaluate(case: &Case, options: &RunOptions, spacing: f64) -> Result<Evaluation, Error> {
+fn evaluate(
+    case: &Case,
+    options: &RunOptions,
+    spacing: f64,
+    l4: Option<L4Options<'_>>,
+    mounting: Option<chipwise_geom::Rigid<chipwise_geom::Part, chipwise_geom::Part>>,
+    cross_check: bool,
+) -> Result<Evaluation, Error> {
     let validation = metrics::validate(case)?;
     if !validation.is_empty() {
         return Ok(Evaluation {
@@ -181,6 +230,14 @@ fn evaluate(case: &Case, options: &RunOptions, spacing: f64) -> Result<Evaluatio
         });
     }
     let sim_start = Instant::now();
+    if let Some(l4) = l4 {
+        let posted = if let Some(mounting) = mounting {
+            posted::post_with_setup(case, l4, mounting)?
+        } else {
+            posted::post_case(case, l4)?
+        };
+        return evaluate_posted(case, options, spacing, cross_check, sim_start, &posted);
+    }
     let replay = sweep(case, options.level, spacing)?;
     let sim_time_s = Some(sim_start.elapsed().as_secs_f64());
     let metrics = metrics::measure(case, &replay, spacing, options.point_count)?;
@@ -188,6 +245,32 @@ fn evaluate(case: &Case, options: &RunOptions, spacing: f64) -> Result<Evaluatio
     Ok(Evaluation {
         metrics: Some(metrics),
         validation,
+        gates,
+        sim_time_s,
+    })
+}
+
+fn evaluate_posted(
+    case: &Case,
+    options: &RunOptions,
+    spacing: f64,
+    cross_check: bool,
+    start: Instant,
+    posted: &PostedCase,
+) -> Result<Evaluation, Error> {
+    let replay = posted.replay(case, spacing)?;
+    let sim_time_s = Some(start.elapsed().as_secs_f64());
+    let metrics = posted_sweep::measure(case, &replay, spacing, options.point_count)?;
+    let mut gates = standard_gates(case, &metrics);
+    gates.extend(replay.fidelity_gates);
+    if cross_check {
+        gates.extend(posted_sweep::compare_stock(
+            case, posted, &metrics, spacing,
+        )?);
+    }
+    Ok(Evaluation {
+        metrics: Some(metrics),
+        validation: Vec::new(),
         gates,
         sim_time_s,
     })

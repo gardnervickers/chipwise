@@ -1,10 +1,11 @@
 //! Timed part-frame replay, fixture clearance, and canonical move provenance.
 //!
 //! L3 measures the canonical intent. The motion output can also carry decoded
-//! motion and mapped sources from a future L4 adapter.
+//! motion and mapped sources from the L4 adapter.
 
 mod cycle;
 mod fixture;
+pub(crate) mod posted;
 mod reposition;
 #[cfg(test)]
 mod tests;
@@ -23,8 +24,7 @@ use crate::{Case, Error};
 
 pub use fixture::FixtureCollision;
 
-/// Verification layer. L4 will replay independent posted motion once
-/// WP-04 and WP-16 supply lowering and posting.
+/// Verification layer for canonical and posted motion.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
@@ -104,6 +104,7 @@ pub struct Sweep {
 /// initial pose. Use explicit reposition spans to test travel between
 /// operations. Tool changes contribute timing gaps.
 ///
+/// For L4, use [crate::posted::PostedCase::replay] with a checked post.
 /// Callers should run canonical L1 validation first to retain its structured
 /// diagnostics. This function also checks parameters needed for replay.
 pub fn motion(case: &Case, level: Level) -> Result<Motion, Error> {
@@ -178,6 +179,10 @@ pub fn motion(case: &Case, level: Level) -> Result<Motion, Error> {
 /// Fixture witnesses are derived from the same emitted pose pairs as stock.
 pub fn sweep(case: &Case, level: Level, spacing_mm: f64) -> Result<Sweep, Error> {
     let motion = motion(case, level)?;
+    sweep_motion(case, motion, spacing_mm)
+}
+
+pub(crate) fn sweep_motion(case: &Case, motion: Motion, spacing_mm: f64) -> Result<Sweep, Error> {
     // Capture raw deviation evidence. Gates apply tolerance and spacing once,
     // after querying the measured results.
     let simulation = simulate(case, &motion, spacing_mm, 0.0)?;

@@ -1,0 +1,647 @@
+//! Planar and periodically connected material charts.
+use crate::{
+    Bitmap, Grid2, Model, PlaneFrame, Result, StockBlank, StockError, bits, positive,
+    views::{frame_key, geometry, lift, rect_key},
+};
+use chipwise_geom::{Aabb2, Aabb3, Contour2, Point2, Point3, PointIn, Region2, Unit3, Vec2, Vec3};
+use rayon::prelude::*;
+use serde::Serialize;
+use std::{collections::BTreeMap, f64::consts::TAU, sync::Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct CylinderChart {
+    origin: Point3,
+    axis: Unit3,
+    reference: Unit3,
+    radius: f64,
+}
+
+impl CylinderChart {
+    pub fn new(origin: Point3, axis: Unit3, reference: Vec3, radius: f64) -> Result<Self> {
+        positive(radius, "Cylinder chart radius must be positive and finite")?;
+        let reference = Unit3::new(reference)
+            .filter(|r| r.get().cross(axis.get()).length() > 1e-12)
+            .and_then(|r| Unit3::new(axis.get().cross(r.get()).cross(axis.get())))
+            .ok_or(StockError::InvalidInput("Invalid cylinder chart reference"))?;
+        if !origin.is_finite()
+            || !(TAU * radius).is_finite()
+            || !(origin.abs() + Vec3::splat(radius)).is_finite()
+        {
+            return Err(StockError::InvalidInput("Unrepresentable cylinder chart"));
+        }
+        Ok(Self {
+            origin,
+            axis,
+            reference,
+            radius,
+        })
+    }
+
+    pub fn origin(self) -> Point3 {
+        self.origin
+    }
+    pub fn axis(self) -> Unit3 {
+        self.axis
+    }
+    pub fn reference(self) -> Unit3 {
+        self.reference
+    }
+    pub fn radius(self) -> f64 {
+        self.radius
+    }
+    pub fn period(self) -> f64 {
+        TAU * self.radius
+    }
+
+    /// Lift either a canonical or an unwrapped chart point, (axial, arc length).
+    pub fn lift(self, point: Point2) -> Result<Point3> {
+        let lifted = self.lift_point(point);
+        if !lifted.is_finite() {
+            return Err(StockError::InvalidInput(
+                "Unrepresentable cylinder chart coordinate",
+            ));
+        }
+        Ok(lifted)
+    }
+
+    fn lift_point(self, point: Point2) -> Point3 {
+        let (sin, cos) = (point.y.rem_euclid(self.period()) / self.radius).sin_cos();
+        self.origin
+            + self.axis.get() * point.x
+            + self.radius
+                * (self.reference.get() * cos + self.axis.get().cross(self.reference.get()) * sin)
+    }
+
+    fn key(self) -> impl Iterator<Item = u64> {
+        bits(
+            self.origin
+                .to_array()
+                .into_iter()
+                .chain(self.axis.get().to_array())
+                .chain(self.reference.get().to_array())
+                .chain([self.radius]),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PlaneSection {
+    /// Each outer loop is CCW and owns its immediate CW holes.
+    pub region: Region2,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CylinderSection {
+    pub chart: CylinderChart,
+    pub components: Vec<PeriodicComponent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PeriodicComponent {
+    /// A material seed in the canonical strip, or on its seam.
+    pub representative: Point2,
+    /// All oriented boundaries with material to their left.
+    pub boundaries: Vec<PeriodicLoop>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PeriodicLoop {
+    /// Includes the lifted end. It equals the start plus (0, winding * period).
+    pub points: Vec<Point2>,
+    pub winding: i32,
+}
+
+pub(crate) fn plane(
+    model: &impl Model,
+    frame: &PlaneFrame,
+    clip: Option<Aabb2>,
+    pitch: f64,
+) -> Result<Arc<PlaneSection>> {
+    positive(pitch, "Section pitch must be positive and finite")?;
+    if let Some(rect) = clip {
+        Grid2::new(rect, [1, 1])?;
+    }
+    let mut key = frame_key(frame);
+    key.push(pitch.to_bits());
+    key.extend(clip.into_iter().flat_map(rect_key));
+    model.cache().planes.get(key, || {
+        let inverse = frame.inverse();
+        let projected =
+            corners(model.bounds()).map(|p| inverse.apply_point(PointIn::new(p)).into_inner());
+        if projected.iter().any(|point| !point.is_finite()) {
+            return Err(StockError::InvalidInput(
+                "Unrepresentable plane chart coordinates",
+            ));
+        }
+        let extent = Aabb3::from_points(projected);
+        let domain = intersect(
+            Aabb2 {
+                min: extent.min.truncate(),
+                max: extent.max.truncate(),
+            },
+            clip,
+        );
+        let Some(domain) = domain.filter(|_| extent.min.z <= 0.0 && extent.max.z >= 0.0) else {
+            return Ok(PlaneSection {
+                region: Region2::default(),
+            });
+        };
+        let tolerance = model.analytic().map_or(pitch, |a| pitch.min(a.tolerance())) * 1e-7;
+        let contours = if let Some(analytic) = model.analytic() {
+            let polygon = analytic_polygon(
+                analytic.blank(),
+                frame,
+                domain,
+                pitch.min(analytic.tolerance()),
+            )?;
+            contour(polygon, tolerance)?.into_iter().collect()
+        } else {
+            let lattice =
+                Lattice::sample(domain, pitch, false, |p| model.contains(lift(frame, p)))?;
+            lattice
+                .loops()
+                .into_iter()
+                .filter_map(|(_, boundary)| contour(boundary.points, tolerance).transpose())
+                .collect::<Result<Vec<_>>>()?
+        };
+        let region = Region2::from_contours(contours, tolerance).map_err(geometry)?;
+        Ok(PlaneSection { region })
+    })
+}
+
+pub(crate) fn plane_bitmap(
+    model: &impl Model,
+    frame: &PlaneFrame,
+    domain: Aabb2,
+    pitch: f64,
+) -> Result<Arc<Bitmap>> {
+    let grid = Grid2::from_pitch(domain, pitch)?;
+    if rect_corners(domain)
+        .into_iter()
+        .any(|point| !lift(frame, point).is_finite())
+    {
+        return Err(StockError::InvalidInput(
+            "Unrepresentable plane chart coordinates",
+        ));
+    }
+    let key = [0]
+        .into_iter()
+        .chain(frame_key(frame))
+        .chain(grid.key())
+        .collect();
+    model.cache().bitmaps.get(key, || {
+        Ok(bitmap(grid, false, |p| model.contains(lift(frame, p))))
+    })
+}
+
+pub(crate) fn cylinder(
+    model: &impl Model,
+    chart: &CylinderChart,
+    clip: Option<[f64; 2]>,
+    pitch: f64,
+) -> Result<Arc<CylinderSection>> {
+    positive(pitch, "Section pitch must be positive and finite")?;
+    if let Some(axial) = clip {
+        cylinder_domain(chart, axial)?;
+    }
+    let key = chart
+        .key()
+        .chain(bits([pitch]))
+        .chain(clip.into_iter().flatten().map(f64::to_bits))
+        .collect();
+    model.cache().cylinders.get(key, || {
+        let mut axial = corners(model.bounds()).map(|p| (p - chart.origin).dot(chart.axis.get()));
+        axial.sort_unstable_by(f64::total_cmp);
+        let mut limits = [axial[0], axial[7]];
+        if let Some([lo, hi]) = clip {
+            limits = [lo.max(limits[0]), hi.min(limits[1])];
+        }
+        let make = |components| {
+            Ok(CylinderSection {
+                chart: *chart,
+                components,
+            })
+        };
+        if !limits.into_iter().all(f64::is_finite) {
+            return Err(StockError::InvalidInput(
+                "Unrepresentable cylinder chart coordinates",
+            ));
+        }
+        if limits[0] >= limits[1] {
+            return make(Vec::new());
+        }
+        if let Some(analytic) = model.analytic() {
+            return make(crate::analytic_shell::components(
+                analytic,
+                *chart,
+                limits,
+                pitch.min(analytic.tolerance()),
+            )?);
+        }
+        let domain = cylinder_domain(chart, limits)?;
+        let lattice =
+            Lattice::sample(domain, pitch, true, |p| model.contains(chart.lift_point(p)))?;
+        let mut labels = vec![usize::MAX; lattice.material.len()];
+        let mut components = Vec::new();
+        let mut queue = Vec::new();
+        for seed in 0..labels.len() {
+            if !lattice.material[seed] || labels[seed] != usize::MAX {
+                continue;
+            }
+            let label = components.len();
+            labels[seed] = label;
+            components.push(PeriodicComponent {
+                representative: lattice.point(seed % lattice.nx, seed / lattice.nx),
+                boundaries: Vec::new(),
+            });
+            queue.clear();
+            queue.push(seed);
+            let mut cursor = 0;
+            while let Some(&index) = queue.get(cursor) {
+                cursor += 1;
+                let [x, y] = [index % lattice.nx, index / lattice.nx];
+                let next_row = (y + 1) % lattice.ny;
+                let prev_row = (y + lattice.ny - 1) % lattice.ny;
+                for neighbor in [
+                    x.checked_sub(1).map(|_| index - 1),
+                    (x + 1 < lattice.nx).then_some(index + 1),
+                    Some(x + next_row * lattice.nx),
+                    Some(x + prev_row * lattice.nx),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if lattice.material[neighbor] && labels[neighbor] == usize::MAX {
+                        labels[neighbor] = label;
+                        queue.push(neighbor);
+                    }
+                }
+            }
+        }
+        for (seed, boundary) in lattice.loops() {
+            components[labels[seed]].boundaries.push(boundary);
+        }
+        make(components)
+    })
+}
+
+pub(crate) fn cylinder_bitmap(
+    model: &impl Model,
+    chart: &CylinderChart,
+    axial: [f64; 2],
+    pitch: f64,
+) -> Result<Arc<Bitmap>> {
+    let grid = Grid2::from_pitch(cylinder_domain(chart, axial)?, pitch)?;
+    let key = [1]
+        .into_iter()
+        .chain(chart.key())
+        .chain(grid.key())
+        .collect();
+    model.cache().bitmaps.get(key, || {
+        Ok(bitmap(grid, true, |p| model.contains(chart.lift_point(p))))
+    })
+}
+
+fn cylinder_domain(chart: &CylinderChart, axial: [f64; 2]) -> Result<Aabb2> {
+    if axial.into_iter().any(|x| {
+        !(chart.origin.abs() + chart.axis.get().abs() * x.abs() + Vec3::splat(chart.radius))
+            .is_finite()
+    }) {
+        return Err(StockError::InvalidInput(
+            "Unrepresentable cylinder chart coordinates",
+        ));
+    }
+    let domain = Aabb2 {
+        min: Point2::new(axial[0], 0.0),
+        max: Point2::new(axial[1], chart.period()),
+    };
+    Grid2::new(domain, [1, 1])?;
+    Ok(domain)
+}
+
+fn bitmap(grid: Grid2, periodic_rows: bool, inside: impl Fn(Point2) -> bool + Sync) -> Bitmap {
+    let material = (0..grid.len())
+        .into_par_iter()
+        .map(|i| inside(grid.at(i)))
+        .collect();
+    Bitmap {
+        grid,
+        periodic_rows,
+        material,
+    }
+}
+
+pub(crate) fn corners(bounds: Aabb3) -> [Point3; 8] {
+    std::array::from_fn(|i| {
+        Point3::from_array(std::array::from_fn(|axis| {
+            if i & (1 << axis) == 0 {
+                bounds.min[axis]
+            } else {
+                bounds.max[axis]
+            }
+        }))
+    })
+}
+
+fn rect_corners(r: Aabb2) -> [Point2; 4] {
+    [
+        r.min,
+        Point2::new(r.max.x, r.min.y),
+        r.max,
+        Point2::new(r.min.x, r.max.y),
+    ]
+}
+
+fn intersect(bounds: Aabb2, clip: Option<Aabb2>) -> Option<Aabb2> {
+    let result = clip.map_or(bounds, |clip| Aabb2 {
+        min: bounds.min.max(clip.min),
+        max: bounds.max.min(clip.max),
+    });
+    result.min.cmplt(result.max).all().then_some(result)
+}
+
+fn analytic_polygon(
+    blank: StockBlank,
+    frame: &PlaneFrame,
+    domain: Aabb2,
+    tolerance: f64,
+) -> Result<Vec<Point2>> {
+    let mut polygon = rect_corners(domain).to_vec();
+    let origin = lift(frame, Point2::ZERO);
+    let matrix = frame.to_matrix();
+    let x = matrix.x_axis.truncate();
+    let y = matrix.y_axis.truncate();
+    let mut clip = |n: Vec3, offset: f64| {
+        let a = Vec2::new(n.dot(x), n.dot(y));
+        clip_polygon(&mut polygon, |p| a.dot(p) - offset);
+    };
+    match blank {
+        StockBlank::Box(b) => {
+            for i in 0..3 {
+                let n = Vec3::AXES[i];
+                clip(n, b.max[i] - origin[i]);
+                clip(-n, origin[i] - b.min[i]);
+            }
+        }
+        StockBlank::Cylinder { start, end, radius } => {
+            let axis =
+                Unit3::new(end - start).ok_or(StockError::InvalidInput("Invalid cylinder"))?;
+            let normal = x.cross(y);
+            let [d0, d1] = [(start - origin).dot(normal), (end - origin).dot(normal)];
+            let spread = radius * normal.cross(axis.get()).length();
+            if d0.min(d1) > spread || d0.max(d1) < -spread {
+                return Ok(Vec::new());
+            }
+            clip(axis.get(), (end - origin).dot(axis.get()));
+            clip(-axis.get(), (origin - start).dot(axis.get()));
+            let (u, v) = axis.any_orthonormal_pair();
+            let normal_alignment = axis.get().dot(x.cross(y)).abs();
+            if normal_alignment <= 8.0 * f64::EPSILON {
+                let n = axis.get().cross(x.cross(y));
+                let d = (origin - start).dot(x.cross(y)).abs();
+                if d >= radius {
+                    return Ok(Vec::new());
+                }
+                let half = ((radius - d) * (radius + d)).sqrt();
+                clip(n, half + (start - origin).dot(n));
+                clip(-n, half + (origin - start).dot(n));
+            } else {
+                // Circumscribed section. Radial error grows by at most
+                // 1 / |plane_normal·cylinder_axis| in the plane.
+                let count = circle_segments(radius, tolerance * normal_alignment, true)?;
+                for i in 0..count {
+                    let (sin, cos) = (TAU * i as f64 / count as f64).sin_cos();
+                    let n = u.get() * cos + v.get() * sin;
+                    clip(n, radius + (start - origin).dot(n));
+                }
+            }
+        }
+    }
+    Ok(polygon)
+}
+
+pub(crate) fn circle_segments(radius: f64, tolerance: f64, outer: bool) -> Result<usize> {
+    let sagitta = if outer {
+        tolerance / (1.0 + tolerance / radius)
+    } else {
+        tolerance
+    };
+    let half_angle = 2.0 * (sagitta / (2.0 * radius)).sqrt().min(1.0).asin();
+    let count = (std::f64::consts::PI / half_angle).ceil().max(8.0) as usize;
+    if count > 32_768 {
+        return Err(StockError::LimitExceeded(
+            "Circle tessellation exceeds the segment budget",
+        ));
+    }
+    Ok(count)
+}
+
+fn clip_polygon(polygon: &mut Vec<Point2>, distance: impl Fn(Point2) -> f64) {
+    let mut old = std::mem::take(polygon);
+    let Some(mut from) = old.last().copied() else {
+        return;
+    };
+    let mut a = distance(from);
+    polygon.reserve(old.len());
+    for to in old.drain(..) {
+        let b = distance(to);
+        if (a > 0.0) != (b > 0.0) {
+            polygon.push(from.lerp(to, a / (a - b)));
+        }
+        if b <= 0.0 {
+            polygon.push(to);
+        }
+        from = to;
+        a = b;
+    }
+}
+
+fn contour(mut points: Vec<Point2>, tolerance: f64) -> Result<Option<Contour2>> {
+    points.dedup_by(|a, b| a.distance(*b) <= tolerance);
+    if points.len() > 1 && points[0].distance(points[points.len() - 1]) <= tolerance {
+        points.pop();
+    }
+    if points.len() < 3 {
+        return Ok(None);
+    }
+    let mut cleaned = Vec::new();
+    for i in 0..points.len() {
+        let a = points[(i + points.len() - 1) % points.len()];
+        let b = points[i];
+        let c = points[(i + 1) % points.len()];
+        if (b - a).perp_dot(c - b).abs() > tolerance * (c - a).length() || (b - a).dot(c - b) <= 0.0
+        {
+            cleaned.push([b.x, b.y, 0.0]);
+        }
+    }
+    if cleaned.len() < 3 {
+        return Ok(None);
+    }
+    Contour2::from_bulges(&cleaned, true, tolerance)
+        .map(Some)
+        .map_err(geometry)
+}
+
+// One padded, centre-sampled domain. Index edges canonically across the
+// periodic seam and store the lift *change* of each directed connection.
+struct Lattice<F> {
+    domain: Aabb2,
+    pitch: Vec2,
+    nx: usize,
+    ny: usize,
+    periodic: bool,
+    material: Vec<bool>,
+    inside: F,
+}
+
+type Edge = (usize, usize, bool); // lower endpoint x/y, vertical
+struct Next {
+    edge: Edge,
+    point: Point2,
+    lift: i32,
+    seed: usize,
+}
+
+impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
+    fn sample(domain: Aabb2, pitch: f64, periodic: bool, inside: F) -> Result<Self> {
+        let grid = Grid2::from_pitch(domain, pitch)?;
+        let [cols, rows] = grid.dimensions();
+        // Three rows are needed to distinguish positive and negative
+        // connections when both cross a periodic two-row lattice.
+        let rows = if periodic { rows.max(3) } else { rows };
+        let grid = Grid2::new(domain, [cols, rows])?;
+        let [nx, ny] = [cols + 2, rows + if periodic { 0 } else { 2 }];
+        if nx * ny > crate::MAX_CELLS {
+            return Err(StockError::LimitExceeded(
+                "Padded section exceeds the cell budget",
+            ));
+        }
+        let mut lattice = Self {
+            domain,
+            pitch: grid.pitch(),
+            nx,
+            ny,
+            periodic,
+            material: Vec::new(),
+            inside,
+        };
+        lattice.material = (0..nx * ny)
+            .into_par_iter()
+            .map(|i| lattice.sampled(lattice.point(i % nx, i / nx)))
+            .collect();
+        Ok(lattice)
+    }
+
+    fn point(&self, x: usize, y: usize) -> Point2 {
+        self.domain.min
+            + self.pitch
+                * Vec2::new(
+                    x as f64 - 0.5,
+                    y as f64 + if self.periodic { 0.5 } else { -0.5 },
+                )
+    }
+
+    fn sampled(&self, mut p: Point2) -> bool {
+        if self.periodic {
+            p.y = p.y.rem_euclid(self.domain.max.y);
+        }
+        (p.x >= self.domain.min.x
+            && p.x <= self.domain.max.x
+            && p.y >= self.domain.min.y
+            && p.y <= self.domain.max.y)
+            && (self.inside)(p)
+    }
+
+    fn edge_point(&self, (x, y, vertical): Edge) -> Point2 {
+        let a = self.point(x, y);
+        let b = self.point(x + usize::from(!vertical), y + usize::from(vertical));
+        let mut lo: f64 = 0.0;
+        let mut hi: f64 = 1.0;
+        let sign = self.material[x + self.nx * y];
+        for _ in 0..18 {
+            let mid = lo.midpoint(hi);
+            if self.sampled(a.lerp(b, mid)) == sign {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // Keep adjacent crossings distinct if the boundary hits a sample vertex.
+        let mut p = a.lerp(b, lo.midpoint(hi).clamp(1e-5, 1.0 - 1e-5));
+        p.x = p.x.clamp(self.domain.min.x, self.domain.max.x);
+        if !self.periodic {
+            p.y = p.y.clamp(self.domain.min.y, self.domain.max.y);
+        }
+        p
+    }
+
+    fn loops(&self) -> Vec<(usize, PeriodicLoop)> {
+        let mut edges = BTreeMap::new();
+        let rows = self.ny - usize::from(!self.periodic);
+        for y in 0..rows {
+            let y1 = (y + 1) % self.ny;
+            let lifts = [0, 0, i32::from(y1 == 0), 0];
+            for x in 0..self.nx - 1 {
+                let corners = [
+                    x + self.nx * y,
+                    x + 1 + self.nx * y,
+                    x + 1 + self.nx * y1,
+                    x + self.nx * y1,
+                ];
+                let signs = corners.map(|index| self.material[index]);
+                if signs.iter().all(|s| *s == signs[0]) {
+                    continue;
+                }
+                let sides = [
+                    (x, y, false),
+                    (x + 1, y, true),
+                    (x, y1, false),
+                    (x, y, true),
+                ];
+                for out in 0..4 {
+                    if !signs[out] || signs[(out + 1) % 4] {
+                        continue;
+                    }
+                    let mut start = out;
+                    while signs[(start + 3) % 4] {
+                        start = (start + 3) % 4;
+                    }
+                    let enter = (start + 3) % 4;
+                    edges.insert(
+                        sides[out],
+                        Next {
+                            edge: sides[enter],
+                            point: self.edge_point(sides[out]),
+                            lift: lifts[enter] - lifts[out],
+                            seed: corners[out],
+                        },
+                    );
+                }
+            }
+        }
+        let period = if self.periodic {
+            self.domain.max.y
+        } else {
+            0.0
+        };
+        let mut loops = Vec::new();
+        while let Some((start, first)) = edges.pop_first() {
+            let mut points = vec![first.point];
+            let mut destination = first.edge;
+            let mut winding = first.lift;
+            while destination != start {
+                let Some(next) = edges.remove(&destination) else {
+                    break;
+                };
+                points.push(next.point + Point2::new(0.0, f64::from(winding) * period));
+                winding += next.lift;
+                destination = next.edge;
+            }
+            if destination == start {
+                points.push(first.point + Point2::new(0.0, f64::from(winding) * period));
+                loops.push((first.seed, PeriodicLoop { points, winding }));
+            }
+        }
+        loops
+    }
+}

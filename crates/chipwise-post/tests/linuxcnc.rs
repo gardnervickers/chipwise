@@ -1,7 +1,7 @@
 use camlib::motion::{
     Coolant, Curve, DrillCycle, Event, Motion, MoveKind, Plane, SpindleDirection,
 };
-use chipwise_post::{Machine, OperationRange, PostOptions, Program, TappingMode, lookup, registry};
+use chipwise_post::{Machine, OperationRange, PostOptions, Program, TappingMode, registry};
 use serde_json::json;
 
 fn facing() -> Program {
@@ -862,4 +862,74 @@ fn linuxcnc_keeps_setup_identification_and_labels_operation_lines() {
     );
     assert!(minimal.operation_lines.is_empty());
     assert!(!minimal.text.contains("OP 1"));
+}
+
+// Reuse the existing test inputs and assertions while recording every successful
+// NC serialization. Test results that deliberately reject input have no bytes.
+thread_local! {
+    static LEGACY_HASH: std::cell::Cell<Option<(usize, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+struct LegacyPost(Box<dyn chipwise_post::Postprocessor>);
+
+fn lookup(id: &str) -> Option<LegacyPost> {
+    chipwise_post::lookup(id).map(LegacyPost)
+}
+
+impl std::ops::Deref for LegacyPost {
+    type Target = dyn chipwise_post::Postprocessor;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref()
+    }
+}
+
+impl LegacyPost {
+    fn post(
+        &self,
+        program: &Program,
+        options: &PostOptions,
+    ) -> Result<chipwise_post::PostedProgram, chipwise_post::PostError> {
+        let result = self.0.post(program, options);
+        if let Ok(posted) = &result {
+            LEGACY_HASH.with(|state| {
+                if let Some((count, mut hash)) = state.get() {
+                    for byte in (posted.text.len() as u64)
+                        .to_le_bytes()
+                        .iter()
+                        .chain(posted.text.as_bytes())
+                    {
+                        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+                    }
+                    state.set(Some((count + 1, hash)));
+                }
+            });
+        }
+        result
+    }
+}
+
+#[test]
+fn legacy_xyz_post_output_hash_for_all_successful_fixtures() {
+    LEGACY_HASH.with(|state| state.set(Some((0, 0xcbf29ce484222325))));
+    linuxcnc_facing_snapshot();
+    linuxcnc_path_mode_accepts_bounded_blending_or_exact_stop();
+    consecutive_operations_keep_the_same_tool_running();
+    g28_retract_precedes_each_m6_and_can_be_disabled();
+    posted_words_round_inward_at_machine_limits_in_both_units();
+    line_map_marks_stationary_rounding_only_when_the_formatted_position_is_constant();
+    rigid_tap_posts_a_single_checked_reversing_cycle();
+    floating_tap_posts_an_explicit_feed_and_cancels_the_cycle();
+    tapping_uses_rounded_rpm_and_the_selected_units();
+    setup_header_comments_are_passive_numbered_and_optional();
+    drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion();
+    post_readback_keeps_feed_controlled_clearance_traverses();
+    air_and_preloaded_tool_use_explicit_machine_assignments();
+    circular_checks_use_path_interior_and_can_lower_to_checked_chords();
+    tiny_arcs_lower_when_their_formatted_center_falls_below_linuxcnc_limits();
+    linuxcnc_keeps_setup_identification_and_labels_operation_lines();
+    assert_eq!(
+        LEGACY_HASH.with(|state| state.take()),
+        Some((30, 8_722_474_727_958_339_089))
+    );
 }

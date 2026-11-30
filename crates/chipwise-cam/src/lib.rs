@@ -551,7 +551,12 @@ pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
     Ok(planned)
 }
 
-fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned, String> {
+fn plan_inner(
+    part: &Part,
+    mut job: Job,
+    cache: &mut Planner,
+    observer: Option<&mut cutting::CutObserver<'_>>,
+) -> Result<Planned, String> {
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
@@ -683,7 +688,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     }
     let (native_jobs, notes, mut calculated) = {
         let _timing = timing::stage("feeds and operation preparation");
-        job::jobs(&geometry, &library)?
+        job::jobs_with_cut_observer(&geometry, &library, observer)?
     };
     warnings.extend(notes);
     operation_order::publish_order(&mut job.operations, &native_jobs);

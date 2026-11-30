@@ -55,6 +55,15 @@ pub trait DistanceSource: Send + Sync {
         visit: &mut dyn FnMut(BoundaryTriangle),
     ) -> Result<(), ContactError>;
 
+    /// Optional triangle index for oriented candidate gathering.
+    ///
+    /// The BVH must index the same complete boundary and face IDs that
+    /// `boundary_candidates` supplies, in the same triangle order. The
+    /// default keeps gathering candidates through `boundary_candidates`.
+    fn boundary_bvh(&self) -> Option<&Bvh<'_>> {
+        None
+    }
+
     /// Whether the point is in modeled material.
     fn contains(&self, point: Point3) -> bool;
 
@@ -167,6 +176,10 @@ impl DistanceSource for MeshSource<'_> {
             }
         }
         Ok(())
+    }
+
+    fn boundary_bvh(&self) -> Option<&Bvh<'_>> {
+        Some(&self.bvh)
     }
 
     fn contains(&self, point: Point3) -> bool {
@@ -311,5 +324,35 @@ impl<'scene> ClearanceScene<'scene> {
             allowance,
         });
         Ok(())
+    }
+}
+
+impl MeshSource<'_> {
+    // WP-11 also has to certify inside spans on a radial chart. Use the
+    // same swept boundary-ribbon bound as the exterior occupancy query.
+    pub(super) fn inside_radius(&self, point: Point3, distance: f64) -> f64 {
+        if distance <= 0.0 || !distance.is_finite() {
+            return 0.0;
+        }
+        let slack = self.bvh.winding_number(point) - 0.5 - Bvh::DEFAULT_WINDING_ERROR - 0.005;
+        if !slack.is_finite() || slack <= 0.0 {
+            return 0.0;
+        }
+        let half = distance / 2.0;
+        let budget = slack * (2.0 * TAU);
+        let coarse = (budget * (half / self.boundary_length) * half).min(half);
+        if coarse == half {
+            return coarse;
+        }
+        let integral: f64 = self
+            .edges
+            .iter()
+            .map(|edge| edge.integral_bound(point))
+            .sum();
+        if integral.is_finite() && integral > 0.0 {
+            (budget / (4.0 * integral)).min(half).max(coarse)
+        } else {
+            coarse
+        }
     }
 }

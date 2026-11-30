@@ -43,14 +43,8 @@ impl PlacedTool {
     }
 
     pub fn bounds(&self, solid: &Solid) -> Aabb3 {
-        let axis = self.pose.axis.get().normalize();
-        // Each component is the norm of the projection of a coordinate axis
-        // into the radial plane. Cross products avoid cancellation near ±1.
-        let radial = Vec3::new(
-            axis.y.hypot(axis.z),
-            axis.x.hypot(axis.z),
-            axis.x.hypot(axis.y),
-        );
+        let axis = self.axis();
+        let radial = radial_scale(axis);
         let mut min = Vec3::splat(f64::INFINITY);
         let mut max = Vec3::splat(f64::NEG_INFINITY);
         for band in &solid.cylinders {
@@ -66,6 +60,24 @@ impl PlacedTool {
             max: max + pad,
         }
     }
+
+    pub(super) fn tip(&self) -> Point3 {
+        self.pose.tip
+    }
+
+    pub(super) fn axis(&self) -> Vec3 {
+        self.pose.axis.get().normalize()
+    }
+}
+
+pub(super) fn radial_scale(axis: Vec3) -> Vec3 {
+    // Project each world coordinate axis into the radial plane. Cross
+    // products avoid cancellation near a world-aligned tool axis.
+    Vec3::new(
+        axis.y.hypot(axis.z),
+        axis.x.hypot(axis.z),
+        axis.x.hypot(axis.y),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -622,4 +634,18 @@ fn push_run(solids: &mut Vec<Solid>, chain: &[Tagged]) -> Result<(), ContactErro
         solids.push(Solid::from_chain(&chain[start..])?);
     }
     Ok(())
+}
+
+impl Solid {
+    pub(super) fn full_profile(profile: &Profile) -> Result<Self, ContactError> {
+        let tagged: Vec<_> = profile
+            .segments()
+            .iter()
+            .map(|&segment| Tagged {
+                segment,
+                kind: ComponentKind::Cutter,
+            })
+            .collect();
+        Self::from_chain(&tagged)
+    }
 }

@@ -85,14 +85,20 @@
 //! Source order and the reported face IDs are preserved for diagnostics.
 
 mod access;
+mod candidates;
 mod checker;
 mod extended;
 mod narrow;
 mod pose_query;
 mod scene;
-mod support;
 mod solid;
+mod support;
 mod sweep;
+
+#[cfg(test)]
+mod profile;
+#[cfg(test)]
+mod test_support;
 
 pub use access::{AccessibilityOptions, DirectionAccess, accessibility, hemisphere};
 pub use checker::ClearanceChecker;
@@ -107,3 +113,8 @@ pub use sweep::{
     LinearMove, PolylineMove, PoseCurve, SweepOptions, SweepStatus, SweptClearance, SweptGouge,
     SweptReport, swept_clearance, swept_clearance_batch, swept_gouge,
 };
+
+// WP-11 prepares the complete offset solid instead of splitting by role.
+#[path = "level/pose_distance.rs"]
+mod level_distance;
+pub(crate) use level_distance::{LevelDistance, PreparedLevelDistance, level_probe_span};

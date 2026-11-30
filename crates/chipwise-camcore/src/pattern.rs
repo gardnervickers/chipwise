@@ -1,0 +1,370 @@
+//! Patterns produce ordered passes independently of contact, axis policy and links.
+
+use chipwise_cutter::Cutter;
+use chipwise_geom::{
+    Point2, Polyline2, Polyline3, Vec2,
+    plane2d::{Containment, Region2, Seg2},
+    tolerance::ToleranceBudget,
+};
+use chipwise_toolpath::{MoveKind, OpId, PoseSample};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    chart::Chart,
+    pipeline::{CancellationToken, PlanError, PlanErrorKind, Stage, StockSource},
+};
+
+/// Travel preference for the linker. The generator supplies points in that order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DirectionHint {
+    /// Travel along the underlying chart or guide.
+    Forward,
+    /// Travel opposite to the underlying chart or guide.
+    Reverse,
+}
+
+/// Metadata shared by all sources of pass geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PassInfo {
+    /// Operation-local pass identifier, preserved across splits.
+    pub id: u32,
+    /// Movement intent for guide-based passes.
+    pub kind: MoveKind,
+    /// Signed chart-level offset in mm.
+    pub depth: f64,
+    /// Travel preference for the linker.
+    pub direction: DirectionHint,
+}
+
+impl PassInfo {
+    /// Metadata for a forward cutting pass at the given chart level.
+    pub const fn cut(id: u32, depth: f64) -> Self {
+        Self {
+            id,
+            depth,
+            kind: MoveKind::Cut,
+            direction: DirectionHint::Forward,
+        }
+    }
+}
+
+/// Ordered geometry for a pass. Each source may produce multiple checked
+/// pieces. Supply geometry and poses in execution order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Pass {
+    /// Continuous chart coordinates on a single level.
+    Chart {
+        /// Pass metadata.
+        info: PassInfo,
+        /// Path in continuous chart coordinates.
+        path: Polyline2,
+    },
+    /// A part-frame guide at its own floor. Contact searches from above it.
+    Guide {
+        /// Pass metadata.
+        info: PassInfo,
+        /// Guide points in the part frame.
+        path: Polyline3,
+    },
+    /// Explicit poses, such as rulings from a flank contact solver.
+    /// The pipeline checks reachability, gouge and clearance without relocating them.
+    Poses {
+        /// Pass metadata.
+        info: PassInfo,
+        /// Poses in the part frame, with arriving move metadata.
+        samples: Vec<PoseSample>,
+    },
+}
+
+impl Pass {
+    /// The pass identifier, depth and travel metadata.
+    pub fn info(&self) -> PassInfo {
+        match self {
+            Self::Chart { info, .. } | Self::Guide { info, .. } | Self::Poses { info, .. } => *info,
+        }
+    }
+}
+
+/// Read-only scene and defaults available to a pattern.
+pub struct PatternCtx<'a> {
+    /// Operation identifier for diagnostics.
+    pub op: &'a OpId,
+    /// Coordinate mapping and local length metric.
+    pub chart: &'a dyn Chart,
+    /// Filled region, or the chart's default domain if absent.
+    pub region: Option<&'a Region2>,
+    /// Tool used by the operation.
+    pub cutter: &'a Cutter,
+    /// Error budget in mm.
+    pub tolerance: &'a ToleranceBudget,
+    /// Incoming stock, when supplied.
+    pub stock: Option<&'a dyn StockSource>,
+    /// Default level offset in mm.
+    pub depth: f64,
+    /// Shared cancellation token for long generators.
+    pub cancellation: &'a CancellationToken,
+}
+
+impl PatternCtx<'_> {
+    fn error(&self, kind: PlanErrorKind, message: impl Into<String>) -> PlanError {
+        PlanError::new(self.op, Stage::Pattern, None, kind, message)
+    }
+}
+
+/// A reusable operation pattern. Results have stable IDs and traversal order.
+pub trait Pattern: Send + Sync {
+    /// Generate the passes for the operation.
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
+}
+
+/// Direction of successive parallel rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineDirection {
+    /// All rows run along the specified angle.
+    OneWay,
+    /// Alternate the travel direction of successive rows.
+    Zigzag,
+}
+
+/// Parallel scan lines clipped against a filled chart region and its holes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParallelLines {
+    /// Angle in radians from the first chart axis toward the second.
+    pub angle: f64,
+    /// Desired row separation in part-frame mm at the pass depth.
+    pub stepover: f64,
+    /// Traversal direction between rows.
+    pub direction: LineDirection,
+    /// Extend each clipped end by this many part-frame mm along its row.
+    /// A positive extension intentionally allows travel outside the region.
+    pub extend: f64,
+}
+
+impl Pattern for ParallelLines {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let invalid = |message| ctx.error(PlanErrorKind::InvalidInput, message);
+        let resolution = |message| ctx.error(PlanErrorKind::ToleranceNotAchievable, message);
+        if !(self.angle.is_finite()
+            && self.stepover.is_finite()
+            && self.stepover > 0.0
+            && self.extend.is_finite()
+            && self.extend >= 0.0
+            && ctx.depth.is_finite())
+        {
+            return Err(invalid(
+                "Supply a finite angle and depth, positive stepover and nonnegative extension.",
+            ));
+        }
+        let domain_region;
+        let region = if let Some(region) = ctx.region {
+            region
+        } else {
+            let domain = ctx
+                .chart
+                .domain()
+                .ok_or_else(|| invalid("Select a finite machining region."))?;
+            domain_region = Region2::rectangle(domain.min, domain.max)
+                .map_err(|error| ctx.error(PlanErrorKind::InvalidInput, error.to_string()))?;
+            &domain_region
+        };
+        let bounds = region.bounds();
+        if bounds.is_empty() {
+            return Err(ctx.error(PlanErrorKind::RegionEmpty, "The machining region is empty."));
+        }
+        if !ctx.chart.uniform_metric() {
+            return Err(invalid(
+                "Parallel lines require a uniform chart metric at the machining depth.",
+            ));
+        }
+        let origin = bounds.center();
+        let half = bounds.extent() / 2.0;
+        let (sin, cos) = self.angle.sin_cos();
+        let tangent = Vec2::new(cos, sin);
+        let across = tangent.perp();
+        let metric = ctx.chart.metric(origin, ctx.depth).map_err(|error| {
+            PlanError::new(
+                ctx.op,
+                Stage::Chart,
+                None,
+                PlanErrorKind::InvalidInput,
+                error.to_string(),
+            )
+        })?;
+        let step = self.stepover / metric.transverse_stretch(tangent);
+        let extension = self.extend / metric.length(tangent);
+        let width = 2.0 * across.abs().dot(half);
+        let count = (width / step).ceil().max(1.0);
+        let epsilon = 128.0 * f64::EPSILON * bounds.min.abs().max(bounds.max.abs()).max_element();
+        if !(step.is_finite()
+            && step > epsilon
+            && extension.is_finite()
+            && width.is_finite()
+            && count < 1_000_000.0)
+        {
+            return Err(resolution(
+                "The stepover or region exceeds the supported chart resolution.",
+            ));
+        }
+
+        let mut passes = Vec::new();
+        let mut crossings = Vec::new();
+        let rows = count as usize;
+        for row in 0..rows {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let offset = (row as f64 - (rows - 1) as f64 / 2.0) * step;
+            let line_origin = origin + offset * across;
+            let mut clipped = clip_line(region, line_origin, tangent, epsilon, &mut crossings);
+            let reverse = self.direction == LineDirection::Zigzag && row % 2 != 0;
+            if reverse {
+                clipped.reverse();
+            }
+            for [a, b] in clipped {
+                let from = line_origin + (a - extension) * tangent;
+                let to = line_origin + (b + extension) * tangent;
+                let points = if reverse {
+                    vec![to, from]
+                } else {
+                    vec![from, to]
+                };
+                let id = u32::try_from(passes.len())
+                    .map_err(|_| resolution("Too many clipped passes."))?;
+                let mut info = PassInfo::cut(id, ctx.depth);
+                if reverse {
+                    info.direction = DirectionHint::Reverse;
+                }
+                let path = Polyline2::new(points).map_err(|error| {
+                    ctx.error(PlanErrorKind::ToleranceNotAchievable, error.to_string())
+                })?;
+                passes.push(Pass::Chart { info, path });
+            }
+        }
+        if passes.is_empty() {
+            return Err(ctx.error(
+                PlanErrorKind::RegionEmpty,
+                "No scan line intersects the machining region.",
+            ));
+        }
+        Ok(passes)
+    }
+}
+
+/// Follow a caller-supplied chart polyline. The curve itself defines the
+/// region to trace. [`Self::new`] preserves the supplied chart coordinates.
+/// Use [`Self::shortest_wrap`] for input measured modulo a chart period.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceCurve {
+    /// Path in chart millimetres.
+    pub chart_polyline: Polyline2,
+    /// Signed chart level in mm.
+    pub depth: f64,
+    shortest_wrap: bool,
+}
+
+impl TraceCurve {
+    /// Trace continuous chart coordinates, including edges longer than a period.
+    pub const fn new(chart_polyline: Polyline2, depth: f64) -> Self {
+        Self {
+            chart_polyline,
+            depth,
+            shortest_wrap: false,
+        }
+    }
+
+    /// Interpret each periodic coordinate using the branch nearest the
+    /// preceding unwrapped vertex. The first vertex keeps its original branch.
+    pub const fn shortest_wrap(chart_polyline: Polyline2, depth: f64) -> Self {
+        Self {
+            chart_polyline,
+            depth,
+            shortest_wrap: true,
+        }
+    }
+}
+
+impl Pattern for TraceCurve {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        if !self.depth.is_finite() {
+            return Err(ctx.error(PlanErrorKind::InvalidInput, "Supply a finite trace depth."));
+        }
+        let path = if self.shortest_wrap {
+            let mut points = self.chart_polyline.points().to_vec();
+            for i in 1..points.len() {
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                points[i] = ctx.chart.unwrap_near(points[i], points[i - 1]);
+            }
+            Polyline2::new(points)
+                .map_err(|error| ctx.error(PlanErrorKind::InvalidInput, error.to_string()))?
+        } else {
+            self.chart_polyline.clone()
+        };
+        Ok(vec![Pass::Chart {
+            info: PassInfo::cut(0, self.depth),
+            path,
+        }])
+    }
+}
+
+fn clip_line(
+    region: &Region2,
+    origin: Point2,
+    tangent: Vec2,
+    epsilon: f64,
+    crossings: &mut Vec<f64>,
+) -> Vec<[f64; 2]> {
+    crossings.clear();
+    let across = tangent.perp();
+    for contour in region
+        .components()
+        .iter()
+        .flat_map(|component| std::iter::once(&component.outer).chain(&component.holes))
+    {
+        for &edge in contour.segments() {
+            match edge {
+                Seg2::Line { from, to } => {
+                    let a = from - origin;
+                    let b = to - origin;
+                    let f = a.dot(across);
+                    let g = b.dot(across);
+                    if f.abs() <= epsilon {
+                        crossings.push(a.dot(tangent));
+                    }
+                    if g.abs() <= epsilon {
+                        crossings.push(b.dot(tangent));
+                    }
+                    if (f < -epsilon && g > epsilon) || (g < -epsilon && f > epsilon) {
+                        crossings.push(a.lerp(b, f / (f - g)).dot(tangent));
+                    }
+                }
+                Seg2::Arc { from, center, .. } => {
+                    let radius = from.distance(center);
+                    let relative = center - origin;
+                    let height = relative.dot(across).abs();
+                    if height <= radius {
+                        let half = ((radius - height) * (radius + height)).sqrt();
+                        for s in [relative.dot(tangent) - half, relative.dot(tangent) + half] {
+                            let point = origin + s * tangent;
+                            if edge.closest_point(point).distance(point) <= epsilon {
+                                crossings.push(s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    crossings.sort_by(f64::total_cmp);
+    crossings.dedup_by(|a, b| (*a - *b).abs() <= epsilon);
+    let mut inside: Vec<[f64; 2]> = Vec::new();
+    for pair in crossings.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        if region.contains(origin + a.midpoint(b) * tangent, epsilon) != Containment::Outside {
+            if let Some(last) = inside.last_mut().filter(|last| last[1] == a) {
+                last[1] = b;
+            } else {
+                inside.push([a, b]);
+            }
+        }
+    }
+    inside
+}

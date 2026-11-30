@@ -1,0 +1,558 @@
+//! Leading-surface contact, with signed angular intervals by axial band.
+use crate::{
+    AnalyticStock, Pose, Profile, Result, StockBlank, StockError, analytic::linear_angles,
+    commit::Motion, positive,
+};
+use chipwise_cutter::{BandSurface, SegmentRole};
+use chipwise_geom::{Point3, Unit3, Vec3, glam::DQuat};
+use chipwise_sim::stock::planning::PlanningStock;
+use rayon::prelude::*;
+use serde::Serialize;
+use std::f64::consts::{PI, TAU};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct EngagementDensity {
+    pub angular_samples: usize,
+    pub axial_step_mm: f64,
+    /// Also subdivide lowered cutting moves by this maximum travel, including axis swing.
+    pub path_step_mm: Option<f64>,
+}
+
+impl Default for EngagementDensity {
+    fn default() -> Self {
+        Self {
+            angular_samples: 36,
+            axial_step_mm: 0.5,
+            path_step_mm: None,
+        }
+    }
+}
+
+impl EngagementDensity {
+    pub(crate) fn validate(self) -> Result<()> {
+        if !(8..=16_384).contains(&self.angular_samples) {
+            return Err(StockError::InvalidInput(
+                "Engagement requires 8 to 16384 angular samples",
+            ));
+        }
+        positive(
+            self.axial_step_mm,
+            "Engagement axial step must be positive and finite",
+        )?;
+        if let Some(step) = self.path_step_mm {
+            positive(step, "Engagement path step must be positive and finite")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub enum EngagementHeading {
+    /// Angle zero is the lateral projection of the tip velocity.
+    Lateral { forward: Unit3, axial_fraction: f64 },
+    /// Parallel to the tool axis. Angle zero is an arbitrary reference.
+    Axial {
+        toward_spindle: bool,
+        reference: Unit3,
+    },
+    /// A swing with no lateral tip heading. Angle zero is toward the axis velocity.
+    Swing { reference: Unit3 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct AngleInterval {
+    pub start_rad: f64,
+    pub end_rad: f64,
+}
+
+/// Whether the ring is separated from the axial resolution limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum BandResolution {
+    Resolved,
+    Unresolved,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EngagementBand {
+    /// Extent represented by this ring. For a radial face both heights are equal.
+    pub axial_mm: [f64; 2],
+    pub sample_z_mm: f64,
+    pub radius_mm: f64,
+    pub resolution: BandResolution,
+    /// Sorted, non-overlapping intervals in [-π,π]. A wrap uses two intervals.
+    pub angles: Vec<AngleInterval>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Engagement {
+    pub heading: EngagementHeading,
+    pub bands: Vec<EngagementBand>,
+    /// Max sum of angular interval widths over any one ring.
+    pub max_angle_rad: f64,
+    /// True when all engaged rings were unresolved and their maxima are reported.
+    pub summary_uses_unresolved: bool,
+    /// Bounding extent of the nonempty axial bands.
+    pub axial_extent_mm: Option<[f64; 2]>,
+    pub ap_mm: f64,
+    /// Equivalent straight-wall immersion. Undefined for axial or swing-only feed.
+    pub ae_mm: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EngagementSample {
+    pub span: usize,
+    pub item: usize,
+    pub lowered_move: usize,
+    pub time_s: f64,
+    pub pose: Pose,
+    pub engagement: Engagement,
+}
+
+#[derive(Clone, Copy)]
+struct Ring {
+    axial: [f64; 2],
+    z: f64,
+    r: f64,
+    surface: RingKind,
+}
+
+#[derive(Clone, Copy)]
+enum RingKind {
+    Side(f64), // dr/dz
+    Face(f64), // axial outward normal sign
+}
+
+pub(crate) struct Prepared {
+    rings: Vec<Ring>,
+    angles: Vec<(f64, f64, f64)>,
+    extent: f64,
+    lowest: f64,
+}
+
+impl Prepared {
+    pub(crate) fn new(
+        profile: &Profile,
+        density: EngagementDensity,
+        analytic: bool,
+    ) -> Result<Self> {
+        density.validate()?;
+        let rings = rings(profile, density.axial_step_mm)?;
+        if rings.len().saturating_mul(density.angular_samples) > 2_000_000 {
+            return Err(StockError::LimitExceeded(
+                "Engagement exceeds the per-pose sample budget",
+            ));
+        }
+        let angles = if analytic {
+            Vec::new()
+        } else {
+            (0..density.angular_samples)
+                .map(|i| {
+                    let a = -PI + TAU * (i as f64 + 0.5) / density.angular_samples as f64;
+                    let (sin, cos) = a.sin_cos();
+                    (a, sin, cos)
+                })
+                .collect()
+        };
+        let (lo, hi) = profile.z_range();
+        Ok(Self {
+            rings,
+            angles,
+            extent: lo.abs().max(hi.abs()) + profile.max_radius(),
+            lowest: lo,
+        })
+    }
+
+    pub(crate) fn evaluate(
+        &self,
+        pose: Pose,
+        velocity: Vec3,
+        axis_velocity: Vec3,
+        analytic: Option<&AnalyticStock>,
+        dexel: Option<(f64, StockBlank)>,
+        occupied: impl Fn(Point3) -> bool,
+    ) -> Result<Engagement> {
+        if !pose.tip.is_finite() || !(pose.tip.abs() + Vec3::splat(self.extent)).is_finite() {
+            return Err(StockError::InvalidInput("Unrepresentable engagement pose"));
+        }
+        let axis = pose.axis.get();
+        let axial = velocity.dot(axis);
+        let lateral = axis.cross(velocity).cross(axis);
+        let (forward, heading) = if let Some(forward) = Unit3::new(lateral) {
+            (
+                forward,
+                EngagementHeading::Lateral {
+                    forward,
+                    axial_fraction: axial / velocity.length(),
+                },
+            )
+        } else if let Some(reference) = Unit3::new(axis_velocity) {
+            (reference, EngagementHeading::Swing { reference })
+        } else {
+            let reference = pose.axis.any_orthonormal_pair().0;
+            (
+                reference,
+                EngagementHeading::Axial {
+                    toward_spindle: axial > 0.0,
+                    reference,
+                },
+            )
+        };
+        let mut result = Engagement {
+            heading,
+            bands: Vec::with_capacity(self.rings.len()),
+            max_angle_rad: 0.0,
+            summary_uses_unresolved: false,
+            axial_extent_mm: None,
+            ap_mm: 0.0,
+            ae_mm: matches!(heading, EngagementHeading::Lateral { .. }).then_some(0.0),
+        };
+        let u = forward.get();
+        let v = axis.cross(u);
+        let threshold = 64.0
+            * f64::EPSILON
+            * (velocity.length() + self.extent * axis_velocity.length()).max(1.0);
+        let mut resolved = [0.0_f64; 2]; // coverage, equivalent width
+        let mut unresolved = [0.0_f64; 2];
+        for &ring in &self.rings {
+            let center = pose.tip + axis * ring.z;
+            // Normal of r(z) is (radial - r'(z)*axis). Rotation also
+            // changes the axial velocity of an off-axis point.
+            let (constant, vector) = match ring.surface {
+                RingKind::Side(slope) => (
+                    -slope * axial,
+                    lateral + (ring.z + slope * ring.r) * axis_velocity,
+                ),
+                RingKind::Face(sign) => (sign * axial, -sign * ring.r * axis_velocity),
+            };
+            let a = vector.dot(u);
+            let b = vector.dot(v);
+            let forward_test = |sin: f64, cos: f64| constant + a * cos + b * sin > threshold;
+            let on_ring = |sin: f64, cos: f64| center + ring.r * (cos * u + sin * v);
+            let resolution = if dexel.is_some_and(|(axial_resolution, blank)| {
+                let offset = axis * axial_resolution;
+                ring.z - self.lowest <= axial_resolution
+                    || self.angles.iter().any(|&(_, sin, cos)| {
+                        if !forward_test(sin, cos) {
+                            return false;
+                        }
+                        let p = on_ring(sin, cos);
+                        let upper = p + offset;
+                        blank.contains(upper) && !occupied(upper) && occupied(p - offset)
+                    })
+            }) {
+                BandResolution::Unresolved
+            } else {
+                BandResolution::Resolved
+            };
+            let angles = if constant + a.hypot(b) <= threshold {
+                Vec::new()
+            } else if let Some(blank) = analytic {
+                let mut cuts = vec![-PI, PI];
+                blank.boundary_angles(center, ring.r * u, ring.r * v, &mut cuts);
+                linear_angles(constant - threshold, a, b, &mut cuts);
+                cuts.sort_unstable_by(f64::total_cmp);
+                cuts.dedup_by(|a, b| (*a - *b).abs() <= 1e-13);
+                let mut result = Vec::new();
+                for pair in cuts.windows(2) {
+                    let (sin, cos) = pair[0].midpoint(pair[1]).sin_cos();
+                    if forward_test(sin, cos) && occupied(center + ring.r * (cos * u + sin * v)) {
+                        append(&mut result, pair[0], pair[1]);
+                    }
+                }
+                result
+            } else {
+                let mut result = Vec::new();
+                let step = TAU / self.angles.len() as f64;
+                let inside = |sin, cos| forward_test(sin, cos) && occupied(on_ring(sin, cos));
+                let &(first_angle, first_sin, first_cos) = &self.angles[0];
+                let &(last_angle, last_sin, last_cos) = &self.angles[self.angles.len() - 1];
+                let first = inside(first_sin, first_cos);
+                let last = inside(last_sin, last_cos);
+                let seam = (first != last)
+                    .then(|| refine_angle(last_angle, first_angle + TAU, last, &inside));
+                let mut previous = first;
+                let mut start = -PI;
+                if let Some(boundary) = seam.filter(|&boundary| boundary > PI) {
+                    if last {
+                        append(&mut result, -PI, boundary - TAU);
+                    }
+                    start = boundary - TAU;
+                }
+                for &(angle, sin, cos) in &self.angles[1..] {
+                    let current = inside(sin, cos);
+                    if previous != current {
+                        let boundary = refine_angle(angle - step, angle, previous, &inside);
+                        if previous {
+                            append(&mut result, start, boundary);
+                        } else {
+                            start = boundary;
+                        }
+                    }
+                    previous = current;
+                }
+                if let Some(boundary) = seam.filter(|&boundary| boundary <= PI) {
+                    if previous {
+                        append(&mut result, start, boundary);
+                    } else {
+                        append(&mut result, boundary, PI);
+                    }
+                } else if previous {
+                    append(&mut result, start, PI);
+                }
+                result
+            };
+            if !angles.is_empty() {
+                let span = angles.iter().map(|a| a.end_rad - a.start_rad).sum::<f64>();
+                let summary = match resolution {
+                    BandResolution::Resolved => &mut resolved,
+                    BandResolution::Unresolved => &mut unresolved,
+                };
+                summary[0] = summary[0].max(span);
+                summary[1] = summary[1].max(ring.r * (1.0 - span.min(PI).cos()));
+                let extent = result.axial_extent_mm.get_or_insert(ring.axial);
+                extent[0] = extent[0].min(ring.axial[0]);
+                extent[1] = extent[1].max(ring.axial[1]);
+            }
+            result.bands.push(EngagementBand {
+                axial_mm: ring.axial,
+                sample_z_mm: ring.z,
+                radius_mm: ring.r,
+                resolution,
+                angles,
+            });
+        }
+        result.summary_uses_unresolved = resolved[0] == 0.0 && unresolved[0] > 0.0;
+        let [angle, width] = if result.summary_uses_unresolved {
+            unresolved
+        } else {
+            resolved
+        };
+        result.max_angle_rad = angle;
+        result.ae_mm = result.ae_mm.map(|_| width);
+        if let Some([lo, hi]) = result.axial_extent_mm {
+            result.ap_mm = hi - lo;
+        }
+        Ok(result)
+    }
+}
+
+fn refine_angle(mut lo: f64, mut hi: f64, sign: bool, inside: &impl Fn(f64, f64) -> bool) -> f64 {
+    for _ in 0..6 {
+        let mid = lo.midpoint(hi);
+        let (sin, cos) = mid.sin_cos();
+        if inside(sin, cos) == sign {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo.midpoint(hi)
+}
+
+fn append(out: &mut Vec<AngleInterval>, start_rad: f64, end_rad: f64) {
+    if end_rad <= start_rad {
+        return;
+    }
+    if let Some(last) = out.last_mut().filter(|last| last.end_rad == start_rad) {
+        last.end_rad = end_rad;
+    } else {
+        out.push(AngleInterval { start_rad, end_rad });
+    }
+}
+
+fn rings(profile: &Profile, step: f64) -> Result<Vec<Ring>> {
+    let bands = profile.bands();
+    let mut output = Vec::new();
+    for (band, segment) in bands.into_iter().zip(profile.segments()) {
+        if band.role != SegmentRole::Cutting {
+            continue;
+        }
+        if let BandSurface::Disc {
+            z,
+            r_inner,
+            r_outer,
+        } = band.surface
+        {
+            let count = subdivisions(r_outer - r_inner, step, output.len())?;
+            let sign = if segment.start().r < segment.end().r {
+                -1.0
+            } else {
+                1.0
+            };
+            for i in 0..count {
+                let r = r_inner + (r_outer - r_inner) * (i as f64 + 0.5) / count as f64;
+                output.push(Ring {
+                    axial: [z, z],
+                    z,
+                    r,
+                    surface: RingKind::Face(sign),
+                });
+            }
+            continue;
+        }
+        let low = segment.start().z;
+        let high = segment.end().z;
+        let count = subdivisions(high - low, step, output.len())?;
+        for i in 0..count {
+            let at = |f: f64| low + (high - low) * f / count as f64;
+            let axial = [at(i as f64), at(i as f64 + 1.0)];
+            let z = axial[0].midpoint(axial[1]);
+            let (r, slope) = match band.surface {
+                BandSurface::Cylinder { r, .. } => (r, 0.0),
+                BandSurface::Cone { r_low, r_high, .. } => (
+                    r_low.midpoint(r_high)
+                        + (r_high - r_low) * ((i as f64 + 0.5) / count as f64 - 0.5),
+                    (r_high - r_low) / (high - low),
+                ),
+                BandSurface::Sphere {
+                    center_z, radius, ..
+                } => {
+                    let (r, slope) = circle_meridian(z, center_z, radius);
+                    (r, slope)
+                }
+                BandSurface::Torus {
+                    center_r,
+                    center_z,
+                    radius,
+                    outer,
+                    ..
+                } => {
+                    let (r, slope) = circle_meridian(z, center_z, radius);
+                    let sign = if outer { 1.0 } else { -1.0 };
+                    (center_r + sign * r, sign * slope)
+                }
+                BandSurface::Disc { .. } => continue,
+            };
+            if r > 0.0 && slope.is_finite() {
+                output.push(Ring {
+                    axial,
+                    z,
+                    r,
+                    surface: RingKind::Side(slope),
+                });
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn subdivisions(length: f64, step: f64, used: usize) -> Result<usize> {
+    let count = (length / step).ceil().max(1.0) as usize;
+    if count > 16_384 - used {
+        return Err(StockError::LimitExceeded(
+            "Engagement exceeds the ring budget",
+        ));
+    }
+    Ok(count)
+}
+
+fn circle_meridian(z: f64, center_z: f64, radius: f64) -> (f64, f64) {
+    let dz = z - center_z;
+    let r = ((radius - dz.abs()) * (radius + dz.abs())).max(0.0).sqrt();
+    (r, -dz / r)
+}
+
+pub(crate) fn along(
+    sim: &PlanningStock,
+    blank: StockBlank,
+    moves: &[Motion],
+    profile: &Profile,
+    density: EngagementDensity,
+    axial_resolution: f64,
+) -> Result<Vec<EngagementSample>> {
+    let prepared = Prepared::new(profile, density, false)?;
+    let mut series = Vec::new();
+    let mut count = 0usize;
+    for (i, motion) in moves.iter().enumerate() {
+        if !motion.kind.is_cutting() {
+            continue;
+        }
+        let m = motion.pose;
+        let from = Point3::from_array(m.from.tip);
+        let translation = Point3::from_array(m.to.tip) - from;
+        let a = Vec3::from_array(m.from.axis);
+        let b = Vec3::from_array(m.to.axis);
+        let turn = a.cross(b);
+        let angle = turn.length().atan2(a.dot(b));
+        let rotation_axis = (angle > 1e-14).then(|| turn.normalize());
+        let travel = translation.length() + prepared.extent * angle;
+        if !travel.is_finite() || travel <= 0.0 {
+            return Err(StockError::InvalidInput(
+                "Unrepresentable engagement path length",
+            ));
+        }
+        let poses = density
+            .path_step_mm
+            .map_or(1, |step| (travel / step).ceil().max(1.0) as usize);
+        count = count.saturating_add(poses);
+        if count > 1_000_000
+            || count
+                .saturating_mul(prepared.rings.len())
+                .saturating_mul(density.angular_samples)
+                > 32_000_000
+        {
+            return Err(StockError::LimitExceeded(
+                "Engagement exceeds the path sample budget",
+            ));
+        }
+        series.push((
+            i,
+            motion,
+            from,
+            translation,
+            a,
+            rotation_axis,
+            angle,
+            travel,
+            poses,
+        ));
+    }
+    if series.is_empty() {
+        return Ok(Vec::new());
+    }
+    let replay = sim.engagement_replay();
+    let batches = series
+        .into_par_iter()
+        .with_min_len(8)
+        .map(
+            |(i, motion, from, translation, a, rotation_axis, angle, travel, poses)| {
+                let m = motion.pose;
+                let omega = rotation_axis.map_or(Vec3::ZERO, |axis| axis * angle);
+                (0..poses)
+                    .map(|j| {
+                        let f = (j as f64 + 0.5) / poses as f64;
+                        let direction = rotation_axis
+                            .map_or(a, |axis| DQuat::from_axis_angle(axis, angle * f) * a);
+                        let axis = Unit3::new(direction)
+                            .ok_or(StockError::InvalidInput("Invalid engagement tool axis"))?;
+                        let pose = Pose {
+                            tip: from + f * translation,
+                            axis,
+                        };
+                        let time_s = m.t0 + (m.t1 - m.t0) * f;
+                        let engagement = prepared.evaluate(
+                            pose,
+                            translation / travel,
+                            omega.cross(axis.get()) / travel,
+                            None,
+                            Some((axial_resolution, blank)),
+                            |point| {
+                                blank.contains(point)
+                                    && !replay.removed_before(point.to_array(), time_s)
+                            },
+                        )?;
+                        Ok(EngagementSample {
+                            span: motion.span,
+                            item: motion.item,
+                            lowered_move: i,
+                            time_s,
+                            pose,
+                            engagement,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()
+            },
+        )
+        .collect::<Result<Vec<_>>>()?;
+    Ok(batches.into_iter().flatten().collect())
+}
