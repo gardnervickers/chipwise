@@ -1221,3 +1221,42 @@ async fn old_job_engine_fields_are_ignored_on_restore() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn readiness_names_operations_without_a_strategy_until_disabled() {
+    let (job, snapshot) = bracket().await;
+    let skipped: Vec<String> = ops(&snapshot)
+        .filter(|op| op["enabled"] == true && op["status"] == "unavailable")
+        .map(|op| op["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!skipped.is_empty());
+    assert_eq!(snapshot["readiness"]["state"], "blocked");
+    let blocked: Vec<_> = snapshot["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|blocker| blocker["kind"] == "unavailable")
+        .map(|blocker| blocker["target"]["op"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(blocked, skipped);
+
+    let mut snapshot = snapshot;
+    for id in &skipped {
+        let edit = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"enabled": false}),
+                rev(&snapshot),
+            )
+            .await;
+        snapshot = job.plan(rev(&edit)).await;
+    }
+    assert!(
+        !snapshot["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker["kind"] == "unavailable")
+    );
+}

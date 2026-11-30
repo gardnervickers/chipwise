@@ -323,13 +323,28 @@ pub(crate) fn snapshot(
                 .iter()
                 .filter(|reason| reason.as_str() != NO_TOOLPATHS)
             {
-                let op = reason.split_once(": ").and_then(|(id, _)| {
+                let scoped = reason.split_once(": ").and_then(|(id, message)| {
                     plan.job
                         .operations
                         .iter()
                         .find(|op| op.id == id)
-                        .map(|op| &op.id)
+                        .map(|op| (op, message))
                 });
+                // Operations without a strategy block export but have no
+                // operation-view blocker, so name them here.
+                if let Some((op, message)) = scoped
+                    && op.enabled
+                    && op.status.as_deref() == Some("unavailable")
+                    && !draft.is_deleted(&op.id)
+                    && !blockers.iter().any(|issue| issue["target"]["op"] == op.id)
+                {
+                    blockers.push(issue(
+                        "unavailable",
+                        &labels.text(message),
+                        json!({"op":op.id}),
+                    ));
+                }
+                let op = scoped.map(|(op, _)| &op.id);
                 if op.is_none()
                     && !blockers
                         .iter()
