@@ -183,3 +183,22 @@ export function mockMesh(job, what, problems = []) {
   }
   return glb(parts);
 }
+
+export function simFixtureMesh(name, what) {
+  const color = what === 'deviation' ? 0x69af8c : 0xa3afbd;
+  if (name === 'pocket') {
+    if (what === 'stock') return glb([{geometry:box([72,44,16],[0,0,-8]),color:0xcc9135,alpha:.24}]);
+    if (what === 'fixtures') return glb([-1,1].map((y) => ({geometry:box([68,5,5],[0,y*24,-13]),color:0x626f87})));
+    const parts = [
+      box([71.8,43.8,7.8],[0,0,-12]),
+      ...[-1,1].map((x) => box([11.6,43.8,8],[x*30.1,0,-4.15])),
+      ...[-1,1].map((y) => box([48.6,7.65,8],[0,y*18.075,-4.15])),
+    ];
+    return glb(parts.map((geometry,i) => ({geometry,color,extras:{faceId:`F${i+1}`}})));
+  }
+  const core = new THREE.CylinderGeometry(what === 'stock' ? 10.25 : 7,what === 'stock' ? 10.25 : 7,44,64)
+    .rotateZ(Math.PI/2);
+  if (what === 'fixtures') return glb([-1,1].map((x) => ({geometry:box([4,20,16],[x*31,0,-1.5]),color:0x626f87})));
+  const parts = [core,box([7.5,19.8,19.8],[-25.25,0,1]),box([7.5,19.8,17.8],[25.25,0,0])];
+  return glb(parts.map((geometry,i) => ({geometry,color,alpha:what === 'stock' ? .24 : 1,extras:{faceId:`F${i+1}`}})));
+}

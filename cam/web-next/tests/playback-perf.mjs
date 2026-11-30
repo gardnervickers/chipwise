@@ -1,225 +1,268 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { withWorkbench } from './browser.mjs';
 
-const url = process.env.CHIPWISE_WEB_URL || 'http://127.0.0.1:8737/';
-const real = process.env.CHIPWISE_REAL_MANIFOLD === '1';
-const singleProcess = process.env.CHROMIUM_SINGLE_PROCESS === '1';
-const gpu = process.env.CHIPWISE_PLAYBACK_GPU === '1';
-const cdp = process.env.CHIPWISE_CHROMIUM_CDP;
-const browser = cdp ? await chromium.connectOverCDP(cdp) : await chromium.launch({
-  headless:true, executablePath:process.env.CHROMIUM_PATH,
-  args:['--disable-crashpad-for-testing','--enable-unsafe-swiftshader',
-    ...(singleProcess ? ['--single-process','--disable-gpu-sandbox'] : []),
-    ...(!gpu && singleProcess ? ['--use-gl=angle','--use-angle=swiftshader-webgl'] : [])],
-});
-const context = await browser.newContext({viewport:{width:1600,height:1000}});
-const page = await context.newPage();
-page.setDefaultTimeout(real ? 180_000 : 20_000);
-const errors = [];
-page.on('pageerror',(error) => errors.push(error.message));
-const control = (name) => page.getByRole('button',{name,exact:true});
+const screens = fileURLToPath(new URL('./screens/',import.meta.url));
+const sessionKey = 'chipwise.cam.open-job.v1';
+const button = (page,name) => page.getByRole('button',{name,exact:true});
+const closeTo = (a,b,delta = 1e-7) => Math.abs(a-b) < delta;
+const distance = (a,b) => Math.hypot(...a.map((value,i) => value-b[i]));
+const percentile = (values,p) => [...values].sort((a,b) => a-b)[Math.ceil(p*values.length)-1];
+const volumeAt = (page,resolution) => page.waitForFunction((r) => window.playbackWorkbench.viewport.volumeResolution === r,resolution);
 
-function percentile(values, p) {
-  const sorted = [...values].sort((a,b) => a-b);
-  return sorted[Math.ceil(p*sorted.length)-1];
-}
-const seek = async (time) => {
-  await page.locator('#program-position').evaluate((input,t) => {
-    input.value = t;
-    input.dispatchEvent(new Event('input',{bubbles:true}));
-  },time);
-  await page.waitForFunction((t) => {
-    const { s, viewport } = window.playbackWorkbench;
-    return viewport.displayedHead === s.playhead && Math.abs(s.playhead.time-t) < 1e-8;
-  },time);
-};
-
-try {
-  // Expose workbench internals only to the test, including the rendered tool transform.
+async function load(page,url,name) {
+  const api = (path) => new URL('/api/jobs'+path,url).href;
+  const created = await page.request.post(api(''),{data:{sample:'bracket',simFixture:name}});
+  assert.equal(created.status(),202);
+  const {jobId} = await created.json();
+  let manifestResponse;
   await page.route('**/app.js',async (route) => {
     const response = await route.fetch();
-    await route.fulfill({response,body:(await response.text())+'\nwindow.playbackWorkbench = { s, viewport };\n'});
+    await route.fulfill({response,body:(await response.text())+'\nwindow.playbackWorkbench = {s,viewport};\n'});
   });
+  await page.addInitScript(({sessionKey,jobId}) => {
+    sessionStorage.setItem(sessionKey,JSON.stringify({jobId,step:'sim'}));
+  },{sessionKey,jobId});
+  const isSim = (res) => new URL(res.url()).pathname === `/api/jobs/${jobId}/sim` && res.ok();
+  // The SSE-driven stage can enter automatically after restoring the job session.
+  const observeManifest = (res) => { if (isSim(res)) manifestResponse = res; };
+  page.on('response',observeManifest);
   await page.goto(url);
-  await control('Try a sample: Manifold').click();
-  await page.locator('#step-paths[aria-current="step"]').waitFor();
   await page.locator('#step-sim').click();
-  await page.locator('#readiness[data-state=ready]').waitFor();
-  await page.waitForFunction(() => {
-    const { s, viewport } = window.playbackWorkbench;
-    return s.timeline.moves.length && viewport.playback && viewport.fitted;
-  });
-  await page.locator('#view-camera > summary').click();
-  await control('Top').click();
-  await page.waitForFunction(() => window.playbackWorkbench.viewport.camera.up.y === 1);
+  await page.locator('#readiness[data-state=blocked]').waitFor();
+  await page.locator('#program-position:enabled').waitFor();
+  await volumeAt(page,384);
+  page.off('response',observeManifest);
+  assert.ok(manifestResponse,'The fixture stage must load its simulation manifest');
+  return manifestResponse.json();
+}
 
-  const program = await page.evaluate((real) => {
-    const { s, viewport } = window.playbackWorkbench;
-    if (!viewport.renderer) throw new Error('WebGL is required for the playback benchmark');
-    const { moves, total } = s.timeline;
-    const line = real ? moves.reduce((best,move,i) =>
-      !move.curve && move.kind !== 'rapid' && move.duration > (moves[best]?.duration ?? 0) ? i : best,-1) :
-      moves.findIndex((move) => move.op === 'op-2');
-    const arc = moves.findIndex((move) => move.curve && move.duration > .1);
-    window.playbackMeasurements = [];
-    const tick = viewport.onFrame;
-    let start;
-    viewport.onFrame = (now) => {
-      start = performance.now();
-      return tick(now);
-    };
-    const draw = viewport.draw.bind(viewport);
-    viewport.draw = function () {
-      draw();
-      if (s.playing) window.playbackMeasurements.push({
-        frame:document.timeline.currentTime, work:performance.now()-start, ...s.playhead,
-        xyz:viewport.layers.Tool.position.toArray(),
-      });
-    };
+async function seek(page,time) {
+  await page.locator('#program-position').evaluate((slider,target) => {
+    slider.value = target;
+    slider.dispatchEvent(new Event('input',{bubbles:true}));
+  },time);
+  await page.waitForFunction((target) => {
+    const {s,viewport} = window.playbackWorkbench;
+    return Math.abs(s.playhead.time-target) < 1e-8 && Math.abs(viewport.displayedHead?.time-target) < 1e-8 &&
+      Math.abs(viewport.volumeMesh?.material.uniforms.playhead.value-target) < 1e-8;
+  },time);
+}
+
+const tip = (page) => page.evaluate(() => window.playbackWorkbench.viewport.layers.Tool.position.toArray());
+const partFrame = (page) => page.evaluate(() => window.playbackWorkbench.viewport.partFrame.matrix.toArray());
+
+function maxTipSpeed({segments,joints}) {
+  const columns = ['x','y','z'].map((axis) => joints.indexOf(axis));
+  let maximum = 0;
+  for (let i = 0; i < segments.count; i++) {
+    const from = columns.map((column) => segments.from[joints.length*i+column]);
+    const to = columns.map((column) => segments.to[joints.length*i+column]);
+    let length = distance(from,to);
+    const arc = segments.arc.index.indexOf(i);
+    if (arc >= 0) {
+      const center = segments.arc.center.slice(3*arc,3*arc+3), normal = segments.arc.normal.slice(3*arc,3*arc+3);
+      const offset = from.map((value,j) => value-center[j]);
+      const axisOffset = offset.reduce((sum,value,j) => sum+value*normal[j],0);
+      const radius = Math.hypot(...offset.map((value,j) => value-axisOffset*normal[j]));
+      const rise = to.reduce((sum,value,j) => sum+(value-from[j])*normal[j],0);
+      length = Math.hypot(radius*segments.arc.sweep[arc],rise);
+    }
+    maximum = Math.max(maximum,length/(segments.t1[i]-segments.t0[i]));
+  }
+  return maximum;
+}
+
+async function pauseForFineVolume(page) {
+  const fineVolume = (url) => url.pathname.endsWith('/sim/volume') && url.searchParams.get('resolution') === '384';
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const hold = async (route) => { await held; await route.continue(); };
+  await page.route(fineVolume,hold);
+  try {
+    const requested = page.waitForRequest((request) => fineVolume(new URL(request.url())));
+    const samples = await page.evaluate(() => {
+      window.measurePlayback = false;
+      document.querySelector('#play').click();
+      return window.playbackMeasurements;
+    });
+    await requested;
+    assert.equal(await page.evaluate(() => window.playbackWorkbench.viewport.volumeResolution),192);
+    const status = page.locator('#simulation-status:visible');
+    await status.waitFor();
+    assert.match(await status.textContent(),/Simulating/);
+    release();
+    await volumeAt(page,384);
+    return samples;
+  } finally {
+    release();
+    await page.unroute(fineVolume,hold);
+  }
+}
+
+async function checkPlayback(page,manifest,name) {
+  const rate = 25, start = name === 'pocket' ? 16 : 36;
+  await seek(page,start);
+  await page.locator('#speed').selectOption(String(rate));
+  const driver = await page.evaluate(() => {
+    const {s,viewport} = window.playbackWorkbench;
     const gl = viewport.renderer.getContext();
     const debug = gl.getExtension('WEBGL_debug_renderer_info');
-    const camera = () => ({
-      center:viewport.center.toArray(), span:viewport.span, position:viewport.camera.position.toArray(),
-      quaternion:viewport.camera.quaternion.toArray(),
-    });
-    window.playbackCamera = camera;
-    return {
-      total, count:moves.length, line, arc, camera:camera(),
-      driver:gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER),
-      moves:moves.map(({from,xyz,start,end,length,op}) => ({from,xyz,start,end,length,op})),
-    };
-  }, real);
-  assert.ok(program.count >= (real ? 10_000 : 15_000), `Only ${program.count} moves in the manifold workload`);
-  assert.ok(program.line >= 0, 'No long line for the continuity check');
-  const line = program.moves[program.line];
-
-  // Seek between programmed endpoints, then verify the single-move step controls.
-  const middle = (line.start+line.end)/2;
-  await seek(middle);
-  const tip = () => page.evaluate(() => window.playbackWorkbench.viewport.layers.Tool.position.toArray());
-  const xyz = await tip();
-  line.from.forEach((value,i) => assert.ok(Math.abs(xyz[i]-(value+line.xyz[i])/2) < 1e-6));
-  await control('Next move').click();
-  await page.waitForFunction((t) => Math.abs(Number(document.querySelector('#program-position').value)-t) < 1e-8,line.end);
-  await control('Previous move').click();
-  await page.waitForFunction((t) => Math.abs(Number(document.querySelector('#program-position').value)-t) < 1e-8,line.start);
-  if (!real) {
-    const arc = program.moves[program.arc];
-    await seek((arc.start+arc.end)/2);
-    const arcTip = await tip();
-    assert.deepEqual(arcTip.map((value) => Math.round(value*1e6)/1e6),[42,-28,-3]);
-    const versions = () => page.evaluate(() => window.playbackWorkbench.viewport.playback.tiles
-      .map(({geometry}) => geometry.attributes.position.version));
-    await seek(middle);
-    const before = await versions();
-    await seek(middle+.3);
-    const after = await versions();
-    const touched = after.filter((version,i) => version > before[i]).length;
-    assert.ok(touched > 0 && touched < after.length,'A partial sweep must update only affected stock tiles');
-
-    const slider = page.locator('#program-position');
-    const box = await slider.boundingBox();
-    const original = await slider.elementHandle();
-    await control('Play').click();
-    await page.mouse.move(box.x+box.width*.12,box.y+box.height/2);
-    await page.mouse.down();
-    await page.mouse.move(box.x+box.width*.14,box.y+box.height/2,{steps:4});
-    await page.mouse.up();
-    assert.equal(await original.evaluate((input) => input === document.querySelector('#program-position')),true);
-    await control('Play').waitFor();
-    assert.ok(Number(await slider.inputValue()) > program.total*.12,'Scrubbing must continue after pausing playback');
-  }
-
-  async function run(rate, start, frames, limitMs = Infinity) {
-    await seek(start);
-    await page.locator('#speed').selectOption(String(rate));
-    await page.evaluate(() => { window.playbackMeasurements.length = 0; });
-    await control('Play').click();
-    await page.waitForFunction(({n,limitMs}) => {
+    const draw = viewport.draw.bind(viewport);
+    const frame = viewport.onFrame;
+    let stamp;
+    window.playbackMeasurements = [];
+    window.coarseDrawn = false;
+    window.measurePlayback = false;
+    viewport.onFrame = (now) => { stamp = now; return frame(now); };
+    viewport.draw = () => {
+      draw();
       const samples = window.playbackMeasurements;
-      const elapsed = samples.at(-1)?.frame-samples[0]?.frame;
-      const measured = samples.length >= n && (!Number.isFinite(limitMs) || elapsed >= 2500);
-      return measured || elapsed >= limitMs ||
-        document.querySelector('#play')?.ariaLabel === 'Play';
-    },{n:frames,limitMs}).catch(async (error) => {
-      const progress = await page.evaluate(() => {
-        const frames = window.playbackMeasurements;
-        return {count:frames.length, first:frames[0], last:frames.at(-1)};
-      });
-      throw new Error(`Playback timeout at ${rate}× (${JSON.stringify(progress)}). Page errors: ${errors.join(', ')}`,{cause:error});
-    });
-    await page.evaluate(() => {
-      const play = document.querySelector('#play');
-      if (play.ariaLabel === 'Pause') play.click();
-    });
-    const samples = await page.evaluate(() => window.playbackMeasurements);
-    if (!Number.isFinite(limitMs)) assert.ok(samples.length >= frames,`Only ${samples.length} frames at ${rate}×`);
-    return Number.isFinite(limitMs) ? samples : samples.slice(0,frames);
-  }
-
-  const slow = await run(1,line.start+(line.end-line.start)*.1,30);
-  assert.ok(slow.every(({index}) => index === program.line));
-  assert.ok(new Set(slow.map(({xyz}) => xyz.join(','))).size >= 25,'The tool must move within a single programmed line');
-  if (!real) {
-    const arc = program.moves[program.arc];
-    const curve = await run(1,arc.start+0.02,Math.min(12,Math.floor((arc.end-arc.start)*35)));
-    assert.ok(curve.every(({index}) => index === program.arc));
-    assert.ok(new Set(curve.map(({xyz}) => xyz.join(','))).size >= 6);
-    for (const {xyz:[x,y]} of curve) assert.ok(Math.abs(Math.hypot(x-40,y+28)-2) < 1e-6);
-  }
-
-  const fastStart = real ? program.moves.find(({start}) => start > 60).start : line.start+.05;
-  const fast = await run(100,fastStart,150,12_000);
-  assert.ok(fast.length >= 2,'No frames during dense playback');
-  const distance = (a,b) => Math.hypot(...a.map((value,i) => value-b[i]));
-  let breaks = 0;
-  function checkMotion(frames, rate) {
-    for (let i = 1; i < frames.length; i++) {
-      const a = frames[i-1], b = frames[i];
-      const dt = (b.frame-a.frame)/1000;
-      assert.ok(b.time >= a.time && b.time-a.time <= dt*rate+.002*rate,'Playback exceeded elapsed program time');
-      let length = 0;
-      for (let j = a.index; j <= b.index; j++) {
-        const move = program.moves[j];
-        length += move.length*((b.index === j ? b.fraction : 1)-(a.index === j ? a.fraction : 0));
-        if (j > a.index) {
-          const offset = distance(program.moves[j-1].xyz,move.from);
-          if (!real && move.op === line.op && program.moves[j-1].op === line.op) assert.ok(offset < 1e-5);
-          if (offset > 1e-5) breaks++;
-          length += offset;
-        }
+      if (s.playing && viewport.volumeResolution === 192) window.coarseDrawn = true;
+      if (window.measurePlayback && s.playing) {
+        samples.push({stamp,time:s.playhead.time,tip:viewport.layers.Tool.position.toArray(),resolution:viewport.volumeResolution});
       }
-      assert.ok(distance(a.xyz,b.xyz) <= length+1e-5,`Unexpected tool jump at move ${b.index+1}`);
+    };
+    return gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+  });
+  const coarse = page.waitForRequest((request) => {
+    const path = new URL(request.url());
+    return path.pathname.endsWith('/sim') && path.searchParams.get('resolution') === '192';
+  });
+  await button(page,'Play').click();
+  await coarse;
+  await page.waitForFunction(() => window.coarseDrawn);
+  await page.evaluate(() => { window.measurePlayback = true; });
+  await page.waitForFunction(() => {
+    const samples = window.playbackMeasurements;
+    return samples.at(-1)?.stamp-samples[0]?.stamp >= 3000;
+  });
+  const samples = await pauseForFineVolume(page);
+  const end = samples.findIndex(({stamp}) => stamp-samples[0].stamp >= 3000);
+  const recorded = samples.slice(0,end+1);
+  assert.ok(recorded.length >= 61,'At least 61 drawn frames are needed in three seconds');
+  assert.ok(recorded.every(({resolution}) => resolution === 192),'Playback must retain the coarse volume during measurement');
+  assert.ok(new Set(recorded.map(({tip}) => tip.join(','))).size > 45,'The drawn tool must move during playback');
+  const maxSpeed = maxTipSpeed(manifest)*rate;
+  const intervals = [];
+  let maxJump = 0, maxMotionRatio = 0;
+  for (let i = 1; i < recorded.length; i++) {
+    const a = recorded[i-1], b = recorded[i];
+    const gap = b.stamp-a.stamp;
+    const jump = distance(a.tip,b.tip);
+    const budget = maxSpeed*gap/1000;
+    intervals.push(gap);
+    maxJump = Math.max(maxJump,jump);
+    maxMotionRatio = Math.max(maxMotionRatio,jump/budget);
+    assert.ok(jump <= budget*1.5+1e-7,`Tool jump ${jump} mm exceeds ${budget*1.5} mm over ${gap} ms`);
+  }
+  const first = recorded[0], last = recorded.at(-1);
+  const stats = {fixture:name,driver,frames:recorded.length,durationMs:last.stamp-first.stamp,
+    p50Ms:percentile(intervals,.5),p95Ms:percentile(intervals,.95),maxMs:Math.max(...intervals),
+    maxJumpMm:maxJump,maxMotionRatio,observedRate:(last.time-first.time)*1000/(last.stamp-first.stamp)};
+  console.log(JSON.stringify(stats));
+  assert.ok(stats.maxMs <= 50,`Frame gap ${stats.maxMs} ms exceeded 50 ms (${name})`);
+  assert.ok(closeTo(stats.observedRate,rate,.05),`Expected ${rate}× real elapsed time, measured ${stats.observedRate}×`);
+  return stats;
+}
+
+async function checkScreens(page,manifest,name) {
+  await mkdir(screens,{recursive:true});
+  for (const view of ['machine','part']) {
+    await button(page,view === 'machine' ? 'Machine view' : 'Part view').click();
+    for (const [label,t] of [['start',0],['mid',manifest.total/2],['end',manifest.total]]) {
+      await seek(page,t);
+      await page.screenshot({path:resolve(screens,`${name}-${view}-${label}.png`)});
     }
   }
-  checkMotion(slow,1);
-  checkMotion(fast,100);
-  const timings = fast.slice(1).map(({frame},i) => frame-fast[i].frame);
-  const stats = {
-    source:real ? 'release manifold' : 'mock manifold', renderer:program.driver, moves:program.count, frames:timings.length,
-    movesPlayed:fast.at(-1).index-fast[0].index, programmedDiscontinuities:breaks,
-    p50Ms:percentile(timings,.5), p95Ms:percentile(timings,.95), maxMs:Math.max(...timings),
-    frameWorkP95Ms:percentile(fast.map(({work}) => work),.95),
-    observedSpeed:(fast.at(-1).time-fast[0].time)/((fast.at(-1).frame-fast[0].frame)/1000),
-  };
-  console.log(JSON.stringify(stats,null,2));
-  await seek(middle);
-  assert.deepEqual(await page.evaluate(() => window.playbackCamera()),program.camera);
-  if (!real) {
-    await page.locator('#step-setup').click();
-    await page.locator('#setup-origin > summary').click();
-    await page.locator('#origin-x').selectOption('min');
-    await page.waitForFunction(() => {
-      const { s, viewport } = window.playbackWorkbench;
-      return s.job.settings.origin.x === 'min' && s.verified && viewport.bounds?.min.x >= -1;
-    });
-    assert.deepEqual(await page.evaluate(() => window.playbackCamera()),program.camera);
+}
+
+async function checkRotary(page,manifest) {
+  const index = 1;
+  const middle = (manifest.segments.t0[index]+manifest.segments.t1[index])/2;
+  await seek(page,middle);
+  await button(page,'Machine view').click();
+  const machine = await partFrame(page);
+  const machineTip = await tip(page);
+  assert.ok(closeTo(machine[5],Math.SQRT1_2) && closeTo(machine[6],Math.SQRT1_2),'Part frame must rotate halfway through indexing A90');
+  assert.ok(distance(machineTip,[-24,0,15]) < 1e-7);
+  await button(page,'Part view').click();
+  const part = await partFrame(page);
+  const partTip = await tip(page);
+  assert.ok(closeTo(part[5],1) && closeTo(part[6],0),'Part frame must stay fixed in part view');
+  assert.ok(distance(partTip,[-24,15*Math.SQRT1_2,15*Math.SQRT1_2]) < 1e-7);
+  await button(page,'Machine view').click();
+}
+
+async function checkTransport(page,manifest) {
+  const slider = page.locator('#program-position');
+  const current = () => slider.evaluate((node) => node.valueAsNumber);
+  const keyboard = page.locator('#view');
+  assert.equal(await page.locator('.op-bands > span').count(),manifest.ops.length);
+  assert.equal(await page.locator('.sim-marker').count(),manifest.problems.length);
+  await seek(page,0);
+  await keyboard.press('ArrowRight');
+  assert.ok(closeTo(await current(),manifest.segments.t1[0]));
+  await keyboard.press('ArrowLeft');
+  assert.equal(await current(),0);
+  await keyboard.press('Shift+ArrowRight');
+  assert.ok(closeTo(await current(),manifest.ops[1].t0));
+  await keyboard.press('Shift+ArrowLeft');
+  assert.equal(await current(),0);
+  await keyboard.press('Space');
+  await button(page,'Pause').waitFor();
+  await keyboard.press('Space');
+  await button(page,'Play').waitFor();
+  await seek(page,0);
+
+  const [first,last] = manifest.problems;
+  await button(page,'Next problem').click();
+  assert.ok(closeTo(await current(),first.t));
+  await button(page,'Next problem').click();
+  assert.ok(closeTo(await current(),last.t));
+  await button(page,'Previous problem').click();
+  assert.ok(closeTo(await current(),first.t));
+  const marker = page.locator(`.sim-marker[data-value="${last.id}"]`);
+  await marker.click();
+  assert.equal(await marker.getAttribute('aria-pressed'),'true');
+  assert.ok(closeTo(await current(),last.t));
+  const selected = page.locator('#inspector .finding-location.sel');
+  assert.match(await selected.textContent(),new RegExp(`Line ${last.line}\\b`));
+  await selected.getByRole('button',{name:'Open in G-code',exact:true}).click();
+  const line = page.locator(`#post-preview [data-line="${last.line}"]`);
+  await line.waitFor();
+  assert.match(await line.textContent(),new RegExp(`^\\s*${last.line}\\s*G[0-3]\\b`));
+}
+
+export async function checkSimulationFixtures(browser,url) {
+  const timing = [];
+  for (const name of ['pocket','rotary']) {
+    const context = await browser.newContext({viewport:{width:1360,height:900}});
+    try {
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror',(error) => errors.push(error.message));
+      page.on('console',(message) => {
+        if (message.type() === 'error' && /WebGL|shader/i.test(message.text())) errors.push(message.text());
+      });
+      const manifest = await load(page,url,name);
+      if (name === 'rotary') await checkRotary(page,manifest);
+      timing.push(await checkPlayback(page,manifest,name));
+      await checkScreens(page,manifest,name);
+      await checkTransport(page,manifest);
+      assert.deepEqual(errors,[]);
+    } finally {
+      await context.close();
+    }
   }
-  assert.deepEqual(errors,[]);
-  assert.ok(stats.p95Ms < 20,`Frame p95 ${stats.p95Ms.toFixed(2)} ms exceeded the 20 ms budget`);
-  assert.ok(fast.length >= 150 && stats.movesPlayed >= 1000,'The benchmark must play through dense toolpaths');
-  assert.ok(stats.observedSpeed >= 90,'Playback fell behind the selected speed');
-} finally {
-  await context.close();
-  await browser.close();
+  return timing;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  await withWorkbench(async ({browser,url,native}) => {
+    if (native) throw new Error('Fixture timing runs against the stub. Unset CHIPWISE_WEB_URL.');
+    await checkSimulationFixtures(browser,url);
+  });
 }
