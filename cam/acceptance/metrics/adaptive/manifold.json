@@ -10,7 +10,7 @@
     "gouge_location": null,
     "leftover_max_mm": 8.875,
     "leftover_p95_mm": 9.625,
-    "leftover_volume_mm3": 51155.5625,
+    "leftover_volume_mm3": 48655.5625,
     "faces": {},
     "per_operation": {
       "top-roughing-94b94e787248beee": {
@@ -20,7 +20,7 @@
           "gouge_volume_mm3": 0.0,
           "leftover_max_mm": 8.875,
           "leftover_p95_mm": 9.625,
-          "leftover_volume_mm3": 51155.5625,
+          "leftover_volume_mm3": 48655.5625,
           "leftover_location": {
             "op_id": "top-roughing-94b94e787248beee",
             "span": null,
@@ -34,23 +34,23 @@
         },
         "faces": {},
         "collision_count": 0,
-        "motion_window_s": 6475.724791
+        "motion_window_s": 5278.464969
       }
     },
     "cusp_height_mm": {},
     "collisions": [],
-    "engagement_max_deg": 50.0,
+    "engagement_max_deg": 49.0,
     "engagement_p95_deg": 43.0,
     "axial_engagement_max_mm": null,
-    "air_cut_fraction": 0.248354,
-    "removed_volume_mm3": 64040.997114,
-    "cycle_time_s": 6475.724791,
+    "air_cut_fraction": 0.262965,
+    "removed_volume_mm3": 66525.078014,
+    "cycle_time_s": 5278.464969,
     "rotary_rate_max": 0.0,
-    "joint_limit_margin": 391.4533,
+    "joint_limit_margin": 390.7254,
     "tolerance_used": {
       "top-roughing-94b94e787248beee": {
         "used": {
-          "tessellation": 0.0,
+          "tessellation": 0.025702,
           "contact": 0.0,
           "orientation": 0.0,
           "fitting": 0.0,
@@ -58,8 +58,8 @@
         }
       }
     },
-    "point_count": 159595,
-    "sweep_move_count": 159594,
+    "point_count": 126121,
+    "sweep_move_count": 159394,
     "sim_spacing_mm": 0.25,
     "validation": [],
     "expectations": {},
@@ -68,7 +68,7 @@
       "count": 1,
       "gouge_count": 0,
       "max_mm": 8.875,
-      "volume_mm3": 51155.5625
+      "volume_mm3": 48655.5625
     }
   },
   "validation": [],
@@ -108,7 +108,7 @@
     {
       "name": "l5/tip",
       "metric": "tip_deviation_mm",
-      "value": 7.9e-05,
+      "value": 7.6e-05,
       "limit": 0.01,
       "pass": true,
       "location": null
@@ -132,7 +132,7 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 36.783358,
+      "value": 7.825043,
       "limit": 3.0,
       "pass": false,
       "location": null
@@ -140,7 +140,7 @@
     {
       "name": "engagement",
       "metric": "engagement_max_deg",
-      "value": 50.0,
+      "value": 49.0,
       "limit": 50.130296,
       "pass": true,
       "location": null
@@ -148,7 +148,7 @@
     {
       "name": "lifts",
       "metric": "lift_count",
-      "value": 21.0,
+      "value": 13.0,
       "limit": 42.0,
       "pass": true,
       "location": null
@@ -156,7 +156,7 @@
     {
       "name": "lift-time",
       "metric": "lift_time_s",
-      "value": 6.05935,
+      "value": 1.102531,
       "limit": 12.5,
       "pass": true,
       "location": null
@@ -164,7 +164,7 @@
     {
       "name": "cutting-air-fraction",
       "metric": "air_cut_fraction",
-      "value": 0.248354,
+      "value": 0.262965,
       "limit": 0.4,
       "pass": true,
       "location": null
@@ -180,7 +180,7 @@
     {
       "name": "engagement-mean-error",
       "metric": "engagement_mean_absolute_error_deg",
-      "value": 20.125455,
+      "value": 19.944429,
       "limit": 25.0,
       "pass": true,
       "location": null
@@ -192,39 +192,70 @@
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 36.783358,
-    "operation_ms": 36665.625442,
+    "elapsed_s": 7.825043,
+    "operation_ms": 7713.259081,
     "limit_s": 3.0,
     "complete": true,
     "posted_replay_complete": true,
-    "plan_sha256": "2f5e5231b5921f0efb3d9e8c62ae987cefa8f6100fa717cfae9f666f05e238fb",
-    "posted_bytes": 7046158,
+    "plan_sha256": "2df7798edcafab64c89a9b785c9869503309277adb6778041b255064baaf73ac",
     "sections_per_level_ms": [
-      109.816,
-      177.242,
-      161.073,
-      92.1,
-      70.571,
-      4.856,
-      3.369,
-      7.012,
-      6.576
+      119.677,
+      195.199,
+      172.997,
+      91.444,
+      82.538,
+      5.044,
+      4.848,
+      7.335,
+      11.357
     ],
     "kernel_per_level_ms": [
-      1193.959,
-      2227.317,
-      2226.454,
-      2024.913,
-      1891.724,
-      69.47,
-      75.192,
-      64.114,
-      66.512
+      1041.28,
+      1880.683,
+      1883.346,
+      1744.346,
+      1766.081,
+      118.869,
+      125.141,
+      89.815,
+      89.532
     ],
-    "other_operation_ms": 26193.355442
+    "pipeline_wall_ms": {
+      "pattern_ms": 4025.953921,
+      "axis_ms": 10.608347,
+      "contact_ms": 0.063751,
+      "clearance_ms": 3294.101572,
+      "selection_ms": 0.0,
+      "smoothing_ms": 188.003797,
+      "linking_ms": 120.352489,
+      "validation_ms": 6.292925
+    },
+    "pipeline_work": {
+      "passes": 30,
+      "guide_samples": 128957,
+      "axis_policy_queries": 15738,
+      "locate_calls": 0,
+      "pose_gouge_checks": 3174,
+      "pose_clearance_checks": 3174,
+      "swept_checks": 6936,
+      "sweep_evaluations": 15218,
+      "bounded_path_checks": 29123,
+      "smoothing_iterations": 0,
+      "smoothing_rate_passes": 0,
+      "link_candidates_tried": 115,
+      "selection_derivations": 0,
+      "selection_pose_checks": 0,
+      "selection_chord_checks": 0,
+      "avoid_pose_checks": 0,
+      "avoid_swept_checks": 0,
+      "avoid_scenes": 0
+    },
+    "posted_bytes": 5556626,
+    "posted_motion_blocks": 126120,
+    "posted_arc_blocks": 262
   },
   "failures": [
-    "Gate { name: \"planning-time\", metric: \"plan_seconds\", value: Some(36.78335794), limit: 3.0, pass: false, location: None }"
+    "Gate { name: \"planning-time\", metric: \"plan_seconds\", value: Some(7.825043207), limit: 3.0, pass: false, location: None }"
   ],
   "geometry": {
     "levels_mm": [
@@ -242,20 +273,20 @@
     "cutter_radius_mm": 6.0,
     "min_radius_mm": 3.000017,
     "side_orbits": 0,
-    "min_first_air_mm": 6.703423,
+    "min_first_air_mm": 6.848865,
     "failures": []
   },
   "engagement": {
     "target_deg": 45.572996,
     "limit_deg": 50.130296,
-    "max_deg": 50.0,
+    "max_deg": 49.0,
     "p95_deg": 43.0,
-    "mean_abs_error_deg": 20.125455,
-    "samples": 96067,
-    "worst_line": 16,
-    "lifts": 21,
-    "lift_time_s": 6.05935,
-    "air_cut_fraction": 0.248354,
+    "mean_abs_error_deg": 19.944429,
+    "samples": 95340,
+    "worst_line": 399,
+    "lifts": 13,
+    "lift_time_s": 1.102531,
+    "air_cut_fraction": 0.262965,
     "enclosed_ramps": 12,
     "entry_violations": 0
   }
