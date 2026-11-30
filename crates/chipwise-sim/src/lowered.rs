@@ -1,0 +1,75 @@
+//! Replay canonical toolpaths after lowering, before writing controller code.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use chipwise_kinematics::{
+    Lowered, TcpMotion, TcpMove,
+    lower::{Feed as CanonicalFeed, MoveKind as CanonicalKind},
+};
+
+use crate::motion::{Feed, JointMove, MoveKind, MoveSemantic, MoveSource};
+
+/// Convert the lowered motion in execution order, including expanded cycles and repositions.
+///
+/// The result uses the tool and operation indices supplied by `lowered`. Replay it
+/// with the same setup and kinematic chain as lowering. Motion time comes from
+/// lowering, with zero gauge length when the tool has no gauge reference.
+/// Machine events stay in `lowered`. Dwell and other timed pauses appear as gaps
+/// between moves.
+pub fn joint_moves(lowered: &Lowered) -> Vec<JointMove> {
+    lowered
+        .moves()
+        .map(|motion| to_joint_move(lowered, motion))
+        .collect()
+}
+
+fn to_joint_move(lowered: &Lowered, motion: &TcpMove) -> JointMove {
+    let kind = match motion.motion {
+        TcpMotion::Rapid => MoveKind::Rapid,
+        TcpMotion::Linear => MoveKind::Linear,
+        TcpMotion::Arc {
+            center,
+            normal,
+            sweep,
+        } => MoveKind::Arc {
+            center,
+            normal,
+            sweep,
+        },
+    };
+    let mut replay = JointMove::new_tcp(
+        kind,
+        motion.from,
+        motion.to,
+        motion.start_s,
+        motion.start_s + motion.duration_s,
+    );
+    replay.gauge_length = lowered
+        .tools
+        .get(motion.tool)
+        .and_then(|tool| tool.gauge_length)
+        .unwrap_or_default();
+    replay.feed = match motion.feed {
+        CanonicalFeed::Rapid => None,
+        CanonicalFeed::PerMinute(feed) => Some(Feed::PerMin(feed)),
+        CanonicalFeed::PerRevolution(feed) => Some(Feed::PerRev(feed)),
+    };
+    replay.spindle_rpm = motion.spindle_rpm;
+    replay.tool = Some(motion.tool);
+    replay.op = Some(motion.op);
+    replay.source = Some(MoveSource {
+        span: motion.source.span,
+        index: motion.source.index,
+    });
+    replay.semantic = Some(match motion.semantic {
+        CanonicalKind::Rapid => MoveSemantic::Rapid,
+        CanonicalKind::Lead => MoveSemantic::Lead,
+        CanonicalKind::Plunge => MoveSemantic::Plunge,
+        CanonicalKind::Ramp => MoveSemantic::Ramp,
+        CanonicalKind::Cut => MoveSemantic::Cut,
+        CanonicalKind::Link => MoveSemantic::Link,
+        CanonicalKind::Retract => MoveSemantic::Retract,
+    });
+    replay
+}
