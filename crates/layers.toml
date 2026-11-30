@@ -1,0 +1,27 @@
+[crates]
+chipwise-tools = { rank = 10, tier = "foundation" }
+chipwise-feeds = { rank = 10, tier = "foundation" }
+chipwise-gcode = { rank = 10, tier = "foundation" }
+
+chipwise-geom = { rank = 20, tier = "library" }
+chipwise-cutter = { rank = 30, tier = "library" }
+chipwise-toolpath = { rank = 40, tier = "library" }
+chipwise-kinematics = { rank = 50, tier = "library" }
+chipwise-sim = { rank = 60, tier = "library" }
+chipwise-contact = { rank = 70, tier = "library" }
+chipwise-stockview = { rank = 80, tier = "library" }
+chipwise-camcore = { rank = 90, tier = "library" }
+chipwise-post = { rank = 95, tier = "library" }
+
+chipwise-ops-prismatic = { rank = 100, tier = "strategy" }
+chipwise-ops-surface = { rank = 100, tier = "strategy" }
+chipwise-ops-rotary = { rank = 100, tier = "strategy" }
+chipwise-ops-multiaxis = { rank = 100, tier = "strategy" }
+
+chipwise-camcheck = { rank = 110, tier = "harness" }
+
+chipwise-cam = { rank = 200, tier = "app" }
+chipwise-cam-server = { rank = 200, tier = "app" }
+chipwise-report = { rank = 200, tier = "app" }
+chipwise-part-insight = { rank = 200, tier = "app" }
+chipwise-gcode-cli = { rank = 200, tier = "app" }
