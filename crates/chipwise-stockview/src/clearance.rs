@@ -1,0 +1,160 @@
+//! Stock adapter for part-frame clearance scenes.
+use crate::{
+    Model, Result, StockBlank, StockError,
+    section::{circle_segments, corners},
+    views::geometry,
+};
+use chipwise_contact::{BoundaryPoint, BoundaryTriangle, ContactError, DistanceSource};
+use chipwise_geom::{Aabb3, Bvh, FaceId, FaceInfo, MeshBuildOptions, Point3, TriMesh, Unit3};
+
+pub struct StockDistance<'a> {
+    model: &'a dyn Occupied,
+    bounds: Option<Aabb3>,
+    mesh: Option<Bvh<'a>>,
+}
+
+// Keep the adapter object safe without exposing the internal model trait.
+trait Occupied: Sync {
+    fn material(&self, point: Point3) -> bool;
+    fn radius(&self, point: Point3, limit: f64) -> f64;
+}
+
+impl<M: Model> Occupied for M {
+    fn material(&self, point: Point3) -> bool {
+        point.is_finite() && self.contains(point)
+    }
+
+    fn radius(&self, point: Point3, limit: f64) -> f64 {
+        self.exterior_radius(point, limit)
+    }
+}
+
+pub(crate) fn source<'a>(
+    model: &'a impl Model,
+    mesh: Option<&'a TriMesh>,
+) -> Result<StockDistance<'a>> {
+    if mesh.is_none() && !model.is_empty() {
+        return Err(StockError::Geometry(
+            "Stock has material without a voxel-centre boundary".into(),
+        ));
+    }
+    Ok(StockDistance {
+        model,
+        bounds: mesh.map(|mesh| model.bounds().union(&mesh.bounds())),
+        mesh: mesh.map(Bvh::new),
+    })
+}
+
+impl DistanceSource for StockDistance<'_> {
+    fn bounds(&self) -> Option<Aabb3> {
+        self.bounds
+    }
+
+    fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
+        self.mesh
+            .as_ref()?
+            .closest_point(point, f64::INFINITY)
+            .map(|hit| BoundaryPoint {
+                point: hit.point,
+                face_id: None,
+            })
+    }
+
+    fn boundary_candidates(
+        &self,
+        bounds: &Aabb3,
+        visit: &mut dyn FnMut(BoundaryTriangle),
+    ) -> std::result::Result<(), ContactError> {
+        if let Some(bvh) = &self.mesh {
+            let mut indices = Vec::new();
+            bvh.triangles_in_aabb(bounds, &mut indices)
+                .map_err(|error| ContactError::Clearance {
+                    location: bounds.center(),
+                    message: error.to_string(),
+                })?;
+            indices.sort_unstable();
+            for index in indices {
+                if let Some(vertices) = bvh.mesh().triangle(index) {
+                    visit(BoundaryTriangle {
+                        vertices,
+                        face_id: None,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn contains(&self, point: Point3) -> bool {
+        self.model.material(point)
+    }
+
+    fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
+        if self.bounds.is_none() || !point.is_finite() || !distance.is_finite() || distance <= 0.0 {
+            return 0.0;
+        }
+        self.model.radius(point, distance).min(distance)
+    }
+}
+
+pub(crate) fn blank_mesh(blank: StockBlank, tolerance: f64) -> Result<TriMesh> {
+    match blank {
+        StockBlank::Box(bounds) => mesh(
+            corners(bounds).to_vec(),
+            vec![
+                [0, 2, 1],
+                [1, 2, 3],
+                [4, 5, 6],
+                [5, 7, 6],
+                [0, 1, 4],
+                [1, 5, 4],
+                [2, 6, 3],
+                [3, 6, 7],
+                [0, 4, 2],
+                [2, 4, 6],
+                [1, 3, 5],
+                [3, 7, 5],
+            ],
+        ),
+        StockBlank::Cylinder { start, end, radius } => {
+            let axis =
+                Unit3::new(end - start).ok_or(StockError::InvalidInput("Invalid cylinder"))?;
+            let (u, v) = axis.any_orthonormal_pair();
+            let count = circle_segments(radius, tolerance, false)? as u32;
+            let mut vertices = vec![start, end];
+            for i in 0..count {
+                let (sin, cos) =
+                    (std::f64::consts::TAU * f64::from(i) / f64::from(count)).sin_cos();
+                let radial = radius * (u.get() * cos + v.get() * sin);
+                vertices.extend([start + radial, end + radial]);
+            }
+            let mut faces = Vec::new();
+            for i in 0..count {
+                let a = 2 + 2 * i;
+                let b = 2 + 2 * ((i + 1) % count);
+                faces.extend([
+                    [0, b, a],
+                    [1, a + 1, b + 1],
+                    [a, b, a + 1],
+                    [b, b + 1, a + 1],
+                ]);
+            }
+            mesh(vertices, faces)
+        }
+    }
+}
+
+pub(crate) fn mesh(vertices: Vec<Point3>, triangles: Vec<[u32; 3]>) -> Result<TriMesh> {
+    let faces = vec![FaceId(0); triangles.len()];
+    TriMesh::new(
+        vertices,
+        triangles,
+        faces,
+        vec![FaceInfo {
+            id: FaceId(0),
+            hint: chipwise_geom::SurfaceHint::Freeform,
+        }],
+        MeshBuildOptions::default(),
+    )
+    .map_err(geometry)
+}

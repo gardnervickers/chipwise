@@ -1,0 +1,820 @@
+//! Lower canonical part-frame motion and append it to an immutable stock state.
+use crate::{
+    AnalyticStock, Cache, EngagementDensity, EngagementSample, Model, Occupancy, Result,
+    StockBlank, StockError, nonnegative, positive,
+};
+use chipwise_cutter::{Assembly, BandSurface, ComponentKind, SegmentRole};
+use chipwise_geom::{
+    Aabb3, Point3, Unit3,
+    tolerance::{ToleranceBudget, ToleranceStage},
+};
+use chipwise_sim::{
+    stock::{
+        Collision, PoseMove, Settings, StockShape,
+        planning::{self, PlanningStock, ProfileSlab, SlabRadius},
+    },
+    tool::Component,
+};
+use chipwise_toolpath::{
+    Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
+};
+use serde::Serialize;
+use std::{collections::BTreeMap, sync::Arc};
+
+/// Toolpath IDs are strings and have no controller-number semantics.
+#[derive(Clone, Default)]
+pub struct ToolTable(BTreeMap<String, Assembly>);
+
+impl ToolTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, id: ToolId, assembly: Assembly) -> Option<Assembly> {
+        self.0.insert(id.0, assembly)
+    }
+
+    pub fn get(&self, id: &ToolId) -> Option<&Assembly> {
+        self.0.get(&id.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CommitOptions {
+    pub budget: ToleranceBudget,
+    pub rapid_mm_min: f64,
+    pub rotation_deg_min: f64,
+    pub spindle_rpm: Option<f64>,
+}
+
+impl Default for CommitOptions {
+    fn default() -> Self {
+        Self {
+            budget: ToleranceBudget::roughing(),
+            rapid_mm_min: 3000.0,
+            rotation_deg_min: 1800.0,
+            spindle_rpm: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommitRecord {
+    pub op: OpId,
+    /// Number of lowered simulator moves.
+    pub move_count: usize,
+    pub removed_mm3: f64,
+    pub time_s: [f64; 2],
+    /// The simulator's collision findings for this commit.
+    pub collisions: Vec<Collision>,
+    /// Maximum allowed errors spent by lowering, in millimetres.
+    pub chord_bound_mm: f64,
+    pub profile_bound_mm: f64,
+}
+
+#[derive(Clone)]
+pub struct DexelStock {
+    state: Arc<State>,
+    history: Option<Arc<History>>,
+    time: f64,
+    spindle: Option<f64>,
+}
+
+struct State {
+    blank: StockBlank,
+    bounds: Aabb3,
+    settings: Settings,
+    sim: PlanningStock,
+    cache: Cache,
+}
+
+struct History {
+    previous: Option<Arc<Self>>,
+    record: CommitRecord,
+    index: usize,
+}
+
+impl Drop for History {
+    fn drop(&mut self) {
+        let mut previous = self.previous.take();
+        while let Some(mut entry) = previous.and_then(Arc::into_inner) {
+            previous = entry.previous.take();
+        }
+    }
+}
+
+impl DexelStock {
+    pub fn new(blank: StockBlank, settings: Settings) -> Result<Self> {
+        let analytic = AnalyticStock::new(blank, 0.01)?;
+        Self::from_analytic(&analytic, settings)
+    }
+
+    pub fn from_analytic(blank: &AnalyticStock, settings: Settings) -> Result<Self> {
+        if let Some(h) = settings.spacing {
+            positive(h, "Stock spacing must be positive and finite")?;
+        }
+        nonnegative(
+            settings.finish_tolerance,
+            "Finish tolerance must be finite and nonnegative",
+        )?;
+        let sim = planning::sweep(&[], shape(blank.blank()), &BTreeMap::new(), settings, None)
+            .map_err(StockError::Simulation)?
+            .stock;
+        let grid = sim.sampling_grid();
+        Ok(Self {
+            state: Arc::new(State {
+                blank: blank.blank(),
+                bounds: Aabb3 {
+                    min: Point3::from_array(grid.min),
+                    max: Point3::from_array(grid.max),
+                },
+                settings,
+                sim,
+                cache: Cache::default(),
+            }),
+            history: None,
+            time: 0.0,
+            spindle: None,
+        })
+    }
+
+    pub fn blank(&self) -> StockBlank {
+        self.state.blank
+    }
+    pub fn settings(&self) -> Settings {
+        self.state.settings
+    }
+    pub fn spacing(&self) -> [f64; 3] {
+        self.state.sim.sampling_grid().pitch
+    }
+    /// Review against the snapshot's configured finishing tolerance.
+    pub fn finishing_rest_regions(
+        &self,
+        part: &chipwise_geom::TriMesh,
+    ) -> Result<Vec<crate::RestRegion>> {
+        crate::rest::regions(self, part, self.settings().finish_tolerance)
+    }
+
+    pub fn time_s(&self) -> f64 {
+        self.time
+    }
+    pub fn remaining_mm3(&self) -> f64 {
+        self.state.sim.remaining_mm3()
+    }
+
+    /// Historical occupancy including initial material and all accepted commits.
+    pub fn occupied_at(&self, point: Point3, time_s: f64) -> Result<bool> {
+        if !point.is_finite() || !time_s.is_finite() || time_s < 0.0 {
+            return Err(StockError::InvalidInput("Invalid stock history query"));
+        }
+        Ok(self.state.sim.contains(point.to_array(), time_s))
+    }
+
+    pub fn last_commit(&self) -> Option<&CommitRecord> {
+        self.history.as_ref().map(|history| &history.record)
+    }
+
+    /// Commit history in execution order.
+    pub fn history(&self) -> Vec<&CommitRecord> {
+        let mut history = Vec::new();
+        let mut next = self.history.as_deref();
+        while let Some(entry) = next {
+            history.push(&entry.record);
+            next = entry.previous.as_deref();
+        }
+        history.reverse();
+        history
+    }
+
+    /// Replay a candidate once, returning a new snapshot and chronological
+    /// engagement queries for the candidate's cutting poses.
+    pub fn commit_with_engagement(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        density: EngagementDensity,
+    ) -> Result<(Self, Vec<EngagementSample>)> {
+        density.validate()?;
+        let (next, replay) = self.apply(path, tools, options)?;
+        let assembly = tools
+            .get(&path.tool)
+            .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
+        let samples = crate::engagement::along(
+            &next.state.sim,
+            self.blank(),
+            &replay.moves,
+            assembly.profile(),
+            density,
+            self.pitch() / 2.0_f64.sqrt(),
+        )?;
+        Ok((next, samples))
+    }
+
+    fn box_gap(&self, point: Point3) -> f64 {
+        let b = self.state.bounds;
+        (b.min - point)
+            .max(point - b.max)
+            .max(Point3::ZERO)
+            .length()
+    }
+
+    fn apply(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<(Self, Replay)> {
+        let op = self.history.as_ref().map_or(0, |h| h.index + 1);
+        let assembly = tools
+            .get(&path.tool)
+            .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
+        let profile = assembly.profile();
+        let (low, high) = profile.z_range();
+        let lever = low.abs().max(high.abs()).hypot(profile.max_radius());
+        let replay = lower(path, options, self.time, self.spindle, op, lever)?;
+        let mut removed_mm3 = 0.0;
+        let mut collisions = Vec::new();
+        let mut profile_bound_mm = 0.0;
+        let state = if replay.moves.is_empty() {
+            self.state.clone()
+        } else {
+            let (slabs, bound) = slabs(
+                assembly,
+                replay_share(path, options, ToleranceStage::Tessellation),
+            )
+            .map_err(|detail| StockError::UnsupportedProfile {
+                tool: path.tool.clone(),
+                detail,
+            })?;
+            profile_bound_mm = bound;
+            let result = planning::sweep(
+                &replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>(),
+                shape(self.state.blank),
+                &BTreeMap::from([(1, slabs)]),
+                self.state.settings,
+                Some(&self.state.sim),
+            )
+            .map_err(StockError::Simulation)?;
+            removed_mm3 = result.removed_mm3;
+            collisions = result.collisions;
+            Arc::new(State {
+                blank: self.state.blank,
+                bounds: self.state.bounds,
+                settings: self.state.settings,
+                sim: result.stock,
+                cache: Cache::default(),
+            })
+        };
+        let history = Some(Arc::new(History {
+            previous: self.history.clone(),
+            index: op,
+            record: CommitRecord {
+                op: path.op.clone(),
+                move_count: replay.moves.len(),
+                removed_mm3,
+                time_s: [self.time, replay.time],
+                collisions,
+                chord_bound_mm: replay.chord_bound,
+                profile_bound_mm,
+            },
+        }));
+        let next = Self {
+            state,
+            history,
+            time: replay.time,
+            spindle: replay.spindle,
+        };
+        Ok((next, replay))
+    }
+}
+
+impl Model for DexelStock {
+    fn bounds(&self) -> Aabb3 {
+        self.state.bounds
+    }
+    fn pitch(&self) -> f64 {
+        self.spacing().into_iter().fold(0.0, f64::max)
+    }
+
+    fn native_dimensions(&self) -> Option<[usize; 3]> {
+        Some(self.state.sim.sampling_grid().dims)
+    }
+
+    fn dexel_blank(&self) -> Option<StockBlank> {
+        Some(self.blank())
+    }
+
+    fn contains(&self, point: Point3) -> bool {
+        self.state.sim.contains(point.to_array(), f64::INFINITY)
+    }
+
+    fn occupancy(&self, point: Point3) -> Occupancy {
+        if self.state.bounds.contains_point(point) {
+            return Occupancy {
+                inside: self.contains(point),
+                distance_lower_bound_mm: None,
+            };
+        }
+        let gap = self.box_gap(point);
+        Occupancy {
+            inside: false,
+            distance_lower_bound_mm: gap.is_finite().then_some(gap),
+        }
+    }
+
+    fn height(&self, point: Point3, axis: Unit3) -> Result<Option<f64>> {
+        self.state
+            .sim
+            .height(point.to_array(), axis.get().to_array())
+            .map_err(StockError::Simulation)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.remaining_mm3() == 0.0
+    }
+
+    fn excludes_box(&self, bounds: Aabb3) -> bool {
+        self.state
+            .sim
+            .excludes_box(bounds.min.to_array(), bounds.max.to_array())
+    }
+
+    fn exterior_radius(&self, point: Point3, distance: f64) -> f64 {
+        let lower = self.box_gap(point);
+        if lower >= distance {
+            return distance;
+        }
+        let pad = (point.abs().max_element() + distance) * 16.0 * f64::EPSILON;
+        let mut radius = distance;
+        for _ in 0..10 {
+            let extent = Point3::splat(radius + pad);
+            if self
+                .state
+                .sim
+                .excludes_box((point - extent).to_array(), (point + extent).to_array())
+            {
+                return radius.max(lower);
+            }
+            radius *= 0.5;
+        }
+        lower
+    }
+
+    fn cache(&self) -> &Cache {
+        &self.state.cache
+    }
+
+    fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {
+        let (vertices, triangles, _) = self.state.sim.mesh();
+        if triangles.is_empty() {
+            return Ok(None);
+        }
+        crate::clearance::mesh(
+            vertices
+                .into_iter()
+                .map(|v| Point3::from_array(v.map(f64::from)))
+                .collect(),
+            triangles,
+        )
+        .map(Some)
+    }
+
+    fn commit(&self, path: &Toolpath, tools: &ToolTable, options: CommitOptions) -> Result<Self> {
+        self.apply(path, tools, options).map(|(next, _)| next)
+    }
+}
+
+fn shape(blank: StockBlank) -> StockShape {
+    match blank {
+        StockBlank::Box(bounds) => StockShape::Box {
+            min: bounds.min.to_array(),
+            max: bounds.max.to_array(),
+        },
+        StockBlank::Cylinder { start, end, radius } => StockShape::Cylinder {
+            start: start.to_array(),
+            end: end.to_array(),
+            radius,
+        },
+    }
+}
+
+pub(crate) struct Motion {
+    pub pose: PoseMove,
+    pub kind: MoveKind,
+    pub span: usize,
+    pub item: usize,
+}
+
+struct Replay {
+    time: f64,
+    spindle: Option<f64>,
+    moves: Vec<Motion>,
+    chord_bound: f64,
+}
+
+const MAX_MOVES: usize = 2_000_000;
+
+fn replay_share(path: &Toolpath, options: CommitOptions, stage: ToleranceStage) -> f64 {
+    let share = options.budget.share(stage);
+    (share * 0.25).min((share - path.tolerance.used(stage)).max(0.0))
+}
+
+fn lower(
+    path: &Toolpath,
+    options: CommitOptions,
+    start: f64,
+    spindle: Option<f64>,
+    op: usize,
+    axis_lever: f64,
+) -> Result<Replay> {
+    positive(
+        options.rapid_mm_min,
+        "Rapid rate must be positive and finite",
+    )?;
+    positive(
+        options.rotation_deg_min,
+        "Rotation rate must be positive and finite",
+    )?;
+    if let Some(rpm) = options.spindle_rpm {
+        positive(rpm, "Spindle RPM must be positive and finite")?;
+    }
+    path.validate(&ValidateOptions {
+        budget: options.budget,
+        axis_lever,
+        ..ValidateOptions::default()
+    })
+    .map_err(StockError::Toolpath)?;
+    let mut replay = Replay {
+        time: start,
+        spindle: options.spindle_rpm.or(spindle),
+        moves: Vec::new(),
+        chord_bound: 0.0,
+    };
+    let chord = replay_share(path, options, ToleranceStage::Fitting);
+    for (span_index, span) in path.spans.iter().enumerate() {
+        let items = |index| Lowering {
+            options,
+            op,
+            span: span_index,
+            item: index,
+        };
+        match span {
+            Span::ConstantAxis { axis, moves } => {
+                for (index, m) in moves.iter().enumerate() {
+                    let count = m.curve.segments_for_chord_error(chord);
+                    if count == 0 || count > MAX_MOVES - replay.moves.len() {
+                        return Err(StockError::LimitExceeded(
+                            "Arc or helix exceeds the stock motion budget",
+                        ));
+                    }
+                    if m.curve.radius().is_some() {
+                        replay.chord_bound = chord;
+                    }
+                    let length = m.curve.length() / count as f64;
+                    let mut from = m.curve.start();
+                    for i in 1..=count {
+                        let to = if i == count {
+                            m.curve.end()
+                        } else {
+                            m.curve.point_at(length * i as f64)
+                        };
+                        items(index).push(
+                            &mut replay,
+                            [fixed(from, *axis), fixed(to, *axis)],
+                            m.kind,
+                            m.feed,
+                            length,
+                        )?;
+                        from = to;
+                    }
+                }
+            }
+            Span::Simultaneous { samples, .. } => {
+                for (index, pair) in samples.windows(2).enumerate() {
+                    let [from, to] = [
+                        fixed(pair[0].tip, pair[0].axis),
+                        fixed(pair[1].tip, pair[1].axis),
+                    ];
+                    items(index + 1).push(
+                        &mut replay,
+                        [from, to],
+                        pair[1].kind,
+                        pair[1].feed,
+                        from.tip.distance(to.tip),
+                    )?;
+                }
+            }
+            Span::Cycle { axis, cycle, holes } => {
+                let mut previous: Option<Point3> = None;
+                for (index, hole) in holes.iter().enumerate() {
+                    let command = items(index);
+                    let bottom = hole.top - axis.get() * hole.depth;
+                    let returned = hole.top + axis.get() * hole.retract;
+                    if let Some(from) = previous.filter(|p| *p != returned) {
+                        command.push(
+                            &mut replay,
+                            [fixed(from, *axis), fixed(returned, *axis)],
+                            MoveKind::Rapid,
+                            Feed::Rapid,
+                            from.distance(returned),
+                        )?;
+                    }
+                    if hole.retract > 0.0 {
+                        command.push(
+                            &mut replay,
+                            [fixed(returned, *axis), fixed(hole.top, *axis)],
+                            MoveKind::Rapid,
+                            Feed::Rapid,
+                            hole.retract,
+                        )?;
+                    }
+                    command.push(
+                        &mut replay,
+                        [fixed(hole.top, *axis), fixed(bottom, *axis)],
+                        MoveKind::Plunge,
+                        cycle.feed,
+                        hole.depth,
+                    )?;
+                    replay.time += cycle.dwell_s.unwrap_or_default();
+                    command.push(
+                        &mut replay,
+                        [fixed(bottom, *axis), fixed(returned, *axis)],
+                        MoveKind::Retract,
+                        Feed::Rapid,
+                        hole.depth + hole.retract,
+                    )?;
+                    previous = Some(returned);
+                }
+            }
+            Span::Reposition { from, to, .. } => {
+                if from != to {
+                    items(0).push(
+                        &mut replay,
+                        [*from, *to],
+                        MoveKind::Rapid,
+                        Feed::Rapid,
+                        from.tip.distance(to.tip),
+                    )?;
+                }
+            }
+            Span::Event(event) => match event {
+                MachineEvent::Spindle { rpm, .. } => replay.spindle = Some(*rpm),
+                MachineEvent::SpindleStop => replay.spindle = None,
+                MachineEvent::Dwell { seconds } => replay.time += seconds,
+                _ => {}
+            },
+        }
+        if !replay.time.is_finite() {
+            return Err(StockError::InvalidInput("Stock timeline overflow"));
+        }
+    }
+    Ok(replay)
+}
+
+fn fixed(tip: Point3, axis: Unit3) -> Pose {
+    Pose { tip, axis }
+}
+
+#[derive(Clone, Copy)]
+struct Lowering {
+    options: CommitOptions,
+    op: usize,
+    span: usize,
+    item: usize,
+}
+
+impl Lowering {
+    fn push(
+        self,
+        replay: &mut Replay,
+        [from, to]: [Pose; 2],
+        kind: MoveKind,
+        feed: Feed,
+        length: f64,
+    ) -> Result<()> {
+        if replay.moves.len() >= MAX_MOVES {
+            return Err(StockError::LimitExceeded("Stock motion budget exceeded"));
+        }
+        let speed = match feed {
+            Feed::Rapid => self.options.rapid_mm_min,
+            Feed::PerMinute(rate) => rate,
+            Feed::PerRevolution(rate) => {
+                rate * replay.spindle.ok_or(StockError::MissingSpindleSpeed)?
+            }
+        };
+        positive(speed, "Stock motion feed is not representable")?;
+        let angular = if length == 0.0 {
+            from.axis.angle_to(&to.axis).to_degrees() / self.options.rotation_deg_min
+        } else {
+            0.0
+        };
+        let duration = 60.0 * (length / speed).max(angular);
+        let end = replay.time + duration;
+        if !end.is_finite() || end <= replay.time || !from.tip.is_finite() || !to.tip.is_finite() {
+            return Err(StockError::InvalidInput(
+                "Stock move or duration is not representable",
+            ));
+        }
+        let as_sim = |pose: Pose| chipwise_kinematics::Pose {
+            tip: pose.tip.to_array(),
+            axis: pose.axis.get().to_array(),
+        };
+        replay.moves.push(Motion {
+            kind,
+            span: self.span,
+            item: self.item,
+            pose: PoseMove {
+                from: as_sim(from),
+                to: as_sim(to),
+                rapid: !kind.is_cutting(),
+                tool: Some(1),
+                op: Some(self.op),
+                line: replay.moves.len() + 1,
+                t0: replay.time,
+                t1: end,
+            },
+        });
+        replay.time = end;
+        Ok(())
+    }
+}
+
+fn slabs(
+    assembly: &Assembly,
+    tolerance: f64,
+) -> std::result::Result<(Vec<ProfileSlab>, f64), String> {
+    let mut slabs = Vec::new();
+    let mut bound: f64 = 0.0;
+    let components = assembly.components();
+    let segments = assembly.profile().segments();
+    for (i, disc) in segments.iter().enumerate() {
+        let start = disc.start();
+        let end = disc.end();
+        if start.z != end.z {
+            continue;
+        }
+        let side = if start.r < end.r {
+            segments[i + 1..].iter().find(|s| s.start().z < s.end().z)
+        } else {
+            segments[..i].iter().rev().find(|s| s.start().z < s.end().z)
+        };
+        if side.is_none_or(|s| s.role() != disc.role()) {
+            return Err("Simulator slabs cannot assign different roles to a radial face and its supporting side".into());
+        }
+    }
+    for ((band, segment), kind) in assembly
+        .profile()
+        .bands()
+        .into_iter()
+        .zip(assembly.profile().segments())
+        .zip(
+            components
+                .iter()
+                .flat_map(|c| std::iter::repeat_n(c.kind, c.segments.len())),
+        )
+    {
+        let component = if band.role == SegmentRole::Cutting {
+            Component::Cutter
+        } else if matches!(kind, ComponentKind::Holder | ComponentKind::SpindleNose) {
+            Component::Holder
+        } else {
+            Component::Shank
+        };
+        let mut add = |low, high, radius| {
+            if high > low
+                && !matches!(
+                    radius,
+                    SlabRadius::Linear {
+                        low: 0.0,
+                        high: 0.0
+                    }
+                )
+            {
+                slabs.push(ProfileSlab {
+                    z: [low, high],
+                    radius,
+                    component,
+                });
+            }
+        };
+        let linear = |low, high| SlabRadius::Linear { low, high };
+        match band.surface {
+            BandSurface::Disc { .. } => {}
+            BandSurface::Cylinder { z_low, z_high, r } => add(z_low, z_high, linear(r, r)),
+            BandSurface::Cone {
+                z_low,
+                z_high,
+                r_low,
+                r_high,
+            } => add(z_low, z_high, linear(r_low, r_high)),
+            BandSurface::Sphere {
+                z_low,
+                z_high,
+                center_z,
+                radius,
+            } => add(z_low, z_high, SlabRadius::Sphere { radius, center_z }),
+            BandSurface::Torus {
+                z_low,
+                z_high,
+                center_r,
+                center_z,
+                radius,
+                outer,
+            } => {
+                // Uniform meridian angle; the chord's 2D Hausdorff error
+                // remains the same under revolution about the tool axis.
+                let angle = |z: f64| ((z - center_z) / radius).clamp(-1.0, 1.0).asin();
+                let first = angle(z_low);
+                let last = angle(z_high);
+                let sign = if outer { 1.0 } else { -1.0 };
+                let radius_at_angle = |a: f64| (center_r + sign * radius * a.cos()).max(0.0);
+                let endpoint_error = (radius_at_angle(first) - segment.start().r)
+                    .abs()
+                    .max((radius_at_angle(last) - segment.end().r).abs());
+                let available = (tolerance - endpoint_error).max(0.0);
+                let step = 4.0 * (available / (2.0 * radius)).sqrt().min(1.0).asin();
+                let count = ((last - first) / step).ceil().max(1.0) as usize;
+                if count > 4096 || !step.is_finite() || step <= 0.0 || last <= first {
+                    return Err("Meridian arc exceeds the simulator profile budget".into());
+                }
+                let sample = |i: usize| {
+                    if i == 0 {
+                        return (z_low, segment.start().r);
+                    }
+                    if i == count {
+                        return (z_high, segment.end().r);
+                    }
+                    let a = first + (last - first) * i as f64 / count as f64;
+                    let (sin, cos) = a.sin_cos();
+                    (
+                        center_z + radius * sin,
+                        (center_r + sign * radius * cos).max(0.0),
+                    )
+                };
+                let (mut z, mut r) = sample(0);
+                for i in 1..=count {
+                    let (next_z, next_r) = sample(i);
+                    if next_z <= z {
+                        return Err("Meridian slab height is below numeric resolution".into());
+                    }
+                    add(z, next_z, linear(r, next_r));
+                    (z, r) = (next_z, next_r);
+                }
+                bound = bound.max(tolerance);
+            }
+        }
+    }
+    if slabs.is_empty() || !slabs.iter().any(|s| s.component == Component::Cutter) {
+        return Err("Assembly has no volumetric cutting layer".into());
+    }
+    Ok((slabs, bound))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CommitOptions, DexelStock, EngagementDensity, Model, StockBlank};
+    use crate::fixtures::*;
+    use chipwise_geom::{Point3, Unit3};
+    use rayon::ThreadPoolBuilder;
+    use std::{hint::black_box, process::Command, time::Instant};
+
+    #[test]
+    #[ignore = "release timing of fine-chord engagement without dexel replay"]
+    fn fine_chord_sampling_only() {
+        ThreadPoolBuilder::new().num_threads(4).build().unwrap().install(|| {
+            let stock = DexelStock::new(
+                StockBlank::Box(bounds(p(-14.0,-14.0,-3.0),p(14.0,14.0,1.0))),
+                settings(0.2),
+            ).unwrap();
+            let nodes: Vec<_> = (0..=600).map(|i| {
+                let (sin,cos) = (4.0 * f64::from(i)/600.0).sin_cos();
+                Point3::new(6.0*cos,6.0*sin,0.0)
+            }).collect();
+            let tool = flat(2.0,6.0);
+            let tools = table(&[("t",tool.clone())]);
+            let job = path("fine slot", "t", vec![lines(Unit3::Z,&nodes)]);
+            let (cut,replay) = stock.apply(&job,&tools,CommitOptions::default()).unwrap();
+            let load = || {
+                if let Ok(output) = Command::new("uptime").output() {
+                    println!("{}",String::from_utf8_lossy(&output.stdout).trim());
+                }
+            };
+            load();
+            let mut micros = [0.0;7];
+            for value in &mut micros {
+                let start = Instant::now();
+                let samples = crate::engagement::along(
+                    &cut.state.sim, cut.blank(), &replay.moves, tool.profile(),
+                    EngagementDensity {angular_samples:144,axial_step_mm:1.0,path_step_mm:None},
+                    cut.pitch() / 2.0_f64.sqrt(),
+                ).unwrap();
+                *value = start.elapsed().as_secs_f64()*1e6/samples.len() as f64;
+                black_box(samples);
+            }
+            micros.sort_unstable_by(f64::total_cmp);
+            println!("fine chords h=.20 indexed sampling only: {:.3} µs/pose median, {:.3}–{:.3} range", micros[3], micros[0], micros[6]);
+            load();
+        });
+    }
+}
