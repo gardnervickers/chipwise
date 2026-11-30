@@ -86,6 +86,8 @@ p { margin:6px 0; }
 .op.sel { background:var(--accent-bg); }
 .op .name,.op .meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .op .name { font-size:13px; font-weight:550; }
+.op-replanned { display:inline-block; width:6px; height:6px; margin-right:5px; border-radius:50%;
+  background:var(--accent-ink); vertical-align:2px; }
 .op .time { font:11px var(--mono); }
 .op .time-share { margin-left:3px; color:var(--warn); }
 .op .meta { grid-column:2 / -1; font-size:11.5px; color:var(--muted); }

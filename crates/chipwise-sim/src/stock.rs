@@ -13,7 +13,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const TILE: usize = 16;
@@ -294,7 +297,7 @@ impl<'a> StockTransfer<'a> {
         let indices = old.coord_index(position);
         let source = &self.previous.rays[old_axis][indices[u] + indices[v] * old.dims[u]];
         let mut intervals = Vec::new();
-        for interval in &source.intervals {
+        for interval in source.intervals.iter() {
             if interval.source == UNCUT {
                 let a = (interval.range.low - self.shift[old_axis]) * sign;
                 let b = (interval.range.high - self.shift[old_axis]) * sign;
@@ -312,7 +315,7 @@ impl<'a> StockTransfer<'a> {
             .zip(intervals.last())
             .map(|(a, b)| Range::new(a.range.low, b.range.high));
         Ray {
-            intervals,
+            intervals: Arc::new(intervals),
             material,
         }
     }
@@ -336,17 +339,25 @@ struct Grid {
 
 impl Grid {
     fn new(min: Point, max: Point, pitch: f64) -> Result<Self, String> {
+        let grid = Self::with_pitch(min, max, pitch)?;
+        if grid
+            .dims
+            .into_iter()
+            .try_fold(1usize, usize::checked_mul)
+            .is_none_or(|count| count > MAX_VOXELS)
+        {
+            return Err("Stock resolution exceeds the simulator grid budget".into());
+        }
+        Ok(grid)
+    }
+
+    fn with_pitch(min: Point, max: Point, pitch: f64) -> Result<Self, String> {
         if !pitch.is_finite() || pitch <= 0.0 {
             return Err("Stock spacing must be finite and positive".into());
         }
         let dims =
             std::array::from_fn(|i| (((max[i] - min[i]) / pitch - 1e-9).ceil() as usize).max(1));
-        if dims
-            .into_iter()
-            .try_fold(1usize, usize::checked_mul)
-            .is_none_or(|n| n > MAX_VOXELS)
-            || dims.iter().any(|&n| n > 2048)
-        {
+        if dims.iter().any(|&n| n > 2048) {
             return Err("Stock resolution exceeds the simulator grid budget".into());
         }
         let pitch = std::array::from_fn(|i| (max[i] - min[i]) / dims[i] as f64);
@@ -394,11 +405,26 @@ struct Interval {
 
 #[derive(Clone, Debug, Default)]
 struct Ray {
-    intervals: Vec<Interval>,
+    intervals: Arc<Vec<Interval>>,
     material: Option<Range>,
 }
 
 impl Ray {
+    fn uncut(material: Option<Range>) -> Self {
+        Self {
+            intervals: Arc::new(
+                material
+                    .into_iter()
+                    .map(|range| Interval {
+                        range,
+                        source: UNCUT,
+                    })
+                    .collect(),
+            ),
+            material,
+        }
+    }
+
     fn at(&self, coordinate: f64) -> Option<u32> {
         self.interval_at(coordinate).map(|interval| interval.source)
     }
@@ -432,25 +458,16 @@ struct RaySweep {
 }
 
 impl RaySweep {
-    fn new(material: Option<Range>) -> Self {
-        Self {
-            live: material.into_iter().collect(),
-            removed: Vec::new(),
-            material,
-        }
-    }
-
-    fn from_ray(ray: Ray) -> Self {
+    fn from_ray(ray: &Ray) -> Self {
         let mut live = Vec::new();
-        let mut removed = ray.intervals;
-        removed.retain(|interval| {
+        let mut removed = Vec::new();
+        for &interval in ray.intervals.iter() {
             if interval.source == UNCUT {
                 live.push(interval.range);
-                false
             } else {
-                true
+                removed.push(interval);
             }
-        });
+        }
         Self {
             live,
             removed,
@@ -529,7 +546,7 @@ impl RaySweep {
             compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
         });
         Ray {
-            intervals: self.removed,
+            intervals: Arc::new(self.removed),
             material: self.material,
         }
     }
@@ -733,7 +750,7 @@ fn simulate_input(
             if index % 1024 == 0 {
                 check_canceled(canceled)?;
             }
-            for interval in &ray.intervals {
+            for interval in ray.intervals.iter() {
                 let volume = (interval.range.high - interval.range.low) * ray_area;
                 if interval.source == UNCUT {
                     remaining_mm3 += volume;
@@ -954,25 +971,33 @@ fn sweep_grid(
         let [a0, b0] = tile.begin;
         let [a1, b1] = tile.end;
         let width = a1 - a0;
+        // Keep the shared box ray local to the tile so workers do not
+        // contend on one reference count when seeding the blank.
+        let blank_ray = matches!(initial, InitialStock::Box).then(|| Ray::uncut(Some(limits)));
         let mut rays = Vec::with_capacity(width * (b1 - b0));
         for b in b0..b1 {
             for a in a0..a1 {
-                let point = ray_point(grid, axis, a, b);
                 let ray = match initial {
-                    InitialStock::Box => RaySweep::new(Some(limits)),
+                    InitialStock::Box => blank_ray.as_ref().expect("box ray").clone(),
                     InitialStock::Cylinder(cylinder) => {
-                        RaySweep::new(cylinder.ray(point, axis, limits))
+                        Ray::uncut(cylinder.ray(ray_point(grid, axis, a, b), axis, limits))
                     }
                     InitialStock::Transferred(transfer) => {
-                        RaySweep::from_ray(transfer.ray(axis, point))
+                        transfer.ray(axis, ray_point(grid, axis, a, b))
                     }
-                    InitialStock::Continued(rays) => {
-                        RaySweep::from_ray(rays[a + b * grid.dims[u]].clone())
-                    }
+                    InitialStock::Continued(rays) => rays[a + b * grid.dims[u]].clone(),
                 };
                 rays.push(ray);
             }
         }
+        if tile.sweeps.is_empty() {
+            tile.rays = rays;
+            return Ok(());
+        }
+        // Most sweeps only reach a subset of the binned rays. Keep the
+        // original archived intervals until a ray actually loses material.
+        let mut changed = Vec::with_capacity(rays.len());
+        changed.resize_with(rays.len(), || None::<RaySweep>);
         for (i, &source) in tile.sweeps.iter().enumerate() {
             if i % 32 == 0 {
                 check_canceled(canceled)?;
@@ -982,8 +1007,11 @@ fn sweep_grid(
             let max = grid.coord_index(swept.max);
             for b in b0.max(min[v])..b1.min(max[v] + 1) {
                 for a in a0.max(min[u])..a1.min(max[u] + 1) {
-                    let ray = &mut rays[(a - a0) + (b - b0) * width];
-                    let Some(limits) = ray.material.and_then(|range| {
+                    let index = (a - a0) + (b - b0) * width;
+                    let original = &rays[index];
+                    let ray = &mut changed[index];
+                    let material = ray.as_ref().map_or(original.material, |ray| ray.material);
+                    let Some(limits) = material.and_then(|range| {
                         range.intersect(Range::new(swept.min[axis], swept.max[axis]))
                     }) else {
                         continue;
@@ -993,28 +1021,36 @@ fn sweep_grid(
                         && p[u] <= swept.max[u]
                         && p[v] >= swept.min[v]
                         && p[v] <= swept.max[v]
-                        && ray.has_material(limits)
+                        && ray.as_ref().map_or_else(
+                            || original.has_material(limits),
+                            |ray| ray.has_material(limits),
+                        )
                         && let Some(removed) = swept.ray(p, axis, limits)
                     {
-                        ray.remove(removed, source + source_offset);
+                        ray.get_or_insert_with(|| RaySweep::from_ray(original))
+                            .remove(removed, source + source_offset);
                     }
                 }
             }
         }
         check_canceled(canceled)?;
-        tile.rays = rays.into_iter().map(RaySweep::finish).collect();
+        for (original, updated) in rays.iter_mut().zip(changed) {
+            if let Some(updated) = updated {
+                *original = updated.finish();
+            }
+        }
+        tile.rays = rays;
         Ok::<(), String>(())
     })?;
     let mut rays = vec![Ray::default(); grid.dims[u] * grid.dims[v]];
-    for mut tile in tiles {
+    for tile in tiles {
         let width = tile.end[0] - tile.begin[0];
+        let mut tile_rays = tile.rays.into_iter();
         for b in tile.begin[1]..tile.end[1] {
             let offset = b * grid.dims[u] + tile.begin[0];
-            for (destination, source) in rays[offset..offset + width]
-                .iter_mut()
-                .zip(&mut tile.rays[(b - tile.begin[1]) * width..(b - tile.begin[1] + 1) * width])
+            for (destination, source) in rays[offset..offset + width].iter_mut().zip(&mut tile_rays)
             {
-                *destination = std::mem::take(source);
+                *destination = source;
             }
         }
     }
@@ -1633,9 +1669,9 @@ mod tests {
 
     #[test]
     fn segmented_ray_keeps_first_removal_sources_and_left_boundary_ownership() {
-        let mut first = RaySweep::new(Some(Range::new(-2.0, 2.0)));
+        let mut first = RaySweep::from_ray(&Ray::uncut(Some(Range::new(-2.0, 2.0))));
         first.remove(Range::new(-0.5, 0.5), 7);
-        let mut continued = RaySweep::from_ray(first.finish());
+        let mut continued = RaySweep::from_ray(&first.finish());
         continued.remove(Range::new(-1.0, 1.0), 11);
         let ray = continued.finish();
         let intervals: Vec<_> = ray
@@ -1661,14 +1697,14 @@ mod tests {
 
     #[test]
     fn snapped_ray_edges_keep_the_original_clipping_cache() {
-        let mut sweep = RaySweep::new(Some(Range::new(0.0, 1.0)));
+        let mut sweep = RaySweep::from_ray(&Ray::uncut(Some(Range::new(0.0, 1.0))));
         sweep.remove(Range::new(5e-10, 0.5), 7);
         let ray = sweep.finish();
         assert_eq!(ray.material.unwrap().low, 0.0);
         assert_eq!(ray.at(0.0), Some(7));
         assert_eq!(ray.at(0.5), Some(7));
 
-        let mut continued = RaySweep::from_ray(ray);
+        let mut continued = RaySweep::from_ray(&ray);
         continued.remove(Range::new(-0.1, 0.75), 11);
         continued.remove(Range::new(0.8, 1.0 - 5e-10), 13);
         let ray = continued.finish();

@@ -57,6 +57,10 @@
 //! queries also refine around the margin needed to account for interval travel.
 //! The narrow phase retains its lower bound at the numerical or work limit.
 //! A pose with insufficient evidence of clearance is treated as blocked.
+//! For Boolean checks, [ClearanceChecker::pose_clear],
+//! [ClearanceChecker::move_clear], and [ClearanceChecker::path_clear] can
+//! certify separated bodies directly from their bounds. An inconclusive
+//! bound leaves the decision to the distance solver.
 //! Tolerance also sets the permitted cutting penetration below allowance and
 //! twice the minimum swept subdivision travel. Small distances retain their sign
 //! and magnitude, including distances below the tessellation tolerance.
@@ -86,6 +90,11 @@
 //! triangle by convexity. A ray toward the plane can supply a boundary witness
 //! close enough to that bound to finish the distance query without visiting
 //! triangle candidates. Probe occupancy is still checked independently.
+//! For a Cartesian axis and a body beyond an axial end of a filled solid,
+//! the closest axial face and transverse radius of the body box bound
+//! distance together. A mesh witness can close that gap without subdivision.
+//! Sweeps retain the original refinement when the tighter bound could change
+//! an interval decision at the classification threshold.
 //!
 //! # Integration
 //!
@@ -118,6 +127,7 @@ mod scene;
 mod solid;
 mod support;
 mod sweep;
+mod threshold;
 
 #[cfg(test)]
 mod profile;
@@ -126,6 +136,8 @@ mod profile;
 mod sweep_pruning_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod threshold_tests;
 
 #[cfg(test)]
 fn without_motion_pruning<T>(run: impl FnOnce() -> T) -> T {

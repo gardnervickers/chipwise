@@ -2,25 +2,40 @@
 
 #![forbid(unsafe_code)]
 
-use std::{cell::OnceCell, collections::BTreeMap, fmt, sync::OnceLock};
+use std::{
+    cell::OnceCell,
+    collections::BTreeMap,
+    fmt,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
 use chipwise_feeds::MachineProfile;
+use chipwise_stockview::StockView;
 use chipwise_toolpath::Toolpath;
 use serde_json::Value;
 
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
+mod contour;
 pub mod environment;
 mod facing;
 mod next_surface;
+pub(crate) mod operation_cache;
+pub(crate) mod stock;
 
 use environment::{
     ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
 };
+use stock::{JobStock, Sweep};
 
 /// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
+    /// Shared job settings. Planning must use the resolved operation and
+    /// setup below for local inputs, and the chain for incoming stock.
     pub job: &'a Job,
     pub operation: &'a Operation,
     /// Resolved operation targets and setup-local feature geometry.
@@ -42,7 +57,7 @@ pub struct NextPlanInput<'a> {
     pub machine_definition: &'a chipwise_tools::Machine,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum NextPlanError {
     OperationNotFound {
         operation: String,
@@ -89,6 +104,7 @@ impl fmt::Display for NextPlanError {
 impl std::error::Error for NextPlanError {}
 
 /// A validated operation produced by the app chain.
+#[derive(Clone)]
 pub struct PlannedOperation {
     pub(crate) path: Toolpath,
     pub(crate) allowance: f64,
@@ -97,7 +113,9 @@ pub struct PlannedOperation {
 pub type PlanChain<'a> =
     dyn Fn(&OpInput<'_>, LinkOptions) -> Result<PlannedOperation, NextPlanError> + 'a;
 
-/// A strategy builds the pipeline input and submits it to the app's chain.
+/// A strategy deterministically builds the pipeline input and submits it to
+/// the app's chain. Ordering and other operations' output fields are managed
+/// by the app. A cache hit can skip invoking the strategy.
 pub trait NextPlanner: Send + Sync {
     fn plan(
         &self,
@@ -109,33 +127,36 @@ pub trait NextPlanner: Send + Sync {
 #[derive(Default)]
 pub struct NextRegistry {
     planners: BTreeMap<String, Box<dyn NextPlanner>>,
+    pub(crate) revision: u64,
+}
+
+/// Optional backing store for canonical operation paths and their allowances.
+/// A store must namespace its entries by the production planner build.
+pub trait OperationPathStore: Send + Sync {
+    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)>;
+    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64);
 }
 
 impl NextRegistry {
     pub fn production() -> &'static Self {
         static REGISTRY: OnceLock<NextRegistry> = OnceLock::new();
-        REGISTRY.get_or_init(|| Self {
-            planners: BTreeMap::from([
-                // Register each strategy as ("kind".into(), Box::new(Planner) as Box<dyn NextPlanner>).
-                (
-                    "facing".into(),
-                    Box::new(facing::Planner) as Box<dyn NextPlanner>,
-                ),
-                (
-                    "parallel_finish".into(),
-                    Box::new(next_surface::FinishingPlanner) as Box<dyn NextPlanner>,
-                ),
-                (
-                    "waterline_finish".into(),
-                    Box::new(next_surface::FinishingPlanner) as Box<dyn NextPlanner>,
-                ),
-            ]),
+        REGISTRY.get_or_init(|| {
+            let mut registry = Self::default();
+            registry.register("facing", facing::Planner);
+            registry.register("outside_profile", contour::Planner);
+            registry.register("parallel_finish", next_surface::FinishingPlanner);
+            registry.register("waterline_finish", next_surface::FinishingPlanner);
+            // The production registry is versioned by the server build.
+            registry.revision = 0;
+            registry
         })
     }
 
     /// Register a planner for the native operation kind.
     pub fn register(&mut self, kind: impl Into<String>, planner: impl NextPlanner + 'static) {
+        static REVISION: AtomicU64 = AtomicU64::new(1);
         self.planners.insert(kind.into(), Box::new(planner));
+        self.revision = REVISION.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn kinds(&self) -> impl Iterator<Item = &str> {
@@ -196,6 +217,7 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
 pub(crate) type ChainGeometry =
     OnceCell<Result<(ProgramGeometry, chipwise_tools::Library), String>>;
 
+#[derive(Clone, Copy)]
 pub(crate) struct JobInputs<'a> {
     pub part: &'a Part,
     pub job: &'a Job,
@@ -204,6 +226,8 @@ pub(crate) struct JobInputs<'a> {
     pub machine: &'a MachineProfile,
     pub setup: &'a Value,
     pub chain_geometry: &'a ChainGeometry,
+    pub cache_scope: Option<operation_cache::Key>,
+    pub persist_paths: bool,
 }
 
 pub(crate) fn run(
@@ -211,6 +235,7 @@ pub(crate) fn run(
     operation: &Operation,
     geometry: &Value,
     inputs: JobInputs<'_>,
+    stock: &JobStock,
 ) -> Result<PlannedOperation, NextPlanError> {
     let JobInputs {
         part,
@@ -220,6 +245,7 @@ pub(crate) fn run(
         machine,
         setup: resolved_setup,
         chain_geometry,
+        ..
     } = inputs;
     let setup = job
         .setups
@@ -275,18 +301,22 @@ pub(crate) fn run(
         machine,
         machine_definition,
     };
+    let invalid = |message| input_error(operation, message);
+    let chain_environment = || {
+        chain_geometry
+            .get_or_init(|| Ok((ProgramGeometry::new(part, job)?, import_library(library)?)))
+            .as_ref()
+            .map_err(|message| invalid(message.clone()))
+    };
+    let stock_view = stock.query_view();
     planner.plan(input, &|op, link_options| {
-        let invalid = |message| input_error(operation, message);
         if op.op.0 != operation.id {
             return Err(invalid(format!(
                 "Pipeline input belongs to operation {}",
                 op.op.0
             )));
         }
-        let (env, library) = chain_geometry
-            .get_or_init(|| Ok((ProgramGeometry::new(part, job)?, import_library(library)?)))
-            .as_ref()
-            .map_err(|message| invalid(message.clone()))?;
+        let (env, library) = chain_environment()?;
         let tool = tool_definition(library, operation, &op.tool.0).map_err(invalid)?;
         let assembly = assembly(library, &tool).map_err(invalid)?;
         let mut setup = setup_mount(resolved_setup).map_err(invalid)?;
@@ -304,7 +334,9 @@ pub(crate) fn run(
                 machine: &env.machine,
                 setup: &setup,
                 tolerance: env.tolerance,
-                stock: &env.stock,
+                stock: stock_view
+                    .as_ref()
+                    .map_or(&env.stock as &dyn StockView, |stock| stock),
                 link_options,
             },
         )?;
@@ -313,6 +345,42 @@ pub(crate) fn run(
             allowance: op.allowance,
         })
     })
+}
+
+fn prepare_sweep(
+    inputs: &JobInputs<'_>,
+    operation: &Operation,
+    path: &Toolpath,
+) -> Result<Sweep, NextPlanError> {
+    let invalid = |error| stock_error(&operation.id, error);
+    if path.op.0 != operation.id {
+        return Err(invalid(format!(
+            "Toolpath belongs to operation {}",
+            path.op.0
+        )));
+    }
+    let (env, library) = inputs
+        .chain_geometry
+        .get_or_init(|| {
+            Ok((
+                ProgramGeometry::new(inputs.part, inputs.job)?,
+                import_library(inputs.library)?,
+            ))
+        })
+        .as_ref()
+        .map_err(|message| invalid(message.clone()))?;
+    let tool = tool_definition(library, operation, &path.tool.0).map_err(invalid)?;
+    let assembly = assembly(library, &tool).map_err(invalid)?;
+    Ok(Sweep::new(env.stock.blank(), assembly, env.tolerance))
+}
+
+fn stock_error(operation: &str, error: String) -> NextPlanError {
+    NextPlanError::Input {
+        operation: operation.into(),
+        message: format!(
+            "Could not commit stock for this operation. {error}. Later operations use the last good stock."
+        ),
+    }
 }
 
 #[cfg(test)]

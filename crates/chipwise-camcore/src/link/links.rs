@@ -340,13 +340,10 @@ impl State {
                 };
                 if checks.checked(shift, false, margin)?
                     && checks.checked(down, false, margin)?
-                    && checks.release(from, a, previous.cut_here)?
+                    && let Some(lift) =
+                        checks.release(from, a, previous.cut_here, MoveKind::Link)?
                 {
-                    connection.add(
-                        Motion::line(from.tip, a.tip, a.axis, MoveKind::Link),
-                        checks,
-                        tag,
-                    );
+                    connection.add(lift, checks, tag);
                     connection.add([shift, down], checks, tag);
                     return Ok(Some(connection));
                 }
@@ -391,7 +388,9 @@ impl State {
             });
             if let Some(previous) = self.end {
                 let from = previous.pose();
-                let Some(from_top) = self.withdraw(checks, via, from, previous.cut_here)? else {
+                let Some((from_top, withdrawal)) =
+                    self.withdraw(checks, via, from, previous.cut_here)?
+                else {
                     continue;
                 };
                 if changes_axis && !checks.park(from_top)? {
@@ -407,11 +406,7 @@ impl State {
                 if !checks.exterior_transfer(&cross)? {
                     continue;
                 }
-                connection.add(
-                    Motion::line(from.tip, from_top.tip, from.axis, MoveKind::Retract),
-                    checks,
-                    tag,
-                );
+                connection.add(withdrawal, checks, tag);
                 let turned = ToolPose {
                     tip: from_top.tip,
                     axis: target.axis,
@@ -481,18 +476,15 @@ impl State {
         {
             return Ok(None);
         }
-        if !checks.release(from, a, previous.cut_here)? {
+        let Some(withdrawal) = checks.release(from, a, previous.cut_here, MoveKind::Retract)?
+        else {
             return Ok(None);
-        }
+        };
         let Some(approach) = entry::axial_approach(checks, b, to)? else {
             return Ok(None);
         };
         let mut connection = Connection::new(LinkKind::MinimumLift);
-        connection.add(
-            Motion::line(from.tip, a.tip, from.axis, MoveKind::Retract),
-            checks,
-            tag,
-        );
+        connection.add(withdrawal, checks, tag);
         connection.add(shift, checks, tag);
         connection.add(approach, checks, tag);
         connection.add(access.moves.iter().copied(), checks, tag);
@@ -506,14 +498,16 @@ impl State {
         surface: Clearance,
         from: ToolPose,
         cut_here: bool,
-    ) -> Result<Option<ToolPose>, PlanError> {
+    ) -> Result<Option<(ToolPose, Vec<Motion>)>, PlanError> {
         let Some(top) = exit(surface, from) else {
             return Ok(None);
         };
-        if !chord_outside(surface, top.tip, top.tip) || !checks.release(from, top, cut_here)? {
+        if !chord_outside(surface, top.tip, top.tip) {
             return Ok(None);
         }
-        Ok(Some(top))
+        Ok(checks
+            .release(from, top, cut_here, MoveKind::Retract)?
+            .map(|motions| (top, motions)))
     }
 
     pub(super) fn finish(
@@ -528,10 +522,12 @@ impl State {
         let from = previous.pose();
         let via = raise(surface, checks.options.retract_distance);
         stats::link_candidate();
-        if let Some(top) = self.withdraw(checks, via, from, previous.cut_here)? {
+        if let Some((_, withdrawal)) = self.withdraw(checks, via, from, previous.cut_here)? {
+            let tag = tag(previous.pass);
             self.spans.extend(
-                Motion::line(from.tip, top.tip, from.axis, MoveKind::Retract)
-                    .map(|m| motion_span(m, checks.job, &tag(previous.pass))),
+                withdrawal
+                    .into_iter()
+                    .map(|m| motion_span(m, checks.job, &tag)),
             );
             return Ok(());
         }

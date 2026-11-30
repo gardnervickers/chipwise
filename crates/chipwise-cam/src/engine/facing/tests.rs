@@ -2,16 +2,18 @@ use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 use chipwise_camcheck::{Case, Fixture, ToolDefinition, gate::standard_gates, posted::PostedCase};
 use chipwise_geom::{Point2, tolerance::ToleranceBudget};
-use chipwise_post::{WorkOffset, tcp};
+use chipwise_post::tcp;
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, Toolpath, ValidateOptions};
 use serde_json::json;
 
 use super::*;
 use crate::{
-    Job, Part as StepPart, Planner, Setup as JobSetup, analyse_step, chain, effective_tool_library,
-    engine::NextRegistry,
+    Job, Part as StepPart, Planned, Planner, Setup as JobSetup, SetupProgram, analyse_step, chain,
+    effective_tool_library, engine::NextRegistry,
 };
+
+mod stock;
 
 const SAMPLE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
 
@@ -185,117 +187,22 @@ fn production_facing_samples() {
             })
             .fold(f64::INFINITY, f64::min);
 
-        let geometry = &planned.plan["setups"][0];
-        let env = environment::ProgramGeometry::new(&part, &planned.job).unwrap();
-        let mut setup = environment::setup_mount(geometry).unwrap();
-        let fixture_meshes = environment::fixture_meshes(geometry, &[&path.op.0]).unwrap();
-        let fixtures: Vec<_> = fixture_meshes
-            .iter()
-            .map(|fixture| fixture.as_mesh())
-            .collect();
-        let scene =
-            chain::clearance_scene(&env.part, &fixtures, program.allowances[&path.op.0]).unwrap();
-        let library =
-            environment::import_library(&effective_tool_library(&planned.job).unwrap()).unwrap();
-        let definition = environment::tool_definition(&library, operation, &path.tool.0).unwrap();
-        let holder = library.holder_for(&definition);
-        let assembly = environment::assembly(&library, &definition).unwrap();
-        let radius = assembly.cutter().profile().max_radius();
+        let (posted, case, radius) = post_facing(&part, &planned, program);
         assert!(
             !first.is_empty() && min_air >= radius,
             "{sample}: row air distance {min_air}, radius {radius}"
         );
-        if let Some(gauge) = definition.assembly_gauge_length(holder) {
-            setup.gauge_lengths.insert(definition.id.clone(), gauge);
-        }
-        let number = definition.number.unwrap();
-        let cutting_tool = ToolDefinition {
-            definition: definition.clone(),
-            holder: holder.cloned(),
-            tool_number: number,
-        };
-        let lowered = chain::lower(
-            chain::LowerInput {
-                paths: &program.toolpaths,
-                machine: &env.machine,
-                setup: &setup,
-                tolerance: env.tolerance,
-                scene: &scene,
-                stock: &env.stock,
-                tools: &BTreeMap::from([(
-                    path.tool.0.clone(),
-                    chain::LowerTool {
-                        assembly: &assembly,
-                        axis_lever_mm: None,
-                    },
-                )]),
-            },
-            &Default::default(),
-        )
-        .unwrap();
-        drop(scene);
-        let options = tcp::Options::default();
-        let dialect = tcp::lookup("linuxcnc-tcp").unwrap();
-        let assignments = BTreeMap::from([(
-            path.tool.0.clone(),
-            tcp::ToolAssignment {
-                number,
-                length_register: number,
-                comment: Some(definition.name),
-            },
-        )]);
-        let names = BTreeMap::from([(operation.id.clone(), operation.name.clone())]);
-        let work_offset = serde_json::from_value::<WorkOffset>(json!(program.work_offset)).unwrap();
-        let post = || {
-            chain::post(
-                &lowered,
-                chain::PostInput {
-                    dialect: dialect.as_ref(),
-                    options: &options,
-                    assignments: &assignments,
-                    operation_names: &names,
-                    work_offset,
-                    header_comments: &[],
-                },
-            )
-            .unwrap()
-        };
-        let posted = post();
-        assert_eq!(posted.text, post().text);
-        assert!(posted.text.contains("M3"));
-        assert!(!posted.decoded_moves.is_empty());
-        assert_setup_sheet(&planned, sample, operation, number, &posted);
-        let posted_bytes = posted.text.len();
-        let posted = PostedCase::from_program(
-            lowered.machine,
-            setup,
-            lowered.lowered,
-            posted,
-            BTreeMap::from([(path.tool.0.clone(), assembly.reach())]),
-        )
-        .unwrap();
-
-        let mut case = Case::from_mesh(
+        assert!(posted.program.text.contains("M3"));
+        assert!(!posted.program.decoded_moves.is_empty());
+        assert_setup_sheet(
+            &planned,
             sample,
-            &filename,
-            env.part,
-            StockShape::Box {
-                min: stock.min,
-                max: stock.max,
-            },
+            operation,
+            case.tools[0].tool_number,
+            &posted.program,
         );
-        case.tolerance_mm = tolerance;
-        case.tools.push(cutting_tool);
-        case.fixtures
-            .extend(fixture_meshes.into_iter().map(|fixture| Fixture {
-                name: fixture.name,
-                mesh: fixture.mesh,
-            }));
-        case.operations.push(chipwise_camcheck::Operation {
-            path: path.clone(),
-            allowance_mm: 0.0,
-            target_faces: Vec::new(),
-        });
+        let posted_bytes = posted.program.text.len();
+
         const SPACING: f64 = 0.25;
         let replay = posted.replay(&case, SPACING).unwrap();
         let metrics = replay.measure(&case, SPACING).unwrap();
@@ -337,6 +244,162 @@ fn production_facing_samples() {
             save_workbench_job(Path::new(&output), sample, &part, &planned.job);
         }
     }
+}
+
+// Post the operation sequence as one setup, using the authored blank for
+// lowering and for independent NC replay.
+fn post_facing(
+    part: &StepPart,
+    planned: &Planned,
+    program: &SetupProgram,
+) -> (PostedCase, Case, f64) {
+    let env = environment::ProgramGeometry::new(part, &planned.job).unwrap();
+    let geometry = planned.plan["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["id"] == program.setup)
+        .unwrap();
+    let operations: Vec<_> = program
+        .toolpaths
+        .iter()
+        .map(|path| {
+            planned
+                .job
+                .operations
+                .iter()
+                .find(|op| op.id == path.op.0)
+                .unwrap()
+        })
+        .collect();
+    let ids: Vec<_> = operations.iter().map(|op| op.id.as_str()).collect();
+    let fixtures = environment::fixture_meshes(geometry, &ids).unwrap();
+    let stock = planned.job.stock.bounds(part.bbox).unwrap();
+    let mut case = Case::from_mesh(
+        "facing",
+        &planned.job.step.filename,
+        env.part,
+        StockShape::Box {
+            min: stock.min,
+            max: stock.max,
+        },
+    );
+    case.tolerance_mm = planned.job.finish_tolerance_mm;
+    case.fixtures = fixtures
+        .into_iter()
+        .map(|fixture| Fixture {
+            name: fixture.name,
+            mesh: fixture.mesh,
+        })
+        .collect();
+    case.operations = program
+        .toolpaths
+        .iter()
+        .map(|path| chipwise_camcheck::Operation {
+            path: path.clone(),
+            allowance_mm: program.allowances[&path.op.0],
+            target_faces: Vec::new(),
+        })
+        .collect();
+
+    let mut setup = environment::setup_mount(geometry).unwrap();
+    let library =
+        environment::import_library(&effective_tool_library(&planned.job).unwrap()).unwrap();
+    let path = &program.toolpaths[0];
+    let definition = environment::tool_definition(&library, operations[0], &path.tool.0).unwrap();
+    for (other_path, op) in program.toolpaths.iter().zip(&operations) {
+        // These facing fixtures use one tool assembly for the whole setup.
+        assert_eq!(path.tool, other_path.tool);
+        assert_eq!(
+            definition,
+            environment::tool_definition(&library, op, &path.tool.0).unwrap(),
+        );
+    }
+    let holder = library.holder_for(&definition);
+    let assembly = environment::assembly(&library, &definition).unwrap();
+    let radius = assembly.cutter().profile().max_radius();
+    if let Some(gauge) = definition.assembly_gauge_length(holder) {
+        setup.gauge_lengths.insert(definition.id.clone(), gauge);
+    }
+    let number = definition.number.unwrap();
+    case.tools.push(ToolDefinition {
+        definition: definition.clone(),
+        holder: holder.cloned(),
+        tool_number: number,
+    });
+
+    let fixtures: Vec<_> = case
+        .fixtures
+        .iter()
+        .map(|fixture| chain::FixtureMesh {
+            name: &fixture.name,
+            mesh: &fixture.mesh,
+            clearance_mm: 0.0,
+        })
+        .collect();
+    let allowance = program.allowances.values().copied().fold(0.0, f64::max);
+    let scene = chain::clearance_scene(&case.part, &fixtures, allowance).unwrap();
+    let lowered = chain::lower(
+        chain::LowerInput {
+            paths: &program.toolpaths,
+            machine: &env.machine,
+            setup: &setup,
+            tolerance: env.tolerance,
+            scene: &scene,
+            stock: &env.stock,
+            tools: &BTreeMap::from([(
+                path.tool.0.clone(),
+                chain::LowerTool {
+                    assembly: &assembly,
+                    axis_lever_mm: None,
+                },
+            )]),
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    drop(scene);
+
+    let options = tcp::Options::default();
+    let dialect = tcp::lookup("linuxcnc-tcp").unwrap();
+    let assignments = BTreeMap::from([(
+        path.tool.0.clone(),
+        tcp::ToolAssignment {
+            number,
+            length_register: number,
+            comment: Some(definition.name),
+        },
+    )]);
+    let names = operations
+        .iter()
+        .map(|op| (op.id.clone(), op.name.clone()))
+        .collect();
+    let work_offset = serde_json::from_value(json!(program.work_offset)).unwrap();
+    let post = || {
+        chain::post(
+            &lowered,
+            chain::PostInput {
+                dialect: dialect.as_ref(),
+                options: &options,
+                assignments: &assignments,
+                operation_names: &names,
+                work_offset,
+                header_comments: &[],
+            },
+        )
+        .unwrap()
+    };
+    let posted = post();
+    assert_eq!(posted.text, post().text);
+    let posted = PostedCase::from_program(
+        lowered.machine,
+        setup,
+        lowered.lowered,
+        posted,
+        BTreeMap::from([(path.tool.0.clone(), assembly.reach())]),
+    )
+    .unwrap();
+    (posted, case, radius)
 }
 
 fn cut_moves(path: &Toolpath) -> impl Iterator<Item = (Unit3, &chipwise_toolpath::Move)> {

@@ -1,0 +1,240 @@
+use chipwise_camcheck::ToolDefinition;
+use chipwise_camcore::{
+    chart::{Chart, CylinderChart, PlaneChart},
+    pattern::ChartPath,
+    pipeline::CancellationToken,
+};
+use chipwise_geom::{Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
+use chipwise_toolpath::{MoveKind, OpId};
+use chipwise_tools::{Geometry, Tool, ToolKind};
+
+use super::*;
+
+fn rectangle(x: f64) -> Boundary {
+    Boundary {
+        contour: Contour2::from_bulges(
+            &[
+                [x, 0.0, 0.0],
+                [x + 6.0, 0.0, 0.0],
+                [x + 6.0, 4.0, 0.0],
+                [x, 4.0, 0.0],
+            ],
+            true,
+            0.0,
+        )
+        .unwrap(),
+        side: Side::Outside,
+    }
+}
+
+fn profile(boundaries: Vec<Boundary>) -> Contour {
+    Contour {
+        boundaries,
+        top: 0.0,
+        floor: -1.0,
+        stepdown: 0.6,
+        radial_stock: 0.1,
+        direction: Direction::Climb,
+        finishing: None,
+        spring_pass: false,
+        tabs: None,
+        ordering: Ordering::ByLoop,
+        compensation: Compensation::Computer,
+    }
+}
+
+fn prepare(profile: &Contour) -> Result<PreparedContour, PlanError> {
+    prepare_on(
+        profile,
+        &PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap()),
+    )
+}
+
+fn prepare_on(profile: &Contour, chart: &dyn Chart) -> Result<PreparedContour, PlanError> {
+    let assembly = ToolDefinition {
+        definition: Tool {
+            id: "flat".into(),
+            kind: ToolKind::FlatEndmill,
+            geometry: Geometry {
+                diameter: Some(0.5),
+                flute_length: Some(2.0),
+                shank_diameter: Some(0.5),
+                ..Geometry::default()
+            },
+            stickout: Some(3.0),
+            ..Tool::default()
+        },
+        holder: None,
+        tool_number: 1,
+    }
+    .assembly()
+    .unwrap();
+    profile.prepare(&PatternCtx {
+        chart,
+        op: &OpId("profile".into()),
+        region: None,
+        stock: None,
+        cutter: assembly.cutter(),
+        tolerance: &ToleranceBudget::finishing(),
+        depth: profile.floor,
+        cancellation: &CancellationToken::default(),
+    })
+}
+
+fn chart_path(pass: &Pass) -> &ChartPath {
+    let Pass::Chart { path, .. } = pass else {
+        panic!("expected chart pass");
+    };
+    path
+}
+
+#[test]
+fn finishing_reserves_radial_stock_and_spring_repeats_the_final_pass() {
+    let mut profile = profile(vec![rectangle(0.0), rectangle(10.0)]);
+    profile.finishing = Some(Finishing {
+        count: 2,
+        stepover: 0.2,
+    });
+    profile.spring_pass = true;
+    for ordering in [Ordering::ByLoop, Ordering::ByDepth] {
+        profile.ordering = ordering;
+        let prepared = prepare(&profile).unwrap();
+        assert!(prepared.notes.is_empty());
+        assert_eq!(prepared.passes.len(), 10);
+        for (id, pass) in prepared.passes.iter().enumerate() {
+            assert_eq!(pass.info().id, id as u32);
+            let (boundary, level) = match ordering {
+                Ordering::ByLoop => (id / 5, id % 5),
+                Ordering::ByDepth => (id % 2, id / 2),
+            };
+            assert_eq!(pass.info().depth, if level == 0 { -0.5 } else { -1.0 });
+            let radial = [0.75, 0.75, 0.55, 0.35, 0.35][level];
+            let path = chart_path(pass);
+            let contour = Contour2::new(path.segments.clone(), true, 1e-8).unwrap();
+            assert!(!contour.is_ccw());
+            assert!((contour.bounds().min.x - (10.0 * boundary as f64 - radial)).abs() < 1e-9);
+        }
+        let (finish, spring) = match ordering {
+            Ordering::ByLoop => (3, 4),
+            Ordering::ByDepth => (6, 8),
+        };
+        assert_eq!(
+            chart_path(&prepared.passes[finish]),
+            chart_path(&prepared.passes[spring])
+        );
+    }
+}
+
+#[test]
+fn full_and_partial_collapse_have_a_location_or_a_note() {
+    let small = Region2::circle(Point2::new(10.0, 0.0), 0.1).unwrap();
+    let inside = Boundary {
+        contour: small.components()[0].outer.clone(),
+        side: Side::Inside,
+    };
+    let profile_with_collapse = profile(vec![inside.clone(), rectangle(0.0)]);
+    let prepared = prepare(&profile_with_collapse).unwrap();
+    assert_eq!(prepared.passes.len(), 2);
+    assert_eq!(prepared.notes.len(), 2);
+    assert!(
+        prepared
+            .notes
+            .iter()
+            .all(|note| note.boundary == 0 && note.chains == 0)
+    );
+    let error = prepare(&profile(vec![inside])).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::RegionEmpty);
+    assert_eq!(error.location.unwrap().z, -1.0);
+}
+
+#[test]
+fn rectangular_tabs_raise_only_levels_below_the_tab_top_and_skip_the_spring_pass() {
+    let mut profile = profile(vec![rectangle(0.0)]);
+    profile.tabs = Some(Tabs {
+        placement: TabPlacement::Positions(vec![Point2::new(3.0, 0.0)]),
+        shape: TabShape::Rectangle,
+        width: 0.8,
+        height: 0.3,
+        corner_clearance: 0.1,
+        on_finishing: false,
+    });
+    profile.spring_pass = true;
+    let prepared = prepare(&profile).unwrap();
+    let shallow = chart_path(&prepared.passes[0]);
+    let tabbed = chart_path(&prepared.passes[1]);
+    let spring = chart_path(&prepared.passes[2]);
+    assert!(shallow.depths.is_none());
+    assert!(spring.depths.is_none());
+    let depths = tabbed.depths.as_ref().unwrap();
+    let intents = tabbed.intent.as_ref().unwrap();
+    assert_eq!(
+        depths.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        -0.7
+    );
+    let ramps = tabbed
+        .segments
+        .iter()
+        .zip(intents)
+        .filter(|(_, intent)| intent.kind == Some(MoveKind::Ramp))
+        .map(|(segment, _)| segment.length())
+        .collect::<Vec<_>>();
+    assert_eq!(ramps.len(), 2);
+    assert!(ramps.iter().all(|length| *length < 0.001));
+}
+
+#[test]
+fn split_offset_retains_the_reachable_rings() {
+    let mut profile = profile(vec![Boundary {
+        contour: Contour2::from_bulges(
+            &[
+                [0.0, 0.0, 0.0],
+                [3.0, 0.0, 0.0],
+                [3.0, 1.25, 0.0],
+                [5.0, 1.25, 0.0],
+                [5.0, 0.0, 0.0],
+                [8.0, 0.0, 0.0],
+                [8.0, 3.0, 0.0],
+                [5.0, 3.0, 0.0],
+                [5.0, 1.75, 0.0],
+                [3.0, 1.75, 0.0],
+                [3.0, 3.0, 0.0],
+                [0.0, 3.0, 0.0],
+            ],
+            true,
+            0.0,
+        )
+        .unwrap(),
+        side: Side::Inside,
+    }]);
+    profile.stepdown = 1.0;
+    let prepared = prepare(&profile).unwrap();
+    assert_eq!(
+        prepared.notes,
+        [OffsetNote {
+            boundary: 0,
+            depth: -1.0,
+            chains: 2
+        }]
+    );
+    assert_eq!(prepared.passes.len(), 2);
+}
+
+#[test]
+fn cylinder_offsets_use_the_metric_of_each_radial_level() {
+    let boundary = Boundary {
+        contour: Contour2::from_bulges(&[[0.0, 1.0, 0.0], [4.0, 1.0, 0.0]], false, 0.0).unwrap(),
+        side: Side::Outside,
+    };
+    let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, 10.0, Unit3::Z).unwrap();
+    let mut profile = profile(vec![boundary]);
+    profile.floor = -2.0;
+    profile.stepdown = 1.0;
+    let prepared = prepare_on(&profile, &chart).unwrap();
+    for pass in prepared.passes {
+        let depth = pass.info().depth;
+        let segment = chart_path(&pass).segments[0];
+        let stretch = (10.0 + depth) / 10.0;
+        let distance = (1.0 - segment.from().y) * stretch;
+        assert!((distance - 0.35).abs() < 1e-10, "{depth} mm: {distance}");
+    }
+}

@@ -75,6 +75,70 @@ pub(crate) fn simulation_evidence(
         .then_some(json!({"setups": setups}))
 }
 
+#[cfg(test)]
+#[test]
+fn shallow_mold_parallel_has_clear_withdrawals() {
+    use std::time::Instant;
+
+    use chipwise_cam::{Planner, analyse_step, engine::NextRegistry};
+
+    let mold = include_bytes!("../../../../cam/samples/mold.step");
+    let part = analyse_step(mold).unwrap();
+    let mut draft = Draft::new("mold.step", "");
+    let mut planner = Planner::default();
+    let job = draft.prepare(&part).unwrap();
+    draft.engine = planner
+        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .unwrap()
+        .job;
+    let finish = draft
+        .engine
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == "parallel_finish")
+        .unwrap();
+    finish.overrides.insert("floor_z_mm".into(), json!(-1.25));
+    let id = finish.id.clone();
+    for operation in &mut draft.engine.operations {
+        operation.enabled = operation.id == id;
+    }
+    let job = draft.prepare(&part).unwrap();
+    let started = Instant::now();
+    let planned = planner.plan_preview(&part, job).unwrap();
+    eprintln!(
+        "Mold parallel preview {:.3} s",
+        started.elapsed().as_secs_f64()
+    );
+    assert!(planned.has_toolpaths(), "{:?}", planned.operation_outcomes);
+    let finish = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    let calculated = finish.calculated.as_ref().unwrap();
+    assert_eq!(calculated["tool"], "bull6r1"); // T10 in the default library
+    assert_eq!(calculated["stepover_mm"], 0.72);
+    assert_eq!(calculated["params"]["floor_z_mm"]["value"], -1.25);
+
+    let evidence =
+        simulation_evidence(&part, &planned, &draft, &Simulations::default(), 0, |_| {}).unwrap();
+    let setups = evidence["setups"].as_array().unwrap();
+    assert_eq!(setups.len(), 1);
+    let blockers: Vec<_> = setups[0]["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| {
+            matches!(
+                problem["kind"].as_str(),
+                Some("rapid_into_stock" | "collision" | "limit")
+            )
+        })
+        .collect();
+    assert!(blockers.is_empty(), "{blockers:#?}");
+}
+
 pub(crate) fn empty_verification(rev: u64, current: bool, pct: u8) -> Value {
     json!({
         "rev":rev, "current":current, "pct":pct, "problems":[], "problemGroups":[],

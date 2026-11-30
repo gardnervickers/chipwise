@@ -15,6 +15,15 @@ const CUBES: [[usize; 4]; 6] = [
 ];
 
 pub(super) fn contour(grid: Grid, classes: &[u8], canceled: &AtomicBool) -> Option<StockMesh> {
+    contour_bounded(grid, classes, canceled, usize::MAX)
+}
+
+pub(super) fn contour_bounded(
+    grid: Grid,
+    classes: &[u8],
+    canceled: &AtomicBool,
+    max_triangles: usize,
+) -> Option<StockMesh> {
     let mut mesh = Mesh::default();
     let dims = grid.dims.map(|dimension| dimension + 2);
     let id = |[x, y, z]: [usize; 3]| x + dims[0] * (y + dims[1] * z);
@@ -92,6 +101,9 @@ pub(super) fn contour(grid: Grid, classes: &[u8], canceled: &AtomicBool) -> Opti
                             mesh.triangle([a, b, c], normal);
                         }
                     }
+                }
+                if mesh.triangles.len() > max_triangles {
+                    return None;
                 }
             }
         }

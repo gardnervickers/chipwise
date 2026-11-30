@@ -75,6 +75,7 @@ pub struct CommitRecord {
 #[derive(Clone)]
 pub struct DexelStock {
     state: Arc<State>,
+    cache: Arc<Cache>,
     history: Option<Arc<History>>,
     time: f64,
     spindle: Option<f64>,
@@ -85,7 +86,6 @@ struct State {
     bounds: Aabb3,
     settings: Settings,
     sim: PlanningStock,
-    cache: Cache,
 }
 
 struct History {
@@ -103,6 +103,20 @@ impl Drop for History {
     }
 }
 
+fn timed<T>(stage: &str, work: impl FnOnce() -> T) -> T {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let enabled = *ENABLED.get_or_init(|| std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some());
+    let start = enabled.then(std::time::Instant::now);
+    let result = work();
+    if let Some(start) = start {
+        eprintln!(
+            "chipwise-stockview timing: {stage} {:.3} ms",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    result
+}
+
 impl DexelStock {
     pub fn new(blank: StockBlank, settings: Settings) -> Result<Self> {
         let analytic = AnalyticStock::new(blank, 0.01)?;
@@ -117,9 +131,11 @@ impl DexelStock {
             settings.finish_tolerance,
             "Finish tolerance must be finite and nonnegative",
         )?;
-        let sim = planning::sweep(&[], shape(blank.blank()), &BTreeMap::new(), settings, None)
-            .map_err(StockError::Simulation)?
-            .stock;
+        let sim = timed("blank", || {
+            planning::sweep(&[], shape(blank.blank()), &BTreeMap::new(), settings, None)
+        })
+        .map_err(StockError::Simulation)?
+        .stock;
         let grid = sim.sampling_grid();
         Ok(Self {
             state: Arc::new(State {
@@ -130,8 +146,8 @@ impl DexelStock {
                 },
                 settings,
                 sim,
-                cache: Cache::default(),
             }),
+            cache: Arc::default(),
             history: None,
             time: 0.0,
             spindle: None,
@@ -160,6 +176,20 @@ impl DexelStock {
     }
     pub fn remaining_mm3(&self) -> f64 {
         self.state.sim.remaining_mm3()
+    }
+
+    /// Approximate resident size of the dexel grids and replay history,
+    /// excluding derived query views.
+    pub fn estimated_bytes(&self) -> usize {
+        self.state.sim.estimated_bytes()
+    }
+
+    /// Share the stock and history with a fresh cache for derived queries.
+    pub fn fresh_query_view(&self) -> Self {
+        Self {
+            cache: Arc::default(),
+            ..self.clone()
+        }
     }
 
     /// Historical occupancy including initial material and all accepted commits.
@@ -242,29 +272,40 @@ impl DexelStock {
         let profile = assembly.profile();
         let (low, high) = profile.z_range();
         let lever = low.abs().max(high.abs()).hypot(profile.max_radius());
-        let replay = lower(path, options, self.time, self.spindle, op, lever)?;
+        let replay = timed("lowering", || {
+            lower(path, options, self.time, self.spindle, op, lever)
+        })?;
         let mut removed_mm3 = 0.0;
         let mut collisions = Vec::new();
         let mut profile_bound_mm = 0.0;
         let state = if replay.moves.is_empty() {
             self.state.clone()
         } else {
-            let (slabs, bound) = slabs(
-                assembly,
-                replay_share(path, options, ToleranceStage::Tessellation),
-            )
+            let (slabs, bound) = timed("profile preparation", || {
+                slabs(
+                    assembly,
+                    replay_share(path, options, ToleranceStage::Tessellation),
+                    |height, radius| {
+                        replay.moves.iter().all(|motion| {
+                            self.excludes_box(shoulder_bounds(&motion.pose, height, radius))
+                        })
+                    },
+                )
+            })
             .map_err(|detail| StockError::UnsupportedProfile {
                 tool: path.tool.clone(),
                 detail,
             })?;
             profile_bound_mm = bound;
-            let result = planning::sweep(
-                &replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>(),
-                shape(self.state.blank),
-                &BTreeMap::from([(1, slabs)]),
-                self.state.settings,
-                Some(&self.state.sim),
-            )
+            let result = timed("sweep", || {
+                planning::sweep(
+                    &replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>(),
+                    shape(self.state.blank),
+                    &BTreeMap::from([(1, slabs)]),
+                    self.state.settings,
+                    Some(&self.state.sim),
+                )
+            })
             .map_err(StockError::Simulation)?;
             removed_mm3 = result.removed_mm3;
             collisions = result.collisions;
@@ -273,7 +314,6 @@ impl DexelStock {
                 bounds: self.state.bounds,
                 settings: self.state.settings,
                 sim: result.stock,
-                cache: Cache::default(),
             })
         };
         let history = Some(Arc::new(History {
@@ -290,6 +330,11 @@ impl DexelStock {
             },
         }));
         let next = Self {
+            cache: if Arc::ptr_eq(&state, &self.state) {
+                self.cache.clone()
+            } else {
+                Arc::default()
+            },
             state,
             history,
             time: replay.time,
@@ -372,22 +417,24 @@ impl Model for DexelStock {
     }
 
     fn cache(&self) -> &Cache {
-        &self.state.cache
+        &self.cache
     }
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {
-        let (vertices, triangles, _) = self.state.sim.mesh();
-        if triangles.is_empty() {
-            return Ok(None);
-        }
-        crate::clearance::mesh(
-            vertices
-                .into_iter()
-                .map(|v| Point3::from_array(v.map(f64::from)))
-                .collect(),
-            triangles,
-        )
-        .map(Some)
+        timed("boundary mesh", || {
+            let (vertices, triangles, _) = self.state.sim.mesh().map_err(StockError::Simulation)?;
+            if triangles.is_empty() {
+                return Ok(None);
+            }
+            crate::clearance::mesh(
+                vertices
+                    .into_iter()
+                    .map(|v| Point3::from_array(v.map(f64::from)))
+                    .collect(),
+                triangles,
+            )
+            .map(Some)
+        })
     }
 
     fn commit(
@@ -663,6 +710,7 @@ impl Lowering {
 fn slabs(
     assembly: &Assembly,
     tolerance: f64,
+    shoulder_clear: impl Fn(f64, f64) -> bool,
 ) -> std::result::Result<(Vec<ProfileSlab>, f64), String> {
     let mut slabs = Vec::new();
     let mut bound: f64 = 0.0;
@@ -679,8 +727,10 @@ fn slabs(
         } else {
             segments[..i].iter().rev().find(|s| s.start().z < s.end().z)
         };
-        if side.is_none_or(|s| s.role() != disc.role()) {
-            return Err("Simulator slabs cannot assign different roles to a radial face and its supporting side".into());
+        if side.is_none_or(|s| s.role() != disc.role())
+            && !shoulder_clear(start.z, start.r.max(end.r))
+        {
+            return Err("A tool shoulder may touch stock and the simulator cannot distinguish its cutting role from the adjacent side".into());
         }
     }
     for ((band, segment), kind) in assembly
@@ -789,6 +839,27 @@ fn slabs(
         return Err("Assembly has no volumetric cutting layer".into());
     }
     Ok((slabs, bound))
+}
+
+// A radial face with a different role from its supporting slab can be
+// omitted only when it cannot touch incoming stock during any replay move.
+fn shoulder_bounds(movement: &PoseMove, height: f64, radius: f64) -> Aabb3 {
+    let from = Point3::from_array(movement.from.tip);
+    let to = Point3::from_array(movement.to.tip);
+    let (offset, extent) = if movement.from.axis == movement.to.axis {
+        let axis = Point3::from_array(movement.from.axis);
+        (
+            axis * height,
+            (Point3::ONE - axis * axis).max(Point3::ZERO).sqrt() * radius,
+        )
+    } else {
+        (Point3::ZERO, Point3::splat(height.hypot(radius)))
+    };
+    let pad = Point3::splat(1e-9);
+    Aabb3 {
+        min: from.min(to) + offset - extent - pad,
+        max: from.max(to) + offset + extent + pad,
+    }
 }
 
 #[cfg(test)]
