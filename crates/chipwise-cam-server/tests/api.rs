@@ -1091,13 +1091,20 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     const MESSAGE: &str = chipwise_cam::NO_TOOLPATHS;
     let job = Job::cube().await;
     let mut snapshot = job.plan(1).await;
-    // Facing has a strategy; disable it to leave only unavailable operations.
-    let facings: Vec<String> = ops(&snapshot)
-        .filter(|op| op["kind"] == "facing")
+    let registered = get("/api/next/kinds").await;
+    let registered = registered.as_array().unwrap();
+    let planned: Vec<_> = ops(&snapshot)
+        .filter(|op| {
+            let kind = match op["kind"].as_str() {
+                Some("contour") => json!("outside_profile"),
+                _ => op["kind"].clone(),
+            };
+            registered.contains(&kind)
+        })
         .map(|op| op["id"].as_str().unwrap().to_owned())
         .collect();
-    assert!(!facings.is_empty());
-    for id in facings {
+    assert!(!planned.is_empty());
+    for id in planned {
         let edit = job
             .edit(
                 "PATCH",
@@ -1206,13 +1213,13 @@ fn cli_post_refuses_operations_without_a_strategy() {
 #[tokio::test]
 async fn old_job_engine_fields_are_ignored_on_restore() {
     let job = Job::cube().await;
-    job.plan(1).await;
+    let baseline = job.plan(1).await;
     let mut saved = get(&job.path("/file")).await;
     saved["engine"]["engine"] = json!("next");
     saved["engine"]["operations"][0]["engine"] = json!("old");
     let restored = job.edit("PUT", "/file", saved, 1).await;
     let snapshot = job.plan(rev(&restored)).await;
-    assert_eq!(snapshot["programEmpty"], false);
+    assert_eq!(snapshot["programEmpty"], baseline["programEmpty"]);
     let saved_again = get(&job.path("/file")).await;
     assert!(saved_again["engine"].get("engine").is_none());
     assert!(

@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
+mod contour;
 pub mod environment;
 mod facing;
 mod next_surface;
@@ -142,6 +143,7 @@ impl NextRegistry {
         REGISTRY.get_or_init(|| {
             let mut registry = Self::default();
             registry.register("facing", facing::Planner);
+            registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
             // The production registry is versioned by the server build.
