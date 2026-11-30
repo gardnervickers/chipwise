@@ -1,0 +1,2345 @@
+{
+  "cases": [
+    {
+      "delta_mm": -2.0,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 96.0,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 44.0,
+        "probes": [
+          [[10.0, 5.0], 3.0],
+          [[3.0, 2.3000000000000003], 0.30000000000000027],
+          [[16.599999999999998, 2.9], 0.8999999999999999],
+          [[8.2, 8.6], -0.5999999999999996],
+          [[12.8, 5.8], 2.2],
+          [[-1.4000000000000001, 6.5], -3.4000000000000004],
+          [[15.2, 11.5], -3.5],
+          [[2.0, 2.0], 0.0],
+          [[10.0, 2.0], 0.0],
+          [[18.0, 8.0], 0.0],
+          [[10.0, 8.0], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "rectangle",
+      "name": "rectangle_erosion",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": 2.0,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 332.56637061435913,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 72.56637061435919,
+        "probes": [
+          [[10.0, 5.0], 7.0],
+          [[3.0, 2.3000000000000003], 4.300000000000001],
+          [[16.599999999999998, 2.9], 4.9],
+          [[8.2, 8.6], 3.4000000000000004],
+          [[12.8, 5.8], 6.2],
+          [[-1.4000000000000001, 6.5], 0.5999999999999996],
+          [[15.2, 11.5], 0.5],
+          [[0.0, -2.0], -0.0],
+          [[10.0, -2.0], 0.0],
+          [[20.0, 12.0], -0.0],
+          [[10.0, 12.0], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "rectangle",
+      "name": "rectangle_round_expansion",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -2.0,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 0.0,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 0,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": -0.0,
+        "probes": [
+          [[1.0, 1.0], null],
+          [[0.3, 0.46], null],
+          [[1.66, 0.58], null],
+          [[0.82, 1.72], null],
+          [[1.28, 1.16], null],
+          [[-0.14, 1.3], null],
+          [[1.52, 2.3], null]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "small_rectangle",
+      "name": "rectangle_vanishes",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -3.0,
+      "expected": {
+        "arc_segments": 2,
+        "area_mm2": 153.93804002589985,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 43.982297150257104,
+        "probes": [
+          [[0.0, 0.0], 7.0],
+          [[-7.0, 0.0], -0.0],
+          [[6.599999999999998, 0.0], 0.40000000000000213],
+          [[-1.8000000000000007, 0.0], 5.2],
+          [[2.8000000000000007, 0.0], 4.199999999999998],
+          [[-11.4, 0.0], -4.400000000000001],
+          [[5.199999999999999, 0.0], 1.8000000000000007],
+          [[-7.0, 0.0], -0.0],
+          [[0.0, -6.999999999999999], -0.0],
+          [[7.0, 0.0], -0.0],
+          [[0.0, 6.999999999999999], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "circle",
+      "name": "circle_radius",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -1.0,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 204.2035224833365,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 1,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 81.68140899333461,
+        "probes": [
+          [[0.0, 0.0], -4.0],
+          [[-7.0, 0.0], 2.0],
+          [[6.599999999999998, 0.0], 2.400000000000002],
+          [[-1.8000000000000007, 0.0], -2.1999999999999993],
+          [[2.8000000000000007, 0.0], -1.1999999999999993],
+          [[-11.4, 0.0], -2.3999999999999986],
+          [[5.199999999999999, 0.0], 1.1999999999999993],
+          [[-9.0, 0.0], -0.0],
+          [[0.0, -8.999999999999998], -0.0],
+          [[9.0, 0.0], -0.0],
+          [[0.0, 8.999999999999998], -0.0],
+          [[4.0, 0.0], 0.0],
+          [[0.0, -3.9999999999999996], 0.0],
+          [[-4.0, 0.0], 0.0],
+          [[0.0, 3.9999999999999996], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "annulus",
+      "name": "annulus_erosion",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": 4.0,
+      "expected": {
+        "arc_segments": 2,
+        "area_mm2": 615.7521601035994,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 87.96459430051421,
+        "probes": [
+          [[0.0, 0.0], 14.0],
+          [[-7.0, 0.0], 7.0],
+          [[6.599999999999998, 0.0], 7.400000000000002],
+          [[-1.8000000000000007, 0.0], 12.200000000000001],
+          [[2.8000000000000007, 0.0], 11.199999999999998],
+          [[-11.4, 0.0], 2.599999999999998],
+          [[5.199999999999999, 0.0], 8.8],
+          [[-14.0, 0.0], -0.0],
+          [[0.0, -13.999999999999998], -0.0],
+          [[14.0, 0.0], -0.0],
+          [[0.0, 13.999999999999998], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "annulus",
+      "name": "annulus_hole_vanishes",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -3.6,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 0.0,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 0,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": -0.0,
+        "probes": [
+          [[0.0, 0.0], null],
+          [[-7.0, 0.0], null],
+          [[6.599999999999998, 0.0], null],
+          [[-1.8000000000000007, 0.0], null],
+          [[2.8000000000000007, 0.0], null],
+          [[-11.4, 0.0], null],
+          [[5.199999999999999, 0.0], null]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "annulus",
+      "name": "annulus_vanishes",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -3.0,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 3327.725666117692,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 1,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 354.84955592153875,
+        "probes": [
+          [[40.0, 30.0], -13.0],
+          [[12.0, 13.8], 9.0],
+          [[66.39999999999999, 17.4], 10.600000000000009],
+          [[32.8, 51.6], 5.399999999999999],
+          [[51.2, 34.8], -1.7999999999999972],
+          [[-5.6000000000000005, 39.0], -8.600000000000001],
+          [[60.8, 69.0], -12.0],
+          [[3.0, 3.0], -0.0],
+          [[40.0, 3.0], 0.0],
+          [[77.0, 57.0], -0.0],
+          [[40.0, 57.0], -0.0],
+          [[30.0, 43.0], 0.0],
+          [[40.0, 43.0], 0.0],
+          [[50.0, 17.0], 0.0],
+          [[40.0, 17.0], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "rectangle_island",
+      "name": "offset_around_island",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -1.9,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 532.738850520541,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 173.53805208364122,
+        "probes": [
+          [[30.0, 10.0], 0.09999999999999964],
+          [[9.0, 4.6000000000000005], 2.700000000000002],
+          [[49.8, 5.8], 3.8999999999999995],
+          [[24.599999999999998, 17.2], -6.4999999999999964],
+          [[38.4, 11.6], -1.5],
+          [[-4.2, 13.0], -6.100000000000001],
+          [[45.6, 23.0], -4.899999999999999],
+          [[1.8999999999999986, 1.8999999999999986], 0.0],
+          [[10.0, 1.8999999999999995], -0.0],
+          [[58.1, 18.1], -0.0],
+          [[50.0, 18.1], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "narrow_channel",
+      "name": "channel_still_connected",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -1.9999,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 515.4508860712864,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 172.5673422958285,
+        "probes": [
+          [[30.0, 10.0], 9.999999999976694e-05],
+          [[9.0, 4.6000000000000005], 2.6001000000000003],
+          [[49.8, 5.8], 3.8000999999999996],
+          [[24.599999999999998, 17.2], -6.599899999999998],
+          [[38.4, 11.6], -1.5998999999999999],
+          [[-4.2, 13.0], -6.199900000000003],
+          [[45.6, 23.0], -4.9999],
+          [[1.9999000000000002, 1.9999000000000002], -0.0],
+          [[10.0, 1.9999000000000002], 0.0],
+          [[58.0001, 18.0001], -0.0],
+          [[50.0, 18.0001], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "narrow_channel",
+      "name": "channel_just_connected",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -2.0001,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 515.42037813059,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 2,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 132.4853965995859,
+        "probes": [
+          [[30.0, 10.0], -10.020000249998503],
+          [[9.0, 4.6000000000000005], 2.5999000000000008],
+          [[49.8, 5.8], 3.7999],
+          [[24.599999999999998, 17.2], -6.600099999999998],
+          [[38.4, 11.6], -2.276927932543148],
+          [[-4.2, 13.0], -6.200100000000003],
+          [[45.6, 23.0], -5.0001],
+          [[40.0200002499985, 10.0], -0.0],
+          [[41.42133783985758, 9.40719535068483], 0.0],
+          [[57.9999, 2.0000999999999998], -0.0],
+          [[57.9999, 10.0], -0.0],
+          [[19.979999750001497, 10.0], 0.0],
+          [[18.57866216014242, 10.592804649315172], 4.440892098500626e-16],
+          [[2.0000999999999998, 17.9999], -0.0],
+          [[2.0000999999999998, 10.0], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "narrow_channel",
+      "name": "channel_just_separated",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -2.1,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 502.39715642521685,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 2,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 128.99199417124746,
+        "probes": [
+          [[30.0, 10.0], -10.640312423743282],
+          [[9.0, 4.6000000000000005], 2.5],
+          [[49.8, 5.8], 3.7],
+          [[24.599999999999998, 17.2], -6.699999999999999],
+          [[38.4, 11.6], -2.752998321099834],
+          [[-4.2, 13.0], -6.300000000000004],
+          [[45.6, 23.0], -5.100000000000001],
+          [[40.64031242374328, 10.0], -4.440892098500626e-16],
+          [[41.69626885985991, 9.23801129036433], 0.0],
+          [[57.9, 2.0999999999999996], -0.0],
+          [[57.9, 10.0], -8.881784197001252e-16],
+          [[19.359687576256714, 10.0], -0.0],
+          [[18.303731140140084, 10.761988709635672], 2.220446049250313e-15],
+          [[2.1000000000000014, 17.9], -0.0],
+          [[2.1000000000000014, 10.0], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "narrow_channel",
+      "name": "channel_separated",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -11.0,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 0.0,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 0,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": -0.0,
+        "probes": [
+          [[30.0, 10.0], null],
+          [[9.0, 4.6000000000000005], null],
+          [[49.8, 5.8], null],
+          [[24.599999999999998, 17.2], null],
+          [[38.4, 11.6], null],
+          [[-4.2, 13.0], null],
+          [[45.6, 23.0], null]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "narrow_channel",
+      "name": "channel_vanishes",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": 1.1,
+      "expected": {
+        "arc_segments": 8,
+        "area_mm2": 293.47929616859204,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 71.93232914472883,
+        "probes": [
+          [[11.0, 5.0], 5.458257569495585],
+          [[3.3, 2.3000000000000003], 3.4],
+          [[18.259999999999998, 2.9], 3.9999999999999996],
+          [[9.02, 8.6], 2.5],
+          [[14.08, 5.8], 5.3],
+          [[-1.54, 6.5], -0.4399999999999995],
+          [[16.72, 11.5], -0.40000000000000036],
+          [[11.0, 10.458257569495585], -2.220446049250313e-16],
+          [[10.594102968160763, 10.925765447196303], -1.1102230246251565e-16],
+          [[11.0, -0.4582575694955846], 2.220446049250313e-16],
+          [[11.405897031839237, -0.9257654471963033], -1.1102230246251565e-16]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "two_rectangles",
+      "name": "component_merge",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -1.1,
+      "expected": {
+        "arc_segments": 8,
+        "area_mm2": 412.96070383140795,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 1,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 127.13232914472883,
+        "probes": [
+          [[15.0, 10.0], -1.1000000000000014],
+          [[4.5, 4.6000000000000005], 2.36554469023269],
+          [[24.9, 5.8], 4.000000000000002],
+          [[12.299999999999999, 17.2], 1.6999999999999993],
+          [[19.2, 11.6], 3.099999999999998],
+          [[-2.1, 13.0], -3.1999999999999993],
+          [[22.8, 23.0], -4.100000000000001],
+          [[1.0999999999999996, 1.1000000000000014], -0.0],
+          [[15.0, 1.1000000000000005], 0.0],
+          [[28.9, 18.9], -0.0],
+          [[14.999999999999998, 18.9], -0.0],
+          [[11.0, 6.541742430504416], -0.0],
+          [[10.594102968160763, 6.074234552803697], 0.0],
+          [[11.0, 13.458257569495583], 0.0],
+          [[11.405897031839237, 13.925765447196301], -9.930136612989092e-16]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "double_hole",
+      "name": "hole_merge",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -3.0,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 3327.725666117692,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 1,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 354.84955592153875,
+        "probes": [
+          [[900040.0, -899970.0], -13.0],
+          [[900012.0, -899986.2], 9.0],
+          [[900066.4, -899982.6], 10.599999999976717],
+          [[900032.8, -899948.4], 5.400000000023283],
+          [[900051.2, -899965.2], -1.8000000000465661],
+          [[899994.4, -899961.0], -8.599999999976717],
+          [[900060.8, -899931.0], -12.0],
+          [[900003.0, -899997.0], -0.0],
+          [[900040.0, -899997.0], 0.0],
+          [[900077.0, -899943.0], -0.0],
+          [[900040.0, -899943.0], -0.0],
+          [[900030.0, -899957.0], 0.0],
+          [[900040.0, -899957.0], 0.0],
+          [[900050.0, -899983.0], 0.0],
+          [[900040.0, -899983.0], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "translated_island",
+      "name": "island_at_large_origin",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": 0.0,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 4400.0,
+        "backend": "identity",
+        "boundary_error_mm": 0.0,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 0.0,
+        "holes": 1,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 360.0,
+        "probes": [
+          [[900040.0, -899970.0], -10.0],
+          [[900012.0, -899986.2], 12.0],
+          [[900066.4, -899982.6], 13.599999999976717],
+          [[900032.8, -899948.4], 8.400000000023283],
+          [[900051.2, -899965.2], 1.1999999999534339],
+          [[899994.4, -899961.0], -5.599999999976717],
+          [[900060.8, -899931.0], -9.0],
+          [[900000.0, -900000.0], 0.0],
+          [[900040.0, -900000.0], 0.0],
+          [[900080.0, -899940.0], 0.0],
+          [[900040.0, -899940.0], 0.0],
+          [[900030.0, -899960.0], 0.0],
+          [[900040.0, -899960.0], 0.0],
+          [[900050.0, -899980.0], 0.0],
+          [[900040.0, -899980.0], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "translated_island",
+      "name": "zero_offset_at_large_origin",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": -2.1,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 502.3971564252172,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 2,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 128.99199417124754,
+        "probes": [
+          [[115.65907004854468, 7.473505877750135], -10.640312423743273],
+          [[95.3511183527046, -7.3621872962349375], 2.876061030586272],
+          [[134.8065673617653, -4.065366590904922], -14.571464675136708],
+          [[110.43702532675724, 27.25443010973023], -10.681935706030352],
+          [[123.7822507268807, 11.869266818190155], -2.715344385724954],
+          [[82.58612014389084, 15.71555764107518], -20.316246668124908],
+          [[130.7449770225973, 43.18906351882531], -11.215065982291607],
+          [[123.58085883514664, 14.577132479376434], 0.0],
+          [[124.87574065571529, 14.714798231650668], 1.7763568394002505e-15],
+          [[141.7049741782606, 20.218343188035682], -0.0],
+          [[136.43081981906886, 26.09994975388303], 0.0],
+          [[107.73728126194271, 0.3698792761238323], -0.0],
+          [[106.44239944137406, 0.23221352384959848], 1.7763568394002505e-15],
+          [[89.61316591882874, -5.2713314325354155], -0.0],
+          [[94.8873202780205, -11.152937998382765], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "rotated_channel",
+      "name": "rotated_channel_separated",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": 1.0,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 0.0,
+        "backend": "identity",
+        "boundary_error_mm": 0.0,
+        "chord_error_mm": 0.0,
+        "components": 0,
+        "construction_error_mm": 0.0,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": -0.0,
+        "probes": [
+          [[0.5, 0.5], null],
+          [[0.15, 0.23], null],
+          [[0.83, 0.29], null],
+          [[0.41, 0.86], null],
+          [[0.64, 0.58], null],
+          [[-0.07, 0.65], null],
+          [[0.76, 1.15], null]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "empty",
+      "name": "expand_empty",
+      "operation": "offset",
+      "right": null
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 150.0,
+        "backend": "clipper2_rust_1.2.0_linear",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 50.0,
+        "probes": [
+          [[7.5, 5.0], 5.0],
+          [[2.25, 2.3000000000000003], 2.25],
+          [[12.45, 2.9], 2.5500000000000007],
+          [[6.1499999999999995, 8.6], 1.4000000000000004],
+          [[9.6, 5.8], 4.2],
+          [[-1.05, 6.5], -1.05],
+          [[11.4, 11.5], -1.5],
+          [[10.0, 0.0], 0.0],
+          [[12.5, 0.0], 0.0],
+          [[5.0, 10.0], 0.0],
+          [[2.5, 10.0], 0.0]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "boolean_left",
+      "name": "rectangles_union",
+      "operation": "union",
+      "right": "boolean_right"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 98.0,
+        "backend": "clipper2_rust_1.2.0_linear",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 1,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 46.0,
+        "probes": [
+          [[5.0, 5.0], 0.0],
+          [[1.5, 2.3000000000000003], 1.5],
+          [[8.299999999999999, 2.9], 1.700000000000001],
+          [[4.1, 8.6], 1.4000000000000004],
+          [[6.4, 5.8], 0.40000000000000036],
+          [[-0.7000000000000001, 6.5], -0.7000000000000001],
+          [[7.6, 11.5], -1.5],
+          [[5.0, 0.0], 0.0],
+          [[7.5, 0.0], 0.0],
+          [[5.0, 10.0], 0.0],
+          [[2.5, 10.0], 0.0],
+          [[5.0, 6.0], 0.0],
+          [[5.5, 6.0], 0.0],
+          [[6.0, 4.0], 0.0],
+          [[5.5, 4.0], 0.0]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "square_hole",
+      "name": "square_with_hole_union",
+      "operation": "union",
+      "right": "half_square"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 522.8369350084284,
+        "backend": "clipper2_rust_1.2.0_chorded",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 1.25e-06,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 107.24688676354785,
+        "probes": [
+          [[0.0, 0.0], 9.999998705845165],
+          [[-7.0, -10.799999999999999], -2.0],
+          [[6.599999999999998, -8.4], -0.6826964785523757],
+          [[-1.8000000000000007, 14.399999999999999], 3.1999999999999993],
+          [[2.8000000000000007, 3.1999999999999993], 5.74794080319749],
+          [[-11.4, 6.0], -2.882547580400502],
+          [[5.199999999999999, 26.0], -6.003332407921453],
+          [[5.0, -8.660252734375002], 0.0],
+          [[5.001443046875, -8.659419921875001], 2.2200108434236469e-16],
+          [[-5.0, 8.660252734375002], 0.0],
+          [[-5.001443046875, 8.659419921875001], 2.2200108434236469e-16]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "round_and_strip",
+      "name": "annulus_and_strip_union",
+      "operation": "union",
+      "right": "strip"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 100.0,
+        "backend": "set_identity",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 40.0,
+        "probes": [
+          [[5.0, 5.0], 5.0],
+          [[1.5, 2.3000000000000003], 1.5],
+          [[8.299999999999999, 2.9], 1.700000000000001],
+          [[4.1, 8.6], 1.4000000000000004],
+          [[6.4, 5.8], 3.5999999999999996],
+          [[-0.7000000000000001, 6.5], -0.7000000000000001],
+          [[7.6, 11.5], -1.5],
+          [[0.0, 0.0], 0.0],
+          [[5.0, 0.0], 0.0],
+          [[10.0, 10.0], 0.0],
+          [[5.0, 10.0], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "empty",
+      "name": "empty_left_union",
+      "operation": "union",
+      "right": "boolean_left"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 100.0,
+        "backend": "set_identity",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 40.0,
+        "probes": [
+          [[5.0, 5.0], 5.0],
+          [[1.5, 2.3000000000000003], 1.5],
+          [[8.299999999999999, 2.9], 1.700000000000001],
+          [[4.1, 8.6], 1.4000000000000004],
+          [[6.4, 5.8], 3.5999999999999996],
+          [[-0.7000000000000001, 6.5], -0.7000000000000001],
+          [[7.6, 11.5], -1.5],
+          [[0.0, 0.0], 0.0],
+          [[5.0, 0.0], 0.0],
+          [[10.0, 10.0], 0.0],
+          [[5.0, 10.0], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "boolean_left",
+      "name": "empty_right_union",
+      "operation": "union",
+      "right": "empty"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 50.0,
+        "backend": "clipper2_rust_1.2.0_linear",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 30.0,
+        "probes": [
+          [[7.5, 5.0], 2.5],
+          [[2.25, 2.3000000000000003], -2.75],
+          [[12.45, 2.9], -2.4499999999999993],
+          [[6.1499999999999995, 8.6], 1.1499999999999995],
+          [[9.6, 5.8], 0.40000000000000036],
+          [[-1.05, 6.5], -6.05],
+          [[11.4, 11.5], -2.0518284528683193],
+          [[10.0, 10.0], 0.0],
+          [[7.5, 10.0], 0.0],
+          [[5.0, 0.0], 0.0],
+          [[7.5, 0.0], 0.0]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "boolean_left",
+      "name": "rectangles_intersection",
+      "operation": "intersection",
+      "right": "boolean_right"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 48.0,
+        "backend": "clipper2_rust_1.2.0_linear",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 32.0,
+        "probes": [
+          [[5.0, 5.0], -1.0],
+          [[1.5, 2.3000000000000003], 1.5],
+          [[8.299999999999999, 2.9], -3.299999999999999],
+          [[4.1, 8.6], 0.9000000000000004],
+          [[6.4, 5.8], -1.4142135623730956],
+          [[-0.7000000000000001, 6.5], -0.7000000000000001],
+          [[7.6, 11.5], -3.0016662039607267],
+          [[5.0, 4.0], 0.0],
+          [[4.5, 4.0], 0.0],
+          [[5.0, 10.0], 0.0],
+          [[2.5, 10.0], 0.0]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "square_hole",
+      "name": "square_with_hole_intersection",
+      "operation": "intersection",
+      "right": "half_square"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 178.75591789714844,
+        "backend": "clipper2_rust_1.2.0_chorded",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 1.25e-06,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 1,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 68.15133169077032,
+        "probes": [
+          [[0.0, 0.0], -1.999998705657606],
+          [[-7.0, -10.799999999999999], -2.9289107806059325],
+          [[6.599999999999998, -8.4], -1.5999999999999979],
+          [[-1.8000000000000007, 14.399999999999999], -4.5120650603202686],
+          [[2.8000000000000007, 3.1999999999999993], 2.1999999999999993],
+          [[-11.4, 6.0], -6.4],
+          [[5.199999999999999, 26.0], -16.51490264030057],
+          [[0.009998671875, -9.999995], 0.0],
+          [[0.014998046875, -9.9999875], 8.881771491514112e-16],
+          [[-0.009998671875, 9.999995], 0.0],
+          [[-0.014998046875, 9.9999875], 8.881771491514112e-16],
+          [[-0.006708046875000001, -1.9999887500000002], 0.0],
+          [[-0.0089440234375, -1.9999787500000001], -1.6940658945086007e-21],
+          [[0.006708046875000001, 1.9999887500000002], 0.0],
+          [[0.0089440234375, 1.9999787500000001], -1.6940658945086007e-21]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "round_and_strip",
+      "name": "annulus_and_strip_intersection",
+      "operation": "intersection",
+      "right": "strip"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 0.0,
+        "backend": "set_identity",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 0,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": -0.0,
+        "probes": [
+          [[5.0, 5.0], null],
+          [[1.5, 2.3000000000000003], null],
+          [[8.299999999999999, 2.9], null],
+          [[4.1, 8.6], null],
+          [[6.4, 5.8], null],
+          [[-0.7000000000000001, 6.5], null],
+          [[7.6, 11.5], null]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "empty",
+      "name": "empty_left_intersection",
+      "operation": "intersection",
+      "right": "boolean_left"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 0.0,
+        "backend": "set_identity",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 0,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": -0.0,
+        "probes": [
+          [[5.0, 5.0], null],
+          [[1.5, 2.3000000000000003], null],
+          [[8.299999999999999, 2.9], null],
+          [[4.1, 8.6], null],
+          [[6.4, 5.8], null],
+          [[-0.7000000000000001, 6.5], null],
+          [[7.6, 11.5], null]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "boolean_left",
+      "name": "empty_right_intersection",
+      "operation": "intersection",
+      "right": "empty"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 50.0,
+        "backend": "clipper2_rust_1.2.0_linear",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 30.0,
+        "probes": [
+          [[7.5, 5.0], -2.5],
+          [[2.25, 2.3000000000000003], 2.25],
+          [[12.45, 2.9], -7.449999999999999],
+          [[6.1499999999999995, 8.6], -1.1499999999999995],
+          [[9.6, 5.8], -4.6],
+          [[-1.05, 6.5], -1.05],
+          [[11.4, 11.5], -6.573431371817919],
+          [[5.0, 0.0], 0.0],
+          [[5.0, 5.0], 0.0],
+          [[0.0, 10.0], 0.0],
+          [[0.0, 5.0], 0.0]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "boolean_left",
+      "name": "rectangles_difference",
+      "operation": "difference",
+      "right": "boolean_right"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 48.0,
+        "backend": "clipper2_rust_1.2.0_linear",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 32.0,
+        "probes": [
+          [[5.0, 5.0], -1.0],
+          [[1.5, 2.3000000000000003], -3.5],
+          [[8.299999999999999, 2.9], 1.700000000000001],
+          [[4.1, 8.6], -0.9000000000000004],
+          [[6.4, 5.8], 0.40000000000000036],
+          [[-0.7000000000000001, 6.5], -5.7],
+          [[7.6, 11.5], -1.5],
+          [[10.0, 10.0], 0.0],
+          [[7.5, 10.0], 0.0],
+          [[6.0, 4.0], 0.0],
+          [[5.5, 4.0], 0.0]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "square_hole",
+      "name": "square_with_hole_difference",
+      "operation": "difference",
+      "right": "half_square"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 4,
+        "area_mm2": 122.83696986087568,
+        "backend": "cavalier_contours_0.9.0_sparse_difference",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 2,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 76.52891819924147,
+        "probes": [
+          [[0.0, 0.0], -5.0],
+          [[-7.0, -10.799999999999999], -2.8701204345569313],
+          [[6.599999999999998, -8.4], -0.6826962888589118],
+          [[-1.8000000000000007, 14.399999999999999], -6.571505437118775],
+          [[2.8000000000000007, 3.1999999999999993], -2.1999999999999993],
+          [[-11.4, 6.0], -2.882546332150333],
+          [[5.199999999999999, 26.0], -17.340899343231648],
+          [[5.0, -8.660254037844389], 0.0],
+          [[8.660254037844387, -5.000000000000002], -1.9860273225978185e-15],
+          [[10.0, 0.0], -7.888609052210118e-31],
+          [[8.660254037844387, 5.000000000000002], -1.9860273225978185e-15],
+          [[-5.0, 8.660254037844389], -0.0],
+          [[-8.660254037844387, 5.000000000000002], -1.9860273225978185e-15],
+          [[-10.0, 0.0], -7.888609052210118e-31],
+          [[-8.660254037844387, -5.000000000000002], -1.9860273225978185e-15]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "round_and_strip",
+      "name": "annulus_and_strip_difference",
+      "operation": "difference",
+      "right": "strip"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 0.0,
+        "backend": "set_identity",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 0,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": -0.0,
+        "probes": [
+          [[5.0, 5.0], null],
+          [[1.5, 2.3000000000000003], null],
+          [[8.299999999999999, 2.9], null],
+          [[4.1, 8.6], null],
+          [[6.4, 5.8], null],
+          [[-0.7000000000000001, 6.5], null],
+          [[7.6, 11.5], null]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "empty",
+      "name": "empty_left_difference",
+      "operation": "difference",
+      "right": "boolean_left"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 100.0,
+        "backend": "set_identity",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 40.0,
+        "probes": [
+          [[5.0, 5.0], 5.0],
+          [[1.5, 2.3000000000000003], 1.5],
+          [[8.299999999999999, 2.9], 1.700000000000001],
+          [[4.1, 8.6], 1.4000000000000004],
+          [[6.4, 5.8], 3.5999999999999996],
+          [[-0.7000000000000001, 6.5], -0.7000000000000001],
+          [[7.6, 11.5], -1.5],
+          [[0.0, 0.0], 0.0],
+          [[5.0, 0.0], 0.0],
+          [[10.0, 10.0], 0.0],
+          [[5.0, 10.0], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "boolean_left",
+      "name": "empty_right_difference",
+      "operation": "difference",
+      "right": "empty"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 100.0,
+        "backend": "clipper2_rust_1.2.0_linear",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 2,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 60.0,
+        "probes": [
+          [[7.5, 5.0], -2.5],
+          [[2.25, 2.3000000000000003], 2.25],
+          [[12.45, 2.9], 2.4499999999999993],
+          [[6.1499999999999995, 8.6], -1.1499999999999995],
+          [[9.6, 5.8], -0.40000000000000036],
+          [[-1.05, 6.5], -1.05],
+          [[11.4, 11.5], -1.5],
+          [[5.0, 0.0], 0.0],
+          [[5.0, 5.0], 0.0],
+          [[0.0, 10.0], 0.0],
+          [[0.0, 5.0], 0.0],
+          [[15.0, 10.0], 0.0],
+          [[12.5, 10.0], 0.0],
+          [[10.0, 0.0], 0.0],
+          [[12.5, 0.0], 0.0]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "boolean_left",
+      "name": "rectangles_xor",
+      "operation": "xor",
+      "right": "boolean_right"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 50.0,
+        "backend": "clipper2_rust_1.2.0_linear",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 2,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 38.0,
+        "probes": [
+          [[5.0, 5.0], 0.0],
+          [[1.5, 2.3000000000000003], -3.0232432915661946],
+          [[8.299999999999999, 2.9], 1.700000000000001],
+          [[4.1, 8.6], -0.9000000000000004],
+          [[6.4, 5.8], 0.40000000000000036],
+          [[-0.7000000000000001, 6.5], -4.72652091923859],
+          [[7.6, 11.5], -1.5],
+          [[10.0, 10.0], 0.0],
+          [[7.5, 10.0], 0.0],
+          [[6.0, 4.0], 0.0],
+          [[5.5, 4.0], 0.0],
+          [[5.0, 4.0], 0.0],
+          [[5.0, 5.0], 0.0],
+          [[4.0, 6.0], 0.0],
+          [[4.0, 5.0], 0.0]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "square_hole",
+      "name": "square_with_hole_xor",
+      "operation": "xor",
+      "right": "half_square"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 344.0810171112815,
+        "backend": "clipper2_rust_1.2.0_chorded",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 1.25e-06,
+        "components": 5,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 175.39821845431828,
+        "probes": [
+          [[0.0, 0.0], 1.999998705657606],
+          [[-7.0, -10.799999999999999], -2.0],
+          [[6.599999999999998, -8.4], -0.6826964785523757],
+          [[-1.8000000000000007, 14.399999999999999], 3.1999999999999993],
+          [[2.8000000000000007, 3.1999999999999993], -2.1999999999999993],
+          [[-11.4, 6.0], -2.882547580400502],
+          [[5.199999999999999, 26.0], -6.003332407921453],
+          [[5.0, 20.0], 0.0],
+          [[0.0, 20.0], 0.0],
+          [[-0.009998671875, 9.999995], 0.0],
+          [[-0.0049993359375, 9.9999975], -8.881784197001252e-16],
+          [[-5.0, 8.660252734375002], 0.0],
+          [[-5.001443046875, 8.659419921875001], 2.2200108434236469e-16],
+          [[-10.0, 0.0], 0.0],
+          [[-9.9999975, -0.0049993359375], 8.881784197002262e-16],
+          [[5.002886093750001, -8.658587109375], 0.0],
+          [[5.00721359375, -8.656083828125], 0.0],
+          [[9.999995, 0.009998671875], 0.0],
+          [[9.9999875, 0.014998046875], 8.881771491514112e-16],
+          [[0.002236015625, -1.9999987500000003], 0.0],
+          [[0.00447203125, -1.9999937500000002], 4.336841777040303e-19],
+          [[-0.002236015625, 1.9999987500000003], 0.0],
+          [[-0.00447203125, 1.9999937500000002], 4.336841777040303e-19],
+          [[5.0, -8.660252734375002], 0.0],
+          [[4.9971130859375, -8.661918867187502], 7.692262746235046e-16],
+          [[-0.009998671875, -9.999995], 0.0],
+          [[-0.014998046875, -9.9999875], -8.881771491514112e-16]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "round_and_strip",
+      "name": "annulus_and_strip_xor",
+      "operation": "xor",
+      "right": "strip"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 100.0,
+        "backend": "set_identity",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 40.0,
+        "probes": [
+          [[5.0, 5.0], 5.0],
+          [[1.5, 2.3000000000000003], 1.5],
+          [[8.299999999999999, 2.9], 1.700000000000001],
+          [[4.1, 8.6], 1.4000000000000004],
+          [[6.4, 5.8], 3.5999999999999996],
+          [[-0.7000000000000001, 6.5], -0.7000000000000001],
+          [[7.6, 11.5], -1.5],
+          [[0.0, 0.0], 0.0],
+          [[5.0, 0.0], 0.0],
+          [[10.0, 10.0], 0.0],
+          [[5.0, 10.0], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "empty",
+      "name": "empty_left_xor",
+      "operation": "xor",
+      "right": "boolean_left"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 100.0,
+        "backend": "set_identity",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 40.0,
+        "probes": [
+          [[5.0, 5.0], 5.0],
+          [[1.5, 2.3000000000000003], 1.5],
+          [[8.299999999999999, 2.9], 1.700000000000001],
+          [[4.1, 8.6], 1.4000000000000004],
+          [[6.4, 5.8], 3.5999999999999996],
+          [[-0.7000000000000001, 6.5], -0.7000000000000001],
+          [[7.6, 11.5], -1.5],
+          [[0.0, 0.0], 0.0],
+          [[5.0, 0.0], 0.0],
+          [[10.0, 10.0], 0.0],
+          [[5.0, 10.0], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "boolean_left",
+      "name": "empty_right_xor",
+      "operation": "xor",
+      "right": "empty"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 150.00000468750002,
+        "backend": "clipper2_rust_1.2.0_linear",
+        "boundary_error_mm": 1.0468750000592878e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1.0468750000592878e-05,
+        "holes": 0,
+        "normalization_error_mm": 4.6875000059287686e-07,
+        "perimeter_mm": 50.00000000000004,
+        "probes": [
+          [[7.5, 5.00000025], 5.00000021875],
+          [[2.25, 2.300000115], 2.25],
+          [[12.45, 2.900000145], 2.5500000000000007],
+          [[6.1499999999999995, 8.60000043], 1.400000038750001],
+          [[9.6, 5.80000029], 4.200000178750001],
+          [[-1.05, 6.500000325], -1.05],
+          [[11.4, 11.500000575], -1.500000106249999],
+          [[15.0, 4.6874999970469844e-07], 0.0],
+          [[15.0, 5.000000468750001], 0.0],
+          [[0.0, 10.0], 0.0],
+          [[0.0, 5.0], 0.0]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "boolean_left",
+      "name": "generated_short_step",
+      "operation": "union",
+      "right": "short_step_right"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 2,
+        "area_mm2": 157.07963267948966,
+        "backend": "cavalier_contours_0.9.0",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 51.41592653589794,
+        "probes": [
+          [[1.0, 0.0], 1.0],
+          [[-6.7, -6.4799999999999995], -6.699999999999999],
+          [[8.259999999999998, -5.040000000000001], 0.3237817304486165],
+          [[-0.9800000000000004, 8.64], -0.9800000000000004],
+          [[4.08, 1.9199999999999982], 4.08],
+          [[-11.54, 3.6000000000000014], -11.54],
+          [[6.719999999999999, 15.599999999999998], -6.985829388051673],
+          [[0.0, -10.0], 0.0],
+          [[7.0710678118654755, -7.0710678118654755], -0.0],
+          [[10.0, 0.0], -8.881784197001252e-16],
+          [[7.0710678118654755, 7.0710678118654755], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "circle",
+      "name": "simple_half_circle",
+      "operation": "intersection",
+      "right": "right_half"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 142.94244744775483,
+        "backend": "clipper2_rust_1.2.0_chorded",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 1.25e-06,
+        "components": 1,
+        "construction_error_mm": 1e-05,
+        "holes": 0,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 54.840704376883096,
+        "probes": [
+          [[1.0, 0.0], -1.9999991663940357],
+          [[-6.7, -6.4799999999999995], -6.7],
+          [[8.259999999999998, -5.040000000000001], 0.3237813999512857],
+          [[-0.9800000000000004, 8.64], -0.9800000000000004],
+          [[4.08, 1.9199999999999982], 1.5091906486383757],
+          [[-11.54, 3.6000000000000014], -11.54],
+          [[6.719999999999999, 15.599999999999998], -6.985829898851003],
+          [[0.009998671874999587, -9.999995], 2.0667603913004928e-19],
+          [[0.014998046874999726, -9.9999875], 8.885892298979609e-16],
+          [[6.502460156250001, 7.597237109375], 0.0],
+          [[6.498660390625, 7.600486054687501], -4.8921431891086115e-17]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "annulus",
+      "name": "fallback_half_annulus",
+      "operation": "intersection",
+      "right": "right_half"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 12,
+        "area_mm2": 82.81238234862695,
+        "backend": "cavalier_contours_0.9.0_sparse_difference",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 3,
+        "construction_error_mm": 1e-05,
+        "holes": 3,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 174.6725515395925,
+        "probes": [
+          [[0.0, 0.0], -0.8],
+          [[-7.0, 0.0], -2.0],
+          [[6.599999999999998, 0.0], -2.400000000000002],
+          [[-1.8000000000000007, 0.0], -0.8000000000000007],
+          [[2.8000000000000007, 0.0], -0.1999999999999993],
+          [[-11.4, 0.0], -1.4000000000000004],
+          [[5.199999999999999, 0.0], -1.1999999999999997],
+          [[-10.0, 0.0], -0.0],
+          [[0.0, -10.0], -0.0],
+          [[10.0, 0.0], -0.0],
+          [[0.0, 10.0], -0.0],
+          [[9.0, 0.0], 0.0],
+          [[0.0, -9.0], 0.0],
+          [[-9.0, 0.0], 0.0],
+          [[0.0, 9.0], 0.0],
+          [[-4.0, 0.0], -0.0],
+          [[0.0, -4.0], -0.0],
+          [[4.0, 0.0], -0.0],
+          [[0.0, 4.0], -0.0],
+          [[3.0, 0.0], 0.0],
+          [[0.0, -3.0], 0.0],
+          [[-3.0, 0.0], 0.0],
+          [[0.0, 3.0], 0.0],
+          [[-1.0, 0.0], -0.0],
+          [[0.0, -1.0], -0.0],
+          [[1.0, 0.0], -0.0],
+          [[0.0, 1.0], -0.0],
+          [[0.8, 0.0], 0.0],
+          [[0.0, -0.8], 0.0],
+          [[-0.8, 0.0], 0.0],
+          [[0.0, 0.8], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "nested_left",
+      "name": "sparse_analytic_nested",
+      "operation": "difference",
+      "right": "nested_right"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 12,
+        "area_mm2": 82.81238234861233,
+        "backend": "cavalier_contours_0.9.0_sparse_difference",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 3,
+        "construction_error_mm": 1e-05,
+        "holes": 3,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 174.67255153961077,
+        "probes": [
+          [[100000.0, 100000.0], -0.8000000000029104],
+          [[99993.0, 100000.0], -2.0],
+          [[100006.6, 100000.0], -2.3999999999941792],
+          [[99998.2, 100000.0], -0.8000000000029104],
+          [[100002.8, 100000.0], -0.19999999999709006],
+          [[99988.6, 100000.0], -1.3999999999941792],
+          [[100005.2, 100000.0], -1.19999999999709],
+          [[99990.0, 100000.0], -0.0],
+          [[100000.0, 99990.0], -0.0],
+          [[100010.0, 100000.0], -0.0],
+          [[100000.0, 100010.0], -0.0],
+          [[100009.0, 100000.0], 0.0],
+          [[100000.0, 99991.0], 0.0],
+          [[99991.0, 100000.0], 0.0],
+          [[100000.0, 100009.0], 0.0],
+          [[99996.0, 100000.0], -0.0],
+          [[100000.0, 99996.0], -0.0],
+          [[100004.0, 100000.0], -0.0],
+          [[100000.0, 100004.0], -0.0],
+          [[100003.0, 100000.0], 0.0],
+          [[100000.0, 99997.0], 0.0],
+          [[99997.0, 100000.0], 0.0],
+          [[100000.0, 100003.0], 0.0],
+          [[99999.0, 100000.0], -0.0],
+          [[100000.0, 99999.0], -0.0],
+          [[100001.0, 100000.0], -0.0],
+          [[100000.0, 100001.0], -0.0],
+          [[100000.8, 100000.0], 0.0],
+          [[100000.0, 99999.2], 0.0],
+          [[99999.2, 100000.0], 0.0],
+          [[100000.0, 100000.8], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "nested_left_translated",
+      "name": "sparse_analytic_nested_translated",
+      "operation": "difference",
+      "right": "nested_right_translated"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 10,
+        "area_mm2": 68.12855040152772,
+        "backend": "cavalier_contours_0.9.0_sparse_difference",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 0.0,
+        "components": 3,
+        "construction_error_mm": 1e-05,
+        "holes": 1,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 135.08848410436107,
+        "probes": [
+          [[0.0, 0.0], -0.9999999999999996],
+          [[-7.0, 0.0], -2.0],
+          [[6.599999999999998, 0.0], -1.0999999999999979],
+          [[-1.8000000000000007, 0.0], -2.4979991993593598],
+          [[2.8000000000000007, 0.0], 0.1999999999999993],
+          [[-11.4, 0.0], -1.4000000000000004],
+          [[5.199999999999999, 0.0], 0.3000000000000007],
+          [[-10.0, 0.0], -0.0],
+          [[0.0, -10.0], -0.0],
+          [[10.0, 0.0], -0.0],
+          [[0.0, 10.0], -0.0],
+          [[9.0, 0.0], 0.0],
+          [[0.0, -9.0], 0.0],
+          [[-9.0, 0.0], 0.0],
+          [[0.0, 9.0], 0.0],
+          [[1.0, 0.0], 4.440892098500626e-16],
+          [[0.7320508075688773, -1.0], 6.473657049138938e-16],
+          [[3.0, 0.0], -0.0],
+          [[2.0, 1.7320508075688772], -0.0],
+          [[4.5, 0.0], -0.0],
+          [[5.0, -0.5], -0.0],
+          [[5.5, 0.0], -0.0],
+          [[5.0, 0.5], -0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "sparse_unmatched_left",
+      "name": "sparse_analytic_crossing_and_unmatched_holes",
+      "operation": "difference",
+      "right": "sparse_unmatched_right"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 0,
+        "area_mm2": 103.67254193357999,
+        "backend": "clipper2_rust_1.2.0_chorded",
+        "boundary_error_mm": 1e-05,
+        "chord_error_mm": 1.25e-06,
+        "components": 2,
+        "construction_error_mm": 1e-05,
+        "holes": 3,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 157.07961959738472,
+        "probes": [
+          [[0.0, 0.0], 1.0],
+          [[-7.0, 0.0], -1.999999722105753],
+          [[6.599999999999998, 0.0], -2.399999666526906],
+          [[-1.8000000000000007, 0.0], -0.7999989989063357],
+          [[2.8000000000000007, 0.0], -0.1999997497265835],
+          [[-11.4, 0.0], -1.4000000000000004],
+          [[5.199999999999999, 0.0], -1.1999999999999993],
+          [[0.009998671875, -9.999995], 0.0],
+          [[0.014998046875, -9.9999875], 8.881771491514112e-16],
+          [[-0.009998671875, 9.999995], 0.0],
+          [[-0.014998046875, 9.9999875], 8.881771491514112e-16],
+          [[-0.0047424218750000005, -8.999998750000001], 0.0],
+          [[-0.009484843750000001, -8.999993750000002], 8.881792667330725e-16],
+          [[0.0047424218750000005, 8.999998750000001], 0.0],
+          [[0.009484843750000001, 8.999993750000002], 8.881792667330725e-16],
+          [[0.0031621093750000004, -3.9999987500000005], 0.0],
+          [[0.006324257812500001, -3.9999937500000007], -2.220458754724327e-16],
+          [[-0.0031621093750000004, 3.9999987500000005], 0.0],
+          [[-0.006324257812500001, 3.9999937500000007], -2.220458754724327e-16],
+          [[-2.0031605468750002, -0.9999950000000001], 0.0],
+          [[-2.0047408203125, -0.9999875], -5.551115125710722e-17],
+          [[-1.9968394531250002, 0.9999950000000001], 0.0],
+          [[-1.9952591796875003, 0.9999875], -5.603757823095761e-17],
+          [[1.9968394531250002, -0.9999950000000001], 0.0],
+          [[1.9952591796875003, -0.9999875], -5.603757823095761e-17],
+          [[2.0031605468750002, 0.9999950000000001], 0.0],
+          [[2.0047408203125, 0.9999875], -5.551115125710722e-17]
+        ],
+        "quantization_grid_mm": 7.8125e-08
+      },
+      "left": "sparse_ambiguous_left",
+      "name": "sparse_ambiguity_fallback",
+      "operation": "difference",
+      "right": "sparse_ambiguous_right"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 16,
+        "area_mm2": 5.102566730436086,
+        "backend": "cavalier_contours_0.9.0_sparse_difference",
+        "boundary_error_mm": 0.000822749343256309,
+        "chord_error_mm": 0.0,
+        "components": 3,
+        "construction_error_mm": 1.0000000000000026e-05,
+        "holes": 3,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 483.270821963631,
+        "probes": [
+          [[16.0, 14.0], -1.8887172506567431],
+          [[-1.010448273437504, 1.9576541890625005], -7.279229367844238],
+          [[32.038422657812504, 4.633731035937499], -8.251254983469238],
+          [[11.625884729687499, 30.05646108125], -6.233216560031742],
+          [[22.804179309375, 17.568102462499997], -0.8680964819067469],
+          [[-11.702730045312506, 20.6901921171875], -3.4020896546875043],
+          [[28.636333003125003, 42.99083250781249], -6.690192117187493],
+          [[40.300640390625, 36.300640390625], -0.0],
+          [[15.999999999999996, 36.300640390625], -0.0],
+          [[-8.300640390624999, -8.300640390624999], -0.0],
+          [[16.000000000000004, -8.300640390624999], 0.0],
+          [[40.28967764128174, 35.099677641281744], 0.0],
+          [[40.28967764128174, 14.0], -0.0],
+          [[-8.289677641281742, -7.099677641281744], -0.0],
+          [[-8.289677641281742, 14.0], -0.0],
+          [[10.17488, 9.338957250656742], 0.0],
+          [[16.0000000390625, 9.338957250656742], 0.0],
+          [[21.825120078125, 18.661042827468258], -0.0],
+          [[16.0000000390625, 18.661042827468258], -8.881784197001252e-16],
+          [[10.07488, 9.449919999999999], -0.0],
+          [[10.07488, 14.000000039062499], -0.0],
+          [[21.925120078124998, 18.550080078125], 0.0],
+          [[21.925120078124998, 14.000000039062499], -0.0],
+          [[17.89968, 12.10032], -0.0],
+          [[17.89968, 14.0], -0.0],
+          [[14.10032, 15.89968], -0.0],
+          [[14.10032, 14.0], -0.0],
+          [[16.698717250656745, 12.111282749343257], 0.0],
+          [[16.0, 12.111282749343257], -0.0],
+          [[15.301282749343256, 15.888717250656743], 0.0],
+          [[16.0, 15.888717250656743], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "residual_0_desired",
+      "name": "sparse_residual_layer_0",
+      "operation": "difference",
+      "right": "residual_0_inflated"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 16,
+        "area_mm2": 5.157380477152378,
+        "backend": "cavalier_contours_0.9.0_sparse_difference",
+        "boundary_error_mm": 0.000822749343256309,
+        "chord_error_mm": 0.0,
+        "components": 3,
+        "construction_error_mm": 1.0000000000000026e-05,
+        "holes": 3,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 493.270821963631,
+        "probes": [
+          [[16.0, 14.0], -1.8887172506567431],
+          [[-1.010448273437504, 1.9576541890625005], -7.279229367844238],
+          [[32.038422657812504, 4.633731035937499], -8.251254983469238],
+          [[11.625884729687499, 30.05646108125], -6.233216560031742],
+          [[22.804179309375, 17.568102462499997], -0.11809648190674693],
+          [[-11.702730045312506, 20.6901921171875], -3.4020896546875043],
+          [[28.636333003125003, 42.99083250781249], -6.690192117187493],
+          [[40.300640390625, 36.300640390625], -0.0],
+          [[15.999999999999996, 36.300640390625], -0.0],
+          [[-8.300640390624999, -8.300640390624999], -0.0],
+          [[16.000000000000004, -8.300640390624999], 0.0],
+          [[40.28967764128174, 35.099677641281744], 0.0],
+          [[40.28967764128174, 14.0], -0.0],
+          [[-8.289677641281742, -7.099677641281744], -0.0],
+          [[-8.289677641281742, 14.0], -0.0],
+          [[9.424879999999998, 8.838957250656742], 0.0],
+          [[16.0000000390625, 8.838957250656742], 0.0],
+          [[22.575120078125, 19.161042827468258], -0.0],
+          [[16.0000000390625, 19.161042827468258], -0.0],
+          [[9.324879999999999, 8.949919999999999], -0.0],
+          [[9.324879999999999, 14.000000039062499], -0.0],
+          [[22.675120078124998, 19.050080078125], 0.0],
+          [[22.675120078124998, 14.000000039062499], -0.0],
+          [[17.89968, 12.10032], -0.0],
+          [[17.89968, 14.0], -0.0],
+          [[14.10032, 15.89968], -0.0],
+          [[14.10032, 14.0], -0.0],
+          [[16.698717250656745, 12.111282749343257], 0.0],
+          [[16.0, 12.111282749343257], -0.0],
+          [[15.301282749343256, 15.888717250656743], 0.0],
+          [[16.0, 15.888717250656743], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "residual_1_desired",
+      "name": "sparse_residual_layer_1",
+      "operation": "difference",
+      "right": "residual_1_inflated"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 16,
+        "area_mm2": 5.21219422386867,
+        "backend": "cavalier_contours_0.9.0_sparse_difference",
+        "boundary_error_mm": 0.000822749343256309,
+        "chord_error_mm": 0.0,
+        "components": 3,
+        "construction_error_mm": 1.0000000000000026e-05,
+        "holes": 3,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 503.270821963631,
+        "probes": [
+          [[16.0, 14.0], -1.8887172506567431],
+          [[-1.010448273437504, 1.9576541890625005], -7.279229367844238],
+          [[32.038422657812504, 4.633731035937499], -8.251254983469238],
+          [[11.625884729687499, 30.05646108125], -6.233216560031742],
+          [[22.804179309375, 17.568102462499997], -0.6209407687499962],
+          [[-11.702730045312506, 20.6901921171875], -3.4020896546875043],
+          [[28.636333003125003, 42.99083250781249], -6.690192117187493],
+          [[40.300640390625, 36.300640390625], -0.0],
+          [[15.999999999999996, 36.300640390625], -0.0],
+          [[-8.300640390624999, -8.300640390624999], -0.0],
+          [[16.000000000000004, -8.300640390624999], 0.0],
+          [[40.28967764128174, 35.099677641281744], 0.0],
+          [[40.28967764128174, 14.0], -0.0],
+          [[-8.289677641281742, -7.099677641281744], -0.0],
+          [[-8.289677641281742, 14.0], -0.0],
+          [[8.674879999999998, 8.338957250656742], 0.0],
+          [[16.0000000390625, 8.338957250656742], 0.0],
+          [[23.325120078125, 19.661042827468258], -0.0],
+          [[16.0000000390625, 19.661042827468258], -0.0],
+          [[8.574879999999999, 8.449919999999999], -0.0],
+          [[8.574879999999999, 14.000000039062499], -0.0],
+          [[23.425120078124998, 19.550080078125], 0.0],
+          [[23.425120078124998, 14.000000039062499], -0.0],
+          [[17.89968, 12.10032], -0.0],
+          [[17.89968, 14.0], -0.0],
+          [[14.10032, 15.89968], -0.0],
+          [[14.10032, 14.0], -0.0],
+          [[16.698717250656745, 12.111282749343257], 0.0],
+          [[16.0, 12.111282749343257], -0.0],
+          [[15.301282749343256, 15.888717250656743], 0.0],
+          [[16.0, 15.888717250656743], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "residual_2_desired",
+      "name": "sparse_residual_layer_2",
+      "operation": "difference",
+      "right": "residual_2_inflated"
+    },
+    {
+      "delta_mm": null,
+      "expected": {
+        "arc_segments": 16,
+        "area_mm2": 5.261509048662736,
+        "backend": "cavalier_contours_0.9.0_sparse_difference",
+        "boundary_error_mm": 0.000822749343256309,
+        "chord_error_mm": 0.0,
+        "components": 3,
+        "construction_error_mm": 1.0000000000000026e-05,
+        "holes": 3,
+        "normalization_error_mm": 0.0,
+        "perimeter_mm": 512.2676207136311,
+        "probes": [
+          [[16.0, 14.0], -1.8887172506567431],
+          [[-1.010448273437504, 1.9576541890625005], -7.279229367844238],
+          [[32.038422657812504, 4.633731035937499], -8.251254983469238],
+          [[11.625884729687499, 30.05646108125], -6.233216560031742],
+          [[22.804179309375, 17.568102462499997], -1.2957006124999992],
+          [[-11.702730045312506, 20.6901921171875], -3.4020896546875043],
+          [[28.636333003125003, 42.99083250781249], -6.690192117187493],
+          [[40.300640390625, 36.300640390625], -0.0],
+          [[15.999999999999996, 36.300640390625], -0.0],
+          [[-8.300640390624999, -8.300640390624999], -0.0],
+          [[16.000000000000004, -8.300640390624999], 0.0],
+          [[40.28967764128174, 35.099677641281744], 0.0],
+          [[40.28967764128174, 14.0], -0.0],
+          [[-8.289677641281742, -7.099677641281744], -0.0],
+          [[-8.289677641281742, 14.0], -0.0],
+          [[8.000119999999999, 7.889117250656744], 0.0],
+          [[15.9999999609375, 7.889117250656744], 0.0],
+          [[23.999879921875, 20.110882671218256], -0.0],
+          [[15.9999999609375, 20.110882671218256], -0.0],
+          [[7.900119999999999, 8.00008], -0.0],
+          [[7.900119999999999, 13.999999960937501], -0.0],
+          [[24.099879921875, 19.999919921875], 0.0],
+          [[24.099879921875, 13.999999960937501], -0.0],
+          [[17.89968, 12.10032], -0.0],
+          [[17.89968, 14.0], -0.0],
+          [[14.10032, 15.89968], -0.0],
+          [[14.10032, 14.0], -0.0],
+          [[16.698717250656745, 12.111282749343257], 0.0],
+          [[16.0, 12.111282749343257], -0.0],
+          [[15.301282749343256, 15.888717250656743], 0.0],
+          [[16.0, 15.888717250656743], 0.0]
+        ],
+        "quantization_grid_mm": 0.0
+      },
+      "left": "residual_3_desired",
+      "name": "sparse_residual_layer_3",
+      "operation": "difference",
+      "right": "residual_3_inflated"
+    }
+  ],
+  "construction_tolerance_mm": 1e-05,
+  "input_boundary_errors_mm": {
+    "residual_0_desired": 0.000802749343256309,
+    "residual_0_inflated": 0.000812749343256309,
+    "residual_1_desired": 0.000802749343256309,
+    "residual_1_inflated": 0.000812749343256309,
+    "residual_2_desired": 0.000802749343256309,
+    "residual_2_inflated": 0.000812749343256309,
+    "residual_3_desired": 0.000802749343256309,
+    "residual_3_inflated": 0.000812749343256309
+  },
+  "inputs": {
+    "annulus": [{"holes": [{"vertices": [[-3.0, 0.0, 1.0], [3.0, 0.0, 1.0]]}], "outer": {"vertices": [[-10.0, 0.0, 1.0], [10.0, 0.0, 1.0]]}}],
+    "boolean_left": [{"holes": [], "outer": {"vertices": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]]}}],
+    "boolean_right": [{"holes": [], "outer": {"vertices": [[5.0, 0.0, 0.0], [15.0, 0.0, 0.0], [15.0, 10.0, 0.0], [5.0, 10.0, 0.0]]}}],
+    "circle": [{"holes": [], "outer": {"vertices": [[-10.0, 0.0, 1.0], [10.0, 0.0, 1.0]]}}],
+    "double_hole": [
+      {
+        "holes": [
+          {
+            "vertices": [[7.0, 7.0, 0.0], [10.0, 7.0, 0.0], [10.0, 13.0, 0.0], [7.0, 13.0, 0.0]]
+          },
+          {
+            "vertices": [[12.0, 7.0, 0.0], [15.0, 7.0, 0.0], [15.0, 13.0, 0.0], [12.0, 13.0, 0.0]]
+          }
+        ],
+        "outer": {
+          "vertices": [[0.0, 0.0, 0.0], [30.0, 0.0, 0.0], [30.0, 20.0, 0.0], [0.0, 20.0, 0.0]]
+        }
+      }
+    ],
+    "empty": [],
+    "half_square": [{"holes": [], "outer": {"vertices": [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 10.0, 0.0], [0.0, 10.0, 0.0]]}}],
+    "narrow_channel": [
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [
+            [0.0, 0.0, 0.0],
+            [20.0, 0.0, 0.0],
+            [20.0, 8.0, 0.0],
+            [40.0, 8.0, 0.0],
+            [40.0, 0.0, 0.0],
+            [60.0, 0.0, 0.0],
+            [60.0, 20.0, 0.0],
+            [40.0, 20.0, 0.0],
+            [40.0, 12.0, 0.0],
+            [20.0, 12.0, 0.0],
+            [20.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0]
+          ]
+        }
+      }
+    ],
+    "nested_left": [
+      {
+        "holes": [{"vertices": [[-3.0, 0.0, 1.0], [3.0, 0.0, 1.0]]}],
+        "outer": {
+          "vertices": [[-10.0, 0.0, 1.0], [10.0, 0.0, 1.0]]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[-1.0, 0.0, 1.0], [1.0, 0.0, 1.0]]
+        }
+      }
+    ],
+    "nested_left_translated": [
+      {
+        "holes": [{"vertices": [[99997.0, 100000.0, 1.0], [100003.0, 100000.0, 1.0]]}],
+        "outer": {
+          "vertices": [[99990.0, 100000.0, 1.0], [100010.0, 100000.0, 1.0]]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[99999.0, 100000.0, 1.0], [100001.0, 100000.0, 1.0]]
+        }
+      }
+    ],
+    "nested_right": [
+      {
+        "holes": [{"vertices": [[-4.0, 0.0, 1.0], [4.0, 0.0, 1.0]]}],
+        "outer": {
+          "vertices": [[-9.0, 0.0, 1.0], [9.0, 0.0, 1.0]]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[-0.8, 0.0, 1.0], [0.8, 0.0, 1.0]]
+        }
+      }
+    ],
+    "nested_right_translated": [
+      {
+        "holes": [{"vertices": [[99996.0, 100000.0, 1.0], [100004.0, 100000.0, 1.0]]}],
+        "outer": {
+          "vertices": [[99991.0, 100000.0, 1.0], [100009.0, 100000.0, 1.0]]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[99999.2, 100000.0, 1.0], [100000.8, 100000.0, 1.0]]
+        }
+      }
+    ],
+    "rectangle": [{"holes": [], "outer": {"vertices": [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 10.0, 0.0], [0.0, 10.0, 0.0]]}}],
+    "rectangle_island": [
+      {
+        "holes": [{"vertices": [[30.0, 20.0, 0.0], [50.0, 20.0, 0.0], [50.0, 40.0, 0.0], [30.0, 40.0, 0.0]]}],
+        "outer": {
+          "vertices": [[0.0, 0.0, 0.0], [80.0, 0.0, 0.0], [80.0, 60.0, 0.0], [0.0, 60.0, 0.0]]
+        }
+      }
+    ],
+    "residual_0_desired": [
+      {
+        "holes": [
+          {
+            "vertices": [
+              [10.07488, 9.449919999999999, 0.0],
+              [10.07488, 18.550080078125, -0.4142135623730951],
+              [10.17488, 18.650080078125, 0.0],
+              [21.825120078125, 18.650080078125, -0.4142135623730951],
+              [21.925120078124998, 18.550080078125, 0.0],
+              [21.925120078124998, 9.449919999999999, -0.4142135623730951],
+              [21.825120078125, 9.34992, 0.0],
+              [10.17488, 9.34992, -0.4142135623730951]
+            ]
+          }
+        ],
+        "outer": {
+          "vertices": [
+            [40.300640390625, 36.300640390625, 0.0],
+            [-8.300640390625006, 36.300640390625, 0.0],
+            [-8.300640390624999, -8.300640390624999, 0.0],
+            [40.300640390625006, -8.300640390624999, 0.0]
+          ]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[17.89968, 12.10032, 0.0], [17.89968, 15.89968, 0.0], [14.10032, 15.89968, 0.0], [14.10032, 12.10032, 0.0]]
+        }
+      }
+    ],
+    "residual_0_inflated": [
+      {
+        "holes": [
+          {
+            "vertices": [
+              [10.063917250656743, 9.449919999999999, 0.0],
+              [10.063917250656743, 18.550080078125, -0.414213562373095],
+              [10.17488, 18.661042827468258, 0.0],
+              [21.825120078125, 18.661042827468258, -0.414213562373095],
+              [21.936082827468255, 18.550080078125, 0.0],
+              [21.936082827468255, 9.449919999999999, -0.414213562373095],
+              [21.825120078125, 9.338957250656742, 0.0],
+              [10.17488, 9.338957250656742, -0.414213562373095]
+            ]
+          }
+        ],
+        "outer": {
+          "vertices": [
+            [39.099677641281744, 36.28967764128174, 0.0],
+            [-7.099677641281746, 36.28967764128174, 0.4142135623730951],
+            [-8.289677641281743, 35.099677641281744, 0.0],
+            [-8.289677641281743, -7.099677641281746, 0.4142135623730951],
+            [-7.099677641281746, -8.289677641281743, 0.0],
+            [39.099677641281744, -8.289677641281743, 0.4142135623730951],
+            [40.28967764128174, -7.099677641281746, 0.0],
+            [40.28967764128174, 35.099677641281744, 0.4142135623730951]
+          ]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [
+            [17.888717250656747, 13.301282749343256, 0.0],
+            [17.888717250656747, 14.698717250656744, 0.4142135623730951],
+            [16.698717250656745, 15.888717250656743, 0.0],
+            [15.301282749343256, 15.888717250656743, 0.4142135623730951],
+            [14.111282749343257, 14.698717250656744, 0.0],
+            [14.111282749343257, 13.301282749343256, 0.4142135623730951],
+            [15.301282749343256, 12.111282749343257, 0.0],
+            [16.698717250656745, 12.111282749343257, 0.4142135623730951]
+          ]
+        }
+      }
+    ],
+    "residual_1_desired": [
+      {
+        "holes": [
+          {
+            "vertices": [
+              [9.324879999999999, 8.949919999999999, 0.0],
+              [9.324879999999999, 19.050080078125, -0.4142135623730951],
+              [9.424879999999998, 19.150080078125, 0.0],
+              [22.575120078125, 19.150080078125, -0.4142135623730951],
+              [22.675120078124998, 19.050080078125, 0.0],
+              [22.675120078124998, 8.949919999999999, -0.4142135623730951],
+              [22.575120078125, 8.84992, 0.0],
+              [9.424879999999998, 8.84992, -0.4142135623730951]
+            ]
+          }
+        ],
+        "outer": {
+          "vertices": [
+            [40.300640390625, 36.300640390625, 0.0],
+            [-8.300640390625006, 36.300640390625, 0.0],
+            [-8.300640390624999, -8.300640390624999, 0.0],
+            [40.300640390625006, -8.300640390624999, 0.0]
+          ]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[17.89968, 12.10032, 0.0], [17.89968, 15.89968, 0.0], [14.10032, 15.89968, 0.0], [14.10032, 12.10032, 0.0]]
+        }
+      }
+    ],
+    "residual_1_inflated": [
+      {
+        "holes": [
+          {
+            "vertices": [
+              [9.313917250656742, 8.949919999999999, 0.0],
+              [9.313917250656742, 19.050080078125, -0.414213562373095],
+              [9.424879999999998, 19.161042827468258, 0.0],
+              [22.575120078125, 19.161042827468258, -0.414213562373095],
+              [22.686082827468255, 19.050080078125, 0.0],
+              [22.686082827468255, 8.949919999999999, -0.414213562373095],
+              [22.575120078125, 8.838957250656742, 0.0],
+              [9.424879999999998, 8.838957250656742, -0.414213562373095]
+            ]
+          }
+        ],
+        "outer": {
+          "vertices": [
+            [39.099677641281744, 36.28967764128174, 0.0],
+            [-7.099677641281746, 36.28967764128174, 0.4142135623730951],
+            [-8.289677641281743, 35.099677641281744, 0.0],
+            [-8.289677641281743, -7.099677641281746, 0.4142135623730951],
+            [-7.099677641281746, -8.289677641281743, 0.0],
+            [39.099677641281744, -8.289677641281743, 0.4142135623730951],
+            [40.28967764128174, -7.099677641281746, 0.0],
+            [40.28967764128174, 35.099677641281744, 0.4142135623730951]
+          ]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [
+            [17.888717250656747, 13.301282749343256, 0.0],
+            [17.888717250656747, 14.698717250656744, 0.4142135623730951],
+            [16.698717250656745, 15.888717250656743, 0.0],
+            [15.301282749343256, 15.888717250656743, 0.4142135623730951],
+            [14.111282749343257, 14.698717250656744, 0.0],
+            [14.111282749343257, 13.301282749343256, 0.4142135623730951],
+            [15.301282749343256, 12.111282749343257, 0.0],
+            [16.698717250656745, 12.111282749343257, 0.4142135623730951]
+          ]
+        }
+      }
+    ],
+    "residual_2_desired": [
+      {
+        "holes": [
+          {
+            "vertices": [
+              [8.574879999999999, 8.449919999999999, 0.0],
+              [8.574879999999999, 19.550080078125, -0.4142135623730951],
+              [8.674879999999998, 19.650080078125, 0.0],
+              [23.325120078125, 19.650080078125, -0.4142135623730951],
+              [23.425120078124998, 19.550080078125, 0.0],
+              [23.425120078124998, 8.449919999999999, -0.4142135623730951],
+              [23.325120078125, 8.34992, 0.0],
+              [8.674879999999998, 8.34992, -0.4142135623730951]
+            ]
+          }
+        ],
+        "outer": {
+          "vertices": [
+            [40.300640390625, 36.300640390625, 0.0],
+            [-8.300640390625006, 36.300640390625, 0.0],
+            [-8.300640390624999, -8.300640390624999, 0.0],
+            [40.300640390625006, -8.300640390624999, 0.0]
+          ]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[17.89968, 12.10032, 0.0], [17.89968, 15.89968, 0.0], [14.10032, 15.89968, 0.0], [14.10032, 12.10032, 0.0]]
+        }
+      }
+    ],
+    "residual_2_inflated": [
+      {
+        "holes": [
+          {
+            "vertices": [
+              [8.563917250656742, 8.449919999999999, 0.0],
+              [8.563917250656742, 19.550080078125, -0.414213562373095],
+              [8.674879999999998, 19.661042827468258, 0.0],
+              [23.325120078125, 19.661042827468258, -0.414213562373095],
+              [23.436082827468255, 19.550080078125, 0.0],
+              [23.436082827468255, 8.449919999999999, -0.414213562373095],
+              [23.325120078125, 8.338957250656742, 0.0],
+              [8.674879999999998, 8.338957250656742, -0.414213562373095]
+            ]
+          }
+        ],
+        "outer": {
+          "vertices": [
+            [39.099677641281744, 36.28967764128174, 0.0],
+            [-7.099677641281746, 36.28967764128174, 0.4142135623730951],
+            [-8.289677641281743, 35.099677641281744, 0.0],
+            [-8.289677641281743, -7.099677641281746, 0.4142135623730951],
+            [-7.099677641281746, -8.289677641281743, 0.0],
+            [39.099677641281744, -8.289677641281743, 0.4142135623730951],
+            [40.28967764128174, -7.099677641281746, 0.0],
+            [40.28967764128174, 35.099677641281744, 0.4142135623730951]
+          ]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [
+            [17.888717250656747, 13.301282749343256, 0.0],
+            [17.888717250656747, 14.698717250656744, 0.4142135623730951],
+            [16.698717250656745, 15.888717250656743, 0.0],
+            [15.301282749343256, 15.888717250656743, 0.4142135623730951],
+            [14.111282749343257, 14.698717250656744, 0.0],
+            [14.111282749343257, 13.301282749343256, 0.4142135623730951],
+            [15.301282749343256, 12.111282749343257, 0.0],
+            [16.698717250656745, 12.111282749343257, 0.4142135623730951]
+          ]
+        }
+      }
+    ],
+    "residual_3_desired": [
+      {
+        "holes": [
+          {
+            "vertices": [
+              [7.900119999999999, 8.00008, 0.0],
+              [7.900119999999999, 19.999919921875, -0.4142135623730951],
+              [8.000119999999999, 20.099919921875, 0.0],
+              [23.999879921875, 20.099919921875, -0.4142135623730951],
+              [24.099879921875, 19.999919921875, 0.0],
+              [24.099879921875, 8.00008, -0.4142135623730951],
+              [23.999879921875, 7.900080000000001, 0.0],
+              [8.000119999999999, 7.900080000000001, -0.4142135623730951]
+            ]
+          }
+        ],
+        "outer": {
+          "vertices": [
+            [40.300640390625, 36.300640390625, 0.0],
+            [-8.300640390625006, 36.300640390625, 0.0],
+            [-8.300640390624999, -8.300640390624999, 0.0],
+            [40.300640390625006, -8.300640390624999, 0.0]
+          ]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[17.89968, 12.10032, 0.0], [17.89968, 15.89968, 0.0], [14.10032, 15.89968, 0.0], [14.10032, 12.10032, 0.0]]
+        }
+      }
+    ],
+    "residual_3_inflated": [
+      {
+        "holes": [
+          {
+            "vertices": [
+              [7.8891572506567424, 8.00008, 0.0],
+              [7.8891572506567424, 19.999919921875, -0.414213562373095],
+              [8.000119999999999, 20.110882671218256, 0.0],
+              [23.999879921875, 20.110882671218256, -0.414213562373095],
+              [24.110842671218258, 19.999919921875, 0.0],
+              [24.110842671218258, 8.00008, -0.414213562373095],
+              [23.999879921875, 7.889117250656744, 0.0],
+              [8.000119999999999, 7.889117250656744, -0.414213562373095]
+            ]
+          }
+        ],
+        "outer": {
+          "vertices": [
+            [39.099677641281744, 36.28967764128174, 0.0],
+            [-7.099677641281746, 36.28967764128174, 0.4142135623730951],
+            [-8.289677641281743, 35.099677641281744, 0.0],
+            [-8.289677641281743, -7.099677641281746, 0.4142135623730951],
+            [-7.099677641281746, -8.289677641281743, 0.0],
+            [39.099677641281744, -8.289677641281743, 0.4142135623730951],
+            [40.28967764128174, -7.099677641281746, 0.0],
+            [40.28967764128174, 35.099677641281744, 0.4142135623730951]
+          ]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [
+            [17.888717250656747, 13.301282749343256, 0.0],
+            [17.888717250656747, 14.698717250656744, 0.4142135623730951],
+            [16.698717250656745, 15.888717250656743, 0.0],
+            [15.301282749343256, 15.888717250656743, 0.4142135623730951],
+            [14.111282749343257, 14.698717250656744, 0.0],
+            [14.111282749343257, 13.301282749343256, 0.4142135623730951],
+            [15.301282749343256, 12.111282749343257, 0.0],
+            [16.698717250656745, 12.111282749343257, 0.4142135623730951]
+          ]
+        }
+      }
+    ],
+    "right_half": [{"holes": [], "outer": {"vertices": [[0.0, -12.0, 0.0], [12.0, -12.0, 0.0], [12.0, 12.0, 0.0], [0.0, 12.0, 0.0]]}}],
+    "rotated_channel": [
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [
+            [100.0, -20.0, 0.0],
+            [114.89014320467683, -6.647710483058855, 0.0],
+            [109.54922739790038, -0.6916532011881245, 0.0],
+            [124.43937060257721, 12.660636315753024, 0.0],
+            [129.78028640935366, 6.70457903388229, 0.0],
+            [144.6704296140305, 20.056868550823438, 0.0],
+            [131.31814009708935, 34.94701175550027, 0.0],
+            [116.42799689241252, 21.59472223855912, 0.0],
+            [121.76891269918897, 15.638664956688388, 0.0],
+            [106.87876949451214, 2.2863754397472427, 0.0],
+            [101.53785368773569, 8.242432721617977, 0.0],
+            [86.64771048305886, -5.109856795323168, 0.0]
+          ]
+        }
+      }
+    ],
+    "round_and_strip": [{"holes": [{"vertices": [[-2.0, 0.0, 1.0], [2.0, 0.0, 1.0]]}], "outer": {"vertices": [[-10.0, 0.0, 1.0], [10.0, 0.0, 1.0]]}}],
+    "short_step_right": [{"holes": [], "outer": {"vertices": [[5.0, 5e-07, 0.0], [15.0, 5e-07, 0.0], [15.0, 10.0000005, 0.0], [5.0, 10.0000005, 0.0]]}}],
+    "small_rectangle": [{"holes": [], "outer": {"vertices": [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]]}}],
+    "sparse_ambiguous_left": [
+      {
+        "holes": [{"vertices": [[-3.0, 0.0, 1.0], [-1.0, 0.0, 1.0]]}, {"vertices": [[1.0, 0.0, 1.0], [3.0, 0.0, 1.0]]}],
+        "outer": {
+          "vertices": [[-10.0, 0.0, 1.0], [10.0, 0.0, 1.0]]
+        }
+      }
+    ],
+    "sparse_ambiguous_right": [{"holes": [{"vertices": [[-4.0, 0.0, 1.0], [4.0, 0.0, 1.0]]}], "outer": {"vertices": [[-9.0, 0.0, 1.0], [9.0, 0.0, 1.0]]}}],
+    "sparse_unmatched_left": [{"holes": [{"vertices": [[-3.0, 0.0, 1.0], [1.0, 0.0, 1.0]]}], "outer": {"vertices": [[-10.0, 0.0, 1.0], [10.0, 0.0, 1.0]]}}],
+    "sparse_unmatched_right": [
+      {
+        "holes": [{"vertices": [[-1.0, 0.0, 1.0], [3.0, 0.0, 1.0]]}, {"vertices": [[4.5, 0.0, 1.0], [5.5, 0.0, 1.0]]}],
+        "outer": {
+          "vertices": [[-9.0, 0.0, 1.0], [9.0, 0.0, 1.0]]
+        }
+      }
+    ],
+    "square_hole": [
+      {
+        "holes": [{"vertices": [[4.0, 4.0, 0.0], [6.0, 4.0, 0.0], [6.0, 6.0, 0.0], [4.0, 6.0, 0.0]]}],
+        "outer": {
+          "vertices": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]]
+        }
+      }
+    ],
+    "strip": [{"holes": [], "outer": {"vertices": [[-5.0, -20.0, 0.0], [5.0, -20.0, 0.0], [5.0, 20.0, 0.0], [-5.0, 20.0, 0.0]]}}],
+    "translated_island": [
+      {
+        "holes": [{"vertices": [[900030.0, -899960.0, 0.0], [900050.0, -899960.0, 0.0], [900050.0, -899980.0, 0.0], [900030.0, -899980.0, 0.0]]}],
+        "outer": {
+          "vertices": [[900000.0, -899940.0, 0.0], [900080.0, -899940.0, 0.0], [900080.0, -900000.0, 0.0], [900000.0, -900000.0, 0.0]]
+        }
+      }
+    ],
+    "two_rectangles": [
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]]
+        }
+      },
+      {
+        "holes": [],
+        "outer": {
+          "vertices": [[12.0, 0.0, 0.0], [22.0, 0.0, 0.0], [22.0, 10.0, 0.0], [12.0, 10.0, 0.0]]
+        }
+      }
+    ]
+  },
+  "upstream": "d05c0df8d74d6b766e1460da4c70010005e676f8"
+}
