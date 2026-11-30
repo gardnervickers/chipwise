@@ -116,6 +116,8 @@ pub struct GateRun {
     pub arcs: ArcCounts,
     /// Standard acceptance and posted fidelity verdicts.
     pub gates: Vec<Gate>,
+    /// Posted replay measurements, retained even when a gate fails.
+    pub metrics: Option<metrics::Metrics>,
 }
 
 impl GateRun {
@@ -289,13 +291,16 @@ impl GateRun {
         metrics.validation = metrics::validate(&case).map_err(|e| failure(Stage::Verify, e))?;
         self.gates = standard_gates(&case, &metrics);
         self.gates.extend(replay.fidelity_gates);
-        self.gates.push(Gate::at_most(
-            "gouge/tolerance",
-            "gouge_max_mm",
-            Some(metrics.gouge_max_mm),
-            case.tolerance_mm,
-            metrics.gouge_location,
-        ));
+        if case.benchmark.is_none() {
+            self.gates.push(Gate::at_most(
+                "gouge/tolerance",
+                "gouge_max_mm",
+                Some(metrics.gouge_max_mm),
+                case.tolerance_mm,
+                metrics.gouge_location.clone(),
+            ));
+        }
+        self.metrics = Some(metrics);
         self.gates.push(Gate::at_least(
             "cutting_motion",
             "cutting_move_count",

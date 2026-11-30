@@ -76,10 +76,18 @@ scene and stock snapshot at each operation boundary.
 | Cylinder seam trace | `xyza-table`, `iso-tcp` | Pass. Tracks the existing helical groove across two seam crossings, including air overrun at both ends of the bar, and checks the unwrapped winding. |
 | Projected-normal lobe rings | `xyza-table`, `iso-tcp` | Pass. Rings on the eccentric S3 coupon request an analytic surface normal with axial lead. The machine projection removes the axial component. |
 | Simultaneous sphere contours | `xyzac-table-table`, `xyzbc-head-table`, `xyzbc-head-head`, using both TCP posts | Pass. Exercises changing axes and a mid-cut neutral-axis pole on the existing sphere cap. |
+| Turbine blade wrap and split guides | `xyzac-table-table`, `xyzbc-head-table` | The mesh-normal wrap reproduces a LeadLean contact-iteration failure near the tip. The split probe uses an analytic normal and one spanwise track per broad face. It still evaluates the full blank against the blade gates. |
 | Authored ruled-wall flank cut | `xyzbc-head-head`, `linuxcnc-tcp` | Pass. Authored poses preserve the ruling axis and tip endpoints through the framework. |
 | Tilted 2D polyline contour | `xyza-table`, `iso-tcp` | Pass. The canonical, lowered, and posted paths have zero arcs. |
 | Tilted 2D contour with arcs and a tab | `xyza-table`, `iso-tcp` | Ignored, H2. The pattern cannot carry analytic cut arcs and tab depth through linking. |
 | Two-level clearing using committed stock | `xyz`, `iso-tcp` for level one | Pass, H4 resolved. Level one passes posted replay and commits removal. Level two queries the committed snapshot in its pattern, plans and links through the public chain, and commits further removal verified by occupancy. |
+
+Run the split blade diagnostic with the full stock replay and both TCP
+dialects in the development shell.
+
+```sh
+cargo test --profile ci -p chipwise-gate --test plan blade_split_runs -- --ignored --nocapture
+```
 
 ## Upstream APIs needed
 

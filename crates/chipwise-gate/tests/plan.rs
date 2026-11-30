@@ -1,3 +1,5 @@
+#[path = "plan/blade.rs"]
+mod blade;
 #[path = "plan/cylinder.rs"]
 mod cylinder;
 #[path = "plan/lobe.rs"]
