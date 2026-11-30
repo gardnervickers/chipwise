@@ -1,5 +1,7 @@
 # CAM trial acceptance checker
 
+Use the [CAM acceptance metrics workflow](metrics/README.md) for the camcheck coupons, baseline review, fast checks and try-out server refresh.
+
 Run the checker on one or more posted LinuxCNC programs for the same part and challenge. The checker uses Python 3.11+ and the standard library. It finds [challenges.json](challenges.json) beside the script, so you can run it from any working directory.
 
 ```sh

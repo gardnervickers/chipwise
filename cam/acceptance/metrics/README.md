@@ -1,0 +1,71 @@
+# CAM acceptance metrics
+
+## Worker checks
+
+Run `nix develop -c scripts/check.sh --fast` from the repository root. It
+uses the merge base with `origin/main` and includes staged, unstaged and
+untracked files. Use `--since REF` to choose the comparison ref, `--all` to
+select every check or `--dry-run` to inspect the plan. The planner always
+checks crate layers. Cargo metadata selects affected crates and their workspace
+reverse dependents for tests. Tests use the existing release profile to keep
+geometry tests optimized and share builds with the full suite. Cargo defaults
+to half the logical CPUs. Set `CARGO_BUILD_JOBS` to override it.
+
+## Baseline review
+
+Run the full source suite once per frozen candidate. Then run the full camcheck
+tier and compare its evidence with the tracked baseline.
+
+```sh
+nix develop -c scripts/check.sh
+nix develop -c python scripts/acceptance.py run --tier full
+nix develop -c python scripts/acceptance.py diff --tier full
+```
+
+The full source suite includes the fast camcheck tier. The full camcheck tier
+uses the finer pitch and rigid-replay cases. It is the baseline authority.
+Use `--tier fast` for the coarse coupon checks. Both tiers support repeated
+`--case ID` and `--out DIR`. Use the same output directory for run and diff.
+The default is `.cache/cam-acceptance/<tier>/`. Read `diff.md` for the old and
+new values, deltas, allowed bands, verdicts and structural changes.
+`diff.json` contains the same evidence in machine-readable form.
+
+The tracked reports use camcheck's 1e-6 quantization. The oracle evaluates gates
+before rounding. [Bands](bands.json) apply to the diff. For symmetric bands,
+use the largest of the absolute allowance, the relative allowance times the old
+value's magnitude, and the spacing allowance times the old case pitch. Distance
+bands use pitch. Volume, modeled time and angle bands scale with the old value.
+Other floats get a small absolute allowance. Counts, indices, case spacing and
+decisions are exact. The performance counters `point_count`,
+`sweep_move_count` and serialized report bytes instead fail when they increase
+to at least twice the baseline. A new nonzero counter from zero also fails.
+Update [bands.json](bands.json) with a case ID and a JSON pointer to override a
+single field. Include the reason and keep the default for other fields.
+
+Wall-clock time and peak process RSS are in the untracked `timings.json`
+sidecar. Scheduling, system load and memory pressure vary across machines.
+Timings are advisory by default. Save a prior sidecar from the same machine
+and tier, then pass `--perf-reference FILE` to `diff` to fail on 2× growth.
+Use the same cases and thread settings for performance comparisons.
+
+Use `update --tier TIER` with the same run directory to print the diff and
+write new baselines from a passing run. Limit the update with repeated
+`--case ID`. Explain each moved number in the commit message, including the
+case, metric, magnitude, reason and whether it crossed the band. Include the
+gate or mutation evidence if an outcome changed. Register each new case ID
+and its strategy key in [strategies.json](strategies.json). Track both tiers at
+`<strategy>/<case-id>.<tier>.json`.
+
+## Try-out server
+
+```sh
+nix develop -c python scripts/tryout-refresh.py
+```
+
+The default clean checkout is `~/.claude/worktrees/chipwise-try`. The script
+fetches `origin/main`, builds before replacing the listener, and waits for
+`http://127.0.0.1:8792/`. It prints the commit, server log and 2× screenshots
+of the workbench and the Lab when present. Use `--checkout`, `--ref`,
+`--port`, `--host` and `--screenshot-dir` to override the defaults. Use
+`--workspace` for an existing saved-job directory. Playwright uses
+`CHROMIUM_PATH`, Google Chrome on macOS when installed, or Playwright Chromium.
