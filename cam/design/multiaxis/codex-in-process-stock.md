@@ -147,7 +147,7 @@ views are shared during an operation and released after planning it.
 
 Wall time in milliseconds from the `ci` profile with four Rayon threads.
 Before (`29ae0ac`) and Round 1 (`656be5f`) are single-run measurements.
-Round 2 is the median of three runs after rebasing onto `84637ac`.
+Round 2 is the median of three runs after rebasing onto `06708ba`.
 All use `Job::default()` and the original facing registry. The Round 2 test
 pins that registry because the rebase added parallel and waterline
 finishing. The measurements exclude STEP import, posting, independent
@@ -159,18 +159,18 @@ first or last planned operation's pass angle to 7° in program order.
 
 | Sample | Paths | Measurement | Before | Round 1 | Round 2 |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Bracket | 1 | Cold | 340.5 | 437.2 | 288.1 |
-| | | Warm | 301.4 | 73.0 | 40.5 |
-| | | Last-op edit | 318.0 | 881.3 | 226.6 |
-| | | First-op edit | 253.9 | 420.0 | 232.6 |
-| Manifold | 2 | Cold | 691.2 | 1,036.9 | 718.4 |
-| | | Warm | 569.6 | 50.1 | 51.0 |
-| | | Last-op edit | 536.4 | 489.4 | 338.0 |
-| | | First-op edit | 658.7 | 766.3 | 621.1 |
-| Mold | 1 | Cold | 552.9 | 657.2 | 527.8 |
-| | | Warm | 230.1 | 32.3 | 49.0 |
-| | | Last-op edit | 227.3 | 465.6 | 187.7 |
-| | | First-op edit | 246.1 | 410.6 | 175.2 |
+| Bracket | 1 | Cold | 340.5 | 437.2 | 243.1 |
+| | | Warm | 301.4 | 73.0 | 36.6 |
+| | | Last-op edit | 318.0 | 881.3 | 182.8 |
+| | | First-op edit | 253.9 | 420.0 | 178.1 |
+| Manifold | 2 | Cold | 691.2 | 1,036.9 | 605.5 |
+| | | Warm | 569.6 | 50.1 | 48.2 |
+| | | Last-op edit | 536.4 | 489.4 | 295.5 |
+| | | First-op edit | 658.7 | 766.3 | 531.9 |
+| Mold | 1 | Cold | 552.9 | 657.2 | 446.5 |
+| | | Warm | 230.1 | 32.3 | 45.7 |
+| | | Last-op edit | 227.3 | 465.6 | 161.1 |
+| | | First-op edit | 246.1 | 410.6 | 159.0 |
 
 Both one-path jobs met the cold and edit targets. All warm medians were
 under 100 ms. The harness prints a digest of the canonical plan and
@@ -182,6 +182,21 @@ RAYON_NUM_THREADS=4 CARGO_BUILD_JOBS=8 \
   nix develop /home/gvickers/src/github.com/gardnervickers/chipwise -c \
   cargo test --locked -p chipwise-cam --profile ci --lib sample_stock_plan_timings -- --ignored --nocapture
 ```
+
+A separate four-thread run used the full production registry at `06708ba`
+with the same default jobs. The mold attempted four finishing operations
+after facing, and those attempts were refused. Both mold edits changed the
+facing path and retried those dependents. Other checks shared the host
+during part of this run.
+
+| Sample | Paths | Attempts | Cold (ms) | Warm (ms) | Last-op edit (ms) | First-op edit (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bracket | 1 | 1 | 244.8 | 37.1 | 185.8 | 193.5 |
+| Manifold | 2 | 2 | 599.8 | 48.2 | 287.1 | 518.7 |
+| Mold | 1 | 5 | 38,035.0 | 30.5 | 39,946.4 | 43,404.1 |
+
+Use `production_sample_plan_timings` in the same command to reproduce the
+full-registry measurement.
 
 ### Upstream gaps
 

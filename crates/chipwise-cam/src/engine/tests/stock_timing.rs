@@ -34,12 +34,16 @@ fn time_edit(
 ) -> f64 {
     let mut edit = job.clone();
     edit.operations.clone_from(&baseline.job.operations);
-    edit.operations
-        .iter_mut()
-        .find(|op| op.id == id)
-        .unwrap()
-        .overrides
-        .insert("pass_angle_deg".into(), json!(7.0));
+    let operation = edit.operations.iter_mut().find(|op| op.id == id).unwrap();
+    let (parameter, value) = if operation.kind == "waterline_finish" {
+        let feed = operation.calculated.as_ref().unwrap()["feed_mm_min"]
+            .as_f64()
+            .unwrap();
+        ("feed_mm_min", feed * 0.9)
+    } else {
+        ("pass_angle_deg", 7.0)
+    };
+    operation.overrides.insert(parameter.into(), json!(value));
     let (planned, elapsed_ms) = timed(edit);
     assert_eq!(replanned(&planned), expected, "{id}");
     let edited_paths = paths(&planned);
@@ -60,6 +64,16 @@ fn sample_stock_plan_timings() {
     // registry adds new strategies. The job still has its default inputs.
     let mut registry = NextRegistry::default();
     registry.register("facing", facing::Planner);
+    time_samples(&registry);
+}
+
+#[test]
+#[ignore = "wall-clock measurements with all production strategies"]
+fn production_sample_plan_timings() {
+    time_samples(NextRegistry::production());
+}
+
+fn time_samples(registry: &NextRegistry) {
     for (name, step) in [
         (
             "bracket",
@@ -79,7 +93,7 @@ fn sample_stock_plan_timings() {
         let timed = |planner: &mut Planner, job| {
             let start = Instant::now();
             let plan = planner
-                .plan_preview_with_registry(&part, job, &registry)
+                .plan_preview_with_registry(&part, job, registry)
                 .unwrap();
             (plan, start.elapsed().as_secs_f64() * 1000.0)
         };
@@ -90,11 +104,13 @@ fn sample_stock_plan_timings() {
         assert_eq!(cold_bytes, serde_json::to_vec(&warm).unwrap());
         let cold_paths = paths(&cold);
         let ids: Vec<_> = cold_paths.iter().map(|path| path.op.0.as_str()).collect();
-        assert_eq!(replanned(&cold), ids, "{name}");
+        let attempted = replanned(&cold);
+        assert!(ids.iter().all(|id| attempted.contains(id)), "{name}");
         assert!(replanned(&warm).is_empty(), "{name}");
         let first = ids.first().unwrap();
         let last = ids.last().unwrap();
-        let last_ms = time_edit(&job, &cold, last, &[*last], |edited| {
+        let suffix = |id| &attempted[attempted.iter().position(|op| *op == id).unwrap()..];
+        let last_ms = time_edit(&job, &cold, last, suffix(*last), |edited| {
             timed(&mut last_edit, edited)
         });
 
@@ -102,12 +118,13 @@ fn sample_stock_plan_timings() {
         let mut first_edit = Planner::default();
         timed(&mut first_edit, job.clone());
         timed(&mut first_edit, job.clone());
-        let first_ms = time_edit(&job, &cold, first, &ids, |edited| {
+        let first_ms = time_edit(&job, &cold, first, suffix(*first), |edited| {
             timed(&mut first_edit, edited)
         });
         eprintln!(
-            "{name}: {cold_ms:.1} ms cold, {warm_ms:.1} ms warm, {last_ms:.1} ms last edit, {first_ms:.1} ms first edit ({} paths)",
-            ids.len()
+            "{name}: {cold_ms:.1} ms cold, {warm_ms:.1} ms warm, {last_ms:.1} ms last edit, {first_ms:.1} ms first edit ({} paths, {} attempts)",
+            ids.len(),
+            attempted.len()
         );
         eprintln!("{name} plan SHA-256 {:x}", Sha256::digest(cold_bytes));
     }
