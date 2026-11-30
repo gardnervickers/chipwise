@@ -438,9 +438,9 @@ fn supplied_flat_shortcut_requires_the_whole_strip_to_be_cut_first() {
     let a = Point3::new(1.5, 0.0, 0.0);
     let b = Point3::new(3.5, 0.0, 0.0);
     let rail = Vec3::Y * 0.2;
-    let plan = |tips: &[Point3]| {
+    let plan = |tips: &[Point3], link_at: usize| {
         let mut row = Row::new(tips.iter().copied(), Unit3::Z);
-        row.0.last_mut().unwrap().kind = MoveKind::Link;
+        row.0[link_at].kind = MoveKind::Link;
         linked_pattern(
             &assembly,
             Some(&stock),
@@ -455,17 +455,21 @@ fn supplied_flat_shortcut_requires_the_whole_strip_to_be_cut_first() {
             &row,
         )
     };
-    let (path, _) = plan(&[
-        START,
-        a,
-        a - rail,
-        b - rail,
-        b + rail,
-        a + rail,
-        b + rail,
-        b,
-        a,
-    ])
+    let (path, _) = plan(
+        &[
+            START,
+            a,
+            a - rail,
+            b - rail,
+            b + rail,
+            a + rail,
+            b + rail,
+            b,
+            a,
+            START,
+        ],
+        8,
+    )
     .unwrap();
     assert!(
         fixed_moves(&path).any(|movement| movement.kind == MoveKind::Link
@@ -474,7 +478,7 @@ fn supplied_flat_shortcut_requires_the_whole_strip_to_be_cut_first() {
     replay(&path, &assembly, &stock);
 
     let detour = 4.0 * rail;
-    let error = plan(&[START, a, a + detour, b + detour, b, a]).unwrap_err();
+    let error = plan(&[START, a, a + detour, b + detour, b, a, START], 5).unwrap_err();
     assert_eq!(error.stage, Stage::Linking);
     assert!(error.message.contains("supplied non-cutting move"));
 }
