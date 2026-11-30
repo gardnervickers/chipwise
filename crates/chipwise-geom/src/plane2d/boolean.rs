@@ -3,9 +3,9 @@
 // Ported from camlib src/planar.rs at d05c0df. See LICENSE.camlib.md.
 
 use super::{Approximation, OffsetOptions, Plane2dError, Region2, Result, kernel};
-use crate::Point2;
+use crate::{Aabb2, Point2};
 use cavalier_contours::polyline::{self, *};
-use clipper2_rust::{ClipType, Clipper64, FillRule};
+use clipper2_rust::{ClipType, Clipper64, FillRule, Point64};
 use serde::{Deserialize, Serialize};
 
 mod difference;
@@ -34,6 +34,68 @@ pub struct Boolean2 {
 }
 
 impl Region2 {
+    /// Builds the filled union of projected triangles, regardless of winding.
+    ///
+    /// Triangles are snapped to a grid of one eighth of the construction
+    /// tolerance (at least 0.00000001 mm). Degeneracies at that resolution
+    /// contribute no area. The reported approximation includes the grid and
+    /// any construction cleanup. This construction is useful for facet soups
+    /// containing projected overlaps and tiny seams.
+    pub fn union_triangles(triangles: &[[Point2; 3]], options: OffsetOptions) -> Result<Self> {
+        let tolerance = options.checked_tolerance()?;
+        let grid = (tolerance / 8.0).max(1e-8);
+        let mut bounds = Aabb2::empty();
+        for &point in triangles.iter().flatten() {
+            if !point.is_finite() {
+                return Err(Plane2dError::Resolution("non-finite projected triangle"));
+            }
+            bounds.include_point(point);
+        }
+        let origin = kernel::origin(bounds);
+        let mut paths = Vec::new();
+        for triangle in triangles {
+            let mut points = [Point64::new(0, 0); 3];
+            for (&point, target) in triangle.iter().zip(&mut points) {
+                let p = (point - origin) / grid;
+                if !p.is_finite() || p.abs().max_element() > 1e14 {
+                    return Err(Plane2dError::Resolution(
+                        "projected triangle coordinate outside construction range",
+                    ));
+                }
+                *target = Point64::new(p.x.round() as i64, p.y.round() as i64);
+            }
+            let [a, b, c] = points;
+            let area = i128::from(b.x - a.x) * i128::from(c.y - a.y)
+                - i128::from(b.y - a.y) * i128::from(c.x - a.x);
+            if area == 0 {
+                continue;
+            }
+            if area < 0 {
+                points.swap(1, 2);
+            }
+            paths.push(points.to_vec());
+        }
+        if paths.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut clipper = Clipper64::new();
+        clipper.add_subject(&paths);
+        let mut union = Vec::new();
+        if !clipper.execute(ClipType::Union, FillRule::NonZero, &mut union, None) {
+            return Err(Plane2dError::Kernel("projected triangle union failed"));
+        }
+        kernel::integer_result(
+            union,
+            origin,
+            grid,
+            tolerance,
+            Approximation {
+                quantization_grid_mm: grid,
+                ..Approximation::default()
+            },
+        )
+    }
+
     /// Combines two regions and reports any chord, grid and cleanup approximation.
     pub fn boolean(
         &self,
@@ -191,4 +253,29 @@ fn integer_boolean(
     approximation.chord_error_mm += chord;
     approximation.quantization_grid_mm += grid;
     kernel::integer_result(closed, origin, grid, tol, approximation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Containment;
+
+    #[test]
+    fn projected_triangles_union_across_overlaps_with_mixed_winding() {
+        let point = Point2::new;
+        let triangles = [
+            [point(0.0, 0.0), point(3.0, 0.0), point(0.0, 3.0)],
+            [point(1.0, 1.0), point(1.0, 3.0), point(3.0, 1.0)],
+            [point(0.0, 0.0), point(0.0, 3.0), point(0.0, 4.0)],
+        ];
+        let options = OffsetOptions {
+            tolerance_mm: 0.001,
+        };
+        let region = Region2::union_triangles(&triangles, options).unwrap();
+        assert_eq!(region.components().len(), 1);
+        assert!((region.area() - 6.0).abs() <= options.tolerance_mm);
+        assert_eq!(region.contains(point(1.1, 1.1), 0.0), Containment::Inside);
+        assert_eq!(region.contains(point(2.5, 2.5), 0.0), Containment::Outside);
+        assert!(region.approximation().quantization_grid_mm > 0.0);
+    }
 }
