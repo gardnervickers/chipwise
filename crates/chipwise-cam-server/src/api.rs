@@ -84,6 +84,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
             get(|| async { library("operationKinds") }),
         )
         .route("/api/posts", get(|| async { library("posts") }))
+        .merge(crate::lab::router()) // WP-07 Lab
         .fallback(get(asset))
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
         .layer(middleware::from_fn(local_request))
@@ -118,6 +119,7 @@ async fn asset(uri: Uri) -> Response {
         ($($file:literal),+ $(,)?) => {
             match uri.path() {
                 "/" => ("index.html", &include_bytes!("../../../cam/web-next/index.html")[..]),
+                "/lab/" => ("lab/index.html", &include_bytes!("../../../cam/web-next/lab/index.html")[..]), // WP-07 Lab
                 $(concat!("/", $file) =>
                     ($file, &include_bytes!(concat!("../../../cam/web-next/", $file))[..]),)+
                 _ => return StatusCode::NOT_FOUND.into_response(),
@@ -145,6 +147,11 @@ async fn asset(uri: Uri) -> Response {
         "vendor/GLTFLoader.js",
         "vendor/BufferGeometryUtils.js",
         "vendor/LICENSE",
+        "lab/index.html", // WP-07 Lab
+        "lab/main.js", // WP-07 Lab
+        "lab/logic.js", // WP-07 Lab
+        "lab/scene.js", // WP-07 Lab
+        "lab/lab.css", // WP-07 Lab
     );
     (
         [(

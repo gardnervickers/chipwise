@@ -9,11 +9,13 @@ export const canDownload = (s) => Boolean(s.job && s.verified && !s.pending && !
 const basename = (filename = '') => filename.replace(/\.(stp|step)$/i,'');
 
 const countLabel = (n, label) => `${n} ${label}${n === 1 ? '' : 's'}`;
+const labLink = '<a class="btn small link" href="./lab/">Lab</a>'; // WP-07 Lab
 const brand = '<span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong class="brand">Chipwise</strong>';
 
 export function topBar(s) {
   const job = s.job;
-  if (!job) return `<div class="identity">${brand}<span class="product">CAM</span></div>`;
+  // WP-07 Lab
+  if (!job) return `<div class="identity">${brand}<span class="product">CAM</span>${labLink}</div>`;
   const menu = [
     button('Open STEP…','open'), button('Save job','save',{disabled:s.pending || s.offline}),
     button('Job summary (text)','job-summary'),button('Log','job-log'),
@@ -21,7 +23,8 @@ export function topBar(s) {
   const history = [['undo','Undo',s.undoLabel],['redo','Redo',s.redoLabel]].map(([action,label,edit]) =>
     button(label,action,{disabled:s.pending || s.offline || (job.history && !edit),
       extra:`title="${h(edit ? `${label} ${edit}` : label)}" aria-keyshortcuts="${action === 'undo' ? 'Control+Z Meta+Z' : 'Control+Shift+Z Meta+Shift+Z'}"` })).join('');
-  return `<div class="identity">${brand}<span class="file-name">${h(job.file.name)}</span></div>
+  // WP-07 Lab
+  return `<div class="identity">${brand}<span class="file-name">${h(job.file.name)}</span>${labLink}</div>
     <nav class="stepper" aria-label="Workflow steps">${steps.map(([id,label],index) =>
       `<button type="button" data-action="step" data-value="${id}" id="step-${id}" aria-label="Step ${index+1}: ${label}" ${id === s.step ? 'aria-current="step"' : ''}>${label}</button>`).join('')}</nav>
     <div class="job-tools"><div role="group" aria-label="Edit history">${history}</div>

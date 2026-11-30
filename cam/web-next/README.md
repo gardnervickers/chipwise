@@ -43,3 +43,6 @@ The extended mock run covers the save/reopen flow, plugin options, geometry sele
 Run `npm run perf` for the fixture playback check. It measures frame gaps and tool displacements from the first Play through the coarse upload and the cached Pause and Play transitions, then records three seconds of resumed playback. On hardware both dense fixture runs, 25× and 500×, start with cold coarse volumes. Chromium defaults to Metal on macOS. Set `CHIPWISE_PLAYBACK_GPU=0` to exercise the software renderer. It checks a cold upload at 25× and a cached start at 500×, with a 250 ms gap limit and the same motion bound. Run `node --test tests/*.test.mjs` for the workbench unit tests.
 
 [chipwise.css](chipwise.css) supplies base controls. [workbench.css](workbench.css) defines the frame, shared tokens and viewport chrome. Inspector, setup, simulation and post each load a scoped stylesheet. Three.js r160 and its GLTFLoader and BufferGeometryUtils are vendored under [vendor/](vendor/) with their MIT license.
+
+<!-- WP-07 Lab -->
+The [Lab](lab/README.md) opens oracle cases, toolpath playback and gate evidence from the workbench or a static export.

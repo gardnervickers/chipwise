@@ -287,6 +287,7 @@ dependencies = [
  "base64 0.22.1",
  "camlib",
  "chipwise-cam",
+ "chipwise-camcheck",
  "chipwise-gcode",
  "chipwise-kinematics",
  "chipwise-post",
