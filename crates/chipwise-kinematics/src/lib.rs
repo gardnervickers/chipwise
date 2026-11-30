@@ -4,9 +4,13 @@
 
 use std::fmt;
 
+pub mod admissible;
+pub mod inverse;
 pub mod profile;
 pub mod profiles;
 
+pub use admissible::{Admissible, AzimuthRange, Projection};
+pub use inverse::{OrientationBranch, RotarySolution, Winding};
 pub use profile::{MachineModel, ProfileError, RotaryProfile, RotaryTravel, Setup};
 
 use chipwise_tools::{Machine, RotaryAxis, RotarySide};
