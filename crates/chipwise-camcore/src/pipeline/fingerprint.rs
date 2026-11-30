@@ -54,7 +54,7 @@ impl<'de> Deserialize<'de> for Fingerprint {
         if encoded.len() != digest.len() * 2 {
             return Err(error());
         }
-        for (byte, pair) in digest.iter_mut().zip(encoded.as_bytes().chunks_exact(2)) {
+        for (byte, pair) in digest.iter_mut().zip(encoded.as_bytes().as_chunks::<2>().0) {
             let pair = std::str::from_utf8(pair).map_err(|_| error())?;
             if !pair.bytes().all(|digit| digit.is_ascii_hexdigit()) {
                 return Err(error());
@@ -205,16 +205,26 @@ impl FingerprintHasher {
         self.write_u64(mesh.vertices().len() as u64);
         for vertex in mesh.vertices() {
             let mut bytes = [0; 24];
-            for (slot, coordinate) in bytes.chunks_exact_mut(8).zip(vertex.to_array()) {
-                slot.copy_from_slice(&float_bits(coordinate));
+            for (slot, coordinate) in bytes
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip(vertex.to_array())
+            {
+                *slot = float_bits(coordinate);
             }
             self.raw(bytes);
         }
         self.write_u64(mesh.triangles().len() as u64);
         for (&[a, b, c], face) in mesh.triangles().iter().zip(mesh.face_of()) {
             let mut bytes = [0; 16];
-            for (slot, index) in bytes.chunks_exact_mut(4).zip([a, b, c, face.0]) {
-                slot.copy_from_slice(&index.to_le_bytes());
+            for (slot, index) in bytes
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip([a, b, c, face.0])
+            {
+                *slot = index.to_le_bytes();
             }
             self.raw(bytes);
         }
