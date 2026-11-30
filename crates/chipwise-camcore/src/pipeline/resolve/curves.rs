@@ -7,9 +7,11 @@ use chipwise_geom::{
     tolerance::{ToleranceStage, ToleranceUse},
 };
 use chipwise_toolpath::PoseSample;
+use rayon::prelude::*;
 
 use super::{
     FixedAxisCurve, PassResolver, PlanError, ResolveCtx, ResolvedPass, Stage, WorkGuide, record,
+    stats,
 };
 type FittedRun = (Vec<(usize, Curve3)>, f64);
 
@@ -72,7 +74,7 @@ impl PassResolver<'_, '_, '_> {
         if curves.is_empty() {
             return Ok(());
         }
-        let mut output = Vec::new();
+        let mut runs = Vec::new();
         let mut start = 0;
         while start < curves.len() {
             let source_at = |i: usize| {
@@ -122,17 +124,44 @@ impl PassResolver<'_, '_, '_> {
                 },
                 line => line,
             };
-            if end > start + 1
+            let candidate = (end > start + 1
                 && joined
                     .sweep()
-                    .is_some_and(|angle| (angle - sweep).abs() <= 1.0e-9)
-                && self.checked_curve(joined, axis, Stage::Clearance, piece.info.depth, true)?
-            {
-                output.push((end, joined));
-            } else {
-                output.extend((start..end).map(|i| (i + 1, curves[i])));
-            }
+                    .is_some_and(|angle| (angle - sweep).abs() <= 1.0e-9))
+            .then_some((joined, axis));
+            runs.push((start..end, candidate));
             start = end;
+        }
+        let enabled = stats::enabled();
+        let checked: Vec<_> = runs
+            .into_par_iter()
+            .map(|(run, candidate)| {
+                stats::measure(enabled, || {
+                    let joined = if let Some((curve, axis)) = candidate
+                        && self.checked_curve(
+                            curve,
+                            axis,
+                            Stage::Clearance,
+                            piece.info.depth,
+                            true,
+                        )? {
+                        Some(curve)
+                    } else {
+                        None
+                    };
+                    Ok((run, joined))
+                })
+            })
+            .collect();
+        let mut output = Vec::new();
+        for (result, work) in checked {
+            stats::record(|total| total.merge(work));
+            let (run, joined) = result?;
+            if let Some(curve) = joined {
+                output.push((run.end, curve));
+            } else {
+                output.extend(run.map(|i| (i + 1, curves[i])));
+            }
         }
         if output.len() < curves.len() {
             apply_curves(piece, output);

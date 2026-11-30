@@ -220,7 +220,7 @@ they failed, and any Upstream gaps.
 
 ## Status
 
-The strategy and app adapter are on `wp21`. The app registers Contour under
+The strategy and app adapter are on `wp21-speed`. The app registers Contour under
 its existing native kind, `outside_profile`. The chart supplies the coordinates
 and metric. The axis policy, contact checks, linker and post use the shared
 pipeline. The library supports open and closed boundaries and position-based
@@ -234,18 +234,19 @@ The compound pose preserved inverse-mapped cut coordinates within
 0.00000001 mm. Posted program bytes matched with one and four Rayon threads.
 All coupon references recorded zero collisions and rapids through stock.
 The strict gouge limit was 0.05 mm. The compound run measured 0.010716 mm and
-the other reference runs measured zero.
+the other reference runs measured zero. The rebased pre-change and final
+coupon runs produced identical non-timing replay reports.
 
 | Coupon | Plan time | Posted replay evidence |
 | --- | ---: | --- |
-| Mixed exterior boss | 36.3 ms | Three levels at −0.3, −0.6 and −0.9 mm. Fast wall errors were 0.016027 mm straight, 0.020512 mm convex and 0.011877 mm concave against 0.17 mm. Fine errors were 0.005, 0.012096 and 0.009 mm against 0.12 mm. Floor error was zero and 21 arcs posted. |
-| Circular outside boss | 67.5 ms | Four arcs posted. Wall error was 0.020 mm against 0.17 mm. |
-| Circular inside pocket | 44.1 ms | Four arcs posted. Fine wall and floor errors were 0.008738 and 0.010714 mm against 0.12 mm. |
-| Holding tab | 35.1 ms | Height and width errors were 0.030 and 0.040 mm against 0.11 mm. |
-| Compound tilt | 74.6 ms | Rotating 25° about X and then 40° about Z gave at most 0.007665 mm scoped leftover against 0.17 mm. |
-| Cylinder seam, `xyza-table` | 1,097 ms | Compensated profile crossed the seam with the expected signed winding. Leftover was 0.033328 mm against 0.41 mm. |
-| Five-axis ring, `xyzac-table-table` | 41.3 ms | `TowardPoint` varied the tool axis. Leftover was 0.090 mm against 0.17 mm. |
-| Air lead | 19.6 ms | The selected arc lead began outside the blank. Axial approach ended in air. |
+| Mixed exterior boss | 14.090 ms | Three levels at −0.3, −0.6 and −0.9 mm. Fast wall errors were 0.016027 mm straight, 0.020512 mm convex and 0.011877 mm concave against 0.17 mm. Fine errors were 0.005, 0.012096 and 0.009 mm against 0.12 mm. Floor error was zero and 21 arcs posted. |
+| Circular outside boss | 16.385 ms | Four arcs posted. Wall error was 0.020 mm against 0.17 mm. |
+| Circular inside pocket | 12.202 ms | Four arcs posted. Fine wall and floor errors were 0.008738 and 0.010714 mm against 0.12 mm. |
+| Holding tab | 2.206 ms | Height and width errors were 0.030 and 0.040 mm against 0.11 mm. |
+| Compound tilt | 9.992 ms | Rotating 25° about X and then 40° about Z gave at most 0.007665 mm scoped leftover against 0.17 mm. |
+| Cylinder seam, `xyza-table` | 233.112 ms | Compensated profile crossed the seam with the expected signed winding. Leftover was 0.033328 mm against 0.41 mm. |
+| Five-axis ring, `xyzac-table-table` | 5.219 ms | `TowardPoint` varied the tool axis. Leftover was 0.090 mm against 0.17 mm. |
+| Air lead | 0.517 ms | The selected arc lead began outside the blank. Axial approach ended in air. |
 
 | Mutation | Expected gate and observed failure |
 | --- | --- |
@@ -256,35 +257,79 @@ the other reference runs measured zero.
 | Flattened cut arcs | The post emitted zero cut arcs against the minimum of two. |
 | Lead starts in stock | The linker returned `NoAdmissibleEntry` at the mutated start, (−0.8, 0.0, 0.02) mm. |
 
-The ignored app sample test passed for the default-vise bracket, manifold and
-mold jobs in 20.24 s, including STEP import and posted replay. Each produced
-a setup sheet, reached its resolved floor in the canonical path and posted
-eight arcs from 32 canonical points. Posted simulation used 0.5 mm spacing and the job's 0.1 mm
-tolerance, giving a 1.1 mm wall and floor gate. All samples recorded zero
-gouge, collisions and rapids through stock.
+The ignored app sample test plans the default-vise bracket, manifold and mold
+jobs. Each produced a setup sheet, reached its resolved floor in the canonical
+path and posted eight arcs from 32 canonical points. Posted simulation used
+0.5 mm spacing and the job's 0.1 mm tolerance, giving a 1.1 mm wall and floor
+gate. All samples recorded zero gouge, collisions and rapids through stock.
+The canonical toolpath JSON and posted NC SHA-256 hashes match the rebased
+pre-change planner on all three parts.
 
-| Sample | Plan time | Wall error | Floor error | NC bytes |
-| --- | ---: | ---: | ---: | ---: |
-| Bracket | 1,251.773 ms | 0.13444 mm | 0 mm | 1,013 |
-| Manifold | 998.367 ms | 0 mm | 0.20000 mm | 1,046 |
-| Mold | 1,305.270 ms | 0 mm | 0 mm | 996 |
+Cold time starts with an already imported STEP part and a fresh planner.
+Warm time is the median of three full contour generations with recognized
+targets cached. Each trial clears the operation path cache and asserts that
+the strategy ran and reused the recognized targets. STEP import, lowering,
+posting and posted replay run outside the timed interval. The 250 ms gate
+applies to the warm median.
 
-The bracket, mold and cylinder coupon exceeded the initial 1 s planning
-target on this run. Metrics are under `cam/acceptance/metrics/contour/`.
-The contour coupon snapshots use `.baseline.json` so the built-in acceptance
-diff leaves them with the strategy test harness. Set
-`CHIPWISE_CONTOUR_METRICS_DIR` to regenerate coupon reports.
+| Sample | Cold plan | Warm plan | Wall error | Floor error | NC bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bracket | 263.591 ms | 153.203 ms | 0.13444 mm | 0 mm | 1,046 |
+| Manifold | 186.106 ms | 123.242 ms | 0 mm | 0.20000 mm | 1,078 |
+| Mold | 374.920 ms | 118.379 ms | 0 mm | 0 mm | 1,028 |
 
-Run the app sample test with `CHIPWISE_CONTOUR_SAMPLE_OUT` to write workbench
-jobs. This run saved the three jobs under `/tmp/chipwise-wp21-samples`. Both
-the app CLI and the local Workbench API reopened each job with a generated
-contour. The focused server checks passed for registry membership, workbench
-output, empty-program views, CLI posting, setup sheets and workspace restart.
+### Planning profile
 
-The crate-layer and formatting checks passed. The project `--fast` run
-passed its Rust tests. After the baseline suffix change, the incremental
-fast run passed the built-in acceptance diff with zero failing changes and
-all 2,072 Python tests. The frozen feeds fixture check passed.
+These wall-clock spans are in milliseconds from the `ci` profile on a
+Ryzen 9 5950X with eight Rayon threads. Each warm row shows the trial with
+median total time. Scheduler load varied across runs. The timings above
+come from the final acceptance run with the same thread count.
+
+| Sample and run | Target recognition and boundary | Offsets and pattern | Contact and scene build | Pipeline checks and arc rejoin | Linking | Stock view | Validation | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bracket before, cold | 63.71 | 0.11 | 2.92 | 348.94 | 82.69 | <0.01 | 0.02 | 506.56 |
+| Bracket after, cold | 57.67 | 0.09 | 2.20 | 145.65 | 50.83 | <0.01 | 0.05 | 262.85 |
+| Bracket before, warm | 1.88 | 0.09 | 2.87 | 322.25 | 81.90 | <0.01 | 0.02 | 415.43 |
+| Bracket after, warm | 2.70 | 0.13 | 3.00 | 166.31 | 50.31 | <0.01 | 0.04 | 233.06 |
+| Manifold before, cold | 41.07 | 0.09 | 3.11 | 206.96 | 53.04 | <0.01 | 0.03 | 311.06 |
+| Manifold after, cold | 41.88 | 0.09 | 2.25 | 72.84 | 38.12 | <0.01 | 0.08 | 161.89 |
+| Manifold before, warm | 1.35 | 0.10 | 3.07 | 214.64 | 53.09 | <0.01 | 0.04 | 279.17 |
+| Manifold after, warm | 1.59 | 0.09 | 2.93 | 75.59 | 37.89 | <0.01 | 0.04 | 126.79 |
+| Mold before, cold | 280.34 | 0.10 | 13.94 | 167.42 | 39.86 | <0.01 | 0.02 | 515.16 |
+| Mold after, cold | 291.43 | 0.13 | 10.96 | 71.32 | 41.14 | <0.01 | 0.04 | 428.69 |
+| Mold before, warm | 13.68 | 0.09 | 14.09 | 184.92 | 40.87 | <0.01 | 0.02 | 266.29 |
+| Mold after, warm | 17.88 | 0.14 | 13.94 | 67.07 | 33.60 | <0.01 | 0.02 | 149.65 |
+
+Target time includes setup geometry, operation normalization and the contour
+adapter's boundary resolution. Scene time includes mesh and tool-library
+preparation and BVH construction. The one-operation jobs start in analytic
+stock. Stock querying during motion checks is included in the pipeline and
+linker spans. Total time also includes cache keys, output assembly and other
+app overhead.
+
+Shared-crate changes
+
+- `chipwise-camcore` checks input poses and adjacent sweeps in parallel for
+  check-only passes with fail-on-collision. Results are consumed in sample
+  order and a changed adjacency is checked directly. Arc rejoin and the
+  linker's cutting-arc sweeps also run in parallel with ordered results.
+- `chipwise-contact` caches exact nearest points and distance-independent
+  occupancy calculations for open mesh probes. Every radius still uses the
+  caller's distance. The cache test checks repeated points with distinct
+  distances across threads. The clearance scene exposes the part mesh's
+  existing BVH.
+- `chipwise-gate` reuses the clearance scene's part BVH for contact queries.
+
+Metrics are under `cam/acceptance/metrics/contour/`. Set
+`CHIPWISE_CONTOUR_SAMPLE_OUT` to write the Workbench jobs and sample metrics.
+Pass 1 reopened all three saved jobs with the app CLI and the Workbench API.
+Set `CHIPWISE_CONTOUR_METRICS_DIR` to regenerate the coupon reports, including
+their measured plan times. The tracked `.baseline.json` snapshots retain
+region summaries using the same compaction as the general acceptance suite.
+
+`scripts/check.sh --fast` passed crate layers, formatting, the affected Rust
+tests, and all 2,072 Python tests. The CAM fast acceptance diff reported zero
+failing changes.
 
 ## Pass 2: plan speed
 

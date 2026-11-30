@@ -566,19 +566,39 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
-        for (&curve, pair) in pass.curves.iter().zip(pass.samples.windows(2)) {
-            if matches!(curve, Curve3::Line { .. }) || !pair[1].kind.is_cutting() {
-                continue;
-            }
-            if let Some(at) = self.scene_blocked_at(&FixedAxisCurve::new(curve, pair[0].axis))? {
-                return Err(self.avoid_error(pass.info.id).unwrap_or_else(|| {
+        let curves: Vec<_> = pass
+            .curves
+            .iter()
+            .zip(pass.samples.windows(2))
+            .filter(|(curve, pair)| {
+                !matches!(curve, Curve3::Line { .. }) && pair[1].kind.is_cutting()
+            })
+            .map(|(&curve, pair)| FixedAxisCurve::new(curve, pair[0].axis))
+            .collect();
+        let check = |curve: &FixedAxisCurve| {
+            if let Some(at) = self.scene_blocked_at(curve)? {
+                Err(self.avoid_error(pass.info.id).unwrap_or_else(|| {
                     self.error(
                         at,
                         PlanErrorKind::CollisionUnresolved,
                         "A curved cutting move cannot clear the part and fixed obstacles.",
                     )
-                }));
+                }))
+            } else {
+                Ok(())
             }
+        };
+        if curves.len() < 2 {
+            return curves.iter().try_for_each(check);
+        }
+        let enabled = stats::enabled();
+        let results: Vec<_> = curves
+            .par_iter()
+            .map(|curve| stats::measure(enabled, || check(curve)))
+            .collect();
+        for (result, work) in results {
+            stats::record(|total| total.merge(work));
+            result?;
         }
         Ok(())
     }

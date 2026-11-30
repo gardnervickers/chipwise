@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::Path, time::Instant};
+use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Instant};
 
 use chipwise_camcheck::{Case, Fixture, Operation, ToolDefinition, gate, posted::PostedCase};
 use chipwise_camcore::chart::{Chart, ChartGeometry};
@@ -9,10 +9,12 @@ use chipwise_report::{ReportInput, build_model, render_text};
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, Span, ValidateOptions};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{Lead, boundaries, lead, profile_start};
 use crate::{
-    Job, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain, effective_tool_library,
+    Job, OperationPlanningSource, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain,
+    effective_tool_library,
     engine::{
         NextRegistry,
         environment::{
@@ -36,6 +38,8 @@ const CASES: [(&str, &[u8]); 3] = [
     ),
 ];
 const SPACING: f64 = 0.5;
+const WARM_PLAN_BUDGET_MS: f64 = 250.;
+const WARM_PLAN_TRIALS: usize = 3;
 const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
 
 #[test]
@@ -112,6 +116,7 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
 fn samples_profile_through_the_app() {
     let directory = std::env::var_os("CHIPWISE_CONTOUR_SAMPLE_OUT");
     let mut evidence = Vec::new();
+    let mut budget_failures = Vec::new();
     for (name, step) in CASES {
         let part = analyse_step(step).unwrap();
         let mut planner = Planner::default();
@@ -119,8 +124,9 @@ fn samples_profile_through_the_app() {
             setups: vec![Setup::default()],
             ..Job::default()
         };
+        let empty = NextRegistry::default();
         let mut baseline = planner
-            .plan_preview_with_registry(&part, job, &NextRegistry::default())
+            .plan_preview_with_registry(&part, job, &empty)
             .unwrap();
         baseline.job.step.filename = format!("{name}.step");
         let mut total = 0;
@@ -129,10 +135,50 @@ fn samples_profile_through_the_app() {
             total += usize::from(operation.enabled);
         }
         assert!(total > 0, "{name} has no resolved exterior profile");
+        let recognized = planner
+            .plan_preview_with_registry(&part, baseline.job.clone(), &empty)
+            .unwrap()
+            .setup_geometry;
+
+        let cold_job = baseline.job.clone();
+        eprintln!("{name}: cold plan");
         let started = Instant::now();
-        let planned = planner.plan_preview(&part, baseline.job).unwrap();
-        let plan_ms = started.elapsed().as_secs_f64() * 1000.;
-        eprintln!("{name}: {plan_ms:.3} ms plan");
+        let cold = Planner::default().plan_preview(&part, cold_job).unwrap();
+        let cold_ms = elapsed_ms(started);
+        assert_regenerated(&cold, total);
+        let canonical = serde_json::to_vec(&cold.programs).unwrap();
+
+        // Keep recognition warm and require the full contour strategy on
+        // every trial. The median reduces sensitivity to scheduling noise.
+        let mut warm_trials = [0.; WARM_PLAN_TRIALS];
+        let mut planned = None;
+        for (trial, elapsed) in warm_trials.iter_mut().enumerate() {
+            planner.operations = Default::default();
+            let job = baseline.job.clone();
+            eprintln!("{name}: warm plan {}", trial + 1);
+            let started = Instant::now();
+            let warm = planner.plan_preview(&part, job).unwrap();
+            *elapsed = elapsed_ms(started);
+            assert_regenerated(&warm, total);
+            assert!(
+                Arc::ptr_eq(&recognized, &warm.setup_geometry),
+                "{name}: warm plan reran target recognition"
+            );
+            assert_eq!(
+                serde_json::to_vec(&warm.programs).unwrap(),
+                canonical,
+                "{name}: cold and warm programs differ"
+            );
+            planned = Some(warm);
+        }
+        let planned = planned.unwrap();
+        let mut sorted = warm_trials;
+        sorted.sort_by(f64::total_cmp);
+        let warm_ms = sorted[WARM_PLAN_TRIALS / 2];
+        eprintln!("{name}: {cold_ms:.3} ms cold, {warm_ms:.3} ms warm ({warm_trials:?})");
+        if warm_ms > WARM_PLAN_BUDGET_MS {
+            budget_failures.push(format!("{name}: {warm_ms:.3} ms"));
+        }
         assert!(
             planned.export.eligible,
             "{name}: {:?}",
@@ -149,7 +195,15 @@ fn samples_profile_through_the_app() {
             planned.operation_outcomes
         );
         for program in planned.programs.iter().filter(|p| !p.toolpaths.is_empty()) {
-            evidence.push(replay_program(name, &part, &planned, program, plan_ms));
+            evidence.push(replay_program(
+                name,
+                &part,
+                &planned,
+                program,
+                cold_ms,
+                warm_ms,
+                warm_trials,
+            ));
         }
         if let Some(directory) = &directory {
             save_workbench_job(Path::new(directory), name, &part, &planned);
@@ -158,10 +212,27 @@ fn samples_profile_through_the_app() {
     if let Some(directory) = directory {
         fs::write(
             Path::new(&directory).join("workbench-samples.json"),
-            serde_json::to_vec_pretty(&json!({"schema_version":1,"samples":evidence})).unwrap(),
+            serde_json::to_vec_pretty(&json!({"schema_version":2,"samples":evidence})).unwrap(),
         )
         .unwrap();
     }
+    assert!(
+        budget_failures.is_empty(),
+        "warm contour plans exceeded {WARM_PLAN_BUDGET_MS} ms: {budget_failures:?}"
+    );
+}
+
+fn assert_regenerated(plan: &Planned, total: usize) {
+    let sources: Vec<_> = plan
+        .operation_outcomes
+        .iter()
+        .filter_map(|outcome| outcome.planning.map(|planning| planning.source))
+        .collect();
+    assert_eq!(sources, vec![OperationPlanningSource::Planned; total]);
+}
+
+fn elapsed_ms(start: Instant) -> f64 {
+    (start.elapsed().as_secs_f64() * 1_000_000.).round() / 1000.
 }
 
 fn replay_program(
@@ -169,7 +240,9 @@ fn replay_program(
     part: &Part,
     planned: &Planned,
     program: &SetupProgram,
-    plan_ms: f64,
+    cold_ms: f64,
+    warm_ms: f64,
+    warm_trials: [f64; WARM_PLAN_TRIALS],
 ) -> Value {
     let resolved = planned.plan["setups"]
         .as_array()
@@ -457,16 +530,20 @@ fn replay_program(
     json!({
         "case_id":case.id,
         "setup":program.setup,
-        "plan_time_ms":(plan_ms * 1000.).round() / 1000.,
-        "plan_target_ms":1000.,
+        "cold_plan_ms":cold_ms,
+        "warm_plan_ms":warm_ms,
+        "warm_trials_ms":warm_trials,
+        "warm_budget_ms":WARM_PLAN_BUDGET_MS,
         "spacing_mm":SPACING,
         "tolerance_mm":case.tolerance_mm,
         "deviation_limit_mm":deviation_limit,
         "point_count":point_count,
+        "canonical_sha256":format!("{:x}", Sha256::digest(serde_json::to_vec(&program.toolpaths).unwrap())),
         "cut_move_count":cut_move_count,
         "sweep_move_count":metrics.sweep_move_count,
         "posted_arcs":post.program.checks.arcs,
         "posted_bytes":post.program.text.len(),
+        "posted_sha256":format!("{:x}", Sha256::digest(post.program.text.as_bytes())),
         "cycle_time_s":post.lowered.total_time_s,
         "gouge_max_mm":metrics.gouge_max_mm,
         "gouge_volume_mm3":metrics.gouge_volume_mm3,

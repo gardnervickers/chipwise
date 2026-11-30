@@ -20,13 +20,14 @@ use chipwise_ops_prismatic::contour::{Compensation, Lead, Side, Tabs};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
 use coupons::{boss, compound_mount, groove, inside_pocket, lead_plate, tab_coupon};
-use oracle::{Run, cuts, plan, verify};
+use oracle::{Run, cuts, plan, plan_timed, verify};
 
 #[test]
 fn exterior_mixed_wall_and_even_stepdowns() {
     let (mut case, contour) = boss();
     let run = Run::xyz();
-    let path = plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
+    let (path, elapsed) =
+        plan_timed(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
     let levels: BTreeSet<_> = cuts(&path)
         .map(|movement| (movement.curve.start().z * 1e6).round() as i32)
         .collect();
@@ -60,6 +61,7 @@ fn exterior_mixed_wall_and_even_stepdowns() {
         &run,
         &["straight", "convex", "concave"],
         Tier::Fast,
+        elapsed,
     );
     assert_arcs(&case, &run, 4);
     oracle::baseline("mixed-boss", &report);
@@ -82,8 +84,9 @@ fn exterior_mixed_wall_and_even_stepdowns() {
 fn circular_outside_boss_posts_as_arcs() {
     let (mut case, contour) = coupons::circular_boss();
     let run = Run::xyz();
-    let path = plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
-    let report = verify(&mut case, path, &run, &["wall"], Tier::Fast);
+    let (path, elapsed) =
+        plan_timed(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
+    let report = verify(&mut case, path, &run, &["wall"], Tier::Fast, elapsed);
     assert_arcs(&case, &run, 2);
     oracle::baseline("round-boss", &report);
 }
@@ -92,8 +95,16 @@ fn circular_outside_boss_posts_as_arcs() {
 fn circular_inside_wall_posts_as_arcs_and_reaches_the_floor() {
     let (mut case, contour) = inside_pocket();
     let run = Run::xyz();
-    let path = plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
-    let report = verify(&mut case, path, &run, &["pocket-wall", "floor"], Tier::Fast);
+    let (path, elapsed) =
+        plan_timed(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
+    let report = verify(
+        &mut case,
+        path,
+        &run,
+        &["pocket-wall", "floor"],
+        Tier::Fast,
+        elapsed,
+    );
     assert_arcs(&case, &run, 2);
     oracle::baseline("round-pocket", &report);
 
@@ -133,8 +144,9 @@ fn circular_inside_wall_posts_as_arcs_and_reaches_the_floor() {
 fn wrong_side_and_missing_radius_gouge_in_replay() {
     let (mut case, mut contour) = inside_pocket();
     let mut run = Run::xyz();
-    let path = plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
-    verify(&mut case, path, &run, &["pocket-wall"], Tier::Fast);
+    let (path, elapsed) =
+        plan_timed(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
+    verify(&mut case, path, &run, &["pocket-wall"], Tier::Fast, elapsed);
 
     // Let the deliberately wrong geometry reach the independent stock
     // oracle. The production planning path also checks against the part.
@@ -204,7 +216,7 @@ fn holding_tab_retains_width_and_height() {
     });
     let run = Run::xyz();
     let chart = oracle::plane();
-    let path = plan(&case, &contour, &run, &Fixed(Unit3::Z), &chart).unwrap();
+    let (path, elapsed) = plan_timed(&case, &contour, &run, &Fixed(Unit3::Z), &chart).unwrap();
     let plateau = cuts(&path)
         .filter(|movement| {
             (movement.curve.start().z - (contour.floor + coupons::TAB_HEIGHT)).abs() < 1e-8
@@ -213,7 +225,7 @@ fn holding_tab_retains_width_and_height() {
         .expect("full-height cutting plateau")
         .curve;
     coupons::add_tab_probes(&mut case, plateau, contour.floor);
-    let report = verify(&mut case, path, &run, &["top"], Tier::Fast);
+    let report = verify(&mut case, path, &run, &["top"], Tier::Fast, elapsed);
     oracle::baseline("holding-tab", &report);
 
     contour.tabs = None;
@@ -223,12 +235,12 @@ fn holding_tab_retains_width_and_height() {
 
 #[test]
 fn lead_starts_in_air_and_rejects_plunge_into_stock() {
-    let (case, mut contour) = lead_plate();
+    let (mut case, mut contour) = lead_plate();
     let mut run = Run::xyz();
     run.entry.clear();
     run.lead_in = Lead::Arc(0.3);
     let chart = oracle::plane();
-    let path = plan(&case, &contour, &run, &Fixed(Unit3::Z), &chart).unwrap();
+    let (path, elapsed) = plan_timed(&case, &contour, &run, &Fixed(Unit3::Z), &chart).unwrap();
     let lead = path.spans.iter().find_map(|span| match span {
         Span::ConstantAxis { moves, .. } => {
             moves.iter().find(|motion| motion.kind == MoveKind::Lead)
@@ -266,6 +278,8 @@ fn lead_starts_in_air_and_rejects_plunge_into_stock() {
             .distance(guide.extend(contour.floor))
             < 1e-9
     );
+    let report = verify(&mut case, path, &run, &[], Tier::Fast, elapsed);
+    oracle::baseline("stock-entry", &report);
 }
 
 #[test]
@@ -306,7 +320,7 @@ fn compound_tilt_is_rigidly_equivalent_and_deterministic() {
     let axis = Unit3::new(coupons::compound_rotation() * Vec3::Z).unwrap();
     let mut run = Run::xyz();
     run.mounting = Some(tilt.inverse());
-    let tilted = plan(&tilted_case, &contour, &run, &Fixed(axis), &chart).unwrap();
+    let (tilted, elapsed) = plan_timed(&tilted_case, &contour, &run, &Fixed(axis), &chart).unwrap();
     let expected = cuts(&reference).collect::<Vec<_>>();
     let actual = cuts(&tilted).collect::<Vec<_>>();
     assert_eq!(expected.len(), actual.len());
@@ -327,6 +341,7 @@ fn compound_tilt_is_rigidly_equivalent_and_deterministic() {
         &run,
         &["straight", "convex", "concave"],
         Tier::Fast,
+        elapsed,
     );
     oracle::baseline("compound-tilt", &report);
 }
@@ -346,7 +361,7 @@ fn wrapped_contour_crosses_the_cylinder_seam() {
         },
         EntryStyle::FromOutsideStock { max_distance: 24.0 },
     ];
-    let path = plan(&case, &contour, &run, &ChartNormal, &chart).unwrap();
+    let (path, elapsed) = plan_timed(&case, &contour, &run, &ChartNormal, &chart).unwrap();
     let samples = oracle::simultaneous_cuts(&path).collect::<Vec<_>>();
     let [first, last] = [samples.first().unwrap(), samples.last().unwrap()];
     assert!((first.tip.x - coupons::GROOVE_START).abs() < 1e-8);
@@ -363,7 +378,7 @@ fn wrapped_contour_crosses_the_cylinder_seam() {
             .abs()
             < 1e-6
     );
-    let report = verify(&mut case, path, &run, &["groove"], Tier::Fast);
+    let report = verify(&mut case, path, &run, &["groove"], Tier::Fast, elapsed);
     oracle::baseline("cylinder-seam", &report);
 }
 
@@ -373,7 +388,7 @@ fn tool_axis_policy_drives_five_axis_contour() {
     let mut run = Run::xyz();
     run.machine = "xyzac-table-table";
     let policy = TowardPoint(Point3::new(0.0, 0.0, 5.0));
-    let path = plan(&case, &contour, &run, &policy, &oracle::plane()).unwrap();
+    let (path, elapsed) = plan_timed(&case, &contour, &run, &policy, &oracle::plane()).unwrap();
     let samples: Vec<_> = oracle::simultaneous_cuts(&path).collect();
     assert!(samples.len() > 16);
     assert!(
@@ -386,7 +401,7 @@ fn tool_axis_policy_drives_five_axis_contour() {
             .iter()
             .any(|sample| sample.axis.angle_to(&samples[0].axis) > 0.1)
     );
-    let report = verify(&mut case, path, &run, &["top"], Tier::Fast);
+    let report = verify(&mut case, path, &run, &["top"], Tier::Fast, elapsed);
     oracle::baseline("five-axis-ring", &report);
 }
 
@@ -404,8 +419,8 @@ fn fine_pitch_planar_wall_baselines() {
             &["pocket-wall", "floor"][..],
         ),
     ] {
-        let path = plan(&case, &contour, &run, &Fixed(Unit3::Z), &chart).unwrap();
-        let report = verify(&mut case, path, &run, targets, Tier::Full);
+        let (path, elapsed) = plan_timed(&case, &contour, &run, &Fixed(Unit3::Z), &chart).unwrap();
+        let report = verify(&mut case, path, &run, targets, Tier::Full, elapsed);
         oracle::baseline(name, &report);
     }
 }

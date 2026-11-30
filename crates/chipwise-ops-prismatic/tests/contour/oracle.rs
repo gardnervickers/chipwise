@@ -1,4 +1,7 @@
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use chipwise_camcheck::{
     Case, CaseReport, L4Options, NamedTransform, Operation, RunOptions, Tier,
@@ -86,6 +89,17 @@ pub fn plan(
     policy: &dyn AxisPolicy,
     chart: &dyn Chart,
 ) -> Result<Toolpath, PlanError> {
+    plan_timed(case, pattern, run, policy, chart).map(|(path, _)| path)
+}
+
+pub fn plan_timed(
+    case: &Case,
+    pattern: &Contour,
+    run: &Run,
+    policy: &dyn AxisPolicy,
+    chart: &dyn Chart,
+) -> Result<(Toolpath, Duration), PlanError> {
+    let start = Instant::now();
     let mut scene = ClearanceScene::new();
     if run.protect_part {
         scene.add_part("target", &case.part, 0.0, 0.0).unwrap();
@@ -160,19 +174,19 @@ pub fn plan(
     let mut links = pattern.link_options(run.lead_in, Lead::None);
     links.entry.clone_from(&run.entry);
     links.stock_margin = 0.02;
-    let start = Instant::now();
     let result = pipeline::plan(
         &operation,
         &mut env,
         &StandardLinker::new(links, Some(&stock)),
     );
+    let elapsed = start.elapsed();
     eprintln!(
         "{} on {} planned in {:.3} ms",
         case.id,
         run.machine,
-        start.elapsed().as_secs_f64() * 1e3
+        elapsed.as_secs_f64() * 1e3
     );
-    result
+    result.map(|path| (path, elapsed))
 }
 
 pub fn cuts(path: &Toolpath) -> impl Iterator<Item = &Move> {
@@ -203,7 +217,7 @@ pub fn assign(case: &mut Case, path: Toolpath, targets: &[&str]) {
     }];
 }
 
-fn evaluate(case: &Case, run: &Run, tier: Tier) -> CaseReport {
+fn evaluate(case: &Case, run: &Run, tier: Tier, plan_time: Option<Duration>) -> CaseReport {
     let point_count = case.operations[0]
         .path
         .spans
@@ -221,6 +235,7 @@ fn evaluate(case: &Case, run: &Run, tier: Tier) -> CaseReport {
             tier,
             spacing_mm: Some(run.spacing),
             point_count: Some(point_count),
+            plan_time_s: plan_time.map(|time| time.as_secs_f64()),
             ..RunOptions::default()
         },
         run.l4(),
@@ -255,9 +270,10 @@ pub fn verify(
     run: &Run,
     targets: &[&str],
     tier: Tier,
+    plan_time: Duration,
 ) -> CaseReport {
     assign(case, path, targets);
-    let report = evaluate(case, run, tier);
+    let report = evaluate(case, run, tier, Some(plan_time));
     let failures: Vec<_> = report.gates.iter().filter(|gate| !gate.pass).collect();
     assert!(report.passed, "{}: {failures:#?}", case.id);
     report
@@ -266,7 +282,7 @@ pub fn verify(
 pub fn fails(case: &Case, path: Toolpath, run: &Run, gate_name: &str) {
     let mut mutated = case.clone();
     mutated.operations[0].path = path;
-    let report = evaluate(&mutated, run, Tier::Fast);
+    let report = evaluate(&mutated, run, Tier::Fast, None);
     let failed = report
         .gates
         .iter()
@@ -337,8 +353,8 @@ pub fn baseline(name: &str, report: &CaseReport) {
         Tier::Full => "full",
     };
     std::fs::write(
-        directory.join(format!("{name}.{tier}.json")),
-        report.baseline_json().unwrap(),
+        directory.join(format!("{name}.{tier}.baseline.json")),
+        serde_json::to_vec_pretty(report).unwrap(),
     )
     .unwrap();
 }

@@ -83,7 +83,7 @@
           }
         },
         "collision_count": 0,
-        "motion_window_s": 25.13835
+        "motion_window_s": 25.45435
       }
     },
     "cusp_height_mm": {},
@@ -100,7 +100,7 @@
     "axial_engagement_max_mm": null,
     "air_cut_fraction": null,
     "removed_volume_mm3": 3.886781,
-    "cycle_time_s": 25.13835,
+    "cycle_time_s": 25.45435,
     "rotary_rate_max": 0.0,
     "joint_limit_margin": 488.43,
     "tolerance_used": {
@@ -114,8 +114,8 @@
         }
       }
     },
-    "point_count": 50,
-    "sweep_move_count": 1805,
+    "point_count": 53,
+    "sweep_move_count": 1808,
     "sim_spacing_mm": 0.035,
     "validation": [],
     "expectations": {
@@ -330,5 +330,10 @@
   ],
   "mutations": [],
   "transforms": [],
-  "passed": true
+  "passed": true,
+  "timing": {
+    "plan_time_s": 0.008395,
+    "sim_time_s": 0.026121,
+    "elapsed_s": 0.078999
+  }
 }
