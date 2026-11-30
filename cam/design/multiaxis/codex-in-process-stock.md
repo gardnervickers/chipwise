@@ -146,27 +146,41 @@ views are shared during an operation and released after planning it.
 ### Sample timing
 
 Wall time in milliseconds from the `ci` profile with four Rayon threads.
-Both runs used `Job::default()` and excluded STEP import, posting and replay.
-These are single-run measurements.
-Cold used a new planner, warm repeated the same job in that planner, and
-the edit changed the pass angle to 7° on the last enabled registered
-operation. The baseline was `29ae0ac`.
+Before (`29ae0ac`) and Round 1 (`656be5f`) are single-run measurements.
+Round 2 is the median of three runs after rebasing onto `84637ac`.
+All use `Job::default()` and the original facing registry. The Round 2 test
+pins that registry because the rebase added parallel and waterline
+finishing. The measurements exclude STEP import, posting, independent
+verification and server cache I/O.
 
-| Sample | Planned paths | Before cold | Before warm | Before edit | After cold | After warm | After edit |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bracket | 1 | 569.3 | 382.5 | 346.2 | 1,049.2 | 93.2 | 924.2 |
-| Manifold | 2 | 850.7 | 779.8 | 870.2 | 1,737.3 | 132.2 | 1,043.1 |
-| Mold | 1 | 781.2 | 365.8 | 406.9 | 1,412.7 | 71.0 | 551.6 |
+Cold uses a new planner and warm repeats the same job. Each edit
+starts from an independently warmed copy of the baseline and changes the
+first or last planned operation's pass angle to 7° in program order.
 
-The one-path bracket and mold cold plans exceeded the 1,000 ms 2.5D
-target in this run. The reproducible timing test also prints the complete
-plan digest for each sample.
+| Sample | Paths | Measurement | Before | Round 1 | Round 2 |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Bracket | 1 | Cold | 340.5 | 437.2 | 288.1 |
+| | | Warm | 301.4 | 73.0 | 40.5 |
+| | | Last-op edit | 318.0 | 881.3 | 226.6 |
+| | | First-op edit | 253.9 | 420.0 | 232.6 |
+| Manifold | 2 | Cold | 691.2 | 1,036.9 | 718.4 |
+| | | Warm | 569.6 | 50.1 | 51.0 |
+| | | Last-op edit | 536.4 | 489.4 | 338.0 |
+| | | First-op edit | 658.7 | 766.3 | 621.1 |
+| Mold | 1 | Cold | 552.9 | 657.2 | 527.8 |
+| | | Warm | 230.1 | 32.3 | 49.0 |
+| | | Last-op edit | 227.3 | 465.6 | 187.7 |
+| | | First-op edit | 246.1 | 410.6 | 175.2 |
+
+Both one-path jobs met the cold and edit targets. All warm medians were
+under 100 ms. The harness prints a digest of the canonical plan and
+asserts the exact operation IDs replanned for each edit.
 
 ```sh
 RAYON_NUM_THREADS=4 CARGO_BUILD_JOBS=8 \
   CARGO_TARGET_DIR=/home/gvickers/src/github.com/gardnervickers/chipwise-wt/wp20/target \
   nix develop /home/gvickers/src/github.com/gardnervickers/chipwise -c \
-  cargo test --locked -p chipwise-cam --profile ci --test stock_timing -- --ignored --nocapture
+  cargo test --locked -p chipwise-cam --profile ci --lib sample_stock_plan_timings -- --ignored --nocapture
 ```
 
 ### Upstream gaps
