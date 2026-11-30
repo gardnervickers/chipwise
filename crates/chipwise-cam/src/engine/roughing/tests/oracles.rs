@@ -522,6 +522,8 @@ pub(super) fn mold_wall(
 pub(super) struct CavityCoverage {
     pub gate: Gate,
     pub leftover_volume_mm3: f64,
+    spherical_recess_max_mm: f64,
+    drafted_pocket_max_mm: f64,
 }
 
 pub(super) fn mold_cavity_coverage(
@@ -538,18 +540,33 @@ pub(super) fn mold_cavity_coverage(
     let centre = bounds.center().truncate();
     let spherical_recess = centre + Point2::new(25.0, 10.0);
     let drafted_pocket = centre + Point2::new(30.0, -22.0);
+    let inside_draft = |xy: Point2| {
+        (xy - drafted_pocket)
+            .abs()
+            .cmple(Point2::new(7.0, 2.0))
+            .all()
+    };
     // Inspect the central, upward-facing interior of each sample cavity.
     // The mask excludes the unmachined stock skin above the mold's top face
     // and keeps cavity residue even when it connects to a larger stock region.
     let regions = sim.leftover_where(|point, hit| {
         let xy = Point2::new(point[0], point[1]);
         let inside_recess = xy.distance(spherical_recess) <= 7.0;
-        let inside_draft = (xy - drafted_pocket)
-            .abs()
-            .cmple(Point2::new(7.0, 2.0))
-            .all();
-        point[2] < bounds.max.z - spacing && hit.normal[2] > 0.5 && (inside_recess || inside_draft)
+        point[2] < bounds.max.z - spacing
+            && hit.normal[2] > 0.5
+            && (inside_recess || inside_draft(xy))
     });
+    // The masks are disjoint, so each grouped region lies inside one cavity.
+    let mut drafted_pocket_max_mm = 0.0_f64;
+    let mut spherical_recess_max_mm = 0.0_f64;
+    for region in &regions {
+        let maximum = if inside_draft(Point3::from_array(region.location).truncate()) {
+            &mut drafted_pocket_max_mm
+        } else {
+            &mut spherical_recess_max_mm
+        };
+        *maximum = maximum.max(region.max_mm);
+    }
     let worst = regions.iter().max_by(|a, b| a.max_mm.total_cmp(&b.max_mm));
     CavityCoverage {
         gate: Gate::at_most(
@@ -560,6 +577,8 @@ pub(super) fn mold_cavity_coverage(
             worst.map(|region| Location::at(Point3::from_array(region.location))),
         ),
         leftover_volume_mm3: regions.iter().map(|region| region.volume_mm3).sum(),
+        spherical_recess_max_mm,
+        drafted_pocket_max_mm,
     }
 }
 

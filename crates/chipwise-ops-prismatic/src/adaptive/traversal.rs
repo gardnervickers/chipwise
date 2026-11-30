@@ -20,6 +20,9 @@ use super::{
 
 const MAX_MOVES_PER_LEVEL: usize = 500_000;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) fn clear_level(
     strategy: &Adaptive<'_>,
     ctx: &PatternCtx<'_>,
@@ -167,13 +170,7 @@ pub(super) fn clear_level(
             if section.stock.signed_clearance(helix.center) < -radius {
                 continue;
             }
-            if timings {
-                eprintln!(
-                    "roughing level {:.3} component {index}: enclosed entry at {:?}, radius {:.3} mm",
-                    level.depth, helix.center, helix.radius
-                );
-            }
-            if let Some(ramp) = entry::annular_ramp(
+            if let Some(ramp) = entry::contour_ramp(
                 &component,
                 &helix,
                 radius,
@@ -182,6 +179,15 @@ pub(super) fn clear_level(
                 climb,
                 |from, to| stock.legal(from, to),
             ) {
+                if timings {
+                    eprintln!(
+                        "roughing level {:.3} component {index}: enclosed contour entry, {} turns of {:.3} mm with {} chords per turn",
+                        level.depth,
+                        ramp.turns,
+                        ramp.distance / ramp.turns as f64,
+                        ramp.points.len() - 1,
+                    );
+                }
                 branch.ramp(&mut stock, &ramp, entry_height);
                 branch.finish_walls(
                     ctx,
@@ -193,6 +199,12 @@ pub(super) fn clear_level(
                     MAX_MOVES_PER_LEVEL - level_moves,
                 )?;
             } else {
+                if timings {
+                    eprintln!(
+                        "roughing level {:.3} component {index}: enclosed helix at {:?}, radius {:.3} mm",
+                        level.depth, helix.center, helix.radius
+                    );
+                }
                 branch.helix(&mut stock, &helix, entry_height);
             }
         }
@@ -393,8 +405,21 @@ impl ComponentPass {
         recovery: bool,
         max: usize,
     ) -> Result<(), PlanError> {
-        let mut frontier = Vec::new();
         let stride = if recovery { 2 } else { 5 };
+        self.steer_with(ctx, stock, stride, max, |stock, from, previous| {
+            stock.step(from, previous, recovery)
+        })
+    }
+
+    fn steer_with(
+        &mut self,
+        ctx: &PatternCtx<'_>,
+        stock: &mut Raster<'_>,
+        stride: usize,
+        max: usize,
+        advance: impl Fn(&Raster<'_>, Point2, Option<Point2>) -> Option<Point2>,
+    ) -> Result<(), PlanError> {
+        let mut frontier = Vec::new();
         frontier.extend((0..self.trail.nodes.len()).step_by(stride));
         let mut stalled = 0;
         loop {
@@ -410,7 +435,7 @@ impl ComponentPass {
                 None
             };
             if stalled < 3
-                && let Some(next) = stock.step(self.trail.point(), previous, recovery)
+                && let Some(next) = advance(stock, self.trail.point(), previous)
             {
                 if self.cut(stock, next) == 0 {
                     stalled += 1;
@@ -428,7 +453,7 @@ impl ComponentPass {
             let Some((source, next)) = (|| {
                 while let Some(source) = frontier.pop() {
                     if source != self.trail.current
-                        && let Some(next) = stock.step(self.trail.nodes[source].at, None, recovery)
+                        && let Some(next) = advance(stock, self.trail.nodes[source].at, None)
                     {
                         return Some((source, next));
                     }

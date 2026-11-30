@@ -126,9 +126,10 @@ pub(super) struct ContourRamp {
     pub(super) distance: f64,
 }
 
-/// When a ring cannot fit the preferred helix, descend along an inset of
-/// its boundary. The incline uses path length, including unequal chords.
-pub(super) fn annular_ramp(
+/// Descend along an inset contour when a component cannot fit the preferred helix.
+/// In a narrow pocket the contour also opens a longer footprint for steering
+/// than a tight circle. The incline uses path length, including unequal chords.
+pub(super) fn contour_ramp(
     component: &Region2,
     helix: &Helix,
     radius: f64,
@@ -137,9 +138,12 @@ pub(super) fn annular_ramp(
     clockwise: bool,
     legal: impl Fn(Point2, Point2) -> bool,
 ) -> Option<ContourRamp> {
-    if helix.radius >= radius / 2.0 || component.components().first()?.holes.is_empty() {
+    if helix.radius >= radius / 2.0 {
         return None;
     }
+    let [boundary] = component.components() else {
+        return None;
+    };
     let clearance = component.signed_clearance(helix.center);
     for scale in [0.92, 0.75, 0.5] {
         let inset = component
@@ -154,7 +158,7 @@ pub(super) fn annular_ramp(
         let [ring] = inset.components() else {
             continue;
         };
-        if ring.holes.len() != component.components()[0].holes.len() {
+        if ring.holes.len() != boundary.holes.len() {
             continue;
         }
         let contour = if clockwise {
@@ -170,6 +174,9 @@ pub(super) fn annular_ramp(
             .windows(2)
             .map(|chord| chord[0].distance(chord[1]))
             .sum::<f64>();
+        if boundary.holes.is_empty() && length <= TAU * helix.radius {
+            continue;
+        }
         let turns = (descent / (length * RAMP_ANGLE.tan())).ceil().max(1.0) as usize;
         if turns > MAX_TURNS || points.len().saturating_mul(turns + 1) > 200_000 {
             continue;
@@ -181,4 +188,29 @@ pub(super) fn annular_ramp(
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_enclosed_pocket_ramps_along_its_length() {
+        let centre = Region2::rectangle(Point2::new(-8.0, -0.2), Point2::new(8.0, 0.2)).unwrap();
+        let radius = 6.0;
+        let descent = 12.0;
+        let tolerance = 0.005;
+        let helix = Helix::fit(&centre, radius, descent, tolerance, true).unwrap();
+        let ramp = contour_ramp(&centre, &helix, radius, descent, tolerance, true, |a, b| {
+            [a, a.lerp(b, 0.5), b]
+                .into_iter()
+                .all(|p| centre.signed_clearance(p) > 0.0)
+        })
+        .unwrap();
+
+        assert!(ramp.points.iter().any(|p| p.x >= 7.0));
+        assert!(ramp.points.iter().any(|p| p.x <= -7.0));
+        assert!(descent / ramp.distance <= RAMP_ANGLE.tan());
+        assert!(ramp.turns < helix.turns / 10);
+    }
 }
