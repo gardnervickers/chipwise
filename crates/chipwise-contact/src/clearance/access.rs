@@ -8,7 +8,7 @@ use super::{
     extended,
     pose_query::{Contact, Query, query, validate_pose},
     scene::ClearanceScene,
-    shim::{ContactError, ToolPose, invalid},
+    support::{ContactError, ToolPose, invalid},
     solid::{Exclusion, prepare_assembly},
 };
 

@@ -2,7 +2,7 @@ use chipwise_geom::{Aabb3, FaceId, Point3, Vec3, glam::DVec2};
 
 use super::{
     scene::DistanceSource,
-    shim::{ContactError, invalid},
+    support::{ContactError, invalid},
     solid::{Exclusion, Fast, Feature, MAX_COORDINATE, PlacedTool, Solid},
 };
 
@@ -639,7 +639,7 @@ mod tests {
                 65.0 * seed.uniform() - 32.5,
                 34.6 + 1.3 * seed.uniform(),
             );
-            let placed = PlacedTool::new(super::super::ToolPose { tip, axis });
+            let placed = PlacedTool::new(crate::ToolPose { tip, axis });
             for solid in &solids {
                 let precision = Precision {
                     tolerance: tol,

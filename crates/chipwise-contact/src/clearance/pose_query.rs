@@ -7,7 +7,7 @@ use super::{
     extended,
     narrow::{self, OpenProbe, Precision, Witness},
     scene::{ClearanceScene, Obstacle, ObstacleKind},
-    shim::{ContactError, ToolPose, invalid},
+    support::{ContactError, ToolPose, invalid},
     solid::{
         Exclusion, Feature, MAX_COORDINATE, PlacedTool, Prepared, Solid, prepare_assembly,
         prepare_cutting,

@@ -4,7 +4,7 @@ use chipwise_geom::{Point3, Unit3};
 use super::{
     pose_query::{PoseReport, Query, evaluate, query},
     scene::ClearanceScene,
-    shim::{ContactError, ToolPose},
+    support::{ContactError, ToolPose},
     solid::{Prepared, prepare_assembly},
     sweep::{PoseCurve, SweepOptions, SweepStatus, interval_lower, radius, sweep},
 };

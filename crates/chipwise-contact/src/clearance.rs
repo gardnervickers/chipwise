@@ -90,7 +90,7 @@ mod extended;
 mod narrow;
 mod pose_query;
 mod scene;
-mod shim;
+mod support;
 mod solid;
 mod sweep;
 
@@ -103,7 +103,6 @@ pub use pose_query::{
 pub use scene::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, DistanceSource, MeshSource, ObstacleKind,
 };
-pub use shim::{ContactError, ToolPose};
 pub use sweep::{
     LinearMove, PolylineMove, PoseCurve, SweepOptions, SweepStatus, SweptClearance, SweptGouge,
     SweptReport, swept_clearance, swept_clearance_batch, swept_gouge,

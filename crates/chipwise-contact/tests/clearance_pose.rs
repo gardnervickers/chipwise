@@ -424,8 +424,8 @@ fn tool_pose_maps_the_programmed_tip_and_axis_into_the_tool_frame() {
         tip: Vec3::new(4.0, 5.0, 6.0),
         axis: tilted(0.59),
     };
-    let frame = pose.to_tool_frame();
-    assert_eq!(frame, pose.to_tool_frame());
+    let frame = pose.to_tool_frame().unwrap();
+    assert_eq!(frame, pose.to_tool_frame().unwrap());
     assert!(
         frame
             .apply_point(PointIn::new(pose.tip))

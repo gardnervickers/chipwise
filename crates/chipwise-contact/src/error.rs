@@ -62,6 +62,13 @@ pub enum ContactError {
         /// Part-frame guide point.
         location: Point3,
     },
+    /// Invalid clearance input or unrepresentable geometry (WP-12).
+    Clearance {
+        /// Part-frame location associated with the query.
+        location: Point3,
+        /// Explanation suitable for a planning error.
+        message: String,
+    },
 }
 
 impl fmt::Display for ContactError {
@@ -109,6 +116,7 @@ impl fmt::Display for ContactError {
                     "Cannot resolve contact within the requested tolerance at {location}"
                 )
             }
+            Self::Clearance { location, message } => write!(f, "{message} at {location} mm"),
         }
     }
 }

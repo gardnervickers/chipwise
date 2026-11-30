@@ -2,7 +2,7 @@ use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
-use super::shim::{ContactError, candidate_triangles, invalid};
+use super::support::{ContactError, candidate_triangles, invalid};
 
 /// The rule applied to a scene obstacle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

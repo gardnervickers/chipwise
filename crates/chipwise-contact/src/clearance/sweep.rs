@@ -10,7 +10,7 @@ use super::{
         validate_pose,
     },
     scene::ClearanceScene,
-    shim::{ContactError, ToolPose, invalid},
+    support::{ContactError, ToolPose, invalid},
     solid::{Prepared, prepare_assembly, prepare_cutting},
 };
 

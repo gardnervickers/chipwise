@@ -2,7 +2,7 @@
 
 mod locate_support;
 
-use chipwise_contact::{Contact, ContactFeature, LocateQuery, Locator};
+use chipwise_contact::{ContactFeature, locate::Contact, LocateQuery, Locator};
 use chipwise_cutter::{Cutter, CutterShape, SegmentRole};
 use chipwise_geom::{Bvh, Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
 use locate_support::{LENGTH, TAPER, cases, mesh};

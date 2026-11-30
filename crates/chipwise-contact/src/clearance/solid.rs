@@ -4,7 +4,7 @@ use chipwise_cutter::{
 use chipwise_geom::{Aabb3, Part, Point3, Rigid, Tool, Vec3, VecIn, glam::DVec2};
 use std::f64::consts::TAU;
 
-use super::shim::{ContactError, ToolPose, invalid};
+use super::support::{ContactError, ToolPose, invalid};
 
 // Keep the products used by triangle projections well inside the f64 range.
 pub(super) const MAX_COORDINATE: f64 = 1e100;
@@ -20,7 +20,9 @@ impl PlacedTool {
             tip: Point3::ZERO,
             ..pose
         }
-        .to_tool_frame();
+        .to_tool_frame()
+        // A unit axis with the tip at the origin always has a finite frame.
+        .expect("finite tool frame at the origin");
         Self { pose, frame }
     }
 

@@ -31,6 +31,8 @@ in `t` is `allowance / dot(n, u)` while the witness stays on the nose.
 
 ## API
 
+The locate result is `chipwise_contact::locate::Contact` (re-exported at the crate root as `LocateContact`); the root `Contact` is the clearance witness.
+
 | Entry point | Contract |
 | --- | --- |
 | `Locator::new(&bvh, &cutter, allowance, &budget)` | Prepare a cutter and borrow the part BVH. |
