@@ -3,7 +3,7 @@ use chipwise_contact::{
     swept_clearance,
 };
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Curve3, Point3, tolerance::ToleranceBudget};
+use chipwise_geom::{Curve3, Point3, Unit3, tolerance::ToleranceBudget};
 use chipwise_toolpath::{MoveKind, Span, Toolpath, ValidateOptions};
 
 #[derive(Debug, Clone, Copy)]
@@ -14,11 +14,18 @@ pub(super) struct Segment {
     pub span: usize,
     pub item: usize,
     pub reposition: bool,
+    curve: Option<Curve3>,
 }
 
 impl Segment {
-    fn motion(self, assembly: &Assembly) -> LinearMove {
-        LinearMove::new(self.from, self.to, assembly).unwrap()
+    fn motion(self, assembly: &Assembly) -> Motion {
+        match self.curve {
+            Some(curve) => Motion::Circular {
+                curve,
+                axis: self.from.axis,
+            },
+            None => Motion::Linear(LinearMove::new(self.from, self.to, assembly).unwrap()),
+        }
     }
 
     fn failure(self, tip: Point3) -> Witness {
@@ -26,6 +33,48 @@ impl Segment {
             span: self.span,
             item: self.item,
             tip,
+        }
+    }
+}
+
+enum Motion {
+    Linear(LinearMove),
+    Circular { curve: Curve3, axis: Unit3 },
+}
+
+impl PoseCurve for Motion {
+    fn pose(&self, s: f64) -> ToolPose {
+        match self {
+            Self::Linear(motion) => motion.pose(s),
+            Self::Circular { curve, axis } => ToolPose {
+                tip: curve.point_at(s * curve.length()),
+                axis: *axis,
+            },
+        }
+    }
+
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+        match self {
+            Self::Linear(motion) => motion.displacement_bound(s0, s1),
+            Self::Circular { curve, .. } => {
+                let (center, normal, helical) = match curve {
+                    Curve3::Arc { center, normal, .. } => (*center, *normal, false),
+                    Curve3::Helix { center, normal, .. } => (*center, *normal, true),
+                    Curve3::Line { .. } => unreachable!(),
+                };
+                let normal = normal.get().normalize();
+                let radial = |p: Point3| {
+                    let offset = p - center;
+                    (offset - normal * offset.dot(normal)).length()
+                };
+                let axial = (curve.end() - curve.start()).dot(normal).abs();
+                // Curve3 applies an endpoint correction linearly over the move.
+                let correction = (radial(curve.start()) - radial(curve.end())).abs()
+                    + if helical { 0.0 } else { axial };
+                let scale = curve.start().abs().max(curve.end().abs()).max_element();
+                let roundoff = 32.0 * f64::EPSILON * (scale + curve.length());
+                (s1 - s0).abs() * (curve.length() + correction + roundoff)
+            }
         }
     }
 }
@@ -43,22 +92,21 @@ pub(super) fn segments(path: &Toolpath) -> Vec<Segment> {
         match entry {
             Span::ConstantAxis { axis, moves } => {
                 for (item, movement) in moves.iter().enumerate() {
-                    let Curve3::Line { from, to } = movement.curve else {
-                        panic!("The direct-retract toy strategy only emits linear tip motions");
-                    };
                     segments.push(Segment {
                         from: ToolPose {
-                            tip: from,
+                            tip: movement.curve.start(),
                             axis: *axis,
                         },
                         to: ToolPose {
-                            tip: to,
+                            tip: movement.curve.end(),
                             axis: *axis,
                         },
                         kind: movement.kind,
                         span,
                         item,
                         reposition: false,
+                        curve: (!matches!(movement.curve, Curve3::Line { .. }))
+                            .then_some(movement.curve),
                     });
                 }
             }
@@ -78,6 +126,7 @@ pub(super) fn segments(path: &Toolpath) -> Vec<Segment> {
                         span,
                         item: item + 1,
                         reposition: false,
+                        curve: None,
                     });
                 }
             }
@@ -94,6 +143,7 @@ pub(super) fn segments(path: &Toolpath) -> Vec<Segment> {
                 span,
                 item: 0,
                 reposition: true,
+                curve: None,
             }),
             _ => panic!("Unexpected span in the direct-retract toy strategy"),
         }
@@ -121,9 +171,11 @@ pub(super) fn gouge_limit(
         .filter(|segment| segment.kind.is_cutting())
     {
         let motion = segment.motion(assembly);
-        let count = (segment.from.tip.distance(segment.to.tip) / 0.05)
-            .ceil()
-            .max(1.0) as usize;
+        let length = segment.curve.map_or_else(
+            || segment.from.tip.distance(segment.to.tip),
+            |curve| curve.length(),
+        );
+        let count = (length / 0.05).ceil().max(1.0) as usize;
         for i in 0..=count {
             let pose = motion.pose(i as f64 / count as f64);
             let report = gouge(scene, assembly, pose, budget.total()).unwrap();

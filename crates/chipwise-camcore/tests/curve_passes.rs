@@ -1,0 +1,1131 @@
+//! Analytic coupons for curve passes, contact projection, and curved sweeps.
+
+#[allow(dead_code)]
+#[path = "toy/gates.rs"]
+mod gates;
+
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use chipwise_camcore::{
+    axis::{Admissible, AxisPolicy, ChartNormal, Fixed},
+    chart::{Chart, CylinderChart, PlaneChart},
+    link::{LinkOptions, StandardLinker},
+    pattern::{ContourPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent, Tab, TraceCurve},
+    pipeline::{
+        CollisionResponse, DirectRetractLinker, Linker, MoveFeeds, OpInput, PlanEnv, PlanError,
+        PlanErrorKind, Projection, SplitReason, Stage, plan, resolve,
+    },
+};
+use chipwise_contact::{ClearanceScene, ObstacleKind, ToolPose, clearance};
+use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+use chipwise_geom::{
+    Aabb3, Bvh, Curve3, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, Polyline3,
+    Rigid, SurfaceHint, TriMesh, Unit3, Vec3,
+    glam::DQuat,
+    plane2d::{Contour2, Seg2},
+    tolerance::{ToleranceBudget, ToleranceStage},
+};
+use chipwise_stockview::{AnalyticStock, StockBlank};
+use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+use rayon::ThreadPoolBuilder;
+
+const BUDGET: ToleranceBudget = ToleranceBudget::finishing();
+const TOOL_RADIUS: f64 = 0.25;
+
+fn tool(shape: CutterShape) -> Assembly {
+    Assembly::new(
+        Cutter::new(shape, 0.7).unwrap(),
+        AssemblyGeometry {
+            stickout: 0.9,
+            shank_diameter: 2.0 * TOOL_RADIUS,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap()
+}
+
+fn ball() -> Assembly {
+    tool(CutterShape::Ball {
+        diameter: 2.0 * TOOL_RADIUS,
+    })
+}
+
+fn flat() -> Assembly {
+    tool(CutterShape::Flat {
+        diameter: 2.0 * TOOL_RADIUS,
+    })
+}
+
+fn mesh(vertices: Vec<Point3>, triangles: Vec<[u32; 3]>) -> TriMesh {
+    let id = FaceId(0);
+    let face_of = vec![id; triangles.len()];
+    TriMesh::new(
+        vertices,
+        triangles,
+        face_of,
+        vec![FaceInfo {
+            id,
+            hint: SurfaceHint::Freeform,
+        }],
+        MeshBuildOptions::default(),
+    )
+    .unwrap()
+}
+
+fn cuboid(min: Point3, max: Point3) -> TriMesh {
+    let vertices = [min.z, max.z]
+        .into_iter()
+        .flat_map(|z| {
+            [
+                (min.x, min.y),
+                (max.x, min.y),
+                (max.x, max.y),
+                (min.x, max.y),
+            ]
+            .map(|(x, y)| Point3::new(x, y, z))
+        })
+        .collect();
+    let mut triangles = vec![[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7]];
+    for i in 0..4 {
+        let next = (i + 1) % 4;
+        triangles.extend([[i, next, i + 4], [next, next + 4, i + 4]]);
+    }
+    mesh(vertices, triangles)
+}
+
+fn under_work() -> TriMesh {
+    cuboid(Point3::new(-8.0, -8.0, -4.0), Point3::new(8.0, 8.0, -3.0))
+}
+
+fn plane(rotation: DQuat, origin: Point3) -> PlaneChart {
+    PlaneChart::new(Rigid::from_rotation_translation(rotation, origin).unwrap())
+}
+
+fn upright() -> PlaneChart {
+    plane(DQuat::IDENTITY, Point3::ZERO)
+}
+
+fn scene<'a>(part: &'a TriMesh, fixture: Option<&'a TriMesh>) -> ClearanceScene<'a> {
+    let mut scene = ClearanceScene::new();
+    scene.add_part("coupon", part, 0.0, 0.0).unwrap();
+    if let Some(fixture) = fixture {
+        scene
+            .add_mesh("overhanging fixture", ObstacleKind::Fixture, fixture, 0.0)
+            .unwrap();
+    }
+    scene
+}
+
+fn env<'a>(
+    part: &'a TriMesh,
+    part_bvh: &'a Bvh<'a>,
+    scene: &'a ClearanceScene<'a>,
+    assembly: &'a Assembly,
+) -> PlanEnv<'a> {
+    PlanEnv {
+        part,
+        part_bvh,
+        scene,
+        assembly,
+        tolerance: BUDGET,
+        stock: None,
+        pose_obstacles: None,
+        admissible: &Admissible::All,
+        cancellation: Default::default(),
+        progress: None,
+    }
+}
+
+fn job<'a>(
+    chart: &'a dyn Chart,
+    pattern: &'a dyn Pattern,
+    policy: &'a dyn AxisPolicy,
+    projection: Projection,
+) -> OpInput<'a> {
+    OpInput {
+        op: OpId("curve coupon".into()),
+        tool: ToolId("coupon tool".into()),
+        chart,
+        region: None,
+        pattern,
+        policy,
+        projection,
+        fit_located_arcs: false,
+        collision_response: CollisionResponse::Fail,
+        allowance: 0.0,
+        depth: 0.0,
+        feeds: MoveFeeds {
+            cut: 120.0,
+            lead: 90.0,
+            plunge: 45.0,
+            ramp: 60.0,
+            link: 180.0,
+            retract: 180.0,
+            rapid: None,
+        },
+        clearance_margin: 2.0,
+        parameters: Default::default(),
+    }
+}
+
+fn arc(center: Point2, from: Point2, to: Point2, ccw: bool) -> Seg2 {
+    Seg2::Arc {
+        center,
+        from,
+        to,
+        ccw,
+    }
+}
+
+fn circle(center: Point2, radius: f64) -> Seg2 {
+    let start = center + Point2::X * radius;
+    arc(center, start, start, true)
+}
+
+fn contour(segments: Vec<Seg2>, closed: bool) -> Contour2 {
+    Contour2::new(segments, closed, 1e-11).unwrap()
+}
+
+fn contour_path(segments: Vec<Seg2>, closed: bool, depth: f64) -> ContourPath {
+    ContourPath {
+        contour: contour(segments, closed),
+        depth,
+        tabs: vec![],
+    }
+}
+
+fn assert_close(actual: f64, expected: f64, tol: f64) {
+    assert!(
+        (actual - expected).abs() <= tol,
+        "{actual} versus {expected}, limit {tol}"
+    );
+}
+
+fn pass_moves(path: &Toolpath, pass: u32) -> Vec<&Move> {
+    path.spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|movement| {
+            movement.tag.pass == Some(pass)
+                && matches!(
+                    movement.kind,
+                    MoveKind::Cut | MoveKind::Lead | MoveKind::Ramp
+                )
+        })
+        .collect()
+}
+
+struct Passes(Vec<Pass>);
+
+impl Pattern for Passes {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(self.0.clone())
+    }
+}
+
+struct Profiles(Vec<ContourPath>);
+
+impl Pattern for Profiles {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let mut passes = Vec::new();
+        for (id, profile) in (0..).zip(&self.0) {
+            let generated = profile.generate(ctx)?;
+            for pass in generated {
+                let Pass::Chart {
+                    mut info, mut path, ..
+                } = pass
+                else {
+                    unreachable!("ContourPath generates chart passes");
+                };
+                info.id = id;
+                if id == 0 {
+                    let mut intent = vec![SegmentIntent::default(); path.segments.len()];
+                    intent[0].kind = Some(MoveKind::Lead);
+                    intent[1].feed = Some(Feed::PerMinute(77.0));
+                    path.intent = Some(intent);
+                }
+                passes.push(Pass::Chart {
+                    info,
+                    path,
+                    projection: Some(Projection::CheckOnly),
+                });
+            }
+        }
+        Ok(passes)
+    }
+}
+
+fn round_rectangle(radius: f64) -> Vec<Seg2> {
+    let corners = [
+        Point2::new(2.0, -1.0),
+        Point2::new(2.0, 1.0),
+        Point2::new(-2.0, 1.0),
+        Point2::new(-2.0, -1.0),
+    ];
+    let radial = [-Point2::Y, Point2::X, Point2::Y, -Point2::X];
+    let mut segments = Vec::new();
+    for i in 0..4 {
+        let previous = (i + 3) % 4;
+        let start = corners[i] + radial[i] * radius;
+        segments.push(Seg2::Line {
+            from: corners[previous] + radial[i] * radius,
+            to: start,
+        });
+        segments.push(arc(
+            corners[i],
+            start,
+            corners[i] + radial[(i + 1) % 4] * radius,
+            true,
+        ));
+    }
+    segments
+}
+
+fn inner_fillet(radius: f64) -> Seg2 {
+    let center = Point2::new(0.0, 6.0);
+    arc(
+        center,
+        center + Point2::Y * radius,
+        center + Point2::X * radius,
+        false,
+    )
+}
+
+// Append wound vertical faces. Convex loops get a solid cap and the
+// concave fillet gets an open wall with its normal toward the cutter.
+fn append_wall(
+    segments: &[Seg2],
+    closed: bool,
+    rotation: DQuat,
+    origin: Point3,
+    vertices: &mut Vec<Point3>,
+    triangles: &mut Vec<[u32; 3]>,
+) {
+    let mut boundary = Vec::new();
+    for segment in segments {
+        let count = if matches!(segment, Seg2::Line { .. }) {
+            1
+        } else {
+            (segment.length() / 0.07).ceil() as usize
+        };
+        boundary.extend((0..count).map(|i| segment.point_at(i as f64 / count as f64)));
+    }
+    if !closed {
+        boundary.push(segments.last().unwrap().to());
+    }
+    let base = u32::try_from(vertices.len()).unwrap();
+    let count = u32::try_from(boundary.len()).unwrap();
+    for z in [-1.0, 0.35] {
+        vertices.extend(boundary.iter().map(|p| rotation * p.extend(z) + origin));
+    }
+    for i in 0..count - u32::from(!closed) {
+        let a = base + i;
+        let b = base + (i + 1) % count;
+        triangles.extend([[a, b, a + count], [b, b + count, a + count]]);
+    }
+    if closed {
+        for i in 1..count - 1 {
+            triangles.extend([
+                [base, base + i + 1, base + i],
+                [base + count, base + count + i, base + count + i + 1],
+            ]);
+        }
+    }
+}
+
+fn assert_analytic_contour(
+    moves: &[&Move],
+    guide: &[Seg2],
+    wall: &[Seg2],
+    depth: f64,
+    rotation: DQuat,
+    origin: Point3,
+) {
+    let local = |p| rotation.conjugate() * (p - origin);
+    let mut next = 0;
+    for segment in guide {
+        let mut travelled = 0.0;
+        while travelled < segment.length() - 1e-8 {
+            let movement = moves[next];
+            let curve = movement.curve;
+            let start = segment.point_at(travelled / segment.length()).extend(depth);
+            assert!(local(curve.start()).distance(start) < 1e-8);
+            match (*segment, curve) {
+                (Seg2::Line { .. }, Curve3::Line { .. }) => {}
+                (
+                    Seg2::Arc {
+                        center: analytic,
+                        ccw,
+                        from,
+                        ..
+                    },
+                    Curve3::Arc { center, normal, .. },
+                ) => {
+                    assert!(local(center).distance(analytic.extend(depth)) < 1e-8);
+                    assert_close(curve.radius().unwrap(), from.distance(analytic), 1e-8);
+                    let normal_expected = rotation * if ccw { Vec3::Z } else { -Vec3::Z };
+                    assert!(normal.get().distance(normal_expected) < 1e-8);
+                }
+                _ => panic!("chart segment {segment:?} was emitted as {curve:?}"),
+            }
+            for i in 0..=8 {
+                let distance = curve.length() * f64::from(i) / 8.0;
+                let p = local(curve.point_at(distance));
+                let expected = segment.point_at((travelled + distance) / segment.length());
+                assert!(
+                    p.distance(expected.extend(depth)) < 1e-8,
+                    "{p} versus {expected}"
+                );
+                let wall_distance = wall
+                    .iter()
+                    .map(|segment| segment.closest_point(p.truncate()).distance(p.truncate()))
+                    .fold(f64::INFINITY, f64::min);
+                assert_close(wall_distance, TOOL_RADIUS, 1e-8);
+            }
+            travelled += curve.length();
+            next += 1;
+        }
+        assert_close(travelled, segment.length(), 1e-8);
+    }
+    assert_eq!(next, moves.len());
+}
+
+fn assert_rotated_path(reference: &Toolpath, path: &Toolpath, rotation: DQuat, origin: Point3) {
+    assert_eq!(path.spans.len(), reference.spans.len());
+    for (reference, rotated) in reference.spans.iter().zip(&path.spans) {
+        let (
+            Span::ConstantAxis { axis, moves },
+            Span::ConstantAxis {
+                axis: rotated_axis,
+                moves: rotated_moves,
+            },
+        ) = (reference, rotated)
+        else {
+            panic!("a fixed-axis coupon produced another span kind");
+        };
+        assert!(rotated_axis.get().distance(rotation * axis.get()) < 1e-9);
+        assert_eq!(moves.len(), rotated_moves.len());
+        for (movement, rotated) in moves.iter().zip(rotated_moves) {
+            assert_eq!(movement.kind, rotated.kind);
+            assert_eq!(movement.feed, rotated.feed);
+            assert_eq!(movement.tag, rotated.tag);
+            assert_close(movement.curve.length(), rotated.curve.length(), 1e-8);
+            for i in 0..=8 {
+                let f = f64::from(i) / 8.0;
+                let p = movement.curve.point_at(movement.curve.length() * f);
+                let q = rotated.curve.point_at(rotated.curve.length() * f);
+                assert!((rotation * (p - origin) + origin).distance(q) < 1e-8);
+            }
+        }
+    }
+}
+
+#[test]
+fn contour_arcs_and_intent_survive_planning_in_three_part_orientations() {
+    let wall = [
+        round_rectangle(1.0),
+        vec![inner_fillet(2.0)],
+        vec![circle(Point2::new(7.0, 1.0), 1.0)],
+    ];
+    let guide = [
+        round_rectangle(1.0 + TOOL_RADIUS),
+        vec![inner_fillet(2.0 - TOOL_RADIUS)],
+        vec![circle(Point2::new(7.0, 1.0), 1.0 + TOOL_RADIUS)],
+    ];
+    let pattern = Profiles(
+        guide
+            .iter()
+            .zip([true, false, true])
+            .map(|(segments, closed)| contour_path(segments.clone(), closed, 0.0))
+            .collect(),
+    );
+    let assembly = flat();
+    let origin = Point3::new(-0.7, 0.4, 1.3);
+    let rotations = [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_y(PI / 6.0),
+        DQuat::from_rotation_x(-0.62) * DQuat::from_rotation_z(0.38),
+    ];
+    let mut reference = None;
+    for rotation in rotations {
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for (segments, closed) in wall.iter().zip([true, false, true]) {
+            append_wall(
+                segments,
+                closed,
+                rotation,
+                origin,
+                &mut vertices,
+                &mut triangles,
+            );
+        }
+        let part = mesh(vertices, triangles);
+        let bvh = Bvh::new(&part);
+        let scene = scene(&part, None);
+        let chart = plane(rotation, origin);
+        let policy = Fixed(Unit3::new(rotation * Vec3::Z).unwrap());
+        // The guide overrides the operation projection. A located result
+        // on this wall coupon would change the programmed tip depths.
+        let job = job(&chart, &pattern, &policy, Projection::ToolAxis);
+        let run = |workers, linker: &dyn Linker| {
+            ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| plan(&job, &mut env(&part, &bvh, &scene, &assembly), linker))
+                .unwrap()
+        };
+        let path = run(1, &DirectRetractLinker);
+        assert_eq!(
+            serde_json::to_vec(&path).unwrap(),
+            serde_json::to_vec(&run(4, &DirectRetractLinker)).unwrap()
+        );
+        if let Some(reference) = &reference {
+            assert_rotated_path(reference, &path, rotation, origin);
+        } else {
+            reference = Some(path.clone());
+        }
+        let mut candidates = vec![path];
+        if rotation == DQuat::IDENTITY {
+            // The walls are present in the finished-part scene. The spaces
+            // beside them are open, with remaining stock below the walls.
+            let stock = AnalyticStock::new(
+                StockBlank::Box(Aabb3::from_points([
+                    origin + Point3::new(-10.0, -10.0, -2.0),
+                    origin + Point3::new(10.0, 10.0, -1.0),
+                ])),
+                BUDGET.total(),
+            )
+            .unwrap();
+            candidates.push(run(
+                2,
+                &StandardLinker::new(LinkOptions::default(), Some(&stock)),
+            ));
+        }
+        for path in candidates {
+            path.validate(&gates::validate_options(&assembly, BUDGET))
+                .unwrap();
+            gates::gouge_limit(&path, &scene, &assembly, BUDGET).unwrap();
+            gates::collision_clear(&path, &scene, &assembly, BUDGET).unwrap();
+            for (i, id) in (0..guide.len()).zip(0..) {
+                let moves = pass_moves(&path, id);
+                assert_analytic_contour(&moves, &guide[i], &wall[i], 0.0, rotation, origin);
+            }
+            let moves = pass_moves(&path, 0);
+            assert_eq!(moves[0].kind, MoveKind::Lead);
+            assert_eq!(moves[0].feed, job.feeds.for_kind(MoveKind::Lead));
+            assert!(moves.iter().any(|movement| {
+                matches!(movement.curve, Curve3::Arc { .. })
+                    && movement.feed == Feed::PerMinute(77.0)
+            }));
+        }
+    }
+}
+
+#[test]
+fn tabs_preserve_plateau_material_and_exact_linear_and_helical_ramps() {
+    let chart = upright();
+    let segments = vec![
+        Seg2::Line {
+            from: Point2::new(-8.0, 0.0),
+            to: Point2::ZERO,
+        },
+        arc(
+            Point2::new(0.0, 2.0),
+            Point2::ZERO,
+            Point2::splat(2.0),
+            true,
+        ),
+    ];
+    let depth = -0.25;
+    let tabs = vec![
+        Tab {
+            at: 4.0,
+            length: 1.2,
+            height: 0.4,
+            ramp: 0.6,
+        },
+        Tab {
+            at: 8.0 + FRAC_PI_2,
+            length: 0.7,
+            height: 0.65,
+            ramp: 0.6,
+        },
+    ];
+    let pattern = ContourPath {
+        contour: contour(segments, false),
+        depth,
+        tabs: tabs.clone(),
+    };
+    let part = under_work();
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, None);
+    let assembly = flat();
+    let job = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::CheckOnly);
+    let path = plan(
+        &job,
+        &mut env(&part, &bvh, &scene, &assembly),
+        &DirectRetractLinker,
+    )
+    .unwrap();
+    let moves = pass_moves(&path, 0);
+    let mut s = 0.0;
+    let mut ramp_lengths = [Vec::new(), Vec::new()];
+    let mut plateau_lengths = [0.0; 2];
+    for movement in moves {
+        let curve = &movement.curve;
+        let ds = match *curve {
+            Curve3::Line { from, to } => from.truncate().distance(to.truncate()),
+            _ => curve.radius().unwrap() * curve.sweep().unwrap(),
+        };
+        let changing_depth = (curve.end().z - curve.start().z).abs() > 1e-9;
+        let segment_midpoint = s + ds / 2.0;
+        for (i, tab) in tabs.iter().enumerate() {
+            let edge_distance = (segment_midpoint - tab.at).abs() - tab.length / 2.0;
+            if edge_distance < -1e-8 {
+                plateau_lengths[i] += ds;
+            } else if edge_distance < tab.ramp - 1e-8 {
+                assert!(changing_depth);
+                assert_eq!(matches!(curve, Curve3::Helix { .. }), i == 1);
+                ramp_lengths[i].push(ds);
+            }
+        }
+        for i in 0..=24 {
+            let fraction = f64::from(i) / 24.0;
+            let parameter = s + ds * fraction;
+            let tip = curve.point_at(curve.length() * fraction);
+            let expected = tabs
+                .iter()
+                .map(|tab| {
+                    let ramp_distance = ((parameter - tab.at).abs() - tab.length / 2.0).max(0.0);
+                    depth + (1.0 - ramp_distance / tab.ramp).max(0.0) * tab.height
+                })
+                .fold(depth, f64::max);
+            assert_close(tip.z, expected, 1e-9);
+            for tab in &tabs {
+                if (parameter - tab.at).abs() < tab.length / 2.0 - 1e-8 {
+                    assert!(
+                        tip.z >= depth + tab.height - 1e-9,
+                        "tab was cut at {parameter}"
+                    );
+                }
+            }
+        }
+        s += ds;
+    }
+    assert_close(s, 8.0 + PI, 1e-9);
+    for (i, tab) in tabs.iter().enumerate() {
+        let [up, down] = ramp_lengths[i].as_slice() else {
+            panic!("tab ramps are not two contiguous motions: {ramp_lengths:?}");
+        };
+        assert_close(*up, tab.ramp, 1e-9);
+        assert_close(*down, tab.ramp, 1e-9);
+        assert_close(plateau_lengths[i], tab.length, 1e-9);
+    }
+    gates::gouge_limit(&path, &scene, &assembly, BUDGET).unwrap();
+}
+
+#[test]
+fn periodic_contours_include_the_seam_and_certify_the_linearization() {
+    let axis = Unit3::new(Vec3::new(1.0, 2.0, 3.0).normalize()).unwrap();
+    let seam = axis.any_orthonormal_pair().0;
+    let chart = CylinderChart::with_seam(Point3::ZERO, axis, 4.0, seam).unwrap();
+    let period = chart.period().unwrap().y;
+    // The first piece winds once and physically closes. The second is
+    // a closed chart circle whose arc crosses the same seam twice.
+    let round = Seg2::Line {
+        from: Point2::new(0.0, period - 0.3),
+        to: Point2::new(0.0, 2.0 * period - 0.3),
+    };
+    let seam_loop = circle(Point2::new(1.5, period), 0.7);
+    let patterns = [
+        contour_path(vec![round], false, 0.25),
+        contour_path(vec![seam_loop], true, 0.25),
+    ];
+    let part = cuboid(Point3::splat(-0.7), Point3::splat(0.7));
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, None);
+    let assembly = ball();
+    for (pattern, source) in patterns.iter().zip([round, seam_loop]) {
+        let job = job(&chart, pattern, &ChartNormal, Projection::CheckOnly);
+        let mut env = env(&part, &bvh, &scene, &assembly);
+        let resolved = resolve(&job, &env).unwrap();
+        let [piece] = resolved.passes.as_slice() else {
+            panic!("periodic guide was split");
+        };
+        assert!(
+            piece
+                .curves
+                .iter()
+                .all(|curve| matches!(curve, Curve3::Line { .. })),
+            "curves were claimed on a cylinder"
+        );
+        assert!(
+            piece
+                .samples
+                .first()
+                .unwrap()
+                .tip
+                .distance(piece.samples.last().unwrap().tip)
+                < 1e-10
+        );
+        let used = resolved.tolerance.used(ToleranceStage::Tessellation);
+        assert!(used > 0.0 && used <= BUDGET.share(ToleranceStage::Tessellation));
+        let lifted = |t| chart.lift(source.point_at(t), pattern.depth).unwrap().point;
+        let mut previous_t = 0.0;
+        for pair in piece.samples.windows(2) {
+            let p = pair[1].tip;
+            let branch = chart.unwrap_near(chart.to_chart(p).unwrap(), source.point_at(previous_t));
+            let t = match source {
+                Seg2::Line { from, to } => ((branch.y - from.y) / (to.y - from.y)).min(1.0),
+                Seg2::Arc { center, .. } => {
+                    let delta = branch - center;
+                    let angle = delta.y.atan2(delta.x).rem_euclid(TAU);
+                    if angle < 1e-10 && previous_t > 0.9 {
+                        1.0
+                    } else {
+                        angle / TAU
+                    }
+                }
+            };
+            assert!(t > previous_t, "{previous_t} to {t}");
+            for i in 0..=16 {
+                let f = f64::from(i) / 16.0;
+                let u = previous_t + (t - previous_t) * f;
+                let deviation = lifted(u).distance(pair[0].tip.lerp(pair[1].tip, f));
+                assert!(
+                    deviation <= used + 1e-9,
+                    "{deviation} exceeds certified {used}"
+                );
+            }
+            previous_t = t;
+        }
+        assert_close(previous_t, 1.0, 1e-9);
+        let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+        path.validate(&gates::validate_options(&assembly, BUDGET))
+            .unwrap();
+        gates::gouge_limit(&path, &scene, &assembly, BUDGET).unwrap();
+        gates::collision_clear(&path, &scene, &assembly, BUDGET).unwrap();
+    }
+}
+
+#[test]
+fn fixed_projection_matches_an_independent_scan_along_the_direction() {
+    let chart = upright();
+    let z = |x, y| 0.1 * x - 0.15 * y + 0.3;
+    let part = mesh(
+        [(-3.0, -3.0), (3.0, -3.0), (3.0, 3.0), (-3.0, 3.0)]
+            .map(|(x, y)| Point3::new(x, y, z(x, y)))
+            .to_vec(),
+        vec![[0, 1, 2], [0, 2, 3]],
+    );
+    let assembly = ball();
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, None);
+    let start = Point2::new(-0.75, 0.3);
+    let end = Point2::new(0.75, 0.3);
+    let depth = -1.0;
+    let pattern = TraceCurve::new(Polyline2::new(vec![start, end]).unwrap(), depth);
+    let direction = Unit3::new(Vec3::new(0.32, -0.22, 1.0)).unwrap();
+    let job = job(
+        &chart,
+        &pattern,
+        &Fixed(Unit3::Z),
+        Projection::Fixed(direction),
+    );
+    let normal = Vec3::new(-0.1, 0.15, 1.0).normalize();
+    let result = resolve(&job, &env(&part, &bvh, &scene, &assembly)).unwrap();
+    assert_eq!(result.passes.len(), 1);
+    for piece in result.passes {
+        for (sample, s) in piece.samples.iter().zip(piece.guide_parameters.unwrap()) {
+            let guide = (start + Point2::X * s).extend(depth);
+            let step = 0.0001;
+            let first_hit = (0..=30_000)
+                .rev()
+                .map(|i| guide + direction.get() * (f64::from(i) * step))
+                .find(|tip| {
+                    let center = *tip + Vec3::Z * TOOL_RADIUS;
+                    (center - Vec3::Z * z(0.0, 0.0)).dot(normal) <= TOOL_RADIUS
+                })
+                .unwrap();
+            assert!(sample.tip.distance(first_hit) <= step + 1e-8, "{sample:?}");
+            assert!(sample.tip.x - guide.x > 0.3);
+            assert_eq!(sample.axis, Unit3::Z);
+            assert!(sample.contact.is_some());
+        }
+    }
+}
+
+fn sphere_cap(radius: f64) -> TriMesh {
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    let width = 51;
+    for iy in 0..width {
+        for ix in 0..width {
+            let x = 0.025 * (f64::from(ix) - 25.0);
+            let y = 0.025 * (f64::from(iy) - 25.0);
+            let z = (radius.powi(2) - x * x - y * y).sqrt();
+            vertices.push(Point3::new(x, y, z));
+            if ix > 0 && iy > 0 {
+                let a = (iy - 1) * width + (ix - 1);
+                triangles.extend([[a, a + 1, a + width + 1], [a, a + width + 1, a + width]]);
+            }
+        }
+    }
+    mesh(vertices, triangles)
+}
+
+#[test]
+fn per_vertex_surface_normals_reach_the_ball_offset_of_a_sphere() {
+    let chart = upright();
+    let radius = 3.0;
+    let part = sphere_cap(radius);
+    let assembly = ball();
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, None);
+    let directions = [-0.09_f64, -0.03, 0.03, 0.09]
+        .map(|angle| Unit3::new(Vec3::new(angle.sin(), 0.0, angle.cos())).unwrap())
+        .to_vec();
+    let guide = directions
+        .iter()
+        .map(|n| n.get() * (radius - 0.3) - Vec3::Z * TOOL_RADIUS)
+        .collect();
+    let pattern = Passes(vec![Pass::Guide {
+        info: PassInfo::cut(0, 0.0),
+        path: Polyline3::new(guide).unwrap(),
+        projection: Some(Projection::PerVertex(directions)),
+    }]);
+    let job = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::ToolAxis);
+    let result = resolve(&job, &env(&part, &bvh, &scene, &assembly)).unwrap();
+    let [piece] = result.passes.as_slice() else {
+        panic!(
+            "a shallow spherical cap should retain its entire guide: {:?}",
+            result.passes.len()
+        );
+    };
+    assert!(piece.samples.len() >= 4);
+    for sample in &piece.samples {
+        assert_eq!(sample.axis, Unit3::Z);
+        let center = sample.tip + Vec3::Z * TOOL_RADIUS;
+        assert_close(center.length(), radius + TOOL_RADIUS, 0.0002);
+        let witness = sample.contact.as_ref().unwrap();
+        assert!(center.normalize().distance(witness.point.normalize()) < 0.008);
+    }
+}
+
+#[test]
+fn check_only_detects_gouge_without_relocating_a_guide() {
+    let chart = upright();
+    let part = cuboid(Point3::new(-2.0, -2.0, -3.0), Point3::new(2.0, 2.0, 0.0));
+    let assembly = ball();
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, None);
+    let path = Polyline2::new(vec![Point2::new(-0.5, 0.0), Point2::new(0.5, 0.0)]).unwrap();
+    let env = env(&part, &bvh, &scene, &assembly);
+    for depth in [0.15, -0.15] {
+        let pattern = TraceCurve::new(path.clone(), depth);
+        let job = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::CheckOnly);
+        let result = resolve(&job, &env);
+        if depth > 0.0 {
+            let result = result.unwrap();
+            let [piece] = result.passes.as_slice() else {
+                panic!("a clear guide should remain continuous");
+            };
+            for sample in &piece.samples {
+                assert_eq!(sample.tip.z, depth);
+                assert!(sample.contact.is_none());
+            }
+            assert_eq!(result.tolerance.used(ToleranceStage::Contact), 0.0);
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.stage, Stage::Clearance);
+            assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+            assert_eq!(error.location.unwrap().z, depth);
+        }
+    }
+}
+
+#[test]
+fn check_only_tilt_away_keeps_the_tip_on_the_original_guide() {
+    let chart = upright();
+    let part = under_work();
+    let fixture = cuboid(Point3::new(-3.0, 2.2, 0.0), Point3::new(3.0, 4.0, 12.0));
+    let assembly: Assembly = serde_json::from_value(serde_json::json!({
+        "cutter": Cutter::new(CutterShape::Ball { diameter: 0.5 }, 0.7).unwrap(),
+        "geometry": {
+            "stickout": 6.0,
+            "shank_diameter": 0.5,
+            "neck": null,
+            "gauge_length": null,
+            "spindle_nose": null
+        },
+        "holder": {
+            "id": "coupon-holder",
+            "name": "Coupon holder",
+            "segments": [{
+                "lower_diameter": 6.0,
+                "upper_diameter": 6.0,
+                "height": 2.0
+            }]
+        }
+    }))
+    .unwrap();
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, Some(&fixture));
+    let env = env(&part, &bvh, &scene, &assembly);
+    let pattern = TraceCurve::new(
+        Polyline2::new(vec![Point2::new(-0.5, 0.0), Point2::new(0.5, 0.0)]).unwrap(),
+        0.15,
+    );
+    let mut job = job(&chart, &pattern, &ChartNormal, Projection::CheckOnly);
+    let blocked = resolve(&job, &env).unwrap_err();
+    assert_eq!(blocked.kind, PlanErrorKind::CollisionUnresolved);
+    job.collision_response = CollisionResponse::TiltAway {
+        max_tilt: 0.24,
+        directions: 16,
+    };
+    let recovered = resolve(&job, &env).unwrap();
+    assert_eq!(recovered.passes.len(), 1);
+    for sample in &recovered.passes[0].samples {
+        assert_eq!(sample.tip.y, 0.0);
+        assert_eq!(sample.tip.z, 0.15);
+        assert!(sample.axis.get().y < -0.1);
+        assert!(sample.contact.is_none());
+        let pose = ToolPose {
+            tip: sample.tip,
+            axis: sample.axis,
+        };
+        assert!(clearance(&scene, &assembly, pose, 0.003).unwrap().ok);
+    }
+}
+
+#[test]
+fn midpoint_fixture_is_caught_in_resolution_and_in_both_linkers() {
+    let chart = upright();
+    let (sin, cos) = 0.038_f64.sin_cos();
+    let arc = arc(
+        Point2::ZERO,
+        Point2::new(3.0 * sin, 3.0 * cos),
+        Point2::new(-3.0 * sin, 3.0 * cos),
+        true,
+    );
+    // Keep this below the tessellation share so resolution has one curved
+    // chord and cannot discover the collision at a sampled guide vertex.
+    assert!(arc.length() * arc.sweep() / 8.0 < BUDGET.share(ToleranceStage::Tessellation));
+    let pattern = contour_path(vec![arc], false, 0.0);
+    let part = under_work();
+    let fixture = cuboid(
+        Point3::new(-0.0003, 2.9997, -0.2),
+        Point3::new(0.0003, 3.0003, 0.4),
+    );
+    let assembly = Assembly::new(
+        Cutter::new(CutterShape::Ball { diameter: 0.0006 }, 0.7).unwrap(),
+        AssemblyGeometry {
+            stickout: 0.9,
+            shank_diameter: 0.0006,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let bvh = Bvh::new(&part);
+    let clear_scene = scene(&part, None);
+    let blocked_scene = scene(&part, Some(&fixture));
+    let mut blocked = env(&part, &bvh, &blocked_scene, &assembly);
+    let job = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::CheckOnly);
+    let at = |t| ToolPose {
+        tip: arc.point_at(t).extend(0.0),
+        axis: Unit3::Z,
+    };
+    for t in [0.0, 1.0] {
+        assert!(
+            clearance(&blocked_scene, &assembly, at(t), 0.003)
+                .unwrap()
+                .ok
+        );
+    }
+    let chord = chipwise_contact::LinearMove::new(at(0.0), at(1.0), &assembly).unwrap();
+    let chord_report = chipwise_contact::swept_clearance(
+        &blocked_scene,
+        &assembly,
+        &chord,
+        chipwise_contact::SweepOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(chord_report.status, chipwise_contact::SweepStatus::Clear);
+    assert!(
+        !clearance(&blocked_scene, &assembly, at(0.5), 0.003)
+            .unwrap()
+            .ok
+    );
+
+    let resolution_error = resolve(&job, &blocked).unwrap_err();
+    assert_eq!(resolution_error.stage, Stage::Clearance);
+    assert_eq!(resolution_error.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(resolution_error.location.unwrap().distance(at(0.5).tip) < 0.002);
+
+    // Resolve in the clear scene once, then pass that result to the
+    // independent linker checks with the fixture installed.
+    let checked = resolve(&job, &env(&part, &bvh, &clear_scene, &assembly)).unwrap();
+    assert_eq!(checked.passes.len(), 1);
+    assert_eq!(checked.passes[0].samples.len(), 2);
+    assert!(matches!(
+        checked.passes[0].curves.as_slice(),
+        [Curve3::Arc { .. }]
+    ));
+    let standard = StandardLinker::new(LinkOptions::default(), None);
+    for linker in [&DirectRetractLinker as &dyn Linker, &standard] {
+        let error = linker
+            .link(&checked.passes, &job, &mut blocked)
+            .unwrap_err();
+        assert_eq!(error.stage, Stage::Linking);
+        assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+        assert!(error.location.is_some());
+    }
+
+    let trimmable = contour_path(
+        vec![
+            Seg2::Line {
+                from: arc.from() - Point2::Y,
+                to: arc.from(),
+            },
+            arc,
+            Seg2::Line {
+                from: arc.to(),
+                to: arc.to() - Point2::Y,
+            },
+        ],
+        false,
+        0.0,
+    );
+    let trim = OpInput {
+        pattern: &trimmable,
+        collision_response: CollisionResponse::Trim,
+        ..job
+    };
+    let pieces = resolve(&trim, &blocked).unwrap().passes;
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(pieces[0].split_after, Some(SplitReason::SweepCollision));
+    assert_eq!(pieces[1].split_before, Some(SplitReason::SweepCollision));
+    let path = plan(&trim, &mut blocked, &DirectRetractLinker).unwrap();
+    gates::gouge_limit(&path, &blocked_scene, &assembly, BUDGET).unwrap();
+    gates::collision_clear(&path, &blocked_scene, &assembly, BUDGET).unwrap();
+}
+
+fn cylindrical_boss(radius: f64) -> TriMesh {
+    const COUNT: u32 = 64;
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for z in [-1.0, 0.0] {
+        for i in 0..COUNT {
+            let theta = TAU * f64::from(i) / f64::from(COUNT);
+            vertices.push(Point3::new(radius * theta.cos(), radius * theta.sin(), z));
+        }
+    }
+    vertices.extend([Point3::new(0.0, 0.0, -1.0), Point3::ZERO]);
+    for i in 0..COUNT {
+        let j = (i + 1) % COUNT;
+        triangles.extend([
+            [i, j, COUNT + i],
+            [j, COUNT + j, COUNT + i],
+            [2 * COUNT, j, i],
+            [2 * COUNT + 1, COUNT + i, COUNT + j],
+        ]);
+    }
+    mesh(vertices, triangles)
+}
+
+#[test]
+fn fitting_is_opt_in_and_reports_its_deviation_for_located_ball_tips() {
+    let chart = upright();
+    let part = cylindrical_boss(3.0);
+    let assembly = ball();
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, None);
+    let mut env = env(&part, &bvh, &scene, &assembly);
+    let radius = 1.3;
+    let samples = (0..=52)
+        .map(|i| {
+            let angle = FRAC_PI_2 * f64::from(i) / 52.0;
+            Point2::new(radius * angle.cos(), radius * angle.sin())
+        })
+        .collect();
+    let pattern = TraceCurve::new(Polyline2::new(samples).unwrap(), -0.4);
+    let mut job = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::ToolAxis);
+    let lines = resolve(&job, &env).unwrap();
+    assert_eq!(lines.tolerance.used(ToleranceStage::Fitting), 0.0);
+    assert!(
+        lines
+            .passes
+            .iter()
+            .flat_map(|pass| &pass.curves)
+            .all(|curve| matches!(curve, Curve3::Line { .. }))
+    );
+
+    job.fit_located_arcs = true;
+    let fitted = resolve(&job, &env).unwrap();
+    assert_eq!(fitted.passes.len(), lines.passes.len());
+    let used = fitted.tolerance.used(ToleranceStage::Fitting);
+    assert!(used > 0.0 && used <= BUDGET.share(ToleranceStage::Fitting));
+    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let moves = pass_moves(&path, 0);
+    assert!(moves.len() < lines.passes[0].samples.len() - 1);
+    let fitted_curves = moves
+        .iter()
+        .map(|movement| movement.curve)
+        .filter(|curve| matches!(curve, Curve3::Arc { .. }))
+        .collect::<Vec<_>>();
+    assert!(!fitted_curves.is_empty());
+    for curve in fitted_curves {
+        assert_close(curve.radius().unwrap(), radius, 1e-8);
+        for i in 0..=10 {
+            let tip = curve.point_at(curve.length() * f64::from(i) / 10.0);
+            assert_close(tip.z, 0.0, 1e-9);
+        }
+    }
+    gates::gouge_limit(&path, &scene, &assembly, BUDGET).unwrap();
+    gates::collision_clear(&path, &scene, &assembly, BUDGET).unwrap();
+}
+
+#[test]
+fn chart_normal_projection_uses_the_chart_frame_with_a_distinct_axis() {
+    let rotation = DQuat::from_rotation_y(-0.3);
+    let chart = plane(rotation, Point3::new(0.0, 0.0, -0.8));
+    let part = cuboid(Point3::new(-3.0, -3.0, -2.0), Point3::new(3.0, 3.0, 0.0));
+    let assembly = ball();
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, None);
+    let env = env(&part, &bvh, &scene, &assembly);
+    let pattern = TraceCurve::new(
+        Polyline2::new(vec![Point2::new(-0.4, 0.0), Point2::new(0.4, 0.0)]).unwrap(),
+        0.0,
+    );
+    let normal = Unit3::new(rotation * Vec3::Z).unwrap();
+    let mut job = job(
+        &chart,
+        &pattern,
+        &Fixed(Unit3::Z),
+        Projection::Fixed(normal),
+    );
+    let fixed = resolve(&job, &env).unwrap();
+    job.projection = Projection::ChartNormal;
+    let projected = resolve(&job, &env).unwrap();
+    assert_eq!(fixed.passes.len(), projected.passes.len());
+    for (fixed, projected) in fixed.passes.iter().zip(&projected.passes) {
+        assert_eq!(fixed.samples.len(), projected.samples.len());
+        for (a, b) in fixed.samples.iter().zip(&projected.samples) {
+            assert!(a.tip.distance(b.tip) < 1e-10);
+            assert_eq!(b.axis, Unit3::Z);
+        }
+    }
+}

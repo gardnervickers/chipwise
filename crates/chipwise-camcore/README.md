@@ -34,17 +34,92 @@ for sampled periodic data whose successive points should take the
 nearest branch. The first point retains its supplied branch.
 
 Patterns return cutting passes in travel order with stable operation-local
-IDs. Traverse moves come from the linker.
-They can supply a continuous chart polyline, a part-frame guide already
-placed at its depth floor, or explicit tool poses. An explicit pose
-source supplies its own motion intent, feed, attribution and contact
-where known. It bypasses chart lift, policy evaluation and contact
-location. Reachability, pose checks, swept clearance and swept gouge
+IDs. Traverse moves come from the linker. A pass can supply a chart path,
+a part-frame guide already placed at its depth floor, or explicit tool
+poses. An explicit pose source supplies its own motion intent, feed,
+attribution and contact where known. It bypasses chart lift, policy
+evaluation and contact location. Reachability, pose checks, swept clearance and swept gouge
 still apply. Patterns can poll the shared cancellation token.
 Feeds are already part-frame tool-tip speeds. For timing a chart
 displacement in a pattern, convert its length with the chart metric.
 Canonical moves use their resolved part-frame tip geometry and the
 programmed feed.
+
+### Curve passes and tabs
+
+`Pass::Chart` takes a `ChartPath` with connected `Seg2::Line` and
+`Seg2::Arc` segments in continuous chart coordinates. Connect periodic
+segments in the same unwrapped branch. An arc with equal endpoints
+represents a full circle. `Pass::chart_polyline(info, polyline)` produces a
+constant-depth line path, as used by `ParallelLines` and `TraceCurve`.
+
+The pass depth is the default for the whole path and the nominal depth for
+linker ordering. Supply `ChartPath::depths` to set the signed depths at
+both ends and every join, with one more depth than segments. Depth
+interpolates linearly in chart arc length on each segment.
+`ChartPath::intent` provides one optional kind and feed override per
+segment. The pass kind and the operation feed for the effective kind are
+the defaults. Use `MoveKind::Lead` for a pattern-supplied lead. Lead
+geometry supplied by the pattern is checked with the rest of the pass.
+
+`ContourPath` wraps a `Contour2` in a single chart pass and optionally
+subdivides segments at tab boundaries. `Tab::at` is the center of the
+full-height span measured from the start in chart arc length. `length`
+is the length at full height and `ramp` is the length on each side where
+the depth changes linearly. `height` is positive relative to the nominal
+pass depth. Ramps receive `MoveKind::Ramp` and keep the original line or
+arc geometry in chart coordinates. The tab and both ramps must fit the
+open contour, and tabs including ramps can touch at their bases. Tabs on
+a closed contour can cross its start. Use `CheckOnly` when the contour is
+already a cutter-offset tool-tip path and the plateau must retain its
+programmed depth.
+
+### Contact projection
+
+Set `OpInput::projection` as the default and use the `projection` field on
+`Pass::Chart` or `Pass::Guide` to override it. The contact direction points
+toward the start of the locate line. The axis policy still determines the
+tool's spindle direction.
+
+| `pipeline::Projection` | Guide interpretation |
+| --- | --- |
+| `ToolAxis` | Locate along the selected tool axis. This is the default mode. |
+| `Fixed(direction)` | Locate along one unit direction in the part frame. |
+| `PerVertex(directions)` | Supply one part-frame unit direction per original chart vertex or retained polyline vertex. Adjacent directions interpolate along their shortest spherical arc and must be non-antipodal. |
+| `ChartNormal` | Use the chart's outward normal at each guide vertex. For a part-frame guide, look up the chart location by inverse mapping. |
+| `CheckOnly` | Use the guide as the tool-tip path for floors, pre-offset profiles or waterline loops. Run axis selection, reachability, pose and swept checks, and optional smoothing. |
+
+`CheckOnly` keeps the supplied geometry through policy and collision
+rechecks. Tilt recovery can change the axis at the same tip. When an
+action would require an axial lift, recovery continues to the next
+configured action. Use `Trim` to keep the certified pieces or `Fail` to
+report a blocking location.
+
+### Arc preservation
+
+For `CheckOnly` with constant axis, a plane chart arc lifts to an
+analytic part-frame `Curve3::Arc` at constant depth or a
+`Curve3::Helix` at changing depth. The chart plane and its normal
+determine the curve at any part orientation. The constant-axis span
+separately specifies the spindle direction. The orientation stages
+sample the guide and use the Tessellation share for line chords where
+the axis varies and for lifts on the cylinder chart. Chart extensions
+can expose an analytic `Chart::offset_model` to support curve and
+varying-depth lifts.
+
+The resolver and both linkers sweep curved chords along the actual arc
+or helix for assembly clearance and cutter gouge. A curved interval's
+tip travel bounds displacement during the sweep. Each linker emits
+the retained curves in constant-axis spans and uses lines for a
+resolved piece with no curve data. The arriving samples carry the
+kind and feed for those moves.
+
+Located passes use line chords by default. Set
+`OpInput::fit_located_arcs` to try arc fitting on constant-axis
+runs within each checked piece after smoothing. Runs keep the motion
+kind and feed boundaries, and splits remain separate. The fitted
+geometry must pass swept checks. Accepted deviations are recorded
+under `Fitting` in `ToleranceUse`.
 
 ## Axis requests and machine reachability
 
@@ -74,7 +149,7 @@ axes through shared references. `TiltAway` uses the same clearance scene.
 | `Ruled` | Request the source's unit ruling at the original lifted guide distance. The ruling is exact. |
 | `Interpolated` | Slerp on the shortest arc between keyed axes at constant angle per mm of original lifted guide distance. The end keys extend outward. The constructor rejects non-increasing parameters and consecutive antipodes. In-range keys become guide vertices. |
 
-`Admissible`, `AzimuthRange`, and `Projection` are re-exported from
+`axis::Admissible`, `axis::AzimuthRange`, and `axis::Projection` are re-exported from
 `chipwise-kinematics`. The CAM trait `AdmissibleAxes` also accepts custom
 sets. A great-circle pole uses the first vector of the normal's deterministic
 orthonormal pair. A restricted cone uses the lower azimuth at a pole. A union
@@ -106,7 +181,7 @@ These fields are additive in the serialized result.
 
 ## Shared pipeline
 
-1. Generate ordered passes and lift chart polylines. Record the certified
+1. Generate ordered passes and lift chart paths. Record the certified
    lift error under `Tessellation`. The supplied mesh represents the
    design geometry for contact and clearance.
 2. Request and project guide axes. Charts push the feed direction through
@@ -134,8 +209,8 @@ These fields are additive in the serialized result.
    Flexible retargeting changes the requested trajectory before contact.
    The maximum projection angle is returned in
    `ResolvedOperation::max_projection_error_rad`.
-3. Locate tool contact by descending along the projected tool axis, from a
-   support bound above the part and stock to the guide's depth floor.
+3. For located passes, descend along the chosen projection direction
+   from a support bound above the part and stock to the guide's depth floor.
    A contact-dependent policy uses the locator's witness normal or tip.
    At a new point, normal-based policies start with the chart axis or an
    available neighboring estimate. Point and curve policies can start from
@@ -147,8 +222,9 @@ These fields are additive in the serialized result.
    with an axis field that jumps at contact can exceed the iteration or
    interpolation budget.
 
-   Adaptive contact receives fixed or per-vertex axes. Record the maximum
-   **certified** chord bound under `Contact`. For `Orientation`, add the
+   Adaptive contact receives fixed or per-vertex axes and locate directions.
+   Record the maximum **certified** chord bound under `Contact`. For
+   `Orientation`, add the
    maximum accepted exact projection displacement and the maximum policy
    residual from probes and shared corner axes on accepted guide edges to the locator's certified orientation
    bound. A moving-axis guide gives the locator only the share remaining
@@ -160,8 +236,9 @@ These fields are additive in the serialized result.
    for the linker.
 4. Check pose gouge and assembly clearance, then require a clear swept
    certificate for each retained chord. Certify swept gouge as well for
-   explicit poses and changed chords. `Trim` drops blocked poses or chords and splits
-   the pass at those positions. `Fail` returns a location-bearing error.
+   explicit poses, `CheckOnly` passes and changed chords. `Trim` drops
+   blocked poses or chords and splits the pass at those positions.
+   `Fail` returns a location-bearing error.
    Pieces without a cutting chord are discarded. Material in
    `Transition`, `Unresolved`, and `Trim` gaps is left uncut by the pass.
    Call `pipeline::resolve` to see the retained `ResolvedPass` pieces,
@@ -177,10 +254,11 @@ These fields are additive in the serialized result.
    `SmoothingOptions { max_turn_per_mm }`. The piece's original split
    endpoints and guide parameters carry through. Explicit pose geometry,
    lifted sample axes, and exact policy axes are pinned.
-6. Link and validate the operation. The linker receives ordered checked
-   pieces with stable pass IDs, direction hints, depth, contact witnesses,
-   guide parameters and split reasons. Validation uses the assembly reach as its axis
-   lever. Fitting and post rounding have no use recorded in this increment.
+6. Try arc fitting for opted-in located passes. Link and validate the
+   operation. The linker receives ordered checked pieces with stable pass
+   IDs, direction hints, depth, contact witnesses, guide parameters, split
+   reasons and optional curve geometry. Validation uses the assembly reach
+   as its axis lever.
 
 The pipeline runs independent passes concurrently. Results, failures and
 tolerance maxima reduce in pass order, and progress is delivered from the
@@ -224,7 +302,8 @@ Set `OpInput::collision_response` to one action or a borrowed
   spaced azimuths, starting from the projected feed tangent when
   available. The operation and machine projections filter the candidates
   and the search tests distinct final axes in order of distance to the
-  primary axis. It re-locates each trial, keeps the closest checked
+  primary axis. It re-locates each trial for located passes and keeps
+  the guide tip for `CheckOnly`. It keeps the closest checked
   candidate within the discrete search, and checks its pose and adjacent
   cutting chords. Both adjacent contact chords must certify and record
   their contact deviation. An uncertified incoming chord can advance the
@@ -487,8 +566,11 @@ measure distance along the original guide. Ties use stable pass and piece
 order.
 
 WP-20 facing and WP-26 parallel/waterline can choose ByDepth or keep their
-raster order. WP-21 contour can supply lead sizes, sides and fallback order
-and keep reversal off when direction or compensation matters. WP-22 pocket
+raster order. WP-21 contour can supply offset `Contour2` chains to
+`ContourPath` with `CheckOnly` and a fixed tool axis. Use `Tab` for
+plateaus and ramps, and attach lead geometry with segment intent or
+configure linker lead styles. Keep reversal off when direction or
+compensation matters. WP-22 pocket
 and adaptive work can choose ByRegion and adjust ramp angle and stay-down
 distance while providing stock for the operation. WP-30 indexed operations
 can supply setup obstacles in the contact scene and use checked lowering. WP-32
@@ -512,6 +594,15 @@ The linker emits its operation exit explicitly. This version of
 kinematics generates no additional terminal End after the canonical path.
 Lowering without the provider leaves generated motion unchecked and
 must never be used for output.
+
+Canonical curves are in the part frame. Lowering retains arcs and helices
+in a supported controller plane and tessellates oblique curves within its
+Tessellation share. A post applies the output frame to the endpoints
+and center as points and to the normal as a direction. It must check
+plane eligibility in the emitted frame before choosing G2 or G3, and
+use certified linearization if the transformed circle or helix cannot
+be programmed on that controller. The transformed normal and the
+right-handed sweep determine its direction.
 
 ```rust,ignore
 use chipwise_camcore::link::lowering_clearance;
