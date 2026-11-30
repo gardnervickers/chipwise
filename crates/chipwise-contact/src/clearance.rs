@@ -85,6 +85,7 @@
 //! Source order and the reported face IDs are preserved for diagnostics.
 
 mod access;
+mod candidates;
 mod checker;
 mod extended;
 mod narrow;
@@ -93,6 +94,13 @@ mod scene;
 mod solid;
 mod support;
 mod sweep;
+
+#[cfg(test)]
+mod profile;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+use crate::{ContactError, ToolPose};
 
 pub use access::{AccessibilityOptions, DirectionAccess, accessibility, hemisphere};
 pub use checker::ClearanceChecker;

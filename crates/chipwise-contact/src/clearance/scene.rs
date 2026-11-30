@@ -55,6 +55,15 @@ pub trait DistanceSource: Send + Sync {
         visit: &mut dyn FnMut(BoundaryTriangle),
     ) -> Result<(), ContactError>;
 
+    /// Optional triangle index for oriented candidate gathering.
+    ///
+    /// The BVH must index the same complete boundary and face IDs that
+    /// `boundary_candidates` supplies, in the same triangle order. The
+    /// default keeps gathering candidates through `boundary_candidates`.
+    fn boundary_bvh(&self) -> Option<&Bvh<'_>> {
+        None
+    }
+
     /// Whether the point is in modeled material.
     fn contains(&self, point: Point3) -> bool;
 
@@ -167,6 +176,10 @@ impl DistanceSource for MeshSource<'_> {
             }
         }
         Ok(())
+    }
+
+    fn boundary_bvh(&self) -> Option<&Bvh<'_>> {
+        Some(&self.bvh)
     }
 
     fn contains(&self, point: Point3) -> bool {

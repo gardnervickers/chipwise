@@ -1,7 +1,8 @@
 use chipwise_geom::{Aabb3, FaceId, Point3, Vec3, glam::DVec2};
 
 use super::{
-    scene::DistanceSource,
+    candidates,
+    scene::{BoundaryPoint, BoundaryTriangle, DistanceSource},
     solid::{Exclusion, Fast, Feature, MAX_COORDINATE, PlacedTool, Solid},
     support::{ContactError, invalid},
 };
@@ -107,8 +108,7 @@ fn distance_impl(
             "The intended contact location is outside the supported coordinate range",
         ));
     }
-    let nearest = source
-        .nearest_boundary(origin)
+    let nearest = nearest_boundary(source, origin)
         .ok_or_else(|| invalid(origin, "The obstacle has no usable boundary point"))?;
     let mut scan = Scan {
         solid,
@@ -146,7 +146,7 @@ fn distance_impl(
         let support = placed.part(support);
         let lower = (boundary - support[axis]) * direction[axis]
             - solid.roundoff(boundary.abs().max(support[axis].abs()));
-        if let Some(hit) = source.nearest_boundary(support) {
+        if let Some(hit) = nearest_boundary(source, support) {
             scan.sample(placed.local(hit.point), hit.face_id);
         }
         if precision.can_prune(lower, scan.upper()) {
@@ -155,6 +155,46 @@ fn distance_impl(
         }
     }
 
+    // Keep the original candidate validation when a mesh could contain
+    // vertices outside the supported range for the local projection.
+    let mesh_span = (source_bounds.min - placed.tip())
+        .abs()
+        .max((source_bounds.max - placed.tip()).abs())
+        .max_element();
+    let bvh = if !separated && mesh_span <= MAX_COORDINATE / 2.0 {
+        source.boundary_bvh()
+    } else {
+        None
+    };
+    if bvh.is_some()
+        && scan.upper() > precision.tolerance
+        && solid.z_high - solid.z_low > 2.0 * solid.r_max
+        && (solid.fast.is_none() || placed.axis().abs().max_element() < 1.0)
+    {
+        // On a long tool the burial probe can be far from the closest
+        // contact at the tip or an exposed shoulder. Try those points
+        // before choosing the radius of the broad phase.
+        let mut radius = 0.0;
+        let mut last_z = f64::NEG_INFINITY;
+        for band in &solid.cylinders {
+            if band.r_max <= radius {
+                continue;
+            }
+            radius = band.r_max;
+            if band.z_low == last_z {
+                continue;
+            }
+            let cap = placed.part(Point3::Z * band.z_low);
+            let gap = (source_bounds.min - cap).max(cap - source_bounds.max);
+            if gap.max_element() > radius + scan.upper() {
+                continue;
+            }
+            last_z = band.z_low;
+            if let Some(hit) = nearest_boundary(source, cap) {
+                scan.sample(placed.local(hit.point), hit.face_id);
+            }
+        }
+    }
     let bounds = scan.best.map_or(source_bounds, |best| {
         let pad = best.distance.max(0.0) + solid.roundoff(best.obstacle.abs().max_element());
         Aabb3 {
@@ -165,7 +205,12 @@ fn distance_impl(
 
     let mut invalid_triangle = false;
     if !separated && bounds.min.cmple(bounds.max).all() {
-        source.boundary_candidates(&bounds, &mut |triangle| {
+        #[cfg(test)]
+        let clock = super::profile::clock();
+        let upper = scan.upper();
+        let mut visit = |triangle: BoundaryTriangle| {
+            #[cfg(test)]
+            let clock = super::profile::clock();
             let points = triangle.vertices.map(|p| placed.local(p));
             if points
                 .iter()
@@ -175,7 +220,19 @@ fn distance_impl(
             } else {
                 invalid_triangle = true;
             }
-        })?;
+            #[cfg(test)]
+            super::profile::record(clock, |stats, elapsed| {
+                stats.triangles += 1;
+                stats.narrow += elapsed;
+            });
+        };
+        if let Some(bvh) = bvh.filter(|_| upper.is_finite()) {
+            candidates::visit(bvh, placed, solid, &bounds, upper, &mut visit)?;
+        } else {
+            source.boundary_candidates(&bounds, &mut visit)?;
+        }
+        #[cfg(test)]
+        super::profile::record(clock, |stats, elapsed| stats.candidates += elapsed);
     }
     if invalid_triangle || scan.best.is_some_and(|best| !best.distance.is_finite()) {
         return Err(invalid(
@@ -203,8 +260,7 @@ fn distance_impl(
         let boundary = if probe == solid.probe {
             nearest
         } else {
-            source
-                .nearest_boundary(point)
+            nearest_boundary(source, point)
                 .ok_or_else(|| invalid(point, "The obstacle has no usable boundary point"))?
         };
         let distance = norm(point - boundary.point);
@@ -214,7 +270,14 @@ fn distance_impl(
                 "The burial probe exceeds the supported coordinate range",
             ));
         }
+        #[cfg(test)]
+        let clock = super::profile::clock();
         let inside = distance > 0.0 && source.contains(point);
+        #[cfg(test)]
+        super::profile::record(clock, |stats, elapsed| {
+            stats.inside_calls += usize::from(distance > 0.0);
+            stats.inside += elapsed;
+        });
         let signed = if inside { -distance } else { distance };
         let pad = 64.0 * f64::EPSILON * (1.0 + point.abs().max_element() + distance);
         if inside {
@@ -253,12 +316,16 @@ fn distance_impl(
             } else {
                 // Sweeps never use an exclusion, so there is one fixed
                 // material probe per queried connected sub-solid.
+                #[cfg(test)]
+                let clock = super::profile::clock();
                 let outside_radius = if inside {
                     0.0
                 } else {
                     (source.outside_radius(point, (distance - pad).max(0.0)) - pad)
                         .clamp(0.0, (distance - pad).max(0.0))
                 };
+                #[cfg(test)]
+                super::profile::record(clock, |stats, elapsed| stats.outside += elapsed);
                 if !outside_radius.is_finite() {
                     return Err(invalid(
                         point,
@@ -275,6 +342,18 @@ fn distance_impl(
         }
     }
     Ok(result)
+}
+
+fn nearest_boundary(source: &dyn DistanceSource, point: Point3) -> Option<BoundaryPoint> {
+    #[cfg(test)]
+    let clock = super::profile::clock();
+    let nearest = source.nearest_boundary(point);
+    #[cfg(test)]
+    super::profile::record(clock, |stats, elapsed| {
+        stats.nearest_calls += 1;
+        stats.nearest += elapsed;
+    });
+    nearest
 }
 
 struct Scan<'a> {
@@ -400,6 +479,8 @@ impl Scan<'_> {
         roundoff: f64,
         depth: u8,
     ) {
+        #[cfg(test)]
+        super::profile::count_cell();
         let [a, b, c] = points;
         if self
             .exclusion
@@ -548,8 +629,7 @@ fn point_on_radius(near: Point3, far: Point3, inner: f64) -> Point3 {
 }
 
 #[cfg(test)]
-#[path = "test_support/mold.rs"]
-mod fixtures;
+use super::test_support::mold as fixtures;
 
 #[cfg(test)]
 mod tests {
