@@ -321,6 +321,7 @@ pub fn operation_catalog() -> Value {
                 "tabs",
                 "surface_finish_ra",
                 "breakthrough_mm",
+                "compensation",
                 "lead_in_type",
                 "lead_in_mm",
                 "lead_out_type",
@@ -847,6 +848,18 @@ fn plan_inner(
         blocking_reasons.push(format!("{id}: {reason}"));
         blockers.push(json!({"kind":"refused","text":reason,"target":{"op":id}}));
     }
+    warnings.extend(
+        programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .filter(|path| path.uses_wear_compensation())
+            .map(|path| {
+                format!(
+                    "{}: Uses controller wear compensation (G41/G42).",
+                    path.op.0
+                )
+            }),
+    );
     warnings.extend(feature_coverage::notes(
         &part.analysis,
         &mut geometry,

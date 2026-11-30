@@ -8,7 +8,7 @@ use chipwise_post::tcp;
 use chipwise_report::{ReportInput, build_model, render_text};
 use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, EngagementDensity, ToolTable};
-use chipwise_toolpath::{Feed, MoveKind, Span, ValidateOptions};
+use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, Span, ValidateOptions};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -66,16 +66,16 @@ fn bulges_and_explicit_start_are_in_the_setup_chart() {
 fn lead_size_zero_disables_the_legacy_lead() {
     let settings = json!({"lead_in_mm": 0.});
     assert_eq!(
-        lead(&settings, &Value::Null, "lead_in").unwrap(),
+        lead(&settings, &Value::Null, "lead_in", false).unwrap(),
         Lead::None
     );
     for kind in [json!(true), json!("arc"), json!("line")] {
         let settings = json!({"lead_in_type":kind, "lead_in_mm":0.});
-        assert!(lead(&settings, &Value::Null, "lead_in").is_err());
+        assert!(lead(&settings, &Value::Null, "lead_in", false).is_err());
     }
     let entry = json!({"lead_in":{"kind":"arc", "size_mm":1.5}});
     assert_eq!(
-        lead(&Value::Null, &entry, "lead_in").unwrap(),
+        lead(&Value::Null, &entry, "lead_in", false).unwrap(),
         Lead::Arc(1.5)
     );
 }
@@ -227,6 +227,89 @@ fn samples_profile_through_the_app() {
         budget_failures.is_empty(),
         "warm contour plans exceeded {WARM_PLAN_BUDGET_MS} ms: {budget_failures:?}"
     );
+}
+
+#[test]
+fn bracket_wear_profiles_through_the_app() {
+    let (name, step) = CASES[0];
+    let part = analyse_step(step).unwrap();
+    let mut planner = Planner::default();
+    let job = Job {
+        setups: vec![Setup::default()],
+        ..Job::default()
+    };
+    let registry = NextRegistry::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap()
+        .job;
+    let mut profiles = Vec::new();
+    for operation in &mut job.operations {
+        operation.enabled = operation.kind == "outside_profile";
+        if operation.enabled {
+            operation
+                .overrides
+                .insert("compensation".into(), json!("wear"));
+            profiles.push(operation.id.clone());
+        }
+    }
+    assert!(!profiles.is_empty());
+    let recognized = planner
+        .plan_preview_with_registry(&part, job.clone(), &registry)
+        .unwrap()
+        .setup_geometry;
+    let started = Instant::now();
+    let cold = Planner::default().plan_preview(&part, job.clone()).unwrap();
+    let cold_ms = elapsed_ms(started);
+    assert!(cold.export.eligible, "{:?}", cold.export.blocking_reasons);
+    let mut warm_trials = [0.; WARM_PLAN_TRIALS];
+    let mut planned = cold;
+    for elapsed in &mut warm_trials {
+        planner.operations = Default::default();
+        let started = Instant::now();
+        planned = planner.plan_preview(&part, job.clone()).unwrap();
+        *elapsed = elapsed_ms(started);
+        assert!(
+            planned.export.eligible,
+            "{:?}",
+            planned.export.blocking_reasons
+        );
+        assert_regenerated(&planned, profiles.len());
+        assert!(Arc::ptr_eq(&recognized, &planned.setup_geometry));
+    }
+    let mut sorted = warm_trials;
+    sorted.sort_by(f64::total_cmp);
+    let warm_ms = sorted[WARM_PLAN_TRIALS / 2];
+    eprintln!("bracket wear: {cold_ms:.3} ms cold, {warm_ms:.3} ms warm ({warm_trials:?})");
+    assert!(warm_ms < WARM_PLAN_BUDGET_MS);
+    for id in &profiles {
+        assert!(
+            planned.readiness["notes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!(
+                    "{id}: Uses controller wear compensation (G41/G42)."
+                )))
+        );
+    }
+    for program in planned.programs.iter().filter(|p| !p.toolpaths.is_empty()) {
+        assert!(
+            program
+                .toolpaths
+                .iter()
+                .all(|path| path.uses_wear_compensation())
+        );
+        let report = replay_program(
+            name,
+            &part,
+            &planned,
+            program,
+            cold_ms,
+            warm_ms,
+            warm_trials,
+        );
+        eprintln!("bracket wear replay: {report}");
+    }
 }
 
 fn assert_regenerated(plan: &Planned, total: usize) {
@@ -469,6 +552,20 @@ fn replay_program(
         posted.checks.arcs,
     );
     assert!(posted.text.contains("M3"));
+    if program
+        .toolpaths
+        .iter()
+        .any(|path| path.uses_wear_compensation())
+    {
+        assert!(!posted.wear_registers.is_empty());
+        for register in &posted.wear_registers {
+            assert!(
+                posted.text.contains(&format!("G41 D{register}"))
+                    || posted.text.contains(&format!("G42 D{register}"))
+            );
+        }
+        assert!(posted.text.contains("G40"));
+    }
     assert_setup_sheet(name, program, &posted, &names);
 
     let (engagement_mm, full_width_depth_mm, engagement_by_operation) =
@@ -721,8 +818,9 @@ fn assert_setup_sheet(
         }));
     }
     let input: ReportInput = serde_json::from_value(json!({
-        "job":{"file":{"name":format!("{name}.step")},"setups":[{"id":program.setup,"wcs":program.work_offset,"ops":ops}]},
-        "post":{"files":[{"name":file,"setup":program.setup}],"sections":sections},
+        "job":{"rev":1,"file":{"name":format!("{name}.step")},"setups":[{"id":program.setup,"wcs":program.work_offset,"ops":ops}]},
+        "post":{"rev":1,"files":[{"name":file,"setup":program.setup}],"sections":sections,
+            "cutterWear":{"registers":posted.wear_registers,"maxDiameterMm":2.0 * MAX_WEAR_RADIUS_MM}},
         "programs":{file:posted.text},
     })).unwrap();
     let sheet = build_model(&input);
@@ -730,6 +828,14 @@ fn assert_setup_sheet(
     let text = render_text(&sheet);
     for name in names.values() {
         assert!(text.contains(name), "{text}");
+    }
+    for register in &posted.wear_registers {
+        assert!(text.contains(&format!("D{register} wear")), "{text}");
+        assert!(
+            text.contains("twice the signed radial correction"),
+            "{text}"
+        );
+        assert!(text.contains("Enter 0 for the nominal path"), "{text}");
     }
 }
 

@@ -102,3 +102,52 @@ Other threads are editing camcore and the surface strategies; keep changes
 outside toolpath, post, gcode, the contour and its app adapter small. Finish
 with a `## Status` section in this brief (what passes, numbers, refusals,
 open gaps).
+
+## Status
+
+The canonical path keeps the nominal tool-centre geometry and carries wear
+transitions on checked linear leads. The LinuxCNC and generic ISO posts emit
+`G41/G42 D<tool>` and `G40` on those leads. The setup sheet uses the posted
+tool number and tells the operator to enter twice the signed radial correction
+in the tool-table diameter field. Zero preserves the nominal path. The post
+supports up to ±0.100 mm of radial wear and checks the rounded XY leads against
+the 0.100 mm entry and 0.200 mm exit bounds. Workbench wear operations default
+to 2 mm line leads when the job leaves the lead types and sizes unspecified.
+
+For stock-aware contours, pass-3 roughing rings retain computer compensation.
+The profile cuts and spring pass carry wear on the finished wall.
+
+The bracket planned, posted and replayed through the app and produced a setup
+sheet with the D register and diameter instructions. The `ci` profile used
+eight Rayon threads. Warm planning regenerated the contour three times with
+target recognition cached.
+
+| Bracket measure | Result |
+| --- | ---: |
+| Cold plan | 127.904 ms |
+| Warm median | 69.763 ms against the 250 ms gate |
+| Maximum wall and floor error | 0.13444 mm and 0 mm against the 1.1 mm replay gate |
+| Maximum radial engagement and full-width depth | 0.79772 mm and 0 mm |
+| Gouge, collisions and rapids through stock | 0 |
+
+The mixed coupon exercised inside and outside walls, climb and conventional
+directions, and line and arc-with-line leads. All eight wear plans took
+0.744–2.004 ms. At zero wear, the decoded endpoints and arcs matched
+computer compensation exactly. At +0.050 mm radial wear, every straight,
+convex and concave wall probe moved 0.050 mm away from the material within
+0.0003 mm. Swapping G41 and G42 moved the probes 0.050 mm toward the
+material within the same tolerance and failed post readback. Removing G40
+failed decoding.
+
+Canonical validation refused wear across a link and transitions on arcs.
+The linker refused missing, arc-only and short entry leads. The post
+refused TCP wear, insufficient rounded entry or exit travel, arcs that
+could collapse at the signed wear limit, and dialects without wear
+support.
+
+`scripts/check.sh --fast` passed with 1,076 Rust tests and 2,072 Python tests.
+The CAM acceptance diff reported zero failing changes.
+
+Open gaps include rotated indexed work frames (WP-30), LinuxCNC corner
+lookahead beyond the local profile joins, and live controller and machining
+validation.
