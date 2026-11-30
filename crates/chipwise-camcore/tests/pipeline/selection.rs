@@ -2,10 +2,15 @@ use super::*;
 use chipwise_camcore::{
     chart::{Chart as ChartMap, CylinderChart, StandardChart},
     pattern::ChartPath,
-    pipeline::Projection,
+    pipeline::{Linker, Projection},
     select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment},
 };
-use chipwise_geom::{Aabb2, Point2, plane2d::Region2};
+use chipwise_contact::LocateQuery;
+use chipwise_geom::{
+    Aabb2, Point2,
+    plane2d::{Contour2, Region2, Seg2},
+    region::restrict_faces,
+};
 
 struct RegionContours;
 
@@ -161,16 +166,39 @@ fn tilted_cutter_flutes_cannot_cross_compensated_inside_or_outside_boundaries() 
 
 #[test]
 fn target_face_selection_keeps_only_slope_contact_and_checks_the_whole_part() {
-    let vertices = [-3.0, 0.0, 3.0]
+    let shoulder_height = 0.65;
+    let profile = [
+        (-3.0, -1.0),
+        (3.0, -1.0),
+        (3.0, 1.5),
+        (0.0, 0.0),
+        (0.0, shoulder_height),
+        (-3.0, shoulder_height),
+    ];
+    let vertices = profile
         .into_iter()
-        .flat_map(|x: f64| [-2.0, 2.0].map(move |y| Point3::new(x, y, x.max(0.0) * 0.5)))
+        .flat_map(|(x, z)| [-2.0, 2.0].map(move |y| Point3::new(x, y, z)))
         .collect();
     let flat = FaceId(1);
     let slope = FaceId(2);
+    let mut triangles = Vec::new();
+    let mut face_of = Vec::new();
+    // Keep the selected triangles first so their indices and face IDs
+    // still identify the slope after materializing a target-only mesh.
+    for i in [2_u32, 3, 4, 5, 0, 1] {
+        let a = 2 * i;
+        let b = 2 * ((i + 1) % 6);
+        triangles.extend([[a, a + 1, b], [a + 1, b + 1, b]]);
+        face_of.extend([if i == 2 { slope } else { flat }; 2]);
+    }
+    for [a, b, c] in [[0, 1, 3], [1, 2, 3], [0, 3, 4], [0, 4, 5]] {
+        triangles.extend([[2 * a, 2 * b, 2 * c], [2 * a + 1, 2 * c + 1, 2 * b + 1]]);
+        face_of.extend([flat; 2]);
+    }
     let part = TriMesh::new(
         vertices,
-        vec![[0, 2, 3], [0, 3, 1], [2, 4, 5], [2, 5, 3]],
-        vec![flat, flat, slope, slope],
+        triangles,
+        face_of,
         [flat, slope]
             .map(|id| FaceInfo {
                 id,
@@ -180,11 +208,29 @@ fn target_face_selection_keeps_only_slope_contact_and_checks_the_whole_part() {
         MeshBuildOptions::default(),
     )
     .unwrap();
+    assert!(part.is_closed());
+    let neighbour = box_mesh(
+        Point3::new(-3.0, -2.0, -1.0),
+        Point3::new(0.0, 2.0, shoulder_height),
+    );
+    let neighbour_scene = scene(&neighbour);
     let bvh = Bvh::new(&part);
     let scene = scene(&part);
     let assembly = ball();
+    let neighbour_gouge = |tip| {
+        gouge(
+            &neighbour_scene,
+            &assembly,
+            ToolPose {
+                tip,
+                axis: Unit3::Z,
+            },
+            1e-4,
+        )
+        .unwrap()
+    };
     let admissible = Admissible::Single(Unit3::Z);
-    let env = env(&bvh, &scene, &assembly, &admissible);
+    let mut env = env(&bvh, &scene, &assembly, &admissible);
     let chart = chart();
     let pass = guide(&[Point3::new(-2.5, 0.0, -1.0), Point3::new(2.5, 0.0, -1.0)]);
     let job = op(&chart, &pass, &Fixed(Unit3::Z));
@@ -193,11 +239,28 @@ fn target_face_selection_keeps_only_slope_contact_and_checks_the_whole_part() {
         ..Selection::default()
     };
     let attached = job.with_selection(&selection);
-    let resolved = resolve(&attached.as_input(), &env).unwrap();
-    assert_eq!(
-        resolved.passes[0].split_before,
-        Some(SplitReason::OffTarget)
-    );
+    let selected_job = attached.as_input();
+
+    // This guide station is inside the slope's projection, yet the ball
+    // reaches into the raised shoulder when only the slope is located.
+    let target = restrict_faces(&part, &[slope]).materialize(&part).unwrap();
+    assert_eq!(target.face_of(), &part.face_of()[..2]);
+    let target_bvh = Bvh::new(&target);
+    let query = LocateQuery::axial(Point3::new(0.2, 0.0, -1.0), Unit3::Z, 0.0, 6.0);
+    let locate = |bvh| {
+        Locator::new(bvh, assembly.cutter(), selected_job.allowance, &BUDGET)
+            .unwrap()
+            .locate(&query)
+            .unwrap()
+    };
+    let target_hit = locate(&target_bvh);
+    let whole_hit = locate(&bvh);
+    assert_eq!(part.face_of()[target_hit.triangle.unwrap() as usize], slope);
+    assert_eq!(part.face_of()[whole_hit.triangle.unwrap() as usize], flat);
+    assert!(neighbour_gouge(target_hit.tip).min_distance < -0.1);
+    assert!(neighbour_gouge(whole_hit.tip).lower_bound >= -BUDGET.total());
+
+    let resolved = resolve(&selected_job, &env).unwrap();
     for piece in &resolved.passes {
         for sample in &piece.samples {
             assert_eq!(sample.tag.source, [slope.0]);
@@ -205,23 +268,36 @@ fn target_face_selection_keeps_only_slope_contact_and_checks_the_whole_part() {
             assert!(contact.point.x >= 0.0);
             assert!(contact.normal.angle_to(&Unit3::Z) > 0.2);
         }
-        for pair in piece.samples.windows(2) {
-            for i in 0..=20 {
-                let tip = pair[0].tip.lerp(pair[1].tip, f64::from(i) / 20.0);
-                let report = gouge(
-                    &scene,
-                    &assembly,
-                    ToolPose {
-                        tip,
-                        axis: Unit3::Z,
-                    },
-                    1e-4,
-                )
-                .unwrap();
-                assert!(report.depth <= BUDGET.total());
+    }
+    let spans = DirectRetractLinker
+        .link(&resolved.passes, &selected_job, &mut env)
+        .unwrap();
+    let mut cutting_length = 0.0;
+    for span in spans {
+        let Span::ConstantAxis { axis, moves } = span else {
+            panic!("expected fixed-axis moves");
+        };
+        assert_eq!(axis, Unit3::Z);
+        for motion in moves {
+            let length = motion.curve.length();
+            if motion.kind == MoveKind::Cut {
+                cutting_length += length;
+            }
+            let samples = (length / 0.02).ceil().max(1.0) as u32;
+            for i in 0..=samples {
+                let tip = motion
+                    .curve
+                    .point_at(length * f64::from(i) / f64::from(samples));
+                let margin = neighbour_gouge(tip).lower_bound;
+                assert!(
+                    margin >= -BUDGET.total(),
+                    "raised shoulder gouge at {tip:?} during {:?}: {margin} mm",
+                    motion.kind
+                );
             }
         }
     }
+    assert!(cutting_length > 1.0);
 
     let tip_path = guide(&[Point3::new(-2.5, 0.0, 2.0), Point3::new(2.5, 0.0, 2.0)]);
     let mut tip_job = op(&chart, &tip_path, &Fixed(Unit3::Z));
@@ -236,6 +312,93 @@ fn target_face_selection_keeps_only_slope_contact_and_checks_the_whole_part() {
                 sample.contact.is_none()
                     && sample.tip.x >= -BUDGET.share(ToleranceStage::Tessellation)
             })
+    );
+}
+
+#[test]
+fn selection_splits_a_chord_crossing_a_notch_between_retained_poses() {
+    let points = [
+        [-2.0, -1.0],
+        [2.0, -1.0],
+        [2.0, 1.0],
+        [0.035, 1.0],
+        [0.035, -0.25],
+        [-0.035, -0.25],
+        [-0.035, 1.0],
+        [-2.0, 1.0],
+    ]
+    .map(Point2::from_array);
+    let contour = Contour2::new(
+        (0..points.len())
+            .map(|i| Seg2::Line {
+                from: points[i],
+                to: points[(i + 1) % points.len()],
+            })
+            .collect(),
+        true,
+        1e-8,
+    )
+    .unwrap();
+    let region = Region2::from_contours(vec![contour.clone()], 1e-8).unwrap();
+    let selection = Selection {
+        containment: vec![Boundary {
+            geometry: BoundaryGeometry::Chart(contour),
+            tool: ToolContainment::Center,
+            offset: 0.0,
+        }],
+        ..Selection::default()
+    };
+    let tips = [-1.5, -0.1, 0.1, 1.5].map(|x| Point3::new(x, 0.0, 0.0));
+    let samples = tips
+        .into_iter()
+        .map(|tip| PoseSample {
+            tip,
+            axis: Unit3::Z,
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(120.0),
+            contact: None,
+            tag: MoveTag::default(),
+        })
+        .collect();
+    let pattern = Passes(vec![Pass::Poses {
+        info: PassInfo::cut(17, 0.0),
+        samples,
+    }]);
+    let part = box_mesh(Point3::splat(-52.0), Point3::splat(-51.0));
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let assembly = ball();
+    let admissible = Admissible::Single(Unit3::Z);
+    let env = env(&bvh, &scene, &assembly, &admissible);
+    let chart = chart();
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+
+    assert!(
+        tips.iter()
+            .all(|tip| region.signed_clearance(tip.truncate()) > 0.05)
+    );
+    assert!(region.signed_clearance(Point2::ZERO) < -0.03);
+    let resolved = resolve(&job.with_selection(&selection).as_input(), &env).unwrap();
+    assert_eq!(resolved.passes.len(), 2, "cutting chord crossed the notch");
+    let before = &resolved.passes[0];
+    let after = &resolved.passes[1];
+    assert_eq!(before.split_after, Some(SplitReason::OutsideContainment));
+    assert_eq!(after.split_before, Some(SplitReason::OutsideContainment));
+    assert_eq!(
+        before
+            .samples
+            .iter()
+            .map(|sample| sample.tip)
+            .collect::<Vec<_>>(),
+        tips[..2]
+    );
+    assert_eq!(
+        after
+            .samples
+            .iter()
+            .map(|sample| sample.tip)
+            .collect::<Vec<_>>(),
+        tips[2..]
     );
 }
 
