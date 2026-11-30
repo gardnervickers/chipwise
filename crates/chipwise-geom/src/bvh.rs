@@ -1,0 +1,515 @@
+//! Deterministic spatial queries over an immutable triangle mesh.
+
+mod build;
+mod primitive;
+mod section;
+
+pub use section::SectionLoop;
+
+use crate::mesh::{checked_range, norm, normalized};
+use crate::{Aabb3, FaceId, GeomError, Point3, TriMesh, Unit3};
+use rayon::prelude::*;
+use serde::Serialize;
+use std::f64::consts::PI;
+
+use build::{Children, Node, Primitive, build_node};
+use primitive::{Ray, SegmentBounds, box_distance_sq, closest_on_triangle, ray_box};
+
+/// Intersection with one triangle. The normal follows triangle winding.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct RayHit {
+    /// Parameter of origin + direction * t, in millimetres.
+    pub t: f64,
+    /// Index in the source mesh.
+    pub triangle: u32,
+    /// Source face identifier.
+    pub face: FaceId,
+    /// Intersection in the mesh frame.
+    pub point: Point3,
+    /// Unit triangle normal, without flipping toward the ray.
+    pub normal: Unit3,
+    /// Weights in the triangle's stored vertex order.
+    pub barycentric: [f64; 3],
+}
+
+/// Feature on the closest triangle, using local winding-order indices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriangleFeature {
+    /// The indexed local vertex (0, 1 or 2).
+    Vertex(u8),
+    /// The edge from local vertex i to (i + 1) % 3.
+    Edge(u8),
+    /// The face interior.
+    Face,
+}
+
+/// Nearest point on a nondegenerate triangle.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ClosestHit {
+    /// Index in the source mesh.
+    pub triangle: u32,
+    /// Source face identifier.
+    pub face: FaceId,
+    /// Nearest position in the mesh frame.
+    pub point: Point3,
+    /// Euclidean distance in millimetres.
+    pub distance: f64,
+    /// Unit normal from triangle winding, including on an edge or vertex.
+    pub normal: Unit3,
+    /// The feature that supplied the nearest position.
+    pub feature: TriangleFeature,
+}
+
+impl ClosestHit {
+    /// Returns a feature pseudonormal using incidences in the source mesh.
+    ///
+    /// At the face interior this is the triangle normal. At an edge or
+    /// vertex, inconsistent normals can cancel, yielding None.
+    pub fn pseudo_normal(&self, mesh: &TriMesh) -> Option<Unit3> {
+        let vertices = mesh.triangles().get(self.triangle as usize)?;
+        match self.feature {
+            TriangleFeature::Vertex(i) => mesh.vertex_pseudo_normal(*vertices.get(i as usize)?),
+            TriangleFeature::Edge(i) => mesh
+                .edge_pseudo_normal([*vertices.get(i as usize)?, vertices[(i as usize + 1) % 3]]),
+            TriangleFeature::Face => mesh.triangle_normal(self.triangle),
+        }
+    }
+}
+
+/// Flat bounding-volume hierarchy with a deterministic binned
+/// surface-area-heuristic split (12 bins per axis).
+///
+/// A hierarchy borrows its validated mesh and can be shared across threads.
+/// Batch methods use the current Rayon pool and collect in input order.
+pub struct Bvh<'mesh> {
+    mesh: &'mesh TriMesh,
+    primitives: Vec<Primitive>,
+    nodes: Vec<Node>,
+}
+
+impl<'mesh> Bvh<'mesh> {
+    /// Default maximum number of triangles in a leaf.
+    pub const DEFAULT_LEAF_SIZE: usize = 4;
+
+    /// Builds the hierarchy with the default maximum leaf size.
+    pub fn new(mesh: &'mesh TriMesh) -> Self {
+        Self::build(mesh, Self::DEFAULT_LEAF_SIZE)
+    }
+
+    /// Builds the hierarchy with a positive maximum leaf size.
+    pub fn with_leaf_size(mesh: &'mesh TriMesh, leaf_size: usize) -> Result<Self, GeomError> {
+        checked_range("BVH leaf size", leaf_size as f64, 1.0, usize::MAX as f64)?;
+        Ok(Self::build(mesh, leaf_size))
+    }
+
+    fn build(mesh: &'mesh TriMesh, leaf_size: usize) -> Self {
+        let mut primitives: Vec<_> = mesh
+            .triangles()
+            .iter()
+            .enumerate()
+            .map(|(i, indices)| {
+                let points = indices.map(|index| mesh.vertices()[index as usize]);
+                let [a, b, c] = points;
+                let bounds = Aabb3 {
+                    min: a.min(b).min(c),
+                    max: a.max(b).max(c),
+                };
+                Primitive {
+                    bounds,
+                    center: bounds.center(),
+                    triangle: i as u32,
+                }
+            })
+            .collect();
+        let mut nodes = Vec::new();
+        if !primitives.is_empty() {
+            build_node(&mut nodes, &mut primitives, 0, leaf_size, 0);
+        }
+        Self {
+            mesh,
+            primitives,
+            nodes,
+        }
+    }
+
+    /// Returns the source mesh. Query indices refer to its triangle order.
+    pub fn mesh(&self) -> &'mesh TriMesh {
+        self.mesh
+    }
+
+    /// Casts a two-sided ray over the inclusive interval [0, max_t].
+    ///
+    /// Equal parameters favor the smallest triangle index. Coplanar triangles
+    /// are skipped. A non-finite origin or negative/NaN limit yields no hit.
+    /// A limit of positive infinity is allowed.
+    pub fn ray_cast(&self, origin: Point3, dir: Unit3, max_t: f64) -> Option<RayHit> {
+        let ray = Ray::new(origin, dir, max_t)?;
+        let mut best = None;
+        if !self.nodes.is_empty() {
+            self.ray_nearest(0, &ray, max_t, &mut best);
+        }
+        best
+    }
+
+    fn ray_nearest(&self, index: usize, ray: &Ray, max_t: f64, best: &mut Option<RayHit>) {
+        let node = self.nodes[index];
+        if !ray_box(&node.bounds, ray, best.map_or(max_t, |hit| hit.t)) {
+            return;
+        }
+        match node.children {
+            Children::Branch { right } => {
+                self.ray_nearest(index + 1, ray, max_t, best);
+                self.ray_nearest(right, ray, max_t, best);
+            }
+            Children::Leaf { start, count } => {
+                for primitive in &self.primitives[start..start + count] {
+                    if let Some(hit) =
+                        self.hit(ray, primitive.triangle, best.map_or(max_t, |hit| hit.t))
+                        && best.is_none_or(|previous| {
+                            hit.t < previous.t
+                                || (hit.t == previous.t && hit.triangle < previous.triangle)
+                        })
+                    {
+                        *best = Some(hit);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns all ray hits sorted by parameter and then triangle index.
+    ///
+    /// On a shared edge or vertex, each intersected noncoplanar triangle may
+    /// contribute a hit at the same parameter. Limits are as in ray_cast.
+    pub fn ray_cast_all(&self, origin: Point3, dir: Unit3, max_t: f64) -> Vec<RayHit> {
+        let Some(ray) = Ray::new(origin, dir, max_t) else {
+            return Vec::new();
+        };
+        let mut hits = Vec::new();
+        self.visit_candidates(
+            |bounds| ray_box(bounds, &ray, max_t),
+            |triangle| {
+                hits.extend(self.hit(&ray, triangle, max_t));
+            },
+        );
+        hits.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.triangle.cmp(&b.triangle)));
+        hits
+    }
+
+    fn hit(&self, ray: &Ray, triangle: u32, max_t: f64) -> Option<RayHit> {
+        let normal = self.mesh.triangle_normal(triangle)?;
+        let (t, barycentric) = ray.triangle(self.mesh.triangle(triangle)?, max_t)?;
+        Some(RayHit {
+            t,
+            triangle,
+            face: self.mesh.face_of()[triangle as usize],
+            point: ray.dir.mul_add(Point3::splat(t), ray.origin),
+            normal,
+            barycentric,
+        })
+    }
+
+    /// Casts rays in input order. Each tuple is (origin, direction, max_t).
+    pub fn ray_cast_batch(&self, queries: &[(Point3, Unit3, f64)]) -> Vec<Option<RayHit>> {
+        queries
+            .par_iter()
+            .map(|&(p, d, t)| self.ray_cast(p, d, t))
+            .collect()
+    }
+
+    /// Returns all hits per ray in input order.
+    pub fn ray_cast_all_batch(&self, queries: &[(Point3, Unit3, f64)]) -> Vec<Vec<RayHit>> {
+        queries
+            .par_iter()
+            .map(|&(p, d, t)| self.ray_cast_all(p, d, t))
+            .collect()
+    }
+
+    /// Finds the closest point on a nondegenerate triangle within max_dist.
+    ///
+    /// The limit is inclusive and may be positive infinity. A non-finite
+    /// point or negative/NaN limit yields no hit. Equal distances favor the
+    /// smallest triangle index.
+    pub fn closest_point(&self, p: Point3, max_dist: f64) -> Option<ClosestHit> {
+        if !p.is_finite() || max_dist.is_nan() || max_dist < 0.0 || self.nodes.is_empty() {
+            return None;
+        }
+        let limit_sq = max_dist * max_dist;
+        let mut query = Nearest {
+            p,
+            limit_sq,
+            prune_sq: round_prune_limit(limit_sq),
+            hit: None,
+            max_dist,
+        };
+        let root_dist = box_distance_sq(&self.nodes[0].bounds, p);
+        self.closest_node(0, root_dist, &mut query);
+        let (triangle, point, feature) = query.hit?;
+        Some(ClosestHit {
+            triangle,
+            face: self.mesh.face_of()[triangle as usize],
+            point,
+            distance: norm(p - point),
+            normal: self.mesh.triangle_normal(triangle)?,
+            feature,
+        })
+    }
+
+    fn closest_node(&self, index: usize, lower_sq: f64, query: &mut Nearest) {
+        if lower_sq > query.prune_sq {
+            return;
+        }
+        match self.nodes[index].children {
+            Children::Branch { right } => {
+                let left = index + 1;
+                let a = box_distance_sq(&self.nodes[left].bounds, query.p);
+                let b = box_distance_sq(&self.nodes[right].bounds, query.p);
+                if a <= b {
+                    self.closest_node(left, a, query);
+                    self.closest_node(right, b, query);
+                } else {
+                    self.closest_node(right, b, query);
+                    self.closest_node(left, a, query);
+                }
+            }
+            Children::Leaf { start, count } => {
+                for primitive in &self.primitives[start..start + count] {
+                    let i = primitive.triangle;
+                    if box_distance_sq(&primitive.bounds, query.p) <= query.prune_sq
+                        && let Some(normal) = self.mesh.triangle_normal(i)
+                        && let Some(triangle) = self.mesh.triangle(i)
+                        && let Some((nearest, feature)) =
+                            closest_on_triangle(query.p, triangle, normal)
+                    {
+                        query.consider(i, nearest, feature);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Finds closest points in input order. Each tuple is (point, max_dist).
+    pub fn closest_point_batch(&self, queries: &[(Point3, f64)]) -> Vec<Option<ClosestHit>> {
+        queries
+            .par_iter()
+            .map(|&(p, d)| self.closest_point(p, d))
+            .collect()
+    }
+
+    /// Replaces out with ascending indices of triangles whose AABBs overlap
+    /// the query, including touching bounds. This is a conservative candidate
+    /// query. Empty boxes return no candidates.
+    pub fn triangles_in_aabb(&self, bounds: &Aabb3, out: &mut Vec<u32>) -> Result<(), GeomError> {
+        out.clear();
+        if !bounds.min.is_finite() || !bounds.max.is_finite() {
+            return Err(GeomError::NonFinite {
+                what: "BVH query box",
+            });
+        }
+        self.visit_candidates(|triangle| bounds.intersects(triangle), |i| out.push(i));
+        out.sort_unstable();
+        Ok(())
+    }
+
+    /// Returns bounding-box candidates per query in input order.
+    pub fn triangles_in_aabb_batch(&self, queries: &[Aabb3]) -> Vec<Result<Vec<u32>, GeomError>> {
+        queries
+            .par_iter()
+            .map(|bounds| {
+                let mut out = Vec::new();
+                self.triangles_in_aabb(bounds, &mut out)?;
+                Ok(out)
+            })
+            .collect()
+    }
+
+    /// Replaces out with ascending triangle indices covering the swept
+    /// radius around the closed segment a..b, in any direction.
+    ///
+    /// Every triangle at Euclidean distance at most radius from the segment
+    /// is included (including the end balls). Uses segment intersection with
+    /// expanded triangle boxes, so candidates require narrow-phase filtering.
+    /// Equal endpoints are valid. Radius must be finite and nonnegative.
+    pub fn triangles_near_segment_cylinder(
+        &self,
+        a: Point3,
+        b: Point3,
+        radius: f64,
+        out: &mut Vec<u32>,
+    ) -> Result<(), GeomError> {
+        out.clear();
+        let test = SegmentBounds::new(a, b, radius)?;
+        self.visit_candidates(|bounds| test.overlaps(bounds), |i| out.push(i));
+        out.sort_unstable();
+        Ok(())
+    }
+
+    /// Returns swept-segment candidates per (a, b, radius) in input order.
+    pub fn triangles_near_segment_cylinder_batch(
+        &self,
+        queries: &[(Point3, Point3, f64)],
+    ) -> Vec<Result<Vec<u32>, GeomError>> {
+        queries
+            .par_iter()
+            .map(|&(a, b, radius)| {
+                let mut out = Vec::new();
+                self.triangles_near_segment_cylinder(a, b, radius, &mut out)?;
+                Ok(out)
+            })
+            .collect()
+    }
+
+    fn visit_candidates(&self, overlaps: impl Fn(&Aabb3) -> bool, mut visit: impl FnMut(u32)) {
+        if !self.nodes.is_empty() {
+            self.visit_node(0, &overlaps, &mut visit);
+        }
+    }
+
+    fn visit_node(
+        &self,
+        index: usize,
+        overlaps: &impl Fn(&Aabb3) -> bool,
+        visit: &mut impl FnMut(u32),
+    ) {
+        let node = self.nodes[index];
+        if !overlaps(&node.bounds) {
+            return;
+        }
+        match node.children {
+            Children::Branch { right } => {
+                self.visit_node(index + 1, overlaps, visit);
+                self.visit_node(right, overlaps, visit);
+            }
+            Children::Leaf { start, count } => {
+                for primitive in &self.primitives[start..start + count] {
+                    if overlaps(&primitive.bounds) {
+                        visit(primitive.triangle);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Generalized winding number by compensated summation of signed solid
+    /// angles, in triangle index order. An outward-oriented closed shell
+    /// contributes one inside and zero outside, to floating-point accuracy.
+    ///
+    /// An open shell returns a fractional winding reflecting its coverage.
+    /// This is well defined off the surface. A query on a facet uses a zero
+    /// contribution from that facet when its determinant is exactly zero.
+    /// A non-finite query yields NaN.
+    pub fn winding_number(&self, p: Point3) -> f64 {
+        if !p.is_finite() {
+            return f64::NAN;
+        }
+        let mut sum = 0.0;
+        let mut correction = 0.0;
+        for (i, triangle) in self.mesh.triangles().iter().enumerate() {
+            if self.mesh.triangle_normal(i as u32).is_none() {
+                continue;
+            }
+            let units = triangle.map(|vertex| {
+                let v = self.mesh.vertices()[vertex as usize];
+                let delta = v - p;
+                if delta.is_finite() {
+                    normalized(delta)
+                } else {
+                    let scale = v.abs().max_element().max(p.abs().max_element());
+                    normalized(v / scale - p / scale)
+                }
+            });
+            if let [Some(a), Some(b), Some(c)] = units {
+                let [a, b, c] = [a.get(), b.get(), c.get()];
+                let determinant = a.dot(b.cross(c));
+                if determinant != 0.0 {
+                    let angle = 2.0 * determinant.atan2(1.0 + a.dot(b) + b.dot(c) + c.dot(a));
+                    let adjusted = angle - correction;
+                    let next = sum + adjusted;
+                    correction = (next - sum) - adjusted;
+                    sum = next;
+                }
+            }
+        }
+        sum / (4.0 * PI)
+    }
+
+    /// Returns generalized winding numbers in input order.
+    pub fn winding_number_batch(&self, points: &[Point3]) -> Vec<f64> {
+        points
+            .par_iter()
+            .map(|&point| self.winding_number(point))
+            .collect()
+    }
+
+    /// Tests whether generalized winding is at least one half.
+    pub fn is_inside(&self, p: Point3) -> bool {
+        self.winding_number(p) >= 0.5
+    }
+
+    /// Returns inside tests in input order.
+    pub fn is_inside_batch(&self, points: &[Point3]) -> Vec<bool> {
+        points
+            .par_iter()
+            .map(|&point| self.is_inside(point))
+            .collect()
+    }
+
+    /// Computes the nearest distance with sign from generalized winding.
+    /// Distances are negative inside and zero on a hit of zero magnitude.
+    pub fn signed_distance(&self, p: Point3, max_dist: f64) -> Option<f64> {
+        let distance = self.closest_point(p, max_dist)?.distance;
+        Some(if distance > 0.0 && self.is_inside(p) {
+            -distance
+        } else {
+            distance
+        })
+    }
+
+    /// Computes signed distances in input order as (point, max_dist).
+    pub fn signed_distance_batch(&self, queries: &[(Point3, f64)]) -> Vec<Option<f64>> {
+        queries
+            .par_iter()
+            .map(|&(p, d)| self.signed_distance(p, d))
+            .collect()
+    }
+}
+
+struct Nearest {
+    p: Point3,
+    limit_sq: f64,
+    prune_sq: f64,
+    max_dist: f64,
+    hit: Option<(u32, Point3, TriangleFeature)>,
+}
+
+fn round_prune_limit(limit_sq: f64) -> f64 {
+    // Round the squared bound out to preserve triangle ties during pruning.
+    (limit_sq * (1.0 + 16.0 * f64::EPSILON)).next_up()
+}
+
+impl Nearest {
+    fn consider(&mut self, triangle: u32, point: Point3, feature: TriangleFeature) {
+        let delta = self.p - point;
+        let sq = delta.length_squared();
+        let better = if sq < self.limit_sq {
+            true
+        } else if sq == self.limit_sq {
+            let distance = norm(delta);
+            self.hit.map_or_else(
+                || distance.is_finite() && distance <= self.max_dist,
+                |(old_index, old_point, _)| {
+                    let old_distance = norm(self.p - old_point);
+                    distance < old_distance || (distance == old_distance && triangle < old_index)
+                },
+            )
+        } else {
+            false
+        };
+        if better {
+            self.limit_sq = sq;
+            self.prune_sq = round_prune_limit(sq);
+            self.hit = Some((triangle, point, feature));
+        }
+    }
+}
