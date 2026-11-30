@@ -126,7 +126,7 @@ async fn wait_for_verification(app: &Router, job: &str) -> Value {
 }
 
 fn plan_files(workspace: &Path) -> Vec<PathBuf> {
-    fs::read_dir(workspace.join(".chipwise-cache/plans-v1"))
+    fs::read_dir(workspace.join(".chipwise-cache/plans-v2"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "plan"))
@@ -176,7 +176,8 @@ async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input()
         assert_ne!(job, original);
         let check = wait_for_verification(&app, &job).await;
         assert_eq!(check["problems"], original_check["problems"]);
-        assert_eq!(check["deviationMesh"], format!("{job}/verify/stock?rev=1"));
+        assert!(check["deviationMesh"].is_null());
+        assert_eq!(check["programEmpty"], true);
         assert!(before.metadata().unwrap().modified().unwrap() > marker);
         assert_eq!(plan_files(workspace.path()), plan_files_before);
     }

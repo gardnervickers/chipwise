@@ -86,50 +86,18 @@ async fn create_job(app: &Router) -> (String, Value) {
     (job, snapshot)
 }
 
-fn choice<'a>(state: &'a Value, id: &str) -> &'a Value {
-    state["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|op| op["id"] == id)
-        .unwrap()
-}
-
 #[tokio::test]
-async fn engine_edits_persist_and_undo_with_an_empty_registry() {
-    let workspace = tempfile::tempdir().unwrap();
-    let app = super::super::router(Some(workspace.path().into())).unwrap();
+async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
+    let app = super::super::router(None).unwrap();
     assert_eq!(
         call(&app, "GET", "/api/next/kinds", Value::Null, StatusCode::OK).await,
         json!([])
     );
     let (job, snapshot) = create_job(&app).await;
-    let id = snapshot["setups"][0]["ops"][0]["id"].as_str().unwrap();
-    let job_engine = format!("{job}/engine");
-    let op_engine = format!("{job}/ops/{id}/engine");
-    let rev = snapshot["rev"].clone();
+    let operation = &snapshot["setups"][0]["ops"][0];
+    let id = operation["id"].as_str().unwrap();
+    assert_eq!(operation["status"], "unavailable");
     let result = call(
-        &app,
-        "PUT",
-        &job_engine,
-        json!({"rev":rev,"engine":"next"}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(
-        result["changed"]["cycleTime"]["before"],
-        result["changed"]["cycleTime"]["after"]
-    );
-    let state = call(&app, "GET", &job_engine, Value::Null, StatusCode::OK).await;
-    assert_eq!(state["engine"], "next");
-    let kind = choice(&state, id)["kind"].as_str().unwrap();
-    assert!(
-        choice(&state, id)["engineNote"]
-            .as_str()
-            .unwrap()
-            .contains(kind)
-    );
-    let error = call(
         &app,
         "POST",
         &format!("{job}/ops/{id}/next/plan"),
@@ -137,66 +105,25 @@ async fn engine_edits_persist_and_undo_with_an_empty_registry() {
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
-    assert_eq!(error["details"]["kind"], kind);
-    assert!(error["error"].as_str().unwrap().contains(kind));
-
-    let result = call(
-        &app,
-        "PUT",
-        &op_engine,
-        json!({"rev":state["rev"],"engine":"camlib"}),
-        StatusCode::OK,
-    )
-    .await;
-    let state = call(&app, "GET", &job_engine, Value::Null, StatusCode::OK).await;
-    assert_eq!(choice(&state, id)["engine"], "camlib");
-    assert!(choice(&state, id)["engineNote"].is_null());
-    let undo = json!({"rev":result["rev"],"jobId":job.rsplit('/').next().unwrap()});
-    let undone = call(&app, "POST", "/api/undo", undo, StatusCode::OK).await;
-    let state = call(&app, "GET", &job_engine, Value::Null, StatusCode::OK).await;
-    assert_eq!(state["rev"], undone["rev"]);
-    assert_eq!(state["engine"], "next");
-    assert!(choice(&state, id)["engine"].is_null());
-    let redo = json!({"rev":undone["rev"],"jobId":job.rsplit('/').next().unwrap()});
-    call(&app, "POST", "/api/redo", redo, StatusCode::OK).await;
-
-    let reloaded = super::super::router(Some(workspace.path().into())).unwrap();
-    wait_for_plan(&reloaded, &job).await;
-    let state = call(&reloaded, "GET", &job_engine, Value::Null, StatusCode::OK).await;
-    assert_eq!(state["engine"], "next");
-    assert_eq!(choice(&state, id)["engine"], "camlib");
-    let saved = call(
-        &reloaded,
-        "GET",
-        &format!("{job}/file"),
-        Value::Null,
-        StatusCode::OK,
-    )
-    .await;
-    let part = chipwise_cam::analyse_step(CUBE).unwrap();
+    let kind = result["details"]["kind"].as_str().unwrap();
     assert_eq!(
-        crate::read_job_file(&part, saved.to_string().as_bytes())
-            .unwrap()
-            .engine,
-        Some(Engine::Next)
+        result["error"],
+        format!("no strategy available yet for {kind}")
     );
-    let native = saved["engine"].to_string();
-    assert_eq!(
-        crate::read_job_file(&part, native.as_bytes())
-            .unwrap()
-            .engine,
-        Some(Engine::Next)
-    );
-    call(
-        &reloaded,
-        "PUT",
-        &op_engine,
-        json!({"rev":state["rev"],"engine":null}),
-        StatusCode::OK,
-    )
-    .await;
-    let cleared = call(&reloaded, "GET", &job_engine, Value::Null, StatusCode::OK).await;
-    assert!(choice(&cleared, id)["engine"].is_null());
+    for path in [format!("{job}/engine"), format!("{job}/ops/{id}/engine")] {
+        let result = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::NOT_FOUND);
+    }
 }
 
 struct FacingPlanner;
@@ -226,7 +153,7 @@ impl NextPlanner for FacingPlanner {
 }
 
 #[tokio::test]
-async fn next_preview_returns_canonical_path_gates_and_camlib_comparison() {
+async fn next_preview_returns_canonical_path_and_gates() {
     let mut registry = NextRegistry::default();
     registry.register("facing", FacingPlanner);
     let app = super::super::router(None)
@@ -257,11 +184,73 @@ async fn next_preview_returns_canonical_path_gates_and_camlib_comparison() {
     assert!(gates.iter().any(|gate| gate["name"] == "gouge"));
     assert!(gates.iter().any(|gate| gate["name"] == "collisions"));
     assert!(preview["gatesReason"].is_null());
-    assert_eq!(preview["comparison"]["next"]["cycleTimeS"], 0.5);
-    assert_eq!(preview["comparison"]["next"]["cuttingLengthMm"], 1.0);
-    assert_eq!(preview["comparison"]["next"]["pointCount"], 2);
-    let camlib = &preview["comparison"]["camlib"];
-    assert!(camlib["cycleTimeS"].as_f64().unwrap() > 0.);
-    assert!(camlib["cuttingLengthMm"].as_f64().unwrap() > 0.);
-    assert!(camlib["pointCount"].as_u64().unwrap() > 2);
+    assert!(preview.get("comparison").is_none());
+}
+
+#[test]
+fn canonical_setup_flows_through_display_replay_and_tcp_post() {
+    use crate::{
+        draft::Draft, geometry, output, presentation::DiagnosticLabels, simulation::Simulations,
+    };
+
+    let part = chipwise_cam::analyse_step(CUBE).unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    let mut registry = NextRegistry::default();
+    registry.register("facing", FacingPlanner);
+    let planned = chipwise_cam::Planner::default()
+        .plan_preview_with_registry(&part, draft.prepare(&part).unwrap(), &registry)
+        .unwrap();
+    draft.reconcile(&planned);
+    let program = planned
+        .programs
+        .iter()
+        .find(|program| !program.toolpaths.is_empty())
+        .unwrap();
+    let path = &program.toolpaths[0];
+    let frame = geometry::display_frame(&planned, Some(&program.setup)).unwrap();
+    let mut payload = Vec::new();
+    geometry::write_toolpaths(
+        &mut payload,
+        &planned,
+        &[(program.setup.clone(), vec![path.op.0.clone()])],
+        frame,
+    )
+    .unwrap();
+    let payload: Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(payload["ops"][0]["id"], path.op.0);
+    assert_eq!(payload["ops"][0]["kinds"], json!(["cut"]));
+    let expected_start = frame.work(path.start_pose().unwrap().tip.to_array());
+    use base64::Engine;
+    let segment = base64::engine::general_purpose::STANDARD
+        .decode(payload["ops"][0]["segments"].as_str().unwrap())
+        .unwrap();
+    for (bytes, value) in segment.chunks_exact(4).zip(expected_start) {
+        assert_eq!(f32::from_le_bytes(bytes.try_into().unwrap()), value as f32);
+    }
+
+    let sim = Simulations::default()
+        .get(1, &program.setup, &part, &planned, &draft)
+        .unwrap();
+    let manifest = sim.manifest(1, &program.setup, "volume".into(), 32, &[]);
+    assert_eq!(manifest["source"], "lowered");
+    assert_eq!(manifest["segments"]["count"], 1);
+    assert_eq!(manifest["ops"][0]["id"], path.op.0);
+    assert_eq!(manifest["summary"]["gougeMaxMm"], 0.0);
+
+    let dialect = output::lookup("linuxcnc").unwrap();
+    let labels = DiagnosticLabels::new(Some(&draft), Some(&planned));
+    let posted = output::post_setup(
+        &planned,
+        program,
+        dialect.as_ref(),
+        &Default::default(),
+        1001,
+        &labels,
+        &[],
+    )
+    .unwrap();
+    assert!(posted.text.contains("Program O1001"));
+    assert!(posted.text.lines().any(|line| line.starts_with("G1 ")));
+    assert_eq!(posted.move_lines.len(), 1);
+    assert_eq!(posted.decoded_moves.len(), 1);
 }

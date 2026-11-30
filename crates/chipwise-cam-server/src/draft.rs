@@ -117,9 +117,7 @@ impl Draft {
         )?)?
         .name;
         job.postprocessor = string(&settings["post"], "post")?.into();
-        if chipwise_post::lookup(&job.postprocessor).is_none() {
-            return Err(format!("unknown post {}", job.postprocessor));
-        }
+        crate::output::lookup(&job.postprocessor)?;
         job.coolant = if settings["coolant"].is_null() {
             Coolant::default()
         } else {
@@ -227,7 +225,6 @@ impl Draft {
             !op.enabled
                 || is_authored(op)
                 || !op.overrides.is_empty()
-                || op.engine.is_some()
                 || self
                     .ops
                     .get(&op.id)
@@ -900,7 +897,10 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
     }
     for (group, fields) in [
         ("machine", &["rigidTap"][..]),
-        ("prefs", &["autoChamfer", "plasticFinish", "keepOperationOrder"][..]),
+        (
+            "prefs",
+            &["autoChamfer", "plasticFinish", "keepOperationOrder"][..],
+        ),
         ("tools", &["restrict", "shortestStickout"][..]),
     ] {
         for field in fields {

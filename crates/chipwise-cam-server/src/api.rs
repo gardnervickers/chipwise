@@ -20,6 +20,7 @@ use axum::{
     },
     routing::{get, patch, post, put},
 };
+use chipwise_cam::{NO_TOOLPATHS, Planned};
 use futures_util::stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -141,7 +142,6 @@ async fn asset(uri: Uri) -> Response {
         "operations.js",
         "viewport.js",
         "simulation.js",
-        "next/engine.js",
         "chipwise.css",
         "workbench.css",
         "inspector.css",
@@ -388,7 +388,7 @@ async fn toolpaths(
     Query(query): Query<PathsQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let (planned, setups, display, posted) = {
+    let (planned, setups, display) = {
         let state = job.lock()?;
         let planned = state.require_plan()?;
         let display =
@@ -420,17 +420,10 @@ async fn toolpaths(
                 Some((setup.id.clone(), operations))
             })
             .collect::<Vec<_>>();
-        (planned, setups, display, state.latest_post().cloned())
+        (planned, setups, display)
     };
-    let body = toolpath_body(move |writer| {
-        geometry::write_toolpaths(
-            writer,
-            &planned,
-            &setups,
-            display,
-            posted.as_ref().map(|post| &post.line_maps),
-        )
-    });
+    let body =
+        toolpath_body(move |writer| geometry::write_toolpaths(writer, &planned, &setups, display));
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
 
@@ -629,7 +622,6 @@ async fn mutate(
                 draft = target.clone();
                 json!({"label":label})
             }
-            "next-engine" => next::set_choice(&mut draft, edit.target.as_deref(), edit.body)?,
             action => draft
                 .edit(
                     action,
@@ -851,6 +843,12 @@ async fn verification(
     let state = job.lock()?;
     Ok(Json(state.verification.as_ref().map_or_else(
         || {
+            if state
+                .current_plan()
+                .is_some_and(|plan| !plan.has_toolpaths())
+            {
+                return output::empty_verification(state.rev, false, state.verification_pct);
+            }
             json!({"rev":state.rev, "current":false, "pct":state.verification_pct, "problems":[],
             "deviationMesh":state.current_plan().map(|_| job.deviation_url(state.rev))})
         },
@@ -866,11 +864,10 @@ async fn verify(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut body = body.map_or_else(|| json!({}), |Json(value)| value);
     let job = app.find(&id)?;
-    let rev = {
+    let (rev, program_empty) = {
         let state = job.lock()?;
         check_rev(&state, expected(&headers, &mut body)?)?;
-        state.require_plan()?;
-        state.rev
+        (state.rev, !state.require_plan()?.has_toolpaths())
     };
     if !app.start_verification(&job, rev) {
         return Err(ApiError::new(
@@ -887,6 +884,7 @@ async fn verify(
         StatusCode::ACCEPTED,
         Json(json!({
             "rev":rev, "pct":pct, "changed":{"opsRecalculated":0, "opsNoTool":[]},
+            "programEmpty":program_empty, "programMessage":program_empty.then_some(NO_TOOLPATHS),
         })),
     ))
 }
@@ -905,23 +903,27 @@ impl SimulationQuery {
     }
 }
 
-#[derive(Default)]
-struct PlaybackReview {
-    problems: Vec<Value>,
-    leftover_in_scope: Option<f64>,
+fn simulation_setup<'a>(
+    planned: &'a Planned,
+    query: &SimulationQuery,
+) -> Result<&'a str, ApiError> {
+    geometry::display_setup(planned, query.setup.as_deref()).map_err(ApiError::invalid)?["id"]
+        .as_str()
+        .ok_or_else(|| ApiError::internal("Plan is missing a setup ID"))
+}
+
+fn setup_has_toolpaths(planned: &Planned, setup: &str) -> bool {
+    planned
+        .programs
+        .iter()
+        .any(|program| program.setup == setup && !program.toolpaths.is_empty())
 }
 
 async fn with_simulation<T: Send + 'static>(
     app: &Arc<App>,
     job: Arc<Session>,
     query: SimulationQuery,
-    response: impl FnOnce(
-        u64,
-        &str,
-        &SetupSimulation,
-        &PlaybackReview,
-        &AtomicBool,
-    ) -> Result<T, String>
+    response: impl FnOnce(u64, &str, &SetupSimulation, &[Value], &AtomicBool) -> Result<T, String>
     + Send
     + 'static,
     include_problems: bool,
@@ -930,11 +932,10 @@ async fn with_simulation<T: Send + 'static>(
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
         let plan = state.require_plan()?;
-        let setup = geometry::display_setup(&plan, query.setup.as_deref())
-            .map_err(ApiError::invalid)?["id"]
-            .as_str()
-            .expect("setup ID")
-            .to_owned();
+        let setup = simulation_setup(&plan, &query)?.to_owned();
+        if !setup_has_toolpaths(&plan, &setup) {
+            return Err(ApiError::invalid(NO_TOOLPATHS));
+        }
         let run = state.verification_run();
         let cache = app.simulation_cache(&job.id, state.rev, &run);
         (
@@ -955,11 +956,11 @@ async fn with_simulation<T: Send + 'static>(
     let work_job = job.clone();
     let result = app
         .run_simulation_work(&run, move || {
-            let (snapshot, report) = {
+            let report = {
                 let state = work_job.lock()?;
                 check_rev(&state, Some(rev))?;
                 state.require_plan()?;
-                let report = if include_problems {
+                if include_problems {
                     Some(state.verification.clone().ok_or_else(|| {
                         ApiError::internal(
                             "Playback started without a completed verification report",
@@ -967,13 +968,12 @@ async fn with_simulation<T: Send + 'static>(
                     })?)
                 } else {
                     None
-                };
-                (state.snapshot(&work_job.id), report)
+                }
             };
             let simulation = cache
-                .get(rev, &setup, &part, &planned, &draft, &snapshot)
+                .get(rev, &setup, &part, &planned, &draft)
                 .map_err(ApiError::invalid)?;
-            let review = if let Some(report) = report {
+            let problems = if let Some(report) = report {
                 let response = output::verification_response(&report);
                 let mut problems: Vec<_> = response["problems"]
                     .as_array()
@@ -984,14 +984,12 @@ async fn with_simulation<T: Send + 'static>(
                     .collect();
                 geometry::reframe_problems(&planned, &setup, &mut problems)
                     .map_err(ApiError::invalid)?;
-                PlaybackReview {
-                    problems,
-                    leftover_in_scope: report["leftoverInScopeMaxBySetup"][setup.as_str()].as_f64(),
-                }
+                problems
             } else {
-                PlaybackReview::default()
+                Vec::new()
             };
-            response(rev, &setup, &simulation, &review, cache.canceled()).map_err(ApiError::invalid)
+            response(rev, &setup, &simulation, &problems, cache.canceled())
+                .map_err(ApiError::invalid)
         })
         .await;
     still_current()?;
@@ -1006,24 +1004,29 @@ async fn simulation(
     Query(query): Query<SimulationQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
+    {
+        let state = job.lock()?;
+        check_rev(&state, query.rev)?;
+        let planned = state.require_plan()?;
+        let setup = simulation_setup(&planned, &query)?;
+        if !setup_has_toolpaths(&planned, setup) {
+            return Ok(Json(json!({
+                "rev":state.rev, "setup":setup, "programEmpty":true, "programMessage":NO_TOOLPATHS,
+            }))
+            .into_response());
+        }
+    }
     let resolution = query.resolution();
     let bytes = with_simulation(
         &app,
         job,
         query,
-        move |rev, setup, simulation, review, _| {
+        move |rev, setup, simulation, problems, _| {
             let url = format!(
                 "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}"
             );
-            serde_json::to_vec(&simulation.manifest(
-                rev,
-                setup,
-                url,
-                resolution,
-                &review.problems,
-                review.leftover_in_scope,
-            ))
-            .map_err(|error| error.to_string())
+            serde_json::to_vec(&simulation.manifest(rev, setup, url, resolution, problems))
+                .map_err(|error| error.to_string())
         },
         true,
     )
@@ -1089,6 +1092,9 @@ async fn post_program(
         let mut state = job.lock()?;
         check_rev(&state, requested_rev)?;
         let planned = state.require_plan()?;
+        if !planned.has_toolpaths() {
+            return Err(ApiError::invalid(NO_TOOLPATHS));
+        }
         let rev = state.rev;
         let verification = state.verification.clone();
         // An in-progress verification never shares a key with a finished check, even if

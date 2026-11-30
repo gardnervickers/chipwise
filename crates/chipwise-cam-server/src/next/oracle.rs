@@ -2,79 +2,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use camlib::motion::{Event, MoveKind, WorkFrame};
-use chipwise_cam::{Bounds, Operation, Part, Planned, effective_tool_library};
+use chipwise_cam::{
+    Bounds, Operation, Part, Planned, effective_tool_library, fixtures::applicable,
+};
 use chipwise_camcheck::{
     Case, Fixture, Operation as OracleOperation, RunOptions, ToolDefinition, gate::Gate, run_case,
-    sweep,
 };
 use chipwise_geom::{FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh};
 use chipwise_sim::stock::StockShape;
-use chipwise_toolpath::{Span, Toolpath, from_camlib};
-use serde::{Deserialize, de::DeserializeOwned};
+use chipwise_toolpath::{Span, Toolpath};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{Comparison, Figures};
-use crate::{geometry, presentation};
+use crate::geometry;
 
-pub(super) fn camlib_figures(planned: &Planned, op: &Operation) -> Figures {
-    let Some(setup) = planned
-        .programs
-        .iter()
-        .find(|setup| setup.setup == op.setup)
-    else {
-        return Figures::default();
-    };
-    let profile = presentation::libraries()["machines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|profile| profile["id"] == planned.job.machine);
-    let rapid = profile.and_then(|profile| profile["rapid"].as_f64());
-    let mut figures = Figures::default();
-    let mut points = 0;
-    let mut cut = 0.0;
-    let mut seconds = 0.0;
-    let mut active = false;
-    for event in &setup.program.events {
-        match event {
-            Event::Motion { motion } => {
-                active = motion.operation == op.id;
-                if !active {
-                    continue;
-                }
-                points += 1;
-                let Ok(curve) = motion.curve.prepare(setup.program.machine.tolerance_mm) else {
-                    continue;
-                };
-                let length = curve.length_mm();
-                if cuts(motion.kind) {
-                    cut += length;
-                }
-                if let Some(feed) = motion.feed_mm_min.or(rapid).filter(|feed| *feed > 0.) {
-                    seconds += 60. * length / feed;
-                }
-            }
-            Event::Dwell { seconds: dwell } if active => seconds += dwell,
-            _ => {}
-        }
-    }
-    if points > 0 {
-        figures.cycle_time_s = Some(seconds);
-        figures.cutting_length_mm = Some(cut);
-        figures.point_count = Some(points + 1);
-    }
-    figures
-}
-
-fn cuts(kind: MoveKind) -> bool {
-    matches!(
-        kind,
-        MoveKind::Cut | MoveKind::Lead | MoveKind::Plunge | MoveKind::Tap | MoveKind::Thread
-    )
-}
-
-pub(super) fn canonical_figures(path: &Toolpath) -> Figures {
+fn point_count(path: &Toolpath) -> usize {
     // Count the initial point, then the specified endpoint or hole target
     // per move. With sampled spans the shared boundary is counted once.
     let endpoints: usize = path
@@ -88,11 +30,7 @@ pub(super) fn canonical_figures(path: &Toolpath) -> Figures {
             Span::Event(_) => 0,
         })
         .sum();
-    Figures {
-        cutting_length_mm: Some(path.cutting_length()),
-        point_count: Some(endpoints + usize::from(path.start_pose().is_some())),
-        ..Figures::default()
-    }
+    endpoints + usize::from(path.start_pose().is_some())
 }
 
 pub(super) fn evaluate(
@@ -100,16 +38,9 @@ pub(super) fn evaluate(
     planned: &Planned,
     operation: &Operation,
     path: &Toolpath,
-    comparison: &mut Comparison,
 ) -> Result<Vec<Gate>, String> {
     let setup = geometry::display_setup(planned, Some(&operation.setup))?;
-    let [x, y, z] = read(&setup["rotation"], "setup rotation")?;
-    let frame = WorkFrame {
-        origin_mm: read(&setup["origin_model"], "setup origin")?,
-        x,
-        y,
-        z,
-    };
+    let frame = geometry::display_frame(planned, Some(&operation.setup))?;
     let stock = to_part(read(&setup["incoming_stock"], "incoming stock")?, &frame);
     let mesh = part_mesh(part)?;
     let mut case = Case::from_mesh(
@@ -134,10 +65,6 @@ pub(super) fn evaluate(
         operation,
         path,
     )];
-    comparison.next.cycle_time_s = sweep::motion(&case, sweep::Level::L3)
-        .ok()
-        .map(|motion| motion.cycle_time_s);
-
     // The setup envelope does not capture stock removed by earlier cuts.
     // A replay starting at that envelope would misstate deviation and collisions.
     if has_prior_cut(planned, operation) {
@@ -145,28 +72,10 @@ pub(super) fn evaluate(
     }
     let options = RunOptions {
         run_mutations: false,
-        point_count: comparison.next.point_count,
+        point_count: Some(point_count(path)),
         ..RunOptions::default()
     };
     let next = run_case(&case, &options).map_err(|error| error.to_string())?;
-    if let Some(metrics) = &next.metrics {
-        comparison.next.add_stock_metrics(metrics);
-    }
-    if let Some(path) = camlib_path(planned, operation, &frame)
-        && let Ok(definition) = tool(&library, operation, &path.tool.0)
-    {
-        case.operations[0].path = path;
-        case.tools = vec![definition];
-        let options = RunOptions {
-            point_count: comparison.camlib.point_count,
-            ..options
-        };
-        if let Ok(baseline) = run_case(&case, &options)
-            && let Some(metrics) = &baseline.metrics
-        {
-            comparison.camlib.add_stock_metrics(metrics);
-        }
-    }
     Ok(next.gates)
 }
 
@@ -260,46 +169,23 @@ fn part_mesh(part: &Part) -> Result<TriMesh, String> {
     .map_err(|error| error.to_string())
 }
 
-fn to_part(bounds: Bounds, frame: &WorkFrame) -> Bounds {
+fn to_part(bounds: Bounds, frame: &geometry::Frame) -> Bounds {
     // Setup rotations are signed axis permutations.
-    let a = frame.to_design(bounds.min);
-    let b = frame.to_design(bounds.max);
+    let a = frame.model(bounds.min);
+    let b = frame.model(bounds.max);
     Bounds {
         min: std::array::from_fn(|i| a[i].min(b[i])),
         max: std::array::from_fn(|i| a[i].max(b[i])),
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ResolvedFixture {
-    id: String,
-    min: [f64; 3],
-    max: [f64; 3],
-    applies_to: Value,
-}
-
-fn fixtures(setup: &Value, op: &str, frame: &WorkFrame) -> Result<Vec<Fixture>, String> {
-    let fixtures: Vec<ResolvedFixture> = read(&setup["fixtures"], "setup fixtures")?;
-    fixtures
-        .into_iter()
-        .filter(|fixture| {
-            fixture.applies_to == "all"
-                || fixture
-                    .applies_to
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id == op))
-        })
+fn fixtures(setup: &Value, op: &str, frame: &geometry::Frame) -> Result<Vec<Fixture>, String> {
+    applicable(setup, op)
         .map(|fixture| {
-            let bounds = to_part(
-                Bounds {
-                    min: fixture.min,
-                    max: fixture.max,
-                },
-                frame,
-            );
+            let id: String = read(&fixture["id"], "fixture ID")?;
+            let bounds = to_part(read(fixture, "fixture bounds")?, frame);
             Fixture::box_from_bounds(
-                fixture.id,
+                id,
                 Point3::from_array(bounds.min),
                 Point3::from_array(bounds.max),
             )
@@ -334,43 +220,18 @@ fn tool(
 }
 
 fn has_prior_cut(planned: &Planned, operation: &Operation) -> bool {
-    let setups_before: BTreeSet<_> = planned
-        .job
-        .setups
-        .iter()
-        .map(|setup| setup.id.as_str())
-        .take_while(|id| *id != operation.setup)
-        .collect();
-    planned.programs.iter().any(|setup| {
-        if setup.setup == operation.setup {
-            let end = setup
-                .motions
-                .iter()
-                .rposition(|motion| motion.operation == operation.id)
-                .unwrap_or(setup.motions.len());
-            setup.motions[..end]
-                .iter()
-                .any(|motion| motion.operation != operation.id && cuts(motion.kind))
-        } else {
-            setups_before.contains(setup.setup.as_str())
-                && setup.motions.iter().any(|motion| cuts(motion.kind))
+    for setup in &planned.programs {
+        for path in &setup.toolpaths {
+            if path.op.0 == operation.id {
+                return false;
+            }
+            if path.cutting_length() > 0. {
+                return true;
+            }
         }
-    })
-}
-
-fn camlib_path(planned: &Planned, operation: &Operation, frame: &WorkFrame) -> Option<Toolpath> {
-    let setup = planned
-        .programs
-        .iter()
-        .find(|setup| setup.setup == operation.setup)?;
-    let events = &setup.program.events;
-    let last = events.iter().rposition(
-        |event| matches!(event, Event::Motion { motion } if motion.operation == operation.id),
-    )?;
-    let mut paths = from_camlib(&events[..=last], frame)
-        .ok()?
-        .into_iter()
-        .filter(|path| path.op.0 == operation.id);
-    let path = paths.next()?;
-    paths.next().is_none().then_some(path)
+        if setup.setup == operation.setup {
+            break;
+        }
+    }
+    false
 }

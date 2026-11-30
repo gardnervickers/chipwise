@@ -269,10 +269,9 @@ setup's name, metrics and gates, including L7 comparison gates.
   under `metrics`. Wall time and supplied plan time are in `timing`.
   Report output order follows operation order and sorted keys.
 - **WP-09** can construct real-part cases directly with `Case::from_mesh`.
-  The optional mold case is deferred. Toolpath's camlib feature imports
-  events but does not run the finishing planner. A preplanned canonical
-  fixture, or a corpus driver that supplies the converted path, fits the
-  package dependency boundary.
+  The optional mold case is deferred. A preplanned canonical fixture or a
+  corpus driver that supplies a canonical path fits the package dependency
+  boundary.
 - **WP-13** can fill engagement slots and provide sweep-time material
   removal attribution. Simulator follow-ups include timed ray intervals,
   per-operation allowance and scoped voxel witnesses in one deviation query,

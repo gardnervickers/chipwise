@@ -438,7 +438,7 @@ impl App {
         let prior = prior.filter(|_| prior_input.as_ref() == Some(&key));
         let reused = prior.is_some();
         // Every new job owns its own draft and reports. An identical import can
-        // share its immutable native plan without repeating floor rest planning.
+        // share its immutable native plan without recomputing plan metadata.
         let import_plan = if editing {
             None
         } else {
@@ -584,15 +584,12 @@ impl App {
             let result = app
                 .run_simulation_work(&run, move || {
                     log_timing(rev, "verification queue", queued_at);
-                    let (snapshot, cache_write) = {
+                    let cache_write = {
                         let mut state = progress_job.lock().ok()?;
                         if state.rev != rev || !state.verifying || !worker_run.is_current() {
                             return None;
                         }
-                        (
-                            state.snapshot(&progress_job.id),
-                            cache.zip(state.plan_cache_keys.take()),
-                        )
+                        cache.zip(state.plan_cache_keys.take())
                     };
                     let started = Instant::now();
                     let progress = |pct| progress_job.verify_progress(rev, pct);
@@ -601,7 +598,6 @@ impl App {
                         &part,
                         &plan,
                         &draft,
-                        &snapshot,
                         &simulations,
                         rev,
                         progress,
