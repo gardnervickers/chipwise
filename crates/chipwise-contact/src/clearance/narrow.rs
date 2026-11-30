@@ -2,8 +2,8 @@ use chipwise_geom::{Aabb3, FaceId, Point3, Vec3, glam::DVec2};
 
 use super::{
     scene::DistanceSource,
-    support::{ContactError, invalid},
     solid::{Exclusion, Fast, Feature, MAX_COORDINATE, PlacedTool, Solid},
+    support::{ContactError, invalid},
 };
 
 const MAX_CELLS: usize = 200_000;

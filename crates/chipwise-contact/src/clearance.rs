@@ -90,8 +90,8 @@ mod extended;
 mod narrow;
 mod pose_query;
 mod scene;
-mod support;
 mod solid;
+mod support;
 mod sweep;
 
 pub use access::{AccessibilityOptions, DirectionAccess, accessibility, hemisphere};
