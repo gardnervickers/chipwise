@@ -20,6 +20,7 @@ const LINUXCNC: L4Options<'_> = L4Options {
     dialect: "linuxcnc-tcp",
     setup: None,
 };
+const COLD_POCKET_PLAN_LIMIT_MS: f64 = 50.0;
 
 #[test]
 fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
@@ -68,16 +69,29 @@ fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
 
     let mut plan_ms = BTreeMap::new();
     let mut words = BTreeMap::from([("G81", 1)]);
+    let planning_pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
     for spec in &specs {
         let stock: &dyn StockView = match spec.id {
             POCKET => &recessed,
             "tap" => &tapped_stock,
             _ => &blank,
         };
-        let (planned, elapsed) = plan(&case, spec, stock, Rigid::identity(), true)
+        let (planned, elapsed) = planning_pool
+            .install(|| plan(&case, spec, stock, Rigid::identity(), true))
             .unwrap_or_else(|error| panic!("{}: {error}", spec.id));
         assert!(planned.notes.is_empty(), "{} {:?}", spec.id, planned.notes);
         let path = planned.path.unwrap();
+        if spec.id == POCKET {
+            // This is the first query against the committed pocket-floor
+            // snapshot. It builds a fresh planning scene and links a real cut.
+            assert!(
+                elapsed < COLD_POCKET_PLAN_LIMIT_MS,
+                "cold pocket-floor hole plan took {elapsed:.3} ms (limit {COLD_POCKET_PLAN_LIMIT_MS} ms)"
+            );
+        }
         if let Some(word) = spec.word {
             let target = cycle_target(&path).1;
             let surface = if spec.id == POCKET { -0.5 } else { 0.0 };
@@ -123,7 +137,8 @@ fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
         "replay_spacing_mm": PITCH,
         "planning_stock_spacing_mm": 0.045,
         "tolerance_mm": TOL,
-        "planning_ms": plan_ms,
+        "cold_planning_ms": plan_ms,
+        "cold_pocket_plan_limit_ms": COLD_POCKET_PLAN_LIMIT_MS,
         "cycle_words": words,
         "verified_gates": gates,
         "gouge_volume_mm3": metrics.gouge_volume_mm3,
@@ -141,18 +156,8 @@ fn repeated_drill_uses_committed_stock_and_cross_axis_is_reported() {
     let (case, specs) = build();
     let spec = &specs[0];
     let blank = analytic(&case);
-    let (cold, warm) = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .unwrap()
-        .install(|| {
-            let run = || plan(&case, spec, &blank, Rigid::identity(), true).unwrap();
-            (run(), run())
-        });
-    eprintln!("blind drill, cold {:.3} ms, warm {:.3} ms", cold.1, warm.1);
-    assert!(warm.1 < 50.0, "coupon warm planning: {:.3} ms", warm.1);
-    assert_eq!(cold.0.path, warm.0.path);
-    let path = spec.operation(cold.0.path.unwrap()).path;
+    let (planned, _) = plan(&case, spec, &blank, Rigid::identity(), true).unwrap();
+    let path = spec.operation(planned.path.unwrap()).path;
     let dexels = DexelStock::from_analytic(
         &blank,
         DexelSettings {

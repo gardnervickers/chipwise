@@ -280,6 +280,7 @@ pub fn build() -> (Case, Vec<Cut>) {
     );
     let mouth = pocket.holes.holes[0].mouth;
     pocket.holes.point_angle_rad = Some(90.0_f64.to_radians());
+    pocket.holes.initial_clearance_mm = None;
     mesh.cell(mouth, &[(0.4, 0.0), (0.4, -0.85)], Some(-1.25));
     expected.extend(observations(pocket.id, mouth, 0.8, 1.25, false, 0.4));
     specs.push(pocket);
@@ -357,6 +358,7 @@ pub fn plan(
     rotation: Rigid<Part, Part>,
     protect: bool,
 ) -> Result<(HolePlan, f64), PlanError> {
+    let start = Instant::now();
     let tool = case
         .tools
         .iter()
@@ -435,7 +437,6 @@ pub fn plan(
         },
         Some(stock),
     );
-    let start = Instant::now();
     let result = spec.holes.plan(&op, &mut env, &link)?;
     Ok((result, start.elapsed().as_secs_f64() * 1000.0))
 }

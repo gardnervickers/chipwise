@@ -357,7 +357,11 @@ impl Holes {
                 ..job.clone()
             };
             let selected = bore.with_selection(&selection);
-            Some(pipeline::plan(&selected.as_input(), env, linker)?)
+            Some(pipeline::plan(
+                &selected.as_input(),
+                env,
+                &linker.with_local_stock(),
+            )?)
         };
         let mut cycles = Vec::new();
         for cut in &cuts {
@@ -469,7 +473,7 @@ impl Holes {
         };
         let stock = env
             .stock
-            .map(|stock| stock.distance_source())
+            .map(|stock| stock.clearance_bounds())
             .transpose()
             .map_err(|error| {
                 PlanError::new(
@@ -480,8 +484,7 @@ impl Holes {
                     format!("Could not bound the stock for initial clearance. {error}"),
                 )
             })?;
-        use chipwise_contact::DistanceSource;
-        let stock_height = stock.as_ref().and_then(DistanceSource::bounds).map(upper);
+        let stock_height = stock.flatten().map(upper);
         let part_height = env.part.vertices().iter().map(|p| (*p - origin).dot(axis));
         let obstacle_heights = env.scene.obstacles().filter_map(|obstacle| {
             obstacle

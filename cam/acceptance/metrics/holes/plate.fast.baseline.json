@@ -1,4 +1,16 @@
 {
+  "cold_planning_ms": {
+    "blind": 22.810653,
+    "chip-break": 20.997854,
+    "counterbore": 5.974139,
+    "large-bore": 39.648298,
+    "pocket-hole": 28.734807,
+    "ream": 7.797648,
+    "spot": 8.682372,
+    "tap": 11.133297,
+    "through-peck": 34.638343
+  },
+  "cold_pocket_plan_limit_ms": 50.0,
   "cycle_words": {
     "G33.1": 1,
     "G73": 1,
@@ -9,17 +21,6 @@
   },
   "expanded_replay_moves": 825,
   "gouge_volume_mm3": 0.0,
-  "planning_ms": {
-    "blind": 18.744388,
-    "chip-break": 20.768457,
-    "counterbore": 2.1297989999999998,
-    "large-bore": 48.171355999999996,
-    "pocket-hole": 1626.9308819999999,
-    "ream": 4.9128169999999995,
-    "spot": 5.621972,
-    "tap": 1677.898345,
-    "through-peck": 37.58543
-  },
   "planning_stock_spacing_mm": 0.045,
   "removed_volume_mm3": 12.929785,
   "replay_spacing_mm": 0.08,

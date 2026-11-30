@@ -61,7 +61,12 @@ fn pocket(
 ) -> Result<ChartPath, PlanError> {
     let layers = ((cut.r_level - cut.tip_level) / pitch).ceil();
     let rings = (orbit / tool_radius).ceil();
-    let segments = layers * (2.0 * rings + 2.0);
+    let single_orbit = rings == 1.0;
+    let segments = if single_orbit {
+        layers + 3.0
+    } else {
+        layers * (2.0 * rings + 2.0)
+    };
     if !segments.is_finite() || segments > (MAX_SEGMENTS - *segment_count) as f64 {
         return Err(invalid(
             job,
@@ -102,10 +107,18 @@ fn pocket(
             Vec2::new(cos, sin)
         };
         let mut at = center + azimuth * seed;
-        // Each layer begins with a seed orbit whose footprint overlaps the
-        // centre. Overlapping floor circles leave no unmachined core.
-        paths.line(center, from, level, MoveKind::Cut);
+        if !single_orbit || layer == 1 {
+            paths.line(center, from, level, MoveKind::Cut);
+        }
         paths.arc(center, from, at, next, MoveKind::Ramp);
+        level = next;
+        // When the cutter covers the centre on the final orbit, continue
+        // the helix and finish once at depth. Cutter reach is checked against
+        // the full material depth. Wider bores still clear successive rings
+        // at each level to leave no unmachined core.
+        if single_orbit && layer < layers {
+            continue;
+        }
         paths.arc(center, at, at, next, MoveKind::Cut);
         for ring in 2..=rings {
             let radius = if ring == rings {
@@ -120,7 +133,6 @@ fn pocket(
         }
         // Centre the tool before the linker withdraws it along the hole axis.
         paths.line(at, center, next, MoveKind::Cut);
-        level = next;
     }
     Ok(ChartPath {
         segments: paths.segments,
