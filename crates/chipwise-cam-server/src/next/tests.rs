@@ -107,14 +107,14 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
     let app = super::super::router(None).unwrap();
     assert_eq!(
         call(&app, "GET", "/api/next/kinds", Value::Null, StatusCode::OK).await,
-        json!(["facing"])
+        json!(["facing", "outside_profile"])
     );
     let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
     let operation = snapshot["setups"][0]["ops"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|operation| operation["kind"] != "facing")
+        .find(|operation| operation["status"] == "unavailable")
         .unwrap();
     let id = operation["id"].as_str().unwrap();
     assert_eq!(operation["status"], "unavailable");

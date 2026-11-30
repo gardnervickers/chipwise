@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
+mod contour;
 pub mod environment;
 mod facing;
 
@@ -119,6 +120,10 @@ impl NextRegistry {
                 (
                     "facing".into(),
                     Box::new(facing::Planner) as Box<dyn NextPlanner>,
+                ),
+                (
+                    "outside_profile".into(),
+                    Box::new(contour::Planner) as Box<dyn NextPlanner>,
                 ),
             ]),
         })

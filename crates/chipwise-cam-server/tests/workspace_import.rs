@@ -176,10 +176,15 @@ async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input()
         assert_ne!(job, original);
         let check = wait_for_verification(&app, &job).await;
         assert_eq!(check["problems"], original_check["problems"]);
-        assert_eq!(
-            check["deviationMesh"].is_null(),
-            original_check["deviationMesh"].is_null()
-        );
+        if let Some(original_mesh) = original_check["deviationMesh"].as_str() {
+            let mesh = check["deviationMesh"].as_str().unwrap();
+            assert_eq!(
+                mesh.strip_prefix(&job),
+                original_mesh.strip_prefix(&original)
+            );
+        } else {
+            assert!(check["deviationMesh"].is_null());
+        }
         assert_eq!(check["programEmpty"], original_check["programEmpty"]);
         assert!(before.metadata().unwrap().modified().unwrap() > marker);
         assert_eq!(plan_files(workspace.path()), plan_files_before);
