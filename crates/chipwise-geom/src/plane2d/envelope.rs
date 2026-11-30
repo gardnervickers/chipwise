@@ -10,7 +10,7 @@
 //! replaced chain has a reported Hausdorff bound. This is not input repair.
 use super::{
     Boundary, Component,
-    constructed::{orient, position},
+    constructed::{RingLinks, orient, position},
     contour::line_closest,
 };
 
@@ -124,20 +124,20 @@ fn shrink_simplify(boundary: &Boundary, budget: f64) -> Option<(Boundary, f64)> 
         .map(|x| x.abs())
         .fold(1., f64::max);
     let guard = 512. * f64::EPSILON * scale;
-    let mut keep: Vec<usize> = (0..n).collect();
+    let mut keep = RingLinks::new(n);
     let mut error = 0f64;
     loop {
         let mut changed = false;
-        let mut i = 0;
-        while i < keep.len() && keep.len() > 3 {
-            let m = keep.len();
-            let (ia, ib, ic) = (keep[(i + m - 1) % m], keep[i], keep[(i + 1) % m]);
+        let mut i = keep.first();
+        while keep.len() > 3 {
+            let (ia, ib, ic) = (keep.prev(i), i, keep.next(i));
+            let last = ic == keep.first();
             if turn(v[ia], v[ib], v[ic]) > 0. {
                 let (a, c) = (position(v[ia]), position(v[ic]));
                 let mut bound = 0f64;
                 let mut lines = v[ia][2] == 0.;
                 let mut q = (ia + 1) % n;
-                while lines && q != ic {
+                while lines && bound <= budget && q != ic {
                     lines = v[q][2] == 0.;
                     let point = position(v[q]);
                     bound = bound.max(point.distance(line_closest(point, a, c)) + guard);
@@ -147,10 +147,12 @@ fn shrink_simplify(boundary: &Boundary, budget: f64) -> Option<(Boundary, f64)> 
                     error = error.max(bound);
                     keep.remove(i);
                     changed = true;
-                    continue;
                 }
             }
-            i += 1;
+            if last {
+                break;
+            }
+            i = ic;
         }
         if !changed {
             break;
@@ -159,7 +161,7 @@ fn shrink_simplify(boundary: &Boundary, budget: f64) -> Option<(Boundary, f64)> 
     (keep.len() < n).then(|| {
         (
             Boundary {
-                vertices: keep.into_iter().map(|i| v[i]).collect(),
+                vertices: keep.slots().map(|i| v[i]).collect(),
             },
             error,
         )
@@ -213,6 +215,91 @@ mod tests {
             .to_vec(),
         }
     }
+    #[test]
+    fn shrink_keeps_original_point_order_and_displacement_bits() {
+        fn original(boundary: &Boundary, budget: f64) -> Option<(Boundary, f64)> {
+            let v = &boundary.vertices;
+            let n = v.len();
+            let guard = 512.
+                * f64::EPSILON
+                * v.iter()
+                    .flat_map(|p| &p[..2])
+                    .map(|x| x.abs())
+                    .fold(1., f64::max);
+            let mut keep: Vec<_> = (0..n).collect();
+            let mut error = 0f64;
+            loop {
+                let mut changed = false;
+                let mut i = 0;
+                while i < keep.len() && keep.len() > 3 {
+                    let m = keep.len();
+                    let (a, b, c) = (keep[(i + m - 1) % m], keep[i], keep[(i + 1) % m]);
+                    if turn(v[a], v[b], v[c]) > 0. {
+                        let (start, end) = (position(v[a]), position(v[c]));
+                        let mut bound = 0f64;
+                        let mut lines = v[a][2] == 0.;
+                        let mut q = (a + 1) % n;
+                        while lines && q != c {
+                            lines = v[q][2] == 0.;
+                            let point = position(v[q]);
+                            bound =
+                                bound.max(point.distance(line_closest(point, start, end)) + guard);
+                            q = (q + 1) % n;
+                        }
+                        if lines && bound <= budget {
+                            error = error.max(bound);
+                            keep.remove(i);
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    i += 1;
+                }
+                if !changed {
+                    break;
+                }
+            }
+            (keep.len() < n).then(|| {
+                (
+                    Boundary {
+                        vertices: keep.into_iter().map(|i| v[i]).collect(),
+                    },
+                    error,
+                )
+            })
+        }
+
+        for n in [20, 40, 193] {
+            for shift in [0.0, 1e5] {
+                let mut boundary = Boundary {
+                    vertices: (0..n)
+                        .map(|i| {
+                            let angle = std::f64::consts::TAU * f64::from(i) / f64::from(n);
+                            let radius = 10.0 + f64::from(i % 2) * 1e-6;
+                            [
+                                shift + radius * angle.cos(),
+                                shift + radius * angle.sin(),
+                                0.,
+                            ]
+                        })
+                        .collect(),
+                };
+                for arc in [false, true] {
+                    if arc {
+                        boundary.vertices[n as usize / 2][2] = 0.1;
+                    }
+                    for budget in [1e-5, 0.001, 0.05, 1.0] {
+                        let actual = shrink_simplify(&boundary, budget)
+                            .map(|(vertices, error)| (vertices, error.to_bits()));
+                        let expected = original(&boundary, budget)
+                            .map(|(vertices, error)| (vertices, error.to_bits()));
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn envelope_is_bounded_and_preserves_retained_vertices_in_both_orientations() {
         for shift in [0., 100_000.] {

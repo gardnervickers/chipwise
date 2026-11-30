@@ -238,3 +238,46 @@ proptest! {
         prop_assert_eq!(fit.segments().last().unwrap().to(), *points.last().unwrap());
     }
 }
+
+#[test]
+#[ignore = "release performance fixture"]
+fn large_paths_keep_fitting_bounded() {
+    use std::time::{Duration, Instant};
+
+    let path = |case| {
+        (0..10_000)
+            .map(|i| {
+                let s = f64::from(i) * 0.1;
+                match case {
+                    "zigzag" => Point3::new(f64::from(i), f64::from(i % 2), 0.0),
+                    "wiggle" => Point3::new(s, 3.0 * (0.3 * s).sin() + 0.5 * (1.7 * s).cos(), 0.0),
+                    "conical helix" => {
+                        let radius = 1.0 + s * 0.003;
+                        Point3::new(radius * s.cos(), radius * s.sin(), s * 0.1)
+                    }
+                    _ => unreachable!("fixture name"),
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    for case in ["zigzag", "wiggle", "conical helix"] {
+        let points3 = path(case);
+        let points2 = points3.iter().map(|p| p.truncate()).collect::<Vec<_>>();
+        let source3 = Polyline3::new(points3).unwrap();
+        let start = Instant::now();
+        assert!(
+            !fit_arcs(&points2, false, 0.005)
+                .unwrap()
+                .segments()
+                .is_empty()
+        );
+        let time2 = start.elapsed();
+        let start = Instant::now();
+        assert!(!fit_arcs_3d(&source3, 0.005, 0.005).unwrap().is_empty());
+        let time3 = start.elapsed();
+        eprintln!("{case} (10,000 points): 2D {time2:?}, 3D {time3:?}");
+        // Five seconds allows for contended runners. The release target is two.
+        assert!(time2 < Duration::from_secs(2));
+        assert!(time3 < Duration::from_secs(2));
+    }
+}

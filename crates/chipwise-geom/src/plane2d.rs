@@ -9,6 +9,7 @@ mod constructed;
 mod contour;
 mod envelope;
 pub mod fit;
+mod index;
 mod kernel;
 pub mod medial;
 mod offset;

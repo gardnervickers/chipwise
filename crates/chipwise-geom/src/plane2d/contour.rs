@@ -193,7 +193,7 @@ impl Seg2 {
         bounds
     }
 
-    fn winding(self, p: Point2) -> i32 {
+    pub(super) fn winding(self, p: Point2) -> i32 {
         match self {
             Self::Line { from, to } => {
                 let turn = super::constructed::orient(from, to, p);
