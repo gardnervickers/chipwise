@@ -147,11 +147,13 @@ impl PassResolver<'_, '_, '_> {
                 stats::measure(enabled, || {
                     let joined = if let Some((curve, axis)) = candidate
                         && (level.as_ref().is_some_and(|level| {
-                            curve
-                                .validate(
-                                    super::super::validation_options(self.context.env).continuity,
-                                )
-                                .is_ok()
+                            !level.has_open_boundary
+                                && curve
+                                    .validate(
+                                        super::super::validation_options(self.context.env)
+                                            .continuity,
+                                    )
+                                    .is_ok()
                                 && level.orbit_clear(curve)
                         }) || self.checked_curve(
                             curve,

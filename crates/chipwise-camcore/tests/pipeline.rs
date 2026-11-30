@@ -494,6 +494,44 @@ fn planar_certificate_refuses_a_holder_crossing_between_clear_stations() {
 }
 
 #[test]
+fn planar_boundary_separation_does_not_clear_an_open_mesh_burial() {
+    let (part, cutter, chart) = (flat_part(), ball(), chart());
+    let closed = box_mesh(Point3::new(-8.0, -8.0, 0.0), Point3::new(8.0, 8.0, 12.0));
+    let fixture = mesh(
+        closed.vertices().to_vec(),
+        closed
+            .triangles()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &face)| (!matches!(i, 2 | 3)).then_some(face))
+            .collect(),
+    );
+    assert!(!fixture.is_closed());
+    let bvh = Bvh::new(&part);
+    let mut scene = scene(&part);
+    scene
+        .add_mesh(
+            "open surrounding fixture",
+            ObstacleKind::Fixture,
+            &fixture,
+            0.0,
+        )
+        .unwrap();
+    let samples = [-2.0, 0.0, 2.0]
+        .into_iter()
+        .map(|x| explicit(Point3::new(x, 0.0, 1.0)))
+        .collect();
+    let pattern = Passes(vec![Pass::Poses {
+        info: PassInfo::cut(0, 1.0),
+        samples,
+    }]);
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let error = resolve(&job, &env(&bvh, &scene, &cutter, &Admissible::All)).unwrap_err();
+    assert_eq!(error.stage, Stage::Clearance);
+    assert!(matches!(error.kind, PlanErrorKind::CollisionUnresolved));
+}
+
+#[test]
 fn explicit_poses_keep_supplied_geometry_and_check_between_sample_clearance() {
     let (part, assembly, chart) = (flat_part(), ball(), chart());
     let jaw = box_mesh(Point3::new(-0.25, 0.25, 0.25), Point3::new(0.25, 1.0, 1.5));

@@ -69,6 +69,7 @@ impl Levels {
 pub(super) struct Level {
     axis: Unit3,
     axes: [Unit3; 2],
+    pub(super) has_open_boundary: bool,
     shadows: Vec<Shadow>,
 }
 
@@ -83,20 +84,17 @@ impl Level {
         let (x, y) = axis.any_orthonormal_pair();
         let axes = [x, y];
         let mut shadows = Vec::new();
+        let mut has_open_boundary = false;
         let bands = env.assembly.bounding_cylinders();
         for obstacle in env.scene.obstacles() {
             if obstacle.source.bounds().is_none() {
                 continue;
             }
-            // Occupancy must be the closed mesh interior. Unknown and open
-            // distance sources always use the regular clearance checker.
+            // Mesh geometry permits an exact boundary projection. An open
+            // surface also needs continuous exterior classification of the
+            // same burial probes used by the 3D checker.
             let mesh = obstacle.source.fingerprint_mesh()?;
-            if !obstacle.source.signed_distance_is_lipschitz() {
-                if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
-                    eprintln!("planar clearance: open boundary for {}", obstacle.name);
-                }
-                return None;
-            }
+            has_open_boundary |= !obstacle.source.signed_distance_is_lipschitz();
             let scale = mesh
                 .bounds()
                 .min
@@ -151,6 +149,7 @@ impl Level {
         Some(Self {
             axis,
             axes,
+            has_open_boundary,
             shadows,
         })
     }

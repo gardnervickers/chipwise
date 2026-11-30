@@ -4,7 +4,7 @@ use chipwise_geom::{Point3, Unit3};
 use super::{
     pose_query::{Certificate, PoseReport, Query, evaluate, query},
     scene::ClearanceScene,
-    solid::{MAX_COORDINATE, Prepared, prepare_assembly, radial_scale},
+    solid::{MAX_COORDINATE, PlacedTool, Prepared, prepare_assembly, radial_scale},
     support::{ContactError, ToolPose},
     sweep::{
         PoseCurve, SweepOptions, SweepStatus, interval_legacy_range, interval_lower, radius, sweep,
@@ -63,6 +63,39 @@ impl<'scene> ClearanceChecker<'scene> {
             self.options.tolerance,
         )
         .unwrap_or(false)
+    }
+
+    /// Check the winding classification of all open-source burial probes
+    /// through a fixed-axis translation within `travel` of this tip.
+    ///
+    /// This complements a separate continuous boundary clearance proof,
+    /// for example on a projected tool envelope. It does not check
+    /// distances from the assembly to the obstacle boundary.
+    pub fn open_probes_clear(&self, tip: Point3, axis: Unit3, travel: f64) -> bool {
+        if !tip.is_finite() || !travel.is_finite() || travel < 0.0 {
+            return false;
+        }
+        let placed = PlacedTool::new(ToolPose { tip, axis });
+        self.scene.obstacles.iter().all(|obstacle| {
+            let source = obstacle.source.as_ref();
+            if source.signed_distance_is_lipschitz() || source.bounds().is_none() {
+                return true;
+            }
+            Query::All
+                .solids(&self.solids, obstacle.kind)
+                .into_iter()
+                .flat_map(|(solids, _)| solids)
+                .all(|solid| {
+                    let centre = placed.part(solid.probe);
+                    let Some(hit) = source.nearest_boundary(centre) else {
+                        return false;
+                    };
+                    let distance = centre.distance(hit.point);
+                    let guard = 64.0 * f64::EPSILON * (1.0 + centre.abs().max_element() + distance);
+                    let (inside, radius) = source.open_probe(centre, (distance - guard).max(0.0));
+                    !inside && radius >= travel + guard
+                })
+        })
     }
 
     /// Detailed gouge and collision reports at the same pose.

@@ -50,16 +50,7 @@ impl PassResolver<'_, '_, '_> {
                 to.kind == MoveKind::Link && to.feed != Feed::Rapid && cuts.contains(&key)
             })
             .collect();
-        if let Some(level) = self.planar_clearance.for_path(self.context.env, samples) {
-            for ((clear, &retrace), pair) in
-                certified.iter_mut().zip(&retraces).zip(samples.windows(2))
-            {
-                *clear = !retrace && level.segment_clear(pair[0].tip, pair[1].tip);
-            }
-            stats::record(|work| {
-                work.planar_path_chords += certified.iter().filter(|&&ok| ok).count()
-            });
-        }
+        let level = self.planar_clearance.for_path(self.context.env, samples);
         let enabled = stats::enabled();
         let checks: Vec<_> = certified
             .par_chunks_mut(CHUNK)
@@ -68,7 +59,27 @@ impl PassResolver<'_, '_, '_> {
                 let start = i * CHUNK;
                 let end = start + certified.len();
                 stats::measure(enabled, || {
-                    self.bound_batch(&samples[start..=end], &retraces[start..end], certified)
+                    let samples = &samples[start..=end];
+                    let retraces = &retraces[start..end];
+                    if let Some(level) = &level {
+                        for ((clear, &retrace), pair) in
+                            certified.iter_mut().zip(retraces).zip(samples.windows(2))
+                        {
+                            let [from, to] = [pair[0].tip, pair[1].tip];
+                            *clear = !retrace
+                                && level.segment_clear(from, to)
+                                && (!level.has_open_boundary
+                                    || self.checker.open_probes_clear(
+                                        from.midpoint(to),
+                                        pair[0].axis,
+                                        from.distance(to) * 0.5,
+                                    ));
+                        }
+                        stats::record(|work| {
+                            work.planar_path_chords += certified.iter().filter(|&&ok| ok).count();
+                        });
+                    }
+                    self.bound_batch(samples, retraces, certified)
                 })
             })
             .collect();
