@@ -5,13 +5,15 @@ use std::{
     sync::OnceLock,
 };
 
+mod bulk_feeds;
 mod compat;
 #[cfg(test)]
 mod tests;
+mod tool_library;
 
 use chipwise_cam::{
     Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ, Part,
-    Planned, Reference, Setup, Stock, TargetFilter, cutting,
+    Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -31,6 +33,10 @@ pub struct Draft {
     deleted: BTreeSet<String>,
     #[serde(default)]
     pub accepted: BTreeSet<String>,
+    /// Checked stock decisions for each setup. New region keys have a `region:`
+    /// prefix. Older files may have setup-wide keys here or in `accepted`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stock_reviews: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     plastic_finish_edited: bool,
 }
@@ -65,7 +71,7 @@ impl Draft {
                 "wcs":"G54",
                 "origin":{"x":"min","y":"min","z":"stockTop"},
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
-                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,
+                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,"keepOperationOrder":false,
                     "finishAllowance":{"walls":0.3,"floors":0.2}},
                 "tools":{"restrict":false,"shortestStickout":true,
                     "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
@@ -77,12 +83,24 @@ impl Draft {
             setup_fixtures: BTreeMap::new(),
             deleted: BTreeSet::new(),
             accepted: BTreeSet::new(),
+            stock_reviews: BTreeMap::new(),
             plastic_finish_edited: false,
         }
     }
 
     pub fn is_deleted(&self, id: &str) -> bool {
         self.deleted.contains(id)
+    }
+
+    pub fn ordered_operations(&self, setup: &str) -> Vec<&Operation> {
+        let mut operations = self
+            .engine
+            .operations
+            .iter()
+            .filter(|op| op.setup == setup && !self.is_deleted(&op.id))
+            .collect::<Vec<_>>();
+        operations.sort_by_key(|op| (op.planned_order.or(op.order).unwrap_or(u32::MAX), &op.id));
+        operations
     }
 
     pub fn prepare(&self, part: &Part) -> Result<Job, String> {
@@ -119,10 +137,13 @@ impl Draft {
             compat::configure_origin(native_origin(&settings["origin"])?, &settings["origin"])?;
         job.origin = None; // The workbench owns the primary setup origin and preserves each side's frame.
         job.stock = native_stock(&settings["stock"], part.bbox)?;
-        for setup in &mut job.setups {
-            setup.work_offset = wcs.into();
+        let workholding = settings.get("workholding");
+        let legacy_job_mode = job.workholding.is_none() && workholding.is_some();
+        if let Some(choice) = workholding {
+            job.workholding = Some(native_workholding(choice)?);
         }
         if let Some(first) = job.setups.first_mut() {
+            first.work_offset = wcs.into();
             first.origin = origin;
         } else if wcs != "G54" || !is_default_origin(&settings["origin"]) {
             job.setups.push(Setup {
@@ -131,12 +152,38 @@ impl Draft {
                 ..Setup::default()
             });
         }
+        // Older workbench files used one offset for every setup. Keep distinct
+        // saved assignments and have the engine allocate any duplicates.
+        let mut used_offsets = BTreeSet::new();
+        for (index, setup) in job.setups.iter_mut().enumerate() {
+            if !setup.work_offset.is_empty() && !used_offsets.insert(setup.work_offset.clone()) {
+                setup.work_offset.clear();
+            }
+            if index == 0 && legacy_job_mode {
+                // Older workbench files can carry a stale copy of their primary
+                // fixture after using the job picker.
+                setup.fixture = None;
+            } else if let Some(fixture) = self.setup_fixtures.get(&setup.id) {
+                setup.fixture = Some(setup_fixture(fixture)?);
+            } else if legacy_job_mode {
+                // A previous plan can have copied the job default into a setup.
+                setup.fixture = None;
+            }
+        }
         let primary = job.setups.first().cloned().unwrap_or_default();
         let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &primary)?;
         job.fixtures = native_fixtures(&self.fixtures)?;
-        job.fixtures.validate_for_setup(part.bbox, &frame)?;
+        job.fixtures.validate_for_setup(
+            part.bbox,
+            &frame,
+            Some(job.effective_workholding(Some(&primary)).into()),
+        )?;
 
         let mut job = compat::apply_job_settings(job, settings)?;
+        if settings["prefs"]["keepOperationOrder"].is_null() {
+            // Older drafts recorded manual ordering only on their operations.
+            job.prefs.keep_operation_order = self.ops.values().any(|edit| edit.ordered);
+        }
         if job.tools.restrict {
             let available = chipwise_cam::effective_tool_library(&job)?;
             for id in &job.tools.allowed {
@@ -189,6 +236,13 @@ impl Draft {
     pub fn reconcile(&mut self, planned: &Planned) {
         let mut engine = planned.job.clone();
         engine.post_options = self.engine.post_options.clone();
+        if self.engine.workholding.is_none()
+            && self.settings.get("workholding").is_some()
+            && let Some(primary) = engine.setups.first()
+        {
+            // Keep the migrated job mode on subsequent edits and restores.
+            self.setup_fixtures.remove(&primary.id);
+        }
         let previous: BTreeMap<_, _> = self
             .engine
             .operations
@@ -213,12 +267,8 @@ impl Draft {
             })
             .collect();
         self.settings["machine"]["profileId"] = json!(engine.machine);
+        self.settings["prefs"]["keepOperationOrder"] = json!(engine.prefs.keep_operation_order);
         self.engine = engine;
-        for setup in &planned.job.setups {
-            self.setup_fixtures
-                .entry(setup.id.clone())
-                .or_insert_with(|| "vise".into());
-        }
     }
 
     pub fn edit(
@@ -226,7 +276,7 @@ impl Draft {
         action: &str,
         op_id: Option<&str>,
         body: &Value,
-        _prior: Option<&Planned>,
+        prior: Option<&Planned>,
         part: &Part,
     ) -> Result<Value, String> {
         object(body, "request")?;
@@ -265,6 +315,13 @@ impl Draft {
                     self.settings["prefs"]["plasticFinish"] =
                         json!(self.settings["material"] == "acetal");
                 }
+                if let Some(choice) = body.get("workholding") {
+                    self.engine.workholding = Some(native_workholding(choice)?);
+                    if let Some(primary) = self.engine.setups.first_mut() {
+                        primary.fixture = None;
+                        self.setup_fixtures.remove(&primary.id);
+                    }
+                }
                 self.prepare(part)?;
                 json!({})
             }
@@ -276,28 +333,51 @@ impl Draft {
                 }
                 json!({})
             }
+            "tool" => self.save_tool(op_id.ok_or("missing tool ID")?, body)?,
             "add" => {
                 let kind = string(&body["kind"], "kind")?;
+                let native_kind = native_kind(kind);
+                if !supports_kind(native_kind) {
+                    return Err(chipwise_cam::unavailable_operation_reason(native_kind)
+                        .map_or_else(
+                            || format!("{kind} has no native machining operation."),
+                            str::to_owned,
+                        ));
+                }
                 let setup = self.setup(string(&body["setup"], "setup")?)?.id.clone();
                 let after = optional_text(body, "after")?;
                 let id = Uuid::new_v4().to_string();
+                let base = crate::presentation::operation_name(kind, &Value::Null);
+                let existing: BTreeSet<_> = self
+                    .engine
+                    .operations
+                    .iter()
+                    .filter(|op| !self.is_deleted(&op.id))
+                    .map(|op| {
+                        crate::presentation::operation_display_name(Some(self), op, &Value::Null)
+                    })
+                    .collect();
+                let name = if existing.contains(&base) {
+                    (2..)
+                        .map(|n| format!("{base} {n}"))
+                        .find(|candidate| !existing.contains(candidate))
+                        .unwrap()
+                } else {
+                    base
+                };
                 let edit = OpEdit {
                     kind: Some(kind.into()),
                     targets: Some(validate_targets(body.get("targets").unwrap_or(&json!({})))?),
                     ..OpEdit::default()
                 };
-                let native_kind = native_kind(kind);
                 let targets = decode_targets(edit.targets.as_ref().expect("validated targets"))?;
-                let supported = supports_kind(native_kind);
                 self.insert(
                     Operation {
                         id: id.clone(),
+                        name,
                         setup,
                         kind: native_kind.into(),
-                        targets: supported.then_some(targets),
-                        geometry: (!supported).then(|| {
-                            json!({"refusal":format!("{kind} has no native machining operation.")})
-                        }),
+                        targets: Some(targets),
                         ..Operation::default()
                     },
                     edit,
@@ -312,11 +392,24 @@ impl Draft {
                         .entry("strategy")
                         .or_insert(json!("adaptive"));
                 }
+                // Automatic filters remain authorable and resolve with the plan.
+                // Check explicit geometry picks before committing the new operation.
+                if has_explicit_targets(&body["targets"])
+                    && let Some(plan) = prior
+                {
+                    plan.validate_target_edit(self.prepare(part)?, &id, part.bbox)?;
+                }
                 json!({"opId":id})
             }
+            "bulk_feeds" => self.bulk_feeds(body)?,
             "edit" => {
                 let id = op_id.ok_or("missing operation ID")?;
                 self.edit_op(id, body)?;
+                if has_targets(&body["targets"])
+                    && let Some(plan) = prior
+                {
+                    plan.validate_target_edit(self.prepare(part)?, id, part.bbox)?;
+                }
                 json!({"opId":id})
             }
             "delete" => {
@@ -390,6 +483,7 @@ impl Draft {
                     );
                 }
                 self.order_ops(&order);
+                self.settings["prefs"]["keepOperationOrder"] = json!(true);
                 json!({})
             }
             "suggest" => self.suggest(body)?,
@@ -401,21 +495,14 @@ impl Draft {
                 if self.engine.setups.iter().any(|setup| setup.side == side) {
                     return Err(format!("{side} setup already exists"));
                 }
-                let fixture = optional_text(body, "fixture")?.unwrap_or("vise");
-                if !["vise", "clamp", "none"].contains(&fixture) {
-                    return Err("fixture must be vise, clamp or none".into());
-                }
+                let fixture = optional_text(body, "fixture")?;
                 self.engine.setups.push(Setup {
                     id: side.into(),
                     side: side.into(),
-                    origin: Origin {
-                        reference: Reference::Part,
-                        ..Origin::default()
-                    },
+                    fixture: fixture.map(setup_fixture).transpose()?,
                     secondary_roughing: side == "bottom",
                     ..Setup::default()
                 });
-                self.setup_fixtures.insert(side.into(), fixture.into());
                 json!({"setupId":side})
             }
             _ => return Err(format!("unknown edit action {action}")),
@@ -441,20 +528,17 @@ impl Draft {
     }
 
     fn visible_in_setup(&self, setup: &str) -> Vec<String> {
-        let mut ops: Vec<_> = self
-            .engine
-            .operations
-            .iter()
-            .filter(|op| op.setup == setup && !self.is_deleted(&op.id))
-            .collect();
-        ops.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-        ops.into_iter().map(|op| op.id.clone()).collect()
+        self.ordered_operations(setup)
+            .into_iter()
+            .map(|op| op.id.clone())
+            .collect()
     }
 
     fn order_ops(&mut self, order: &[&str]) {
         for (position, id) in order.iter().enumerate() {
             if let Some(op) = self.engine.operations.iter_mut().find(|op| op.id == *id) {
                 op.order = Some(position as u32);
+                op.planned_order = None;
                 self.ops.entry((*id).into()).or_default().ordered = true;
             }
         }
@@ -490,28 +574,7 @@ impl Draft {
             } else {
                 for key in reset.as_array().ok_or("reset must be an array or all")? {
                     let key = client_param(string(key, "reset parameter")?);
-                    if key == "maxCuttingForceN" {
-                        op.max_cutting_force_n = None;
-                    }
-                    edit.params.retain(|stored, _| client_param(stored) != key);
-                    if matches!(key, "toolId" | "tool") {
-                        edit.tool_id = None;
-                        op.overrides.remove("tool");
-                    }
-                    if matches!(
-                        key,
-                        "holdingTabs"
-                            | "tabCount"
-                            | "tabWidth"
-                            | "tabHeight"
-                            | "tabPlacement"
-                            | "tabPositions"
-                    ) {
-                        op.overrides.remove("tabs");
-                    }
-                    if let Some(native) = native_param(&op.kind, key) {
-                        op.overrides.remove(native);
-                    }
+                    reset_op_param(op, edit, key);
                 }
             }
         }
@@ -521,8 +584,12 @@ impl Draft {
                 if key.len() > 80 {
                     return Err("parameter key is too long".into());
                 }
-                edit.params
-                    .insert(key.into(), value.get("value").unwrap_or(value).clone());
+                if value["source"] == "calc" && value.get("value").is_none() {
+                    reset_op_param(op, edit, key);
+                } else {
+                    edit.params
+                        .insert(key.into(), value.get("value").unwrap_or(value).clone());
+                }
             }
         }
         if let Some(value) = body.get("maxCuttingForceN") {
@@ -559,9 +626,7 @@ impl Draft {
             } else {
                 edit.targets = Some(validate_targets(targets)?);
                 if is_authored(op) && supports_kind(&op.kind) {
-                    op.targets = Some(decode_targets(targets)?);
-                    op.geometry = None;
-                    op.geometry_frame = None;
+                    op.set_targets(decode_targets(targets)?);
                 }
             }
         }
@@ -667,7 +732,8 @@ impl Draft {
                 "Single full-depth plastic finishing",
             ),
             (
-                settings["tools"]["maxStickout"].is_number(),
+                settings["tools"]["maxStickout"].is_number()
+                    && !compat::job_field("tools", "maxStickout"),
                 "tools.maxStickout",
                 "Maximum permitted tool stickout",
             ),
@@ -687,13 +753,6 @@ impl Draft {
                     op: None,
                 });
             }
-        }
-        if !self.fixtures["vise"].is_null() && !vise_complete(&self.fixtures["vise"]) {
-            limitations.push(Limitation {
-                text: "Enter both the vise grip depth and the jaw width.".into(),
-                field: "fixtures.vise".into(),
-                op: None,
-            });
         }
         for (field, value) in settings["machine"].as_object().into_iter().flatten() {
             if field != "profileId" && !value.is_null() && !compat::machine_field(field) {
@@ -854,7 +913,7 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
     }
     for (group, fields) in [
         ("machine", &["rigidTap"][..]),
-        ("prefs", &["autoChamfer", "plasticFinish"][..]),
+        ("prefs", &["autoChamfer", "plasticFinish", "keepOperationOrder"][..]),
         ("tools", &["restrict", "shortestStickout"][..]),
     ] {
         for field in fields {
@@ -979,8 +1038,19 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
     })
 }
 
-fn vise_complete(vise: &Value) -> bool {
-    vise["gripDepth"].is_number() && vise["jawWidth"].is_number()
+fn setup_fixture(fixture: &str) -> Result<SetupFixture, String> {
+    match fixture {
+        "vise" => Ok(SetupFixture::Vise),
+        "clamp" | "clamps" => Ok(SetupFixture::Clamp),
+        "plate" => Ok(SetupFixture::Plate),
+        "none" => Ok(SetupFixture::None),
+        _ => Err("fixture must be vise, clamps, plate or none".into()),
+    }
+}
+
+fn native_workholding(choice: &Value) -> Result<chipwise_cam::Workholding, String> {
+    serde_json::from_value(choice.clone())
+        .map_err(|_| "workholding must be none, vise, clamps or plate".into())
 }
 
 fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
@@ -1004,28 +1074,22 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
     }
     if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
         object(vise, "vise")?;
-        for field in ["gripDepth", "jawWidth", "jawThickness"] {
-            if optional_number(vise, field)?.is_some_and(|value| !(0.0001..=1e6).contains(&value)) {
-                return Err(format!("vise.{field} must be positive millimetres"));
+        for field in ["gripDepth", "jawWidth", "jawThickness", "clearance"] {
+            let min = if matches!(field, "gripDepth" | "clearance") {
+                0.
+            } else {
+                0.0001
+            };
+            if optional_number(vise, field)?.is_some_and(|value| !(min..=1e6).contains(&value)) {
+                return Err(format!("vise.{field} must be between {min} and 1000000 mm"));
             }
         }
         if optional_text(vise, "axis")?.is_some_and(|axis| !["X", "Y", "x", "y"].contains(&axis)) {
             return Err("vise.axis must be X or Y".into());
         }
-        if vise_complete(vise) {
-            if vise["axis"].is_null() {
-                vise["axis"] = json!("X");
-            }
-            if vise["jawThickness"].is_null() {
-                vise.as_object_mut()
-                    .expect("vise object")
-                    .remove("jawThickness");
-            }
-        } else {
-            // Preserve a partially authored vise in Draft so it can be completed.
-            // Readiness blocks export until both dimensions are present.
-            *vise = Value::Null;
-        }
+        vise.as_object_mut()
+            .expect("vise object")
+            .retain(|_, value| !value.is_null());
     }
     serde_json::from_value(native)
         .map(Fixtures::Config)
@@ -1035,6 +1099,20 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
 fn validate_targets(value: &Value) -> Result<Value, String> {
     decode_targets(value)?;
     Ok(value.clone())
+}
+
+fn has_targets(targets: &Value) -> bool {
+    targets["filter"].is_string()
+        || targets["filter"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+        || has_explicit_targets(targets)
+}
+
+fn has_explicit_targets(targets: &Value) -> bool {
+    ["faces", "edges", "features"]
+        .iter()
+        .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()))
 }
 
 fn decode_targets(value: &Value) -> Result<OperationTargets, String> {
@@ -1065,6 +1143,8 @@ fn native_kind(kind: &str) -> &str {
         "tapping" => "tap",
         "threadMill" | "thread_mill" => "thread",
         "rough3d" | "adaptive" | "pocket" | "pocket_roughing" => "roughing",
+        "rest" if supports_kind("rest_pocket") => "rest_pocket",
+        "restRough" => "rest_rough",
         "parallel" | "finish_3d" => "parallel_finish",
         "contour" | "profile" => "outside_profile",
         "wallFinish" => "wall_finish",
@@ -1076,7 +1156,30 @@ fn native_kind(kind: &str) -> &str {
     }
 }
 
+fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
+    if key == "maxCuttingForceN" {
+        op.max_cutting_force_n = None;
+    }
+    edit.params.retain(|stored, _| client_param(stored) != key);
+    if matches!(key, "toolId" | "tool") {
+        edit.tool_id = None;
+        op.overrides.remove("tool");
+    }
+    if matches!(
+        key,
+        "holdingTabs" | "tabCount" | "tabWidth" | "tabHeight" | "tabPlacement" | "tabPositions"
+    ) {
+        op.overrides.remove("tabs");
+    }
+    if let Some(native) = native_param(&op.kind, key) {
+        op.overrides.remove(native);
+    }
+}
+
 fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
+    if edit.kind.as_deref() == Some("bore") {
+        op.overrides.insert("hole_method".into(), json!("bore"));
+    }
     for (key, value) in &edit.params {
         let Some(property) = native_param(&op.kind, key) else {
             continue;
@@ -1084,9 +1187,10 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
         if param_error(key, value, settings).is_none()
             && !awaiting_param(&op.kind, key, value, &edit.params)
         {
-            let value = match (key.as_str(), value.as_str()) {
+            let value = match (property, value.as_str()) {
                 ("strategy", Some("zigzag")) => json!("raster"),
                 ("linking", Some("oneWay")) => json!("one-way"),
+                ("start_point", Some(point)) if point != "auto" => json!(profile_start_xy(point)),
                 _ => value.clone(),
             };
             op.overrides.insert(property.into(), value);
@@ -1141,16 +1245,8 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
             .insert("tool".into(), json!(native_id.as_ref().unwrap_or(tool_id)));
     }
     if let Some(targets) = &edit.targets {
-        let targets = decode_targets(targets)?;
-        if is_authored(op) {
-            if supports_kind(&op.kind) {
-                op.targets = Some(targets);
-                op.geometry = None;
-                op.geometry_frame = None;
-            }
-        } else {
-            op.overrides
-                .insert("__workbench_targets".into(), json!({"selection":targets}));
+        if supports_kind(&op.kind) || !is_authored(op) {
+            op.set_targets(decode_targets(targets)?);
         }
     }
     Ok(())
@@ -1195,12 +1291,13 @@ pub fn engine_catalog() -> &'static [Value] {
 fn engine_kind(kind: &str) -> Option<&'static Value> {
     engine_catalog()
         .iter()
-        .find(|operation| operation["id"] == kind)
+        .find(|operation| operation["id"] == kind && operation["available"] != false)
 }
 
 const PARAMETERS: &[(&str, &str)] = &[
     ("feed", "feed_mm_min"),
     ("rpm", "spindle_rpm"),
+    ("stickout", "stickout_mm"),
     ("plunge", "plunge_mm_min"),
     ("stepdown", "stepdown_mm"),
     ("stepover", "stepover_mm"),
@@ -1238,6 +1335,12 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("fullDiameterDepth", "full_diameter_depth_mm"),
     ("depthReference", "depth_reference"),
     ("breakthrough", "breakthrough_mm"),
+    ("leadInType", "lead_in_type"),
+    ("leadInSize", "lead_in_mm"),
+    ("leadOutType", "lead_out_type"),
+    ("leadOutSize", "lead_out_mm"),
+    ("profileStart", "start_point"),
+    ("containment", "containment"),
 ];
 
 pub fn client_param(key: &str) -> &str {
@@ -1252,6 +1355,12 @@ pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
         .iter()
         .find_map(|(client, native)| (*client == key || *native == key).then_some(*native))?;
     supports_parameter(kind, parameter).then_some(parameter)
+}
+
+fn profile_start_xy(point: &str) -> Option<[f64; 2]> {
+    let (x, y) = point.split_once(',')?;
+    let xy = [x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?];
+    xy.iter().all(|axis| axis.is_finite()).then_some(xy)
 }
 
 pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String> {
@@ -1269,11 +1378,19 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         return (!value.is_boolean()).then(|| "Choose whether to leave holding tabs.".into());
     }
     let choices: Option<&[&str]> = match key {
+        "tapMode" => Some(&[
+            "rigid",
+            "floating",
+            "floating_holder",
+            "threadMill",
+            "manual",
+        ]),
         "finishStrategy" => Some(&["parallel", "waterline", "scallop"]),
         "pattern" => Some(&["parallel", "zigzag", "offset"]),
         "cutDirection" => Some(&["climb", "conventional"]),
         "linking" => Some(&["one-way", "oneWay", "zigzag"]),
         "tabPlacement" => Some(&["auto", "positions", "pick", "typed"]),
+        "leadInType" | "leadOutType" => Some(&["arc", "line", "none"]),
         _ => None,
     };
     if let Some(choices) = choices {
@@ -1298,6 +1415,14 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         return (!matches!(bounds, [Some(a), Some(b), Some(c), Some(d)] if a < b && c < d))
             .then(|| "Containment needs ordered X and Y bounds.".into());
     }
+    if key == "profileStart" {
+        return match value.as_str() {
+            Some("auto") => None,
+            Some(point) if profile_start_xy(point).is_some() => None,
+            _ if array_numbers::<2>(value, "profile start").is_ok() => None,
+            _ => Some("Enter auto or an X,Y start point in setup coordinates.".into()),
+        };
+    }
     let allows_zero = matches!(
         key,
         "peck"
@@ -1310,6 +1435,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             | "leaveFloors"
             | "radial_allowance_mm"
             | "bottom_allowance_mm"
+            | "breakthrough"
     );
     let signed = matches!(
         key,
@@ -1342,6 +1468,8 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 | "radial_passes"
                 | "stickout"
                 | "lead"
+                | "leadInSize"
+                | "leadOutSize"
                 | "ra"
                 | "depth"
                 | "tabCount"

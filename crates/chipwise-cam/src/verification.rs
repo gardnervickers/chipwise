@@ -1,5 +1,5 @@
 //! Shared LinuxCNC readback for the native plan and the section-8 post endpoint.
-pub use crate::problems::{can_accept, stock_review};
+pub use crate::problems::{can_accept, stock_region_message, stock_review};
 mod posted_force;
 pub use posted_force::{PostedForceReplay, PostedForceReport};
 pub(crate) use posted_force::{intersect_path, refine_posted_feeds};
@@ -7,20 +7,25 @@ pub(crate) use posted_force::{intersect_path, refine_posted_feeds};
 use crate::{
     Planned, SetupProgram,
     problems::{problem, record_ids},
+    timing,
 };
-use camlib::motion::{Curve, Event, Plane as CamPlane};
+use camlib::motion::{Curve, Event, MoveKind, Plane as CamPlane};
 use chipwise_gcode::contract::{
     ArcDirection, Limits, MachineConfig, Plane, PlannedKind, PlannedMotion, PlannedProgram,
     PlannedToolChange, Report, Severity, Tolerances,
 };
 use chipwise_post::{
-    PostCoolant, PostOptions, PostedProgram, ToolChangePolicy, linuxcnc_verification_source,
+    LinuxCncPrecision, PostCoolant, PostOptions, PostedProgram, ToolChangePolicy,
+    linuxcnc_verification_source,
 };
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
     f64::consts::TAU,
-    sync::Arc,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 pub fn restricted_tool_numbers(planned: &Planned) -> Option<Vec<u32>> {
@@ -46,7 +51,8 @@ impl ProgramVerification {
         posted: &PostedProgram,
         options: &PostOptions,
         allowed_tools: Option<Vec<u32>>,
-    ) -> Self {
+    ) -> Result<Self, String> {
+        let precision = LinuxCncPrecision::new(&setup.program.machine, options)?;
         let mut machine = MachineConfig {
             initial_machine_xyz: setup.program.initial_position_mm,
             ..MachineConfig::default()
@@ -59,6 +65,7 @@ impl ProgramVerification {
             ..PlannedProgram::default()
         };
         let mut rpm = 0.;
+        let mut posted_rpm = 0.;
         let mut tool = None;
         let mut motions = 0;
         let mut motion_ids = Vec::new();
@@ -107,6 +114,12 @@ impl ProgramVerification {
                             sweep_rad,
                             ..
                         } => {
+                            // Bounded chordal lowering can round every chord
+                            // to the same position. The controller drops each
+                            // stationary linear block from its motion stream.
+                            if source_line.is_some_and(|line| line.stationary) {
+                                continue;
+                            }
                             let plane = match plane {
                                 CamPlane::Xy => Plane::Xy,
                                 CamPlane::Xz => Plane::Zx,
@@ -152,6 +165,13 @@ impl ProgramVerification {
                         end[v] = start[v];
                     }
                     motion_ids.push(motion.id);
+                    let feed_mm_min = motion
+                        .feed_mm_min
+                        .map(|feed| {
+                            precision
+                                .feed_mm_min(feed, (motion.kind == MoveKind::Tap).then_some(rpm))
+                        })
+                        .transpose()?;
                     intended.motions.push(PlannedMotion {
                         kind,
                         end,
@@ -159,8 +179,8 @@ impl ProgramVerification {
                         plane,
                         direction,
                         turns,
-                        feed_mm_min: motion.feed_mm_min,
-                        rpm: Some(rpm),
+                        feed_mm_min,
+                        rpm: Some(posted_rpm),
                         tool,
                         op_id: Some(motion.operation.clone()),
                         work_offset: None,
@@ -181,6 +201,9 @@ impl ProgramVerification {
                         machine
                             .tool_change_xyz_by_line
                             .insert(change.line, *position_after_mm);
+                        machine
+                            .tool_change_retract_lines
+                            .extend(change.retract_line);
                         intended.tool_changes.push(PlannedToolChange {
                             before_motion: intended.motions.len(),
                             tool: *number,
@@ -188,7 +211,10 @@ impl ProgramVerification {
                         });
                     }
                 }
-                Event::Spindle { rpm: speed, .. } => rpm = *speed,
+                Event::Spindle { rpm: speed, .. } => {
+                    rpm = *speed;
+                    posted_rpm = precision.spindle_rpm(rpm)?;
+                }
                 _ => {}
             }
         }
@@ -208,6 +234,10 @@ impl ProgramVerification {
         let tolerances = Tolerances {
             position_mm: setup.program.machine.tolerance_mm,
             chord_mm: setup.program.machine.tolerance_mm,
+            // Expected rates already include the post's quantization. Allow only
+            // floating-point noise from parsing and conversion back to mm/min.
+            feed_percent: 1e-10,
+            rpm_percent: 1e-10,
             ..Tolerances::default()
         };
         let digital_air = if options.coolant == Some(PostCoolant::Air) {
@@ -215,7 +245,7 @@ impl ProgramVerification {
         } else {
             None
         };
-        ProgramVerification {
+        Ok(ProgramVerification {
             machine,
             limits,
             intended,
@@ -223,7 +253,7 @@ impl ProgramVerification {
             motion_ids,
             fed_clearance,
             digital_air,
-        }
+        })
     }
 }
 
@@ -250,6 +280,12 @@ impl ProgramVerification {
                 .tool_change_xyz_by_line
                 .into_iter()
                 .map(|(line, position)| (line_offset + line, position)),
+        );
+        self.machine.tool_change_retract_lines.extend(
+            next.machine
+                .tool_change_retract_lines
+                .into_iter()
+                .map(|line| line_offset + line),
         );
         for motion in &mut next.intended.motions {
             motion
@@ -296,11 +332,71 @@ pub(crate) struct CheckedPlan {
     pub(crate) blocking_reasons: Vec<String>,
 }
 
-pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
-    let mut reports: Vec<_> = planned
+/// Count outstanding stock regions with the same unit as the problem list.
+pub fn leftover_count<'a>(problems: impl IntoIterator<Item = &'a Value>) -> usize {
+    problems
+        .into_iter()
+        .filter(|issue| issue["kind"] == "left" && issue["accepted"] != true)
+        .count()
+}
+
+pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> CheckedPlan {
+    let _timing = timing::stage("verification checks");
+    let reports: Vec<_> = planned
         .simulations
         .iter()
-        .map(|result| result.simulation.report().clone())
+        .map(|_| OnceLock::new())
+        .collect();
+    let posted: Vec<_> = planned.programs.iter().map(|_| OnceLock::new()).collect();
+    let options = &planned.effective_post_options;
+    let allowed_tools = restricted_tool_numbers(planned);
+    let last_force_setup = planned.programs.iter().rposition(|setup| !setup.program.force_limited.is_empty());
+    let stock_count = reports.len();
+    let total = stock_count + posted.len();
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let worker = || {
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= total {
+                break;
+            }
+            if index < stock_count {
+                let simulation = &planned.simulations[index].simulation;
+                let opposite: Vec<_> = planned
+                    .simulations
+                    .iter()
+                    .filter_map(|other| simulation.opposite_stock(&other.simulation))
+                    .collect();
+                let _ = reports[index].set(simulation.report(&opposite));
+            } else {
+                let index = index - stock_count;
+                let result = check_setup_post(
+                    planned,
+                    &planned.programs[index],
+                    options,
+                    allowed_tools.clone(),
+                    last_force_setup.is_some_and(|last| index <= last),
+                );
+                let _ = posted[index].set(result);
+            }
+            let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+            progress(5 + (80 * finished / total) as u8);
+        }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4)
+        .min(total);
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(&worker);
+        }
+        worker();
+    });
+    let mut reports: Vec<_> = reports
+        .into_iter()
+        .map(|report| report.into_inner().expect("checked stock report"))
         .collect();
     let mut posts = HashMap::new();
     let mut blocking_reasons = Vec::new();
@@ -312,24 +408,15 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
                 .insert(0, issue.clone());
         }
     }
-    let post = chipwise_post::lookup(&planned.job.postprocessor);
-    let options = &planned.effective_post_options;
-    let allowed_tools = restricted_tool_numbers(planned);
     let mut force = PostedForceReplay::new(planned);
-    for setup in &planned.programs {
+    for (setup, result) in planned.programs.iter().zip(posted) {
         let report = reports
             .iter_mut()
             .find(|report| report["setup"] == setup.setup)
             .expect("setup stock report");
         let problems = report["problems"].as_array_mut().expect("stock problems");
-        match post
-            .as_ref()
-            .ok_or_else(|| format!("Unknown postprocessor {}", planned.job.postprocessor))
-            .and_then(|post| {
-                post.post(&setup.program, options)
-                    .map_err(|error| error.to_string())
-            }) {
-            Ok(posted) => {
+        match result.into_inner().expect("checked reference post") {
+            Ok((posted, post_check, post_problems)) => {
                 for issue in problems.iter_mut() {
                     if let Some(id) = issue["moveIndex"]
                         .as_u64()
@@ -342,28 +429,13 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
                         issue["line"] = json!(lines.first);
                     }
                 }
-                if planned.job.postprocessor == "linuxcnc" {
-                    let (check, readback) = append_post_problems(
-                        setup,
-                        &posted,
-                        options,
-                        allowed_tools.clone(),
-                        problems,
-                    );
-                    let force_result = force.check_setup(
-                        setup,
-                        &posted.motion_lines,
-                        &readback,
-                        0,
-                        posted.text.lines().count(),
-                    );
-                    match force_result {
-                        Ok(by_op) if !by_op.is_empty() => {
-                            report["postedForceLimits"] = json!(by_op)
-                        }
-                        Ok(_) => {}
-                        Err(reason) => {
-                            problems.push(problem("limit", "", None, None, None, &reason))
+                problems.extend(post_problems);
+                if let Some((check, actual)) = post_check {
+                    if let Some(actual) = actual {
+                        match force.check_setup(setup, &posted.motion_lines, &actual, 0, posted.text.lines().count()) {
+                            Ok(by_op) if !by_op.is_empty() => report["postedForceLimits"] = json!(by_op),
+                            Ok(_) => {}
+                            Err(reason) => problems.push(problem("limit", "", None, None, None, &reason))
                         }
                     }
                     report["postedVerification"] = check;
@@ -383,6 +455,8 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
             )
         });
         record_ids(&setup, problems, &planned.job.accepted_problems);
+        report["leftover"]["regions"] = json!(leftover_count(problems.iter()));
+        let problems = report["problems"].as_array().expect("stock problems");
         for issue in problems.iter().filter(|issue| issue["severity"] == "error") {
             let kind = if issue["kind"] == "gouge" {
                 "gouging: "
@@ -405,14 +479,47 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
     }
 }
 
+type CheckedPost = (PostedProgram, Option<(Value, Option<Report>)>, Vec<Value>);
+
+fn check_setup_post(
+    planned: &Planned,
+    setup: &SetupProgram,
+    options: &PostOptions,
+    allowed_tools: Option<Vec<u32>>,
+    retain_force_readback: bool,
+) -> Result<CheckedPost, String> {
+    let _timing = timing::stage("reference post readback");
+    if retain_force_readback && planned.job.postprocessor != "linuxcnc" {
+        return Err("Posted force verification requires LinuxCNC readback".into());
+    }
+    let post = chipwise_post::lookup(&planned.job.postprocessor)
+        .ok_or_else(|| format!("Unknown postprocessor {}", planned.job.postprocessor))?;
+    let posted = post
+        .post(&setup.program, options)
+        .map_err(|error| error.to_string())?;
+    let mut problems = Vec::new();
+    let check = if planned.job.postprocessor == "linuxcnc" {
+        match append_post_problems(setup, &posted, options, allowed_tools, &mut problems) {
+            Ok((check, actual)) => Some((check, retain_force_readback.then_some(actual))),
+            Err(reason) => {
+                problems.push(problem("limit", "", None, None, None, &reason));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    Ok((posted, check, problems))
+}
+
 fn append_post_problems(
     setup: &SetupProgram,
     post: &PostedProgram,
     options: &PostOptions,
     allowed_tools: Option<Vec<u32>>,
     problems: &mut Vec<Value>,
-) -> (Value, Report) {
-    let verification = ProgramVerification::new(setup, post, options, allowed_tools);
+) -> Result<(Value, Report), String> {
+    let verification = ProgramVerification::new(setup, post, options, allowed_tools)?;
     let report = verification.verify(&post.text);
     for finding in report.findings.iter().flatten() {
         let motion = finding.line.and_then(|line| {
@@ -464,5 +571,5 @@ fn append_post_problems(
         issue["with"] = json!("posted G-code");
         problems.push(issue);
     }
-    (json!({"passed":passed,"comparison":comparison}), report)
+    Ok((json!({"passed":passed,"comparison":comparison}), report))
 }

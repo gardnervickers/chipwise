@@ -1,0 +1,291 @@
+diff --git a/src/stock.rs b/src/stock.rs
+--- a/src/stock.rs
++++ b/src/stock.rs
+@@ -254,7 +254,7 @@
+     }
+ }
+ 
+-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
++#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct SweepOptions {
+     pub tolerance_mm: f64,
+@@ -883,6 +883,12 @@
+     }
+     pub fn cells(&self) -> &[HeightBounds] {
+         &self.cells
++    }
++    pub(crate) fn clone_for_resume(&self) -> Self {
++        Self {
++            contact_index: None,
++            ..self.clone()
++        }
+     }
+     pub(crate) fn request_sweep_receipts(&self) {
+         self.receipt_requested.store(true, Ordering::Relaxed);
+diff --git a/src/stream.rs b/src/stream.rs
+--- a/src/stream.rs
++++ b/src/stream.rs
+@@ -23,12 +23,14 @@
+ use std::{
+     collections::{HashMap, HashSet},
+     io::Read,
+-    sync::Arc,
++    sync::{Arc, OnceLock},
+ };
+ 
+ mod controls;
+ mod geometry;
++mod milling_prefix;
+ pub use controls::{ControlCursor, ControlState, ToolSelection};
++pub use milling_prefix::MillingCheckpoint;
+ 
+ const HEADER: usize = 20;
+ /// Largest frame the binary format can express: the payload length field is
+@@ -890,6 +892,7 @@
+ /// Pull-based native producer: no growing motion/chunk queue. Callers add bounded
+ /// queues or blocking writes without requesting another chunk while full.
+ pub struct StreamProducer {
++    retained_manifest: OnceLock<Arc<StreamManifest>>,
+     state: StreamReceiver,
+     tools: HashMap<String, PreparedAssembly>,
+     checks: Option<crate::stream_verification::Runtime>,
+@@ -1017,6 +1020,7 @@
+                 .transpose()?
+         };
+         Ok(Self {
++            retained_manifest: OnceLock::new(),
+             state,
+             tools,
+             checks,
+diff --git a/src/stream/milling_prefix.rs b/src/stream/milling_prefix.rs
+new file mode 100644
+--- /dev/null
++++ b/src/stream/milling_prefix.rs
+@@ -0,0 +1,226 @@
++use super::*;
++
++/// A process-local operation boundary, including the native stock clearance
++/// witnesses and the tool at the committed pose. The application tracks which
++/// operations completed and binds evidence external to the stream.
++pub struct MillingCheckpoint {
++    manifest: Arc<StreamManifest>,
++    operations: usize,
++    stock: Stock,
++    sequence: u64,
++    position: Vec3,
++    last_motion_id: Option<u64>,
++    last_tool: Option<String>,
++}
++
++impl StreamProducer {
++    /// Retain a completed operation prefix of a version-1 height-field run.
++    pub fn retain_milling_prefix(&self, operations: usize) -> Result<MillingCheckpoint, String> {
++        self.writable()?;
++        let state = &self.state;
++        let manifest = &state.manifest;
++        let RunStock::Height(stock) = &state.stock else {
++            return Err("a milling prefix needs height-field stock".into());
++        };
++        if manifest.version != 1
++            || operations == 0
++            || operations > manifest.operations.len()
++            || state.finished
++            || state.sequence == 0
++            || !state.last_tool_known
++            || state.placed_tool.is_some()
++            || self
++                .spindle_tool
++                .as_ref()
++                .is_some_and(|t| Some(t) != state.last_tool.as_ref())
++            || manifest
++                .verification
++                .as_ref()
++                .is_some_and(|c| !c.material.is_empty())
++        {
++            return Err("cannot retain this milling operation prefix".into());
++        }
++        Ok(MillingCheckpoint {
++            manifest: self
++                .retained_manifest
++                .get_or_init(|| Arc::new(manifest.clone()))
++                .clone(),
++            operations,
++            stock: stock.clone_for_resume(),
++            sequence: state.sequence,
++            position: state.position,
++            last_motion_id: state.last_motion_id,
++            last_tool: state.last_tool.clone(),
++        })
++    }
++
++    /// Resume on unchanged stock, verification settings and prefix operations
++    /// and tools. The run revision and operation suffix may change.
++    pub fn from_milling_prefix(
++        manifest: StreamManifest,
++        prior: &MillingCheckpoint,
++    ) -> Result<Self, String> {
++        let original = &prior.manifest;
++        if manifest.version != 1
++            || manifest.turning.is_some()
++            || manifest.run.id != original.run.id
++            || manifest.stock != original.stock
++            || manifest.initial_stock != original.initial_stock
++            || manifest.sweep != original.sweep
++            || manifest.initial_position_mm != original.initial_position_mm
++            || manifest.tool_change != original.tool_change
++            || manifest.end_position != original.end_position
++            || manifest.rapid_retracts != original.rapid_retracts
++            || serde_json::to_vec(&manifest.verification).map_err(|e| e.to_string())?
++                != serde_json::to_vec(&original.verification).map_err(|e| e.to_string())?
++            || manifest.operations.len() < prior.operations
++        {
++            return Err("milling checkpoint stream settings changed".into());
++        }
++        manifest.validate()?;
++        let same_operation = |a: &Operation, b: &Operation| -> Result<bool, String> {
++            Ok(crate::regeneration::semantic_operation(a)?
++                == crate::regeneration::semantic_operation(b)?
++                && original.tools.iter().find(|t| t.id == a.tool())
++                    == manifest.tools.iter().find(|t| t.id == b.tool()))
++        };
++        for (index, (a, b)) in original
++            .operations
++            .iter()
++            .zip(&manifest.operations)
++            .take(prior.operations)
++            .enumerate()
++        {
++            if !same_operation(a, b)? {
++                return Err("milling checkpoint operation or tool changed".into());
++            }
++            // prepare_in_run uses the geometry and tool of each declared later
++            // bore to decide which stock this rougher leaves for that bore.
++            if let Operation::Roughing(rough) = a {
++                for owner in &rough.defer_to_bores {
++                    let old = original.operations[index + 1..]
++                        .iter()
++                        .find(|op| op.id() == owner);
++                    let new = manifest.operations[index + 1..]
++                        .iter()
++                        .find(|op| op.id() == owner);
++                    match (old, new) {
++                        (Some(a @ Operation::Bore(_)), Some(b @ Operation::Bore(_)))
++                            if same_operation(a, b)? => {}
++                        _ => {
++                            return Err("milling checkpoint downstream bore or tool changed".into());
++                        }
++                    }
++                }
++            }
++        }
++        let state = StreamReceiver {
++            identity: identity_bytes(&manifest)?,
++            manifest,
++            stock: RunStock::Height(Box::new(prior.stock.clone())),
++            sequence: prior.sequence,
++            position: prior.position,
++            last_motion_id: prior.last_motion_id,
++            finished: false,
++            controls: None,
++            last_tool: prior.last_tool.clone(),
++            last_tool_known: true,
++            placed_tool: None,
++            restored_from_checkpoint: true,
++            restored_proofs: None,
++        };
++        Self::from_state(state, false)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::operation::OperationPlan;
++    use std::sync::atomic::AtomicBool;
++
++    fn cut_first_operation(m: &StreamManifest) -> StreamProducer {
++        let cancel = AtomicBool::new(false);
++        let mut p = StreamProducer::new(m.clone()).unwrap();
++        let mut plan =
++            OperationPlan::prepare_in_run(m, 0, p.stock().unwrap(), p.position(), 1, &cancel)
++                .unwrap();
++        while let Some(motion) = plan
++            .next_motion_with_stock(p.stock().unwrap(), &cancel)
++            .unwrap()
++        {
++            p.push_motion(motion, DEFAULT_FRAME_LIMIT, &cancel).unwrap();
++        }
++        plan.finish_report(&cancel).unwrap();
++        p
++    }
++
++    #[test]
++    fn retained_rougher_binds_geometry_and_tools_of_its_later_bore() {
++        let mut m: StreamManifest =
++            serde_json::from_str(include_str!("../../fixtures/operations/roughing.json")).unwrap();
++        let holes: StreamManifest =
++            serde_json::from_str(include_str!("../../fixtures/operations/holes.json")).unwrap();
++        let owner = holes.operations.last().unwrap().clone();
++        let Operation::Roughing(rough) = &mut m.operations[0] else {
++            unreachable!()
++        };
++        rough.defer_to_bores.push(owner.id().into());
++        m.tools.extend(holes.tools);
++        m.operations.push(owner);
++        let p = cut_first_operation(&m);
++        let prior = p.retain_milling_prefix(1).unwrap();
++        assert!(StreamProducer::from_milling_prefix(m.clone(), &prior).is_ok());
++        let mut changed = m.clone();
++        let Operation::Bore(bore) = &mut changed.operations[1] else {
++            unreachable!()
++        };
++        bore.diameter_mm += 1.;
++        assert!(StreamProducer::from_milling_prefix(changed, &prior).is_err());
++        m.tools
++            .iter_mut()
++            .find(|t| t.id == "mill4")
++            .unwrap()
++            .gauge_length_mm += 1.;
++        assert!(StreamProducer::from_milling_prefix(m, &prior).is_err());
++    }
++    #[test]
++    fn retained_milling_stock_accepts_suffix_edits_and_rejects_changed_evidence() {
++        let m: StreamManifest =
++            serde_json::from_str(include_str!("../../fixtures/operations/facing.json")).unwrap();
++        let p = cut_first_operation(&m);
++        let prior = p.retain_milling_prefix(1).unwrap();
++        let mut next = m.clone();
++        next.run.revision = "changed-suffix".into();
++        let mut suffix = m.operations[0].clone();
++        if let Operation::Facing(f) = &mut suffix {
++            f.id = "second-face".into();
++        }
++        next.operations.push(suffix);
++        let resumed = StreamProducer::from_milling_prefix(next.clone(), &prior).unwrap();
++        assert_eq!(p.position(), resumed.position());
++        assert_eq!(p.completed(), resumed.completed());
++        assert_eq!(p.stock().unwrap().cells(), resumed.stock().unwrap().cells());
++        next.tools[0].gauge_length_mm += 1.;
++        assert!(StreamProducer::from_milling_prefix(next, &prior).is_err());
++
++        let mut new_blank = m;
++        new_blank.initial_stock = Some(crate::stock::InitialStock {
++            source_id: "new-blank".into(),
++            revision: "1".into(),
++            source_sha256: "f".repeat(64),
++            source_to_setup: crate::motion::WorkFrame::identity(),
++            representation: "whole_cell_top_down".into(),
++            uncertainty_mm: 0.,
++            bounds: vec![
++                HeightBounds {
++                    lower_mm: 9.,
++                    upper_mm: 9.
++                };
++                p.stock().unwrap().cells().len()
++            ],
++        });
++        new_blank.validate().unwrap();
++        assert!(StreamProducer::from_milling_prefix(new_blank, &prior).is_err());
++    }
++}

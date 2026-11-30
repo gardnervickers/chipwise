@@ -3,7 +3,7 @@
 use crate::operation_settings::Settings;
 use camlib::{
     Point,
-    planar::{Boolean, Boundary, Component, ConstructionOptions, PlanarRegion},
+    planar::{Boolean, Boundary, Component, ConstructionOptions, PlanarRegion, PreparedConstruction},
     roughing::PreparedRoughingTarget,
     surface::SurfaceMesh,
     trace::{TracePath, TraceSegment},
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
 mod fixture_paths;
-pub(crate) use fixture_paths::clip_fixture_paths;
+pub(crate) use fixture_paths::{clip_fixture_paths, clip_fixture_paths_with_indices};
 
 const MAX_PATHS: usize = 8_192;
 const MAX_SEGMENTS: usize = 100_000;
@@ -246,7 +246,7 @@ fn face_paths(
     Ok(paths)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct FlatLevel {
     z: f64,
     triangles: Vec<[[f64; 3]; 3]>,
@@ -264,22 +264,74 @@ fn flat_level(geometry: &Value) -> Result<FlatLevel, String> {
 /// selecting a finishing cutter. A nominal width or depth check alone can
 /// miss a narrow opening between higher walls.
 pub(crate) fn tool_fits_flat(geometry: &Value, tool: &Value) -> Result<(), String> {
+    let (level, surface) = flat_source(geometry)?;
+    let region = cutter_centers(geometry, tool, level, surface)?;
+    if region.components.is_empty() {
+        return Err("end mill leaves no reachable flat-finish cuts".into());
+    }
+    Ok(())
+}
+
+fn flat_source(geometry: &Value) -> Result<(FlatLevel, SurfaceMesh), String> {
     let level = flat_level(geometry)?;
-    let depth = level.z;
     let surface = serde_json::from_value(crate::job::surface(geometry)?)
         .map_err(|e| format!("flat surface: {e}"))?;
-    let region = flat_region(
+    Ok((level, surface))
+}
+
+fn cutter_centers(
+    geometry: &Value,
+    tool: &Value,
+    level: FlatLevel,
+    surface: SurfaceMesh,
+) -> Result<PlanarRegion, String> {
+    let depth = level.z;
+    flat_region(
         level,
         surface,
         depth,
         number(tool, "diameter")? / 2.,
         ConstructionOptions::default(),
         geometry["selected_flat_faces"] == true,
-    )?;
-    if region.components.is_empty() {
-        return Err("end mill leaves no reachable flat-finish cuts".into());
+    )
+}
+
+fn offset_floor_coverage(
+    mut region: PlanarRegion,
+    distance: f64,
+    options: ConstructionOptions,
+) -> Result<PreparedConstruction, String> {
+    // These boundaries are derived from a tessellated mesh. Use the same
+    // bounded integer offset as camlib's mesh roughing stock domain.
+    region.source["adapter"] = json!("mesh_roughing_stock_domain");
+    region.prepare(options)?.offset_prepared(distance)
+}
+
+/// Keep smaller-cutter centers whose sweep can extend materially beyond the
+/// large cutter's floor coverage. Avoid a second pass along straight walls.
+pub(crate) fn floor_rest_region(
+    geometry: &Value,
+    large: &Value,
+    small: &Value,
+) -> Result<Option<PlanarRegion>, String> {
+    let options = ConstructionOptions::default();
+    let radius_difference = (number(large, "diameter")? - number(small, "diameter")?) / 2.;
+    let tolerance = 0.03;
+    if radius_difference <= tolerance {
+        return Ok(None);
     }
-    Ok(())
+    let (level, surface) = flat_source(geometry)?;
+    let main = cutter_centers(geometry, large, level.clone(), surface.clone())?;
+    let reachable = offset_floor_coverage(main, -(radius_difference + tolerance), options)?;
+    let small = cutter_centers(geometry, small, level, surface)?;
+    // Retain a small centerline margin for the cutter that will run the path.
+    let small = offset_floor_coverage(small, 0.001, options)?;
+    let rest = small
+        .region()
+        .boolean_prepared(reachable.region(), Boolean::Difference)?;
+    let (region, prepared) = rest.into_parts();
+    let significant = prepared.summary().area_mm2 > tolerance * tolerance;
+    Ok(significant.then_some(region.region))
 }
 
 fn shadow(
@@ -532,18 +584,66 @@ fn arc(a: Point, b: Point, bulge: f64) -> (Point, f64) {
     )
 }
 
-fn ring_path(boundary: &Boundary, reverse: bool) -> TracePath {
+fn ring_path(
+    boundary: &Boundary,
+    reverse: bool,
+    tolerance: f64,
+    prefer_long_entry: bool,
+) -> Option<TracePath> {
+    let n = boundary.vertices.len();
+    let length = |[x, y]: Point, [a, b]: Point| (x - a).hypot(y - b);
+    let first = if prefer_long_entry {
+        // Keep the contour and winding, but start on a long stroke. A seam
+        // formed by many tiny edges can exhaust the checked ramp's move
+        // budget before it descends to the floor.
+        let index = (0..n)
+            .max_by(|&a, &b| {
+                let chord = |i| {
+                    let [x, y, _] = boundary.vertices[i];
+                    let [u, v, _] = boundary.vertices[(i + 1) % n];
+                    length([x, y], [u, v])
+                };
+                chord(a).total_cmp(&chord(b))
+            })
+            .unwrap_or(0);
+        (index + usize::from(reverse)) % n
+    } else {
+        0
+    };
+    let vertex = |step| {
+        if reverse {
+            (first + n - step) % n
+        } else {
+            (first + step) % n
+        }
+    };
+    let [x, y, _] = boundary.vertices[first];
     let mut path = TracePath {
-        start_mm: [boundary.vertices[0][0], boundary.vertices[0][1]],
+        start_mm: [x, y],
         segments: Vec::with_capacity(boundary.vertices.len()),
     };
-    let n = boundary.vertices.len();
+    if boundary.vertices.iter().all(|vertex| vertex[2] == 0.) {
+        // Integer offsets and differences can leave edges shorter than the
+        // trace planner's motion guard. Merge adjacent vertices within that
+        // guard and keep a single exact closure.
+        let guard = 16. * tolerance;
+        let mut previous = path.start_mm;
+        for step in 1..n {
+            let [x, y, _] = boundary.vertices[vertex(step)];
+            let end = [x, y];
+            if length(end, previous) > guard && length(end, path.start_mm) > guard {
+                path.segments.push(TraceSegment::Line { end_mm: end });
+                previous = end;
+            }
+        }
+        if path.segments.len() < 2 {
+            return None;
+        }
+        path.segments.push(TraceSegment::Line { end_mm: path.start_mm });
+        return Some(path);
+    }
     for i in 0..n {
-        let (a, b) = if reverse {
-            ((n - i) % n, n - 1 - i)
-        } else {
-            (i, (i + 1) % n)
-        };
+        let (a, b) = (vertex(i), vertex(i + 1));
         let [ax, ay, aw] = boundary.vertices[a];
         let [bx, by, bw] = boundary.vertices[b];
         let bulge = if reverse { -bw } else { aw };
@@ -557,7 +657,7 @@ fn ring_path(boundary: &Boundary, reverse: bool) -> TracePath {
             });
         }
     }
-    path
+    Some(path)
 }
 
 fn flat_offset(
@@ -583,9 +683,10 @@ fn flat_offset(
             return Ok(paths);
         }
         let reverse = settings.climb ^ (settings.alternate && pass % 2 == 1);
-        for boundary in loops(offset.region().definition()) {
-            paths.push(ring_path(boundary, reverse));
-        }
+        paths.extend(
+            loops(offset.region().definition())
+                .filter_map(|boundary| ring_path(boundary, reverse, options.tolerance_mm, false)),
+        );
         if paths.len() > MAX_PATHS {
             break;
         }
@@ -722,27 +823,45 @@ pub(crate) fn lower(
     let options = ConstructionOptions {
         tolerance_mm: number(built, "tolerance_mm")?,
     };
-    let region = flat_region(
-        level,
-        surface,
-        depth,
-        radius,
-        options,
-        geometry["selected_flat_faces"] == true,
-    )?;
-    let paths = match settings.pattern {
+    let region = if let Some(rest) = geometry.get("floor_rest_region") {
+        serde_json::from_value(rest.clone())
+            .map_err(|e| format!("invalid floor rest region: {e}"))?
+    } else {
+        flat_region(
+            level,
+            surface,
+            depth,
+            radius,
+            options,
+            geometry["selected_flat_faces"] == true,
+        )?
+    };
+    let mut paths = match settings.pattern {
         Pattern::Rows => flat_rows(&region, stepover, &settings)?,
         Pattern::Offset => flat_offset(&region, stepover, &settings, options, false)?,
     };
+    let compare_offset = allow_auto_pattern
+        && settings.pattern == Pattern::Rows
+        && !settings.alternate
+        && stepover <= radius
+        && short_rows(&paths, radius);
+    if settings.pattern == Pattern::Rows
+        && geometry["top_face"] != true
+        && geometry["selected_flat_faces"] != true
+    {
+        // A raster's first and last center lines sit inside its boundary.
+        // Sweep the floor perimeter independently so wider rows cannot leave
+        // material at the wall foot. Wall height is cut by the wall operation.
+        paths.extend(
+            loops(&region)
+                .filter_map(|boundary| ring_path(boundary, settings.climb, options.tolerance_mm, true)),
+        );
+    }
     let (mut paths, restricted) = clip_fixture_paths(paths, built, depth, radius)?;
     // Optional contour passes use the same protected cutter-center region. Comparing
     // clipped traces cannot establish equal coverage around workholding; keep the rows.
-    if allow_auto_pattern
-        && settings.pattern == Pattern::Rows
-        && !settings.alternate
+    if compare_offset
         && !restricted
-        && stepover <= radius
-        && short_rows(&paths, radius)
         && let Ok(offset) = flat_offset(&region, stepover, &settings, options, true)
         && offset.iter().map(|p| p.segments.len()).sum::<usize>() <= MAX_SEGMENTS
         && let Ok((offset, false)) = clip_fixture_paths(offset, built, depth, radius)
@@ -756,6 +875,7 @@ pub(crate) fn lower(
         parameters.set("pattern", json!("offset"), "auto");
     }
     trace(built, paths, top, depth, top - depth)?;
+    built["ramp_entry"] = json!(true);
     Ok(restricted)
 }
 
@@ -884,7 +1004,7 @@ mod tests {
         // Rotating the ledge gives long rows. Keep their original one-way orientation.
         assert_eq!(finish([60., 4.], None), (json!("parallel"), false));
         // This clamp cuts the first ring only. A clamp inside the ledge cuts rows too.
-        assert_eq!(finish([4., 60.], Some(-5.95)), (json!("parallel"), false));
+        assert_eq!(finish([4., 60.], Some(-5.95)), (json!("parallel"), true));
         assert_eq!(finish([4., 60.], Some(20.)), (json!("parallel"), true));
     }
 

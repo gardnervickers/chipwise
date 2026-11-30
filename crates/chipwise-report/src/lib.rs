@@ -8,6 +8,6 @@ mod render;
 mod text;
 
 pub use input::ReportInput;
-pub use model::{build_model, SheetModel};
+pub use model::{build_model, generated_at, SheetModel};
 pub use render::{render_html, render_html_with_text_link, render_json};
 pub use text::render_text;

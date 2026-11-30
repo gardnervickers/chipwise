@@ -105,6 +105,34 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
 }
 
 #[test]
+fn posted_assignments_supply_tool_numbers_registers_and_change_time() {
+    let mut value = ready();
+    value["job"]["settings"]["machine"] = json!({"toolChangeSeconds":8.});
+    value["job"]["setups"] = json!([{
+        "id":"top", "time":75., "toolChangeTime":24.,
+        "ops":[{"id":"multi", "time":75.}, {"id":"unused", "toolNumber":99}]
+    }]);
+    value["post"]["setupTools"] = json!([{"setup":"top","assignments":[
+        {"number":16,"lengthRegister":16,"changesTool":true},
+        {"number":36,"lengthRegister":37,"changesTool":true}
+    ]}]);
+    value["post"]["sections"] = json!([{"setup":"top","op":"multi","toolNumbers":[16,36]}]);
+    let sheet = build(value);
+    assert_eq!(
+        sheet
+            .tools
+            .iter()
+            .map(|tool| tool.tool.as_str())
+            .collect::<Vec<_>>(),
+        ["T16", "T36"]
+    );
+    assert_eq!(sheet.tools[1].note, "H37");
+    assert_eq!(sheet.setups[0].ops[0].tool, "T16 T36");
+    assert_eq!(sheet.total_changes, 2);
+    assert_eq!(sheet.total_time, time(51. + 2. * 8.));
+}
+
+#[test]
 fn missing_stock_and_vise_dimensions_do_not_produce_incomplete_instructions() {
     let sheet = build(json!({"job":{
         "file":{"name":"test.step","size":[20,20,40]},
@@ -234,7 +262,7 @@ fn origin_words_include_positive_stock_top_and_custom_reference() {
         Some([100.0, 70.0, 40.0]),
     );
     let origin = serde_json::from_value(json!({"x":"min","y":"min","z":"stockTop"})).unwrap();
-    let words = origin_words(&origin, piece, false, false);
+    let words = origin_words(&origin, piece, false, false, false);
     assert_eq!(words.x, "left face of stock");
     assert_eq!(words.y, "front face of stock");
     assert_eq!(words.short, "stock front-left, Z0 stock top");
@@ -243,13 +271,13 @@ fn origin_words_include_positive_stock_top_and_custom_reference() {
     let origin =
         serde_json::from_value(json!({"reference":"part","x":"center","y":"max","z":"partTop"}))
             .unwrap();
-    let words = origin_words(&origin, piece, true, false);
+    let words = origin_words(&origin, piece, true, false, false);
     assert_eq!(words.x, "centre (finished)");
     assert_eq!(words.y, "back face (finished)");
     assert_eq!(words.stock_top, "Stock top is Z +2.0 mm.");
 
     let origin = serde_json::from_value(json!({"reference":"part","custom":[3,4,-1]})).unwrap();
-    let words = origin_words(&origin, piece, false, false);
+    let words = origin_words(&origin, piece, false, false, false);
     assert_eq!(words.short, "X+3.0 Y+4.0 Z−1.0 from part");
     assert_eq!(words.zero, [Some(3.0), Some(4.0), Some(-1.0)]);
 }

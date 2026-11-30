@@ -1,0 +1,46 @@
+import { strict as assert } from 'node:assert';
+import test from 'node:test';
+import { opPanel } from '../operations.js';
+import { setupPanel } from '../setup.js';
+import { makeOp, machines, materials, posts, tools } from './fixtures.mjs';
+
+function jobState(op, prefs = {}) {
+  return {
+    job:{ file:{size:[100,70,40]}, settings:{material:materials[0].id,machine:{profileId:machines[0].id},prefs},
+      setups:[{ops:[op]}] },
+    op:op.id, materials, machines, posts, tools, features:[],
+    setupSections:new Set(), materialSearch:'', toolSearch:'',
+  };
+}
+
+test('the inspector surfaces the planner’s regional fit and reach refusal', () => {
+  const op = makeOp(1,'wallFinish');
+  op.regions = [{id:'wall-1',name:'Pocket corners',status:'refused',
+    reason:'R3 corners need Ø6 or smaller with ≥25 mm reach and holder clearance.'}];
+
+  const visible = opPanel(jobState(op)).split('More parameters')[0];
+  assert.match(visible,/Pocket corners · R3 corners need Ø6 or smaller with ≥25 mm reach and holder clearance\./);
+});
+
+test('the machine power explanation appears next to the spindle power reading', () => {
+  const op = makeOp(1,'adaptive');
+  const powerNote = 'This cut is limited by machine power. The planner reserves at least 15% of rated spindle power.';
+  op.regions = [{id:'rough-1',name:'Pocket floor',status:'generated',calculationNotes:[powerNote]}];
+  op.params.feed.explanations = [{text:powerNote}];
+
+  const markup = opPanel(jobState(op));
+  const visible = markup.split('More parameters')[0];
+  assert.match(visible,/Spindle power[\s\S]+limited by machine power/);
+  assert.equal(markup.split(powerNote).length,2);
+});
+
+test('Job setup exposes the planner’s operation ordering preference', () => {
+  const op = makeOp(1,'adaptive');
+  const automatic = setupPanel(jobState(op));
+  const preserve = setupPanel(jobState(op,{keepOperationOrder:true}));
+
+  assert.match(automatic,/data-bind="settings:prefs.keepOperationOrder"\s*>/);
+  assert.match(automatic,/The planner groups compatible passes by cutter\./);
+  assert.match(preserve,/data-bind="settings:prefs.keepOperationOrder" checked/);
+  assert.match(preserve,/Machining preferences[\s\S]+User order/);
+});

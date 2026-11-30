@@ -2,12 +2,12 @@
 //! programmed feed through contiguous contact wherever the legal intervals
 //! intersect. Only proven clear distance is available for a planned transition.
 //! LinuxCNC controls the actual velocity along the exact path.
-use super::feed_ticks;
+use super::FeedGrid;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize, Serialize)]
 pub(crate) struct Block {
     pub id: u64,
     pub length_mm: f64,
@@ -46,42 +46,23 @@ struct Node {
     distance: f64,
 }
 
-fn floor_ticks(floor: f64, scale: f64) -> u64 {
-    // Installed feeds use integer controller units. Correct either direction
-    // of floating error on an exact decimal floor.
-    let n = (floor * scale).floor() as u64;
-    if n as f64 / scale < floor {
-        n + 1
-    } else {
-        n.max(1)
-    }
-}
-
-fn reachable(from: u64, distance: f64, accel: f64, scale: f64) -> u64 {
+fn reachable(from: u64, distance: f64, accel: f64, grid: FeedGrid) -> u64 {
     if distance == 0. {
         return from;
     }
-    let speed = from as f64 / (60. * scale);
+    let speed = grid.feed(from) / 60.;
     let rate = speed.mul_add(speed, 2. * accel * distance).sqrt() * 60.;
-    let ticks = (rate * scale).floor() as u64;
-    // Round down for a ceiling; increasing travel can always preserve 'from'.
-    let ticks = if ticks as f64 / scale > rate {
-        ticks.saturating_sub(1)
-    } else {
-        ticks
-    };
-    ticks.max(from)
+    grid.down(rate).max(from)
 }
 
 pub(crate) fn solve(
     blocks: &[Block],
     acceleration_mm_s2: f64,
-    decimals: usize,
+    grid: FeedGrid,
 ) -> Result<(BTreeMap<u64, f64>, TransitionReport), String> {
-    if !acceleration_mm_s2.is_finite() || acceleration_mm_s2 <= 0. || !(2..=9).contains(&decimals) {
-        return Err("Invalid feed-transition acceleration or controller precision".into());
+    if !acceleration_mm_s2.is_finite() || acceleration_mm_s2 <= 0. {
+        return Err("Invalid feed-transition acceleration".into());
     }
-    let scale = 10_f64.powi(decimals as i32);
     let mut feeds = BTreeMap::new();
     let mut report = TransitionReport {
         policy: "steady-in-cut",
@@ -93,7 +74,7 @@ pub(crate) fn solve(
         controller_limited_transitions: 0,
     };
     for chain in blocks.chunk_by(|_, next| !next.break_before) {
-        schedule_chain(chain, acceleration_mm_s2, scale, &mut feeds, &mut report)?;
+        schedule_chain(chain, acceleration_mm_s2, grid, &mut feeds, &mut report)?;
     }
     Ok((feeds, report))
 }
@@ -101,7 +82,7 @@ pub(crate) fn solve(
 fn schedule_chain(
     blocks: &[Block],
     accel: f64,
-    scale: f64,
+    grid: FeedGrid,
     feeds: &mut BTreeMap<u64, f64>,
     report: &mut TransitionReport,
 ) -> Result<(), String> {
@@ -118,8 +99,8 @@ fn schedule_chain(
                 block.id
             ));
         }
-        let hi = feed_ticks(block.ceiling, scale)?;
-        let lo = floor_ticks(block.floor, scale);
+        let hi = grid.ceiling_ticks(block.ceiling)?;
+        let lo = grid.floor_ticks(block.floor);
         if lo > hi {
             return Err(format!(
                 "No programmable feed in the interval on motion {}",
@@ -185,11 +166,11 @@ fn schedule_chain(
         last.floor = 0;
     }
     for i in 1..nodes.len() {
-        let bound = reachable(nodes[i - 1].ticks, nodes[i].distance, accel, scale);
+        let bound = reachable(nodes[i - 1].ticks, nodes[i].distance, accel, grid);
         nodes[i].ticks = nodes[i].ticks.min(bound).max(nodes[i].floor);
     }
     for i in (1..nodes.len()).rev() {
-        let bound = reachable(nodes[i].ticks, nodes[i].distance, accel, scale);
+        let bound = reachable(nodes[i].ticks, nodes[i].distance, accel, grid);
         nodes[i - 1].ticks = nodes[i - 1].ticks.min(bound).max(nodes[i - 1].floor);
     }
 
@@ -210,17 +191,19 @@ fn schedule_chain(
         let target = if end_in_air && i + 1 == spans.len() {
             // LinuxCNC brakes to rest at the boundary. Command a positive
             // travel feed, even when the desired terminal velocity is zero.
-            prior.map_or(s.ceiling, |(speed, _)| speed).clamp(s.floor, s.ceiling)
+            prior
+                .map_or(s.ceiling, |(speed, _)| speed)
+                .clamp(s.floor, s.ceiling)
         } else if s.clear {
             let want = next_cut[i].or_else(|| prior.map(|p| p.0)).unwrap_or(bound);
             let start = prior.map_or(nodes[first].ticks, |p| p.0.min(nodes[first].ticks));
             // If immediate braking to 'want' needs more room, approach it over
             // successive clear blocks. The two-sided envelope anticipates any
             // tighter ceiling beyond this block, including the first loaded one.
-            let v = start as f64 / (scale * 60.);
+            let v = grid.feed(start) / 60.;
             let min_end = v.mul_add(v, -2. * accel * s.length).max(0.).sqrt() * 60.;
-            let max_end = reachable(start, s.length, accel, scale);
-            want.max(floor_ticks(min_end, scale).min(start))
+            let max_end = reachable(start, s.length, accel, grid);
+            want.max(grid.floor_ticks(min_end).min(start))
                 .min(max_end)
                 .min(bound)
                 .max(s.floor)
@@ -237,7 +220,7 @@ fn schedule_chain(
             }
         }
         for b in &blocks[s.blocks.clone()] {
-            if feeds.insert(b.id, target as f64 / scale).is_some() {
+            if feeds.insert(b.id, grid.feed(target)).is_some() {
                 return Err(format!(
                     "Duplicate source motion {} in transition schedule",
                     b.id
@@ -250,7 +233,7 @@ fn schedule_chain(
         .windows(2)
         .filter(|pair| {
             let (a, b) = (pair[0].ticks, pair[1].ticks);
-            a.max(b) > reachable(a.min(b), pair[1].distance, accel, scale)
+            a.max(b) > reachable(a.min(b), pair[1].distance, accel, grid)
         })
         .count();
     Ok(())
@@ -259,6 +242,14 @@ fn schedule_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn solve(
+        blocks: &[Block],
+        acceleration: f64,
+        decimals: usize,
+    ) -> Result<(BTreeMap<u64, f64>, TransitionReport), String> {
+        super::solve(blocks, acceleration, FeedGrid::new(decimals, 1.))
+    }
 
     fn motion(id: u64, length_mm: f64, ceiling: f64, floor: f64, clear: bool) -> Block {
         Block {

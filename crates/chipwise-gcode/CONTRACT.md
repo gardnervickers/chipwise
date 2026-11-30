@@ -8,6 +8,8 @@ The Rust types in [src/contract.rs](src/contract.rs) define the JSON contract. X
 
 `g28` and `g30` set the two home positions in machine coordinates. `initial_machine_xyz` defaults to `[0,0,0]`. Set `initial_tool` for a controller that starts with a known tool loaded. The optional `tool_change_xyz_by_line` object maps one-based M6 source lines to assumed final machine positions. These points initialize subsequent motion. The controller's travel during M6 requires separate validation. `rapid_rate_mm_min` defaults to 3000 and is used for timing. `block_delete` defaults to false, which executes slash-prefixed blocks. An empty tool table permits tool numbers and assumes zero length for `G43`. A populated table is authoritative for tool selection and configured lengths. Bare `G43` and `G43 H0` use the loaded tool under the standard non-random changer model.
 
+Nominal CAM readback can supply `tool_change_retract_lines`, a list of one-based source lines containing `G91 G28 Z0` before a controller-managed M6. The interpreter checks those blocks and uses the declared M6 endpoint for the subsequent planned motion. Leave this list empty to include G28 travel using the controller's configured `g28` position.
+
 <!-- example: machine -->
 
 ```json

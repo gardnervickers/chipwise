@@ -4,6 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { features, machines, makeOp, materials, mockMesh, param, posts, sampleSizes, tools } from './fixtures.mjs';
+import { positionAt, prepareMove } from '../simulation.js';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const contentTypes = {
@@ -40,7 +41,8 @@ function deepPatch(original, patch) {
 
 async function makeJob(id, data) {
   const upload = data?.arrayBuffer ? data : null;
-  const sample = data?.sample;
+  const saved = data?.saved;
+  const sample = data?.sample || saved?.sample;
   if (!upload && !sampleSizes[sample]) throw new Error('Unknown sample. Choose bracket, manifold, or mold.');
   const filename = upload?.name || sample + '.step';
   const bytes = upload ? Buffer.from(await upload.arrayBuffer()) :
@@ -59,11 +61,18 @@ async function makeJob(id, data) {
     {id:'setup-1',name:'Top (vise)',side:'top',time:0,ops:Array.from({length:9},(_,i) => makeOp(i+1))},
     {id:'setup-2',name:'Bottom (vise)',side:'bottom',time:0,ops:[makeOp(10)]},
   ];
-  return {
+  const record = {
     job:{jobId:id,rev:1,file,settings,fixtures:{vise:{gripDepth:6,jawWidth:150,axis:'X'},items:[]},setups,readiness:{state:'working',blockers:[],notes:[]}},
     clients:new Set(),undo:[],redo:[],programs:new Map(),postSerial:0,phases:[],accepted:new Set(),sample,
     verification:{rev:1,current:false,problems:[]}, serial:10,
   };
+  if (saved) {
+    if (saved.file.sha256 !== file.sha256) throw new Error('STEP hash differs from saved job.');
+    Object.assign(record.job,{settings:saved.settings,fixtures:saved.fixtures,setups:saved.setups});
+    record.accepted = new Set(saved.accepted || []);
+    record.serial = Math.max(record.serial,...ops(record.job).map(({id}) => Number(id.split('-').at(-1)) || 0));
+  }
+  return record;
 }
 
 const emit = (record, event) => {
@@ -134,8 +143,21 @@ function samplesFor(job, active = ops(job)) {
   for (const op of active.filter((item) => item.enabled && item.status !== 'noTool')) {
     const out = [];
     const {n,kind} = op;
-    const add = (from,to,kind) => out.push([from,to,kind]);
-    if (kind === 'facing' || kind === 'flatFinish') {
+    const add = (from,to,kind,arc) => out.push([from,to,kind,arc]);
+    if (job.file.name === 'manifold.step' && n === 2 && kind === 'adaptive') {
+      const start = [-40,-30,-3], end = [40,-30,-3];
+      add(start,end,'cut');
+      add(end,[40,-26,-3],'cut',{center:[40,-28,-3],normal:[0,0,1],sweep:Math.PI});
+      let previous = out.at(-1)[1];
+      for (let row = 0; row < 50; row++) {
+        for (let column = 1; column <= 300; column++) {
+          const t = column/300;
+          const next = [(row%2 ? 1 : -1)*(80*t-40), -26+row*1.1, -3-row*.06-t*.05];
+          add(previous,next,'cut');
+          previous = next;
+        }
+      }
+    } else if (kind === 'facing' || kind === 'flatFinish') {
       for (let i=0;i<12;i++) {
         const y = -height/2 + (i+.5)*height/12;
         const a = [i%2 ? width/2 : -width/2,y,-2*(n===10 ? depth/2 : 1)];
@@ -166,8 +188,11 @@ function samplesFor(job, active = ops(job)) {
       origin.y === 'min' ? height/2 : origin.y === 'max' ? -height/2 : 0,
       origin.z === 'bottom' ? depth+job.settings.stock.top : origin.z === 'partTop' ? job.settings.stock.top : 0,
     ];
-    rows.push({op, moves:out.map(([from,xyz,kind]) => ({
+    rows.push({op, moves:out.map(([from,xyz,kind,arc]) => ({
       from:from.map((v,i) => v+offset[i]),xyz:xyz.map((v,i) => v+offset[i]),kind,line:line++,
+      feed:kind === 'rapid' ? null : (arc ? 120 : kind === 'plunge' ? op.params.plunge?.value ?? 180 :
+        job.file.name === 'manifold.step' && n === 2 ? 600 : op.params.feed.value),
+      arc:arc && {...arc,center:arc.center.map((v,i) => v+offset[i])},
     }))});
     line++;
   }
@@ -198,10 +223,11 @@ function recalculate(record, delay = 150) {
       problems.push({moveIndex,line:move?.line,xyz:move?.xyz || [0,0,0],...recordInput,accepted:record.accepted.has(recordInput.id)});
     }
     function group(severity, ids) {
-      problemGroups.push({id:ids[0],severity,locations:ids.map((id) => {
-        const {xyz,line,moveIndex,attemptedMoveIndex,op,nearestFeature,nearestOp} = problems.find((problem) => problem.id === id);
-        return {problem:id,xyz,line,moveIndex,attemptedMoveIndex,op,nearestFeature,nearestOp};
-      })});
+      const members = ids.map((id) => problems.find((problem) => problem.id === id));
+      const locations = members.map(({id,xyz,line,moveIndex,attemptedMoveIndex,op,nearestFeature,nearestOp,depth,accepted,fix,detail}) =>
+        ({problem:id,xyz,line,moveIndex,attemptedMoveIndex,op:op ?? null,nearestFeature:nearestFeature ?? null,
+          nearestOp:nearestOp ?? null,depth,accepted,fix:fix ?? null,detail:detail ?? null}));
+      problemGroups.push({id:ids[0],kind:members[0].kind,severity,count:members.length,locations});
     }
     for (const op of ops(job).filter((entry) => entry.enabled)) {
       if (op.params.feed.valid === false) blockers.push({kind:'fix',text:`Op ${op.n} Feed: ${op.params.feed.message}`,target:{op:op.id,field:'feed'}});
@@ -276,19 +302,25 @@ function postJob(record, input) {
   if (!post) throw new Error('Unknown postprocessor.');
   const options = input.options || {};
   const files = [], sections = [];
-  const split = input.split === 'single' ? [{ops:ops(job)}] : job.setups;
+  const toolNumbers = new Set();
+  const single = input.split === 'single';
+  const split = single ? [{ops:ops(job)}] : job.setups;
   const programId = ++record.postSerial;
-  const base = String(input.fileName || 'program').replace(/\.[a-z]+$/i,'').replace(/[^a-z0-9_-]/gi,'_');
+  const base = String(input.fileName || job.file.name).replace(/\.[a-z]+$/i,'').replace(/[^a-z0-9_-]/gi,'-');
+  const firstNumber = Number(String(input.programNumber || 'O1001').replace(/^o/i,''));
   function formatted(value) { return Number(value.toFixed(3)); }
   for (const [i,setup] of split.entries()) {
-    const name = base + (split.length > 1 ? '_setup'+(i+1) : '') + post.ext;
+    const name = base + (single ? '' : '-setup'+(i+1)) + post.ext;
+    const program = `O${firstNumber+i}`;
     const coolant = {flood:'M8',mist:'M7',air:'M7',off:'M9'}[job.settings.coolantStatus.value];
-    const lines = ['%',input.programNumber || 'O1001','(Chipwise canned UI fixture; not for machining)','G21 G17 G90 G94','G40 G49 G80',job.settings.wcs,coolant];
+    const lines = ['%',`(Program ${program})`,'(Chipwise canned UI fixture; not for machining)','G21 G17 G90 G94','G40 G49 G80',job.settings.wcs,coolant];
     for (const {op,moves} of samplesFor(job,setup.ops)) {
       const startLine = lines.length + 1;
       if (options.comments) lines.push(`(OP ${op.n} ${op.name} — ${op.toolId})`);
       if (options.g28) lines.push('G28 G91 Z0','G90');
       lines.push(`${op.toolId} M6`,`S${op.params.rpm.value} M3`);
+      const number = Number(op.toolId?.match(/^T(\d+)$/)?.[1]);
+      if (Number.isInteger(number)) toolNumbers.add(number);
       for (const {xyz,kind} of moves) {
         const [x,y,z] = xyz.map(formatted);
         lines.push(`${kind === 'rapid' ? 'G0' : 'G1'} X${x} Y${y} Z${z}${kind === 'rapid' ? '' : ' F'+op.params.feed.value}`);
@@ -299,7 +331,7 @@ function postJob(record, input) {
     const text = lines.map((line,index) => options.lineNumbers && line !== '%' ? `N${(index+1)*10} ${line}` : line).join('\n')+'\n';
     const url = `/api/jobs/${job.jobId}/programs/${programId}/${encodeURIComponent(name)}`;
     record.programs.set(url,text);
-    files.push({name,lines:lines.length,url});
+    files.push({name,program,setup:setup.id || '',lines:lines.length,url});
   }
   const eligible = record.verification.current && job.readiness.state === 'ready';
   const checks = [
@@ -308,7 +340,10 @@ function postJob(record, input) {
     {id:'resim',status:eligible ? 'pass' : 'fail',text:eligible ? 'Posted code re-simulated: matches toolpaths (canned).' : 'Posted code cannot be approved.'},
     ...job.readiness.notes.map((notes,i) => ({id:'note-'+i,status:'note',text:notes.text,ack:false})),
   ];
-  return {rev:job.rev,files,sections,checks,export:{eligible,blockedReasons:job.readiness.blockers.map((b) => b.text),limitations:[]}};
+  const numbers = [...toolNumbers].sort((a,b) => a-b);
+  const programTools = numbers.map((number) => ({number,description:tools.find((tool) => tool.number === number)?.description}));
+  return {rev:job.rev,files,sections,checks,toolNumbers:numbers,programTools,
+    export:{eligible,blockedReasons:job.readiness.blockers.map((b) => b.text),limitations:[]}};
 }
 
 export function mockServer() {
@@ -348,11 +383,11 @@ export function mockServer() {
         const record = await makeJob(id,await body(req));
         jobs.set(id,record);
         send(res,{jobId:id,rev:1,progress:`/api/jobs/${id}/events`},202);
-        ['reading','features','planning','feeds','verifying'].forEach((phase,index) => setTimeout(() => {
-          record.phases.push({type:'phase',phase,pct:100});
+        ['reading','features','planning','feeds'].forEach((phase,index) => setTimeout(() => {
+          record.phases.push({type:'phase',rev:1,phase,pct:100});
           emit(record,record.phases.at(-1));
-          if (phase === 'verifying') recalculate(record,120);
         },42*(index+1)));
+        setTimeout(() => recalculate(record,120),210);
         return;
       }
       const [, , id, resource, key, action] = route;
@@ -373,10 +408,20 @@ export function mockServer() {
       if (resource === 'features') return send(res,features);
       if (resource === 'toolpaths') {
         const selected = (location.searchParams.get('ops') || '').split(',');
-        const toolpaths = samplesFor(job).filter(({op}) => !selected[0] || selected.includes(String(op.n))).map(({op,moves}) => ({
-          id:op.id,segments:Buffer.from(new Float32Array(moves.flatMap(({from,xyz}) => [...from,...xyz])).buffer).toString('base64'),
-          kinds:moves.map(({kind}) => kind),lineMap:moves.map(({line}) => line),
-        }));
+        const toolpaths = samplesFor(job).filter(({op}) => !selected[0] || selected.includes(String(op.n))).map(({op,moves}) => {
+          const coordinates = [], kinds = [], lineMap = [], motions = [];
+          for (const move of moves) {
+            const segments = move.arc ? 8 : 1;
+            const curve = prepareMove(move,move.feed || job.settings.machine.rapid);
+            for (let i = 0; i < segments; i++) {
+              coordinates.push(...positionAt(curve,i/segments),...positionAt(curve,(i+1)/segments));
+              kinds.push(move.kind);
+              lineMap.push(move.line);
+            }
+            motions.push({segments,feed:move.feed,tool:op.toolId,arc:move.arc});
+          }
+          return {id:op.id,segments:Buffer.from(new Float32Array(coordinates).buffer).toString('base64'),kinds,lineMap,motions};
+        });
         return send(res,{ops:toolpaths});
       }
       if (resource === 'summary.txt' || resource === 'setup-sheet.txt') return send(res,summary(record),200,'text/plain; charset=utf-8');
@@ -495,7 +540,14 @@ export function mockServer() {
           return send(res,{rev:changed(record)});
         }
         if (method === 'POST') { recalculate(record); return send(res,undefined,202,'text/plain'); }
-        return send(res,record.verification);
+        const {problems,problemGroups = []} = record.verification;
+        const summaries = new Map(problems.map((problem) => [problem.id,problem]));
+        for (const group of problemGroups) {
+          if (group.kind !== 'left' || group.count < 2) continue;
+          summaries.set(group.id,{...summaries.get(group.id),count:group.count,accepted:group.locations.every((location) => location.accepted)});
+          for (const {problem} of group.locations.slice(1)) summaries.delete(problem);
+        }
+        return send(res,{...record.verification,problems:[...summaries.values()]});
       }
       if (resource === 'sim' && key === 'frames') return send(res,{rev:job.rev,frames:[]});
       if (resource === 'post' && method === 'POST') return send(res,postJob(record,await body(req)));

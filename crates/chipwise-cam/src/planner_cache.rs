@@ -54,6 +54,9 @@ impl PrefixKey {
             let id = operation["id"].as_str().ok_or("operation has no ID")?;
             let parent = native.operation_id(id);
             hash_operation_policy(&mut op_hash, setup, parent)?;
+            if let Some(details) = evidence.calculated.get(id) {
+                hash_value(&mut op_hash, &details["precedingFacingTop"])?;
+            }
             // The exact scene can change without changing the planner's avoid areas.
             // Bind it to the operation that checks it so earlier work stays reusable.
             for fixture in fixtures::applicable(setup, parent) {
@@ -118,7 +121,7 @@ const SETUP_VARIANTS: usize = 3;
 pub struct Planner {
     part_sha: String,
     triangles: Option<Result<Vec<Triangle>, String>>,
-    geometry: Option<(Value, Value)>,
+    geometry: Option<(Value, Arc<Value>)>,
     setups: HashMap<String, VecDeque<SetupResult>>,
 }
 
@@ -137,14 +140,14 @@ impl Planner {
         &mut self,
         part: &Part,
         options: &plan::Options,
-    ) -> Result<Value, String> {
+    ) -> Result<Arc<Value>, String> {
         let key = json!(options);
         if let Some((prior_key, geometry)) = &self.geometry
             && *prior_key == key
         {
             return Ok(geometry.clone());
         }
-        let geometry = plan::plan(&part.analysis, Some(&part.mesh), options)?;
+        let geometry = Arc::new(plan::plan(&part.analysis, Some(&part.mesh), options)?);
         self.geometry = Some((key, geometry.clone()));
         Ok(geometry)
     }
@@ -208,6 +211,7 @@ impl Planner {
                             &values["passes"],
                             &values["spring_passes"],
                             &values["finishes_stock_top"],
+                            &values["unreachableBlendTransitions"],
                         ],
                     )?;
                 }
@@ -254,8 +258,12 @@ impl Planner {
                 adaptive_coverage: Default::default(),
                 simulation: execution::uncut(setup, surface)?,
                 clear_prefix: Vec::new(),
+                checkpoints: VecDeque::new(),
+                timeline: Arc::default(),
                 #[cfg(test)]
                 replayed: 0,
+                #[cfg(test)]
+                restored: 0,
             }
         };
         let result = Arc::new(result);
@@ -358,7 +366,7 @@ mod tests {
     use crate::{Operation, analyse_step, simulate};
 
     #[test]
-    fn last_operation_edit_replays_the_checked_prefix() {
+    fn last_operation_edit_reuses_verified_stock() {
         let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
         let mut planner = Planner::default();
         let mut job = Job::default();
@@ -377,6 +385,7 @@ mod tests {
         let changed = planner.plan_preview(&part, edit.clone()).unwrap();
         let new_top = &changed.simulations[0];
         assert_eq!(new_top.replayed, top.clear_prefix.len() - 1);
+        assert_eq!(new_top.restored, new_top.replayed);
 
         let fresh = Planner::default().plan_preview(&part, edit).unwrap();
         assert_eq!(

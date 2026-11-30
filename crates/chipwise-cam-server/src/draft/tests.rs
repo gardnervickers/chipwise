@@ -44,6 +44,122 @@ fn stock_frame_keepout_stays_in_work_coordinates() {
 }
 
 #[test]
+fn new_workbench_setup_uses_stock_and_preserves_distinct_saved_offsets() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.setups.push(Setup::default());
+    draft
+        .edit("setup", None, &json!({"side":"bottom"}), None, &part)
+        .unwrap();
+    draft
+        .edit("setup", None, &json!({"side":"front"}), None, &part)
+        .unwrap();
+    draft.engine.setups[2].work_offset = "G56".into();
+    let native = draft.prepare(&part).unwrap();
+    let flip = &native.setups[1];
+    assert_eq!(flip.origin.reference, Reference::Stock);
+    let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &native.stock, flip).unwrap();
+    assert_eq!(
+        [frame.stock.min[0], frame.stock.min[1], frame.stock.max[2]],
+        [0.; 3]
+    );
+
+    // Saved workbench files may have a duplicate offset and an explicit part datum.
+    draft.engine.setups[1].work_offset = "G54".into();
+    draft.engine.setups[1].origin.reference = Reference::Part;
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(native.setups[0].work_offset, "G54");
+    assert!(native.setups[1].work_offset.is_empty());
+    assert_eq!(native.setups[1].origin.reference, Reference::Part);
+    assert_eq!(native.setups[2].work_offset, "G56");
+}
+
+#[test]
+fn workholding_picker_projects_native_modes_and_preserves_setup_overrides() {
+    use chipwise_cam::Workholding;
+
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let fresh = draft.prepare(&part).unwrap();
+    assert_eq!(fresh.workholding_setting(None), (Workholding::Vise, "auto"));
+
+    draft.engine.setups.push(Setup {
+        fixture: Some(SetupFixture::Vise),
+        ..Setup::default()
+    });
+    draft.setup_fixtures.insert("top".into(), "vise".into());
+    draft
+        .edit(
+            "setup",
+            None,
+            &json!({"side":"bottom","fixture":"clamps"}),
+            None,
+            &part,
+        )
+        .unwrap();
+    draft
+        .edit("setup", None, &json!({"side":"front"}), None, &part)
+        .unwrap();
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({"workholding":"plate"}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_eq!(draft.engine.workholding, Some(Workholding::Plate));
+    let mut restored: Draft = serde_json::from_value(serde_json::to_value(draft).unwrap()).unwrap();
+    let native = restored.prepare(&part).unwrap();
+    assert!(native.default_setup_fixture.is_none());
+    assert_eq!(
+        native.workholding_setting(Some(&native.setups[0])),
+        (Workholding::Plate, "job")
+    );
+    assert_eq!(
+        native.workholding_setting(Some(&native.setups[1])),
+        (Workholding::Clamps, "setup")
+    );
+    assert_eq!(
+        native.workholding_setting(Some(&native.setups[2])),
+        (Workholding::Plate, "job")
+    );
+
+    restored.engine.setups[0].fixture = Some(SetupFixture::Vise);
+    let native = restored.prepare(&part).unwrap();
+    assert_eq!(
+        native.workholding_setting(Some(&native.setups[0])),
+        (Workholding::Vise, "setup")
+    );
+}
+
+#[test]
+fn legacy_workholding_stays_migrated_after_planning() {
+    use chipwise_cam::Workholding;
+
+    let part =
+        chipwise_cam::analyse_step(include_bytes!("../../../../cam/samples/bracket.step")).unwrap();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.settings["workholding"] = json!("plate");
+    draft.engine.setups.push(Setup {
+        fixture: Some(SetupFixture::Vise),
+        ..Setup::default()
+    });
+    draft.setup_fixtures.insert("top".into(), "vise".into());
+
+    let prepared = draft.prepare(&part).unwrap();
+    let planned = crate::plan_for_part(&part, "bracket.step", prepared).unwrap();
+    draft.reconcile(&planned);
+    let restored: Draft = serde_json::from_value(serde_json::to_value(draft).unwrap()).unwrap();
+    let prepared = restored.prepare(&part).unwrap();
+    assert_eq!(
+        prepared.workholding_setting(Some(&prepared.setups[0])),
+        (Workholding::Plate, "job")
+    );
+}
+
+#[test]
 fn invalid_overrides_are_preserved_without_reaching_native_cutting() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);

@@ -5,6 +5,9 @@ mod lex;
 #[cfg(test)]
 mod tests;
 
+pub use crate::geometry::MIN_ARC_RADIUS_MM;
+pub use cycle::PECK_BACKOFF_MM;
+
 use crate::contract::*;
 use crate::geometry::{ArcPath, plane_axes};
 use lex::*;
@@ -217,6 +220,15 @@ impl<'a> Interpreter<'a> {
     fn execute(&mut self, block: &Block, line: usize) -> Result<(), Problem> {
         let motion = self.motion_for(block)?;
         Self::validate_words(block, motion)?;
+        if self.machine.tool_change_retract_lines.contains(&line)
+            && (block.g(NONMODAL) != Some(280)
+                || block.g(DISTANCE) != Some(910)
+                || block.axes() != [None, None, Some(0.)])
+        {
+            return Err(Problem::invalid(
+                "Expected an incremental Z-only G28 tool-change retract",
+            ));
+        }
         let before_segment = self.report.segments.len();
         let before_event = self.report.events.len();
         let start = self.xyz;
@@ -308,7 +320,9 @@ impl<'a> Interpreter<'a> {
         if let Some(mode) = block.g(RETRACT) {
             self.retract_to_initial = mode == 980;
         }
-        if let Some(code @ (280 | 300)) = block.g(NONMODAL) {
+        if let Some(code @ (280 | 300)) = block.g(NONMODAL)
+            && !self.machine.tool_change_retract_lines.contains(&line)
+        {
             self.home(block, code, line)?;
         }
         if let Some(motion) = motion {

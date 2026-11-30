@@ -1,3 +1,5 @@
+mod common;
+
 use camlib::motion::{Curve, Event, MoveKind};
 use chipwise_cam::{Job, Operation, Part, Planned, analyse_step, plan, simulate};
 use serde_json::{Value, json};
@@ -5,6 +7,7 @@ use std::{fs, path::PathBuf, process::Command, sync::OnceLock};
 use uuid::Uuid;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
+const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
 const MOLD: &[u8] = include_bytes!("../../../cam/samples/mold.step");
 const CAROUSEL: [&str; 5] = ["em10", "em6-2fl", "bm3", "drill5", "spot1"];
 
@@ -136,6 +139,43 @@ fn check_posted(planned: &Planned, part: &str, challenge: &str) -> String {
 }
 
 #[test]
+fn default_roughing_models_deflection_with_a_long_cutter() {
+    let library = chipwise_cam::cutting::default_library();
+    let mut tool = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == "em6")
+        .unwrap()
+        .clone();
+    let roughing = json!({"kind":"roughing","top_z_mm":0,"floor_z_mm":-18,
+        "clearing":{"kind":"raster","stepover_mm":3}});
+    let calculate = |tool: &Value| {
+        chipwise_cam::cutting::calculate("aluminum", "generic-mill", tool, &roughing).unwrap()
+    };
+    tool["stickout"] = json!(22.);
+    let short = calculate(&tool);
+    tool["stickout"] = json!(42.);
+    let long = calculate(&tool);
+    let hint = |field: &str| {
+        long["explanations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hint| {
+                hint["field"] == field
+                    && hint["source"] == "Chipwise peak-force and deflection model"
+            })
+            .unwrap()
+    };
+    assert!(hint("deflection_mm")["value"].as_f64().unwrap() > 0.);
+    let peak = hint("peak_force_n")["value"].as_f64().unwrap();
+    let limit = hint("max_peak_force_n")["value"].as_f64().unwrap();
+    assert!(peak <= limit * (1. + 1e-8), "{long}");
+    assert!(long["mrr_cm3_min"].as_f64().unwrap() < short["mrr_cm3_min"].as_f64().unwrap());
+}
+
+#[test]
 fn titanium_recalculates_cutting_data_and_shortens_the_assembly() {
     let job = configured(json!({"material":"titanium","coolant":"flood"}), |op| {
         op.kind == "facing" || (op.kind == "holes" && geometry(baseline(), op)["diameter"] == 4.2)
@@ -196,21 +236,241 @@ fn titanium_recalculates_cutting_data_and_shortens_the_assembly() {
     let stickout = facing.params["stickout"]["value"].as_f64().unwrap();
     assert!(code.contains(&format!(
         "(Cut {} - T{number} {rpm:.4} rpm - feed {feed:.4} mm/min)",
-        facing.id
+        facing.name
     )));
     assert!(code.contains(&format!(
         "(Cut {} - T{number} modeled chipload {chip:.5} mm/tooth)",
-        facing.id
+        facing.name
     )));
     assert!(
         code.lines()
             .any(|line| line.starts_with(&format!("(T{number} D"))
                 && line.ends_with(&format!(" - stickout {stickout} mm)")))
     );
-    assert!(code.lines().any(|line| line.contains(&drilling.id)
+    let drilling_label = drilling.name.replace(" × ", " ").replace('Ø', "D");
+    assert!(code.lines().any(|line| line.contains(&drilling_label)
         && line.contains("modeled chipload")
         && line.ends_with(" mm/rev)")));
     assert!(!code.contains("contour clears"));
+}
+
+#[test]
+fn titanium_finish_rates_depend_on_cutter_diameter() {
+    let part = analyse_step(MANIFOLD).unwrap();
+    let base = common::with_manifold_cutter(
+        serde_json::from_value(json!({
+            "workholding":"none","setups":[{"id":"top","side":"top"}],"coolant":"flood"
+        }))
+        .unwrap(),
+    );
+    let aluminum = plan(&part, base.clone()).unwrap();
+    let mut titanium = base;
+    titanium.material = "titanium".into();
+    let titanium = plan(&part, titanium).unwrap();
+    let library = chipwise_cam::cutting::default_library();
+    let mut finish = Vec::new();
+    let mut compared = 0;
+    for op in &titanium.job.operations {
+        let Some(previous) = aluminum
+            .job
+            .operations
+            .iter()
+            .find(|candidate| candidate.id == op.id)
+        else {
+            continue;
+        };
+        if op.status.as_deref() != Some("generated")
+            || previous.status.as_deref() != Some("generated")
+        {
+            continue;
+        }
+        let variants = |operation: &Operation| {
+            if operation.regions.is_empty() {
+                vec![(
+                    operation.id.clone(),
+                    operation.params.clone(),
+                    operation.readouts.clone(),
+                )]
+            } else {
+                operation
+                    .regions
+                    .iter()
+                    .filter(|region| region.status == "generated")
+                    .map(|region| {
+                        let params = json!({
+                            "rpm":region.params["spindle_rpm"],
+                            "feed":region.params["feed_mm_min"],
+                            "tool":{"value":region.tool},
+                        });
+                        (region.id.clone(), params, Value::Null)
+                    })
+                    .collect()
+            }
+        };
+        let before = variants(previous);
+        for (id, params, readouts) in variants(op) {
+            let old = &before.iter().find(|prior| prior.0 == id).unwrap().1;
+            for field in ["rpm", "feed"] {
+                assert!(params[field]["value"].is_number(), "{id}: {params}");
+                assert_ne!(params[field]["value"], old[field]["value"], "{id}: {field}");
+            }
+            assert!(
+                params["rpm"]["explanations"]
+                    .to_string()
+                    .contains("material Ti-6Al-4V"),
+                "{id}: {params}"
+            );
+            compared += 1;
+            if matches!(op.kind.as_str(), "flat_finish" | "wall_finish") {
+                let tool = library["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|tool| tool["id"] == params["tool"]["value"])
+                    .unwrap();
+                let diameter = tool["diameter"].as_f64().unwrap();
+                let speed = readouts["surfaceSpeed"].as_f64().unwrap_or_else(|| {
+                    diameter * std::f64::consts::PI * params["rpm"]["value"].as_f64().unwrap()
+                        / 1000.
+                });
+                assert!((35. ..=70.).contains(&speed), "{id}: {speed}");
+                finish.push((diameter, params["feed"]["value"].as_f64().unwrap()));
+            }
+        }
+    }
+    assert!(compared >= 5, "comparison covered {compared} operations");
+    assert!(
+        finish.iter().any(|(d, f)| finish
+            .iter()
+            .any(|(other_d, other_f)| d != other_d && (f - other_f).abs() > 1.)),
+        "{finish:?}"
+    );
+    check_posted(&titanium, "manifold", "material-ti");
+}
+
+#[test]
+fn titanium_m8_at_spindle_minimum_posts_pitch_feed() {
+    let part = analyse_step(MANIFOLD).unwrap();
+    let job: Job = serde_json::from_value(json!({
+        "workholding":"none", "setups":[{"id":"top","side":"top"}],
+        "material":"titanium", "coolant":"flood", "machine_overrides":{"rpmMin":300}
+    }))
+    .unwrap();
+    let preview = chipwise_cam::Planner::default().plan_preview(&part, job).unwrap();
+    let thread_features = geometry(&preview, operation(&preview, "tap"))["features"]
+        .as_array()
+        .unwrap();
+    let mut job = preview.job.clone();
+    for op in &mut job.operations {
+        op.enabled = op.kind == "facing" || matches!(op.kind.as_str(), "spot" | "holes" | "tap")
+            && geometry(&preview, op)["features"].as_array().is_some_and(|features|
+                features.iter().any(|feature| thread_features.contains(feature)));
+    }
+    let planned = plan(&part, job).unwrap();
+    let tap = operation(&planned, "tap");
+    assert_eq!(tap.status.as_deref(), Some("generated"), "{:?}", tap.reason);
+    assert_eq!(tap.params["rpm"]["value"], 300.);
+    assert_eq!(tap.params["pitch_mm"]["value"], 1.25);
+    assert_eq!(tap.params["feed"]["value"], 375.);
+    assert!(
+        tap.calculated.as_ref().unwrap()["notes"]
+            .to_string()
+            .contains("machine minimum sets 300 rpm")
+    );
+    let loaded = tap.readouts["torqueNm"].as_f64().unwrap();
+    let available = tap.readouts["availableTorqueNm"].as_f64().unwrap();
+    assert!(
+        (3. ..=available).contains(&loaded),
+        "{loaded} > {available}"
+    );
+    assert_eq!(
+        tap.params["thread_mill_alternative"]["value"]["tool"],
+        "tm6"
+    );
+    let code = check_posted(&planned, "manifold", "material-ti");
+    assert!(
+        code.lines()
+            .any(|line| line.starts_with("G84 ") && line.contains("F375"))
+    );
+    let tap = operation(baseline(), "tap");
+    assert!((500. ..=800.).contains(&tap.params["rpm"]["value"].as_f64().unwrap()));
+
+    let mut alternative = planned.job.clone();
+    let tap = alternative
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == "tap")
+        .unwrap();
+    tap.overrides.insert("tap_mode".into(), json!("threadMill"));
+    let milled = plan(&part, alternative).unwrap();
+    let converted = operation(&milled, "tap");
+    assert_eq!(
+        converted.status.as_deref(),
+        Some("generated"),
+        "{:?}",
+        converted.reason
+    );
+    assert_eq!(converted.params["tool"]["value"], "tm6");
+    assert_eq!(converted.params["tap_mode"]["source"], "override");
+    let code = check_posted(&milled, "manifold", "material-ti");
+    assert!(!code.lines().any(|line| line.starts_with("G84 ")));
+}
+
+#[test]
+fn stickout_cap_and_override_reach_the_posted_assembly() {
+    let job = configured(
+        json!({"workholding":"none", "tools":{"maxStickout":24.,"shortestStickout":false}}),
+        |op| op.kind == "facing",
+    );
+    let mut job = job;
+    let facing = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == "facing")
+        .unwrap();
+    facing.overrides.insert("tool".into(), json!("em6"));
+    let capped = plan(bracket(), job.clone()).unwrap();
+    assert_eq!(
+        capped.plan["job_settings"]["maxStickout"],
+        json!({"value":24.,"source":"job"})
+    );
+    assert_eq!(
+        operation(&capped, "facing").params["stickout"]["value"],
+        24.
+    );
+    assert_eq!(
+        operation(&capped, "facing").params["stickout"]["source"],
+        "job"
+    );
+    let facing = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == "facing")
+        .unwrap();
+    facing.overrides.insert("stickout_mm".into(), json!(23.));
+    let overridden = plan(bracket(), job.clone()).unwrap();
+    let facing = operation(&overridden, "facing");
+    assert_eq!(facing.params["stickout"]["value"], 23.);
+    assert_eq!(facing.params["stickout"]["source"], "override");
+    let code = check_posted(&overridden, "bracket", "material-ti");
+    assert!(
+        code.lines()
+            .any(|line| line.starts_with("(T4 D6") && line.ends_with("stickout 23 mm)"))
+    );
+    let facing = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == "facing")
+        .unwrap();
+    facing.overrides.insert("stickout_mm".into(), json!(25.));
+    let refused = plan(bracket(), job).unwrap();
+    assert!(
+        operation(&refused, "facing")
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("at most 24.000 mm")
+    );
 }
 
 #[test]
@@ -267,6 +527,151 @@ fn delrin_posts_no_dwell_g81_drilling() {
             .lines()
             .any(|line| line.starts_with("G4 ") || line.contains("G82 "))
     );
+}
+
+#[test]
+fn short_roughing_tool_cuts_to_reach_and_reports_deeper_stock() {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let job: Job = serde_json::from_value(json!({
+        "tools":{"restrict":true,"allowed":["em2"]}
+    }))
+    .unwrap();
+    let planned = plan(&part, job).unwrap();
+    let rough = operation(&planned, "roughing");
+    assert_eq!(
+        rough.status.as_deref(),
+        Some("generated"),
+        "{:?}",
+        rough.reason
+    );
+    let floor = rough.params["floor_z_mm"]["value"].as_f64().unwrap();
+    let faced_top = rough.calculated.as_ref().unwrap()["precedingFacingTop"]
+        .as_f64()
+        .unwrap();
+    assert!((faced_top + 0.8).abs() < 1e-6);
+    assert!((floor - (faced_top - 6. + 0.01)).abs() < 1e-6);
+    let deepest = planned
+        .programs
+        .iter()
+        .flat_map(|setup| &setup.motions)
+        .filter(|motion| motion.operation == rough.id && motion.kind == MoveKind::Cut)
+        .flat_map(|motion| [motion.curve.start()[2], motion.curve.end()[2]])
+        .reduce(f64::min)
+        .expect("roughing cut to a reachable depth");
+    assert!((floor..floor + 0.4).contains(&deepest));
+    assert!(
+        simulate(&planned)["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["op"] == rough.id
+                    && finding["kind"] == "left"
+                    && finding["severity"] == "warning"
+                    && finding["fix"]["patch"]["kind"] == "roughing"
+            })
+    );
+}
+
+#[test]
+fn mold_restricted_carousel_exports_reachable_roughing_and_finishing() {
+    let mold = analyse_step(MOLD).unwrap();
+    let job: Job = serde_json::from_value(json!({
+        "tools":{"restrict":true,"allowed":CAROUSEL}
+    }))
+    .unwrap();
+    for fixture in [None, Some(chipwise_cam::SetupFixture::Vise)] {
+        let mut job = job.clone();
+        job.default_setup_fixture = fixture;
+        assert_restricted_mold(plan(&mold, job).unwrap());
+    }
+}
+
+fn assert_restricted_mold(planned: Planned) {
+    let rough = operation(&planned, "roughing");
+    let floor = rough.params["floor_z_mm"]["value"].as_f64().unwrap();
+    assert!((-13.2..=-13.).contains(&floor), "roughing floor Z={floor}");
+    for kind in ["roughing", "parallel_finish"] {
+        assert!(
+            planned.job.operations.iter().any(|op| op.kind == kind
+                && planned
+                    .programs
+                    .iter()
+                    .flat_map(|setup| &setup.motions)
+                    .any(|m| { m.operation == op.id && m.kind == camlib::motion::MoveKind::Cut })),
+            "{kind} did not cut. Outcomes: {:?}",
+            planned.operation_outcomes
+        );
+    }
+    let finish = operation(&planned, "parallel_finish");
+    let calculated = finish.calculated.as_ref().unwrap();
+    assert_eq!(calculated["tool"], "bm3");
+    let faced_top = calculated["precedingFacingTop"].as_f64().unwrap();
+    let reach_floor = faced_top - 10.;
+    let deepest_finish = planned
+        .programs
+        .iter()
+        .flat_map(|setup| &setup.motions)
+        .filter(|m| m.operation == finish.id && m.kind == MoveKind::Cut)
+        .map(|m| m.curve.start()[2].min(m.curve.end()[2]))
+        .reduce(f64::min)
+        .unwrap();
+    assert!(
+        (reach_floor..reach_floor + 0.15).contains(&deepest_finish),
+        "checked finishing depth Z{deepest_finish} from faced top Z{faced_top}"
+    );
+    let simulation = chipwise_cam::simulate(&planned);
+    assert!(
+        planned.export.eligible,
+        "{:?}\n{:?}",
+        planned.export.blocking_reasons,
+        simulation["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|problem| problem["severity"] == "error")
+            .filter_map(|problem| problem["message"].as_str())
+            .take(12)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        simulation["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["kind"] == "left"
+                && problem["severity"] == "warning"
+                && problem["fix"]["label"] == "Add op")
+    );
+    let unexplained: Vec<_> = simulation["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| {
+            problem["kind"] == "left"
+                && (problem["severity"] != "warning"
+                    || !(problem["fix"]["patch"]["kind"].is_string()
+                        || problem["regionDescription"].as_str().is_some_and(|text| {
+                            text.starts_with("Inside floor blend")
+                                && text.contains("or smaller that reaches Z")
+                        })
+                        || (problem["blocksPost"] == true
+                            && problem["stockReview"].is_string()
+                            && problem["message"]
+                                .as_str()
+                                .is_some_and(|text| text.contains("Add a finishing or rest pass")))))
+        })
+        .filter_map(|problem| problem["message"].as_str())
+        .collect();
+    assert!(
+        unexplained.is_empty(),
+        "residual warnings without a repair, cutter requirement, or stock review: {:?}",
+        unexplained.iter().take(12).collect::<Vec<_>>()
+    );
+    check_posted(&planned, "mold", "tool-limit");
 }
 
 #[test]
@@ -390,10 +795,70 @@ fn low_hp_machine_limits_drive_post_and_operation_readouts() {
 }
 
 #[test]
+fn low_hp_mold_recomputes_load_at_effective_engagement() {
+    let mold = analyse_step(MOLD).unwrap();
+    let job: Job = serde_json::from_value(json!({
+        "machine_overrides":{"powerKw":0.8,"rpmMin":6000.,"rpmMax":24000.},
+        "prefs":{"maxEngagementPct":50.},
+        "workholding":"none",
+        "setups":[{"id":"top","side":"top"}]
+    }))
+    .unwrap();
+    let at_fifty = plan(&mold, job).unwrap();
+    check_posted(&at_fifty, "mold", "low-hp");
+    let rough = operation(&at_fifty, "roughing");
+    let profile = operation(&at_fifty, "outside_profile");
+    for op in [rough, profile] {
+        assert!(op.readouts["powerKw"].as_f64().is_some(), "{}", op.readouts);
+    }
+    assert!(at_fifty.job.operations.iter().filter(|op| op.enabled).any(|op| {
+        op.calculated.as_ref().is_some_and(|calculated| {
+            calculated["explanations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|hint| {
+                    hint["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("limited by machine power"))
+                })
+        })
+    }));
+
+    let mut edited = at_fifty.job.clone();
+    edited
+        .operations
+        .iter_mut()
+        .find(|op| op.id == rough.id)
+        .unwrap()
+        .overrides
+        .extend([
+            ("max_engagement_pct".into(), json!(40.)),
+            ("feed_mm_min".into(), rough.params["feed"]["value"].clone()),
+        ]);
+    let at_forty = plan(&mold, edited).unwrap();
+    check_posted(&at_forty, "mold", "low-hp");
+    let lighter = operation(&at_forty, "roughing");
+    assert_eq!(lighter.params["feed"]["value"], rough.params["feed"]["value"]);
+    assert!(lighter.readouts["mrr"].as_f64().unwrap() < rough.readouts["mrr"].as_f64().unwrap());
+    assert!(lighter.readouts["powerKw"].as_f64().unwrap() < rough.readouts["powerKw"].as_f64().unwrap());
+    for planned in [&at_fifty, &at_forty] {
+        for op in planned.job.operations.iter().filter(|op| op.enabled) {
+            for key in ["powerKw", "peakPowerKw"] {
+                if let Some(power) = op.readouts[key].as_f64() {
+                    assert!(power <= 0.68 + 1e-7, "{}: {}", op.name, op.readouts);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn oversized_stock_changes_the_cut_depth_and_clearing_area() {
     let mold = analyse_step(MOLD).unwrap();
     let job = serde_json::from_value(json!({
         "stock":{"mode":"offset","sides":5.,"top":3.,"bottom":1.},
+        "workholding":"none",
         "setups":[{"id":"top","side":"top"}]
     }))
     .unwrap();
@@ -429,12 +894,14 @@ fn oversized_stock_changes_the_cut_depth_and_clearing_area() {
                 && (motion.curve.end()[2] - top).abs() < 1e-6)
     );
     let code = check_posted(&planned, "mold", "oversize-stock");
-    let stock_header = code
-        .find("(Facing removes 3 mm top; contour clears 5 mm sides)")
-        .unwrap();
-    assert!(stock_header < code.find("\nG21\n").unwrap());
     let contour = operation(&planned, "outside_profile");
     let floor = contour.params["depth_z_mm"]["value"].as_f64().unwrap();
+    let setup = &planned.plan["setups"][0];
+    let part_bottom = setup["part_bounds"]["min"][2].as_f64().unwrap();
+    let blank_bottom = setup["stock"]["min"][2].as_f64().unwrap();
+    assert!((floor - part_bottom).abs() < 1e-6);
+    assert!((floor - blank_bottom - 1.).abs() < 1e-6);
+    assert!(code.contains(&format!("(Cut {} ", contour.name)));
     assert!(
         planned
             .programs
@@ -496,4 +963,6 @@ fn g55_uses_the_stock_corner_and_top_in_the_work_frame() {
     let code = check_posted(&planned, "bracket", "wcs-g55");
     assert!(code.contains("\nG55\n"));
     assert!(!code.contains("\nG54\n"));
+    assert!(code.contains("\nG64 P0.01 Q0.01\n"));
+    assert!(!code.contains("G61.1"));
 }

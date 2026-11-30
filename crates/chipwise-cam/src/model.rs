@@ -296,6 +296,10 @@ impl Origin {
 pub struct Setup {
     pub id: String,
     pub side: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixture: Option<SetupFixture>,
+    /// Empty until the planner assigns this setup an available work offset.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub work_offset: String,
     pub origin: Origin,
     pub secondary_roughing: bool,
@@ -306,9 +310,51 @@ impl Default for Setup {
         Self {
             id: "top".into(),
             side: "top".into(),
-            work_offset: "G54".into(),
+            fixture: None,
+            work_offset: String::new(),
             origin: Origin::default(),
             secondary_roughing: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupFixture {
+    Vise,
+    Clamp,
+    Plate,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Workholding {
+    None,
+    #[default]
+    Vise,
+    Clamps,
+    Plate,
+}
+
+impl From<SetupFixture> for Workholding {
+    fn from(fixture: SetupFixture) -> Self {
+        match fixture {
+            SetupFixture::None => Self::None,
+            SetupFixture::Vise => Self::Vise,
+            SetupFixture::Clamp => Self::Clamps,
+            SetupFixture::Plate => Self::Plate,
+        }
+    }
+}
+
+impl From<Workholding> for SetupFixture {
+    fn from(workholding: Workholding) -> Self {
+        match workholding {
+            Workholding::None => Self::None,
+            Workholding::Vise => Self::Vise,
+            Workholding::Clamps => Self::Clamp,
+            Workholding::Plate => Self::Plate,
         }
     }
 }
@@ -349,6 +395,9 @@ pub struct Operation {
     pub name: String,
     pub enabled: bool,
     pub order: Option<u32>,
+    /// Sequence after dependency-preserving tool grouping within this setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_order: Option<u32>,
     pub overrides: Map<String, Value>,
     /// Requested sampled peak cutting-force ceiling for this roughing operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,6 +416,9 @@ pub struct Operation {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<OperationRegion>,
+    /// Cutters in order of first use by this operation's checked motions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -382,6 +434,7 @@ impl Default for Operation {
             name: String::new(),
             enabled: true,
             order: None,
+            planned_order: None,
             overrides: Map::new(),
             max_cutting_force_n: None,
             targets: None,
@@ -391,6 +444,7 @@ impl Default for Operation {
             status: None,
             reason: None,
             regions: Vec::new(),
+            tool_ids: Vec::new(),
             geometry: None,
             geometry_frame: None,
         }
@@ -413,6 +467,10 @@ pub struct OperationRegion {
     pub feed_mm_min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plunge_mm_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calculation_notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restricted_chamfer_edges: Vec<String>,
     pub params: Map<String, Value>,
 }
 
@@ -445,6 +503,10 @@ pub struct Job {
     pub post_options: PostOptions,
     pub stock: Stock,
     pub setups: Vec<Setup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workholding: Option<Workholding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_setup_fixture: Option<SetupFixture>,
     pub fixtures: Fixtures,
     pub tool_library: ToolLibrary,
     pub operations: Vec<Operation>,
@@ -475,6 +537,8 @@ impl Default for Job {
             post_options: PostOptions::default(),
             stock: Stock::default(),
             setups: Vec::new(),
+            workholding: None,
+            default_setup_fixture: None,
             fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),
@@ -490,8 +554,31 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Job {
+    pub fn effective_workholding(&self, setup: Option<&Setup>) -> Workholding {
+        self.workholding_setting(setup).0
+    }
+
+    /// Resolve the selected workholding and identify where the choice came from.
+    pub fn workholding_setting(&self, setup: Option<&Setup>) -> (Workholding, &'static str) {
+        if let Some(fixture) = setup.and_then(|setup| setup.fixture) {
+            (fixture.into(), "setup")
+        } else if let Some(workholding) = self.workholding {
+            (workholding, "job")
+        } else if let Some(fixture) = self.default_setup_fixture {
+            (fixture.into(), "job")
+        } else if let Some(workholding) = self.fixtures.authored_workholding() {
+            (workholding, "job")
+        } else {
+            (Workholding::default(), "auto")
+        }
+    }
+
     pub(crate) fn rigid_tapping(&self) -> bool {
-        self.machine_overrides.rigid_tap.unwrap_or(self.rigid_tap)
+        self.machine_overrides.rigid_tap.unwrap_or_else(|| {
+            self.rigid_tap
+                || crate::catalogs::machine_profile(&self.machine)
+                    .is_ok_and(|machine| machine.rigid_tapping)
+        })
     }
 
     pub(crate) fn validate(&self, sha256: &str) -> Result<(), String> {
@@ -541,7 +628,9 @@ impl Job {
                     setup.id
                 ));
             }
-            setup.offset_number()?;
+            if !setup.work_offset.is_empty() {
+                setup.offset_number()?;
+            }
             setup.origin.validate()?;
         }
         Ok(())

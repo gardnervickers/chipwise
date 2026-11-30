@@ -2,6 +2,10 @@
 use crate::{Operation, OperationRegion};
 use serde_json::{Value, json};
 
+pub(crate) fn tap_designation(major: f64, pitch: f64) -> String {
+    format!("M{major}x{pitch}")
+}
+
 pub(crate) fn name(kind: &str, geometry: &Value) -> String {
     let z = |label: &str, value: &Value| {
         value
@@ -19,7 +23,11 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
         "facing" => "Face stock".into(),
         "roughing" => "Rough stock".into(),
         "flat_finish" => z(
-            if geometry["top_face"] == true {
+            if geometry["floor_rest_tool"].is_string() {
+                "Finish floor rest"
+            } else if geometry["sharp_pocket"].is_object() {
+                "Finish open pocket floor"
+            } else if geometry["top_face"] == true {
                 "Finish top face"
             } else {
                 "Finish floor"
@@ -40,6 +48,8 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
         "parallel_finish" if geometry["slope_to_deg"].is_number() => {
             "Parallel finish — shallow surfaces".into()
         }
+        "parallel_finish" if geometry["cross_finish"] == true => "Cross finish surface".into(),
+        "parallel_finish" if geometry["ball_rest"] == true => "Rest finish shallow contours".into(),
         "parallel_finish" => "Parallel surface finish".into(),
         "waterline_finish" if geometry["slope_from_deg"].is_number() => {
             "Waterline finish — steep walls".into()
@@ -54,6 +64,12 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
         "spot" => "Spot drill holes".into(),
         "holes" => hole_group("Machine"),
         "counterbore" => hole_group("Counterbore"),
+        "tap" if count > 0 => match (geometry["major"].as_f64(), geometry["pitch"].as_f64()) {
+            (Some(major), Some(pitch)) => {
+                format!("Tap {} × {count}", tap_designation(major, pitch))
+            }
+            _ => "Tap holes".into(),
+        },
         "tap" | "thread" => {
             let label = if kind == "tap" { "Tap" } else { "Thread mill" };
             match (geometry["spec"].as_str(), count) {
@@ -87,6 +103,10 @@ pub(crate) fn name_operation(operation: &mut Operation, geometry: &Value) {
     if !operation.name.trim().is_empty()
         && (operation.targets.is_some() || operation.geometry.is_some())
     {
+        return;
+    }
+    if operation.kind == "tap" && operation.overrides.get("tap_mode") == Some(&json!("threadMill")) {
+        operation.name = name("thread", geometry);
         return;
     }
     let selected = match operation.kind.as_str() {
@@ -133,6 +153,21 @@ pub(crate) fn region(
     reason: Option<String>,
 ) -> OperationRegion {
     let effective = &values["effective"];
+    let mut params = values["params"].as_object().cloned().unwrap_or_default();
+    if let Some(stickout) = crate::settings::parameters(values, &serde_json::Map::new()).get("stickout") {
+        params.insert("stickout_mm".into(), stickout.clone());
+    }
+    if let Some(rpm) = params.get_mut("spindle_rpm") {
+        let hints: Vec<_> = values["explanations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|hint| hint["field"] == "rpm")
+            .collect();
+        if !hints.is_empty() {
+            rpm["explanations"] = json!(hints);
+        }
+    }
     OperationRegion {
         id,
         name: name(kind, geometry),
@@ -142,7 +177,21 @@ pub(crate) fn region(
         spindle_rpm: effective["spindle_rpm"].as_f64(),
         feed_mm_min: effective["feed_mm_min"].as_f64(),
         plunge_mm_min: effective["plunge_mm_min"].as_f64(),
-        params: values["params"].as_object().cloned().unwrap_or_default(),
+        calculation_notes: values["notes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        restricted_chamfer_edges: values["restrictedChamferEdges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        params,
     }
 }
 

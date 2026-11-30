@@ -127,12 +127,12 @@
     {
       "class": "note",
       "tag": "Note",
-      "text": "Material left at 32 locations, op 2 3D roughing."
+      "text": "stock remains above the part mesh target surface by 1.75 mm at X 0.1 Y 0.1 Z −40.2, near 3D roughing."
     },
     {
       "class": "note",
       "tag": "Note",
-      "text": "Material left at 32 locations, op 6 3D roughing."
+      "text": "stock remains above the part mesh target surface by 31.25 mm at X 0.1 Y 73.9 Z −31.3, near 3D roughing."
     }
   ],
   "setups": [

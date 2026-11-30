@@ -65,6 +65,16 @@ pub enum ToolChangePolicy {
     Preloaded,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathMode {
+    #[default]
+    Blend,
+    Exact,
+}
+
+pub(crate) const DEFAULT_BLEND_TOLERANCE_MM: f64 = 0.01;
+
 /// User-facing post settings; safe height and retract feed into planning.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -85,7 +95,17 @@ pub struct PostOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retract_mm: Option<f64>,
     pub tool_change_policy: ToolChangePolicy,
+    /// Retract Z to LinuxCNC's stored G28 position before each M6.
+    pub g28: bool,
     pub units: String,
+    #[serde(rename = "pathMode", alias = "path_mode")]
+    pub path_mode: PathMode,
+    /// LinuxCNC G64 P tolerance in mm, including for inch programs.
+    #[serde(rename = "blendTolerance", alias = "blend_tolerance")]
+    pub blend_tolerance: f64,
+    /// LinuxCNC G64 Q tolerance in mm. Zero disables the naive CAM detector.
+    #[serde(rename = "naiveCamTolerance", alias = "naive_cam_tolerance")]
+    pub naive_cam_tolerance: f64,
     pub line_numbers: bool,
     pub comments: bool,
     /// Tool records formatted by the caller for inert NC comments.
@@ -114,7 +134,11 @@ impl Default for PostOptions {
             safe_z_mm: None,
             retract_mm: None,
             tool_change_policy: ToolChangePolicy::Machine,
+            g28: true,
             units: "mm".into(),
+            path_mode: PathMode::Blend,
+            blend_tolerance: DEFAULT_BLEND_TOLERANCE_MM,
+            naive_cam_tolerance: DEFAULT_BLEND_TOLERANCE_MM,
             line_numbers: false,
             comments: true,
             tool_comments: BTreeMap::new(),
@@ -127,8 +151,14 @@ impl Default for PostOptions {
 
 impl PostOptions {
     pub fn validate(&self) -> Result<(), String> {
-        if self.units != "mm" {
-            return Err("post units must be mm".into());
+        if !matches!(self.units.as_str(), "mm" | "inch") {
+            return Err("post units must be mm or inch".into());
+        }
+        if !(0. < self.blend_tolerance && self.blend_tolerance <= 1e6) {
+            return Err("blendTolerance must be positive and at most 1000000 mm".into());
+        }
+        if !(0. ..=1e6).contains(&self.naive_cam_tolerance) {
+            return Err("naiveCamTolerance must be between 0 and 1000000 mm".into());
         }
         if self
             .safe_z_mm

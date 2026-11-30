@@ -23,8 +23,10 @@ fn facing() -> Program {
         initial_position_mm: start,
         machine: Machine::default(),
         force_limited: Default::default(),
+        force_stock_prefix: false,
         header_comments: Vec::new(),
         tool_comments: Default::default(),
+        operation_names: Default::default(),
         notes: Vec::new(),
         operations: vec![OperationRange {
             id: "face-top".into(),
@@ -62,7 +64,7 @@ fn registry_advertises_the_linuxcnc_post_and_its_options() {
     assert_eq!(post.file_extension(), "ngc");
     assert_eq!(
         post.options_schema()["properties"]["units"]["enum"],
-        json!(["mm"])
+        json!(["mm", "inch"])
     );
     assert_eq!(
         post.tapping_mode(&Machine::default()),
@@ -120,47 +122,227 @@ fn force_schedule_uses_exact_path_until_the_next_operation_or_footer() {
         },
     ];
     let processor = lookup("linuxcnc").unwrap();
-    let options = PostOptions {
-        comments: false,
-        ..PostOptions::default()
-    };
-    for (tagged, expected) in [
-        (vec![], ["G61.1", "G61.1", "G61.1"]),
-        (vec!["rough"], ["G61", "G61", "G61.1"]),
-        (vec!["finish"], ["G61.1", "G61.1", "G61"]),
-    ] {
-        program.force_limited = tagged.into_iter().map(str::to_owned).collect();
-        let posted = processor.post(&program, &options).unwrap();
-        let lines = posted.text.lines().collect::<Vec<_>>();
-        let modes: Vec<_> = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| matches!(**line, "G61" | "G61.1"))
-            .map(|(i, line)| (i + 1, *line))
-            .collect();
-        assert_eq!(modes.first().unwrap().1, "G61.1");
-        assert_eq!(modes.last().unwrap().1, "G61.1");
-        assert_eq!(
-            modes.len(),
-            if program.force_limited.is_empty() {
-                1
-            } else {
-                3
+    for (mode, normal) in [("exact", "G61.1"), ("blend", "G64")] {
+        let options = serde_json::from_value(json!({"comments":false,"pathMode":mode})).unwrap();
+        for (prefix, tagged, expected) in [
+            (false, vec![], [normal, normal, normal]),
+            (true, vec![], ["G61.1"; 3]),
+            (false, vec!["rough"], ["G61", "G61", normal]),
+            (false, vec!["finish"], ["G61.1", "G61.1", "G61"]),
+        ] {
+            program.force_stock_prefix = prefix;
+            program.force_limited = tagged.into_iter().map(str::to_owned).collect();
+            let posted = processor.post(&program, &options).unwrap();
+            let modes: Vec<_> = posted.text.lines().enumerate().filter_map(|(i,line)| {
+                let code = line.split_whitespace().next()?;
+                matches!(code, "G61" | "G61.1" | "G64").then_some((i+1, code))
+            }).collect();
+            assert_eq!(modes.last().unwrap().1, normal);
+            for (range, expected) in posted.motion_lines.iter().zip(expected) {
+                let (_, effective) = modes.iter().rfind(|(line,_)| *line <= range.first).unwrap();
+                assert_eq!(*effective, expected);
+                assert!(modes.iter().all(|(line, _)| *line < range.first || *line > range.last));
             }
-        );
-        for (range, expected) in posted.motion_lines.iter().zip(expected) {
-            let last_mode = modes
-                .iter()
-                .rfind(|(line, _)| *line <= range.first)
-                .unwrap()
-                .1;
-            assert_eq!(last_mode, expected);
+        }
+    }
+}
+
+#[test]
+fn linuxcnc_path_mode_accepts_bounded_blending_or_exact_stop() {
+    let post = lookup("linuxcnc").unwrap();
+    let options = serde_json::from_value(json!({
+        "pathMode": "blend", "blendTolerance": 0.005, "naiveCamTolerance": 0.0
+    }))
+    .unwrap();
+    let blended = post.post(&facing(), &options).unwrap();
+    assert!(blended.text.contains("\nG64 P0.005 Q0\n"));
+    assert!(!blended.text.contains("G61"));
+
+    let options = serde_json::from_value(json!({"pathMode": "exact"})).unwrap();
+    let exact = post.post(&facing(), &options).unwrap();
+    assert!(exact.text.contains("\nG61.1\n"));
+    assert!(!exact.text.contains("G64"));
+
+    let options = serde_json::from_value(json!({"blendTolerance": 0})).unwrap();
+    assert!(
+        post.post(&facing(), &options)
+            .unwrap_err()
+            .message
+            .contains("blendTolerance")
+    );
+}
+
+fn append_facing(program: &mut Program, id: &str, number: u32, rpm: f64, mode: Coolant) {
+    let Event::Motion { motion } = program.events.last().unwrap() else {
+        panic!("expected a motion before the next operation");
+    };
+    let start = motion.curve.end();
+    let mut motion_id = motion.id;
+    let tool = if number == 4 { "flat-6" } else { "flat-8" };
+    program.events.extend([
+        Event::Coolant { mode: Coolant::Off },
+        Event::Spindle {
+            rpm: 0.,
+            direction: SpindleDirection::Cw,
+        },
+        Event::WorkOffset { number: 1 },
+        Event::ToolChange {
+            tool: tool.into(),
+            number,
+            length_register: number,
+            position_after_mm: start,
+        },
+        Event::Spindle {
+            rpm,
+            direction: SpindleDirection::Cw,
+        },
+        Event::Coolant { mode },
+    ]);
+    let start_id = motion_id;
+    for event in facing().events.into_iter().skip(4) {
+        let Event::Motion { mut motion } = event else {
+            unreachable!();
+        };
+        motion_id += 1;
+        motion.id = motion_id;
+        motion.operation = id.into();
+        motion.tool = tool.into();
+        let Curve::Line { start: from, end } = &mut motion.curve else {
+            unreachable!();
+        };
+        from[0] += start[0];
+        end[0] += start[0];
+        program.events.push(Event::Motion { motion });
+    }
+    program.operations.push(OperationRange {
+        id: id.into(),
+        start: start_id,
+        end: motion_id,
+    });
+}
+
+#[test]
+fn consecutive_operations_keep_the_same_tool_running() {
+    let mut program = facing();
+    append_facing(&mut program, "face-next", 4, 16000., Coolant::Flood);
+    append_facing(&mut program, "face-final", 4, 14000., Coolant::Mist);
+    let posted = lookup("linuxcnc")
+        .unwrap()
+        .post(&program, &PostOptions::default())
+        .unwrap();
+    let lines: Vec<_> = posted.text.lines().collect();
+    let after_first = posted.motion_lines[2].last;
+    let after_second = posted.motion_lines[5].last;
+    assert_eq!(
+        &lines[after_first..posted.motion_lines[3].first - 1],
+        ["(OP 2)"]
+    );
+    assert_eq!(
+        &lines[after_second..posted.motion_lines[6].first - 1],
+        ["S14000", "M9", "M7", "(OP 3)"]
+    );
+    assert_eq!(posted.tool_changes.len(), 1);
+    assert_eq!(posted.checks.verified_segments, 9);
+
+    // An operator stop between the shutdown and startup must retain both.
+    program.events.insert(9, Event::Stop { optional: false });
+    let interrupted = lookup("linuxcnc")
+        .unwrap()
+        .post(&program, &PostOptions::default())
+        .unwrap();
+    assert!(interrupted.text.contains("\nM9\nM5\nM0\nM3 S16000\nM8\n"));
+    assert_eq!(interrupted.tool_changes.len(), 1);
+}
+
+#[test]
+fn g28_retract_precedes_each_m6_and_can_be_disabled() {
+    let mut program = facing();
+    append_facing(&mut program, "face-next", 5, 16000., Coolant::Flood);
+    let post = lookup("linuxcnc").unwrap();
+    assert_eq!(post.options_schema()["properties"]["g28"]["default"], true);
+    let posted = post.post(&program, &PostOptions::default()).unwrap();
+    let lines: Vec<_> = posted.text.lines().collect();
+    assert_eq!(posted.tool_changes.len(), 2);
+    for change in &posted.tool_changes {
+        let line = change.retract_line.unwrap();
+        assert_eq!(&lines[line - 1..line + 1], ["G91 G28 Z0", "G90"]);
+        assert_eq!(change.line, line + 3);
+        assert_eq!(lines[change.line - 1], "M6");
+    }
+    assert_eq!(posted.checks.verified_segments, 6);
+    assert!(
+        posted
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("stored LinuxCNC G28 Z"))
+    );
+
+    let options = serde_json::from_value(json!({"g28": false})).unwrap();
+    let without = post.post(&program, &options).unwrap();
+    assert!(!without.text.contains("G28"));
+    assert_eq!(without.tool_changes.len(), 2);
+    assert_eq!(without.checks.verified_segments, 6);
+}
+
+#[test]
+fn posted_words_round_inward_at_machine_limits_in_both_units() {
+    let mut program = facing();
+    program.machine.decimals = 7;
+    program.machine.min_spindle_rpm = 300.2;
+    program.machine.max_spindle_rpm = 8091.9;
+    program.machine.max_feed_mm_min = 1527.9;
+    program.events[2] = Event::Spindle {
+        rpm: 8091.81,
+        direction: SpindleDirection::Cw,
+    };
+    let Event::Motion { motion: plunge } = &mut program.events[4] else {
+        unreachable!();
+    };
+    plunge.feed_mm_min = Some(254.6479);
+    let Event::Motion { motion: cut } = &mut program.events[5] else {
+        unreachable!();
+    };
+    cut.feed_mm_min = Some(1527.8875);
+    let Curve::Line { end, .. } = &mut cut.curve else {
+        unreachable!();
+    };
+    end[0] = 10.1234567;
+    let Event::Motion { motion: retract } = &mut program.events[6] else {
+        unreachable!();
+    };
+    let Curve::Line { start, end } = &mut retract.curve else {
+        unreachable!();
+    };
+    start[0] = 10.1234567;
+    end[0] = 10.1234567;
+    program.events.push(Event::Spindle {
+        rpm: 300.21,
+        direction: SpindleDirection::Cw,
+    });
+    let post = lookup("linuxcnc").unwrap();
+    for (units, units_word, plunge, cut) in [
+        ("mm", "G21", "G1 Z-0.5 F255", "G1 X10.1235 Y0 Z-0.5 F1527"),
+        (
+            "inch",
+            "G20",
+            "G1 Z-0.0197 F10",
+            "G1 X0.3986 Y0 Z-0.0197 F60.1",
+        ),
+    ] {
+        let options = PostOptions {
+            units: units.into(),
+            ..PostOptions::default()
+        };
+        let output = post.post(&program, &options).unwrap();
+        let lines: Vec<_> = output.text.lines().collect();
+        for command in [units_word, "M3 S8091", "S301", plunge, cut] {
             assert!(
-                modes
-                    .iter()
-                    .all(|(line, _)| *line < range.first || *line > range.last)
+                lines.contains(&command),
+                "missing {command:?} in {}",
+                output.text
             );
         }
+        assert_eq!(output.checks.verified_segments, 3);
     }
 }
 
@@ -256,6 +438,7 @@ fn rigid_tap_posts_a_single_checked_reversing_cycle() {
         &output.text,
         &chipwise_gcode::contract::MachineConfig {
             initial_machine_xyz: entry,
+            g28: entry,
             ..Default::default()
         },
     );
@@ -309,6 +492,7 @@ fn floating_tap_posts_an_explicit_feed_and_cancels_the_cycle() {
         .unwrap();
     assert!(lines[cycle - 1].ends_with("G99"));
     assert!(lines[cycle + 1].ends_with("G80"));
+    assert!(lines[cycle + 2].ends_with("G64 P0.01 Q0.01"));
     assert!(
         output
             .warnings
@@ -348,6 +532,37 @@ fn floating_tap_posts_an_explicit_feed_and_cancels_the_cycle() {
 }
 
 #[test]
+fn tapping_uses_rounded_rpm_and_the_selected_units() {
+    let mut program = tapping();
+    program.events[2] = Event::Spindle {
+        rpm: 500.7,
+        direction: SpindleDirection::Cw,
+    };
+    for index in [4, 5] {
+        let Event::Motion { motion } = &mut program.events[index] else {
+            unreachable!();
+        };
+        motion.feed_mm_min = Some(500.7 * 0.8);
+    }
+    let post = lookup("linuxcnc").unwrap();
+    for (rigid, units, cycle) in [
+        (false, "mm", "G84 Z-5 R5 P0 F400.8"),
+        (false, "inch", "G84 Z-0.1969 R0.1969 P0 F15.779528"),
+        (true, "mm", "G33.1 Z-5 K0.8"),
+        (true, "inch", "G33.1 Z-0.1969 K0.0315"),
+    ] {
+        program.machine.rigid_tapping = rigid;
+        let options = PostOptions {
+            units: units.into(),
+            ..PostOptions::default()
+        };
+        let output = post.post(&program, &options).unwrap();
+        assert!(output.text.lines().any(|line| line == "M3 S501"));
+        assert!(output.text.lines().any(|line| line == cycle));
+    }
+}
+
+#[test]
 fn setup_header_comments_are_passive_numbered_and_optional() {
     let mut program = facing();
     program.header_comments = vec![
@@ -382,7 +597,7 @@ fn drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion()
         z_mm: -5.,
         r_mm: 1.,
         initial_z_mm: 5.,
-        feed_mm_min: 120.,
+        feed_mm_min: 120.3,
         peck_mm: None,
         dwell_s: None,
         reentry_mm: None,
@@ -409,7 +624,7 @@ fn drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion()
                 } else {
                     MoveKind::Rapid
                 },
-                feed_mm_min: (index == 2).then_some(120.),
+                feed_mm_min: (index == 2).then_some(120.3),
                 curve: Curve::Line {
                     start: points[0],
                     end: points[1],
@@ -440,6 +655,21 @@ fn drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion()
         range.first == cycle_line && range.last == cycle_line && !range.stationary
     }));
     assert!(output.operation_lines["drill"] < cycle_line);
+
+    let inch = post
+        .post(
+            &program,
+            &PostOptions {
+                units: "inch".into(),
+                ..PostOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        inch.text
+            .contains("G98 G81 X0.0787 Y0.1181 Z-0.1969 R0.0394 F4.7\nG80\n")
+    );
+    assert_eq!(inch.checks.verified_segments, 4);
 
     let Event::Cycle { z_mm, .. } = &mut program.events[4] else {
         unreachable!()
@@ -535,13 +765,19 @@ fn air_and_preloaded_tool_use_explicit_machine_assignments() {
     program.machine.tool_changes = false;
     let output = post.post(&program, &options).unwrap();
     assert!(output.text.contains("\nG43 H4\n"));
+    assert!(output.tool_changes.is_empty());
+    let [assignment] = output.tool_assignments.as_slice() else {
+        panic!("expected one preloaded cutter assignment");
+    };
+    assert_eq!((assignment.number, assignment.length_register), (4, 4));
+    assert!(!assignment.changes_tool);
     assert!(output.text.contains("\nM64 P2\n"));
     assert_eq!(output.text.matches("M65 P2").count(), 2);
     assert!(
         !output
             .text
             .lines()
-            .any(|line| matches!(line, "T4" | "M6" | "M7" | "M8"))
+            .any(|line| matches!(line, "T4" | "M6" | "M7" | "M8" | "G91 G28 Z0"))
     );
     assert!(!output.text.contains('('));
 
@@ -608,6 +844,58 @@ fn circular_checks_use_path_interior_and_can_lower_to_checked_chords() {
             .message
             .contains("span on Y")
     );
+}
+
+#[test]
+fn tiny_arcs_lower_when_their_formatted_center_falls_below_linuxcnc_limits() {
+    let post = lookup("linuxcnc").unwrap();
+    for (start, end, center, sweep, stationary) in [
+        (
+            [0., 0., -0.5],
+            [0.002, 0., -0.5],
+            [0.001, 0., -0.5],
+            std::f64::consts::PI,
+            false,
+        ),
+        (
+            [93.44174871546045, 70.05941231878896, -7.],
+            [93.4417097568064, 70.05941352227286, -7.],
+            [93.44078742188043, 70.02892492188049, -7.],
+            0.001277835557215113,
+            true,
+        ),
+    ] {
+        let mut program = facing();
+        let position = program.initial_position_mm;
+        let Event::Motion { motion } = &mut program.events[4] else {
+            unreachable!()
+        };
+        motion.curve = Curve::Line {
+            start: position,
+            end: start,
+        };
+        let Event::Motion { motion } = &mut program.events[5] else {
+            unreachable!()
+        };
+        motion.curve = Curve::Arc {
+            start,
+            end,
+            center,
+            plane: Plane::Xy,
+            sweep_rad: sweep,
+        };
+        let Event::Motion { motion } = &mut program.events[6] else {
+            unreachable!()
+        };
+        motion.curve = Curve::Line {
+            start: end,
+            end: [end[0], end[1], position[2]],
+        };
+        let posted = post.post(&program, &PostOptions::default()).unwrap();
+        assert_eq!(posted.checks.linearized_arcs, 1);
+        assert_eq!(posted.motion_lines[1].stationary, stationary);
+        assert!(posted.text.lines().all(|line| !line.starts_with("G3 ")));
+    }
 }
 
 #[test]

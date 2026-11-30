@@ -32,6 +32,15 @@ pub(super) fn install(plan: &mut Planned, op_index: usize, limit: f64) -> Result
     Ok(())
 }
 
+pub(super) fn refresh_post_prefixes(programs: &mut [SetupProgram]) {
+    let through = programs
+        .iter()
+        .rposition(|setup| !setup.program.force_limited.is_empty());
+    for (index, setup) in programs.iter_mut().enumerate() {
+        setup.program.force_stock_prefix = through.is_some_and(|last| index < last);
+    }
+}
+
 fn record(plan: &mut Planned, op_index: usize, summary: Value) {
     let op = &mut plan.job.operations[op_index];
     let calc = op.calculated.get_or_insert_with(|| json!({}));
@@ -63,12 +72,13 @@ fn apply_limit(plan: &mut Planned, op_index: usize, limit: f64) -> Result<Value,
         .position(|s| s.setup == op.setup)
         .ok_or("No generated setup to schedule")?;
     let schedule = force_limit::local_schedule(plan, &id, limit)?;
+    let grid = force_limit::feed_grid(plan, &plan.programs[setup_index])?;
     let setup = &mut plan.programs[setup_index];
     let original = validate_feeds(setup, &id, &schedule.feeds)?;
-    let decimals = setup.program.machine.decimals;
     // The nominal controller replay must use the same scoped path mode that will
     // be emitted after rates are installed. A failed admission removes the marker.
     setup.program.force_limited.insert(id.clone());
+    refresh_post_prefixes(&mut plan.programs);
     let verified = (|| {
         let mut bounds = schedule.blocks;
         let mut installed = None;
@@ -88,18 +98,15 @@ fn apply_limit(plan: &mut Planned, op_index: usize, limit: f64) -> Result<Value,
                     }
                 }
             }
-            let (rates, transitions) = force_limit::transition_feeds(plan, &bounds, decimals)?;
+            let (rates, transitions) = force_limit::transition_feeds(plan, &bounds, grid)?;
             if installed.as_ref() == Some(&rates) {
                 if !nc.above_cap.is_empty() {
                     return Err("The emitted force limit needs a lower programmable feed".into());
                 }
                 let mut report = force_limit::verify(plan, &id, limit)?;
-                let scale = 10_f64.powi(decimals as i32);
                 report.limited_motions = rates
                     .iter()
-                    .filter(|(motion, feed)| {
-                        ((**feed * scale).round() + 1.) / scale <= original[motion]
-                    })
+                    .filter(|(motion, feed)| grid.reduced(**feed, original[motion]))
                     .count();
                 report.unlimited_seconds = schedule.report.unlimited_seconds;
                 report.unlimited_peak_n = schedule.report.unlimited_peak_n;
@@ -133,6 +140,7 @@ fn apply_limit(plan: &mut Planned, op_index: usize, limit: f64) -> Result<Value,
             let setup = &mut plan.programs[setup_index];
             replace_feeds(setup, &id, &original);
             setup.program.force_limited.remove(&id);
+            refresh_post_prefixes(&mut plan.programs);
             Err(reason)
         }
     }

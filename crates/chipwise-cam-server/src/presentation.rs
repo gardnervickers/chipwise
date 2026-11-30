@@ -5,17 +5,21 @@ use std::{
     sync::OnceLock,
 };
 
+use camlib::motion::{Curve, Event, MoveKind};
 use chipwise_cam::{Operation, Part, Planned, cutting};
+use chipwise_post::ToolChangePolicy;
 use serde_json::{Map, Value, json};
 
 use crate::{
     draft::{Draft, client_param, engine_catalog, native_param, param_error},
     geometry, output,
+    setup_context::SetupContext,
 };
 
+mod arc_feed;
 mod diagnostics;
-use diagnostics::tool_entry;
-pub(crate) use diagnostics::{DiagnosticLabels, tool_description};
+use arc_feed::ArcFeedSummary;
+pub(crate) use diagnostics::{DiagnosticLabels, tool_description, tool_entry};
 
 pub fn libraries() -> &'static Value {
     static LIBRARIES: OnceLock<Value> = OnceLock::new();
@@ -62,10 +66,12 @@ pub fn libraries() -> &'static Value {
                 "rapid":motion["rapid_mm_min"],
                 "travelX":motion["travel_mm"][0], "travelY":motion["travel_mm"][1],
                 "travelZ":motion["travel_mm"][2],
-                "toolSlots":machine["tool_changer"]["capacity"], "coolant":machine["coolant"], "rigidTap":false})
+                "toolSlots":machine["tool_changer"]["capacity"],
+                "toolChangeSeconds":machine["tool_changer"]["tool_change_time_s"],
+                "coolant":machine["coolant"], "rigidTap":machine["rigid_tapping"]})
             })
             .collect::<Vec<_>>();
-        let tools = rows(&catalog["tool_library"]["tools"]).map(tool_view).collect::<Vec<_>>();
+        let tools = tool_views(&catalog["tool_library"]["tools"]);
         let operation_kinds = operation_kinds();
         json!({"materials":materials, "machines":machines, "tools":tools, "posts":output::posts(),
             "operationKinds":operation_kinds})
@@ -92,6 +98,12 @@ pub(crate) fn tool_view(tool: &Value) -> Value {
     item["pointAngle"] = tool["point_angle"].clone();
     item["pitch"] = tool["pitch_mm"].clone();
     item
+}
+
+fn tool_views(tools: &Value) -> Vec<Value> {
+    let mut tools = rows(tools).map(tool_view).collect::<Vec<_>>();
+    tools.sort_by_key(|tool| tool["number"].as_u64().unwrap_or(u64::MAX));
+    tools
 }
 
 fn operation_kinds() -> Vec<Value> {
@@ -139,6 +151,8 @@ fn operation_kinds() -> Vec<Value> {
                     choice["automaticEffective"] = native["automaticEffective"].clone();
                 }
                 for (key, engine) in [
+                    ("available", "available"),
+                    ("reason", "reason"),
                     ("finishStrategies", "finish_strategies"),
                     ("strategies", "strategies"),
                 ] {
@@ -152,12 +166,14 @@ fn operation_kinds() -> Vec<Value> {
         .collect()
 }
 
-pub fn snapshot(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn snapshot(
     id: &str,
     rev: u64,
     draft: &Draft,
     part: Option<&Part>,
     planned: Option<&Planned>,
+    motion_summary: &HashMap<String, OperationMotionSummary>,
     verification: Option<&Value>,
     working: bool,
     error: Option<&str>,
@@ -167,11 +183,19 @@ pub fn snapshot(
         .find(|item| item["id"] == draft.settings["machine"]["profileId"])
         .unwrap_or(&empty);
     let verification = verification.filter(|value| value["rev"] == rev && value["current"] == true);
-    let timing = if working {
-        HashMap::new()
+    let empty_summary = HashMap::new();
+    let motion_summary = if planned.is_some() {
+        motion_summary
     } else {
-        operation_times(planned, profile["rapid"].as_f64())
+        &empty_summary
     };
+    let job_seconds: f64 = draft
+        .engine
+        .operations
+        .iter()
+        .filter_map(|op| motion_summary.get(&op.id))
+        .map(|motion| motion.seconds())
+        .sum();
     let labels = DiagnosticLabels::new(Some(draft), planned);
     let mut blockers = Vec::new();
     let mut notes = Vec::new();
@@ -184,20 +208,23 @@ pub fn snapshot(
             let native = planned
                 .and_then(|plan| rows(&plan.plan["setups"]).find(|value| value["id"] == setup.id))
                 .unwrap_or(&empty);
-            let fixture = draft.setup_fixtures.get(&setup.id).map(String::as_str);
-            let mut operations = job
-                .operations
-                .iter()
-                .filter(|op| op.setup == setup.id && !draft.is_deleted(&op.id))
-                .collect::<Vec<_>>();
-            operations.sort_by_key(|op| (op.order.unwrap_or(u32::MAX), &op.id));
+            let workholding_setting = native.get("workholding").cloned().unwrap_or_else(|| {
+                let (value, source) = job.workholding_setting(Some(setup));
+                json!({"value":value,"source":source})
+            });
+            let workholding = workholding_setting["value"].as_str().expect("workholding mode");
+            let fixture = if workholding == "clamps" { "clamp" } else { workholding };
             let mut time = 0.;
-            let ops: Vec<Value> = operations
+            let mut tool_change_time = 0.;
+            let ops: Vec<Value> = draft
+                .ordered_operations(&setup.id)
                 .into_iter()
                 .map(|op| {
                     n += 1;
-                    let seconds = timing.get(op.id.as_str()).copied().unwrap_or(0.);
+                    let motion = motion_summary.get(op.id.as_str());
+                    let seconds = motion.map_or(0., OperationMotionSummary::seconds);
                     time += seconds;
+                    tool_change_time += motion.map_or(0., |motion| motion.tool_change);
                     let outcome = planned
                         .and_then(|plan| {
                             plan.operation_outcomes
@@ -208,7 +235,7 @@ pub fn snapshot(
                     let geometry = rows(&native["operations"])
                         .find(|value| value["id"] == op.id)
                         .unwrap_or(&empty);
-                    operation_view(
+                    let mut view = operation_view(
                         draft,
                         profile,
                         op,
@@ -220,15 +247,44 @@ pub fn snapshot(
                         working,
                         &labels,
                         &mut blockers,
-                    )
+                    );
+                    if let Some(motion) = motion {
+                        let share = if job_seconds > 0. { rounded(100. * seconds / job_seconds, 10.) } else { 0. };
+                        view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
+                        view["timeSharePct"] = json!(share);
+                        view["dominatesTime"] = json!(share >= 35.);
+                        if let Some(feed) = motion.arc_feed.view() {
+                            view["readouts"]["arcFeed"] = feed;
+                        }
+                    }
+                    if let Some(z) = motion.and_then(|motion| motion.z_min) {
+                        view["zMin"] = json!(rounded(z, 100.));
+                        if view["params"]["clearance"]["value"].is_null()
+                            && let Some(z) = motion.and_then(|motion| motion.rapid_z)
+                        {
+                            view["params"]["clearance"] = parameter(json!(rounded(z, 100.)), "calc", "mm");
+                        }
+                        if view["params"]["retract"]["value"].is_null()
+                            && let Some(z) = view["params"]["clearance"]["value"].as_f64()
+                        {
+                            // Camlib uses the clearance plane if no distinct retract is set.
+                            view["params"]["retract"] = parameter(json!(z), "calc", "mm");
+                        }
+                    }
+                    view
                 })
                 .collect();
-            let name = match fixture.filter(|fixture| *fixture != "none") {
-                Some(fixture) => format!("{} ({fixture})", title(&setup.side)),
-                None => title(&setup.side),
+            let name = if workholding == "none" {
+                title(&setup.side)
+            } else {
+                format!("{} ({workholding})", title(&setup.side))
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
-                "fixture":fixture, "time":time.round(), "ops":ops});
+                "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
+                "workholding":workholding_setting});
+            if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
+                context.add_snapshot_fields(&mut view);
+            }
             if let Some(boxes) = native["fixtures"].as_array() {
                 let items: Vec<_> = boxes.iter().filter(|item| item["kind"] != "vise").filter_map(|item| {
                     let lo: [f64; 3] = serde_json::from_value(item["min"].clone()).ok()?;
@@ -238,7 +294,7 @@ pub fn snapshot(
                         "size":[hi[0]-lo[0], hi[1]-lo[1]], "zMin":lo[2], "zMax":hi[2],
                         "appliesTo":item["appliesTo"]}))
                 }).collect();
-                view["fixtures"] = json!({"vise":draft.fixtures["vise"], "items":items});
+                view["fixtures"] = json!({"vise":native["vise"], "items":items});
             }
             if let Some(limit) = native.get("vise_lowest_side_z") {
                 view["viseLowestSideZ"] = limit.clone();
@@ -332,15 +388,9 @@ pub fn snapshot(
             }
         }
         if let Some(verification) = verification {
-            let mut reported_stock = HashSet::new();
             for problem in
                 rows(&verification["problems"]).filter(|problem| problem["accepted"] != true)
             {
-                if let Some(review) = crate::output::stock_review(problem)
-                    && !reported_stock.insert(review)
-                {
-                    continue;
-                }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
                 let message = ["message", "text", "what"]
                     .into_iter()
@@ -353,7 +403,14 @@ pub fn snapshot(
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
                 }
-                let finding = issue(kind, message, Value::Object(target));
+                if let Some(fix) = problem
+                    .get("fix")
+                    .filter(|fix| fix["patch"]["kind"].is_string())
+                {
+                    target.insert("fix".into(), fix.clone());
+                }
+                let mut finding = issue(kind, message, Value::Object(target));
+                finding["severity"] = problem["severity"].clone();
                 if crate::output::blocks_post(problem) {
                     blockers.push(finding);
                 } else {
@@ -361,6 +418,32 @@ pub fn snapshot(
                 }
             }
         }
+    }
+
+    let unavailable_operations = blockers
+        .iter()
+        .filter(|blocker| blocker["target"]["problem"].is_null())
+        .filter_map(|blocker| blocker["target"]["op"].as_str().map(str::to_owned))
+        .collect::<HashSet<_>>();
+    for blocker in &mut blockers {
+        let kind = blocker["kind"].as_str().unwrap_or_default();
+        let critical = matches!(
+            kind,
+            "collision" | "fixture" | "holder" | "rapid_into_stock" | "gouge" | "limit"
+        );
+        let problem_id = &blocker["target"]["problem"];
+        let operation_refused = blocker["target"]["op"]
+            .as_str()
+            .is_some_and(|op| unavailable_operations.contains(op));
+        let reviewable = !operation_refused
+            && !problem_id.is_null()
+            && verification.is_some_and(|report| {
+                rows(&report["problems"]).any(|problem| {
+                    problem["id"] == *problem_id && crate::output::post_override_allowed(problem)
+                })
+            });
+        blocker["safetyCritical"] = json!(critical);
+        blocker["postDisposition"] = json!(if reviewable { "confirm" } else { "resolve" });
     }
 
     let state = if working || (verification.is_none() && error.is_none()) {
@@ -377,6 +460,23 @@ pub fn snapshot(
         .zip(planned)
         .and_then(|(part, plan)| geometry::display_bounds(part, plan).ok());
     let mut settings = draft.settings.clone();
+    let workholding = planned
+        .and_then(|plan| plan.plan["job_settings"].get("workholding"))
+        .cloned()
+        .unwrap_or_else(|| {
+            let (value, source) = job.workholding_setting(None);
+            json!({"value":value,"source":source})
+        });
+    if settings["workholding"].is_null() {
+        settings["workholding"] = workholding["value"].clone();
+    }
+    settings["workholdingStatus"] = workholding;
+    let post_options = planned.map_or(&job.post_options, |plan| &plan.effective_post_options);
+    settings["postPathOptions"] = json!({
+        "pathMode":post_options.path_mode,
+        "blendTolerance":post_options.blend_tolerance,
+        "naiveCamTolerance":post_options.naive_cam_tolerance,
+    });
     if !working && let Some(plan) = planned {
         settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
         settings["stockResult"] = plan.plan["stock_result"].clone();
@@ -386,18 +486,23 @@ pub fn snapshot(
             "modelBounds":part.map(|part| part.bbox),
             "featureCount":part.map(geometry::feature_count)},
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
-        "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes)}})
+        "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
+        "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes),
+            "leftoverCount":verification.map(|report| chipwise_cam::verification::leftover_count(rows(&report["problems"])))}})
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
-    let mut groups = BTreeMap::<String, Vec<Value>>::new();
+    let mut groups = BTreeMap::<_, Vec<Value>>::new();
     for note in notes {
         let kind = note["kind"].as_str().unwrap_or("plan").to_owned();
-        groups.entry(kind).or_default().push(note);
+        let region = (kind == "left")
+            .then(|| note["target"]["problem"].as_u64())
+            .flatten();
+        groups.entry((kind, region)).or_default().push(note);
     }
     groups
         .into_iter()
-        .map(|(kind, entries)| {
+        .map(|((kind, _), entries)| {
             let count = entries.len();
             let first = &entries[0];
             let first_text = first["text"].as_str().unwrap_or_default();
@@ -407,7 +512,6 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                     format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
                 }
                 (_, 1, _) => first_text.to_owned(),
-                ("left", count, true) => format!("Material left at {count} stock locations"),
                 (_, count, _) => format!("{count} {} notes", kind.replace('_', " ")),
             };
             let targets = entries
@@ -421,6 +525,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                 })
                 .collect::<Vec<_>>();
             json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
+                "severity":first["severity"],
                 "detail":(same_reason && text != first_text).then_some(first_text)})
         })
         .collect()
@@ -450,6 +555,10 @@ fn operation_view(
     let targets = edit
         .and_then(|edit| edit.targets.clone())
         .unwrap_or_else(|| geometry_targets(geometry));
+    let resolved_targets = targets
+        .get("filter")
+        .filter(|_| !geometry.is_null())
+        .map(|_| geometry_targets(geometry));
     let tool_id = edit
         .and_then(|edit| edit.tool_id.as_deref())
         .or_else(|| op.overrides.get("tool").and_then(Value::as_str))
@@ -546,6 +655,23 @@ fn operation_view(
         params.insert(key.to_owned(), param);
     }
 
+    let ra_control = if calculated["surface_finish"]["stepover_mm"].is_number() {
+        if calculated["operation_kind"] == "waterline" {
+            "stepdown"
+        } else {
+            "stepover"
+        }
+    } else {
+        "feed"
+    };
+    if calculated["surface_finish"].is_object()
+        && params
+            .get(ra_control)
+            .is_some_and(|param| param["source"] == "override" && param["valid"] != false)
+        && let Some(ra) = params.get_mut("ra").filter(|ra| ra["value"].is_number())
+    {
+        ra["overriddenBy"] = json!(ra_control);
+    }
     let invalid = params.values().any(|value| value["valid"] == false);
     if op.enabled && !working {
         for (field, param) in params.iter().filter(|(_, param)| param["valid"] == false) {
@@ -559,11 +685,10 @@ fn operation_view(
             );
             if !outcome["fix"].is_null() {
                 blocker["fix"] = outcome["fix"].clone();
-            } else if let Some(suggested) = param.get("suggested").filter(|value| !value.is_null())
-            {
+            } else if !param["suggested"].is_null() {
                 blocker["fix"] = json!({
                     "label":format!("Use calculated {field}"),
-                    "patch":{"op":op.id,"params":{field:suggested}}
+                    "patch":{"op":op.id,"params":{field:{"source":"calc"}}}
                 });
             }
             blockers.push(blocker);
@@ -610,8 +735,21 @@ fn operation_view(
         }
         blockers.push(blocker);
     }
-    let readouts = if invalid || op.readouts.is_null() {
-        readouts(profile, &draft.settings, calculated, tool, &params)
+    let chip_load_unit = match calculated["operation_kind"].as_str() {
+        Some("thread_mill" | "bore") => "mm/tooth",
+        Some("drilling" | "spot" | "tapping") => "mm/rev",
+        _ if matches!(kind, "drill" | "peck" | "spot" | "tap") => "mm/rev",
+        _ => "mm/tooth",
+    };
+    let mut readouts = if invalid || op.readouts.is_null() {
+        readouts(
+            profile,
+            &draft.settings,
+            calculated,
+            tool,
+            &params,
+            chip_load_unit,
+        )
     } else {
         let mut values = op.readouts.clone();
         for (key, scale) in [
@@ -627,8 +765,24 @@ fn operation_view(
         }
         values
     };
+    if kind == "tap"
+        && params
+            .get("tapMode")
+            .is_none_or(|tag| tag["value"] != "threadMill")
+        && let Some(rpm) = params.get("rpm").and_then(|tag| tag["value"].as_f64())
+        && let Some(pitch) = params.get("pitch").and_then(|tag| tag["value"].as_f64())
+    {
+        let feed = json!(rpm.round() * pitch);
+        for key in ["feed", "plunge"] {
+            if let Some(param) = params.get_mut(key) {
+                param["value"] = feed.clone();
+            }
+        }
+    }
+    readouts["chipLoadUnit"] = json!(chip_load_unit);
     for (key, param) in &mut params {
         let scale = match unit(key) {
+            "mm/min" if kind == "tap" && matches!(key.as_str(), "feed" | "plunge") => 10_000.,
             "rpm" | "mm/min" => 1.,
             "%" => 10.,
             "mm" | "°" | "µm" => 100.,
@@ -681,7 +835,17 @@ fn operation_view(
             "toolId":region.tool,"toolDescription":tool.map(tool_description),
             "toolNumber":tool.and_then(|tool| tool["number"].as_u64()),
             "rpm":region.spindle_rpm,"feed":region.feed_mm_min,"plunge":region.plunge_mm_min,
-            "params":client_params(&region.params)})
+            "params":client_params(&region.params),
+            "calculationNotes":region.calculation_notes.iter().map(|note| labels.text(note)).collect::<Vec<_>>()})
+        })
+        .collect::<Vec<_>>();
+    let operation_tools = op
+        .tool_ids
+        .iter()
+        .map(|id| {
+            let tool = tool_entry(&draft.engine, id);
+            json!({"toolId":id,"toolDescription":tool.map(tool_description),
+                "toolNumber":tool.and_then(|tool| tool["number"].as_u64())})
         })
         .collect::<Vec<_>>();
     let requested_strategy = (op.kind == "roughing").then(|| {
@@ -699,9 +863,9 @@ fn operation_view(
         && calculated["strategy"].as_str() == requested_strategy;
     json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
-        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time.round(),"timeSeconds":time,
-        "targets":targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
-        "regions":regions, "skippedFeatures":skipped_features,
+        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,"timeSeconds":time,
+        "targets":targets, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
+        "tools":operation_tools, "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome), "regions":regions, "skippedFeatures":skipped_features,
         "requestedStrategy":requested_strategy,
         "effectiveStrategy":resolved.then(|| calculated["effective_strategy"].as_str()).flatten(),
         "pathStrategy":resolved.then(|| calculated["path_strategy"].as_str()).flatten(),
@@ -904,6 +1068,7 @@ fn readouts(
     calc: &Value,
     tool: &Value,
     params: &Map<String, Value>,
+    chip_load_unit: &str,
 ) -> Value {
     let number = |key| {
         params.get(key).and_then(|p| {
@@ -929,7 +1094,14 @@ fn readouts(
     } else {
         calc["chipload_mm"].as_f64()
     }
-    .or_else(|| Some(feed? / (rpm? * flutes?)));
+    .or_else(|| {
+        let divisor = if chip_load_unit == "mm/rev" {
+            1.
+        } else {
+            flutes?
+        };
+        Some(feed? / (rpm? * divisor))
+    });
     let surface_speed = if overridden {
         None
     } else {
@@ -959,32 +1131,161 @@ fn readouts(
         "powerKw":power.map(|value| rounded(value, 100.)), "powerPct":percent})
 }
 
-fn operation_times(planned: Option<&Planned>, rapid: Option<f64>) -> HashMap<&str, f64> {
-    let mut times = HashMap::new();
-    for setup in planned.into_iter().flat_map(|plan| &plan.programs) {
-        for motion in &setup.motions {
-            let Some(feed) = motion.feed_mm_min.or(rapid).filter(|f| *f > 0.) else {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OperationMotionSummary {
+    cutting: f64,
+    rapids: f64,
+    ramps: f64,
+    linking: f64,
+    tool_change: f64,
+    tool_changes: u64,
+    dwell: f64,
+    z_min: Option<f64>,
+    rapid_z: Option<f64>,
+    arc_feed: ArcFeedSummary,
+}
+
+impl OperationMotionSummary {
+    pub(crate) fn seconds(&self) -> f64 {
+        self.cutting + self.rapids + self.ramps + self.linking + self.tool_change + self.dwell
+    }
+
+    fn time_breakdown(&self, tool_change_seconds: Option<f64>) -> Value {
+        json!({
+            "cutting": rounded(self.cutting, 100.),
+            "rapids": rounded(self.rapids, 100.),
+            "ramps": rounded(self.ramps, 100.),
+            "linking": rounded(self.linking, 100.),
+            "toolChange": (self.tool_changes == 0 || tool_change_seconds.is_some())
+                .then(|| rounded(self.tool_change, 100.)),
+            "dwell": rounded(self.dwell, 100.),
+        })
+    }
+}
+
+pub(crate) fn operation_motion_summary(
+    planned: &Planned,
+    profile: &Value,
+) -> HashMap<String, OperationMotionSummary> {
+    let rapid = profile["rapid"].as_f64();
+    let tool_change_seconds = profile["toolChangeSeconds"].as_f64().unwrap_or(0.);
+    let tool_changes =
+        planned.effective_post_options.tool_change_policy == ToolChangePolicy::Machine;
+    let mut summaries = HashMap::<_, OperationMotionSummary>::new();
+    let mut cutter_diameters = HashMap::new();
+    for setup in &planned.programs {
+        let tolerance = setup.program.machine.tolerance_mm;
+        let mut position = setup.program.initial_position_mm;
+        let mut active_tool = None;
+        let mut active_operation = None;
+        let mut pending_changes = 0;
+        for event in &setup.program.events {
+            let motion = match event {
+                Event::ToolChange {
+                    tool,
+                    number,
+                    length_register,
+                    position_after_mm,
+                } if tool_changes => {
+                    let assignment = (tool.as_str(), *number, *length_register);
+                    let distance_squared = position
+                        .iter()
+                        .zip(position_after_mm)
+                        .map(|(old, next)| (old - next).powi(2))
+                        .sum::<f64>();
+                    // The post skips a repeated assignment at the same tip position.
+                    if active_tool != Some(assignment) || distance_squared > tolerance.powi(2) {
+                        pending_changes += 1;
+                        active_tool = Some(assignment);
+                        position = *position_after_mm;
+                    }
+                    continue;
+                }
+                Event::Dwell { seconds } => {
+                    if let Some(operation) = active_operation {
+                        summaries.entry(operation).or_default().dwell += seconds;
+                    }
+                    continue;
+                }
+                Event::Motion { motion } => motion,
+                _ => continue,
+            };
+            let operation = motion.operation.as_str();
+            active_operation = Some(operation);
+            position = motion.curve.end();
+            let summary = summaries.entry(operation).or_default();
+            summary.tool_changes += pending_changes;
+            summary.tool_change += pending_changes as f64 * tool_change_seconds;
+            pending_changes = 0;
+            let Ok(curve) = motion.curve.prepare(tolerance) else {
                 continue;
             };
-            if let Ok(curve) = motion.curve.prepare(setup.program.machine.tolerance_mm) {
-                *times.entry(motion.operation.as_str()).or_insert(0.) +=
-                    curve.length_mm() / feed * 60.;
+            if !matches!(motion.curve, Curve::Line { .. }) {
+                let diameter = cutter_diameters
+                    .entry(motion.tool.as_str())
+                    .or_insert_with(|| {
+                        tool_entry(&planned.job, &motion.tool)
+                            .and_then(|tool| tool["diameter"].as_f64())
+                    });
+                if let Some(diameter) = *diameter {
+                    summary.arc_feed.record(motion, &curve, diameter, tolerance);
+                }
+            }
+            if let Some(feed) = motion.feed_mm_min.or(rapid).filter(|f| *f > 0.) {
+                let seconds = curve.length_mm() / feed * 60.;
+                match motion.kind {
+                    MoveKind::Cut | MoveKind::Tap | MoveKind::Thread => summary.cutting += seconds,
+                    MoveKind::Plunge => summary.ramps += seconds,
+                    MoveKind::Lead if (position[2] - motion.curve.start()[2]).abs() > tolerance => {
+                        summary.ramps += seconds;
+                    }
+                    MoveKind::Rapid | MoveKind::Shift if motion.feed_mm_min.is_none() => {
+                        summary.rapids += seconds;
+                    }
+                    MoveKind::Rapid
+                    | MoveKind::Shift
+                    | MoveKind::Lead
+                    | MoveKind::Link
+                    | MoveKind::Retract
+                    | MoveKind::Air
+                    | MoveKind::ProbePosition
+                    | MoveKind::ProbeMeasure
+                    | MoveKind::ProbeTouch
+                    | MoveKind::ProbeReturn
+                    | MoveKind::Mark => {
+                        summary.linking += seconds;
+                    }
+                }
+            }
+            if matches!(
+                motion.kind,
+                MoveKind::Cut
+                    | MoveKind::Lead
+                    | MoveKind::Plunge
+                    | MoveKind::Tap
+                    | MoveKind::Thread
+            ) {
+                let z = curve.bounds().min[2];
+                summary.z_min = Some(summary.z_min.map_or(z, |previous| previous.min(z)));
+            }
+            if motion.kind.is_rapid() {
+                let z = motion.curve.end()[2];
+                summary.rapid_z = Some(summary.rapid_z.map_or(z, |previous| previous.max(z)));
             }
         }
     }
-    times
+    summaries
+        .into_iter()
+        .map(|(id, summary)| (id.to_owned(), summary))
+        .collect()
 }
 
-pub(crate) fn baseline_seconds(planned: &Planned, id: &str) -> f64 {
-    let rapid = rows(&libraries()["machines"])
+pub(crate) fn plan_motion_summary(planned: &Planned) -> HashMap<String, OperationMotionSummary> {
+    let profile = rows(&libraries()["machines"])
         .find(|item| item["id"] == planned.job.machine)
-        .and_then(|p| p["rapid"].as_f64());
-    operation_times(Some(planned), rapid)
-        .get(id)
-        .copied()
-        .unwrap_or_default()
+        .unwrap_or(&Value::Null);
+    operation_motion_summary(planned, profile)
 }
-
 fn geometry_targets(geometry: &Value) -> Value {
     let mut features = Vec::new();
     let mut faces = rows(&geometry["target_faces"])
@@ -1055,6 +1356,8 @@ fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
 fn display_kind_id(kind: &str) -> &str {
     match kind {
         "roughing" => "rough3d",
+        "rest_pocket" => "rest",
+        "rest_rough" => "restRough",
         "flat_finish" => "flatFinish",
         "parallel_finish" => "parallel",
         "waterline_finish" => "waterline",
@@ -1085,7 +1388,7 @@ pub(crate) fn operation_display_name(
     operation_name(kind, geometry)
 }
 
-fn operation_name(kind: &str, geometry: &Value) -> String {
+pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
     match kind {
         "facing" => "Face stock".into(),
         "rough3d" => "3D roughing".into(),
@@ -1134,8 +1437,9 @@ fn unit(key: &str) -> &'static str {
         | "depth" | "totalDepth" | "breakthrough" | "retractR" | "leave" | "leaveWalls"
         | "leaveFloors" | "finishStepdown" | "scallopHeight" | "chamferWidth" | "tipOffset"
         | "tabWidth" | "tabHeight" | "floorZ" | "floor_z_mm" | "depthZ" | "pitch"
-        | "holeEntryZ" | "boreEntryZ" | "modelBoreEndZ" | "modelBoreDepth" | "modelTipLimitZ"
-        | "drillTipLength" | "drillTipZ" | "drillDepth" | "fullDiameterDepth" => "mm",
+        | "leadInSize" | "leadOutSize" | "profileStart" | "holeEntryZ" | "boreEntryZ"
+        | "modelBoreEndZ" | "modelBoreDepth" | "modelTipLimitZ" | "drillTipLength"
+        | "drillTipZ" | "drillDepth" | "fullDiameterDepth" => "mm",
         _ => "",
     }
 }
@@ -1209,7 +1513,7 @@ pub fn changed(before: &Value, after: &Value) -> Value {
             no_tool.push(id);
         }
         if old.get(id).is_none_or(|previous| {
-            ["params", "readouts", "status", "time", "toolId"]
+            ["params", "readouts", "status", "time", "toolId", "zMin"]
                 .iter()
                 .any(|key| previous[*key] != op[*key])
         }) {
@@ -1310,15 +1614,15 @@ mod tests {
     }
 
     #[test]
-    fn groups_same_kind_notes_with_their_original_targets() {
+    fn groups_chamfer_notes_and_keeps_stock_regions_separate() {
         let reason = "chamfer: no operation cuts it, so the edge stays sharp (chamfer it by hand)";
         let grouped = group_notes(vec![
             issue("chamfer", reason, json!({"feature":"chamfers:2"})),
             issue("chamfer", reason, json!({"feature":"chamfers:9"})),
-            issue("left", "Material left", json!({"problem":1})),
-            issue("left", "Material left", json!({"problem":2})),
+            issue("left", "Stock near Pocket 1", json!({"problem":1})),
+            issue("left", "Stock near Pocket 2", json!({"problem":2})),
         ]);
-        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped.len(), 3);
         assert_eq!(
             grouped[0]["text"],
             "2 chamfer targets left sharp for hand deburring"
@@ -1326,7 +1630,11 @@ mod tests {
         assert_eq!(grouped[0]["count"], 2);
         assert_eq!(grouped[0]["targets"][0]["feature"], "chamfers:2");
         assert_eq!(grouped[0]["targets"][1]["feature"], "chamfers:9");
-        assert_eq!(grouped[1]["targets"][0]["problem"], 1);
-        assert_eq!(grouped[1]["targets"][1]["problem"], 2);
+        for (index, group) in grouped[1..].iter().enumerate() {
+            let problem = index + 1;
+            assert_eq!(group["text"], format!("Stock near Pocket {problem}"));
+            assert_eq!(group["count"], 1);
+            assert_eq!(group["targets"], json!([{"problem":problem}]));
+        }
     }
 }

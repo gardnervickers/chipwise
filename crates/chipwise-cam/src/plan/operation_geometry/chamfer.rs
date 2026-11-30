@@ -94,6 +94,10 @@ struct Group {
     machining_paths: Option<Vec<ChamferPath>>,
     clipped: Vec<String>,
     features: Vec<String>,
+    max_tool_diameter: Option<f64>,
+    opening_radial_clearance: Option<f64>,
+    hole_diameter: Option<f64>,
+    path_labels: std::collections::BTreeMap<String, String>,
 }
 
 impl Group {
@@ -107,12 +111,21 @@ impl Group {
             "auto_deburr": !self.modeled,
             "modeled": self.modeled,
             "edge_ids": self.paths.iter().map(|path| &path.edge_id).collect::<Vec<_>>(),
+            "edge_labels": self.path_labels,
             "features": self.features,
             "chamfer_paths": self.paths,
         });
         if let Some(paths) = self.machining_paths {
             result["machining_paths"] = json!(paths);
-            result["max_tool_diameter"] = json!(4.0);
+        }
+        if let Some(diameter) = self.max_tool_diameter {
+            result["max_tool_diameter"] = json!(diameter);
+        }
+        if let Some(clearance) = self.opening_radial_clearance {
+            result["opening_radial_clearance"] = json!(clearance);
+        }
+        if let Some(diameter) = self.hole_diameter {
+            result["hole_diameter"] = json!(diameter);
         }
         if !self.clipped.is_empty() {
             result["edge_stop_limits"] = json!(self.clipped);
@@ -268,47 +281,77 @@ fn hole_groups(edges: &[Edge], holes: &[Hole], modeled_edges: &HashSet<String>) 
         let (Some(x), Some(y)) = (hole.center[0].as_f64(), hole.center[1].as_f64()) else {
             continue;
         };
-        let diameter = hole
+        // The lip of each smaller bore is an edge on the floor of the
+        // preceding counterbore. The shoulder's outer corner is concave and
+        // cannot be broken with a chamfer mill from this setup.
+        let rims = hole
             .enlargements
-            .first()
-            .map_or(hole.diameter, |step| step.0);
-        let radius = diameter / 2.;
-        for edge in edges.iter().filter(|edge| {
-            (edge.z - hole.top_z).abs() <= LEVEL_EPS && !modeled_edges.contains(&edge.id)
-        }) {
-            if edge.points.len() < 3
-                || edge
-                    .points
+            .iter()
+            .map(|&(diameter, top, _)| (diameter, top))
+            .chain([(hole.diameter, hole.bore_top_z)]);
+        let mut opening = None;
+        for (diameter, top) in rims {
+            let radius = diameter / 2.;
+            let clearance = opening.map(|opening: f64| (opening - diameter) / 2.);
+            for edge in edges.iter().filter(|edge| {
+                (edge.z - top).abs() <= LEVEL_EPS && !modeled_edges.contains(&edge.id)
+            }) {
+                if edge.points.len() < 3
+                    || edge
+                        .points
+                        .iter()
+                        .any(|p| ((p[0] - x).hypot(p[1] - y) - radius).abs() > 0.005)
+                {
+                    continue;
+                }
+                let Some(mut path) = edge.path(Some([x, y])) else {
+                    continue;
+                };
+                let Some((_, sweep)) = path.arc else {
+                    continue;
+                };
+                if sweep > 0. {
+                    path.reverse();
+                }
+                let group = if let Some(group) = groups.iter_mut().find(|group| {
+                    group.top == edge.z
+                        && group.opening_radial_clearance == clearance
+                        && group.hole_diameter == Some(diameter)
+                }) {
+                    group
+                } else {
+                    groups.push(Group {
+                        top: edge.z,
+                        width: 0.5,
+                        angle: 45.,
+                        filter: "allHoleEdges",
+                        hole_diameter: Some(diameter),
+                        opening_radial_clearance: clearance,
+                        ..Group::default()
+                    });
+                    groups.last_mut().expect("inserted group")
+                };
+                let position = if opening.is_some() {
+                    "counterbore floor edge"
+                } else {
+                    "top edge"
+                };
+                group.path_labels.insert(
+                    path.edge_id.clone(),
+                    format!("Hole Ø{diameter} {position} @Z{}", edge.z),
+                );
+                if !group
+                    .paths
                     .iter()
-                    .any(|p| ((p[0] - x).hypot(p[1] - y) - radius).abs() > 0.005)
-            {
-                continue;
+                    .any(|existing| existing.edge_id == path.edge_id)
+                {
+                    group.paths.push(path);
+                }
+                if !group.features.contains(&hole.feature) {
+                    group.features.push(hole.feature.clone());
+                }
             }
-            let Some(mut path) = edge.path(Some([x, y])) else {
-                continue;
-            };
-            let Some((_, sweep)) = path.arc else {
-                continue;
-            };
-            if sweep > 0. {
-                path.reverse();
-            }
-            let group = if let Some(group) = groups.iter_mut().find(|g| g.top == edge.z) {
-                group
-            } else {
-                groups.push(Group {
-                    top: edge.z,
-                    width: 0.5,
-                    angle: 45.,
-                    filter: "allHoleEdges",
-                    ..Group::default()
-                });
-                groups.last_mut().expect("inserted group")
-            };
-            group.paths.push(path);
-            if !group.features.contains(&hole.feature) {
-                group.features.push(hole.feature.clone());
-            }
+            opening = Some(diameter);
         }
     }
     groups
@@ -396,6 +439,7 @@ fn sharp_groups(
             angle: 45.,
             filter: "allOuterTopEdges",
             machining_paths: (level.z < highest - LEVEL_EPS).then(Vec::new),
+            max_tool_diameter: (level.z < highest - LEVEL_EPS).then_some(4.0),
             ..Group::default()
         };
         let mut inner = Group {

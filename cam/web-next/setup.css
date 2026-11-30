@@ -1,0 +1,63 @@
+.setup-sheet {
+  padding: 0 clamp(16px, 1.6vw, 26px) 24px;
+}
+
+.setup-section {
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.setup-section > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  align-items: center;
+  padding: 15px 0;
+  color: var(--text);
+  list-style: none;
+}
+
+.setup-section > summary::-webkit-details-marker { display: none; }
+
+.setup-section > summary strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.setup-section > summary span {
+  grid-column: 1;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.setup-section > summary::after {
+  content: '';
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg);
+}
+
+.setup-section[open] > summary::after { transform: rotate(45deg); }
+.setup-section[open] > summary { padding-bottom: 12px; }
+.setup-section[open] > summary strong { color: var(--accent-ink); }
+
+.setup-fields { padding-bottom: 18px; }
+.setup-sheet .setup-fields .f {
+  grid-template-columns: minmax(120px, .9fr) minmax(0, 1.3fr);
+  padding-block: 4px;
+}
+.setup-fields .ctl input[type=number] { width: min(100%, 108px); }
+.setup-fields .t input[type=number] { width: 68px; appearance: textfield; }
+.setup-fields .t input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.setup-fields .note { margin-block: 10px; }
+.setup-fields .actions { gap: 8px; }
+.setup-fields .tool-selection { margin-block: 8px; }
+.tool-selection > span { margin-right: auto; color: var(--muted); }
+.setup-fields .tool-list { margin-bottom: 12px; }
+.setup-fields .tool-list .check { padding-block: 4px; }

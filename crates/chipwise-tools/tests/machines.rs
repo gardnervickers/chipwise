@@ -2,10 +2,23 @@ use std::{fs, path::PathBuf};
 
 use chipwise_feeds::models::MachineProfile;
 use chipwise_tools::{
-    bundled_machines, find_machine, load_machine, load_machines, tool_fits_machine,
-    tool_fits_machine_with_holder, validate_machine, Coolant, Geometry, Holder, HolderRef,
-    HolderSegment, Library, Severity, Tool, ToolChangerKind, ToolKind,
+    Coolant, Geometry, Holder, HolderRef, HolderSegment, Library, Severity, Tool, ToolChangerKind,
+    ToolKind, bundled_machines, find_machine, load_machine, load_machines, tool_fits_machine,
+    tool_fits_machine_with_holder, validate_machine,
 };
+
+#[test]
+fn machine_profiles_can_declare_rigid_tapping() {
+    let base = include_str!("../../../mymill_feeds/profiles/machines/generic-mill.yaml");
+    assert!(
+        !chipwise_tools::Machine::from_yaml(base)
+            .unwrap()
+            .rigid_tapping
+    );
+    let profile = format!("{base}\nrigid_tapping: true\n");
+    let machine = chipwise_tools::Machine::from_yaml(&profile).unwrap();
+    assert!(machine.rigid_tapping);
+}
 
 fn profiles_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mymill_feeds/profiles/machines")
@@ -56,7 +69,6 @@ fn bundled_profiles_load_in_both_rust_models() {
         Some((600.0, 400.0, 400.0))
     );
     assert_eq!(mill.coolant, [Coolant::Flood, Coolant::Mist, Coolant::Air]);
-    assert_eq!(mill.tool_changer.unwrap().kind, ToolChangerKind::Manual);
     assert_eq!(mill.controller.as_deref(), Some("linuxcnc"));
     assert_eq!(mill.work_offsets.first().map(String::as_str), Some("G54"));
 
@@ -67,6 +79,15 @@ fn bundled_profiles_load_in_both_rust_models() {
     let changer = vmc.tool_changer.unwrap();
     assert_eq!(changer.kind, ToolChangerKind::Carousel);
     assert_eq!(changer.capacity, Some(20));
+}
+
+#[test]
+fn generic_mill_defaults_to_a_twelve_pocket_carousel() {
+    let mill = find_machine("generic-mill", &profiles_dir()).unwrap();
+    let changer = mill.tool_changer.unwrap();
+    assert_eq!(changer.kind, ToolChangerKind::Carousel);
+    assert_eq!(changer.capacity, Some(12));
+    assert_eq!(changer.tool_change_time_s, Some(8.));
 }
 
 #[test]

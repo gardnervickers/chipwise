@@ -247,8 +247,20 @@ struct Mark {
 /// Suggest stepover and feed per tooth from a small-cusp approximation. The
 /// predicted finish is the larger of the cross-pass and along-pass estimates.
 pub fn stepover_for_ra(request: &RaRequest) -> Result<RaResult, FeedsError> {
+    spacing_for_ra(request, true)
+}
+
+/// Limit the feed marks on a planar finish while its tool sweeps overlap.
+pub fn feed_per_tooth_for_ra(request: &RaRequest) -> Result<RaResult, FeedsError> {
+    spacing_for_ra(request, false)
+}
+
+fn spacing_for_ra(request: &RaRequest, cross_pass: bool) -> Result<RaResult, FeedsError> {
     positive("target_ra_um", request.target_ra_um)?;
-    let model = FinishModel::new(&request.tool, request.surface, request.real_world_factor)?;
+    let mut model = FinishModel::new(&request.tool, request.surface, request.real_world_factor)?;
+    if !cross_pass {
+        model.scallop_radius_mm = None;
+    }
     let stepover_mm = model
         .scallop_radius_mm
         .map(|radius| model.maximum_spacing(request.target_ra_um, radius))

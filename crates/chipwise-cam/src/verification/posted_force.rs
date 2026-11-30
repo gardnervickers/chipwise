@@ -147,7 +147,7 @@ impl<'a> PostedForceReplay<'a> {
                 .ok_or("Missing original feed transition bounds for the emitted operation")?;
             let mut bounds = original.blocks.clone();
             intersect_path(&mut bounds, &actual);
-            let scale = 10_f64.powi(setup.program.machine.decimals as i32);
+            let grid = force_limit::feed_grid(self.planned, setup)?;
             for block in &mut bounds {
                 if let Some(emitted) = actual.get(&block.id) {
                     // A different post can place a formerly clear feed into
@@ -157,15 +157,11 @@ impl<'a> PostedForceReplay<'a> {
                         .authored_feeds
                         .get(&block.id)
                         .ok_or("Missing original programmed feed for emitted motion")?;
-                    let original_word = force_limit::feed_ticks(authored, scale)? as f64 / scale;
+                    let original_word = grid.feed(grid.ceiling_ticks(authored)?);
                     block.floor = block.floor.max(emitted.floor.min(original_word));
                 }
             }
-            let (expected, policy) = force_limit::transition_feeds(
-                self.planned,
-                &bounds,
-                setup.program.machine.decimals,
-            )?;
+            let (expected, policy) = force_limit::transition_feeds(self.planned, &bounds, grid)?;
             for motion in self
                 .programs
                 .last()
@@ -289,7 +285,7 @@ pub(crate) fn refine_posted_feeds(
             &posted,
             &plan.effective_post_options,
             allowed.clone(),
-        )
+        )?
         .verify(&posted.text);
         if actual.has_errors() || !actual.program.program_ended {
             return Err("Candidate failed LinuxCNC verification before force scheduling".into());
@@ -387,11 +383,13 @@ fn decoded_setup(
         operations: Vec::new(),
         program: chipwise_post::Program {
             force_limited: source.program.force_limited.clone(),
+            force_stock_prefix: source.program.force_stock_prefix,
             initial_position_mm: source.program.initial_position_mm,
             machine: source.program.machine.clone(),
             events: Vec::with_capacity(count),
             operations: Vec::new(),
             header_comments: Vec::new(),
+            operation_names: BTreeMap::new(),
             notes: Vec::new(),
             tool_comments: BTreeMap::new(),
         },
@@ -656,7 +654,8 @@ mod tests {
         let posted = post
             .post(&setup.program, &plan.effective_post_options)
             .unwrap();
-        let read = ProgramVerification::new(setup, &posted, &plan.effective_post_options, None);
+        let read =
+            ProgramVerification::new(setup, &posted, &plan.effective_post_options, None).unwrap();
         // Change only a modal word, leaving every nominal motion, RPM and feed
         // untouched. A blended controller path cannot reuse the stock replay.
         for replacement in ["G64", "G64 P0.01", "G61.1"] {

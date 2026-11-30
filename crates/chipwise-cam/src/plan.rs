@@ -1,6 +1,6 @@
 //! specify-core analysis (+ mesh) -> cam plan: what to cut, per setup, independent of tools and
-//! machine. Each setup is the part turned so its tool comes down -Z, with X0 Y0 on the minimum
-//! corner and Z0 on the top of the stock (the roughing setup) or of the part's box (later ones).
+//! machine. Each setup is the part turned so its tool comes down -Z. By default X0 Y0 is on the
+//! minimum corner of the rotated original blank and Z0 is on its top.
 mod outside_profile;
 
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
@@ -74,6 +74,8 @@ pub struct Options {
     pub stock: Option<Bounds>,
     pub origin: Option<Origin>,
     pub finish_outer: bool,
+    /// Depth of the primary gripping band, for an opposite-side profile.
+    pub flip_grip: Option<f64>,
     pub setups: Vec<Setup>,
     /// Use a tap instead of the phase-one thread mill for explicit thread callouts.
     pub tap_threads: bool,
@@ -91,6 +93,7 @@ impl Default for Options {
             stock: None,
             origin: None,
             finish_outer: false,
+            flip_grip: None,
             setups: Vec::new(),
             tap_threads: false,
         }
@@ -201,6 +204,21 @@ pub fn setup_coordinates(
         },
     })
 }
+pub(crate) fn stock_bounds(stock: Bounds, setup: &Value, to_model: bool) -> Option<Bounds> {
+    let origin = serde_json::from_value::<V3>(setup["origin_model"].clone()).ok()?;
+    let rotation = serde_json::from_value::<Rows>(setup["rotation"].clone()).ok()?;
+    let (min, max) = bounds(&box_corners(stock.min, stock.max).map(|point| {
+        if to_model {
+            std::array::from_fn(|axis| {
+                origin[axis] + (0..3).map(|i| rotation[i][axis] * point[i]).sum::<f64>()
+            })
+        } else {
+            rotate(&rotation, std::array::from_fn(|axis| point[axis] - origin[axis]))
+        }
+    }));
+    Some(Bounds { min, max })
+}
+
 fn bounds(points: &[V3]) -> (V3, V3) {
     let mut lo = points[0];
     let mut hi = points[0];
@@ -1302,7 +1320,10 @@ fn cuts_at(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Cut>> {
 /// The cuts at `z` as closed loops, or None if they do not close. Faces are meshed apart, so ends
 /// that meet may differ by a little.
 fn slice(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Vec<Cut>>> {
-    const MEET: f64 = 2e-3;
+    slice_with_gap(triangles, ranges, z, 0.002)
+}
+
+fn slice_with_gap(triangles: &[Tri], ranges: &[Value], z: f64, meet: f64) -> Option<Vec<Vec<Cut>>> {
     let distance = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
     let cuts = cuts_at(triangles, ranges, z)?;
     let mut used = vec![false; cuts.len()];
@@ -1322,12 +1343,12 @@ fn slice(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Vec<Cut>>> {
                     let b = distance(cuts[i].1, end);
                     (i, a.min(b), a <= b)
                 })
-                .filter(|(_, gap, _)| *gap <= MEET)
+                .filter(|(_, gap, _)| *gap <= meet)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             let closure = distance(end, chain[0].0);
             // A cut a little above a tessellation vertex can produce short
             // fragments. Prefer the coincident endpoint over a near closure.
-            if closure <= MEET && next.is_none_or(|(_, gap, _)| closure <= gap) {
+            if closure <= meet && next.is_none_or(|(_, gap, _)| closure <= gap) {
                 break;
             }
             let (next, _, forward) = next?;
@@ -1335,7 +1356,7 @@ fn slice(triangles: &[Tri], ranges: &[Value], z: f64) -> Option<Vec<Vec<Cut>>> {
             let c = cuts[next];
             chain.push(if forward { c } else { (c.1, c.0, c.2) });
         }
-        if chain.len() >= 3 && area(&chain).abs() > MEET * MEET {
+        if chain.len() >= 3 && area(&chain).abs() > meet * meet {
             loops.push(chain);
         }
     }
@@ -1601,6 +1622,7 @@ fn finish_surface(
     mesh: &Value,
     triangles: &[Tri],
     frame: &Frame,
+    part: (V3, V3),
 ) -> Option<(f64, bool, Vec<u64>)> {
     let dedicated_faces: std::collections::HashSet<u64> = analysis["features"]
         .as_array()
@@ -1638,6 +1660,7 @@ fn finish_surface(
         (length > 1e-12).then(|| normal[2].abs() / length)
     };
     let mut targets = Vec::new();
+    let mut shoulders = Vec::new();
     let mut floor = f64::INFINITY;
     let mut steep = false;
     let mut shallow = false;
@@ -1657,7 +1680,7 @@ fn finish_surface(
         };
         if matches!(kind, "other" | "sphere" | "torus" | "freeform")
             || kind.contains("spline")
-            || kind == "cone" && draft()
+            || matches!(kind, "cone" | "plane") && draft()
         {
             targets.extend(face["id"].as_u64());
             for triangle in triangles {
@@ -1669,11 +1692,49 @@ fn finish_surface(
                     shallow |= component > split;
                 }
             }
+        } else if kind == "plane"
+            && let Ok(direction) = v3(&face["direction"])
+            && rotate(frame.rows, direction)[2].abs() <= 1e-6
+            && let Ok(centroid) = v3(&face["centroid"])
+        {
+            // At an internal shoulder the flat pass meets the form at a
+            // vertical riser. Include that seam in a sculpted finish's scope.
+            // The outer bounding walls are handled by the profile.
+            let xy = frame.point(centroid);
+            if (0..2).all(|axis| (part.0[axis] + 0.01..part.1[axis] - 0.01).contains(&xy[axis])) {
+                shoulders.extend(face["id"].as_u64());
+            }
         }
     }
+    targets.extend(shoulders);
     floor
         .is_finite()
         .then_some((floor, steep && shallow, targets))
+}
+
+/// Floors and upward-facing form surfaces are reachable from this tool axis.
+/// Undersides and vertical exterior walls do not set the interior roughing depth.
+fn rough_feature_floor(
+    mesh: &Value,
+    triangles: &[Tri],
+    frame: &Frame,
+    excluded: &std::collections::HashSet<u64>,
+) -> Option<f64> {
+    mesh["faces"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(face, _)| !excluded.contains(&(*face as u64)))
+        .filter_map(|(_, range)| {
+            let start = range[0].as_u64()? as usize;
+            let count = range[1].as_u64()? as usize;
+            triangles.get(start..start + count)
+        })
+        .flatten()
+        .map(|triangle| triangle.map(|p| frame.point(p)))
+        .filter(|[a, b, c]| cross(add(*b, scale(*a, -1.)), add(*c, scale(*a, -1.)))[2] > 1e-9)
+        .flat_map(|triangle| triangle.map(|p| p[2]))
+        .reduce(f64::min)
 }
 
 /// The part's box in model coordinates: quiddity gives `bounds` in its dimensioning `frame`.
@@ -1793,19 +1854,11 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         .iter()
         .map(|(name, _, _)| {
             let primary = *name == rough_from;
-            let default_origin = Origin {
-                reference: if primary {
-                    Reference::Stock
-                } else {
-                    Reference::Part
-                },
-                ..Origin::default()
-            };
             let origin = options
                 .setups
                 .iter()
                 .find(|s| s.side == *name)
-                .map_or(options.origin.unwrap_or(default_origin), |s| s.origin);
+                .map_or(options.origin.unwrap_or_default(), |s| s.origin);
             let stock_box = if primary { stock } else { part };
             (*name, Frame::new(name, stock_box, stock, part, origin))
         })
@@ -1870,11 +1923,21 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                 lowest = Some(lowest.map_or(a[2], |l: f64| l.min(a[2])));
             }
         }
-        if let Some(low) = lowest {
+        let explicit_flip = options
+            .setups
+            .iter()
+            .any(|setup| setup.side == opposite && setup.secondary_roughing);
+        if lowest.is_some() || explicit_flip && options.flip_grip.is_some() {
+            let low = lowest.unwrap_or(face_top);
             // Deep enough to take off the web roughing leaves on the first side, too.
-            second_floor = Some(low.min(face_top - options.skin - 0.3));
             let frame = frames.get_mut(opposite).expect("every setup has a frame");
             frame.stock = bounds(&box_corners(stock.min, stock.max).map(|p| frame.point(p)));
+            let floor = low.min(face_top - options.skin - 0.3);
+            second_floor = Some(
+                options
+                    .flip_grip
+                    .map_or(floor, |grip| floor.min(frame.stock.1[2] - grip - 0.2)),
+            );
         }
     }
     let preferred: Vec<&'static str> = if options.setups.is_empty() {
@@ -1997,6 +2060,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         let mut ops: Vec<Value> = vec![];
         let mut outside_profile = None;
         let second = (*name == opposite).then_some(second_floor).flatten();
+        let mut opposite_profile = false;
         if *name == rough_from || second.is_some() {
             let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
             let (part_top, part_bottom) = (part.1[2], part.0[2]);
@@ -2064,6 +2128,27 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                             "face_ranges": m["faces"].clone(),
                         }));
                         let roughing = ops.last_mut().expect("roughing target");
+                        if *name == rough_from {
+                            let hole_faces = all_features
+                                .iter()
+                                .filter(|feature| feature["family"] == "holes")
+                                .flat_map(|feature| {
+                                    feature["faces"].as_array().into_iter().flatten()
+                                })
+                                .filter_map(Value::as_u64)
+                                .collect();
+                            if let Some(feature_floor) = rough_feature_floor(
+                                m,
+                                triangles.as_deref().expect("qualified mesh"),
+                                frame,
+                                &hole_faces,
+                            )
+                            .filter(|z| *z < part_top - error)
+                            {
+                                roughing["feature_floor_z"] =
+                                    json!(r((feature_floor - error).max(floor)));
+                            }
+                        }
                         if *name == rough_from && !covered.is_empty() {
                             roughing["target_features"] = json!(covered);
                         } else {
@@ -2092,6 +2177,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                             roughing,
                             holes,
                             &setup_slots,
+                            all_features,
                             *name == rough_from,
                         );
                         if solid_ops
@@ -2100,10 +2186,27 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                         {
                             outside_profile = solid_ops.pop();
                         }
+                        if second.is_some()
+                            && options.flip_grip.is_some()
+                            && let Some(profile) = outside_profile::finish(
+                                m,
+                                triangles.as_deref().expect("qualified mesh"),
+                                frame,
+                                &faces,
+                                floor,
+                                error,
+                            )?
+                        {
+                            opposite_profile = true;
+                            outside_profile = Some(profile);
+                        }
+                        let mut cross_finish = None;
+                        let mut ball_rest = None;
                         if *name == rough_from {
-                            if let Some((z, split, targets)) = triangles
-                                .as_deref()
-                                .and_then(|triangles| finish_surface(analysis, m, triangles, frame))
+                            if let Some((z, split, targets)) =
+                                triangles.as_deref().and_then(|triangles| {
+                                    finish_surface(analysis, m, triangles, frame, part)
+                                })
                             {
                                 let mut finish = roughing.clone();
                                 finish["kind"] = json!("parallel_finish");
@@ -2114,12 +2217,47 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                                     .remove("target_features");
                                 finish["target_faces"] = json!(targets);
                                 if split {
-                                    finish["slope_from_deg"] = json!(0.);
-                                    finish["slope_to_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
                                     let mut steep = finish.clone();
                                     steep["kind"] = json!("waterline_finish");
                                     steep["slope_from_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
                                     steep["slope_to_deg"] = json!(90.);
+                                    // A corner-radius end mill fits smaller floor blends
+                                    // than a ball of the same diameter. Its drop-cutter
+                                    // path uses the whole surface; waterline still follows
+                                    // the steep walls with a ball.
+                                    let tight_blend = all_features.iter().any(|feature| {
+                                        matches!(
+                                            feature["family"].as_str(),
+                                            Some("fillets" | "blends")
+                                        ) && feature["record"]["radius"]
+                                            .as_f64()
+                                            .is_some_and(|r| r >= 1. && r <= 3.)
+                                            && upright(feature, &faces, frame.rows)
+                                                .is_ok_and(|upright| !upright)
+                                    });
+                                    if tight_blend {
+                                        finish["prefer_corner_radius_tool"] = json!(true);
+                                        let mut cross = finish.clone();
+                                        cross["target_key"] = json!("surface-cross-finish");
+                                        cross["cross_finish"] = json!(true);
+                                        cross["blend_transitions"] =
+                                            json!(crate::finish_scope::concave_transitions(
+                                                analysis["features"].as_array().expect("features"),
+                                                analysis["faces"].as_array().expect("faces"),
+                                                m["faces"].as_array().expect("mesh faces"),
+                                                frame.triangles(
+                                                    triangles.as_deref().expect("qualified mesh")
+                                                ),
+                                            ));
+                                        cross_finish = Some(cross);
+                                        let mut rest = finish.clone();
+                                        rest["target_key"] = json!("surface-ball-rest");
+                                        rest["ball_rest"] = json!(true);
+                                        ball_rest = Some(rest);
+                                    } else {
+                                        finish["slope_from_deg"] = json!(0.);
+                                        finish["slope_to_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
+                                    }
                                     ops.extend([finish, steep]);
                                 } else {
                                     ops.push(finish);
@@ -2127,6 +2265,8 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                             }
                         }
                         ops.extend(solid_ops);
+                        ops.extend(cross_finish);
+                        ops.extend(ball_rest);
                     }
                 }
             }
@@ -2221,7 +2361,44 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         let config = options.setups.iter().find(|setup| setup.side == *name);
         setup.insert("id".into(), json!(config.map_or(*name, |setup| &setup.id)));
         setup.insert("side".into(), json!(name));
+        if opposite_profile {
+            setup.insert("opposite_profile".into(), json!(true));
+        }
         frame.describe(&mut setup);
+        let edge_labels = ops
+            .iter()
+            .filter_map(|op| op["edge_labels"].as_object())
+            .flat_map(|labels| labels.iter().map(|(id, label)| (id.clone(), label.clone())))
+            .collect::<Map<_, _>>();
+        if !edge_labels.is_empty() {
+            setup.insert("hole_edge_labels".into(), Value::Object(edge_labels));
+        }
+        let hole_edge_diameters = ops
+            .iter()
+            .filter_map(|op| {
+                Some((
+                    op["edge_labels"].as_object()?,
+                    op["hole_diameter"].as_f64()?,
+                ))
+            })
+            .flat_map(|(labels, diameter)| {
+                labels.keys().map(move |id| (id.clone(), json!(diameter)))
+            })
+            .collect::<Map<_, _>>();
+        if !hole_edge_diameters.is_empty() {
+            setup.insert(
+                "hole_edge_diameters".into(),
+                Value::Object(hole_edge_diameters),
+            );
+        }
+        let exterior_edge_ids: Vec<_> = ops
+            .iter()
+            .filter(|op| op["target_filter"] == "allOuterTopEdges")
+            .flat_map(|op| op["edge_ids"].as_array().into_iter().flatten())
+            .collect();
+        if !exterior_edge_ids.is_empty() {
+            setup.insert("outer_top_edge_ids".into(), json!(exterior_edge_ids));
+        }
         setup.insert("operations".into(), json!(ops));
         setups.push(Value::Object(setup));
     }

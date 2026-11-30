@@ -1,27 +1,68 @@
 //! The checked work frame and stock envelope, displayed on posted artifacts.
 
-use chipwise_cam::{Origin, OriginAxis, OriginXY, OriginZ, Planned, Reference};
+use chipwise_cam::{Bounds, Origin, OriginAxis, OriginXY, OriginZ, Planned, Reference};
 use serde_json::{Value, json};
 
 pub(crate) struct SetupContext {
     origin: Origin,
+    origin_model: [f64; 3],
+    rotation: [[f64; 3]; 3],
+    index: usize,
+    previous_side: Option<String>,
+    side: String,
+    wcs: String,
     pub stock_size: [f64; 3],
+    stock: Bounds,
+    part: Bounds,
 }
 
 impl SetupContext {
     pub(crate) fn find(planned: &Planned, id: &str) -> Option<Self> {
-        let setup = planned.job.setups.iter().find(|setup| setup.id == id)?;
+        let (index, setup) = planned
+            .job
+            .setups
+            .iter()
+            .enumerate()
+            .find(|(_, setup)| setup.id == id)?;
         let geometry = planned.plan["setups"]
             .as_array()?
             .iter()
             .find(|setup| setup["id"] == id)?;
-        let [min, max]: [[f64; 3]; 2] =
-            serde_json::from_value(json!([geometry["stock"]["min"], geometry["stock"]["max"]]))
-                .ok()?;
+        let stock: Bounds = serde_json::from_value(geometry["incoming_stock"].clone()).ok()?;
+        let part = serde_json::from_value(geometry["part_bounds"].clone()).ok()?;
         Some(Self {
-            origin: setup.origin,
-            stock_size: std::array::from_fn(|axis| max[axis] - min[axis]),
+            origin: planned.job.origin.unwrap_or(setup.origin),
+            origin_model: serde_json::from_value(geometry["origin_model"].clone()).ok()?,
+            rotation: serde_json::from_value(geometry["rotation"].clone()).ok()?,
+            index,
+            previous_side: index
+                .checked_sub(1)
+                .map(|previous| planned.job.setups[previous].side.clone()),
+            side: setup.side.clone(),
+            wcs: geometry["work_offset"].as_str()?.into(),
+            stock_size: std::array::from_fn(|axis| stock.max[axis] - stock.min[axis]),
+            stock,
+            part,
         })
+    }
+
+    pub(crate) fn operator_note(&self, wcs: &str) -> Option<String> {
+        let previous = self.previous_side.as_deref()?;
+        let orientation = if matches!(
+            (previous, self.side.as_str()),
+            ("top", "bottom") | ("bottom", "top")
+        ) {
+            "Flip 180 degrees about X. Back edge to front.".into()
+        } else {
+            format!(
+                "Refixture with the {} face up as shown on the sheet.",
+                self.side
+            )
+        };
+        let index = self.index + 1;
+        Some(format!(
+            "{orientation} Set {wcs} using the touch-off below before running setup {index}."
+        ))
     }
 
     fn reference(&self) -> &'static str {
@@ -58,13 +99,33 @@ impl SetupContext {
         if let Some([x, y, z]) = self.origin.custom {
             return format!("Work zero at STEP model X{x} Y{y} Z{z} mm");
         }
-        let reference = self.reference();
+        let blank = if self.index == 0 {
+            "stock"
+        } else {
+            "original blank"
+        };
+        let reference = if self.origin.reference == Reference::Stock {
+            blank
+        } else {
+            "part"
+        };
         let (x, y, selected_z) = self.selectors();
         let z = match selected_z {
-            "stockTop" => "stock top".into(),
+            "stockTop" if self.index > 0 => "the stock face now up".into(),
+            "stockTop" => format!("{blank} top"),
             "partTop" => "part top".into(),
             "bottom" => format!("{reference} bottom"),
             _ => format!("{reference} top"),
+        };
+        let z = if selected_z == "stockTop" && self.stock.max[2].abs() > 0.001 {
+            format!("Touch {z} at Z{:.3} mm", self.stock.max[2])
+        } else if selected_z == "bottom"
+            && self.origin.reference == Reference::Stock
+            && self.stock.min[2].abs() > 0.001
+        {
+            format!("Stock underside is Z{:.3} mm", self.stock.min[2])
+        } else {
+            format!("Z0 = {z}")
         };
         let xy = match (x, y) {
             ("center", "center") => "center",
@@ -72,18 +133,25 @@ impl SetupContext {
             ("max", "min") => "front-right corner",
             ("min", "max") => "back-left corner",
             ("max", "max") => "back-right corner",
-            _ => return format!("Z0 = {z}, X0 = {x} X and Y0 = {y} Y of {reference}"),
+            _ => return format!("{z}, X0 = {x} X and Y0 = {y} Y of {reference}"),
         };
-        format!("Z0 = {z}, X0 Y0 = {xy} of {reference}")
+        format!("{z}, X0 Y0 = {xy} of {reference}")
     }
 
-    pub(crate) fn add_sheet_fields(&self, setup: &mut Value) {
+    pub(crate) fn add_snapshot_fields(&self, setup: &mut Value) {
         let (x, y, z) = self.selectors();
         setup["origin"] = json!({"reference":self.reference(), "x":x, "y":y, "z":z});
         if let Some(custom) = self.origin.custom {
             setup["origin"]["custom"] = json!(custom);
         }
         setup["stockSize"] = json!(self.stock_size);
+        setup["stockBounds"] = json!(self.stock);
+        setup["partBounds"] = json!(self.part);
+        setup["frame"] = json!({"originModel":self.origin_model, "rotation":self.rotation});
+        setup["wcs"] = json!(self.wcs);
         setup["touchOff"] = json!(self.touch_off());
+        if let Some(note) = self.operator_note(&self.wcs) {
+            setup["operatorNote"] = json!(note);
+        }
     }
 }

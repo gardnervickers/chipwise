@@ -1,0 +1,594 @@
+diff --git a/src/holes.rs b/src/holes.rs
+--- a/src/holes.rs
++++ b/src/holes.rs
+@@ -100,7 +100,14 @@
+     pub depth_reference: DepthReference,
+     pub peck_mm: Option<f64>,
+     pub peck_mode: PeckMode,
++    /// Local material top for a recessed hole. The rapid approach is checked
++    /// against the current stock and tool assembly.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub entry_z_mm: Option<f64>,
+     pub retract_z_mm: Option<f64>,
++    /// Checked XY traverse heights for each consecutive pair of holes.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub between_holes_z_mm: Option<Vec<f64>>,
+     pub chip_break_lift_mm: f64,
+     pub reentry_clearance_mm: f64,
+     pub allow_breakthrough_mm: f64,
+@@ -118,7 +125,7 @@
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub dwell_s: Option<f64>,
+     /// Move exactly as the controller's canned cycle (G81, G82 with dwell_s,
+-    /// G83 full-retract pecks, G73 chip-break pecks; G98 return): pecks are
++    /// G83 full-retract pecks, G73 chip-break pecks): pecks are
+     /// measured from the R plane and retracts are rapid. Each hole is
+     /// announced by a cycle event, so a post can write one cycle block.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+@@ -428,6 +435,38 @@
+         self.expected_generation = Some(stock.generation() + 1);
+         Ok(Some(m))
+     }
++    /// A local material-top declaration cannot establish that the space over
++    /// the hole is empty. Check the whole assembly on the actual approach.
++    fn check_recess_approach(
++        &self,
++        tool: Option<&crate::tool::PreparedAssembly>,
++        end: Vec3,
++        stock: &Stock,
++        cancel: &impl CancelSignal,
++    ) -> Result<(), String> {
++        let Some(tool) = tool else {
++            return Ok(());
++        };
++        if self.position == end {
++            return Ok(());
++        }
++        let probe = Motion {
++            id: self.next_id,
++            operation: self.id.clone(),
++            tool: self.tool.clone(),
++            curve: self.line(end),
++            kind: MoveKind::Rapid,
++            feed_mm_min: None,
++        };
++        let report = crate::stock_contact::check(stock, tool, &probe, Default::default(), cancel)?;
++        if report.status != crate::verification::Status::Clear {
++            return Err(format!(
++                "{}: approach to recessed R plane is not proven clear of remaining stock",
++                self.id
++            ));
++        }
++        Ok(())
++    }
+     fn line(&self, end: Vec3) -> Curve {
+         Curve::Line {
+             start: self.position,
+@@ -435,6 +474,26 @@
+         }
+     }
+ }
++fn validate_hole_links(
++    heights: Option<&[f64]>,
++    holes: usize,
++    minimum: f64,
++    clearance: f64,
++) -> Result<(), String> {
++    if heights.is_some_and(|heights| {
++        heights.len() != holes.saturating_sub(1)
++            || heights
++                .iter()
++                .any(|z| !(minimum..=clearance).contains(z))
++    }) {
++        return Err(
++            "between_holes_z_mm needs one height per link above the stock and R plane, at or below clearance"
++                .into(),
++        );
++    }
++    Ok(())
++}
++
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum DrillPhase {
+     Lift,
+@@ -444,13 +503,13 @@
+     PeckReturn,
+     Reenter,
+     Finish,
+-    FinalLift,
+     Done,
+ }
+ type CoveredDrillMove = (Vec3, MoveKind, bool);
+ 
+ pub struct DrillingPlan {
+     core: Core,
++    recessed_tool: Option<crate::tool::PreparedAssembly>,
+     op: DrillingOperation,
+     phase: DrillPhase,
+     hole: usize,
+@@ -493,8 +552,15 @@
+                 0.
+             };
+         let peck = op.peck_mm.unwrap_or(spec.max_mm[2] - target);
+-        let plane = op.retract_z_mm.unwrap_or(spec.max_mm[2] + 1.);
++        let entry = op.entry_z_mm.unwrap_or(spec.max_mm[2]);
++        let plane = op.retract_z_mm.unwrap_or(entry + 1.);
+         let guard = 16. * op.tolerance_mm;
++        validate_hole_links(
++            op.between_holes_z_mm.as_deref(),
++            op.centers_mm.len(),
++            plane.max(spec.max_mm[2] + guard),
++            op.clearance_z_mm,
++        )?;
+         if op.peck_schedule.is_some() && (op.peck_mm.is_some() || op.canned_cycle) {
+             return Err("peck_schedule needs explicit drilling: omit peck_mm and set canned_cycle=false; a varying schedule cannot be represented as fixed Q".into());
+         }
+@@ -521,9 +587,9 @@
+                     "all numeric parameters must be finite".into(),
+                 ),
+                 (
+-                    target < spec.max_mm[2] && op.depth_z_mm < spec.max_mm[2],
+-                    format!(
+-                        "depth_z_mm {} (tool tip Z{target}) must be below the stock top {}",
++                    target < entry && op.depth_z_mm < entry && entry <= spec.max_mm[2],
++                    format!(
++                        "depth_z_mm {} (tool tip Z{target}) must be below the local entry {entry}, at or below the stock top {}",
+                         op.depth_z_mm, spec.max_mm[2]
+                     ),
+                 ),
+@@ -559,10 +625,10 @@
+                 ),
+                 (peck > guard, format!("peck_mm {peck} must be positive")),
+                 (
+-                    plane > spec.max_mm[2] + guard && plane <= op.clearance_z_mm,
+-                    format!(
+-                        "retract_z_mm (R plane) {plane} must be above the stock top {} and not above clearance_z_mm {}",
+-                        spec.max_mm[2], op.clearance_z_mm
++                    plane > entry + guard && plane <= op.clearance_z_mm,
++                    format!(
++                        "retract_z_mm (R plane) {plane} must be above the local entry {entry} and not above clearance_z_mm {}",
++                        op.clearance_z_mm
+                     ),
+                 ),
+                 (
+@@ -571,6 +637,10 @@
+                         "chip_break_lift_mm {} and reentry_clearance_mm {} must be positive",
+                         op.chip_break_lift_mm, op.reentry_clearance_mm
+                     ),
++                ),
++                (
++                    op.between_holes_z_mm.is_none() || op.canned_cycle,
++                    "drill link heights require canned-cycle planning".into(),
+                 ),
+                 (
+                     !op.canned_cycle || op.peck_mm.is_none() || op.dwell_s.is_none(),
+@@ -610,6 +680,17 @@
+             })
+             .transpose()?;
+         if let Some(report) = &ordering {
++            if let Some(heights) = op.between_holes_z_mm.as_mut() {
++                // Heights describe the authored pairs. Any newly introduced
++                // pair travels at the operation clearance.
++                *heights = report.order.windows(2).map(|pair| {
++                    if pair[0].abs_diff(pair[1]) == 1 {
++                        heights[pair[0].min(pair[1])]
++                    } else {
++                        op.clearance_z_mm
++                    }
++                }).collect();
++            }
+             let mut centers = Vec::with_capacity(core.centers.len());
+             for (i, &index) in report.order.iter().enumerate() {
+                 if i % 256 == 0 && cancel.is_cancelled() {
+@@ -655,6 +736,8 @@
+                 "canned G99 returns to R; every XY rapid requires scene and stock Clear; final exit at clearance"
+             } else if op.r_plane_travel {
+                 "fed same-axis reentry; every R-plane XY rapid requires scene and stock Clear; final exit at clearance"
++            } else if op.between_holes_z_mm.is_some() {
++                "canned cycle with checked traverse heights between holes"
+             } else if op.canned_cycle {
+                 "canned cycle: pecks from the R plane, rapid retract and re-entry as the controller's G83/G73; XY rapids only at clearance"
+             } else {
+@@ -663,6 +746,7 @@
+         };
+         let canned = op.canned_cycle;
+         let mut plan = Self {
++            recessed_tool: (op.entry_z_mm.is_some() && plane <= spec.max_mm[2]).then_some(tool),
+             core,
+             op,
+             phase: DrillPhase::Lift,
+@@ -691,20 +775,50 @@
+         }
+         Ok(plan)
+     }
+-    /// The canned-cycle moves of one hole from the clearance level, exactly
+-    /// as the controller runs them (LinuxCNC interp_cycles.cc, FANUC and
+-    /// Centroid G81/G82/G83/G73 with G98), and the cycle type.
++    fn next_traverse_z(&self) -> f64 {
++        self.op
++            .between_holes_z_mm
++            .as_ref()
++            .and_then(|heights| heights.get(self.hole))
++            .copied()
++            .unwrap_or_else(|| {
++                if self.op.r_plane_travel && self.hole + 1 < self.core.centers.len() {
++                    self.report.retract_plane_z_mm
++                } else {
++                    self.core.clearance
++                }
++            })
++    }
++
++    fn check_recess_move(
++        &self,
++        end: Vec3,
++        kind: MoveKind,
++        stock: &Stock,
++        cancel: &impl CancelSignal,
++    ) -> Result<(), String> {
++        if kind.is_rapid()
++            && end[2] == self.report.retract_plane_z_mm
++            && (self.core.position[2] > end[2] || self.core.position[..2] != end[..2])
++        {
++            self.core
++                .check_recess_approach(self.recessed_tool.as_ref(), end, stock, cancel)?;
++        }
++        Ok(())
++    }
++
++    fn canned_return_to_r(&self) -> bool {
++        self.op.r_plane_travel || self.core.position[2] != self.next_traverse_z()
++    }
++    /// The cycle returns to its incoming plane (G98) or R plane (G99).
++    /// A different traverse height is reached by a separate vertical rapid.
+     fn canned_moves(
+         &self,
+         c: Point,
+         cancel: &impl CancelSignal,
+     ) -> Result<(Vec<CoveredDrillMove>, DrillCycle), String> {
+         let (z0, r, z) = (
+-            if self.op.r_plane_travel {
+-                self.core.position[2]
+-            } else {
+-                self.core.clearance
+-            },
++            self.core.position[2],
+             self.report.retract_plane_z_mm,
+             self.report.tip_target_z_mm,
+         );
+@@ -745,7 +859,7 @@
+         }
+         moves.push((at(z), MoveKind::Plunge, self.op.dwell_s.is_some()));
+         moves.push((
+-            at(if self.op.r_plane_travel { r } else { z0 }),
++            at(if self.canned_return_to_r() { r } else { z0 }),
+             MoveKind::Rapid,
+             false,
+         ));
+@@ -773,7 +887,7 @@
+             z_mm: self.report.tip_target_z_mm,
+             r_mm: self.report.retract_plane_z_mm,
+             initial_z_mm: self.core.position[2],
+-            return_to_r: self.op.r_plane_travel,
++            return_to_r: self.canned_return_to_r(),
+             feed_mm_min: self.core.feed,
+             peck_mm: self.op.peck_mm,
+             dwell_s: self.op.dwell_s,
+@@ -784,6 +898,18 @@
+         });
+         Ok(())
+     }
++    fn end_canned_hole(&mut self, cancel: &impl CancelSignal) -> Result<(), String> {
++        self.report.completed_holes += 1;
++        self.hole += 1;
++        if self.hole == self.core.centers.len() {
++            self.phase = DrillPhase::Done;
++        } else {
++            self.phase = DrillPhase::Traverse;
++            self.start_hole(cancel)?;
++        }
++        Ok(())
++    }
++
+     fn next_canned(
+         &mut self,
+         stock: &Stock,
+@@ -794,18 +920,15 @@
+             self.core.drained = true;
+             return Ok(None);
+         }
+-        if self.phase == DrillPhase::FinalLift {
++        if self.phase == DrillPhase::Finish {
+             let p = self.core.position;
+             let m = self.core.emit(
+-                self.core.line([p[0], p[1], self.core.clearance]),
++                self.core.line([p[0], p[1], self.next_traverse_z()]),
+                 MoveKind::Rapid,
+                 self.core.feed,
+                 stock,
+             )?;
+-            self.phase = DrillPhase::Done;
+-            if m.is_none() {
+-                self.core.drained = true;
+-            }
++            self.end_canned_hole(cancel)?;
+             return Ok(m);
+         }
+         if self.phase == DrillPhase::Lift {
+@@ -820,7 +943,9 @@
+             self.start_hole(cancel)?;
+             return Ok(m);
+         }
+-        let (end, kind, dwell) = self.queue.pop_front().ok_or("canned cycle queue empty")?;
++        let &(end, kind, dwell) = self.queue.front().ok_or("canned cycle queue empty")?;
++        self.check_recess_move(end, kind, stock, cancel)?;
++        self.queue.pop_front();
+         let rising = end[2] > self.core.position[2];
+         let start = self.core.position;
+         let m = self
+@@ -837,16 +962,10 @@
+             self.events.push(Event::Dwell { seconds });
+         }
+         if self.queue.is_empty() {
+-            self.report.completed_holes += 1;
+-            self.hole += 1;
+-            if self.hole == self.core.centers.len() {
+-                self.phase = if self.op.r_plane_travel {
+-                    DrillPhase::FinalLift
+-                } else {
+-                    DrillPhase::Done
+-                };
++            if self.core.position[2] == self.next_traverse_z() {
++                self.end_canned_hole(cancel)?;
+             } else {
+-                self.start_hole(cancel)?;
++                self.phase = DrillPhase::Finish;
+             }
+         }
+         Ok(m)
+@@ -984,9 +1103,10 @@
+                     self.core.retract_feed,
+                     DrillPhase::Traverse,
+                 ),
+-                DrillPhase::Done | DrillPhase::FinalLift => unreachable!(),
++                DrillPhase::Done => unreachable!(),
+             };
+             let phase = self.phase;
++            self.check_recess_move(end, kind, stock, cancel)?;
+             let start = self.core.position;
+             let m = self.core.emit(self.core.line(end), kind, feed, stock)?;
+             self.record_r_plane_link(start, end, kind);
+diff --git a/src/holes/tap.rs b/src/holes/tap.rs
+--- a/src/holes/tap.rs
++++ b/src/holes/tap.rs
+@@ -11,7 +11,7 @@
+ //! each hole drilled below the tap depth plus the bottom clearance before
+ //! the tap goes down. The tap is modeled by its drill (minor) diameter, so
+ //! the stock keeps the material of the thread flanks: conservative.
+-use super::{Core, ResidualStatus, thread::column_open};
++use super::{Core, ResidualStatus, thread::column_open, validate_hole_links};
+ use crate::{
+     Point,
+     motion::{Coolant, Event, Motion, MoveKind, SpindleDirection, Vec3},
+@@ -55,8 +55,7 @@
+     pub hand: Hand,
+     /// Tap tip depth (absolute Z).
+     pub depth_z_mm: f64,
+-    /// Recessed beginning of the tap-drill bore. The R plane remains above
+-    /// stock. The caller checks recess access with the complete tool and stock.
++    /// Recessed beginning of the tap-drill bore. The caller checks recess access with the complete tool and stock.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub entry_z_mm: Option<f64>,
+     /// Space the hole must have below the tap tip (controller overrun,
+@@ -73,8 +72,10 @@
+     /// Rapid travel height between holes. Default: clearance.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub retract_z_mm: Option<f64>,
+-    /// The R plane: where each tapping cycle starts and ends (above the
+-    /// stock top). Default: retract.
++    /// Checked XY traverse heights for each consecutive pair of holes.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub between_holes_z_mm: Option<Vec<f64>>,
++    /// The R plane where each tapping cycle starts and ends. Default: retract.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub feed_z_mm: Option<f64>,
+     /// Containment and avoid areas (clamps, fixtures, features to leave alone).
+@@ -110,6 +111,7 @@
+ 
+ pub struct TappingPlan {
+     core: Core,
++    recessed_tool: Option<crate::tool::PreparedAssembly>,
+     heights: crate::heights::Heights,
+     op: TappingOperation,
+     phase: Phase,
+@@ -216,8 +218,17 @@
+             op.clearance_z_mm,
+             op.retract_z_mm,
+             op.feed_z_mm,
+-            spec.max_mm[2],
++            entry,
+             guard,
++        )?;
++        if heights.retract <= stock_top + guard {
++            return Err("tapping retract_z_mm must be above the stock top".into());
++        }
++        validate_hole_links(
++            op.between_holes_z_mm.as_deref(),
++            core.centers.len(),
++            heights.feed.max(stock_top + guard),
++            heights.clearance,
+         )?;
+         // The hole is proven open to within one stock cell of its wall.
+         let cell = spec.cell_size_mm * std::f64::consts::SQRT_2;
+@@ -235,6 +246,7 @@
+             stock_model: "tap as its drill (minor) diameter: thread flanks stay in the stock (conservative)",
+         };
+         Ok(Self {
++            recessed_tool: (op.entry_z_mm.is_some() && heights.feed <= stock_top).then_some(tool),
+             core,
+             heights,
+             op,
+@@ -294,6 +306,9 @@
+                     Phase::Descend,
+                 ),
+                 Phase::Descend => {
++                    self.core.check_recess_approach(
++                        self.recessed_tool.as_ref(), [c[0], c[1], r_plane], stock, cancel,
++                    )?;
+                     let low = self.op.depth_z_mm - self.report.bottom_clearance_mm;
+                     let radius = self.report.proven_open_radius_mm;
+                     if !column_open(stock, c, radius, low) {
+@@ -325,7 +340,10 @@
+                     let z = if last {
+                         self.heights.clearance
+                     } else {
+-                        self.heights.retract
++                        self.op
++                            .between_holes_z_mm
++                            .as_ref()
++                            .map_or(self.heights.retract, |heights| heights[self.hole - 1])
+                     };
+                     (
+                         self.core.line([p[0], p[1], z.max(p[2])]),
+diff --git a/tests/tapping.rs b/tests/tapping.rs
+--- a/tests/tapping.rs
++++ b/tests/tapping.rs
+@@ -42,6 +42,7 @@
+         coolant: camlib::motion::Coolant::Flood,
+         retract_z_mm: Some(11.),
+         feed_z_mm: Some(10.5),
++        between_holes_z_mm: None,
+     }
+ }
+ fn commit(stock: &mut Stock, tool: &ToolAssembly, motion: &Motion) {
+@@ -301,3 +302,18 @@
+     tool.holders[0].z_min_mm = 4.;
+     assert!(prepare(&op, &tool).err().unwrap().contains("tool stickout"));
+ }
++
++#[test]
++fn tapping_traverses_the_pair_at_its_own_height_before_the_final_lift() {
++    let mut op = operation();
++    op.between_holes_z_mm = Some(vec![11.5]);
++    let (motions, plan) = run_op(&mut drilled(2.), op).unwrap();
++    let links: Vec<_> = motions
++        .iter()
++        .filter(|m| m.kind.is_rapid() && m.curve.start()[..2] != m.curve.end()[..2])
++        .map(|m| m.curve.start()[2])
++        .collect();
++    assert_eq!(links, vec![12., 11.5]);
++    assert_eq!(motions.last().unwrap().curve.end()[2], 12.);
++    assert_eq!(plan.report().completed_holes, 2);
++}
+diff --git a/tests/holes.rs b/tests/holes.rs
+--- a/tests/holes.rs
++++ b/tests/holes.rs
+@@ -1262,3 +1262,108 @@
+     assert_eq!(cuts(&am),cuts(&bm));
+     for m in bm.iter().filter(|m|m.kind.is_rapid() && m.curve.start()[..2]!=m.curve.end()[..2]) { assert!(m.curve.start()[2]>=12. && m.curve.end()[2]>=12.); }
+ }
++
++#[test]
++fn per_pair_drill_heights_preserve_cycle_returns_and_final_clearance() {
++    let mut op = drilling();
++    op.canned_cycle = true;
++    op.centers_mm.push([20., 16.]);
++    op.between_holes_z_mm = Some(vec![11.5, 11.]);
++    let mut plan = drill_plan(op.clone()).unwrap();
++    let mut stock = Stock::new(fixture().stock.height().unwrap().clone()).unwrap();
++    let cancel = AtomicBool::new(false);
++    let mut cycle_planes = Vec::new();
++    let mut rapid_heights = Vec::new();
++    let mut last = None;
++    loop {
++        for event in plan.take_events() {
++            if let Event::Cycle {
++                initial_z_mm,
++                r_mm,
++                return_to_r,
++                ..
++            } = event
++            {
++                cycle_planes.push((initial_z_mm, r_mm, return_to_r));
++            }
++        }
++        let Some(m) = plan.next_motion_with_stock(&stock, &cancel).unwrap() else {
++            break;
++        };
++        let (a, b) = (m.curve.start(), m.curve.end());
++        if m.kind.is_rapid() && a[..2] != b[..2] {
++            assert_eq!(a[2], b[2]);
++            rapid_heights.push(a[2]);
++        }
++        commit(&mut stock, &m);
++        last = Some(b);
++    }
++    assert_eq!(
++        cycle_planes,
++        vec![(12., 11., true), (11.5, 11., true), (11., 11., true)]
++    );
++    assert_eq!(rapid_heights, vec![12., 11.5, 11.]);
++    assert_eq!(last.unwrap()[2], 12.);
++    plan.finish_report(&cancel).unwrap();
++
++    op.between_holes_z_mm = Some(vec![10., 11.]);
++    assert!(drill_plan(op).err().unwrap().contains("between_holes_z_mm"));
++}
++
++#[test]
++fn a_recessed_drill_r_plane_requires_a_clear_approach_in_live_stock() {
++    let f = fixture();
++    for canned in [false, true] {
++        let mut op = drilling();
++        op.canned_cycle = canned;
++        op.entry_z_mm = Some(7.);
++        op.retract_z_mm = Some(8.);
++        let cancel = AtomicBool::new(false);
++        let mut plan = drill_plan(op).unwrap();
++        let mut stock = Stock::new(f.stock.height().unwrap().clone()).unwrap();
++        stock.enable_contact_queries(&cancel).unwrap();
++        loop {
++            match plan.next_motion_with_stock(&stock, &cancel) {
++                Err(reason) => {
++                    assert!(reason.contains("recessed R plane"), "{reason}");
++                    break;
++                }
++                Ok(Some(m)) => {
++                    assert!(m.curve.end()[2] > 8.);
++                    commit(&mut stock, &m);
++                }
++                Ok(None) => panic!("the solid blank was entered"),
++            }
++        }
++    }
++}
++
++#[test]
++fn removed_recess_stock_admits_the_locally_declared_r_plane() {
++    let f = fixture();
++    let mut op = drilling();
++    op.canned_cycle = true;
++    op.centers_mm.truncate(1);
++    op.entry_z_mm = Some(7.);
++    op.retract_z_mm = Some(8.);
++    let mut p = drill_plan(op).unwrap();
++    let mut snapshot = Stock::new(f.stock.height().unwrap().clone())
++        .unwrap()
++        .snapshot();
++    for cell in &mut snapshot.cells {
++        *cell = HeightBounds {
++            lower_mm: 7.,
++            upper_mm: 7.,
++        };
++    }
++    let mut stock = Stock::from_snapshot(snapshot).unwrap();
++    let cancel = AtomicBool::new(false);
++    stock.enable_contact_queries(&cancel).unwrap();
++    let mut reached = false;
++    while let Some(m) = p.next_motion_with_stock(&stock, &cancel).unwrap() {
++        reached |= m.kind.is_rapid() && m.curve.end()[2] == 8. && m.curve.start()[2] > 8.;
++        commit(&mut stock, &m);
++    }
++    assert!(reached);
++    p.finish_report(&cancel).unwrap();
++}

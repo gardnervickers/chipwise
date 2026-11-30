@@ -16,6 +16,7 @@ use crate::engagement_path::{self, Chord, Path};
 use crate::{Planned, SetupProgram};
 use camlib::motion::{Curve, Event, MoveKind};
 use chipwise_engagement::{EngagementModel, Point, Settings, Status};
+use chipwise_post::LinuxCncPrecision;
 use law::PeakForceLaw;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -63,7 +64,7 @@ pub struct FeedSchedule {
     pub(crate) blocks: Vec<transitions::Block>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize, Serialize)]
 pub(crate) struct TransitionEvidence {
     pub(crate) blocks: Vec<transitions::Block>,
     pub(crate) authored_feeds: BTreeMap<u64, f64>,
@@ -84,8 +85,8 @@ pub fn schedule(plan: &Planned, op_id: &str, limit_n: f64) -> Result<FeedSchedul
         .iter()
         .find(|s| s.operations.iter().any(|r| r.id == op_id))
         .ok_or("Missing force-limit setup")?;
-    let decimals = setup.program.machine.decimals;
-    let (feeds, transitions) = transition_feeds(plan, &schedule.blocks, decimals)?;
+    let grid = feed_grid(plan, setup)?;
+    let (feeds, transitions) = transition_feeds(plan, &schedule.blocks, grid)?;
     let mut actual = evaluate_at(
         plan,
         op_id,
@@ -95,7 +96,7 @@ pub fn schedule(plan: &Planned, op_id: &str, limit_n: f64) -> Result<FeedSchedul
         Some(&feeds),
     )?
     .report;
-    actual.limited_motions = reduced_motions(setup, op_id, &feeds);
+    actual.limited_motions = reduced_motions(setup, op_id, &feeds, grid);
     actual.unlimited_seconds = schedule.report.unlimited_seconds;
     actual.unlimited_peak_n = schedule.report.unlimited_peak_n;
     actual.transitions = Some(transitions);
@@ -115,16 +116,20 @@ pub(crate) fn local_schedule(
 pub(crate) fn transition_feeds(
     plan: &Planned,
     blocks: &[transitions::Block],
-    decimals: usize,
+    grid: FeedGrid,
 ) -> Result<(BTreeMap<u64, f64>, TransitionReport), String> {
     let (acceleration, source) = crate::cutting::transition_acceleration(&plan.job.machine)?;
-    let (rates, mut summary) = transitions::solve(blocks, acceleration, decimals)?;
+    let (rates, mut summary) = transitions::solve(blocks, acceleration, grid)?;
     summary.acceleration_source = source.to_owned();
     Ok((rates, summary))
 }
 
-pub(crate) fn reduced_motions(setup: &SetupProgram, id: &str, rates: &BTreeMap<u64, f64>) -> usize {
-    let scale = 10_f64.powi(setup.program.machine.decimals as i32);
+fn reduced_motions(
+    setup: &SetupProgram,
+    id: &str,
+    rates: &BTreeMap<u64, f64>,
+    grid: FeedGrid,
+) -> usize {
     setup
         .motions
         .iter()
@@ -133,9 +138,7 @@ pub(crate) fn reduced_motions(setup: &SetupProgram, id: &str, rates: &BTreeMap<u
                 && rates
                     .get(&m.id)
                     .zip(m.feed_mm_min)
-                    .is_some_and(|(feed, original)| {
-                        ((feed * scale).round() + 1.) / scale <= original
-                    })
+                    .is_some_and(|(feed, original)| grid.reduced(*feed, original))
         })
         .count()
 }
@@ -162,8 +165,7 @@ pub fn verify(plan: &Planned, op_id: &str, limit_n: f64) -> Result<ForceReport, 
         .iter()
         .find_map(|s| s.transition_bounds.get(op_id).map(|bounds| (s, bounds)))
     {
-        let (expected, policy) =
-            transition_feeds(plan, &bounds.blocks, setup.program.machine.decimals)?;
+        let (expected, policy) = transition_feeds(plan, &bounds.blocks, feed_grid(plan, setup)?)?;
         if expected.len() != checked.blocks.len() {
             return Err("Native feed schedule has a different number of motions".into());
         }
@@ -260,12 +262,14 @@ fn evaluate_at(
         .find(|p| p.setup == op.setup)
         .ok_or("Missing force-limit setup")?;
     let machine = &setup.program.machine;
+    let precision = LinuxCncPrecision::new(machine, &plan.effective_post_options)?;
     let mut schedule = run(
         path,
         law,
         limit_n,
         purpose,
-        machine.decimals,
+        FeedGrid::from_post(&precision),
+        Some(&precision),
         machine.max_feed_mm_min,
     )?;
     // A stop/spindle change need not produce a geometric chord. Inspect the
@@ -441,24 +445,73 @@ fn measure(
     Ok(result)
 }
 
-// Use a grid of integer decimal feed words; a controller cannot program an
-// arbitrary real-valued solution. Correct a one-ULP product at a decimal
-// boundary by comparing the represented feed directly against the ceiling.
-pub(crate) fn feed_ticks(ceiling: f64, scale: f64) -> Result<u64, String> {
-    if !ceiling.is_finite() || ceiling <= 0. || ceiling * scale >= (1_u64 << 53) as f64 {
-        return Err("Cutting feed exceeds the controller's supported decimal range".into());
+#[derive(Clone, Copy)]
+pub(crate) struct FeedGrid {
+    radix: f64,
+    word_unit_mm: f64,
+}
+
+impl FeedGrid {
+    fn from_post(post: &LinuxCncPrecision<'_>) -> Self {
+        let (decimals, word_unit_mm) = post.feed_word_grid();
+        Self::new(decimals, word_unit_mm)
     }
-    let mut ticks = (ceiling * scale).floor() as u64;
-    if (ticks.saturating_add(1)) as f64 / scale <= ceiling {
-        ticks += 1;
+
+    fn new(decimals: usize, word_unit_mm: f64) -> Self {
+        Self {
+            radix: 10_f64.powi(decimals as i32),
+            word_unit_mm,
+        }
     }
-    if ticks as f64 / scale > ceiling {
-        ticks = ticks.saturating_sub(1);
+
+    fn ticks(self, feed: f64) -> f64 {
+        (feed / self.word_unit_mm) * self.radix
     }
-    if ticks == 0 {
-        return Err("No positive programmable feed satisfies the force limit".into());
+
+    pub(crate) fn feed(self, ticks: u64) -> f64 {
+        // Same multiplication order as the NC decoder.
+        (ticks as f64 / self.radix) * self.word_unit_mm
     }
-    Ok(ticks)
+
+    fn down(self, ceiling: f64) -> u64 {
+        let mut ticks = self.ticks(ceiling).floor() as u64;
+        if self.feed(ticks.saturating_add(1)) <= ceiling {
+            ticks = ticks.saturating_add(1);
+        }
+        if self.feed(ticks) > ceiling {
+            ticks = ticks.saturating_sub(1);
+        }
+        ticks
+    }
+
+    pub(crate) fn ceiling_ticks(self, ceiling: f64) -> Result<u64, String> {
+        if !ceiling.is_finite() || ceiling <= 0. || self.ticks(ceiling) >= (1_u64 << 53) as f64 {
+            return Err("Cutting feed exceeds the controller's supported decimal range".into());
+        }
+        let ticks = self.down(ceiling);
+        if ticks == 0 {
+            return Err("No positive programmable feed satisfies the force limit".into());
+        }
+        Ok(ticks)
+    }
+
+    fn floor_ticks(self, floor: f64) -> u64 {
+        let tick = self.down(floor);
+        if self.feed(tick) < floor {
+            tick + 1
+        } else {
+            tick.max(1)
+        }
+    }
+
+    pub(crate) fn reduced(self, scheduled: f64, authored: f64) -> bool {
+        self.feed(self.ticks(scheduled).round() as u64 + 1) <= authored
+    }
+}
+
+pub(crate) fn feed_grid(plan: &Planned, setup: &SetupProgram) -> Result<FeedGrid, String> {
+    let post = LinuxCncPrecision::new(&setup.program.machine, &plan.effective_post_options)?;
+    Ok(FeedGrid::from_post(&post))
 }
 
 // A concurrent request can always use its caller thread. Only one active scan
@@ -526,7 +579,8 @@ fn run(
     law: PeakForceLaw,
     limit: f64,
     purpose: Purpose,
-    decimals: usize,
+    grid: FeedGrid,
+    post: Option<&LinuxCncPrecision<'_>>,
     machine_max: f64,
 ) -> Result<FeedSchedule, String> {
     let Path {
@@ -537,14 +591,9 @@ fn run(
         cutter,
         ..
     } = path;
-    if selected.is_empty()
-        || !(2..=9).contains(&decimals)
-        || !machine_max.is_finite()
-        || machine_max <= 0.
-    {
+    if selected.is_empty() || !machine_max.is_finite() || machine_max <= 0. {
         return Err("Missing target motions or valid controller feed precision/limits".into());
     }
-    let scale = 10_f64.powi(decimals as i32);
     let sectors = 4 * cutter.flutes * 12_usize.div_ceil(cutter.flutes);
     let settings = Settings {
         angular_step_deg: 360. / sectors as f64 * (1. + 1e-12),
@@ -655,9 +704,8 @@ fn run(
         let posted_rpm = if purpose != Purpose::Schedule {
             first.rpm
         } else {
-            format!("{:.*}", decimals, first.rpm)
-                .parse::<f64>()
-                .map_err(|_| "Invalid spindle precision")?
+            post.ok_or("Missing spindle post precision")?
+                .spindle_rpm(first.rpm)?
         };
         let rpm = if purpose == Purpose::Schedule {
             first.rpm.min(posted_rpm)
@@ -683,15 +731,13 @@ fn run(
             let entry = first.kind == MoveKind::Plunge
                 || (matches!(first.kind, MoveKind::Lead | MoveKind::Link)
                     && (movement.to[2] - movement.from[2]) * f64::from(movement.dir) < 0.);
-            if entry {
-                report
-                    .model
-                    .minimum_entry_feed_mm_min(first.rpm.max(posted_rpm), decimals)?
-            } else {
-                report
-                    .model
-                    .minimum_feed_mm_min(first.rpm.max(posted_rpm), decimals)?
-            }
+            grid.feed(
+                grid.floor_ticks(
+                    report
+                        .model
+                        .profile_floor(first.rpm.max(posted_rpm), entry)?,
+                ),
+            )
         };
         let feed = if scheduling {
             let ceiling = raw.min(machine_max);
@@ -700,10 +746,10 @@ fn run(
             } else {
                 ceiling
             };
-            let mut ticks = feed_ticks(capped, scale)?;
+            let mut ticks = grid.ceiling_ticks(capped)?;
             if report
                 .model
-                .peak_n(peak.load_per_tooth_mm, ticks as f64 / scale, rpm)?
+                .peak_n(peak.load_per_tooth_mm, grid.feed(ticks), rpm)?
                 > limit
             {
                 ticks = ticks
@@ -711,12 +757,12 @@ fn run(
                     .filter(|n| *n > 0)
                     .ok_or("Force limit is below the first programmable feed")?;
             }
-            let proposed = ticks as f64 / scale;
+            let proposed = grid.feed(ticks);
             if !clear {
                 // Existing below-profile commands may be preserved at native
                 // post precision, but may not be reduced further during either
                 // native scheduling or subsequent controller-geometry replay.
-                let floor = profile_floor.min(feed_ticks(raw, scale)? as f64 / scale);
+                let floor = profile_floor.min(grid.feed(grid.ceiling_ticks(raw)?));
                 minimum_feeds
                     .entry(first.native_id)
                     .and_modify(|v| *v = v.max(floor))
@@ -897,14 +943,35 @@ mod tests {
 
     #[test]
     fn chooses_highest_representable_feed_at_the_boundary() {
-        let scale = 100.;
+        let grid = FeedGrid::new(2, 1.);
         for ceiling in [0.01, 1.01, 1.00999, 88.31, 1000.2345] {
-            let k = feed_ticks(ceiling, scale).unwrap();
-            assert!((k as f64 / scale) <= ceiling);
-            assert!(((k + 1) as f64 / scale) > ceiling);
+            let k = grid.ceiling_ticks(ceiling).unwrap();
+            assert!(grid.feed(k) <= ceiling);
+            assert!(grid.feed(k + 1) > ceiling);
         }
-        assert!(feed_ticks(0.00999, scale).is_err());
-        assert!(feed_ticks(f64::MAX, scale).is_err());
+        assert!(grid.ceiling_ticks(0.00999).is_err());
+        assert!(grid.ceiling_ticks(f64::MAX).is_err());
+    }
+
+    #[test]
+    fn force_feed_grid_matches_the_post_in_both_units() {
+        let machine = chipwise_post::Machine::default();
+        for units in ["mm", "inch"] {
+            let options = chipwise_post::PostOptions {
+                units: units.into(),
+                ..Default::default()
+            };
+            let post = LinuxCncPrecision::new(&machine, &options).unwrap();
+            let grid = FeedGrid::from_post(&post);
+            for physical in [10.012, 100.001, 215.9] {
+                let ceiling = grid.ceiling_ticks(physical).unwrap();
+                let scheduled = grid.feed(ceiling);
+                assert!(scheduled <= physical && grid.feed(ceiling + 1) > physical);
+                assert_eq!(post.feed_mm_min(scheduled, None).unwrap(), scheduled);
+                let floor = grid.floor_ticks(physical);
+                assert!(grid.feed(floor) >= physical && grid.feed(floor - 1) < physical);
+            }
+        }
     }
 
     fn set_event_feeds(programs: &mut [SetupProgram], op_id: &str, feeds: &BTreeMap<u64, f64>) {
@@ -982,7 +1049,8 @@ mod tests {
                 law.clone(),
                 limit,
                 Purpose::VerifyPosted,
-                4,
+                FeedGrid::new(4, 1.),
+                None,
                 2000.,
             )
         };
@@ -1003,7 +1071,8 @@ mod tests {
             law.clone(),
             limit,
             Purpose::SchedulePosted,
-            4,
+            FeedGrid::new(4, 1.),
+            None,
             2000.,
         )
         .unwrap();
@@ -1015,7 +1084,8 @@ mod tests {
                 law.clone(),
                 limit,
                 Purpose::SchedulePosted,
-                4,
+                FeedGrid::new(4, 1.),
+                None,
                 2000.
             )
             .unwrap_err()

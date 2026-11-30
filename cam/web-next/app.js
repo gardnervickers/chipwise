@@ -1,10 +1,11 @@
 import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
-import { activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, targetFilters, time, titleCase } from './ui.js';
-import { keepoutDialog, setupPanel, stockModelBounds, stockSize } from './setup.js';
-import { featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
-import { activeProblems, canDownload, dock, moveOp, nowAt, postPanel, readiness, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
+import { atTime, positionAt } from './simulation.js';
+import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, problemLocations, targetFilters, time, titleCase } from './ui.js';
+import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
+import { bulkFeedsDialog, featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
+import { canDownload, defaultPostOptions, dock, moveOp, nowAt, postPanel, readiness, readinessDetails, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
 const model = new Workbench();
@@ -16,13 +17,15 @@ const viewport = new Viewport(byId('scene'), pick, (center,size) => {
   addFixture('keepout',{center,size});
 });
 let modal;
-let openSource;
 let restorePending;
-let runTimer;
-let playbackClock = 0;
+let lastPlaybackFrame;
+let seekTarget;
+let pendingJumpRevision;
+viewport.onFrame = playbackFrame;
 let closingImport = false;
 let currentSelection;
 const drafts = new Map();
+const submittedFields = new Map();
 const priorMarkup = new WeakMap();
 
 function patch(element, markup) {
@@ -31,15 +34,24 @@ function patch(element, markup) {
   const focused = element.contains(document.activeElement) ? document.activeElement : null;
   const focusKey = focused?.id ? '#' + CSS.escape(focused.id) : focused?.dataset.action ?
     `[data-action="${CSS.escape(focused.dataset.action)}"]${focused.dataset.value == null ? '' : `[data-value="${CSS.escape(focused.dataset.value)}"]`}` : null;
-  const edit = focused?.dataset.bind && drafts.has(focused.dataset.bind) ?
+  const edit = drafts.has(focused?.dataset.bind) ?
     { value:focused.value, start:focused.selectionStart, end:focused.selectionEnd } : null;
-  const scroll = new Map([...element.querySelectorAll('.pbody, .dockbody, .preview-scroll, .target-list, .table-scroll, .lanes, .tool-list')]
+  const scroll = new Map([...element.querySelectorAll('.pbody, .dockbody, .preview-scroll, .target-list, .table-scroll, .tool-list')]
     .map((node, index) => [index,[node.scrollTop,node.scrollLeft]]));
-  const expanded = new Set([...element.querySelectorAll('details[open][id]')].map(({id}) => id));
+  const expanded = new Set([...element.querySelectorAll('details[open][id]:not(.setup-section)')].map(({id}) => id));
   element.innerHTML = markup;
+  if (submittedFields.size) {
+    for (const control of element.querySelectorAll('input[data-bind],select[data-bind]')) {
+      const key = control.dataset.bind;
+      if (submittedFields.has(key)) control.value = submittedFields.get(key);
+    }
+  }
+  if (drafts.size) for (const control of element.querySelectorAll('input[data-bind]')) {
+    if (drafts.has(control.dataset.bind)) control.value = drafts.get(control.dataset.bind);
+  }
   // Playback text updates independently of the region markup.
   element.querySelectorAll('details[id]').forEach((node) => { if (expanded.has(node.id)) node.open = true; });
-  element.querySelectorAll('.pbody, .dockbody, .preview-scroll, .target-list, .table-scroll, .lanes, .tool-list').forEach((node,i) => {
+  element.querySelectorAll('.pbody, .dockbody, .preview-scroll, .target-list, .table-scroll, .tool-list').forEach((node,i) => {
     if (scroll.has(i)) [node.scrollTop,node.scrollLeft] = scroll.get(i);
   });
   const replacement = focusKey ? element.querySelector(focusKey) : null;
@@ -62,8 +74,8 @@ function drawProgress() {
     }
     return;
   }
-  const phases = [['reading','Reading STEP'],['features','Recognising features'],['planning','Planning operations'],['feeds','Calculating feeds'],['verifying','Verifying']];
-  patch(progress,`<h2 id="progress-title">Import STEP</h2>${phases.map(([id,label]) => `<div class="progress-phase">
+  const phases = model.resumeView ? [] : [['reading','Reading STEP'],['features','Recognising features'],['planning','Planning operations'],['feeds','Calculating feeds'],['verifying','Verifying']];
+  patch(progress,`<h2 id="progress-title">${model.resumeView ? 'Reopening job…' : 'Import STEP'}</h2>${phases.map(([id,label]) => `<div class="progress-phase">
     <label for="phase-${id}">${label}</label><progress id="phase-${id}" value="${s.phase[id] ?? 0}" max="100"></progress>
     <span>${s.phase[id] ?? 0}%</span></div>`).join('')}
     ${s.offline ? note(s.offline,'bad') : ''}<div class="dialog-actions">${button('Cancel','cancel-import',{id:'cancel-import'})}</div>`);
@@ -71,66 +83,111 @@ function drawProgress() {
 }
 
 function render(reason) {
+  if (!s.pending && submittedFields.size) {
+    submittedFields.clear();
+    priorMarkup.delete(byId('inspector'));
+  }
+  if (!s.job && modal?.kind === 'readiness') closeDialog();
   drawProgress();
   const app = byId('app');
   app.classList.toggle('empty',!s.job);
-  app.classList.toggle('wide-insp',Boolean(s.job && s.step === 'setup'));
-  app.classList.toggle('dock-closed',s.dockClosed);
+  app.dataset.step = s.job ? s.step : 'empty';
+  byId('dock').hidden = !s.job || s.step !== 'sim';
   const [readinessClass, content] = readiness(s);
-  byId('readiness').className = `ready ${readinessClass}`;
+  byId('readiness').dataset.state = readinessClass;
   patch(byId('readiness'),content);
   if (reason === 'phase' && s.loading) return;
-  patch(byId('top'),topBar(s));
+  patch(byId('workbench-header'),topBar(s));
   patch(byId('tree'),tree(s));
   const view = byId('view');
   view.setAttribute('aria-busy',String(Boolean(s.pending || s.planning)));
   byId('scene').hidden = !s.job || s.step === 'post';
   patch(byId('view-controls'),viewMarkup());
-  const panel = !s.job ? '' : s.step === 'setup' ? setupPanel(s) : s.step === 'paths' ? opPanel(s) : s.step === 'sim' ? simPanel(s) : postPanel(s);
-  patch(byId('inspector'),panel);
+  const panel = !s.job ? '' : s.step === 'setup' ? setupPanel(s,model.stockPreview()) : s.step === 'paths' ? opPanel(s) : s.step === 'sim' ? simPanel(s) : postPanel(s,byId('post-preview')?.open);
+  patch(byId('inspector'),panel + (s.step === 'post' && s.message ? workbenchMessage() : ''));
   patch(byId('dock'),dock(s));
+  updatePlayButton();
+  if (modal?.kind === 'readiness') patch(byId('dialog-details'), currentReadinessDetails());
+  if (modal?.kind === 'tool-library') patch(byId('dialog-details'),toolLibraryDialog(s.tools));
+  if (modal?.kind === 'targets' && modal.draft) updateTargetDialog();
+  if (modal?.kind === 'summary') byId('job-summary').textContent = s.summary || 'Loading job summary…';
+  if (modal?.kind === 'log') byId('job-log').textContent = s.log.join('\n');
   updatePlaybackText();
   reflectScene(reason);
   model.maybePost();
 }
 
+function workbenchMessage() {
+  return s.message ? `<div class="view-note note warn" id="workbench-message" role="alert">${h(s.message)} ${button('Dismiss','dismiss-message',{style:'link'})}</div>` : '';
+}
+
+function currentReadinessDetails() {
+  return s.pending || s.planning || s.job.rev < model.revFloor
+    ? '<p class="muted" role="status">Updating readiness for the current plan…</p>'
+    : readinessDetails(s);
+}
+
 function viewMarkup() {
-  const message = s.message ? `<div class="view-note note warn" id="workbench-message" role="alert">${h(s.message)} ${button('Dismiss','dismiss-message',{style:'link'})}</div>` : '';
-  return viewportControls(s) + message;
+  return viewportControls(s) + (s.step === 'post' ? '' : workbenchMessage());
 }
 
 function reflectScene(reason) {
-  if (reason === 'new-job') { viewport.reset(); drafts.clear(); }
-  if (reason === 'paths') viewport.toolpaths(s.paths);
+  if (reason === 'new-job') { viewport.reset(); drafts.clear(); pendingJumpRevision = undefined; }
+  if (reason === 'new-job' || reason === 'paths') {
+    seekTarget = undefined;
+    lastPlaybackFrame = undefined;
+  }
+  if (reason === 'paths') {
+    viewport.toolpaths(s.paths);
+    if (pendingJumpRevision != null) {
+      const finding = pendingJumpRevision === s.job.rev && s.verified && problemById(s.problem);
+      pendingJumpRevision = undefined;
+      if (finding) {
+        frameFinding(finding);
+        seekFinding(finding);
+      }
+    }
+  }
   if (!s.job || s.step === 'post') return;
   if (viewport.cameraMode !== s.camera) viewport.cameraView(s.camera);
   if (currentSelection !== s.selected) {
-    viewport.highlight(s.selected);
+    viewport.highlight(geometryHighlights(s.selected));
     currentSelection = s.selected;
   }
   const sim = s.step === 'sim';
-  if (sim) updateCutter();
-  const finding = sim && s.verified && s.verification?.problems?.find(({id}) => String(id) === String(s.problem));
-  viewport.showFinding(finding?.xyz,Boolean(finding && blocksPosting(finding)));
-  viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{ sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing });
+  const picking = !sim && !s.drawing && s.layers.Part && (s.geometryPick || s.selectionActive);
+  viewport.setPicking(picking ? s.selectionMode : null,hoverGeometry);
+  if (sim && !s.playing && !seekTarget && (viewport.displayedHead !== s.playhead ||
+    (viewport.playback && viewport.playback.colour !== s.colour) ||
+    viewport.layers.Trail.visible !== s.simulation.trail)) seekTarget = s.playhead;
+  const finding = sim && s.verified && problemById(s.problem);
+  viewport.showFinding(finding && findingLocation(finding)?.center,Boolean(finding && blocksPosting(finding)));
+  viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{
+    sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing,verifiedRevision:s.verified ? s.job.rev : undefined,
+  });
+  showDeviationLegend();
 }
 
 model.addEventListener('change', (event) => render(event.detail));
-model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
+model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied,settled}}) => {
   try {
     const data = await bytes;
     if (!guard()) return;
     const options = layer === 'Part' ? [0x8d9aad,1] : layer === 'Stock' ? [0xffb020,.19] : [undefined,undefined];
     if (!await viewport.mesh(layer,data,...options,guard)) return;
     applied?.();
+    if (layer === 'Deviation') viewport.deviationRevision = s.job.rev;
     if (layer === 'Part') {
-      viewport.fit();
+      if (!viewport.fitted) viewport.fit();
+      const finding = s.step === 'sim' && s.verified && problemById(s.problem);
+      if (finding) frameFinding(finding);
       viewport.origin(s.job.settings.wcs || 'G54');
-      viewport.highlight(s.selected);
+      viewport.highlight(geometryHighlights(s.selected));
       s.meshError = null;
     }
-    reflectScene();
+    if (layer === 'Stock' && !viewport.playback && s.step === 'sim') seekTarget ||= s.playhead;
     patch(byId('view-controls'),viewMarkup());
+    reflectScene();
   } catch (error) {
     if (!guard()) return;
     model.log(`Could not load ${layer.toLowerCase()} geometry: ${error.message}`);
@@ -138,10 +195,14 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
       s.meshError = 'Part geometry unavailable. The geometry checklist and job settings remain available.';
       render();
     }
+  } finally {
+    settled?.();
   }
 });
 render();
 void model.libraries();
+void model.resumeSession();
+window.addEventListener('pagehide',() => model.rememberSession());
 
 function openDialog(title, details, { submit, submitText = 'OK', cancel = 'Cancel', kind } = {}) {
   closeDialog();
@@ -151,14 +212,17 @@ function openDialog(title, details, { submit, submitText = 'OK', cancel = 'Cance
     <div id="dialog-details">${details}</div><div class="dialog-actions">
     ${button(cancel,'cancel-dialog')}
     ${submit ? `<button type="submit" class="btn primary">${h(submitText)}</button>` : ''}</div></form>`;
-  dialog.showModal();
+  dialog.classList.toggle('drawer',kind === 'readiness');
+  if (kind === 'readiness') dialog.show();
+  else dialog.showModal();
 }
 
 function closeDialog() {
-  const trigger = modal?.trigger;
+  const {trigger,kind} = modal || {};
   modal = undefined;
   if (dialog.open) dialog.close();
   if (trigger?.isConnected) trigger.focus({preventScroll:true});
+  else if (kind === 'readiness') byId('readiness')?.querySelector('[data-action="readiness-details"]')?.focus({preventScroll:true});
 }
 
 dialog.addEventListener('cancel',(event) => { event.preventDefault(); if (modal?.kind === 'restore') restorePending = null; closeDialog(); });
@@ -175,13 +239,19 @@ function setStep(step) {
   if (!s.job) return;
   if (step === 'setup' && s.step !== 'setup') s.previousStep = s.step;
   if (step !== s.step) {
+    if (s.geometryPick) stopTargetPicking();
+    s.selectionFilterByStep[s.step] = s.selectedOnly;
+    s.selectedOnly = s.selectionFilterByStep[step] ?? false;
     s.layersByStep[s.step] = s.layers;
     s.layers = s.layersByStep[step] || {...s.layersByStep.paths};
   }
   s.step = step;
-  if (step !== 'sim') s.playing = false;
-  if (step === 'sim') { s.tab = 'timeline'; s.dockClosed = false; }
-  if (step === 'post') { s.tab = 'summary'; s.dockClosed = false; }
+  if (step !== 'sim') {
+    s.playing = false;
+    pendingJumpRevision = undefined;
+    seekTarget = undefined;
+    lastPlaybackFrame = undefined;
+  }
   if (step !== 'setup') s.drawing = false;
   render();
 }
@@ -189,12 +259,26 @@ function setStep(step) {
 function jumpSetting(section, fieldId) {
   setStep('setup');
   const target = byId(`setup-${section}`);
-  target?.scrollIntoView({block:'start'});
-  (fieldId && byId(fieldId) ? byId(fieldId) : target?.querySelector('input, select, button'))?.focus({preventScroll:true});
+  if (!target) return;
+  target.open = true;
+  target.scrollIntoView({block:'start'});
+  const field = typeof fieldId === 'string' && target.querySelector('#' + CSS.escape(fieldId));
+  if (field) field.closest('details').open = true;
+  (field || target.querySelector('summary')).focus({preventScroll:true});
+}
+
+function setSetupSections(open) {
+  for (const section of byId('inspector').querySelectorAll('.setup-section')) {
+    section.open = open;
+    s.setupSections[open ? 'add' : 'delete'](section.dataset.section);
+  }
+  model.rememberSession();
+  render();
 }
 
 function selectOp(id, focus = false) {
   if (!allOps(s.job).some((op) => op.id === id)) return;
+  if (id !== s.op && s.geometryPick) stopTargetPicking();
   s.op = id;
   setStep('paths');
   const row = byId(`tree-${id}`);
@@ -210,33 +294,84 @@ function next() {
 }
 
 function openPost() {
-  if (!s.job) return;
-  if (s.blocked && !s.ackBlockers && s.verified && !s.pending) {
-    openDialog('Review blockers before posting',`<ul>${(s.job.readiness?.blockers || []).map((blocker) => `<li>${h(blocker.text)}</li>`).join('')}</ul>
-      ${hint('Download depends on the server’s export checks.')}`,{
-      submitText:'Review post',submit:() => { s.ackBlockers = true; setStep('post'); },
-    });
-    return;
-  }
-  setStep('post');
+  if (s.job) setStep('post');
+}
+
+function confirmPost() {
+  const reviewed = s.postResult;
+  const token = reviewed?.export?.confirmationKey;
+  if (!token || !s.verified || s.pending || s.offline) return;
+  const { confirmationText, criticalReviewReasons = [] } = reviewed.export;
+  const reasons = reviewed.export.blockedReasons.map((reason) => `<li>${criticalReviewReasons.includes(reason) ? '<strong>Safety-critical</strong> · ' : ''}${h(reason)}</li>`).join('');
+  openDialog('Confirm program override',`<p>These findings stay open on the job. The program header records the override.</p><ul>${reasons}</ul>
+    ${field('post-confirmation','Type ' + confirmationText,'',{extra:`required autocomplete="off" pattern="${h(confirmationText)}"`})}`,{
+    submitText:'Post anyway',submit:(values) => {
+      if (s.postResult !== reviewed || s.pending || !s.verified || s.offline) {
+        model.report(new Error('The program changed. Review its current export checks.'));
+        return;
+      }
+      model.invalidatePost();
+      s.postConfirmation = {key:token,text:values.get('post-confirmation')};
+      render();
+    },
+  });
 }
 
 function objectPath(path,value) {
   return path.split('.').reduceRight((tail,key) => ({[key]:tail}),value);
 }
 
+// Enter the write queue immediately to gate verification, save and download.
+// Collect checkbox changes until the operator pauses, then send one settings patch.
+function editToolSelection(update) {
+  const original = s.job.settings.tools || {};
+  const current = s.toolDraft?.jobId === s.job.jobId ? s.toolDraft : original;
+  const next = {
+    allowed:[...(current.allowed ?? s.tools.map(({id}) => id))],
+    restrict:Boolean(current.restrict),
+  };
+  update(next);
+  const existing = current === s.toolDraft && !current.sealed;
+  const batch = existing ? current : {jobId:s.job.jobId};
+  Object.assign(batch,next);
+  s.toolDraft = batch;
+  if (!existing) {
+    const epoch = model.epoch;
+    const quiet = new Promise((resolve) => { batch.finish = resolve; });
+    model.enqueue('Change carousel tools',async (id) => {
+      await quiet;
+      if (epoch !== model.epoch) return;
+      try {
+        return await api.settings(id,{tools:{restrict:batch.restrict,allowed:batch.allowed}});
+      } catch (error) {
+        if (error.status !== 0 && s.toolDraft === batch) s.toolDraft = null;
+        throw error;
+      }
+    },{ after:() => { if (s.toolDraft === batch) s.toolDraft = null; } });
+  } else render();
+  clearTimeout(batch.timer);
+  batch.timer = setTimeout(() => {
+    batch.sealed = true;
+    batch.finish();
+  },450);
+}
+
 function settings(path,value) {
   const [group,field,surface] = path.split('.');
   const before = s.job?.settings.material;
   if (path === 'prefs.pocketRoughing' && value === '') value = null;
-  const patch = objectPath(path,value);
-  if (group === 'stock' && field === 'mode') {
-    const size = stockSize(s.job);
-    if (value === 'box') patch.stock.size = size;
-    if (value === 'explicit') Object.assign(patch.stock,stockModelBounds(s.job));
-    if (value === 'cylinder') { patch.stock.diameter = Math.max(size[0],size[1]); patch.stock.height = size[2]; }
-  }
   const label = field === 'finishAllowance' && surface ? `finish allowance on ${surface}` : titleCase(path.split('.').at(-1)).toLowerCase();
+  if (group === 'stock') return editStock(`Change ${label}`,(job) => {
+    const patch = objectPath(path,value).stock;
+    if (field === 'mode') {
+      const size = stockSize(job);
+      if (value === 'box') patch.size = size;
+      if (value === 'explicit') Object.assign(patch,stockModelBounds(job));
+      if (value === 'cylinder') { patch.diameter = Math.max(size[0],size[1]); patch.height = size[2]; }
+    }
+    return patch;
+  });
+  const patch = objectPath(path,value);
   model.enqueue(`Change ${label}`,(id,job) => {
     if (field === 'finishAllowance' && surface) {
       patch.prefs.finishAllowance = {...finishAllowances(job.settings.prefs?.finishAllowance),[surface]:value};
@@ -249,35 +384,80 @@ function settings(path,value) {
         s.materialChange = { ...result?.changed, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
       }
       if (path === 'post') {
-        s.postOptions.options = {comments:true,lineNumbers:false,arcs:true,g28:false};
+        s.postOptions.options = {...defaultPostOptions};
         s.fileIndex = 0;
       }
     },
   });
 }
 
-function editOp(id, patch, label) {
-  if (id) model.enqueue(label,(jobId) => api.editOp(jobId,id,patch));
+function editStock(label, patch) {
+  model.enqueue(label,(id,job) => api.settings(id,{stock:patch(job)}),{
+    previewStock: (job) => {
+      const edit = patch(job);
+      const stock = {...job.settings.stock,...edit};
+      if (edit.perSide) stock.perSide = {...job.settings.stock.perSide,...edit.perSide};
+      return {...job,settings:{...job.settings,stock}};
+    },
+  });
 }
 
-function mutateFixtures(label, edit) {
+function openToolLibrary() {
+  openDialog('Tool library',toolLibraryDialog(s.tools),{cancel:'Close',kind:'tool-library'});
+}
+
+function openToolEditor(mode, source, initial, error, id = mode === 'edit' ? source : `tool-${crypto.randomUUID()}`) {
+  const tool = s.tools.find((tool) => tool.id === source);
+  const values = initial || (tool ? {...tool,name:mode === 'duplicate' ? `${tool.name} copy` : tool.name}
+    : {type:'end_mill',flutes:3});
+  openDialog(`${titleCase(mode)} tool`,(error ? note(error,'bad') : '') + toolEditor(values),{
+    kind:'tool-editor',submitText:'Save tool',submit:(data) => {
+      const fields = Object.fromEntries([...data].map(([key,value]) =>
+        [key,key === 'name' || key === 'type' ? value : value === '' ? null : Number(value)]));
+      if (mode === 'duplicate') fields.copyFrom = source;
+      model.enqueue(`${titleCase(mode)} tool · ${fields.name}`,(jobId) => api.saveTool(jobId,id,fields),{
+        after:() => { if (!modal) openToolLibrary(); },
+        failed:(error) => { if (!modal) openToolEditor(mode,source,fields,error.message,id); },
+      });
+    },
+  });
+}
+
+function editOp(id, patch, label, after) {
+  if (id) model.enqueue(label,(jobId) => api.editOp(jobId,id,patch),{after});
+}
+
+function mutateFixtures(label, edit, options) {
   model.enqueue(label,(jobId,job) => {
     const fixtures = structuredClone(job.fixtures || {items:[]});
-    edit(fixtures,job);
+    if (edit(fixtures,job) === false) return {rev:job.rev,job};
     return api.fixtures(jobId,fixtures);
-  });
+  },options);
 }
 
 function addFixture(kind, overrides) {
+  if (!s.job || s.addingFixture) return;
+  s.addingFixture = true;
+  let item;
   mutateFixtures(kind === 'clamp' ? 'Add clamp' : 'Add keep-out',(fixtures) => {
     const items = fixtures.items ||= [];
-    const prefix = kind === 'clamp' ? 'C' : 'K';
-    const index = Math.max(0,...items.map(({id}) => id.startsWith(prefix) ? Number(id.slice(1)) || 0 : 0))+1;
-    items.push({
-      id:prefix+index,kind,...(overrides?.corner ? {} : {center:[0,0]}),size:kind === 'clamp' ? [25,15] : [20,20],
-      ...(kind === 'clamp' ? {height:20} : {}), appliesTo:'all', ...overrides,
-    });
-  });
+    if (item) {
+      const existing = items.find(({id}) => id === item.id);
+      if (existing) {
+        // A reconnect can retry a write whose response was lost.
+        if (Object.entries(item).every(([key,value]) => JSON.stringify(existing[key]) === JSON.stringify(value))) return false;
+        throw new Error(`Fixture ${item.id} was added elsewhere. Review the current fixtures.`);
+      }
+    } else {
+      const prefix = kind === 'clamp' ? 'C' : 'K';
+      const index = Math.max(0,...items.map(({id}) => id.startsWith(prefix) ? Number(id.slice(1)) || 0 : 0))+1;
+      item = {
+        id:prefix+index,kind,...(overrides?.corner ? {} : {center:[0,0]}),size:kind === 'clamp' ? [25,15] : [20,20],
+        ...(kind === 'clamp' ? {height:20} : {}), appliesTo:'all', ...overrides,
+      };
+    }
+    items.push(item);
+  },{settled:() => { s.addingFixture = false; }});
 }
 
 function partBounds() {
@@ -305,38 +485,102 @@ function cornerDialog() {
   }});
 }
 
-function targetTemplate() {
-  return featuresPanel(s,modal.draft,modal.filter,modal.query);
+function targetTemplate(session) {
+  return featuresPanel(s,session.draft,session.filter,session.query) +
+    `<p>${button('Pick in 3D…','targets-in-view',{disabled:!viewport.renderer})}</p>`;
 }
 
-function openTargets(edit) {
+function updateTargetDialog() {
+  patch(byId('dialog-details'),targetTemplate(modal));
+  if (modal.add) {
+    dialog.querySelector('[type=submit]').disabled = !Object.values(modal.draft).some((ids) => ids.length);
+  }
+}
+
+function targetSession(edit, add) {
   const op = activeOp(s);
   const draft = structuredClone(edit && op ? op.targets || {} : s.selected);
   if (draft.filter) {
     const selectedFilters = targetFilters(draft.filter);
-    for (const feature of s.features.filter((feature) => selectedFilters.some((filter) => matchesFilter(feature,filter)))) {
-      const category = featureTargets(feature);
-      const ids = new Set(draft[category]);
-      ids.add(feature.id);
-      draft[category] = [...ids];
+    const categories = new Set(selectedFilters.map((filter) => filter === 'allTopFaces' ? 'faces' : 'edges'));
+    for (const category of categories) {
+      const resolved = edit && op?.resolvedTargets;
+      const ids = resolved ? resolved[category] || [] : s.features
+        .filter((feature) => featureTargets(feature) === category && selectedFilters.some((filter) => matchesFilter(feature,filter)))
+        .map(({id}) => id);
+      draft[category] = [...new Set([...(draft[category] || []),...ids])];
     }
     delete draft.filter;
   }
   const initial = Object.fromEntries(Object.entries(draft).map(([key, ids]) => [key,new Set(ids)]));
-  openDialog(edit ? 'What it machines' : 'Choose geometry',featuresPanel(s,draft,'',''),{
-    kind:'targets',submitText:edit ? 'Use checked geometry' : 'Select checked geometry',submit:() => {
-      const targets = Object.fromEntries(Object.entries(draft).filter(([,ids]) => ids.length));
-      const changed = ['faces','edges','features'].some((key) => {
-        const chosen = targets[key] || [];
-        return chosen.length !== (initial[key]?.size || 0) || chosen.some((id) => !initial[key]?.has(id));
-      });
-      if (edit && changed) editOp(op.id,{targets},`Change geometry for op ${op.n}`);
-      s.selected = targets;
-      s.pickPoint = null;
-      render();
-    },
+  const kind = add?.kind ?? (edit ? op?.kind : null);
+  if (add && kind === 'chamfer') {
+    delete draft.faces;
+    delete draft.features;
+  }
+  const filter = kind === 'chamfer' || kind === 'contour' ? 'edges'
+    : ['spot','drill','peck','tap','threadMill','bore','counterbore'].includes(kind) ? 'holes'
+    : add ? 'faces' : '';
+  return {draft,initial,filter,query:'',add,op:edit ? op : null};
+}
+
+function openTargets(edit, add) {
+  showTargetDialog(targetSession(edit,add));
+}
+
+function showTargetDialog(session) {
+  const {add,op} = session;
+  openDialog(add ? `Pick targets for ${add.label}` : op ? 'What it machines' : 'Choose geometry',targetTemplate(session),{
+    kind:'targets',submitText:add ? 'Add operation' : op ? 'Use checked geometry' : 'Select checked geometry',
+    submit:() => finishTargets(session),
   });
-  Object.assign(modal,{draft,filter:'',query:''});
+  // Use the dialog's state for checklist edits and the same draft in the view.
+  Object.assign(modal,session);
+  updateTargetDialog();
+}
+
+function finishTargets({draft,initial,add,op}) {
+  if (s.geometryPick) stopTargetPicking();
+  const targets = Object.fromEntries(Object.entries(draft).filter(([,ids]) => ids.length));
+  if (add) {
+    addOp(add.kind,add.setup,targets);
+    render();
+    return;
+  }
+  const changed = ['faces','edges','features'].some((key) => {
+    const chosen = targets[key] || [];
+    return chosen.length !== (initial[key]?.size || 0) || chosen.some((id) => !initial[key]?.has(id));
+  });
+  s.selected = targets;
+  s.pickPoint = null;
+  if (op && changed) editOp(op.id,{targets},`Change geometry for op ${op.n}`);
+  else render();
+}
+
+function startTargetPicking({draft,initial,filter,query,op,add}) {
+  closeDialog();
+  const mode = filter === 'edges' || draft.edges?.length ? 'Edges'
+    : filter === 'holes' || draft.features?.length ? 'Features' : 'Faces';
+  s.geometryPick = {draft,initial,filter,query,op,add,previous:s.selected,previousMode:s.selectionMode,previousPoint:s.pickPoint};
+  Object.assign(s,{selected:draft,pickPoint:null,selectionMode:mode});
+  byId('view').focus();
+  render();
+}
+
+function stopTargetPicking() {
+  const session = s.geometryPick;
+  s.selected = session.previous;
+  s.selectionMode = session.previousMode;
+  s.pickPoint = session.previousPoint;
+  s.geometryPick = null;
+}
+
+function showPickChecklist() {
+  const session = s.geometryPick;
+  if (!session) return;
+  stopTargetPicking();
+  render();
+  showTargetDialog(session);
 }
 
 function setSelection(mode,value,extend) {
@@ -353,25 +597,40 @@ function setSelection(mode,value,extend) {
 function pick(hit, extend) {
   const op = activeOp(s);
   if (s.step === 'sim' || s.step === 'post') return;
-  if (op?.params?.holdingTabs?.value && op.params?.tabPlacement?.value === 'pick') {
+  if (!s.geometryPick && !s.selectionActive && op?.params?.holdingTabs?.value && op.params?.tabPlacement?.value === 'pick') {
     tabPosition((positions) => positions.push(hit.xyz.slice(0,2)));
     return;
   }
   const key = s.selectionMode.toLowerCase();
-  const entity = hit[key.slice(0,-1)];
-  const feature = key === 'features' ? s.features.find((entry) => featureTargets(entry) === key && entry.faces?.includes(hit.face))?.id : undefined;
-  const id = entity ?? feature;
-  if (s.pickForOp && id) {
-    editOp(s.pickForOp,{targets:{[key]:[id]}},'Change operation geometry');
-    s.pickForOp = null;
-  }
-  setSelection(key,id,extend);
+  const id = geometryHit(hit,key);
+  const toggling = s.geometryPick || s.selectionActive;
+  if (toggling && !id) return;
+  setSelection(key,id,extend || toggling);
+  if (s.geometryPick) s.geometryPick.draft = s.selected;
   s.pickPoint = hit.vertex || hit.xyz;
   render();
 }
 
-function selectedTargets(kind) {
-  const targets = Object.fromEntries(Object.entries(s.selected).filter(([, ids]) => ids.length));
+function geometryHit(hit,key) {
+  return hit[key.slice(0,-1)] ?? (key === 'features' && hit.face
+    ? s.features.find((entry) => featureTargets(entry) === key && entry.faces?.includes(hit.face))?.id
+    : undefined);
+}
+
+function geometryHighlights(selection) {
+  if (!selection.features?.length) return selection;
+  const faces = s.features.filter((entry) => selection.features.includes(entry.id)).flatMap((entry) => entry.faces || []);
+  return {...selection,faces:[...new Set([...(selection.faces || []),...faces])]};
+}
+
+function hoverGeometry(hit) {
+  const key = s.selectionMode.toLowerCase();
+  const id = geometryHit(hit,key);
+  if (id) return {id,selection:geometryHighlights({[key]:[id]})};
+}
+
+function selectedTargets(kind, selection) {
+  const targets = Object.fromEntries(Object.entries(selection).filter(([, ids]) => ids.length));
   if (kind === 'chamfer' && targets.faces?.length) {
     const edges = s.features.filter((f) => f.kind === 'edge' && f.faces?.some((face) => targets.faces.includes(face))).map(({id}) => id);
     if (edges.length) { delete targets.faces; targets.edges = [...new Set([...(targets.edges || []),...edges])]; }
@@ -379,10 +638,14 @@ function selectedTargets(kind) {
   return targets;
 }
 
-function addOp(kind, setupId) {
+function addOp(kind, setupId, selection = s.selected) {
   const setup = setupId || setupForOp(s.job,s.op)?.id || s.job.setups[0]?.id;
-  const targets = selectedTargets(kind);
+  const targets = selectedTargets(kind,selection);
   const label = Object.values(operationGroups).flat().find(([id]) => id === kind)?.[1] || titleCase(kind);
+  if (!Object.keys(targets).length) {
+    openTargets(false,{kind,setup,label});
+    return;
+  }
   closeDialog();
   model.enqueue(`Add ${label}`,(id) => api.addOp(id,{kind,setup,targets}),{
     after:(result,job) => {
@@ -395,6 +658,38 @@ function addOp(kind, setupId) {
       queueMicrotask(() => byId('op-name')?.focus());
     },
   });
+}
+
+function updateBulkFeedsDialog() {
+  const selected = byId('bulk-scope').value === 'ops';
+  byId('bulk-ops').hidden = !selected;
+  byId('bulk-scale-help').hidden = byId('bulk-field').value !== 'scaleSpeeds';
+  dialog.querySelector('[type=submit]').disabled = selected && !byId('bulk-ops').querySelector('input:checked');
+}
+
+function openBulkFeeds(scope) {
+  openDialog('Bulk edit feeds & speeds',bulkFeedsDialog(s,scope === 'material'),{
+    kind:'bulk-feeds',submitText:'Apply to matching operations',submit:(data) => {
+      const [mode,...parts] = String(data.get('bulk-scope')).split(':');
+      const selection = mode === 'ops' ? [...data.keys()].filter((key) => key.startsWith('bulk-op-'))
+        .map((key) => key.slice('bulk-op-'.length)) : parts.join(':');
+      const patch = {scope:{[mode]:selection},field:data.get('bulk-field'),value:Number(data.get('bulk-value'))};
+      model.enqueue('Edit cutting values in bulk',(id) => api.bulkFeeds(id,patch),{
+        after:(result,job) => {
+          const edited = result.bulkEdit;
+          if (!edited) return;
+          const skipped = edited.skipped.map(({id,reason}) => {
+            const op = allOps(job).find((op) => op.id === id);
+            return `${op?.name || 'Operation'} · ${reason}`;
+          });
+          skipped.forEach((entry) => model.log(entry));
+          s.message = `Updated ${edited.applied.length} operation${edited.applied.length === 1 ? '' : 's'}.` +
+            (skipped.length ? ` Skipped ${skipped.length}. ${skipped[0]}` : '');
+        },
+      });
+    },
+  });
+  updateBulkFeedsDialog();
 }
 
 function moveSelected(delta) {
@@ -411,8 +706,7 @@ function moveSelected(delta) {
   });
 }
 
-function tabPosition(update) {
-  const id = s.op;
+function tabPosition(update,id = s.op) {
   model.enqueue('Edit holding tabs',(jobId,job) => {
     const op = allOps(job).find((entry) => entry.id === id);
     const positions = structuredClone(op.params?.tabPositions?.value || []);
@@ -422,97 +716,178 @@ function tabPosition(update) {
 }
 
 function programLine() {
-  const move = s.moves[s.cursor];
+  const move = s.timeline.moves[s.cursor];
   if (!move) return '';
   const section = s.postResult?.sections?.find(({op}) => op === move.op);
   const file = s.postFiles.find(({name},index) => section?.file === name || section?.file === index) || s.postFiles[0];
   return file?.textLines[move.line-1] || '';
 }
 
-function updatePlaybackText() {
+function updatePlaybackText(moveChanged = true) {
   s.programLine = programLine();
-  const move = s.moves[s.cursor];
-  const op = moveOp(s);
+  const move = s.timeline.moves[s.cursor];
+  const shownHead = seekTarget || s.playhead;
+  const shownMove = s.timeline.moves[shownHead.index];
+  const op = shownHead.index === s.cursor ? moveOp(s) : allOps(s.job).find(({id}) => id === shownMove?.op);
   if (byId('move-status')) byId('move-status').textContent = timelineStatus(s);
-  if (byId('now-at')) byId('now-at').innerHTML = nowAt(s);
-  if (byId('timeline-position')) byId('timeline-position').textContent = move ?
-    `${op ? `Op ${op.n} · ` : ''}${time(s.playbackTime?.[s.cursor])} / ${time(s.playbackTime?.at(-1))}` : 'No moves';
-  for (const id of ['program-position','move-number']) {
-    if (byId(id) && document.activeElement !== byId('move-number')) byId(id).value = s.cursor+1;
+  patch(byId('now-at'),nowAt(s));
+  if (byId('timeline-position')) byId('timeline-position').textContent = shownMove ?
+    `${op ? `Op ${op.n} · ` : ''}${time(shownHead.time)} / ${time(s.timeline.total)}` : 'No moves';
+  if (byId('program-position')) byId('program-position').value = shownHead.time;
+  if (byId('move-number') && document.activeElement !== byId('move-number')) byId('move-number').value = shownHead.index+1;
+  if (byId('stock-seek-state')) byId('stock-seek-state').hidden = !seekTarget || !s.simulation.stock;
+  if (moveChanged) {
+    document.querySelectorAll('.jump-operations button').forEach((node) => node.setAttribute('aria-current',String(node.dataset.value === move?.op)));
+    document.querySelectorAll('.code [data-line]').forEach((node) => node.classList.toggle('hi',Number(node.dataset.line) === move?.line));
   }
-  document.querySelectorAll('.lanes button').forEach((node) => node.setAttribute('aria-current',String(node.dataset.value === move?.op)));
-  document.querySelectorAll('.code [data-line]').forEach((node) => node.classList.toggle('hi',Number(node.dataset.line) === move?.line));
 }
 
-function updateCutter() {
-  const diameters = new Map(s.tools.map((tool) => [tool.id,tool.diameter]));
-  const ops = new Map(allOps(s.job).map((op) => [op.id,op.toolId]));
-  const diameter = (id) => diameters.get(ops.get(id)) || 6;
-  viewport.move(s.cursor,diameter(s.moves[s.cursor]?.op),s.colour,diameter);
+function showDeviationLegend() {
+  const legend = byId('deviation-legend');
+  if (legend) legend.hidden = !viewport.layers.Deviation.visible;
 }
 
-function cursor(index) {
-  if (!s.moves.length) return;
-  s.cursor = Math.max(0,Math.min(s.moves.length-1,index));
-  updatePlaybackText();
+function showHead(head) {
+  const move = s.timeline.moves[head.index];
+  if (!move) return;
+  const changed = s.cursor !== head.index;
+  s.playhead = head;
+  s.cursor = head.index;
+  s.toolPosition = positionAt(move,head.fraction);
   if (s.step === 'sim') {
-    updateCutter();
-    viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{sim:true,simulation:s.simulation,colour:s.colour,drawing:false});
+    viewport.move(s.timeline,head,s.toolPosition);
+    showDeviationLegend();
   }
+  updatePlaybackText(changed);
+}
+
+function seek(head) {
+  s.playing = false;
+  lastPlaybackFrame = undefined;
+  if (s.step === 'sim') {
+    seekTarget = head;
+    updatePlaybackText(false);
+    viewport.render();
+  } else showHead(head);
+  updatePlayButton();
+}
+
+function cursor(index, fraction = 1) {
+  if (!s.timeline.moves.length) return;
+  index = Math.max(0,Math.min(s.timeline.moves.length-1,index));
+  const move = s.timeline.moves[index];
+  seek({index,fraction,time:fraction === 1 ? move.end : move.start + move.duration*fraction});
+}
+
+function playbackFrame(now) {
+  if (s.step !== 'sim' || !s.timeline.moves.length) return false;
+  if (seekTarget) {
+    const head = viewport.advanceStock(s.timeline,seekTarget,true);
+    if (head !== seekTarget) return true;
+    seekTarget = undefined;
+    lastPlaybackFrame = undefined;
+    showHead(head);
+  }
+  if (!s.playing) {
+    lastPlaybackFrame = undefined;
+    return false;
+  }
+
+  const elapsed = lastPlaybackFrame == null ? 0 : now-lastPlaybackFrame;
+  lastPlaybackFrame = now;
+  // If a dense frame exhausts the stock budget, resume from the last swept point.
+  const target = elapsed ? atTime(s.timeline,s.playhead.time + elapsed*s.speed/1000) : s.playhead;
+  const head = viewport.advanceStock(s.timeline,target);
+  showHead(head);
+  if (head.index === s.timeline.moves.length-1 && head.fraction === 1) {
+    s.playing = false;
+    lastPlaybackFrame = undefined;
+    updatePlayButton();
+  }
+  return s.playing;
+}
+
+document.addEventListener('visibilitychange', () => { lastPlaybackFrame = undefined; });
+
+function updatePlayButton() {
+  const button = byId('play');
+  if (!button) return;
+  button.setAttribute('aria-label',s.playing ? 'Pause' : 'Play');
+  button.textContent = s.playing ? '❚❚ Pause' : '▶ Play';
 }
 
 function togglePlayback() {
-  if (!s.moves.length) return;
+  if (!s.timeline.moves.length) return;
   if (s.step !== 'sim') setStep('sim');
   s.playing = !s.playing;
-  clearInterval(runTimer);
-  if (s.playing) {
-    if (s.cursor >= s.moves.length-1) cursor(0);
-    playbackClock = s.playbackTime?.[s.cursor] ?? 0;
-    let timestamp = performance.now();
-    runTimer = setInterval(() => {
-      if (!s.playing) { clearInterval(runTimer); return; }
-      const now = performance.now();
-      playbackClock += (now-timestamp)/1000 * s.speed;
-      timestamp = now;
-      let target = s.cursor;
-      if (s.playbackTime?.at(-1) > 0) {
-        while (target < s.moves.length-1 && s.playbackTime[target+1] <= playbackClock) target++;
-      } else target++;
-      if (target !== s.cursor) cursor(target);
-      if (s.cursor >= s.moves.length-1) {
-        s.playing = false;
-        clearInterval(runTimer);
-        render();
-      }
-    },40);
+  lastPlaybackFrame = undefined;
+  if (s.playing && s.playhead.index === s.timeline.moves.length-1 && s.playhead.fraction === 1 &&
+    (!seekTarget || seekTarget === s.playhead)) {
+    seekTarget = atTime(s.timeline,0);
   }
-  render();
+  updatePlayButton();
+  viewport.render();
 }
 
 function lane(id) {
-  const first = s.moves.findIndex(({op}) => op === id);
+  const first = s.timeline.moves.findIndex(({op}) => op === id);
   if (first >= 0) cursor(first);
 }
 
+function problemById(id) {
+  if (id != null) return problemLocations(s.verification).find((problem) => String(problem.id) === String(id));
+}
+
+function findingLocation(problem) {
+  const validPoint = (point) => point?.length === 3 && point.every(Number.isFinite);
+  const box = problem.bounds;
+  if (validPoint(box?.min) && validPoint(box?.max)) {
+    return {
+      center:box.min.map((value,axis) => (value + box.max[axis])/2),
+      size:box.max.map((value,axis) => value - box.min[axis]),
+    };
+  }
+  const move = hasProblemMove(s,problem) ? s.moves[problem.moveIndex] : null;
+  const center = validPoint(problem.xyz) ? problem.xyz : move?.xyz;
+  if (!center) return null;
+  const size = validPoint(problem.regionSize) ? problem.regionSize :
+    move ? move.from.map((value,axis) => Math.abs(value - center[axis])) : [0,0,problem.depth || 0];
+  return {center,size};
+}
+
+function frameFinding(problem) {
+  const location = findingLocation(problem);
+  if (location) viewport.zoomToRegion(location.center,location.size);
+  else viewport.fit();
+}
+
 function jumpProblem(id) {
-  const problem = s.verification?.problems?.find((p) => String(p.id) === String(id));
+  const problem = problemById(id);
   if (!problem) return;
   s.problem = problem.id;
   s.playing = false;
-  if (problem.op) s.op = problem.op;
+  if (problem.op || problem.nearestOp?.id) s.op = problem.op || problem.nearestOp.id;
   setStep('sim');
-  if (hasProblemMove(s,problem)) {
-    cursor(problem.moveIndex);
-  } else if (s.verified && problem.moveIndex == null && problem.attemptedMoveIndex == null) {
-    if (problem.kind === 'left' || (!problem.op && problem.kind === 'gouge')) cursor(s.moves.length-1);
-    else if (problem.op) lane(problem.op);
-  }
+  frameFinding(problem);
+  // Verification and toolpaths can arrive in either order when a job reopens.
+  pendingJumpRevision = s.verified && !s.timeline.moves.length ? s.job.rev : undefined;
+  if (pendingJumpRevision == null) seekFinding(problem);
   byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
 }
 
+function seekFinding(problem) {
+  if (hasProblemMove(s,problem)) {
+    const index = s.timeline.displayToMotion[problem.moveIndex];
+    const move = s.timeline.moves[index];
+    cursor(index,(problem.moveIndex-move.displayStart+1)/(move.segments ?? 1));
+  } else if (s.verified && problem.moveIndex == null && problem.attemptedMoveIndex == null) {
+    if (problem.kind === 'left' || (!problem.op && problem.kind === 'gouge')) cursor(s.timeline.moves.length-1);
+    else if (problem.op) lane(problem.op);
+  }
+}
+
 function nextProblem(delta) {
-  const problems = activeProblems(s).sort((a,b) => a.moveIndex - b.moveIndex);
+  const problems = problemLocations(s.verification).filter((problem) => !problem.accepted).sort((a,b) => a.moveIndex - b.moveIndex);
   if (!problems.length) return;
   const index = problems.findIndex(({id}) => id === s.problem);
   const next = index < 0 ? (delta > 0 ? 0 : problems.length-1) : (index+delta+problems.length)%problems.length;
@@ -520,10 +895,16 @@ function nextProblem(delta) {
 }
 
 function nextMove(delta,byOp = false) {
-  if (!byOp) return cursor(s.cursor+delta);
-  const starts = s.moves.flatMap((move,i,items) => i === 0 || items[i-1].op !== move.op ? [i] : []);
-  const index = delta > 0 ? starts.find((i) => i > s.cursor) : [...starts].reverse().find((i) => i < s.cursor);
-  cursor(index ?? (delta > 0 ? s.moves.length-1 : 0));
+  const { index, fraction } = seekTarget || s.playhead;
+  if (!byOp) {
+    if (delta > 0) cursor(index + Number(fraction === 1));
+    else if (index > 0) cursor(index-1);
+    else cursor(0,0);
+    return;
+  }
+  const starts = s.timeline.moves.flatMap((move,i,items) => i === 0 || items[i-1].op !== move.op ? [i] : []);
+  const op = delta > 0 ? starts.find((i) => i > index) : starts.findLast((i) => i < index);
+  cursor(op ?? (delta > 0 ? s.timeline.moves.length-1 : 0));
 }
 
 function focusIssue(issue) {
@@ -532,7 +913,7 @@ function focusIssue(issue) {
     openDialog(issue.text,`${issue.detail ? hint(issue.detail) : ''}<ul>${targets.map((target,index) => {
       const op = allOps(s.job).find(({id}) => id === target.op);
       const id = target.feature ?? (op && `Op ${op.n} ${op.name}`) ?? target.field ?? (target.problem == null ? null : `Problem ${target.problem}`);
-      return `<li>${id == null ? '' : button(id,'dialog-readiness-target',{value:index})} ${h(target.text || '')}</li>`;
+      return `<li>${id == null ? '' : button(id,'dialog-readiness-target',{value:index})} ${h(target.text || '')} ${target.fix?.patch?.kind ? button(target.fix.label,'dialog-readiness-fix',{value:index,disabled:s.pending || !s.verified}) : ''}</li>`;
     }).join('')}</ul>`,{cancel:'Close'});
     modal.noteTargets = targets;
     return;
@@ -551,16 +932,19 @@ function focusIssueTarget(target) {
   }
   if (target.op) {
     selectOp(target.op,true);
-    if (target.field) byId(`param-${target.field.split('.').at(-1)}`)?.focus();
+    if (target.field) {
+      const field = byId(`param-${target.field.split('.').at(-1)}`);
+      const disclosure = field?.closest('details');
+      if (disclosure) disclosure.open = true;
+      field?.focus();
+    }
     return;
   }
   if (target.field) {
     const group = target.field.split('.')[0];
     jumpSetting(({post:'machine',wcs:'origin',origin:'origin',prefs:'prefs'})[group] || group, target.field.split('.').at(-1));
   } else {
-    s.tab = 'problems';
-    s.dockClosed = false;
-    render();
+    setStep('sim');
   }
 }
 
@@ -584,7 +968,7 @@ async function saveJob() {
     if (model.jobId !== id || s.job.rev !== rev || s.pending) return;
     const envelope = {
       format:'chipwise-workbench', version:1, file:s.job.file, job:payload,
-      sample:typeof openSource === 'string' ? openSource : undefined, postOptions:s.postOptions,
+      sample:model.sample, postOptions:s.postOptions,
     };
     download(JSON.stringify(envelope,null,2),name,'application/json');
   } catch (error) { model.report(error); }
@@ -593,7 +977,6 @@ async function saveJob() {
 async function openInput(input) {
   if (typeof input === 'string') {
     restorePending = null;
-    openSource = input;
     return model.open(input);
   }
   if (/\.json$/i.test(input.name)) {
@@ -602,20 +985,16 @@ async function openInput(input) {
       const envelope = data.format === 'chipwise-workbench' ? data : {job:data,file:data.file,sample:data.sample,postOptions:data.postOptions};
       const resume = async (source) => {
         restorePending = null;
-        openSource = source;
-        const restorePost = ({detail}) => {
-          if (detail === 'new-job' || detail === 'phase') return;
-          if (detail === 'loaded' && envelope.postOptions) s.postOptions = {...s.postOptions,...envelope.postOptions};
-          if (detail === 'loaded' || !s.loading) model.removeEventListener('change',restorePost);
-        };
-        model.addEventListener('change',restorePost);
-        await model.open(source,envelope.job);
+        await model.open(source,envelope.job,envelope.postOptions);
       };
-      if (envelope.sample) return resume(envelope.sample);
-      if (openSource instanceof File && openSource.name === envelope.file?.name) return resume(openSource);
-      restorePending = {file:envelope.file,resume};
-      openDialog('Open the STEP for this saved job',hint(`Choose ${envelope.file?.name || 'the original STEP file'} to restore the saved settings and operations.`)+
-        `<p>${button('Choose matching STEP…','open',{style:'primary'})}</p>`,{cancel:'Close',kind:'restore'});
+      const missingStep = (file) => {
+        restorePending = {file,resume};
+        openDialog('Open the STEP for this saved job',hint(`Choose ${file.name} to restore the saved settings and operations.`)+
+          `<p>Expected SHA-256 <code class="restore-hash">${h(file.sha256)}</code></p>`+
+          '<p id="restore-step-error" class="bad" role="alert" hidden></p>'+
+          `<p>${button('Choose matching STEP…','open',{style:'primary'})}</p>`,{cancel:'Close',kind:'restore'});
+      };
+      return model.open(null,envelope.job,envelope.postOptions,missingStep);
     } catch (error) { model.report(error); }
     return;
   }
@@ -625,12 +1004,18 @@ async function openInput(input) {
     if (sha && /^[a-f0-9]{64}$/i.test(sha) && globalThis.crypto?.subtle) {
       const hash = await crypto.subtle.digest('SHA-256',await input.arrayBuffer());
       const actual = [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2,'0')).join('');
-      if (actual !== sha.toLowerCase()) return model.report(new Error('The selected STEP does not match the saved job.'));
+      if (actual !== sha.toLowerCase()) {
+        const error = byId('restore-step-error');
+        if (error) {
+          error.textContent = 'The selected STEP does not match the saved job.';
+          error.hidden = false;
+        }
+        return;
+      }
     }
     closeDialog();
     return restorePending.resume(input);
   }
-  openSource = input;
   await model.open(input);
 }
 
@@ -675,9 +1060,14 @@ function containmentDialog() {
   });
 }
 
+// Build the code view only when requested, including after edits to an open preview.
+byId('inspector').addEventListener('toggle',(event) => {
+  if (event.target.id === 'post-preview' && event.target.open && event.target.isConnected) render();
+},true);
+
 function showCodeLine(line) {
   if (s.codeQuery) { s.codeQuery = ''; render(); }
-  const node = byId('view-controls').querySelector(`[data-line="${Number(line)}"]`);
+  const node = byId('post-preview')?.querySelector(`[data-line="${Number(line)}"]`);
   const details = node?.closest('details');
   if (details) details.open = true;
   node?.scrollIntoView({block:'start'});
@@ -688,25 +1078,60 @@ const actions = {
   sample:openInput,
   'cancel-import':() => model.cancel(),
   'cancel-dialog':() => { if (modal?.kind === 'restore') restorePending = null; closeDialog(); },
-  save:saveJob, next, 'go-post':openPost,
+  save:saveJob, next, 'confirm-post':confirmPost, 'go-post':() => { closeDialog(); openPost(); },
+  'readiness-details':() => {
+    if (modal?.kind === 'readiness') closeDialog();
+    else openDialog('Readiness details',currentReadinessDetails(),{kind:'readiness',cancel:'Close'});
+  },
+  'show-readiness-target':(value) => {
+    const [kind,index] = value.split(':');
+    closeDialog();
+    actions[kind === 'blocker' ? 'blocker' : 'readiness-note'](index);
+  },
+  'job-summary':() => openDialog('Job summary (text)',`<pre class="summary" id="job-summary" aria-label="Job summary as text">${h(s.summary || 'Loading job summary…')}</pre>`,{kind:'summary',cancel:'Close'}),
+  'job-log':() => openDialog('Log',`<pre class="summary" id="job-log">${h(s.log.join('\n'))}</pre>`,{kind:'log',cancel:'Close'}),
+  'op-actions':() => {
+    const op = activeOp(s);
+    if (!op) return;
+    const setup = setupForOp(s.job,op.id);
+    const index = setup.ops.findIndex((item) => item.id === op.id);
+    openDialog('Operation actions',`<p class="menu-caption">${h(op.name)}</p><div class="dialog-menu">
+      ${button('Move up','move-op',{value:-1,disabled:index === 0})}
+      ${button('Move down','move-op',{value:1,disabled:index === setup.ops.length-1})}
+      ${button('Duplicate','duplicate')}${button(op.enabled === false ? 'Enable' : 'Disable','toggle-op')}
+      ${button('Delete','delete-op',{style:'danger'})}</div>`,{kind:'actions',cancel:'Close'});
+  },
+  'setup-actions':(id) => openDialog('Setup actions',`<div class="dialog-menu">
+    ${button('+ Add operation…','add-op',{value:id})}${button('Re-suggest all','suggest',{value:id})}${button('+ Add setup','add-setup')}</div>`,{kind:'actions',cancel:'Close'}),
   step:setStep,
   undo:() => model.history('undo'),
   redo:() => model.history('redo'),
   settings:jumpSetting,
+  'setup-sections':(value) => setSetupSections(value === 'expand'),
+  'select-tools':(mode) => editToolSelection((tools) => {
+    tools.allowed = mode === 'all' ? s.tools.map(({id}) => id) : [];
+  }),
   'close-setup':() => setStep(s.previousStep),
   retry:() => model.retry(),
   op:(id,element) => selectOp(id,element?.matches('[role=option]')),
   blocker:(index) => focusIssue(s.job.readiness?.blockers?.[index]),
   'fix-blocker':(index) => {
+    closeDialog();
     const fix = s.job.readiness?.blockers?.[index]?.fix;
     if (fix?.patch?.op && fix.patch.params) editOp(fix.patch.op,{params:fix.patch.params},fix.label);
   },
-  'readiness-note':(index) => focusIssue(s.job.readiness?.notes?.filter((item) => !item.accepted)[index]),
+  'readiness-note':(index) => focusIssue(s.job.readiness?.notes?.[index]),
   'dialog-readiness-target':(index) => {
     const target = modal?.noteTargets?.[index];
     if (!target) return;
     closeDialog();
     focusIssueTarget(target);
+  },
+  'dialog-readiness-fix':(index) => {
+    const fix = modal?.noteTargets?.[index]?.fix;
+    if (!fix?.patch?.kind) return;
+    closeDialog();
+    model.enqueue(fix.label,(id) => api.addOp(id,fix.patch));
   },
   'move-op':(value) => moveSelected(Number(value)),
   duplicate:() => {
@@ -727,6 +1152,9 @@ const actions = {
   },
   'add-op':(setupId) => openDialog('Add operation',fillAddDialog(s,setupId || setupForOp(s.job,s.op)?.id || s.job.setups[0]?.id),{kind:'add'}),
   'new-op':(kind) => addOp(kind,dialog.open ? byId('operation-setup')?.value : null),
+  'deburr-preset':(filter) => addOp('chamfer',byId('operation-setup').value,{filter:filter.split(',')}),
+  'deburr-pick':() => openTargets(false,{kind:'chamfer',setup:byId('operation-setup').value,label:'Chamfer / deburr'}),
+  'bulk-feeds':openBulkFeeds,
   suggest:(setup) => openDialog('Re-suggest operations',hint('The generator may add, remove or update operations in this setup. Edited operations are kept by default.') +
     check('replace-edited','Replace edited operations too',false),{submitText:'Re-suggest',submit:(data) =>
     model.enqueue('Re-suggest operations',(id) => api.suggest(id,{setup,keepEdited:!data.has('replace-edited')}),{
@@ -734,12 +1162,15 @@ const actions = {
     })}),
   'add-setup':() => openDialog('Add setup',
     field('setup-side','Side','bottom',{options:choices(...['top','bottom','front','back','left','right'].map((key) => [key,titleCase(key)]))}) +
-    field('setup-fixture','Fixture','vise',{options:choices(['vise','Vise'],['clamp','Clamps'],['none','None'])}),{
+    field('setup-fixture','Workholding',s.job.settings.workholding || 'vise',{options:choices(['none','None'],['vise','Vise'],['clamps','Clamps'],['plate','Plate'])}),{
       submitText:'Add setup',submit:(data) => model.enqueue('Add setup',(id) => api.addSetup(id,{side:data.get('setup-side'),fixture:data.get('setup-fixture')})),
     }),
-  'edit-targets':() => openTargets(true),
-  'choose-targets':() => openTargets(false),
-  'pick-in-view':() => { s.pickForOp = s.op; byId('view').focus(); },
+  'edit-targets':() => s.geometryPick ? showPickChecklist() : openTargets(true),
+  'choose-targets':() => s.geometryPick ? showPickChecklist() : openTargets(false),
+  'pick-in-view':() => startTargetPicking(targetSession(true)),
+  'targets-in-view':() => startTargetPicking(modal),
+  'apply-picked-targets':() => finishTargets(s.geometryPick),
+  'cancel-picked-targets':() => { stopTargetPicking(); render(); },
   'all-targets':() => {
     for (const el of dialog.querySelectorAll('[data-bind^="target-row:"]')) {
       const id = el.dataset.bind.slice('target-row:'.length);
@@ -748,11 +1179,11 @@ const actions = {
       const type = featureTargets(feature);
       modal.draft[type] = [...new Set([...(modal.draft[type] || []),id])];
     }
-    patch(byId('dialog-details'),targetTemplate());
+    updateTargetDialog();
   },
   'clear-targets':() => {
     for (const key of Object.keys(modal.draft)) delete modal.draft[key];
-    patch(byId('dialog-details'),targetTemplate());
+    updateTargetDialog();
   },
   containment:containmentDialog,
   'clear-containment':() => editOp(s.op,{reset:['containment']},'Clear containment'),
@@ -770,8 +1201,14 @@ const actions = {
   },
   'tab-add':() => tabPosition((positions) => positions.push([0,0])),
   'tab-delete':(index) => tabPosition((positions) => positions.splice(Number(index),1)),
-  'selection-mode':(mode) => { s.selectionMode = mode; render(); },
-  'clear-selection':() => { s.selected = {}; s.pickPoint = null; s.pickForOp = null; render(); },
+  'selection-mode':(mode) => { s.selectionMode = mode; if (!s.geometryPick) s.selectionActive = true; render(); },
+  'clear-selection':() => {
+    s.selected = {};
+    s.pickPoint = null;
+    if (s.geometryPick) s.geometryPick.draft = s.selected;
+    else s.selectionActive = false;
+    render();
+  },
   'exclude-region':() => excludeRegion(false),
   'exclude-features':() => excludeRegion(true),
   similar:(filter) => {
@@ -814,14 +1251,34 @@ const actions = {
       },
     });
   },
-  tools:() => openDialog('Tool library',`<table class="t"><thead><tr><th>Tool</th><th>Diameter</th><th>Flute</th></tr></thead><tbody>${s.tools.map((tool) =>
-    `<tr><th scope="row">${h(tool.id)} · ${h(tool.name)}</th><td>${h(fmt(tool.diameter,' mm'))}</td><td>${h(fmt(tool.fluteLength,' mm'))}</td></tr>`).join('')}</tbody></table>`,{cancel:'Close'}),
-  colour:(value) => { s.colour = value; render(); },
+  tools:openToolLibrary,
+  'add-tool':() => openToolEditor('add'),
+  'edit-tool':(id) => openToolEditor('edit',id),
+  'duplicate-tool':(id) => openToolEditor('duplicate',id),
+  colour:(value) => {
+    s.colour = value;
+    if (!s.playing && viewport.atEnd) seek(seekTarget || s.playhead);
+    render();
+  },
+  'finish-stock-detail':() => {
+    s.simulation.finishDetail = !s.simulation.finishDetail;
+    s.simulation.stock = true;
+    viewport.resetStock();
+    seek(seekTarget || s.playhead);
+    render();
+  },
   verify:() => model.verify(),
-  'verified-stock':() => cursor(s.moves.length-1),
+  'verified-stock':() => {
+    if (s.simulation.finishDetail) viewport.resetStock();
+    s.simulation.finishDetail = false;
+    s.simulation.stock = true;
+    s.colour = 'Deviation';
+    cursor(s.timeline.moves.length-1);
+    render();
+  },
   play:togglePlayback, lane, move:(value) => nextMove(Number(value)), problem:jumpProblem,
   fix:(value) => {
-    const problem = activeProblems(s).find((p) => String(p.id) === String(value));
+    const problem = problemById(value);
     const {op,params,...patch} = problem?.fix?.patch || {};
     if (op) editOp(op,{ ...patch, ...(params ? {params} : {}) },problem.fix.label);
     else if (problem?.fix?.patch?.kind) {
@@ -829,13 +1286,24 @@ const actions = {
     }
   },
   accept:(value) => {
-    const problem = activeProblems(s).find((p) => String(p.id) === value);
-    model.enqueue(problem?.blocksPost ? 'Accept remaining material' : 'Accept verification note',
-      (id) => api.accept(id,value),{affectsGeometry:false});
+    const problem = problemById(value);
+    if (!problem || problem.accepted || !s.verified || s.pending) return;
+    const {jobId,rev} = s.job;
+    const scope = acceptanceScope(s,problem);
+    openDialog(scope.title,`<p>${h(scope.description)}</p>`,{
+      submitText:scope.action,submit:() => {
+        if (!s.verified || s.pending || s.job.jobId !== jobId || s.job.rev !== rev) {
+          s.message = 'The job changed. Review the current verification before accepting.';
+          render();
+          return;
+        }
+        model.enqueue(scope.action,(id,job) => {
+          if (job.rev !== rev) throw new Error('The job changed. Review the current verification before accepting.');
+          return api.accept(id,problem.regionFingerprint || value);
+        },{affectsGeometry:false});
+      },
+    });
   },
-  dock:() => { s.dockClosed = !s.dockClosed; render(); },
-  tab:(tab) => { s.tab = tab; s.dockClosed = false; render(); },
-  'dismiss-note':() => { s.viewportNote = ''; render(); },
   'dismiss-message':() => { s.message = null; render(); },
   download:downloadProgram,
   'download-file':(i) => {
@@ -857,9 +1325,18 @@ const actions = {
 function countDiff(value) { return Array.isArray(value) ? value.length : Number(value) || 0; }
 
 document.addEventListener('click',(event) => {
+  const popover = event.target.closest('.popover');
+  document.querySelectorAll('.popover[open]').forEach((panel) => {
+    if (panel !== popover) panel.open = false;
+  });
   const control = event.target.closest('[data-action]');
   if (!control || control.disabled) return;
   const action = control.dataset.action;
+  if (popover && !control.hasAttribute('aria-pressed')) {
+    popover.open = false;
+    popover.querySelector('summary').focus();
+  }
+  if (modal?.kind === 'actions' || (modal?.kind === 'readiness' && action === 'fix')) closeDialog();
   if (action === 'settings' && control.dataset.value === 'machine' && control.getAttribute('aria-label') === 'Change post') {
     jumpSetting('machine','post-processor');
     return;
@@ -867,19 +1344,34 @@ document.addEventListener('click',(event) => {
   actions[action]?.(control.dataset.value,control);
 });
 
+document.addEventListener('toggle',(event) => {
+  const section = event.target;
+  if (!section.isConnected || !section.matches('.setup-section')) return;
+  const open = [...byId('inspector').querySelectorAll('.setup-section[open]')].map(({dataset}) => dataset.section);
+  if (open.length === s.setupSections.size && open.every((id) => s.setupSections.has(id))) return;
+  s.setupSections = new Set(open);
+  model.rememberSession();
+  render();
+},true);
+
 function handleBinding(el, typing = false) {
   const bind = el.dataset.bind;
   if (!bind || el.disabled) return;
-  const [type, first, second] = bind.split(':');
+  const [type, first, second, third] = bind.split(':');
   if (typing && !['ui','target-search','scrub'].includes(type)) return;
   if (el.type === 'radio' && !el.checked) return;
   if (el.type === 'number' && (el.value === '' || el.validity.badInput)) return;
   const value = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' ? Number(el.value) : el.value;
   if (type === 'ui') {
     if (s[first] !== value) { s[first] = value; render(); }
-  } else if (type === 'target-filter' || type === 'target-search') {
+  } else if (['bulk-scope','bulk-field','bulk-op'].includes(type)) updateBulkFeedsDialog();
+  else if (type === 'tool-type') {
+    const data = Object.fromEntries(new FormData(el.form));
+    patch(byId('tool-type-fields'),toolTypeFields(data));
+  }
+  else if (type === 'target-filter' || type === 'target-search') {
     modal[type === 'target-filter' ? 'filter' : 'query'] = value;
-    patch(byId('dialog-details'),targetTemplate());
+    updateTargetDialog();
   } else if (type === 'target-row') {
     const targetId = bind.slice('target-row:'.length);
     const geometry = s.features.find(({id}) => id === targetId);
@@ -889,8 +1381,9 @@ function handleBinding(el, typing = false) {
     if (value) ids.add(targetId);
     else ids.delete(targetId);
     modal.draft[category] = [...ids];
-    patch(byId('dialog-details'),targetTemplate());
-  } else if (type === 'settings') settings(first,value);
+    updateTargetDialog();
+  } else if (type === 'settings' && first === 'tools.restrict') editToolSelection((tools) => { tools.restrict = value; });
+  else if (type === 'settings') settings(first,value);
   else if (type === 'machine-profile') settings('machine.profileId',value);
   else if (type === 'origin') settings(`origin.${first}`,value);
   else if (type === 'custom-origin') {
@@ -903,16 +1396,16 @@ function handleBinding(el, typing = false) {
       });
     }
   } else if (type === 'stock-size') {
-    model.enqueue('Change stock size',(id,job) => {
+    editStock('Change stock size',(job) => {
       const size = [...stockSize(job)];
       size[Number(first)] = value;
-      return api.settings(id,{stock:{size}});
+      return {size};
     });
   } else if (type === 'stock-bound') {
-    model.enqueue('Change stock bounds',(id,job) => {
+    editStock('Change stock bounds',(job) => {
       const bound = [...stockModelBounds(job)[first]];
       bound[Number(second)] = value;
-      return api.settings(id,{stock:{[first]:bound}});
+      return {[first]:bound};
     });
   } else if (type === 'op') editOp(first,{[second]:value},`Change ${second === 'toolId' ? 'tool' : 'operation name'}`);
   else if (type === 'param') {
@@ -922,7 +1415,7 @@ function handleBinding(el, typing = false) {
       editOp(first,{params:{[second]:value},reset},`Change ${titleCase(second).toLowerCase()}`);
     }
   }
-  else if (type === 'tab') tabPosition((positions) => { positions[Number(first)][Number(second)] = value; });
+  else if (type === 'tab') tabPosition((positions) => { positions[Number(second)][Number(third)] = value; },first);
   else if (type === 'vise') mutateFixtures('Change vise',(fixtures) => { fixtures.vise = {...fixtures.vise,[first]:value}; });
   else if (type === 'fixture') mutateFixtures(`Edit fixture ${first}`,(fixtures) => {
     const item = fixtures.items.find(({id}) => id === first);
@@ -952,15 +1445,15 @@ function handleBinding(el, typing = false) {
       else { item.zMin = partBounds()[0][2]; item.zMax = partBounds()[1][2]; }
     }
   });
-  else if (type === 'allow-tool') model.enqueue(`${value ? 'Allow' : 'Remove'} ${first}`,(id,job) => {
-    const ids = new Set(job.settings.tools?.allowed || s.tools.map(({id}) => id));
+  else if (type === 'allow-tool') editToolSelection((tools) => {
+    const ids = new Set(tools.allowed);
     if (value) ids.add(first);
     else {
       ids.delete(first);
       const number = s.tools.find(({id}) => id === first)?.number;
       if (number != null) ids.delete(`T${number}`);
     }
-    return api.settings(id,{tools:{allowed:[...ids]}});
+    tools.allowed = [...ids];
   });
   else if (type === 'chamfer') {
     const opId = s.op;
@@ -987,9 +1480,26 @@ function handleBinding(el, typing = false) {
     model.invalidatePost();
     render();
   } else if (type === 'speed') { s.speed = Number(value); }
-  else if (type === 'scrub' || type === 'move-number') cursor(value-1);
+  else if (type === 'scrub') seek(atTime(s.timeline,value >= Number(el.max) ? s.timeline.total : value));
+  else if (type === 'move-number') cursor(value-1);
   else if (type === 'preview-file') { s.fileIndex = Number(value); render(); }
   else if (type === 'preview-jump' && value) showCodeLine(value);
+}
+
+function commitBinding(el) {
+  const key = el.dataset.bind;
+  const persisted = /^(settings:|machine-profile$|origin:|custom-origin:|stock-size:|stock-bound:|vise:|fixture:|fixture-applies:|fixture-depth:|param:|op:|tab:)/;
+  if (key && el.matches('input[type=text],input[type=number],select') && persisted.test(key)) {
+    if (el.type === 'number' && (el.value === '' || el.validity.badInput)) {
+      el.value = submittedFields.get(key) ?? el.defaultValue;
+      return;
+    }
+    // Enter commits before blur. The following change event can carry the same value.
+    if (submittedFields.get(key) === el.value) return;
+    submittedFields.set(key,el.value);
+  }
+  handleBinding(el);
+  if (!s.pending) submittedFields.delete(key);
 }
 
 document.addEventListener('change',(event) => {
@@ -1002,7 +1512,7 @@ document.addEventListener('change',(event) => {
   const el = event.target;
   const key = el.dataset.bind;
   if (key && drafts.has(key)) return;
-  handleBinding(el);
+  commitBinding(el);
 });
 document.addEventListener('input',(event) => {
   const el = event.target;
@@ -1017,22 +1527,23 @@ document.addEventListener('focusout',(event) => {
     drafts.delete(key);
     // Let the pointer or keyboard action that moved focus complete.
     const epoch = model.epoch;
-    setTimeout(() => { if (epoch === model.epoch) handleBinding(el); },0);
+    setTimeout(() => { if (epoch === model.epoch) commitBinding(el); },0);
   }
 });
 
 document.addEventListener('keydown',(event) => {
-  if (dialog.open || progress.open) return;
+  if (dialog.matches(':modal') || progress.open) return;
   const {key, target, shiftKey, altKey} = event;
   const command = event.ctrlKey || event.metaKey;
   const editable = target.matches('input,select,textarea,[contenteditable=true]');
   const handled = (fn) => { event.preventDefault(); fn(); };
+  if (key === 'Escape' && modal?.kind === 'readiness' && !editable) return handled(closeDialog);
   if (key === 'Enter' && command) return handled(next);
   if (key.toLowerCase() === 'o' && command) return handled(actions.open);
   if (key.toLowerCase() === 's' && command) return handled(saveJob);
   if (editable) {
     if (key === 'Enter' && target.matches('input[type=text],input[type=number]')) return handled(() => {
-      if (drafts.delete(target.dataset.bind)) handleBinding(target);
+      if (drafts.delete(target.dataset.bind)) commitBinding(target);
       document.activeElement.blur();
     });
     return;
@@ -1060,8 +1571,11 @@ document.addEventListener('keydown',(event) => {
     });
   }
   if (key === 'Escape') return handled(() => {
+    const open = document.querySelector('.popover[open]');
+    if (open) { open.open = false; open.querySelector('summary').focus(); return; }
     if (s.drawing) { s.drawing = false; render(); }
-    else if (Object.values(s.selected).flat().length || s.pickPoint) actions['clear-selection']();
+    else if (s.geometryPick) actions['cancel-picked-targets']();
+    else if (s.selectionActive || Object.values(s.selected).flat().length || s.pickPoint) actions['clear-selection']();
     else if (s.step === 'setup') actions['close-setup']();
   });
   if (key === 'Delete') return handled(actions['delete-op']);

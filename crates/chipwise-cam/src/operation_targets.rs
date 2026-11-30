@@ -4,6 +4,22 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+pub(crate) const WORKBENCH_TARGETS: &str = "__workbench_targets";
+
+impl Operation {
+    /// Retarget an operation without changing its identity or machining overrides.
+    pub fn set_targets(&mut self, targets: OperationTargets) {
+        if self.targets.is_some() || self.geometry.is_some() {
+            self.targets = Some(targets);
+            self.geometry = None;
+            self.geometry_frame = None;
+        } else {
+            self.overrides
+                .insert(WORKBENCH_TARGETS.into(), json!({"selection": targets}));
+        }
+    }
+}
+
 pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "face" | "facing" => "facing",
@@ -36,13 +52,19 @@ impl Job {
         after: Option<&str>,
         mut overrides: Map<String, Value>,
     ) -> Result<String, String> {
-        let canonical =
-            canonical_kind(kind).ok_or_else(|| format!("unknown operation kind {kind}"))?;
+        let canonical = canonical_kind(kind).ok_or_else(|| {
+            crate::unavailable_operation_reason(kind)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("unknown operation kind {kind}"))
+        })?;
         if !self.setups.iter().any(|candidate| candidate.id == setup) {
             return Err(format!("unknown setup {setup}"));
         }
         if kind == "adaptive" {
             overrides.entry("strategy").or_insert(json!("adaptive"));
+        }
+        if kind == "bore" {
+            overrides.entry("hole_method").or_insert(json!("bore"));
         }
         let operation = Operation {
             kind: canonical.into(),
@@ -62,7 +84,17 @@ impl Job {
             .cloned()
             .ok_or_else(|| format!("unknown operation {id}"))?;
         if operation.geometry.is_none() && operation.targets.is_none() {
-            if operation
+            if let Some(selection) = operation
+                .overrides
+                .get(WORKBENCH_TARGETS)
+                .and_then(|targets| targets.get("selection"))
+            {
+                operation.targets = Some(
+                    serde_json::from_value(selection.clone())
+                        .map_err(|error| format!("Invalid operation targets: {error}"))?,
+                );
+                operation.overrides.remove(WORKBENCH_TARGETS);
+            } else if operation
                 .params
                 .get("auto_chamfer")
                 .is_some_and(|tag| tag["value"] == true)
@@ -141,6 +173,7 @@ impl Job {
         {
             let mut op = std::mem::take(entry);
             op.order = Some(ranks[op.id.as_str()] as u32);
+            op.planned_order = None;
             entries.push(op);
             slots.push(index);
         }
@@ -148,6 +181,7 @@ impl Job {
         for (index, entry) in slots.into_iter().zip(entries) {
             self.operations[index] = entry;
         }
+        self.prefs.keep_operation_order = true;
         Ok(())
     }
 }
@@ -281,7 +315,15 @@ pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Val
             matches.push(select(candidate, &exact)?);
         }
     }
-    if !missing_faces.is_empty() || !missing_edges.is_empty() || !missing_features.is_empty() {
+    if !missing_edges.is_empty() {
+        let mut ids: Vec<_> = missing_edges.into_iter().collect();
+        ids.sort_unstable();
+        return Err(format!(
+            "Edge IDs {} have no reachable geometry for this operation in this setup.",
+            ids.join(", ")
+        ));
+    }
+    if !missing_faces.is_empty() || !missing_features.is_empty() {
         return Err("one or more selected face, edge, or feature IDs have no reachable geometry for this operation".into());
     }
     if matches!(
@@ -307,6 +349,7 @@ pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Val
 pub(crate) fn retarget(
     operation: &Operation,
     template: &Value,
+    setup_templates: &[Value],
     selection: OperationTargets,
 ) -> Result<Value, String> {
     let mut scoped = Operation {
@@ -329,7 +372,11 @@ pub(crate) fn retarget(
             candidate["kind"] = json!("parallel_finish");
         }
     }
-    let mut selected = geometry(&scoped, &templates)?;
+    // Keep the existing pass when its geometry covers the whole selection. A
+    // newly picked edge or feature must also be allowed to come from another
+    // recognized region in this setup.
+    let mut selected =
+        geometry(&scoped, &templates).or_else(|_| geometry(&scoped, setup_templates))?;
     if surface_finish {
         for key in ["slope_from_deg", "slope_to_deg"] {
             if let Some(angle) = template.get(key) {
@@ -401,6 +448,7 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
     }
     if !targets.edges.is_empty() {
         result["selected_edge_ids"] = json!(targets.edges);
+        result["edge_ids"] = json!(targets.edges);
     }
     Ok(result)
 }

@@ -65,8 +65,14 @@ pub(super) async fn preview(
         };
         current()?;
         draft.reconcile(&plan);
+        let summary = presentation::plan_motion_summary(&plan);
+        let baseline_seconds = if Arc::ptr_eq(&baseline, &plan) {
+            summary.get(&op_id).map_or(0., |motion| motion.seconds())
+        } else {
+            presentation::plan_motion_summary(&baseline).get(&op_id).map_or(0., |motion| motion.seconds())
+        };
         let proposed = presentation::snapshot(
-            &id, rev, &draft, Some(&part), Some(&plan), None, false, None,
+            &id, rev, &draft, Some(&part), Some(&plan), &summary, None, false, None,
         );
         let op = proposed["setups"]
             .as_array().into_iter().flatten()
@@ -82,7 +88,7 @@ pub(super) async fn preview(
         current()?;
         let response = json!({
             "rev": rev, "opId": op_id, "op": op,
-            "baselineSeconds": presentation::baseline_seconds(&baseline, &op_id),
+            "baselineSeconds": baseline_seconds,
             "proposedSeconds": op["timeSeconds"],
             "job": proposed, "toolpaths": paths, "tools": tools
         });

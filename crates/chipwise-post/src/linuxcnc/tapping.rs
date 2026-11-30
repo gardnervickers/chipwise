@@ -1,5 +1,5 @@
 use super::{LinuxCnc, Post, distance};
-use crate::{MotionLines, Postprocessor, TappingMode};
+use crate::{MotionLines, PathMode, Postprocessor, TappingMode};
 use camlib::motion::{Curve, Motion, MoveKind, Plane, SpindleDirection};
 use chipwise_gcode::{
     contract::{MachineConfig, Severity, SpindleDirection as ReadbackSpindle},
@@ -34,12 +34,17 @@ impl Post<'_> {
             return Err("tapping return must reverse its tapping motion exactly".into());
         }
         let feed = down.feed_mm_min.ok_or("tapping requires a feed")?;
-        let pitch = feed / rpm;
-        let (words, feed_rounding_factor) = match mode {
-            TappingMode::Rigid => (
-                format!("G33.1 {}", self.words("ZK", &[depth[2], pitch])?.join(" ")),
-                output_rpm + pitch,
-            ),
+        let (rate_word, expected_feed) = self.precision.tap_rate(feed, rpm)?;
+        let restore_blending = self.options.path_mode == PathMode::Blend;
+        if restore_blending {
+            // Reach the entry point exactly before synchronized axial motion.
+            self.block("G61");
+        }
+        let words = match mode {
+            TappingMode::Rigid => {
+                let depth = self.precision.coordinate.word('Z', depth[2])?;
+                format!("G33.1 {depth} {rate_word}")
+            }
             TappingMode::FloatingHolder => {
                 if self.floating_taps == 0 {
                     self.comment("G84 requires a floating or tension-compression tapping holder");
@@ -49,15 +54,13 @@ impl Post<'_> {
                     self.plane = Plane::Xy;
                 }
                 self.block("G99");
-                let words = self.words(
-                    "ZRPF",
-                    &[depth[2], self.position[2], 0., output_rpm * pitch],
-                )?;
-                (format!("G84 {}", words.join(" ")), 1. + pitch)
+                let words = self.words("ZRP", &[depth[2], self.position[2], 0.])?;
+                format!("G84 {} {rate_word}", words.join(" "))
             }
         };
         let block = self.numbered(&words);
-        let source = format!("G21 G17 G90 G94 G99\nM3 S{output_rpm}\n{block}\nG80\nM2\n");
+        let units = self.precision.unit_code();
+        let source = format!("{units} G17 G90 G94 G99\nM3 S{output_rpm}\n{block}\nG80\nM2\n");
         let decoded = interpret(
             &source,
             &MachineConfig {
@@ -80,8 +83,6 @@ impl Post<'_> {
         let [cut, return_cut] = cuts.as_slice() else {
             return Err("tapping block did not decode as a feed cut and return".into());
         };
-        let feed_tolerance =
-            0.5 * 10_f64.powi(-(self.machine.decimals as i32)) * feed_rounding_factor;
         let position_tolerance = self.machine.tolerance_mm;
         if distance(cut.start_machine, entry) > position_tolerance
             || distance(cut.end_machine, depth) > position_tolerance
@@ -108,12 +109,9 @@ impl Post<'_> {
                             }
                         }
                 })
-            || [cut, return_cut].iter().any(|segment| {
-                segment.feed_mm_min.is_none_or(|actual| {
-                    actual > self.machine.max_feed_mm_min
-                        || (actual - feed).abs() > feed_tolerance + f64::EPSILON * feed
-                })
-            })
+            || [cut, return_cut]
+                .iter()
+                .any(|segment| segment.feed_mm_min != Some(expected_feed))
         {
             return Err(
                 "posted tapping depth, return or feed exceeds limits or output precision".into(),
@@ -137,6 +135,9 @@ impl Post<'_> {
                 self.block("G80");
                 self.floating_taps += 1;
             }
+        }
+        if restore_blending {
+            self.restore_path_control();
         }
         Ok(())
     }

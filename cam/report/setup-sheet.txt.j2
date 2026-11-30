@@ -47,7 +47,7 @@ TOOLS TO LOAD  (diameter, flute length and stickout in mm)
 {% else %}
   -
 {% endfor %}
-  "Used in" lists setup: operation numbers. G43 H = tool number.
+  "Used in" lists setup: operation numbers. {{ sheet.tool_length_note|default("G43 H = tool number.") }}
 
 CHECKS AND NOTES
 {% for check in sheet.checks %}

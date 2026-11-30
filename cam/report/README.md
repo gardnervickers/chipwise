@@ -60,7 +60,9 @@ post metadata. The ranges are one-based physical file lines, inclusive at
 both ends. Preserve the header so the scan can pick up G90 and the motion
 mode before the first section. Pass readiness notes and their `count` and
 `targets` through without concatenating target detail into the note title.
-Native workholding dimensions and setup origins remain inputs from the job.
+Pass `generatedAt` with the report timestamp. The job supplies effective
+workholding dimensions and setup origins, and each setup's `stockBounds`
+and `partBounds` give the exact envelopes in its work coordinates.
 
 ## Snapshot conventions
 
@@ -105,6 +107,10 @@ These conventions cover details its sketch leaves open.
   and above the part in Z. Missing later stock dimensions are shown as
   unknown. A vise implies parallels and a side change implies finished
   gripping faces unless `parallels` or `finishedFaces` overrides it.
+  Native snapshots supply `touchOff` and `operatorNote` for the work offset
+  transition. The default later setup touches off the original blank datum
+  in its new orientation. When a datum face has been machined, locate the
+  original datum using the measured setup dimensions or a retained reference.
 - Fixture centres, sizes and optional feature outlines are in each setup's
   WCS. Clamp height can be provided directly or as `zMax - zMin`. Optional
   `features` outlines use `center` and `size` for pockets or `dia`

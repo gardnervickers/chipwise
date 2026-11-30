@@ -176,6 +176,8 @@ fn label(feature: &Value) -> String {
             .map_or_else(|| "Hole".into(), |d| format!("Ø{d} mm hole")),
         "chamfers" | "oriented_chamfers" => "Modeled chamfer".into(),
         "hole_patterns" => "Hole pattern".into(),
+        "bosses" => "Boss".into(),
+        "recesses" => "Recess".into(),
         other => {
             let name = other.trim_end_matches('s').replace('_', " ");
             let mut chars = name.chars();

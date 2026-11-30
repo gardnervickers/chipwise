@@ -21,12 +21,34 @@ fn bracket_slot_and_modeled_chamfers_cut_or_have_named_readiness_notes() {
         .iter()
         .find(|op| op["kind"] == "edge_chamfer" && op["modeled"] == true)
         .unwrap();
+    let pocket = ops
+        .iter()
+        .find(|op| op["kind"] == "flat_finish" && op["sharp_pocket"]["width"] == 12.)
+        .unwrap();
+    assert_eq!(pocket["target_faces"], serde_json::json!([6]));
+    let pocket_id = pocket["id"].as_str().unwrap();
+    let planned_pocket = baseline
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == pocket_id)
+        .unwrap();
+    assert_eq!(
+        planned_pocket.calculated.as_ref().unwrap()["effective"]["tool"],
+        "em4"
+    );
     assert_eq!(chamfer["width"], 1.);
     let id = |op: &Value| op["id"].as_str().unwrap().to_string();
     let slot_id = id(slot);
     let chamfer_id = id(chamfer);
     let floor = slot["floor_z"].as_f64().unwrap();
     let motions = &baseline.programs[0].motions;
+    assert!(motions.iter().any(|motion| {
+        motion.operation == pocket_id
+            && motion.kind == MoveKind::Cut
+            && (motion.curve.end()[2] - pocket["sharp_pocket"]["floor_z"].as_f64().unwrap()).abs()
+                < 0.001
+    }));
     assert!(motions.iter().any(|move_| move_.operation == slot_id
         && move_.kind == MoveKind::Cut
         && (move_.curve.end()[2] - floor).abs() < 0.001));
@@ -55,7 +77,11 @@ fn bracket_slot_and_modeled_chamfers_cut_or_have_named_readiness_notes() {
         op.enabled = op.kind == "facing";
     }
     let inactive = plan(&part, job).unwrap();
-    for (op, label) in [(slot, "6 mm slot"), (chamfer, "Modeled chamfer")] {
+    for (op, label) in [
+        (slot, "6 mm slot"),
+        (chamfer, "Modeled chamfer"),
+        (pocket, "Pocket"),
+    ] {
         for feature in op["features"].as_array().unwrap() {
             let id = feature.as_str().unwrap();
             assert!(

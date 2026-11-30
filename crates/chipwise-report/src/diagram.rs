@@ -1,5 +1,7 @@
 use std::fmt::Write;
 
+use serde::Deserialize;
+
 use crate::format::{compact, escape_html, length};
 
 #[derive(Default)]
@@ -18,7 +20,7 @@ pub(crate) struct DiagramInput<'a> {
     pub lowest_side_cut: Option<f64>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 pub(crate) struct Bounds {
     pub min: [f64; 3],
     pub max: [f64; 3],

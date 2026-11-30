@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::{
-    check_tag, current_post, field, first, matching, op_name, op_number, op_status,
-    problem_on_sheet, Tagged,
+    append_problem_location, check_tag, current_post, field, first, matching, op_name, op_number,
+    op_status, problem_on_sheet, Tagged,
 };
 use crate::format::sentence;
 use crate::input::{
@@ -206,50 +206,30 @@ fn covered_operation_group(job: &Job, note: &NoteDetails, count: usize) -> bool 
 }
 
 fn left_notes(job: &Job, problems: &[Problem], checks: &mut CheckNotes) {
-    let mut groups = BTreeMap::new();
+    let mut seen = BTreeSet::new();
     for problem in problems.iter().filter(|p| left_notice(p)) {
         let nearest = problem.nearest_op.as_ref();
         let op_id = first(&problem.op, nearest.map_or("", |op| &op.id));
-        let key = Operation::find(job, &problem.setup, op_id)
-            .unwrap_or(Operation::Id(&problem.setup, ""));
-        let (count, _) = groups
-            .entry(key)
-            .or_insert((0, nearest.map_or("", |op| &op.name)));
-        *count += 1;
-    }
-    for (op, (count, fallback)) in groups {
-        let label = if count == 1 { "location" } else { "locations" };
-        let mut text = format!("Material left at {count} {label}");
-        match op {
-            Operation::Index(i, j) => {
-                let op = &job.setups[i].ops[j];
-                let n = op_number(op, j);
-                text.push_str(&format!(", op {n}"));
-                let name = op_name(op);
-                if !name.is_empty() {
-                    text.push(' ');
-                    text.push_str(name);
-                }
-                if job.setups.iter().enumerate().any(|(index, setup)| {
-                    index != i
-                        && setup
-                            .ops
-                            .iter()
-                            .enumerate()
-                            .any(|(j, op)| op_number(op, j) == n)
-                }) {
-                    text.push_str(&format!(", setup {}", i + 1));
-                }
-            }
-            Operation::Id(_, _) if !fallback.is_empty() => {
-                text.push_str(&format!(", {fallback}"));
-            }
-            Operation::Id(setup, _) if !setup.is_empty() => {
-                text.push_str(&format!(", setup {setup}"));
-            }
-            Operation::Id(_, _) => {}
+        let key = (&problem.setup, op_id, &problem.text);
+        if !seen.insert(key) {
+            continue;
         }
-        checks.add("Note", &text, 1);
+        let text = problem_on_sheet(job, problem, false);
+        // Frozen verification inputs can contain the former sampled surface
+        // witnesses. Preserve one representative and its measured location.
+        if problem.text == "stock remains above the part mesh target surface" {
+            let mut text = text;
+            if let Some(depth) = problem.depth {
+                text = format!("{} by {:.2} mm", text.trim_end_matches('.'), depth);
+            }
+            append_problem_location(&mut text, problem);
+            if let Some(op) = nearest.filter(|op| !op.name.is_empty()) {
+                text.push_str(&format!(", near {}", op.name));
+            }
+            checks.add("Note", &sentence(&text), 1);
+        } else {
+            checks.add("Note", &text, 1);
+        }
     }
 }
 
@@ -296,11 +276,7 @@ pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
             {
                 continue;
             }
-            if note.text().starts_with(&format!("{count} "))
-                || note
-                    .text()
-                    .starts_with(&format!("Material left at {count} "))
-            {
+            if note.text().starts_with(&format!("{count} ")) {
                 count = 1;
             }
         } else if tag == "Note" && covered_operation_summary(job, note.text()) {

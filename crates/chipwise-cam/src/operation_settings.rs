@@ -1,5 +1,7 @@
 //! Operation preferences and effective settings shared by job JSON and lowering.
-use chipwise_feeds::surface_finish::{FinishSurface, RaRequest, RaToolGeometry, stepover_for_ra};
+use chipwise_feeds::surface_finish::{
+    FinishSurface, RaRequest, RaToolGeometry, feed_per_tooth_for_ra, stepover_for_ra,
+};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Map, Value, json};
 
@@ -37,6 +39,7 @@ pub struct OperationPreferences {
     pub cut_direction: Option<String>,
     pub auto_chamfer: bool,
     pub plastic_finish: Option<bool>,
+    pub keep_operation_order: bool,
 }
 
 impl OperationPreferences {
@@ -230,6 +233,14 @@ pub(crate) fn specialized(key: &str) -> bool {
             | "finish_strategy"
             | "floor_z_mm"
             | "tabs"
+            | "breakthrough_mm"
+            | "tap_mode"
+            | "lead_in_type"
+            | "lead_in_mm"
+            | "lead_out_type"
+            | "lead_out_mm"
+            | "start_point"
+            | "containment"
             | "width_mm"
             | "angle_deg"
     )
@@ -250,19 +261,32 @@ pub(crate) fn roughing(
         &prefs["pocketRoughing"],
         json!("automatic"),
     );
-    settings.resolve(
-        "max_engagement_pct",
-        wanted,
-        &prefs["maxEngagementPct"],
-        json!(50.),
-    );
     let strategy = enum_value(
         &settings.values["strategy"],
         "strategy",
         &["automatic", "raster", "adaptive", "offset", "zigzag"],
-    )?;
+    )?
+    .to_owned();
+    let adaptive = strategy == "adaptive";
     let diameter = tool["diameter"].as_f64().ok_or("tool needs a diameter")?;
+    // Older jobs may explicitly set a width without a separate angle policy.
+    // Keep that authored width within the native cutter-radius bound.
+    let default_pct = if adaptive {
+        wanted["stepover_mm"]
+            .as_f64()
+            .map_or(15., |width| (100. * width / diameter).clamp(15., 50.))
+    } else {
+        50.
+    };
+    settings.resolve(
+        "max_engagement_pct",
+        wanted,
+        &prefs["maxEngagementPct"],
+        json!(default_pct),
+    );
     let cap = diameter * engagement_percent(&settings.values["max_engagement_pct"])? / 100.;
+    // EngagementFront accepts radial widths up to one cutter radius.
+    let cap = if adaptive { cap.min(diameter / 2.) } else { cap };
     let climb = settings.values["cut_direction"] == "climb";
     if kind == "roughing" {
         // Preserve the target mesh shadow at each depth. Simplifying it by a
@@ -280,12 +304,10 @@ pub(crate) fn roughing(
         if width > supported {
             return Err(format!("stepover exceeds max engagement ({supported} mm)"));
         }
-        crate::strategy::configure(built, strategy, width, climb);
+        crate::strategy::configure(built, &strategy, width, climb);
         return Ok(Some(supported));
     } else if strategy == "adaptive" {
-        let angle = (1. - cap.min(diameter / 2.) / (diameter / 2.))
-            .acos()
-            .to_degrees();
+        let angle = adaptive_angle(cap, diameter);
         built["kind"] = json!("adaptive_pocket");
         built["path_strategy"] = json!(crate::strategy::ENGAGEMENT_FRONT);
         built["max_engagement_deg"] = json!(angle);
@@ -297,6 +319,10 @@ pub(crate) fn roughing(
         }
     }
     Ok(Some(cap))
+}
+
+pub(crate) fn adaptive_angle(width: f64, diameter: f64) -> f64 {
+    (1. - width / (diameter / 2.)).acos().to_degrees()
 }
 
 pub(crate) fn apply_ra(
@@ -314,7 +340,7 @@ pub(crate) fn apply_ra(
         .ok_or("surface_finish_ra must be a number in micrometres")?;
     let diameter_mm = tool["diameter"].as_f64().ok_or("tool needs a diameter")?;
     let flutes = tool["flutes"].as_u64().unwrap_or(3) as i32;
-    let result = stepover_for_ra(&RaRequest {
+    let request = RaRequest {
         target_ra_um,
         tool: RaToolGeometry {
             diameter_mm,
@@ -324,9 +350,26 @@ pub(crate) fn apply_ra(
         },
         surface,
         real_world_factor: None,
-    })
+    };
+    let result = if request.surface == FinishSurface::Freeform {
+        stepover_for_ra(&request)
+    } else {
+        feed_per_tooth_for_ra(&request)
+    }
     .map_err(|error| error.to_string())?;
     settings.set("surface_finish_ra", target.clone(), "override");
+    if let Some(limit) = result.stepover_mm {
+        let key = if calculated["operation_kind"] == "waterline" {
+            "stepdown_mm"
+        } else {
+            "stepover_mm"
+        };
+        if wanted[key].as_f64().is_some_and(|width| width > limit) {
+            return Err(format!(
+                "{key} exceeds the Ra-limited spacing of {limit:.3} mm"
+            ));
+        }
+    }
     if let Some(default) = calculated["stepover_mm"].as_f64() {
         // Flat-tip tools have no predicted transverse scallop. Keep the
         // calculator's finish stepover and cap feed marks independently.
@@ -338,11 +381,35 @@ pub(crate) fn apply_ra(
     }
     if let (Some(feed), Some(rpm)) = (
         calculated["feed_mm_min"].as_f64(),
-        calculated["spindle_rpm"].as_f64(),
+        wanted["spindle_rpm"]
+            .as_f64()
+            .or_else(|| calculated["spindle_rpm"].as_f64()),
     ) {
-        calculated["feed_mm_min"] =
-            json!(feed.min(result.max_feed_per_tooth_mm * rpm * f64::from(flutes)));
+        let limit = result.max_feed_per_tooth_mm * rpm * f64::from(flutes);
+        if wanted["feed_mm_min"]
+            .as_f64()
+            .is_some_and(|feed| feed > limit)
+        {
+            return Err(format!(
+                "feed_mm_min exceeds the Ra-limited feed of {limit:.2} mm/min"
+            ));
+        }
+        calculated["feed_mm_min"] = json!(feed.min(limit));
     }
     calculated["surface_finish"] = json!(result);
+    let tool_id = tool["id"].as_str().unwrap_or("the selected cutter");
+    let explanation = format!(
+        "Kept {tool_id} for the Ra target. Cutter selection follows the geometry and finish strategy."
+    );
+    calculated["surface_finish"]["tool_selection"] = json!(explanation);
+    if let Some(notes) = calculated["notes"].as_array_mut() {
+        notes.push(json!(explanation));
+    }
+    if let Some(explanations) = calculated["explanations"].as_array_mut() {
+        explanations.push(json!({
+            "field":"tool", "value":diameter_mm, "unit":"mm",
+            "limited_by":"ra_target", "text":explanation, "source":"calc"
+        }));
+    }
     Ok(())
 }

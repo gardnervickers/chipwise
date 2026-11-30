@@ -26,6 +26,7 @@ impl Planned {
         let mut preview = Self {
             job: self.job.clone(),
             plan: self.plan.clone(),
+            setup_geometry: self.setup_geometry.clone(),
             programs: self.programs.clone(),
             operation_outcomes: self.operation_outcomes.clone(),
             warnings: self.warnings.clone(),
@@ -36,6 +37,7 @@ impl Planned {
             readiness: self.readiness.clone(),
             effective_post_options: self.effective_post_options.clone(),
             simulations: self.simulations.clone(),
+            stock_preview: OnceLock::new(),
             explicit_problems: self.explicit_problems.clone(),
             verification: OnceLock::new(),
         };

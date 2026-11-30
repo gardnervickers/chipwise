@@ -5,10 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt};
 
+mod numbers;
 mod options;
 
-pub use linuxcnc::verification_source as linuxcnc_verification_source;
-pub use options::{PostCoolant, PostOptions, ToolChangePolicy, WorkOffset};
+pub use linuxcnc::{LinuxCncPrecision, verification_source as linuxcnc_verification_source};
+pub use options::{PathMode, PostCoolant, PostOptions, ToolChangePolicy, WorkOffset};
 
 /// Machine limits shared by the planner and post. Travel, when supplied, is
 /// nominal tool-tip span in each axis.
@@ -147,6 +148,11 @@ pub struct Program {
     /// Only the planner installs this runtime policy after evaluating the operation.
     #[serde(skip)]
     pub force_limited: std::collections::HashSet<String>,
+    /// Every motion here establishes stock for a force schedule in a later setup.
+    #[serde(skip)]
+    pub force_stock_prefix: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_names: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_comments: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -175,13 +181,23 @@ pub struct PostedProgram {
     pub operation_lines: std::collections::BTreeMap<String, usize>,
     #[serde(skip)]
     pub tool_changes: Vec<ToolChangeLine>,
+    pub tool_assignments: Vec<PostedToolAssignment>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostedToolAssignment {
+    pub number: u32,
+    pub length_register: u32,
+    pub before_motion: usize,
+    pub changes_tool: bool,
 }
 
 #[derive(Debug)]
 pub struct MotionLines {
     pub first: usize,
     pub last: usize,
-    /// One linear block whose formatted coordinates do not change position.
+    /// Every block is linear and its formatted coordinates leave the position unchanged.
     pub stationary: bool,
 }
 
@@ -190,6 +206,8 @@ pub struct ToolChangeLine {
     pub line: usize,
     pub before_motion: usize,
     pub number: u32,
+    /// One-based physical line of the controller-managed G28 retract.
+    pub retract_line: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]

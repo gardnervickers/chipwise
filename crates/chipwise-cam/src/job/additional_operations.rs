@@ -1,10 +1,12 @@
 //! Native operation requests for STEP-selected finish, profile and hole tools.
-use super::{Library, TIP_CLEARANCE, chosen, cutting, id, num, region, surface};
+use super::{Library, chosen, cutting, id, num, region, surface};
+use crate::operation_chamfer::TIP_CLEARANCE;
 use crate::operation_settings::{Settings, enum_value};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-const PROFILE_BREAKTHROUGH_MM: f64 = 0.2;
+pub(super) const NO_BALL_REST_TOOL: &str =
+    "No ball end mill is available for the shallow rest finish";
 
 fn parallel_ramp_angle(tool: &Value) -> Result<f64, String> {
     if let Some(center_cutting) = tool.get("center_cutting").filter(|v| !v.is_null())
@@ -29,8 +31,11 @@ pub(super) struct SetupTools<'a, 'b> {
     pub library: &'b Library<'a>,
     pub top: f64,
     pub stock_bottom: f64,
+    pub part_bottom: f64,
+    pub side_stock_mm: f64,
     pub clearance: f64,
     pub retract: f64,
+    pub vise_floor: Option<f64>,
 }
 
 impl<'a> SetupTools<'a, '_> {
@@ -43,6 +48,7 @@ impl<'a> SetupTools<'a, '_> {
         deferred_pilots: &HashMap<String, String>,
         scoped_fixtures: &[&Value],
         notes: &mut Vec<String>,
+        details: &mut Value,
     ) -> Result<(Value, &'a Value), String> {
         let kind = op["kind"].as_str().ok_or("missing operation kind")?;
         let op_id = id(op);
@@ -54,10 +60,10 @@ impl<'a> SetupTools<'a, '_> {
         let mut built = match kind {
             "flat_finish" => {
                 let floor = num(op, "floor_z")?;
-                tool = self.end_mill(op, wanted, floor, notes)?;
+                tool = end_mill(self.library, self.top, op, wanted, floor, notes)?;
                 json!({
                     "kind":"flat", "id":op_id, "tool":id(tool), "surface":surface(op)?,
-                    "floor_z_mm":floor, "stepover_mm":num(tool,"diameter")? * 0.12,
+                    "floor_z_mm":floor, "stepover_mm":num(tool,"diameter")? * 0.6,
                     "clearance_z_mm":clearance, "retract_z_mm":retract, "feed_z_mm":retract,
                 })
             }
@@ -72,16 +78,19 @@ impl<'a> SetupTools<'a, '_> {
                     .as_f64()
                     .unwrap_or(num(op, "floor_z")?)
                     .max(self.stock_bottom);
-                settings.resolve("floor_z_mm", wanted, &Value::Null, json!(default_floor));
-                let floor = num(&settings.values, "floor_z_mm")?;
-                if !(self.stock_bottom..self.top).contains(&floor) {
-                    return Err("3D finish depth limit must be below the stock top and at or above the stock bottom".into());
-                }
+                let requested = crate::job_policy::floor_override(
+                    wanted,
+                    default_floor,
+                    self.stock_bottom,
+                    self.top,
+                )?;
+                let floor = requested.max(self.vise_floor.unwrap_or(self.stock_bottom));
                 let strategy = enum_value(
                     &settings.values["finish_strategy"],
                     "finish strategy",
                     &["parallel", "waterline", "scallop"],
-                )?;
+                )?
+                .to_owned();
                 let use_automatic_band = wanted.get("finish_strategy").is_none();
                 let band = |key: &str, full_range: f64| {
                     op[key]
@@ -91,36 +100,108 @@ impl<'a> SetupTools<'a, '_> {
                 };
                 let from = band("slope_from_deg", 0.);
                 let to = band("slope_to_deg", 90.);
-                let containment: Option<camlib::planar::PlanarRegion> = op
+                let ball_rest = op["ball_rest"] == true && strategy == "parallel";
+                let mut containment: Option<camlib::planar::PlanarRegion> = op
                     .get("finish_containment")
                     .cloned()
                     .map(serde_json::from_value)
                     .transpose()
                     .map_err(|error| format!("3D finishing boundary: {error}"))?;
-                let types: &[&str] = if strategy != "parallel" || from != 0. || to != 90. {
-                    &["ball_mill"]
-                } else if wanted.get("surface_finish_ra").is_some() {
-                    &["ball_mill", "bull_mill"]
-                } else {
-                    &["ball_mill", "bull_mill", "end_mill"]
-                };
+                let types: &[&str] =
+                    if ball_rest || strategy != "parallel" || from != 0. || to != 90. {
+                        &["ball_mill"]
+                    } else if op["selected_finish_flat"] == true {
+                        &["end_mill", "bull_mill", "ball_mill"]
+                    } else if op["prefer_corner_radius_tool"] == true && use_automatic_band {
+                        &["bull_mill", "ball_mill"]
+                    } else {
+                        &["ball_mill", "bull_mill", "end_mill"]
+                    };
                 let fits = |tool: &Value| {
                     if strategy != "waterline" {
                         parallel_ramp_angle(tool)?;
                     }
-                    if num(tool, "stickout")? <= self.top - floor {
-                        return Err("tool does not reach the finishing floor".into());
+                    if crate::job_policy::milling_floor(tool, self.top)? >= self.top {
+                        return Err("tool has no usable cutting reach".into());
                     }
                     if let Some(boundary) = &containment {
                         crate::finish_scope::cutter_fits(boundary, num(tool, "diameter")? / 2.)?;
                     }
                     Ok(())
                 };
-                tool = chosen(self.library, wanted, op_id, types, fits, notes)?
-                    .or_else(|| self.library.finish_mill(types, fits))
-                    .ok_or(
-                        "no finishing mill matches the strategy, depth limit, and selected faces",
-                    )?;
+                let selected = chosen(self.library, wanted, op_id, types, fits, notes)?;
+                tool = if ball_rest {
+                    selected
+                        .or_else(|| {
+                            self.library
+                                .tools
+                                .iter()
+                                .copied()
+                                .filter(|tool| tool["type"] == "ball_mill" && fits(tool).is_ok())
+                                .min_by(|a, b| {
+                                    a["diameter"]
+                                        .as_f64()
+                                        .unwrap_or(f64::INFINITY)
+                                        .total_cmp(&b["diameter"].as_f64().unwrap_or(f64::INFINITY))
+                                })
+                        })
+                        .ok_or(NO_BALL_REST_TOOL)?
+                } else {
+                    selected.or_else(|| self.library.finish_mill(types, |tool| {
+                        fits(tool)?;
+                        if crate::job_policy::milling_floor(tool, self.top)? > floor {
+                            return Err("tool does not reach the finishing floor".into());
+                        }
+                        Ok(())
+                    })).or_else(|| self.library.finish_mill(types, fits))
+                        .ok_or("no finishing mill matches the strategy, depth limit, and selected faces")?
+                };
+                let reach_floor = crate::job_policy::milling_floor(tool, self.top)?;
+                let floor = floor.max(reach_floor);
+                let vise_floor = self.vise_floor.unwrap_or(self.stock_bottom);
+                let limited_by_reach = reach_floor > requested.max(vise_floor);
+                if wanted.get("floor_z_mm").is_some() && floor > requested + 1e-6 {
+                    crate::job_policy::limit(
+                        details,
+                        Some("floorZ"),
+                        "Use a shallower finish depth or change the tool or workholding",
+                        json!(floor),
+                    );
+                    if reach_floor > vise_floor {
+                        return Err(format!(
+                            "floor_z_mm requests Z {requested:.2}. {} can reach Z {reach_floor:.2}; choose a cutter with at least {:.2} mm of usable reach and holder clearance to finish deeper.",
+                            id(tool), self.top - requested + 0.01,
+                        ));
+                    }
+                    return Err(format!(
+                        "floor_z_mm requests Z {requested:.2}, below the vise clearance at Z {vise_floor:.2}. Raise the finish depth or finish deeper in another setup."
+                    ));
+                }
+                if limited_by_reach
+                    && (!ball_rest || self.library.data["tools_restricted"] == true)
+                    && containment.is_none()
+                {
+                    containment =
+                        crate::finish_scope::automatic_boundary(op, num(tool, "diameter")? / 2.)?;
+                }
+                if limited_by_reach && !ball_rest {
+                    details["reachLimit"] = json!({"requested":requested,"floor":floor,
+                        "top":floor + num(tool, "diameter")? / 2., "region":containment,
+                        "faces":op["faces"],
+                        "kind":strategy});
+                    notes.push(format!("{op_id}: cutter reach limits 3D finishing to Z {:.2}; add a deeper finish with a longer tool", floor));
+                }
+                settings.set(
+                    "floor_z_mm",
+                    json!(floor),
+                    if floor > requested {
+                        "auto"
+                    } else if wanted.get("floor_z_mm").is_some() {
+                        "override"
+                    } else {
+                        "auto"
+                    },
+                );
                 let mut request = json!({
                     "id":op_id, "tool":id(tool), "surface":surface(op)?, "floor_z_mm":floor,
                     "stock_to_leave_mm":0., "safety_margin_mm":0.01, "clearance_z_mm":clearance,
@@ -152,10 +233,17 @@ impl<'a> SetupTools<'a, '_> {
                     request["simplify"] = json!(true);
                 } else {
                     request["kind"] = json!("parallel");
-                    let diameter = num(tool, "diameter")?;
-                    let track_pitch = diameter * 0.12;
-                    request["stepover_mm"] = json!(track_pitch);
-                    request["path_error_mm"] = json!(0.03);
+                    if op["cross_finish"] == true {
+                        request["axis"] = json!("y");
+                    }
+                    if ball_rest {
+                        request["rest_threshold_mm"] = json!(0.05);
+                    }
+                    let pitch = num(tool, "diameter")? * 0.12;
+                    let tight_blends = op["prefer_corner_radius_tool"] == true;
+                    request["stepover_mm"] =
+                        json!(if tight_blends { pitch.min(0.35) } else { pitch });
+                    request["path_error_mm"] = json!(if tight_blends { 0.015 } else { 0.03 });
                     request["entry_air_gap_mm"] = json!(1.);
                     // Camlib first checks an air or side entry against remaining stock.
                     // If a ramp is needed, follow the selected pass at its plunge feed.
@@ -193,15 +281,39 @@ impl<'a> SetupTools<'a, '_> {
                 if !tabs.is_null() && !profile {
                     return Err("holding tabs apply to an outside profile".into());
                 }
-                let release_floor = self.stock_bottom - PROFILE_BREAKTHROUGH_MM;
-                let floor = if profile {
-                    release_floor
+                let at_stock_bottom = (self.part_bottom - self.stock_bottom).abs() <= 1e-6;
+                let breakthrough = if profile {
+                    settings.resolve("breakthrough_mm", wanted, &Value::Null, json!(0.));
+                    let amount = num(&settings.values, "breakthrough_mm")?;
+                    if !(0. ..=1e6).contains(&amount) || (amount > 0. && !at_stock_bottom) {
+                        return Err("Breakthrough must be nonnegative and requires the part bottom to match the blank bottom.".into());
+                    }
+                    amount
                 } else {
-                    num(op, "floor_z")?
+                    0.
                 };
-                let (picked, floor) = match self.end_mill(op, wanted, floor, notes) {
+                let lowest_floor = if profile {
+                    self.part_bottom.max(self.stock_bottom) - breakthrough
+                } else {
+                    self.stock_bottom
+                };
+                let default_floor = if profile { lowest_floor } else { num(op, "floor_z")? };
+                let floor = crate::job_policy::floor_override(
+                    wanted,
+                    default_floor,
+                    lowest_floor,
+                    self.top,
+                )?;
+                let reachable_floor = self.vise_floor.map_or(floor, |limit| floor.max(limit));
+                let (picked, floor) =
+                    match end_mill(self.library, self.top, op, wanted, reachable_floor, notes) {
                     Ok(tool) => (tool, floor),
-                    Err(_) if profile && tabs.is_null() && wanted.get("tool").is_none() => {
+                    Err(_)
+                        if profile
+                            && tabs.is_null()
+                            && wanted.get("tool").is_none()
+                            && wanted.get("floor_z_mm").is_none() =>
+                    {
                         let tool = self
                             .library
                             .end_mills()
@@ -213,12 +325,31 @@ impl<'a> SetupTools<'a, '_> {
                                     .total_cmp(&b["flute_length"].as_f64().unwrap_or(0.))
                             })
                             .ok_or("no end mill for outside profile")?;
-                        let limit = self.top - num(tool, "flute_length")? + 0.01;
+                        let limit = crate::job_policy::milling_floor(tool, self.top)?;
                         (tool, limit.max(self.stock_bottom))
                     }
                     Err(error) => return Err(error),
                 };
                 tool = picked;
+                if tabs.is_null() && floor > reachable_floor {
+                    details["reachLimit"] = json!({"requested":reachable_floor,"floor":floor,
+                        "top":floor + 0.1});
+                }
+                settings.set(
+                    "floor_z_mm",
+                    json!(floor.max(reachable_floor)),
+                    if floor != reachable_floor
+                        || self
+                            .vise_floor
+                            .is_some_and(|limit| limit >= reachable_floor)
+                    {
+                        "auto"
+                    } else if wanted.get("floor_z_mm").is_some() {
+                        "override"
+                    } else {
+                        "calc"
+                    },
+                );
                 let mut request = json!({
                     "kind":"contour", "id":op_id, "tool":id(tool),
                     "region":region(op_id, &op["outer"], &op["holes"]),
@@ -229,32 +360,36 @@ impl<'a> SetupTools<'a, '_> {
                     "clearance_z_mm":clearance, "retract_z_mm":retract, "feed_z_mm":retract,
                 });
                 if profile {
-                    let target =
-                        floor + wanted["bottom_allowance_mm"].as_f64().unwrap_or(0.).max(0.);
+                    let target = self.vise_floor.map_or(floor, |limit| floor.max(limit))
+                        + wanted["bottom_allowance_mm"].as_f64().unwrap_or(0.).max(0.);
                     let breakthrough = (self.stock_bottom - target).max(0.);
                     settings.set("depth_z_mm", json!(target), "calc");
-                    settings.set(
-                        "breakthrough_mm",
-                        json!(crate::plan::r(breakthrough)),
-                        "calc",
-                    );
+                    configure_profile(wanted, settings, &mut request, self.side_stock_mm)?;
                     request["allow_breakthrough_mm"] = json!((self.stock_bottom - floor).max(0.));
-                    if target > release_floor + 1e-6 {
+                    let limited_by_vise = self.vise_floor.is_some_and(|limit| limit > floor);
+                    if !limited_by_vise && target > self.stock_bottom + 1e-6 {
                         let remaining = (target - self.stock_bottom).max(0.);
                         notes.push(format!(
                             "{op_id}: profile ends at Z {target:.2} mm with {remaining:.2} mm of stock below the cut. Face and finish the outside profile in a second setup."
                         ));
-                    } else {
+                    } else if !limited_by_vise && tabs.is_null() {
+                        let below = if breakthrough > 0. {
+                            format!(" and cuts {breakthrough:.2} mm below the blank")
+                        } else {
+                            String::new()
+                        };
                         notes.push(format!(
-                            "{op_id}: outside profile targets {:.2} mm below the blank. Provide clearance below the cut and secure the retained part.", breakthrough
+                            "{op_id}: this profile can free the part from the clamped stock skin{below}. Secure the retained part or add holding tabs."
                         ));
                     }
                     if !tabs.is_null() {
                         if target > self.stock_bottom {
-                            return Err(
+                            return Err(if self.vise_floor.is_some() {
+                                "Holding tabs require a profile through the blank. Set vise grip to 0 or choose different workholding.".into()
+                            } else {
                                 "holding tabs require a contour through the blank outside each tab"
-                                    .into(),
-                            );
+                                    .into()
+                            });
                         }
                         let mut native_tabs =
                             contour_tabs(&tabs, num(&request, "boundary_tolerance_mm")?)?;
@@ -295,48 +430,51 @@ impl<'a> SetupTools<'a, '_> {
                 }
                 let top_z = num(op, "top_z")?;
                 let depth = (width + TIP_CLEARANCE) / angle.to_radians().tan();
+                let edge_ids = crate::operation_chamfer::edge_ids(op);
                 let fits = |tool: &Value| {
-                    if (num(tool, "angle")? / 2. - angle).abs() > 0.01 {
-                        return Err(
-                            "tool included angle must be twice the requested chamfer angle".into(),
-                        );
-                    }
-                    if num(tool, "diameter")? / 2.
-                        < num(tool, "tip_diameter")? / 2. + TIP_CLEARANCE + width
-                    {
-                        return Err("chamfer mill is too narrow for the requested width".into());
-                    }
-                    if op["max_tool_diameter"]
-                        .as_f64()
-                        .is_some_and(|max| tool["diameter"].as_f64().is_some_and(|d| d > max))
-                    {
-                        return Err("chamfer mill is too wide for the recessed edge".into());
-                    }
-                    if num(tool, "stickout")? <= self.top - top_z + depth
-                        || num(tool, "flute_length")? <= depth
-                    {
-                        return Err("chamfer mill cannot reach the selected edge".into());
-                    }
-                    Ok(())
+                    crate::operation_chamfer::tool_fits(op, tool, self.top, top_z, depth, width, angle)
+                        .map_err(|reason| {
+                            if edge_ids.is_empty() {
+                                reason
+                            } else {
+                                format!("Chamfer edge IDs {edge_ids}: {reason}")
+                            }
+                        })
                 };
-                tool = chosen(self.library, wanted, op_id, &["chamfer_mill"], fits, notes)?
-                    .or_else(|| {
-                        let candidates =
-                            self.library.tools.iter().copied().filter(|tool| {
-                                tool["type"] == "chamfer_mill" && fits(tool).is_ok()
-                            });
-                        if self.top - top_z > 3. {
-                            candidates.min_by(|a, b| {
-                                a["diameter"]
-                                    .as_f64()
-                                    .unwrap_or(f64::INFINITY)
-                                    .total_cmp(&b["diameter"].as_f64().unwrap_or(f64::INFINITY))
+                tool = if let Some(selected) =
+                    chosen(self.library, wanted, op_id, &["chamfer_mill"], fits, notes)?
+                {
+                    selected
+                } else {
+                    let candidates = self
+                        .library
+                        .tools
+                        .iter()
+                        .copied()
+                        .filter(|tool| tool["type"] == "chamfer_mill");
+                    let qualified = candidates.clone().filter(|tool| fits(tool).is_ok());
+                    let selected = if self.top - top_z > 3. {
+                        qualified.min_by(|a, b| {
+                            a["diameter"]
+                                .as_f64()
+                                .unwrap_or(f64::INFINITY)
+                                .total_cmp(&b["diameter"].as_f64().unwrap_or(f64::INFINITY))
+                        })
+                    } else {
+                        qualified.take(1).next()
+                    };
+                    selected.ok_or_else(|| {
+                        candidates
+                            .filter_map(|tool| fits(tool).err())
+                            .next()
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "Chamfer edge IDs {edge_ids} need a {}° included-angle chamfer mill. Add one to the job's tool library.",
+                                    2. * angle
+                                )
                             })
-                        } else {
-                            candidates.take(1).next()
-                        }
-                    })
-                    .ok_or("no chamfer mill matches the requested width and angle")?;
+                    })?
+                };
                 json!({
                     "kind":"chamfer", "id":op_id, "tool":id(tool), "region":region(op_id, &op["outer"], &op["holes"]),
                     "boundaries":op["boundaries"], "top_z_mm":num(op,"top_z")?, "width_mm":width,
@@ -352,15 +490,19 @@ impl<'a> SetupTools<'a, '_> {
                     "depth_z_mm":depth, "depth_reference":"tip", "peck_mode":"full_retract",
                     "peck_mm":null, "retract_z_mm":retract, "clearance_z_mm":clearance,
                     "chip_break_lift_mm":1., "reentry_clearance_mm":0.5, "allow_breakthrough_mm":0.,
-                    "retract_feed_mm_min":null,
+                    "retract_feed_mm_min":null, "canned_cycle":true,
                 });
                 let fits = |tool: &Value| {
-                    if num(tool, "point_angle")? > 90.01
-                        || num(tool, "flute_length")? <= self.top - depth
-                    {
+                    if num(tool, "point_angle")? > 90.01 {
                         return Err(
-                            "spot drill must fit and reach the selected starting cone".into()
+                            "the point does not fit the starting cone. Use a spot drill with a point angle of 90° or less".into()
                         );
+                    }
+                    let cutting_reach = self.top - depth;
+                    if num(tool, "flute_length")? <= cutting_reach {
+                        return Err(format!(
+                            "the spot drill cannot reach the starting cone. Use more than {cutting_reach:.2} mm of flute length"
+                        ));
                     }
                     let top = crate::fixture_planning::hole_holder_clearance_top(
                         scoped_fixtures,
@@ -369,9 +511,10 @@ impl<'a> SetupTools<'a, '_> {
                         self.top,
                     );
                     if !crate::job_policy::reaches(tool, top - depth) {
-                        return Err(
-                            "spot drill does not reach with the required holder clearance".into(),
-                        );
+                        let stickout = crate::job_policy::required_stickout(tool, top - depth);
+                        return Err(format!(
+                            "the spot drill holder cannot clear the workholding. Use at least {stickout:.2} mm of stickout or change the workholding"
+                        ));
                     }
                     Ok(())
                 };
@@ -465,50 +608,170 @@ impl<'a> SetupTools<'a, '_> {
         }
         Ok((built, tool))
     }
+}
 
-    fn end_mill(
-        &self,
-        op: &Value,
-        wanted: &Value,
-        floor: f64,
-        notes: &mut Vec<String>,
-    ) -> Result<&'a Value, String> {
-        let fits = |tool: &Value| {
-            let size = num(tool, "diameter")?;
-            let max = op["max_tool_diameter"].as_f64().unwrap_or(f64::INFINITY);
-            if size >= max || num(tool, "flute_length")? <= self.top - floor + 0.001 {
-                return Err("end mill does not fit or reach the selected finishing region".into());
+/// A residual fix can offer a concrete operation only when the configured
+/// library has a tool that fits the blend, reaches its floor and clears the holder.
+pub(super) fn blend_repair(
+    library: &Library<'_>,
+    operation: &Value,
+    corner: &Value,
+    stock_top: f64,
+    stock_bottom: f64,
+    vise_floor: Option<f64>,
+) -> Value {
+    let repair = || -> Option<Value> {
+        let max_diameter = 2. * corner["radius"].as_f64()?;
+        let targets = serde_json::from_value::<Vec<u64>>(corner["targets"].clone()).ok()?;
+        let geometry = crate::finish_scope::selected_surface(operation, &targets).ok()?;
+        let floor = geometry["selected_floor_z"].as_f64()?.max(stock_bottom);
+        if vise_floor.is_some_and(|limit| floor < limit) {
+            return None;
+        }
+        let region = serde_json::from_value(geometry["finish_containment"].clone()).ok()?;
+        let cap = library.data["max_stickout_mm"].as_f64();
+        let tool = library.finish_mill(&["ball_mill", "bull_mill"], |tool| {
+            let diameter = num(tool, "diameter")?;
+            if diameter > max_diameter + 1e-6 {
+                return Err("cutter is too large for the blend".into());
             }
-            if op["kind"] == "flat_finish" {
-                crate::operation_patterns::tool_fits_flat(op, tool)?;
+            let reach = stock_top - floor;
+            if crate::job_policy::milling_floor(tool, stock_top)? > floor
+                || !crate::job_policy::reaches(tool, reach)
+                || cap.is_some_and(|cap| cap < crate::job_policy::required_stickout(tool, reach))
+            {
+                return Err("cutter does not reach the blend floor with holder clearance".into());
             }
-            Ok(())
-        };
-        let flat = op["kind"] == "flat_finish";
-        let types: &[&str] = if flat {
-            &["end_mill", "bull_mill"]
-        } else {
-            &["end_mill"]
-        };
-        let rounded = if flat && wanted.get("surface_finish_ra").is_some() {
-            self.library
-                .tools
-                .iter()
-                .copied()
-                .find(|tool| tool["type"] == "bull_mill" && fits(tool).is_ok())
-        } else {
-            None
-        };
-        chosen(self.library, wanted, id(op), types, fits, notes)?
-            .or(rounded)
-            .or_else(|| {
-                self.library
-                    .end_mills()
-                    .into_iter()
-                    .rfind(|tool| fits(tool).is_ok())
-            })
-            .ok_or_else(|| "no end mill fits and reaches the selected finishing region".into())
+            crate::finish_scope::cutter_fits(&region, diameter / 2.)
+        })?;
+        Some(json!({"kind":"parallel", "targets":{"faces":targets},
+            "toolId":id(tool), "params":{"floorZ":floor}}))
+    };
+    repair().unwrap_or(Value::Null)
+}
+
+pub(super) fn end_mill<'a>(
+    library: &Library<'a>,
+    top: f64,
+    op: &Value,
+    wanted: &Value,
+    floor: f64,
+    notes: &mut Vec<String>,
+) -> Result<&'a Value, String> {
+    let flat = op["kind"] == "flat_finish";
+    let depth = (top - floor).max(0.);
+    let opening = op["max_tool_diameter"].as_f64();
+    let corner = op["concave_corner_radius"].as_f64();
+    let cap = library.data["max_stickout_mm"].as_f64();
+    let fit_description = match (corner, opening) {
+        (Some(radius), _) if opening.is_none_or(|opening| opening > 2. * radius) => {
+            format!("R{radius:.3} inside corner needs Ø{:.3} mm or smaller", 2. * radius)
+        }
+        (_, Some(opening)) => format!("opening needs a cutter smaller than Ø{opening:.3} mm"),
+        _ => "finishing region needs an end mill".into(),
+    };
+    let fits = |tool: &Value| {
+        let size = num(tool, "diameter")?;
+        if opening.is_some_and(|max| size >= max)
+            || corner.is_some_and(|radius| size > 2. * radius + 1e-6)
+        {
+            return Err(format!("Ø{size:.3} mm does not fit. The {fit_description}."));
+        }
+        let flute = num(tool, "flute_length")?;
+        if flute + 1e-6 < depth {
+            return Err(format!(
+                "the {fit_description} with at least {depth:.3} mm of cutting reach. This cutter has {flute:.3} mm of flute length."
+            ));
+        }
+        let stickout = num(tool, "stickout")?;
+        let available = stickout.min(cap.unwrap_or(stickout));
+        let required = crate::job_policy::required_stickout(tool, depth);
+        if available + 1e-7 < required {
+            return Err(format!(
+                "{available:.3} mm stickout does not clear the holder. Use at least {required:.3} mm stickout for {depth:.3} mm cutting reach."
+            ));
+        }
+        if flat {
+            crate::operation_patterns::tool_fits_flat(op, tool)?;
+        }
+        Ok(())
+    };
+    let types: &[&str] = if flat {
+        &["end_mill", "bull_mill"]
+    } else {
+        &["end_mill"]
+    };
+    if let Some(name) = op["floor_rest_tool"].as_str() {
+        let tool = library
+            .end_mills()
+            .into_iter()
+            .find(|tool| id(tool) == name)
+            .ok_or_else(|| format!("no floor rest cutter {name} in the library"))?;
+        fits(tool)?;
+        return Ok(tool);
     }
+    chosen(library, wanted, id(op), types, fits, notes)?
+        .or_else(|| {
+            let mut mills = library.end_mills().into_iter();
+            if op["sharp_pocket"].is_object() {
+                mills.find(|tool| fits(tool).is_ok())
+            } else {
+                mills.rfind(|tool| fits(tool).is_ok())
+            }
+        })
+        .ok_or_else(|| format!(
+            "No available end mill can finish this region. The {fit_description} with at least {depth:.3} mm cutting reach and {minimum_stickout:.3} mm stickout to clear the holder.",
+            minimum_stickout = depth + 1.,
+        ))
+}
+
+fn configure_profile(
+    wanted: &Value,
+    settings: &mut Settings,
+    operation: &mut Value,
+    side_stock_mm: f64,
+) -> Result<(), String> {
+    let mut entry = json!({});
+    for (direction, kind_key, distance_key) in [
+        ("lead_in", "lead_in_type", "lead_in_mm"),
+        ("lead_out", "lead_out_type", "lead_out_mm"),
+    ] {
+        settings.resolve(kind_key, wanted, &Value::Null, json!("line"));
+        settings.resolve(distance_key, wanted, &Value::Null, json!((side_stock_mm + 1.).max(2.)));
+        let kind = enum_value(&settings.values[kind_key], kind_key, &["arc", "line", "none"])?;
+        let distance = num(&settings.values, distance_key)?;
+        if kind == "none" && wanted.get(distance_key).is_some() {
+            return Err(format!(
+                "{distance_key} requires a line or arc lead. Choose a lead type or clear its size."
+            ));
+        }
+        if kind != "none" && !(0.001..=1e6).contains(&distance) {
+            return Err(format!("{distance_key} must be positive for a line or arc lead"));
+        }
+        entry[direction] = json!({"kind":kind, "size_mm":distance});
+    }
+    settings.resolve("start_point", wanted, &Value::Null, json!("auto"));
+    if settings.values["start_point"] != "auto" {
+        let point: [f64; 2] = serde_json::from_value(settings.values["start_point"].clone())
+            .map_err(|_| "Profile start point must be auto or an [X, Y] pair in setup coordinates.")?;
+        entry["start_xy_mm"] = json!(point);
+    }
+    operation["profile_entry"] = entry;
+    settings.resolve("containment", wanted, &Value::Null, Value::Null);
+    if !settings.values["containment"].is_null() {
+        let bounds = &settings.values["containment"];
+        let (x0, x1) = (num(bounds, "minX")?, num(bounds, "maxX")?);
+        let (y0, y1) = (num(bounds, "minY")?, num(bounds, "maxY")?);
+        if x0 >= x1 || y0 >= y1 {
+            return Err("Containment needs ordered X and Y bounds.".into());
+        }
+        operation["limits"]["contain"] = region(
+            "profile-containment",
+            &json!([[x0,y0,0.],[x1,y0,0.],[x1,y1,0.],[x0,y1,0.]]),
+            &json!([]),
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn tap_minor(tool: &Value) -> Result<f64, String> {

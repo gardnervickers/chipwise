@@ -6,40 +6,68 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct ReachSelection {
-    needs: HashMap<String, (Value, f64)>,
+    needs: HashMap<String, (Value, f64, Option<f64>)>,
+}
+
+pub(crate) struct ReachChoice {
+    pub tool: Value,
+    pub plan: Option<ReachPlan>,
+    pub source: &'static str,
 }
 
 impl ReachSelection {
-    pub fn record(&mut self, tool: &Value, needed: f64) {
+    pub fn record(&mut self, tool: &Value, needed: f64, requested: Option<f64>) {
         let id = tool["id"].as_str().expect("validated tool");
         let current = self
             .needs
             .entry(id.into())
-            .or_insert_with(|| (tool.clone(), 0.));
+            .or_insert_with(|| (tool.clone(), 0., None));
         current.1 = current.1.max(needed);
+        current.2 = current.2.or(requested);
     }
 
     /// A T/H pair keeps one physical length even when several cuts share it.
-    pub fn resolve(self, library: &mut Value) -> Result<HashMap<String, ReachPlan>, String> {
+    pub fn resolve(
+        self,
+        shortest: bool,
+        cap: Option<f64>,
+    ) -> Result<HashMap<String, ReachChoice>, String> {
         let mut result = HashMap::new();
-        for tool in library["tools"].as_array_mut().into_iter().flatten() {
-            let id = tool["id"].as_str().unwrap_or("").to_owned();
-            if let Some((original, depth)) = self.needs.get(&id) {
-                let (_, _, profile) = cutting::resolve_tool(original)?;
-                let requested = reach_plan(&ReachRequest {
-                    required_reach_mm: *depth,
-                    holder_clearance_mm: holder_clearance(original, *depth),
+        for (id, (mut tool, depth, requested)) in self.needs {
+            let available = number(&tool, "stickout");
+            let limit = cap.unwrap_or(available).min(available);
+            let (stickout, plan, source) = if let Some(requested) = requested {
+                (requested, None, "job")
+            } else if shortest {
+                let (_, _, profile) = cutting::resolve_tool(&tool)?;
+                let plan = reach_plan(&ReachRequest {
+                    required_reach_mm: depth,
+                    holder_clearance_mm: holder_clearance(&tool, depth),
                     max_deflection_mm: profile.max_deflection_mm,
-                    max_stickout_mm: Some(profile.stickout_mm),
+                    max_stickout_mm: Some(limit),
                     tool: profile,
                 })
                 .map_err(|error| format!("tool {id}: {error}"))?;
-                tool["stickout"] = json!(requested.stickout_mm);
-                result.insert(id, requested);
-            }
+                (plan.stickout_mm, Some(plan), "calc")
+            } else {
+                (limit, None, if limit < available { "job" } else { "auto" })
+            };
+            tool["stickout"] = json!(stickout);
+            result.insert(id, ReachChoice { tool, plan, source });
         }
         Ok(result)
     }
+}
+
+pub(crate) fn stickout_override(wanted: &Value, tool: &Value, cap: Option<f64>) -> Result<Option<f64>, String> {
+    let Some(requested) = wanted.get("stickout_mm") else {
+        return Ok(None);
+    };
+    let available = number(tool, "stickout");
+    let limit = cap.unwrap_or(available).min(available);
+    let mm = requested.as_f64().filter(|mm| mm.is_finite() && *mm > 0. && *mm <= limit)
+        .ok_or_else(|| format!("Requested stickout must be positive and at most {limit:.3} mm for this tool and job."))?;
+    Ok(Some(mm))
 }
 
 fn number(v: &Value, key: &str) -> f64 {
@@ -67,8 +95,8 @@ pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) ->
                 depth
             }
         }
-        Some("thread_mill") => number(operation, "bottom_z_mm"),
-        Some("tapping") => number(operation, "depth_z_mm"),
+        Some("thread_mill" | "waterline") => number(operation, "bottom_z_mm"),
+        Some("tapping" | "trace" | "reaming") => number(operation, "depth_z_mm"),
         Some("chamfer") => {
             let tangent = (0.5 * number(tool, "angle").to_radians()).tan();
             number(operation, "top_z_mm")
@@ -80,7 +108,32 @@ pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) ->
 }
 
 pub(crate) fn reaches(tool: &Value, depth: f64) -> bool {
-    number(tool, "stickout") + 1e-7 >= depth + holder_clearance(tool, depth)
+    number(tool, "stickout") + 1e-7 >= required_stickout(tool, depth)
+}
+
+pub(crate) fn required_stickout(tool: &Value, depth: f64) -> f64 {
+    depth + holder_clearance(tool, depth)
+}
+
+pub(crate) fn milling_floor(tool: &Value, stock_top: f64) -> Result<f64, String> {
+    let reach = crate::job::num(tool, "flute_length")?.min(crate::job::num(tool, "stickout")? - 1.);
+    // Keep native construction and the post clear of the flute shoulder.
+    Ok(stock_top - reach + 0.01)
+}
+
+pub(crate) fn floor_override(
+    wanted: &Value,
+    default: f64,
+    low: f64,
+    high: f64,
+) -> Result<f64, String> {
+    match wanted.get("floor_z_mm") {
+        None => Ok(default),
+        Some(value) => value
+            .as_f64()
+            .filter(|z| (low..high).contains(z))
+            .ok_or_else(|| format!("floor_z_mm must be at or above Z {low} and below Z {high}")),
+    }
 }
 
 pub(crate) fn limit(values: &mut Value, field: Option<&str>, message: &str, suggested: Value) {
@@ -121,18 +174,14 @@ pub(crate) fn configured_values(
 pub(crate) fn apply_preset(
     operation: &mut Value,
     values: &mut Value,
+    tool: &Value,
     stock_top: f64,
     no_dwell: bool,
     full_depth: bool,
 ) {
     if operation["kind"] == "drilling" && no_dwell {
         operation["canned_cycle"] = json!(true);
-        operation["peck_mm"] = Value::Null;
-        values["peck_mm"] = Value::Null;
         values["dwell"] = json!(0.);
-        values["cycle"] = json!("G81");
-        values["sources"]["cycle"] = json!("job");
-        values["sources"]["peck_mm"] = json!("job");
         values["sources"]["dwell"] = json!("job");
     }
     if operation["kind"] == "thread_mill" && full_depth {
@@ -148,6 +197,7 @@ pub(crate) fn apply_preset(
     {
         if operation["kind"] == "contour" {
             let depth = stock_top - number(operation, "floor_z_mm");
+            let depth = depth.min(number(tool, "flute_length"));
             operation["stepdown_mm"] = json!(depth);
             values["stepdown_mm"] = json!(depth);
             values["sources"]["stepdown_mm"] = json!("job");

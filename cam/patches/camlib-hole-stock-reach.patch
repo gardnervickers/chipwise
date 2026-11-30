@@ -1,0 +1,235 @@
+--- a/src/holes.rs
++++ b/src/holes.rs
+@@ -469,9 +469,33 @@
+         std::mem::take(&mut self.events)
+     }
+     pub fn prepare(
++        op: DrillingOperation,
++        assembly: &ToolAssembly,
++        spec: &StockSpec,
++        initial: Vec3,
++        first_id: u64,
++        cancel: &impl CancelSignal,
++    ) -> Result<Self, String> {
++        Self::prepare_at_stock_top(op, assembly, spec, spec.max_mm[2], initial, first_id, cancel)
++    }
++
++    pub(crate) fn prepare_with_stock(
++        op: DrillingOperation,
++        assembly: &ToolAssembly,
++        stock: &Stock,
++        initial: Vec3,
++        first_id: u64,
++        cancel: &impl CancelSignal,
++    ) -> Result<Self, String> {
++        let top = stock.remaining_top(cancel)?;
++        Self::prepare_at_stock_top(op, assembly, stock.spec(), top, initial, first_id, cancel)
++    }
++
++    fn prepare_at_stock_top(
+         mut op: DrillingOperation,
+         assembly: &ToolAssembly,
+         spec: &StockSpec,
++        top: f64,
+         initial: Vec3,
+         first_id: u64,
+         cancel: &impl CancelSignal,
+@@ -550,10 +574,10 @@
+                     ),
+                 ),
+                 (
+-                    spec.max_mm[2] - target <= def.cutting_length_mm - guard,
+-                    crate::reach::ReachRefusal::cutting_length(&op.id, &op.tool, spec.max_mm[2], target, def.cutting_length_mm).error(format_args!(
+-                        "hole depth {} below the stock top exceeds the cutting length {}",
+-                        spec.max_mm[2] - target,
++                    top - target <= def.cutting_length_mm - guard,
++                    crate::reach::ReachRefusal::cutting_length(&op.id, &op.tool, top, target, def.cutting_length_mm).error(format_args!(
++                        "hole depth {} below the remaining stock top exceeds the cutting length {}",
++                        top - target,
+                         def.cutting_length_mm
+                     )),
+                 ),
+@@ -1039,6 +1063,7 @@
+ }
+ pub struct BorePlan {
+     core: Core,
++    top: f64,
+     heights: crate::heights::Heights,
+     op: BoreOperation,
+     phase: BorePhase,
+@@ -1051,9 +1076,33 @@
+ }
+ impl BorePlan {
+     pub fn prepare(
++        op: BoreOperation,
++        assembly: &ToolAssembly,
++        spec: &StockSpec,
++        initial: Vec3,
++        first_id: u64,
++        cancel: &impl CancelSignal,
++    ) -> Result<Self, String> {
++        Self::prepare_at_stock_top(op, assembly, spec, spec.max_mm[2], initial, first_id, cancel)
++    }
++
++    pub(crate) fn prepare_with_stock(
++        op: BoreOperation,
++        assembly: &ToolAssembly,
++        stock: &Stock,
++        initial: Vec3,
++        first_id: u64,
++        cancel: &impl CancelSignal,
++    ) -> Result<Self, String> {
++        let top = stock.remaining_top(cancel)?;
++        Self::prepare_at_stock_top(op, assembly, stock.spec(), top, initial, first_id, cancel)
++    }
++
++    fn prepare_at_stock_top(
+         mut op: BoreOperation,
+         assembly: &ToolAssembly,
+         spec: &StockSpec,
++        top: f64,
+         initial: Vec3,
+         first_id: u64,
+         cancel: &impl CancelSignal,
+@@ -1116,24 +1165,24 @@
+                     "allowances must not be negative".into(),
+                 ),
+                 (
+-                    op.floor_z_mm >= spec.min_mm[2] && target < spec.max_mm[2],
++                    op.floor_z_mm >= spec.min_mm[2] && target < top,
+                     format!(
+                         "floor_z_mm {} plus bottom allowance must be within the stock Z range {}..{}",
+-                        op.floor_z_mm, spec.min_mm[2], spec.max_mm[2]
+-                    ),
+-                ),
+-                (
+-                    spec.max_mm[2] - target <= def.cutting_length_mm - guard,
++                        op.floor_z_mm, spec.min_mm[2], top
++                    ),
++                ),
++                (
++                    top - target <= def.cutting_length_mm - guard,
+                     crate::reach::ReachRefusal::cutting_length(
+                         &op.id,
+                         &op.tool,
+-                        spec.max_mm[2],
++                        top,
+                         target,
+                         def.cutting_length_mm,
+                     )
+                     .error(format_args!(
+-                        "bore depth {} below the stock top exceeds the cutting length {}",
+-                        spec.max_mm[2] - target,
++                        "bore depth {} below the remaining stock top exceeds the cutting length {}",
++                        top - target,
+                         def.cutting_length_mm
+                     )),
+                 ),
+@@ -1155,7 +1204,7 @@
+         )?;
+         let core = core!(op, spec, initial, first_id);
+         core.validate(assembly, op.diameter_mm / 2., cancel)?;
+-        let layers = ((spec.max_mm[2] - target) / op.stepdown_mm).ceil() as usize;
++        let layers = ((top - target) / op.stepdown_mm).ceil() as usize;
+         let rings = (outer / step).ceil() as usize;
+         if layers == 0 || rings == 0 {
+             return Err("bore needs at least one layer and ring".into());
+@@ -1187,6 +1236,7 @@
+         Ok(Self {
+             heights,
+             core,
++            top,
+             op,
+             phase: BorePhase::Lift,
+             hole: 0,
+@@ -1228,7 +1278,7 @@
+                 return Ok(None);
+             }
+             let c = self.core.centers[self.hole];
+-            let top = self.core.spec.max_mm[2];
++            let top = self.top;
+             let previous = top - self.layer as f64 * self.op.stepdown_mm;
+             let z =
+                 (top - (self.layer + 1) as f64 * self.op.stepdown_mm).max(self.report.target_z_mm);
+--- a/src/operation.rs
++++ b/src/operation.rs
+@@ -196,7 +196,13 @@
+         cancel: &impl CancelSignal,
+     ) -> Result<Self, String> {
+         probe_only_probes(&op, tool)?;
+-        match op {
++        match hole_limits(op, tool)? {
++            Operation::Drilling(p) => Ok(Self::Drilling(Box::new(
++                DrillingPlan::prepare_with_stock(p, tool, stock, initial, first_id, cancel)?,
++            ))),
++            Operation::Bore(p) => Ok(Self::Bore(Box::new(
++                BorePlan::prepare_with_stock(p, tool, stock, initial, first_id, cancel)?,
++            ))),
+             Operation::Parallel(p) => Ok(Self::Parallel(Box::new(
+                 ParallelPlan::prepare_with_stock(p, tool, stock, initial, first_id, cancel)?,
+             ))),
+--- a/src/stock.rs
++++ b/src/stock.rs
+@@ -880,6 +880,16 @@
+     }
+     pub fn cell_widths_mm(&self) -> [f64; 2] {
+         self.step
++    }
++    pub(crate) fn remaining_top(&self, cancel: &impl CancelSignal) -> Result<f64, String> {
++        let mut top = f64::NEG_INFINITY;
++        for (index, cell) in self.cells().iter().enumerate() {
++            if index.is_multiple_of(1024) && cancel.is_cancelled() {
++                return Err("stock height check cancelled".into());
++            }
++            top = top.max(cell.upper_mm);
++        }
++        Ok(top)
+     }
+     pub fn cells(&self) -> &[HeightBounds] {
+         &self.cells
+@@ -3263,6 +3273,45 @@
+     }
+ 
+     #[test]
++    fn chamfer_arc_ignores_untouched_counterbore_walls_but_requires_reach_on_its_path() {
++        let (base, mut tool, mut motion) = native_fixture();
++        tool.cutter.shape = CutterShape::Chamfer {
++            included_angle_rad: std::f64::consts::FRAC_PI_2,
++            tip_diameter_mm: 0.5,
++        };
++        tool.cutter.cutting_length_mm = 2.;
++        motion.curve = Curve::Arc {
++            start: [16., 13., 5.],
++            end: [16., 13., 5.],
++            center: [13., 13., 5.],
++            plane: Plane::Xy,
++            sweep_rad: std::f64::consts::TAU,
++        };
++        let prepared = tool.prepare().unwrap();
++        let mut snapshot = base.snapshot();
++        for (index, cell) in snapshot.cells.iter_mut().enumerate() {
++            let [x, y] = base.cell_center(index).unwrap();
++            if (x - 13.).hypot(y - 13.) < 5.5 {
++                *cell = HeightBounds {
++                    lower_mm: 6.,
++                    upper_mm: 6.,
++                };
++            }
++        }
++        let pocket = Stock::from_snapshot(snapshot).unwrap();
++        assert!(
++            pocket
++                .preview_sweep(&prepared, &motion, 1., SweepOptions::default(), &|| false)
++                .is_ok()
++        );
++        assert_eq!(
++            base.preview_sweep(&prepared, &motion, 1., SweepOptions::default(), &|| false)
++                .unwrap_err(),
++            REACH,
++        );
++    }
++
++    #[test]
+     fn verified_replay_short_reach_requires_whole_stock_upper_bounds_and_budgets() {
+         let (base, mut tool, motion) = native_fixture();
+         tool.cutter.cutting_length_mm = 2.;

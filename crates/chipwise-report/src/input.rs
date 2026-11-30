@@ -336,9 +336,15 @@ pub struct Setup {
     pub remaining_stock: Option<[f64; 3]>,
     /// Native stock envelope size in this setup's work axes, when available.
     pub stock_size: Option<[f64; 3]>,
+    pub(crate) stock_bounds: Option<crate::diagram::Bounds>,
+    pub(crate) part_bounds: Option<crate::diagram::Bounds>,
     pub touch_off: String,
+    pub operator_note: String,
     pub finished_faces: Option<bool>,
     pub parallels: Option<bool>,
+    /// Native cycle estimate, including tool change and dwell time.
+    pub time: Option<f64>,
+    pub tool_change_time: Option<f64>,
     pub features: Vec<Feature>,
     pub ops: Vec<Op>,
 }
@@ -645,9 +651,26 @@ pub struct PostResult {
     pub rev: Option<u64>,
     pub files: Vec<ProgramFile>,
     pub sections: Vec<Section>,
+    #[serde(rename = "setupTools")]
+    pub setup_tools: Option<Vec<SetupTools>>,
     pub checks: Vec<Check>,
     pub export: Export,
     pub summary: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetupTools {
+    #[serde(deserialize_with = "identifier")]
+    pub setup: String,
+    pub assignments: Vec<ToolAssignment>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolAssignment {
+    pub number: u32,
+    pub length_register: u32,
+    pub changes_tool: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -673,6 +696,7 @@ pub struct Section {
     pub file: String,
     pub start_line: Option<u64>,
     pub end_line: Option<u64>,
+    pub tool_numbers: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Default, Deserialize)]

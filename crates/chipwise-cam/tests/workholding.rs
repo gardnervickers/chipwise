@@ -1,9 +1,171 @@
-use chipwise_cam::{Job, Planned, analyse_step, plan, simulate};
+mod common;
+
+use chipwise_cam::{
+    Job, Planned, Planner, SetupFixture, Workholding, analyse_step, plan, simulate,
+};
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
+
+#[test]
+fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit() {
+    let part = analyse_step(BRACKET).unwrap();
+    let job = Job {
+        setups: vec![Default::default()],
+        ..Job::default()
+    };
+    let checked = plan(&part, job).unwrap();
+    assert_eq!(
+        checked.plan["job_settings"]["workholding"],
+        json!({"value":"vise","source":"auto"})
+    );
+    let setup = &checked.plan["setups"][0];
+    assert_eq!(
+        setup["workholding"],
+        checked.plan["job_settings"]["workholding"]
+    );
+    assert_eq!(setup["vise"]["gripDepth"], 6.);
+    assert_eq!(setup["vise"]["gripDepthSource"], "auto");
+    assert_eq!(setup["fixtures"].as_array().unwrap().len(), 2);
+    assert!(
+        setup["fixtures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["kind"] == "vise")
+    );
+    check_program(&checked, "bracket", "vise-low-grip");
+
+    let mut job = checked.job;
+    job.fixtures = serde_json::from_value(json!({"vise":{"gripDepth":6.}})).unwrap();
+    let mut planner = Planner::default();
+    for (mode, value) in [
+        (Workholding::None, "none"),
+        (Workholding::Clamps, "clamps"),
+        (Workholding::Plate, "plate"),
+    ] {
+        job.workholding = Some(mode);
+        assert_eq!(serde_json::to_value(&job).unwrap()["workholding"], value);
+        let changed = planner.plan_preview(&part, job.clone()).unwrap();
+        let setup = &changed.plan["setups"][0];
+        assert_eq!(setup["workholding"], json!({"value":value,"source":"job"}));
+        assert!(setup["vise"].is_null() && setup["vise_lowest_side_z"].is_null());
+        assert_eq!(setup["fixtures"], json!([]));
+    }
+}
+
+#[test]
+fn vise_defaults_limit_side_cutting_unless_grip_is_disabled() {
+    for (name, sample, stock_top) in [("bracket", BRACKET, 1.), ("manifold", MANIFOLD, 0.5)] {
+        let part = analyse_step(sample).unwrap();
+        let mut job: Job = serde_json::from_value(json!({
+            "stock":{"kind":"offsets","min":[2.,2.,0.],"max":[2.,2.,stock_top]},
+            "setups":[{"id":"top","side":"top","fixture":"vise"}]
+        }))
+        .unwrap();
+        if name == "manifold" {
+            job = common::with_manifold_cutter(job);
+        }
+        let mut planner = Planner::default();
+        let checked = planner.plan_preview(&part, job.clone()).unwrap();
+        let setup = &checked.plan["setups"][0];
+        let bottom = setup["stock"]["min"][2].as_f64().unwrap();
+        let top = setup["stock"]["max"][2].as_f64().unwrap();
+        let grip = f64::max(6., (top - bottom) * 0.15);
+        let limit = bottom + grip + 1.;
+        assert_eq!(
+            setup["vise"],
+            json!({"gripDepth":grip,"jawWidth":150.,"axis":"X","jawThickness":15.,"clearance":1.,
+                "gripDepthSource":"auto"})
+        );
+        assert_eq!(setup["vise_lowest_side_z"]["value"], limit);
+        let deepest_side_move = |planned: &Planned| {
+            let setup = &planned.plan["setups"][0];
+            let side_ops: Vec<_> = setup["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|op| {
+                    matches!(
+                        op["kind"].as_str(),
+                        Some("roughing" | "outside_profile" | "wall_finish" | "flat_finish")
+                    )
+                })
+                .map(|op| op["id"].as_str().unwrap())
+                .collect();
+            planned.programs[0]
+                .motions
+                .iter()
+                .filter(|motion| side_ops.contains(&motion.operation.as_str()))
+                .flat_map(|motion| [motion.curve.start()[2], motion.curve.end()[2]])
+                .reduce(f64::min)
+                .expect("side-cutting motion")
+        };
+        assert!(deepest_side_move(&checked) >= limit, "{name}");
+        assert!(
+            checked
+                .warnings
+                .iter()
+                .any(|note| note.contains("depth limited by vise"))
+        );
+
+        if name == "bracket" {
+            let mut edited = checked.job.clone();
+            edited.fixtures =
+                serde_json::from_value(json!({"vise":{"gripDepth":grip,"clearance":2.5}})).unwrap();
+            let rough = edited
+                .operations
+                .iter_mut()
+                .find(|op| op.kind == "roughing")
+                .unwrap();
+            let rough_id = rough.id.clone();
+            let floor = bottom + grip + 3.5;
+            rough.overrides.insert("floor_z_mm".into(), json!(floor));
+            let custom = planner.plan_preview(&part, edited).unwrap();
+            assert_eq!(
+                custom.plan["setups"][0]["vise_lowest_side_z"]["value"],
+                bottom + grip + 2.5
+            );
+            let rough = custom
+                .job
+                .operations
+                .iter()
+                .find(|op| op.id == rough_id)
+                .unwrap();
+            assert_eq!(rough.params["floor_z_mm"]["source"], "override");
+            assert_eq!(rough.params["floor_z_mm"]["value"], floor);
+            let cuts: Vec<_> = custom
+                .programs
+                .iter()
+                .flat_map(|program| &program.motions)
+                .filter(|motion| {
+                    motion.operation == rough_id && motion.kind == camlib::motion::MoveKind::Cut
+                })
+                .collect();
+            assert!(!cuts.is_empty());
+            assert!(
+                cuts.iter()
+                    .all(|motion| motion.curve.start()[2].min(motion.curve.end()[2]) >= floor)
+            );
+        }
+
+        job.fixtures = serde_json::from_value(json!({"vise":{"gripDepth":0.}})).unwrap();
+        let zero = planner.plan_preview(&part, job.clone()).unwrap();
+        assert_eq!(zero.plan["setups"][0]["vise"]["gripDepth"], 0.);
+        assert!(
+            deepest_side_move(&zero) < limit,
+            "{name}, explicit zero grip"
+        );
+
+        job.setups[0].fixture = Some(SetupFixture::Clamp);
+        job.fixtures = serde_json::from_value(json!({"vise":{"gripDepth":6.}})).unwrap();
+        let clamp = planner.plan_preview(&part, job).unwrap();
+        assert!(clamp.plan["setups"][0]["vise"].is_null());
+        assert!(deepest_side_move(&clamp) < limit, "{name}, clamp setup");
+    }
+}
 
 fn check_program(planned: &Planned, part: &str, challenge: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -45,11 +207,22 @@ fn check_program(planned: &Planned, part: &str, challenge: &str) {
 fn check_workholding(sample: &[u8], name: &str, width: f64, challenge: &str, fixtures: Value) {
     let part = analyse_step(sample).unwrap();
     assert!((part.bbox.max[1] - part.bbox.min[1] - width).abs() < 0.01);
+    let workholding = match challenge {
+        "clamps" => "clamps",
+        "vise-low-grip" => "vise",
+        _ => "none",
+    };
     let job: Job = serde_json::from_value(json!({
         "stock":{"kind":"offsets", "min":[2.,2.,0.], "max":[2.,2.,0.5]},
-        "setups":[{"id":"top","side":"top","origin":{"xy":"center","z":"top"}}], "fixtures":fixtures
+        "setups":[{"id":"top","side":"top","origin":{"xy":"center","z":"top"}}],
+        "fixtures":fixtures, "workholding":workholding,
     }))
     .unwrap();
+    let job = if name == "manifold" {
+        common::with_manifold_cutter(job)
+    } else {
+        job
+    };
     let planned = plan(&part, job).unwrap();
     assert!(
         planned.programs.len() == 1,
@@ -79,19 +252,17 @@ fn check_workholding(sample: &[u8], name: &str, width: f64, challenge: &str, fix
             .iter()
             .find(|outcome| outcome["kind"] == "outside_profile")
             .expect("outside profile disposition");
-        assert_eq!(profile["status"], "skipped");
+        assert_eq!(profile["status"], "generated");
         assert!(
             profile["reason"]
                 .as_str()
                 .unwrap()
-                .contains("another setup")
+                .contains("open profile segments")
         );
-        assert!(
-            planned.programs[0]
-                .motions
-                .iter()
-                .all(|motion| { motion.operation != profile["id"].as_str().unwrap() })
-        );
+        assert!(planned.programs[0].motions.iter().any(|motion| {
+            motion.operation == profile["id"].as_str().unwrap()
+                && motion.kind == camlib::motion::MoveKind::Lead
+        }));
         let drilling = planned
             .operation_outcomes
             .iter()

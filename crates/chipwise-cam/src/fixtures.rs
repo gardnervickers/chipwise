@@ -1,11 +1,11 @@
 //! Workholding authored in the job, resolved in each setup's work frame.
-use crate::{Bounds, plan};
+use crate::{Bounds, SetupFixture, Workholding, plan};
 use camlib::motion::WorkFrame;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FixtureKind {
     Clamp,
@@ -38,6 +38,31 @@ impl Default for Fixtures {
 }
 
 impl Fixtures {
+    pub(crate) fn authored_workholding(&self) -> Option<Workholding> {
+        let (boxes, vise, items) = self.parts();
+        if vise.is_some() {
+            Some(Workholding::Vise)
+        } else if boxes.iter().any(|item| item.kind == FixtureKind::Clamp)
+            || items.iter().any(|item| item.kind == FixtureKind::Clamp)
+        {
+            Some(Workholding::Clamps)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn effective_grip(&self, fixture: Option<SetupFixture>, height: f64) -> Option<f64> {
+        let (_, vise, _) = self.parts();
+        match fixture {
+            Some(SetupFixture::Clamp | SetupFixture::Plate | SetupFixture::None) => None,
+            None if vise.is_none() => None,
+            _ => Some(
+                vise.and_then(|vise| vise.grip_depth)
+                    .unwrap_or_else(|| (0.15 * height).max(6.).min(height / 2.)),
+            ),
+        }
+    }
+
     pub fn push(&mut self, fixture: Fixture) {
         match self {
             Self::Legacy(boxes) => boxes.push(fixture),
@@ -83,14 +108,17 @@ impl Fixtures {
             .validate(&fixture.label)?;
         }
         if let Some(vise) = vise {
-            if [vise.grip_depth, vise.jaw_width, vise.jaw_thickness]
+            if vise.grip_depth.is_some_and(|n| !(0. ..=1e6).contains(&n)) {
+                return Err("vise grip depth must be nonnegative millimetres".into());
+            }
+            if !(0. ..=1e6).contains(&vise.clearance) {
+                return Err("vise side clearance must be nonnegative millimetres".into());
+            }
+            if [vise.jaw_width, vise.jaw_thickness]
                 .into_iter()
                 .any(|n| !n.is_finite() || !(0.0001..=1e6).contains(&n))
             {
-                return Err(
-                    "vise grip depth, jaw width and jaw thickness must be positive millimetres"
-                        .into(),
-                );
+                return Err("vise jaw width and jaw thickness must be positive millimetres".into());
             }
         }
         Ok(())
@@ -101,6 +129,7 @@ impl Fixtures {
         &self,
         part: Bounds,
         frame: &plan::SetupCoordinates,
+        fixture: Option<SetupFixture>,
     ) -> Result<(), String> {
         self.validate()?;
         let mut setup = json!({
@@ -109,7 +138,7 @@ impl Fixtures {
             "origin_model":frame.origin_model,
             "stock":frame.stock,
         });
-        resolve(&mut setup, self, part)
+        resolve(&mut setup, self, fixture, part)
     }
 }
 
@@ -122,8 +151,9 @@ pub struct FixtureConfig {
     pub model_boxes: Vec<Fixture>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 pub enum JawAxis {
+    #[default]
     #[serde(alias = "x")]
     X,
     #[serde(alias = "y")]
@@ -133,11 +163,23 @@ pub enum JawAxis {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Vise {
-    pub grip_depth: f64,
+    pub grip_depth: Option<f64>,
+    #[serde(default = "vise_clearance")]
+    pub clearance: f64,
+    #[serde(default = "jaw_width")]
     pub jaw_width: f64,
+    #[serde(default)]
     pub axis: JawAxis,
     #[serde(default = "jaw_thickness")]
     pub jaw_thickness: f64,
+}
+
+fn vise_clearance() -> f64 {
+    1.
+}
+
+fn jaw_width() -> f64 {
+    150.
 }
 
 fn jaw_thickness() -> f64 {
@@ -342,12 +384,31 @@ fn resolved_box(
     })
 }
 
-pub(crate) fn resolve(setup: &mut Value, fixtures: &Fixtures, part: Bounds) -> Result<(), String> {
+pub(crate) fn resolve(
+    setup: &mut Value,
+    fixtures: &Fixtures,
+    fixture: Option<SetupFixture>,
+    part: Bounds,
+) -> Result<(), String> {
     let (legacy, vise, items) = fixtures.parts();
+    let has_authored_vise = vise.is_some();
+    let default_vise = Vise {
+        grip_depth: None,
+        clearance: vise_clearance(),
+        jaw_width: jaw_width(),
+        axis: JawAxis::X,
+        jaw_thickness: jaw_thickness(),
+    };
+    let vise = match fixture {
+        Some(SetupFixture::Vise) => vise.or(Some(&default_vise)),
+        Some(SetupFixture::Clamp | SetupFixture::Plate | SetupFixture::None) => None,
+        None => vise,
+    };
     let transform = plan::setup_transform(setup)?;
     let part = transform_bounds(part, &transform);
     setup["part_bounds"] = json!(part);
     if legacy.is_empty() && vise.is_none() && items.is_empty() {
+        setup["fixtures"] = json!([]);
         return Ok(());
     }
     let stock: Bounds =
@@ -382,7 +443,19 @@ pub(crate) fn resolve(setup: &mut Value, fixtures: &Fixtures, part: Bounds) -> R
         boxes.push(resolved);
     }
     if let Some(vise) = vise {
-        let grip = stock.min[2] + vise.grip_depth;
+        let depth = fixtures
+            .effective_grip(fixture, stock.max[2] - stock.min[2])
+            .expect("resolved vise");
+        setup["vise"] = json!({
+            "gripDepth":depth, "jawWidth":vise.jaw_width,
+            "axis":vise.axis, "jawThickness":vise.jaw_thickness, "clearance":vise.clearance,
+            "gripDepthSource":if vise.grip_depth.is_some() {"job"} else {"auto"},
+        });
+        if depth == 0. {
+            setup["fixtures"] = json!(boxes);
+            return Ok(());
+        }
+        let grip = stock.min[2] + depth;
         if grip >= stock.max[2] {
             return Err(format!(
                 "setup {}: vise grip depth must be less than stock thickness",
@@ -410,15 +483,24 @@ pub(crate) fn resolve(setup: &mut Value, fixtures: &Fixtures, part: Bounds) -> R
             bounds.max[2] = grip;
             let name = format!("Vise jaw {}", index + 1);
             bounds.validate(&name)?;
-            boxes.push(resolved_box(
+            let mut jaw = resolved_box(
                 &format!("jaw-{index}"),
                 &name,
                 FixtureKind::Vise,
                 bounds,
                 &all,
-            ));
+            );
+            jaw["source"] = json!(if has_authored_vise { "job" } else { "auto" });
+            boxes.push(jaw);
         }
-        setup["vise_lowest_side_z"] = json!({"value":grip,"source":"calc","unit":"mm"});
+        // Keep the closed jaw surface clear even if the job requests zero clearance.
+        let limit = grip + vise.clearance.max(0.03);
+        if limit >= stock.max[2] {
+            return Err(
+                "vise grip depth and side clearance must leave room below the stock top".into(),
+            );
+        }
+        setup["vise_lowest_side_z"] = json!({"value":limit,"source":"calc","unit":"mm"});
     }
     setup["fixtures"] = json!(boxes);
     Ok(())
@@ -449,21 +531,28 @@ pub(crate) fn limit_side_depth(
     geometry: &Value,
     operation: &mut Value,
 ) -> Option<f64> {
-    let grip = setup["vise_lowest_side_z"]["value"].as_f64()?;
+    let minimum = lowest_side_depth(setup)?;
     let cuts_side = matches!(
         operation["kind"].as_str(),
-        Some("roughing" | "contour" | "waterline")
+        Some("roughing" | "contour" | "waterline" | "parallel" | "flat")
     ) || geometry["kind"] == "slot" && slot_reaches_stock_edge(setup, geometry);
     if !cuts_side {
         return None;
     }
-    // A small positive margin keeps the sweep clear of the closed top face of the jaws.
-    let minimum = (grip * 1000.).ceil() / 1000. + 0.02;
-    if operation["floor_z_mm"].as_f64()? >= minimum {
+    let field = if operation["kind"] == "waterline" {
+        "bottom_z_mm"
+    } else {
+        "floor_z_mm"
+    };
+    if operation[field].as_f64()? >= minimum {
         return None;
     }
-    operation["floor_z_mm"] = json!(minimum);
+    operation[field] = json!(minimum);
     Some(minimum)
+}
+
+pub(crate) fn lowest_side_depth(setup: &Value) -> Option<f64> {
+    setup["vise_lowest_side_z"]["value"].as_f64()
 }
 
 fn slot_reaches_stock_edge(setup: &Value, geometry: &Value) -> bool {

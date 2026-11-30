@@ -249,6 +249,9 @@ pub struct TappingOptions {
     pub pitch_mm: f64,
     #[serde(default)]
     pub tap_drill_mm: Option<f64>,
+    /// Use the basic 60-degree metric thread form to estimate removed volume.
+    #[serde(default)]
+    pub metric_v_thread: bool,
     #[serde(default = "three")]
     pub tap_flutes: i32,
     #[serde(default = "three_float")]
@@ -357,10 +360,14 @@ pub fn calculate_tapping(
         ));
     }
     let fraction = options.speed_fraction.clamp(0.0, 1.0);
-    let rpm = machine
-        .min_rpm
-        .max((low + (high - low) * fraction).min(top));
+    let target = (low + (high - low) * fraction).min(top);
+    let rpm = machine.min_rpm.max(target);
     let mut violations = BTreeMap::new();
+    if rpm > target * (1.0 + 1e-9) {
+        warnings.push(format!(
+            "The calculated tap speed is {target:.0} rpm. The machine minimum sets {rpm:.0} rpm."
+        ));
+    }
     if rpm > high * (1.0 + 1e-9) {
         violations.insert("surface_speed_max".into(), (rpm - high) / high);
         warnings.push("Spindle minimum exceeds the tap speed range for this size.".into());
@@ -375,16 +382,35 @@ pub fn calculate_tapping(
             (feed - machine.max_feed_mm_min) / machine.max_feed_mm_min,
         );
     }
-    let groove = 0.5 * PI / 4.0 * (diameter.powi(2) - drill.powi(2));
+    let groove = if options.metric_v_thread {
+        // Integrate a 60-degree V groove over the measured pilot's annulus.
+        // The basic thread profile has a pitch/8 flat at its major diameter.
+        let outer = diameter / 2.0;
+        let inner = drill / 2.0;
+        let slope = 2.0 / (3.0_f64.sqrt() * pitch);
+        let full_width = inner.max(outer - (7.0 / 8.0) / slope);
+        let section = |radius| 2.0 * PI * radius * (1.0 / 8.0 + slope * (outer - radius));
+        let middle = (full_width + outer) / 2.0;
+        // Simpson's rule integrates the quadratic section exactly.
+        PI * (full_width.powi(2) - inner.powi(2))
+            + (outer - full_width) / 6.0
+                * (section(full_width) + 4.0 * section(middle) + section(outer))
+    } else {
+        // Retain the generic half-annulus estimate when no thread form is known.
+        0.5 * PI / 4.0 * (diameter.powi(2) - drill.powi(2))
+    };
     let chip = (diameter - drill) / 2.0 / (options.chamfer_threads * options.tap_flutes as f64);
     let chip_factor = (REFERENCE_CHIP_THICKNESS_MM / chip.max(MIN_KIENZLE_CHIP_THICKNESS_MM))
         .powf(material.chip_thickness_exponent)
         .max(1.0);
+    // kW / (cm³/min) converts to N/mm² by multiplying by 60,000.
     let specific = material.unit_power_kw_per_cm3_min
         * 60000.0
         * chip_factor
         * TOOL_WEAR_POWER_FACTOR
         * machine.energy_factor(&material.name);
+    // The volume cut in one revolution times specific energy gives N·mm;
+    // dividing by one turn and by 1000 gives N·m.
     let torque = specific * groove * pitch / (2.0 * PI) / 1000.0;
     let (available, _, spindle_range, gap) = spindle_capability(machine, rpm);
     finite(&[

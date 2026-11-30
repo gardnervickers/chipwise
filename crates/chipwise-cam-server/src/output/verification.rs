@@ -1,9 +1,11 @@
 //! Locate and group verification findings while retaining their individual IDs.
 
 use camlib::motion::{Curve, MoveKind, Vec3};
-pub(crate) use chipwise_cam::verification::{can_accept, stock_review};
-use chipwise_cam::{Part, Planned};
+use chipwise_cam::verification::leftover_count;
+pub(crate) use chipwise_cam::verification::stock_review;
+use chipwise_cam::{Bounds, Part, Planned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
@@ -16,19 +18,43 @@ pub(crate) fn blocks_post(problem: &Value) -> bool {
     problem["accepted"] != true && (problem["severity"] == "error" || problem["blocksPost"] == true)
 }
 
+pub(crate) fn can_accept(problem: &Value) -> bool {
+    problem["severity"] == "note"
+        || (problem["kind"] == "left"
+            && problem["severity"] == "warning"
+            && problem["regionFingerprint"].is_string())
+}
+
+pub(crate) fn region_review_key(problem: &Value) -> Option<String> {
+    problem["regionFingerprint"]
+        .as_str()
+        .map(|fingerprint| format!("region:{fingerprint}"))
+}
+
 pub fn verification(
     part: &Part,
     planned: &Planned,
     draft: &Draft,
     rev: u64,
     deviation_mesh: &str,
+    progress: impl Fn(u8) + Sync,
 ) -> Value {
-    let simulation = chipwise_cam::simulate(planned);
+    let simulation = chipwise_cam::simulate_with_progress(planned, progress);
     let labels = DiagnosticLabels::new(Some(draft), Some(planned));
     let features = feature_anchors(part, planned);
+    let faces = face_anchors(part, planned);
+    let display_setup = planned.plan["setups"].get(0).map(|setup| &setup["id"]);
+    let mut deviation_tolerance = None;
     let mut problems = Vec::new();
+    let mut compared_setups = Vec::new();
     for setup in values(&simulation["setups"]) {
         let setup_id = setup["setup"].as_str().unwrap_or_default();
+        if Some(&setup["setup"]) == display_setup {
+            deviation_tolerance = setup["leftover"]["tolerance_mm"].as_f64();
+        }
+        if setup["leftover"]["status"] == "compared" {
+            compared_setups.push(setup_id);
+        }
         let program = planned
             .programs
             .iter()
@@ -67,7 +93,46 @@ pub fn verification(
             } else {
                 body
             };
-            let nearest_feature = xyz.and_then(|xyz| nearest_feature(&features, xyz));
+            let named_feature = issue["feature"].as_str().and_then(|id| {
+                features
+                    .iter()
+                    .chain(&faces)
+                    .find(|feature| feature.id == id)
+            });
+            let nearest_feature = named_feature.or_else(|| {
+                let xyz = xyz?;
+                nearest_feature(&features, xyz).or_else(|| {
+                    (kind == "left")
+                        .then(|| nearest_feature(&faces, xyz))
+                        .flatten()
+                })
+            });
+            let region_size = serde_json::from_value(issue["regionSize"].clone())
+                .ok()
+                .and_then(|size| {
+                    let origin = geometry::display_point(planned, setup_id, [0.; 3])?;
+                    let extent = geometry::display_point(planned, setup_id, size)?;
+                    Some(std::array::from_fn(|i| {
+                        rounded((extent[i] - origin[i]).abs(), 1000.)
+                    }))
+                });
+            let region_text = issue["regionDescription"].as_str().and_then(|description| {
+                let [x, y, z] = xyz?;
+                let [width, length, _] = region_size?;
+                let depth = issue["depth"].as_f64()?;
+                let location = nearest_feature.map_or_else(
+                    || "Centred".into(),
+                    |feature| format!("Near {}, centred", feature.name),
+                );
+                let mut text = format!(
+                    "{}. {location} at X {x}, Y {y}, Z {z} mm. Footprint spans {width} × {length} mm, with up to {depth} mm of excess stock.",
+                    description.trim_end_matches('.')
+                );
+                if let Some(count) = issue["regionCount"].as_u64().filter(|count| *count > 1) {
+                    text.push_str(&format!(" {count} nearby stock patches."));
+                }
+                Some(text)
+            });
             let nearest_op = issue["op"]
                 .as_str()
                 .filter(|id| !id.is_empty())
@@ -80,21 +145,59 @@ pub fn verification(
             let mut problem = json!({
                 "id":problems.len() + 1, "kind":kind, "severity":issue["severity"],
                 "setup":setup_id, "op":issue["op"], "line":issue["line"], "moveIndex":move_index,
-                "xyz":xyz, "depth":issue["depth"], "text":labels.text(message),
+                "xyz":xyz, "depth":issue["depth"],
+                "text":labels.text(region_text.as_deref().unwrap_or(message)),
                 "what":labels.text(what), "with":target, "contactBody":issue["contact_body"],
-                "contactStatus":issue["status"], "nearestFeature":nearest_feature, "nearestOp":nearest_op,
+                "contactStatus":issue["status"],
+                "nearestFeature":nearest_feature.map(|feature| json!({"id":feature.id,"name":feature.name})),
+                "nearestOp":nearest_op,
                 "accepted":issue["accepted"],
             });
+            if kind == "left"
+                && issue["blocksPost"] != true
+                && chipwise_cam::verification::can_accept(issue)
+            {
+                problem["noteReview"] = issue["id"].clone();
+            }
             for field in [
                 "fix",
                 "attemptedMoveIndex",
                 "blocksPost",
                 "stockReview",
                 "residualCells",
+                "regionCount",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
                 }
+            }
+            if let Some(size) = region_size {
+                problem["regionSize"] = json!(size);
+                if let Some(center) = xyz {
+                    problem["bounds"] = json!({
+                        "min": std::array::from_fn::<_, 3, _>(|i| center[i] - size[i] / 2.),
+                        "max": std::array::from_fn::<_, 3, _>(|i| center[i] + size[i] / 2.),
+                    });
+                }
+                if let Some(description) = issue["regionDescription"].as_str() {
+                    problem["regionDescription"] = json!(labels.text(description));
+                }
+            }
+            if problem["bounds"].is_null()
+                && let Some(bounds) = display_problem_bounds(planned, setup_id, issue)
+            {
+                if xyz.is_none() {
+                    problem["xyz"] = json!(std::array::from_fn::<_, 3, _>(|i| {
+                        rounded((bounds.min[i] + bounds.max[i]) / 2., 1000.)
+                    }));
+                }
+                problem["bounds"] = json!(bounds);
+            }
+            if let Some(fingerprint) = region_fingerprint(setup_id, issue) {
+                problem["regionFingerprint"] = json!(fingerprint);
+            }
+            if let Some(feature) = named_feature {
+                problem["feature"] = json!(feature.id);
             }
             problems.push(problem);
         }
@@ -118,22 +221,78 @@ pub fn verification(
         }));
     }
     json!({
-        "rev":rev, "current":true, "problemGroups":groups(&problems), "problems":problems,
-        "deviationMesh":deviation_mesh,
+        "rev":rev, "current":true, "pct":100, "problems":problems,
+        "deviationMesh":deviation_mesh, "deviationTolerance":deviation_tolerance,
+        "comparedStockSetups":compared_setups,
     })
+}
+
+fn display_problem_bounds(planned: &Planned, setup_id: &str, issue: &Value) -> Option<Bounds> {
+    let bounds: Bounds = serde_json::from_value(issue["bounds"].clone())
+        .ok()
+        .or_else(|| {
+            // A refused facing cut has no motion or contact witness. The affected
+            // volume is the part's top footprint down to the requested floor.
+            let op = issue["op"].as_str()?;
+            if issue["kind"] != "gouge"
+                || !planned
+                    .job
+                    .operations
+                    .iter()
+                    .any(|entry| entry.id == op && entry.kind == "facing")
+            {
+                return None;
+            }
+            let setup = values(&planned.plan["setups"])
+                .iter()
+                .find(|setup| setup["id"] == setup_id)?;
+            let mut bounds: Bounds = serde_json::from_value(setup["part_bounds"].clone()).ok()?;
+            bounds.min[2] = bounds.max[2] - issue["depth"].as_f64()?;
+            Some(bounds)
+        })?;
+    let a = geometry::display_point(planned, setup_id, bounds.min)?;
+    let b = geometry::display_point(planned, setup_id, bounds.max)?;
+    Some(Bounds {
+        min: std::array::from_fn(|i| rounded(a[i].min(b[i]), 1000.)),
+        max: std::array::from_fn(|i| rounded(a[i].max(b[i]), 1000.)),
+    })
+}
+
+fn region_fingerprint(setup: &str, issue: &Value) -> Option<String> {
+    // A region accepted as a note must be reviewed if it later blocks posting.
+    let blocks_post = issue["blocksPost"] == true;
+    let native = issue["regionFingerprint"].as_str()?;
+    let evidence = json!(["cells-v1", setup, native, blocks_post]);
+    Some(format!("{:x}", Sha256::digest(evidence.to_string())))
 }
 
 fn values(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-struct Feature<'a> {
-    id: &'a str,
-    name: &'a str,
+struct Feature {
+    id: String,
+    name: String,
     anchors: Vec<Vec3>,
 }
 
-fn feature_anchors<'a>(part: &'a Part, planned: &Planned) -> Vec<Feature<'a>> {
+fn face_anchors(part: &Part, planned: &Planned) -> Vec<Feature> {
+    values(&part.analysis["faces"])
+        .iter()
+        .filter_map(|face| {
+            let point = serde_json::from_value(face["centroid"].clone()).ok()?;
+            let index = usize::try_from(face["id"].as_u64()?).ok()?;
+            let name = geometry::face_name(face);
+            Some(Feature {
+                id: geometry::face_id(index),
+                name: format!("{name} (face {index})"),
+                anchors: vec![geometry::display_model_point(planned, point)?],
+            })
+        })
+        .collect()
+}
+
+fn feature_anchors(part: &Part, planned: &Planned) -> Vec<Feature> {
     let face_centroids: HashMap<_, _> = values(&part.analysis["faces"])
         .iter()
         .filter_map(|face| {
@@ -165,12 +324,16 @@ fn feature_anchors<'a>(part: &'a Part, planned: &Planned) -> Vec<Feature<'a>> {
                     anchors.push(point);
                 }
             }
-            (!anchors.is_empty()).then_some(Feature { id, name, anchors })
+            (!anchors.is_empty()).then_some(Feature {
+                id: id.into(),
+                name: name.into(),
+                anchors,
+            })
         })
         .collect()
 }
 
-fn nearest_feature(features: &[Feature<'_>], xyz: Vec3) -> Option<Value> {
+fn nearest_feature(features: &[Feature], xyz: Vec3) -> Option<&Feature> {
     features
         .iter()
         .flat_map(|feature| {
@@ -180,7 +343,7 @@ fn nearest_feature(features: &[Feature<'_>], xyz: Vec3) -> Option<Value> {
                 .map(move |&point| (feature, distance_sq(xyz, point)))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(feature, _)| json!({"id":feature.id, "name":feature.name}))
+        .map(|(feature, _)| feature)
 }
 
 fn nearest_cut(program: &chipwise_cam::SetupProgram, xyz: Vec3) -> Option<&str> {
@@ -235,7 +398,11 @@ fn distance_sq(a: Vec3, b: Vec3) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum()
 }
 
-fn groups(problems: &[Value]) -> Vec<Value> {
+// Keep individual findings in the session for acceptance and publish one
+// summary row per matching left-stock group. Its witnesses stay addressable
+// by their individual finding IDs in problemGroups.
+pub(crate) fn verification_response(report: &Value) -> Value {
+    let problems = values(&report["problems"]);
     let mut by_message = BTreeMap::<_, Vec<_>>::new();
     for problem in problems {
         let key = [
@@ -250,26 +417,75 @@ fn groups(problems: &[Value]) -> Vec<Value> {
             "stockReview",
         ]
         .map(|field| problem[field].as_str().unwrap_or_default());
-        by_message.entry(key).or_default().push(problem);
+        by_message
+            .entry((
+                key,
+                problem["blocksPost"] == true,
+                problem
+                    .get("regionSize")
+                    .and_then(|_| problem["id"].as_u64()),
+            ))
+            .or_default()
+            .push(problem);
     }
-    let mut grouped: Vec<_> = by_message.into_values().collect();
-    grouped.sort_by_key(|members| members[0]["id"].as_u64());
-    grouped.into_iter().map(|members| {
+    let mut summaries = Vec::new();
+    let mut groups = Vec::new();
+    for members in by_message.into_values() {
         let first = members[0];
         let locations: Vec<_> = members.iter().map(|problem| json!({
             "problem":problem["id"], "xyz":problem["xyz"], "nearestFeature":problem["nearestFeature"],
             "nearestOp":problem["nearestOp"],
             "op":problem["op"], "line":problem["line"], "moveIndex":problem["moveIndex"],
-            "attemptedMoveIndex":problem["attemptedMoveIndex"],
+            "attemptedMoveIndex":problem["attemptedMoveIndex"], "depth":problem["depth"],
+            "accepted":problem["accepted"], "fix":problem["fix"],
+            "bounds":problem["bounds"], "regionSize":problem["regionSize"],
+            "regionFingerprint":problem["regionFingerprint"],
+            "regionDescription":problem["regionDescription"],
+            "residualCells":problem["residualCells"], "regionCount":problem["regionCount"],
+            "stockReviewChanged":problem["stockReviewChanged"],
+            "text":problem["text"],
         })).collect();
+        let accepted = members.iter().all(|problem| problem["accepted"] == true);
         let mut group = json!({
             "id":first["id"], "setup":first["setup"], "kind":first["kind"], "severity":first["severity"],
-            "text":first["text"], "count":members.len(), "locations":locations,
+            "text":first["text"], "count":members.len(), "locations":locations, "accepted":accepted,
         });
         if first["blocksPost"] == true {
             group["blocksPost"] = json!(true);
             group["residualCells"] = first["residualCells"].clone();
         }
-        group
-    }).collect()
+        if let Some(size) = first.get("regionSize") {
+            group["regionSize"] = size.clone();
+        }
+        if first["regionFingerprint"].is_string() {
+            group["regionFingerprint"] = first["regionFingerprint"].clone();
+        }
+        if first["kind"] == "left" {
+            let maximum = members
+                .iter()
+                .filter_map(|problem| problem["depth"].as_f64())
+                .reduce(f64::max);
+            group["maxThickness"] = json!(maximum);
+            group["nearestFeature"] = first["nearestFeature"].clone();
+            if let Some(count) = first["regionCount"].as_u64() {
+                group["regionCount"] = json!(count);
+            }
+            let mut summary = first.clone();
+            summary["count"] = json!(members.len());
+            summary["accepted"] = json!(accepted);
+            summary["maxThickness"] = json!(maximum);
+            summaries.push(summary);
+        } else {
+            summaries.extend(members.into_iter().cloned());
+        }
+        groups.push(group);
+    }
+    for items in [&mut summaries, &mut groups] {
+        items.sort_by_key(|item| item["id"].as_u64());
+    }
+    json!({
+        "rev":report["rev"], "current":report["current"], "pct":report["pct"], "deviationMesh":report["deviationMesh"],
+        "deviationTolerance":report["deviationTolerance"],
+        "problems":summaries, "problemGroups":groups, "leftoverCount":leftover_count(problems),
+    })
 }

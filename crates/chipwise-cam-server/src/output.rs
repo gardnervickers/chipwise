@@ -8,7 +8,7 @@ use chipwise_cam::{
 use chipwise_gcode::contract::Severity;
 use chipwise_post::{PostCoolant, PostOptions, PostedProgram, ToolChangePolicy};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     presentation::{self, DiagnosticLabels},
@@ -29,10 +29,6 @@ pub fn posts() -> Value {
                     properties.insert("lineNumbers".into(), numbers);
                 }
                 properties.insert("arcs".into(), json!({"type":"boolean", "default":true, "title":"Allow arcs"}));
-                properties.insert("g28".into(), json!({
-                    "type":"boolean", "default":false, "title":"Use G28",
-                    "description":"Requires a commissioned controller home position and clearance route",
-                }));
                 // Air selection may set this in the job. A static library
                 // default would overwrite the selected controller mapping.
                 if let Some(air) = properties.get_mut("air_via_m7").and_then(Value::as_object_mut) {
@@ -51,12 +47,20 @@ pub fn posts() -> Value {
 #[path = "output/verification.rs"]
 mod verification;
 pub use verification::verification;
-pub(crate) use verification::{blocks_post, can_accept, stock_review};
+pub(crate) use verification::{
+    blocks_post, can_accept, region_review_key, stock_review, verification_response,
+};
 
 pub struct Posted {
     pub response: Value,
     pub files: Vec<(String, String)>,
     pub line_maps: BTreeMap<String, Vec<Option<u64>>>,
+}
+
+pub const POST_CONFIRMATION: &str = "POST ANYWAY";
+
+pub(crate) fn post_override_allowed(problem: &Value) -> bool {
+    blocks_post(problem) && (problem["kind"] == "gouge" || can_accept(problem))
 }
 
 pub fn post(
@@ -66,6 +70,7 @@ pub fn post(
     rev: u64,
     file_base: &str,
     verification: Option<&Value>,
+    confirmation_key: Option<&str>,
 ) -> Result<Posted, String> {
     if !request.is_object() {
         return Err("Post options must be an object".into());
@@ -88,13 +93,15 @@ pub fn post(
         _ => return Err("split must be perSetup or single".into()),
     };
     let extension = processor.file_extension();
-    let (options, arcs, g28) = selected_options(planned, request)?;
+    let (options, arcs) = selected_options(planned, request)?;
     let tools = effective_tools(planned);
     let allowed_tools = restricted_tool_numbers(planned);
     let labels = DiagnosticLabels::from_snapshot(snapshot, planned);
     let mut files = Vec::new();
     let mut file_infos = Vec::new();
     let mut sections = Vec::new();
+    let mut setup_tools = Vec::new();
+    let mut posted_tools = BTreeSet::new();
     let mut checks = Vec::new();
     let mut line_maps = BTreeMap::new();
     let mut limitations = Vec::new();
@@ -105,25 +112,28 @@ pub fn post(
         .map(|reason| labels.text(reason))
         .collect::<Vec<_>>();
 
-    if !verification.is_some_and(|report| report["current"] == true && report["rev"] == rev) {
+    if snapshot["readiness"]["state"] == "working"
+        || !verification.is_some_and(|report| report["current"] == true && report["rev"] == rev)
+    {
         blockers.push("Run verification for the current job revision".into());
     }
-    for problem in verification
+    // Findings can be acknowledged for one checked artifact. Planning and
+    // controller errors still require a valid program before export.
+    let mut review = BTreeMap::new();
+    for blocker in snapshot["readiness"]["blockers"]
+        .as_array()
         .into_iter()
-        .flat_map(|report| report["problems"].as_array())
         .flatten()
-        .filter(|problem| blocks_post(problem))
     {
-        if let Some(text) = problem["text"].as_str() {
-            if !blockers.iter().any(|reason| reason.contains(text)) {
-                blockers.push(text.into());
-            }
+        let reason = blocker["text"]
+            .as_str()
+            .unwrap_or("Unresolved job blocker")
+            .to_owned();
+        if blocker["postDisposition"] == "confirm" {
+            review.insert(reason, blocker["safetyCritical"] == true);
+        } else {
+            blockers.push(reason);
         }
-    }
-    if g28 {
-        let reason = "G28 requires a commissioned controller home position and clearance route";
-        blockers.push(reason.into());
-        checks.push(json!({"id":"g28", "status":"fail", "text":reason}));
     }
     let mut force = PostedForceReplay::new(planned);
     let mut force_error = force.check_native_constraints().err();
@@ -136,11 +146,8 @@ pub fn post(
     let mut combined: Option<ProgramVerification> = None;
     let mut incomplete = false;
     for (index, setup) in planned.programs.iter().enumerate() {
-        let name = if single || index == 0 {
-            format!("{stem}.{extension}")
-        } else {
-            format!("{stem}_setup{}.{extension}", index + 1)
-        };
+        let setup_index = setup_index(planned, setup);
+        let name = program_file_name(&stem, extension, (!single).then_some(setup_index));
         let program;
         let source = if arcs {
             &setup.program
@@ -154,12 +161,13 @@ pub fn post(
         };
         let mut setup_options = options.clone();
         configure_setup_post(planned, setup, Some(snapshot), &tools, &mut setup_options);
-        if let Some(number) = options.program_number {
-            setup_options.program_number = Some(
-                number
-                    .checked_add(index as u32)
-                    .ok_or("Program number is too high for multiple setups")?,
-            );
+        setup_options.program_number = Some(program_number(options.program_number, setup_index)?);
+        if let Some(key) = confirmation_key {
+            let critical = review.values().filter(|critical| **critical).count();
+            setup_options.setup_comments.extend([
+                format!("Operator override: {POST_CONFIRMATION} - {} reviewed reasons, {critical} safety-critical", review.len()),
+                format!("Override review SHA-256: {key}"),
+            ]);
         }
         let posted = match processor.post(source, &setup_options) {
             Ok(posted) => posted,
@@ -181,8 +189,10 @@ pub fn post(
         };
         let base = if single { joined.len() } else { 0 };
         collect_sections(setup, &posted, &name, base, &mut sections, &mut line_maps);
+        posted_tools.extend(posted.tool_assignments.iter().map(|tool| tool.number));
+        setup_tools.push(json!({"setup":setup.setup, "assignments":posted.tool_assignments}));
         let verification =
-            ProgramVerification::new(setup, &posted, &setup_options, allowed_tools.clone());
+            ProgramVerification::new(setup, &posted, &setup_options, allowed_tools.clone())?;
         checks.push(json!({
             "id":format!("{}-readback",setup.setup), "status":"pass", "setup":setup.setup, "file":name,
             "text":format!("Native post checked {} motion blocks", posted.checks.readback_blocks),
@@ -264,7 +274,7 @@ pub fn post(
                 *line = format!("N{} {block}", index + 1);
             }
         }
-        let name = format!("{stem}.{extension}");
+        let name = program_file_name(&stem, extension, None);
         let program = joined.join("\n") + "\n";
         if let Some(combined) = combined {
             let readback = collect_post_checks(
@@ -293,12 +303,17 @@ pub fn post(
             joined.len(),
             &program,
             "",
-            options.program_number,
+            Some(program_number(
+                options.program_number,
+                setup_index(planned, &planned.programs[0]),
+            )?),
         ));
         files.push((name, program));
     } else if single && incomplete {
         sections.clear();
         line_maps.clear();
+        setup_tools.clear();
+        posted_tools.clear();
     }
     if let Some(reason) = force_error {
         let reason = format!("Cutting force verification: {reason}");
@@ -320,31 +335,39 @@ pub fn post(
             check["text"] = json!(labels.text(text));
         }
     }
-    blockers.sort();
-    blockers.dedup();
+    let can_review = blockers.is_empty() && !review.is_empty() && !files.is_empty();
+    let critical_reasons = review
+        .iter()
+        .filter_map(|(reason, critical)| critical.then_some(reason))
+        .collect::<Vec<_>>();
+    let blocked_reasons = blockers
+        .iter()
+        .chain(review.keys())
+        .collect::<BTreeSet<_>>();
+    let program_tools = posted_tools.iter().map(|number| json!({
+        "number":number, "description":tools.get(number).map(presentation::tool_description),
+    })).collect::<Vec<_>>();
     Ok(Posted {
         response: json!({
             "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
-            "export":{"eligible":blockers.is_empty() && !files.is_empty(), "blockedReasons":blockers, "limitations":limitations},
+            "toolNumbers":posted_tools, "setupTools":setup_tools, "programTools":program_tools,
+            "export":{"eligible":blocked_reasons.is_empty() && !files.is_empty(), "canPostAnyway":can_review,
+                "blockedReasons":blocked_reasons, "mustResolveReasons":blockers,
+                "criticalReviewReasons":critical_reasons, "limitations":limitations},
         }),
         files,
         line_maps,
     })
 }
 
-fn selected_options(
-    planned: &Planned,
-    request: &Value,
-) -> Result<(PostOptions, bool, bool), String> {
+fn selected_options(planned: &Planned, request: &Value) -> Result<(PostOptions, bool), String> {
     let mut block =
         serde_json::to_value(&planned.effective_post_options).map_err(|e| e.to_string())?;
     let mut arcs = true;
-    let mut g28 = false;
     if let Some(options) = request.get("options") {
         for (key, value) in options.as_object().ok_or("options must be an object")? {
             match key.as_str() {
                 "arcs" => arcs = value.as_bool().ok_or("arcs must be a boolean")?,
-                "g28" => g28 = value.as_bool().ok_or("g28 must be a boolean")?,
                 "lineNumbers" => block["line_numbers"] = value.clone(),
                 "coolant" | "work_offset" | "retract_mm"
                     if block.get(key).unwrap_or(&Value::Null) != value =>
@@ -374,7 +397,32 @@ fn selected_options(
     }
     let result: PostOptions = serde_json::from_value(block).map_err(|e| e.to_string())?;
     result.validate()?;
-    Ok((result, arcs, g28))
+    Ok((result, arcs))
+}
+
+pub(crate) fn setup_index(planned: &Planned, setup: &SetupProgram) -> usize {
+    planned
+        .job
+        .setups
+        .iter()
+        .position(|item| item.id == setup.setup)
+        .expect("planned setup")
+}
+
+pub(crate) fn program_number(base: Option<u32>, setup_index: usize) -> Result<u32, String> {
+    u32::try_from(setup_index)
+        .ok()
+        .and_then(|index| base.unwrap_or(DEFAULT_PROGRAM_NUMBER).checked_add(index))
+        .ok_or_else(|| "Program number is too high for multiple setups".into())
+}
+
+const DEFAULT_PROGRAM_NUMBER: u32 = 1001;
+
+pub(crate) fn program_file_name(stem: &str, extension: &str, setup_index: Option<usize>) -> String {
+    match setup_index {
+        Some(index) => format!("{stem}-setup{}.{extension}", index + 1),
+        None => format!("{stem}.{extension}"),
+    }
 }
 
 fn file_stem(value: &str, extension: &str) -> Result<String, String> {
@@ -395,8 +443,11 @@ fn file_stem(value: &str, extension: &str) -> Result<String, String> {
     {
         return Err("Use a file name without a path (up to 160 characters)".into());
     }
-    Ok(name
-        .chars()
+    Ok(clean_stem(name))
+}
+
+pub(crate) fn clean_stem(name: &str) -> String {
+    name.chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
                 ch
@@ -404,7 +455,7 @@ fn file_stem(value: &str, extension: &str) -> Result<String, String> {
                 '-'
             }
         })
-        .collect())
+        .collect()
 }
 
 fn file_info(
@@ -447,7 +498,17 @@ fn collect_sections(
                 .copied()
                 .unwrap_or(lines[0].first);
         let end = offset + lines[lines.len() - 1].last;
-        sections.push(json!({"op":range.id, "setup":setup.setup, "file":file, "startLine":start, "endLine":end}));
+        let first = posted
+            .tool_assignments
+            .partition_point(|tool| tool.before_motion <= range.start as usize)
+            .saturating_sub(1);
+        let tool_numbers: BTreeSet<_> = posted.tool_assignments[first..]
+            .iter()
+            .take_while(|tool| tool.before_motion < range.end as usize)
+            .map(|tool| tool.number)
+            .collect();
+        sections.push(json!({"op":range.id, "setup":setup.setup, "file":file,
+            "startLine":start, "endLine":end, "toolNumbers":tool_numbers}));
         line_maps.insert(
             range.id.clone(),
             lines
@@ -496,6 +557,9 @@ pub(crate) fn configure_setup_post(
     };
     options.setup_comments = vec![format!("Work offset = {offset}")];
     if let Some(context) = SetupContext::find(planned, &setup.setup) {
+        if let Some(note) = context.operator_note(offset) {
+            options.setup_comments.push(note);
+        }
         options.setup_comments.push(context.touch_off());
         let size = context.stock_size.map(|value| {
             format!("{value:.2}")
@@ -512,6 +576,11 @@ pub(crate) fn configure_setup_post(
         format!("Coolant = {coolant}"),
     ]);
     options.tool_comments = tool_comments(tools);
+    for (number, comment) in &setup.program.tool_comments {
+        if tools.get(number).is_some_and(|tool| tool["type"] == "tap") {
+            options.tool_comments.insert(*number, comment.clone());
+        }
+    }
 
     let tool_numbers = setup
         .program
@@ -562,16 +631,26 @@ pub(crate) fn configure_setup_post(
             let name: String = name.chars().take(60).collect();
             let mut label = format!("OP {number}: {name}");
             evidence_names.insert(range.id.as_str(), name);
-            if let Some(tool) = setup
-                .motions
-                .get(range.start as usize)
-                .and_then(|motion| tool_numbers.get(motion.tool.as_str()))
-            {
+            let mut cutters = Vec::new();
+            for motion in &setup.motions[range.start as usize..range.end as usize] {
+                if let Some(number) = tool_numbers.get(motion.tool.as_str())
+                    && !cutters.contains(number)
+                {
+                    cutters.push(*number);
+                }
+            }
+            if let [tool] = cutters.as_slice() {
                 label.push_str(&format!(" - T{tool}"));
                 if let Some(record) = tools.get(tool) {
                     label.push(' ');
                     label.extend(presentation::tool_description(record).chars().take(42));
                 }
+            } else if !cutters.is_empty() {
+                let labels = cutters
+                    .iter()
+                    .map(|tool| format!("T{tool}"))
+                    .collect::<Vec<_>>();
+                label.push_str(&format!(" - {}", labels.join(", ")));
             }
             (range.id.clone(), label)
         })
@@ -588,7 +667,10 @@ pub(crate) fn configure_setup_post(
                 else {
                     return comment.clone();
                 };
-                let Some(name) = evidence_names.get(id) else {
+                let Some(name) = evidence_names
+                    .get(id)
+                    .or_else(|| setup.program.operation_names.get(id))
+                else {
                     return comment.clone();
                 };
                 // Give the numeric evidence priority over long authored names.
@@ -688,7 +770,8 @@ pub(crate) fn collect_post_checks(
 pub fn setup_sheet(
     mut job: Value,
     verification: Option<&Value>,
-    post: Option<&Value>,
+    post: Option<&Posted>,
+    generated_at: &str,
     libraries: &Value,
 ) -> Result<chipwise_report::SheetModel, serde_json::Error> {
     // The editor stores the authored choice. The report describes what ran.
@@ -725,64 +808,47 @@ pub fn setup_sheet(
     if let Some(vise) = job.pointer_mut("/fixtures/vise") {
         omit_null(vise, "axis");
     }
-    for setup in job["setups"].as_array_mut().into_iter().flatten() {
+    for setup in job
+        .get_mut("setups")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
         omit_null(setup, "fixture");
         if let Some(vise) = setup.pointer_mut("/fixtures/vise") {
             omit_null(vise, "axis");
         }
-        for op in setup["ops"].as_array_mut().into_iter().flatten() {
+        for op in setup
+            .get_mut("ops")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
             omit_null(op, "reason");
         }
     }
-    for fixture in job["fixtures"]["items"]
-        .as_array_mut()
+    for fixture in job
+        .pointer_mut("/fixtures/items")
+        .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
     {
         omit_null(fixture, "name");
     }
-    for note in job["readiness"]["notes"]
-        .as_array_mut()
-        .into_iter()
-        .flatten()
-    {
-        let details = note["detail"]
-            .as_str()
-            .into_iter()
-            .chain(
-                note["targets"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|target| target["text"].as_str()),
-            )
-            .map(|text| text.trim().trim_end_matches('.'))
-            .filter(|text| !text.is_empty())
-            .collect::<std::collections::BTreeSet<_>>();
-        if !details.is_empty() {
-            let title = note["text"]
-                .as_str()
-                .unwrap_or_default()
-                .trim_end_matches('.');
-            note["text"] = json!(
-                std::iter::once(title)
-                    .chain(details)
-                    .filter(|text| !text.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(". ")
-            );
-        }
-    }
-    let tools: Vec<_> = libraries["tools"].as_array().into_iter().flatten().map(|tool| json!({
+    let tools: Vec<_> = job["toolLibrary"].as_array().or_else(|| libraries["tools"].as_array()).into_iter().flatten().map(|tool| json!({
         "id":tool["id"], "number":tool["number"], "description":presentation::tool_description(tool), "kind":tool["kind"],
         "dia":tool["diameter"], "flutes":tool["flutes"], "fluteLen":tool["fluteLength"],
         "oal":tool["overall_length"], "stickout":tool["stickout"],
     })).collect();
     let input = json!({
-        "job":job, "verify":verification, "post":post, "tools":tools,
+        "job":job, "verify":verification, "post":post.map(|post| &post.response), "tools":tools,
         "machines":libraries["machines"], "materials":libraries["materials"],
+        "generatedAt":generated_at,
     });
-    let input = serde_json::from_value(input)?;
+    let mut input: chipwise_report::ReportInput = serde_json::from_value(input)?;
+    if let Some(post) = post {
+        input.programs = post.files.iter().cloned().collect();
+    }
     Ok(chipwise_report::build_model(&input))
 }
 
@@ -791,5 +857,55 @@ fn omit_null(value: &mut Value, key: &str) {
         && record.get(key).is_some_and(Value::is_null)
     {
         record.shift_remove(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_sheet_uses_posted_z_and_preserves_structured_targets() {
+        let job = json!({
+            "rev":11, "file":{"name":"part.step"},
+            "readiness":{"notes":[
+                {"kind":"vise", "text":"Hold-down limits side cutting", "count":1,
+                 "targets":[{"op":"rough", "text":"Finish the lower wall in setup 2"}]},
+                {"kind":"operation", "text":"1 operation note", "count":1,
+                 "targets":[{"op":"rough", "text":"Rough: Check the cutter reach"}]}
+            ]},
+            "setups":[{"id":"top", "ops":[{"id":"rough", "name":"Rough"}]}],
+        });
+        let post = Posted {
+            response: json!({"rev":11, "files":[{"name":"part-setup1.ngc", "setup":"top"}],
+                "sections":[{"op":"rough", "file":"part-setup1.ngc", "startLine":3, "endLine":5}]}),
+            files: vec![(
+                "part-setup1.ngc".into(),
+                "(Program O1001)\nG90 G0\nZ8\nG1 Z-3\nG0 Z8\nZ99\n".into(),
+            )],
+            line_maps: BTreeMap::new(),
+        };
+        let sheet = setup_sheet(job, None, Some(&post), "2026-11-27 14:02", &json!({})).unwrap();
+        assert_eq!(sheet.generated_at, "2026-11-27 14:02");
+        let setup = &sheet.setups[0];
+        assert_eq!(setup.ops[0].z.text, "−3.0");
+        assert!(
+            setup
+                .hold
+                .iter()
+                .any(|fact| fact.label == "Clearance" && fact.value == "Z 8.0 mm")
+        );
+        assert!(
+            setup.ops[0]
+                .notes
+                .iter()
+                .any(|note| note.text == "Check the cutter reach.")
+        );
+        assert!(
+            sheet
+                .checks
+                .iter()
+                .any(|note| note.text == "Hold-down limits side cutting.")
+        );
     }
 }

@@ -18,7 +18,9 @@ pub(crate) struct Allowance {
 }
 
 pub(crate) fn allowance(geometry: &Value, settings: &Value) -> Result<Option<Allowance>, String> {
-    if geometry["auto_deburr"] != true || geometry.get("chamfer_paths").is_none() {
+    // Both a picked edge and a preset author an intentional edge break.
+    // Modeled bevels are already present in the part's comparison surface.
+    if geometry["modeled"] == true || geometry.get("chamfer_paths").is_none() {
         return Ok(None);
     }
     let number = |value: &Value, key: &str| {
@@ -224,6 +226,23 @@ fn arc_band(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picked_edge_authorizes_its_bevel_without_the_automatic_preference() {
+        let mut geometry = serde_json::json!({
+            "selected_edge_ids":["1"], "top_z":1.,
+            "chamfer_paths":[
+                {"edge_id":"1", "start":[0.,0.], "end":[10.,0.], "arc":null},
+                {"edge_id":"2", "start":[0.,2.], "end":[10.,2.], "arc":null},
+            ],
+        });
+        let settings = serde_json::json!({"angle_deg":45., "width_mm":0.5});
+        let authorized = allowance(&geometry, &settings).unwrap().unwrap();
+        assert_eq!(authorized.paths.len(), 1);
+        assert_eq!(authorized.paths[0].edge_id, "1");
+        geometry["modeled"] = serde_json::json!(true);
+        assert!(allowance(&geometry, &settings).unwrap().is_none());
+    }
 
     #[test]
     fn straight_bevel_caps_only_the_selected_edge_and_its_depth() {

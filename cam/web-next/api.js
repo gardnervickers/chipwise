@@ -6,9 +6,10 @@ const opPath = (id, op) => jobPath(id, `/ops/${encodeURIComponent(op)}`);
 const revisions = new Map();
 
 export class ApiError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, details) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -34,11 +35,13 @@ async function request(path, { method = 'GET', body, format = 'json', signal } =
   if (!response.ok) {
     const text = await response.text();
     let message = text;
+    let details;
     try {
       const payload = JSON.parse(text);
       message = payload.message || payload.error?.message || payload.error || text;
+      details = payload.details;
     } catch { /* Keep a plain-text server error. */ }
-    throw new ApiError(message || response.statusText, response.status);
+    throw new ApiError(message || response.statusText, response.status, details);
   }
   if (response.status === 204) return undefined;
   if (format === 'json' && response.status === 202) {
@@ -49,7 +52,7 @@ async function request(path, { method = 'GET', body, format = 'json', signal } =
 }
 
 export function readToolpaths({ ops }) {
-  return ops.map(({ id, segments, kinds, lineMap }) => {
+  return ops.map(({ id, segments, kinds, lineMap, motions, toolAxis }) => {
     const bytes = Uint8Array.from(atob(segments), (character) => character.charCodeAt(0));
     const view = new DataView(bytes.buffer);
     const moves = [];
@@ -58,16 +61,24 @@ export function readToolpaths({ ops }) {
       const index = moves.length;
       moves.push({ op: id, from: xyz.slice(0, 3), xyz: xyz.slice(3), kind: kinds[index], line: lineMap[index] });
     }
-    return { id, moves };
+    let start = 0;
+    const playback = motions?.map((motion) => {
+      const first = moves[start];
+      start += motion.segments;
+      return { ...first, ...motion, xyz:moves[start-1].xyz };
+    });
+    return { id, moves, motions:playback, toolAxis };
   });
 }
 
 export const api = {
   setRevision(id, rev) { if (id && rev != null) revisions.set(id,rev); },
-  create(input, signal) {
+  create(input, signal, saved) {
+    if (!input) return request('/api/jobs', { method:'POST', body:{ saved }, signal });
     if (typeof input === 'string') return request('/api/jobs', { method:'POST', body:{ sample:input }, signal });
     const form = new FormData();
     form.append('file', input);
+    if (saved) form.append('saved', JSON.stringify(saved));
     return request('/api/jobs', { method:'POST', body:form, signal });
   },
   events(id, progress) { return new EventSource(url(progress || jobPath(id, '/events'))); },
@@ -75,12 +86,14 @@ export const api = {
   mesh: (id, what) => request(jobPath(id, `/mesh?what=${what}`), { format:'arrayBuffer' }),
   deviation: (path) => request(path, { format:'arrayBuffer' }),
   features: (id) => request(jobPath(id, '/features')),
-  async paths(id, ops) {
-    return readToolpaths(await request(jobPath(id, `/toolpaths?ops=${ops.join(',')}`)));
+  async paths(id, ops, signal) {
+    return readToolpaths(await request(jobPath(id, `/toolpaths?ops=${ops.join(',')}`), {signal}));
   },
   settings: (id, body) => request(jobPath(id, '/settings'), { method:'PATCH', body }),
+  saveTool: (id, tool, body) => request(jobPath(id, `/tools/${encodeURIComponent(tool)}`), { method:'PUT', body }),
   fixtures: (id, body) => request(jobPath(id, '/fixtures'), { method:'PUT', body }),
   addOp: (id, body) => request(jobPath(id, '/ops'), { method:'POST', body }),
+  bulkFeeds: (id, body) => request(jobPath(id, '/ops/bulk-feeds'), { method:'PATCH', body }),
   editOp: (id, op, body) => request(opPath(id, op), { method:'PATCH', body }),
   duplicate: (id, op) => request(`${opPath(id, op)}/duplicate`, { method:'POST', body:{} }),
   deleteOp: (id, op) => request(opPath(id, op), { method:'DELETE' }),
@@ -90,14 +103,18 @@ export const api = {
   verify: (id) => request(jobPath(id, '/verify'), { method:'POST', body:{} }),
   verification: (id) => request(jobPath(id, '/verify')),
   accept: (id, problem) => request(jobPath(id, `/verify/problems/${encodeURIComponent(problem)}/accept`), { method:'POST', body:{} }),
-  frames: (id, from, to) => request(jobPath(id, `/sim/frames?from=${from}&to=${to}`)),
   posts: () => request('/api/posts'),
   post: (id, body) => request(jobPath(id, '/post'), { method:'POST', body }),
   program: (file) => request(file.url, { format:'text' }),
   summary: (id) => request(jobPath(id, '/summary.txt'), { format:'text' }),
-  setupSheet: (id, ext) => url(jobPath(id, `/setup-sheet.${ext}`)),
+  setupSheet(id, ext, download = false, post) {
+    const query = new URLSearchParams();
+    if (download) query.set('download','1');
+    if (post) query.set('post',post);
+    return url(jobPath(id, `/setup-sheet.${ext}?${query}`));
+  },
+  sheetData: (id, post) => request(jobPath(id, `/setup-sheet.json?post=${encodeURIComponent(post)}`)),
   save: (id) => request(jobPath(id, '/file'), { format:'text' }),
-  restore: (id, body) => request(jobPath(id, '/file'), { method:'PUT', body }),
   library: (name) => request(`/api/${name}`),
   history: (id, action) => request(`/api/${action}`, { method:'POST', body:{ jobId:id } }),
 };

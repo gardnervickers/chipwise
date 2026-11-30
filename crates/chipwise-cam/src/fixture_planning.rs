@@ -1,5 +1,9 @@
 //! Translate physical fixture geometry into constraints for the native planner.
-use camlib::{limits::REGION_CLEARANCE, tool::ToolAssembly};
+use camlib::{
+    limits::{Limits, LinkGuard, REGION_CLEARANCE},
+    motion::{Curve, Motion, MoveKind},
+    tool::ToolAssembly,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -103,6 +107,67 @@ fn xy_box_distance(fixture: &Value, xy: [f64; 2], margin: f64) -> f64 {
         (lo - margin - xy[axis]).max(xy[axis] - hi - margin).max(0.)
     });
     dx.hypot(dy)
+}
+
+/// Link at the normal retract above the stock except where the complete tool
+/// can meet a fixture. Recessed holes can use a lower R plane for the axial
+/// stroke while retaining this higher plane for the lateral traverse.
+pub(crate) fn hole_traverse_heights(
+    operation: &Value,
+    tool: &ToolAssembly,
+    fixtures: &[&Value],
+    keepouts: &[Value],
+    retract: f64,
+    clearance: f64,
+) -> Result<Vec<f64>, String> {
+    let centers = operation["centers_mm"]
+        .as_array()
+        .ok_or("missing hole centers")?;
+    let limits = Limits {
+        contain: None,
+        avoid: keepouts
+            .iter()
+            .cloned()
+            .chain(
+                fixtures
+                    .iter()
+                    .map(|fixture| avoid_area(fixture, Some(tool), retract)),
+            )
+            .map(serde_json::from_value)
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())?,
+    };
+    let guard = LinkGuard::new(Some(&limits), tool, 1e-5)?;
+    centers
+        .windows(2)
+        .map(|centers| {
+            let position = |center: &Value| {
+                let xy = crate::job::point2(center)?;
+                Ok::<_, String>([xy[0], xy[1], retract])
+            };
+            let link = Motion {
+                id: 1,
+                operation: operation["id"].as_str().unwrap_or_default().into(),
+                tool: tool.id.clone(),
+                curve: Curve::Line {
+                    start: position(&centers[0])?,
+                    end: position(&centers[1])?,
+                },
+                kind: MoveKind::Rapid,
+                feed_mm_min: None,
+            };
+            Ok(
+                if guard
+                    .as_ref()
+                    .is_some_and(|guard| guard.check(&link).is_err())
+                {
+                    clearance
+                } else {
+                    retract
+                },
+            )
+        })
+        .collect()
 }
 
 pub(crate) struct SkippedHole {
@@ -213,6 +278,33 @@ pub(crate) fn filter_holes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_hole_link_crossing_a_keepout_uses_clearance() {
+        let tool: ToolAssembly = serde_json::from_value(json!({
+            "id":"drill",
+            "cutter":{
+                "id":"drill","name":"Drill","shape":{"kind":"flat"},
+                "diameter_mm":4.,"cutting_length_mm":12.,"overall_length_mm":40.,
+                "shank_diameter_mm":4.,"flutes":2,"center_cutting":true,"material":"carbide"
+            },
+            "stickout_mm":15.,"gauge_length_mm":25.,"holders":[]
+        }))
+        .unwrap();
+        let operation = json!({"id":"holes","centers_mm":[[0.,0.],[8.,0.],[24.,0.]]});
+        let keepout = json!({
+            "region":{
+                "version":1,"units":"mm","name":"hold-down",
+                "components":[{"outer":{"vertices":[[13.,-2.,0.],[17.,-2.,0.],[17.,2.,0.],[13.,2.,0.]]},"holes":[]}],
+                "boundary_error_mm":0.
+            },
+            "top_z_mm":20.
+        });
+        assert_eq!(
+            hole_traverse_heights(&operation, &tool, &[], &[keepout], 2., 25.).unwrap(),
+            [2., 25.]
+        );
+    }
 
     #[test]
     fn tapping_defers_a_skipped_pilot_and_respects_its_own_keepout() {

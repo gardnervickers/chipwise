@@ -105,6 +105,9 @@ impl Post<'_> {
                         machine
                             .tool_change_xyz_by_line
                             .insert(change.line, *position_after_mm);
+                        machine
+                            .tool_change_retract_lines
+                            .extend(change.retract_line);
                     }
                 }
                 _ => {}

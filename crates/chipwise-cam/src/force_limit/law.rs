@@ -221,16 +221,35 @@ impl PeakForceLaw {
         self.programmable_floor(self.plunge_rate_scale, rpm, decimals)
     }
 
+    pub(super) fn profile_floor(&self, rpm: f64, entry: bool) -> Result<f64, String> {
+        let factor = if entry {
+            self.plunge_rate_scale
+        } else {
+            self.flutes as f64
+        };
+        self.raw_floor(factor, rpm)
+    }
+
+    fn raw_floor(&self, factor: f64, rpm: f64) -> Result<f64, String> {
+        let floor = rpm * self.profile_minimum_chipload_mm * factor;
+        if !(1..=32).contains(&self.flutes) || !positive(rpm) || !positive(floor) {
+            return Err(
+                "Force scheduling needs a running spindle and positive profile feed".into(),
+            );
+        }
+        Ok(floor)
+    }
+
     fn programmable_floor(&self, factor: f64, rpm: f64, decimals: usize) -> Result<f64, String> {
-        if !(1..=32).contains(&self.flutes) || !positive(rpm) || !(2..=9).contains(&decimals) {
+        if !(2..=9).contains(&decimals) {
             return Err(
                 "Force scheduling needs a running spindle and supported post precision".into(),
             );
         }
-        let floor = rpm * self.profile_minimum_chipload_mm * factor;
+        let floor = self.raw_floor(factor, rpm)?;
         let scale = 10_f64.powi(decimals as i32);
         let ticks = (floor * scale).floor().max(1.);
-        if !positive(floor) || ticks >= (1_u64 << 53) as f64 {
+        if ticks >= (1_u64 << 53) as f64 {
             return Err("Profile minimum cutting feed is outside the programmable range".into());
         }
         Ok(if ticks / scale < floor {

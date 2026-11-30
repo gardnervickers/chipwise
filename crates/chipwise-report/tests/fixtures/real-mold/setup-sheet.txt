@@ -26,7 +26,8 @@ TOOLS TO LOAD  (diameter, flute length and stickout in mm)
 CHECKS AND NOTES
   PASS      Native post checked 10073 motion blocks.
   PASS      LinuxCNC readback matches the planned motion, feeds, spindle and tools.
-  NOTE      Material left at 32 locations, op 2 3D roughing.
+  NOTE      stock remains above the part mesh target surface by 1.78 mm at X 0.1 Y 0.1 Z -35.2, near 3D
+            roughing.
 
 mold | - | rev 1 | Page 1 of 2
 

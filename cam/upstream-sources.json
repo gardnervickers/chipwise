@@ -17,6 +17,26 @@
       {
         "path": "patches/camlib-stock-aware-roughing.patch",
         "sha256": "3548eeee9e1a91b77a60bd5a3f85a1d5c56059a920752cf3475669fd99b36134"
+      },
+      {
+        "path": "patches/camlib-roughing-entry-ramp.patch",
+        "sha256": "83a55fd9a962c8c1452d96c248a9f40a8b6cabaf5eafb11af200f6a56a213636"
+      },
+      {
+        "path": "patches/camlib-profile-and-trace.patch",
+        "sha256": "39d86bcd554860b159541c5072de18cf4e3f2eec75d1af1d7ac9840a36fd7d0a"
+      },
+      {
+        "path": "patches/camlib-hole-stock-reach.patch",
+        "sha256": "cf2744c9d708054e92b4215ac68e70d45953f822b05b2c38b8bbd73826fb5b4e"
+      },
+      {
+        "path": "patches/camlib-hole-retract.patch",
+        "sha256": "25bed1973f0316368ecbdab10f9f054a69fb2203676d86e4014c0d55188661d1"
+      },
+      {
+        "path": "patches/camlib-verified-milling-prefix.patch",
+        "sha256": "5dfc9e4f96914245291ae021c374d33bcdb4e4366d2fbd51f540271da5b8fe14"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

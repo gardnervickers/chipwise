@@ -2,21 +2,25 @@
 //! LinuxCNC dialect. The formatted motion blocks go through camlib's decoder.
 
 use crate::{
-    Machine, MotionLines, PostChecks, PostCoolant, PostError, PostOptions, PostedProgram,
+    Machine, MotionLines, PathMode, PostChecks, PostCoolant, PostError, PostOptions, PostedProgram,
     Postprocessor, Program, TappingMode, ToolChangeLine, ToolChangePolicy, WorkOffset,
+    numbers::NumberFormat, options::DEFAULT_BLEND_TOLERANCE_MM,
 };
 use camlib::{
     motion::{Bounds3, Coolant, Curve, Event, Motion, MoveKind, Plane, SpindleDirection, Vec3},
-    post_decode::{Config, Decoder, Rule, format_words},
+    post_decode::{Config, Decoder, Rule},
     post_rounding::{RadiusTolerance, circular_words},
 };
+use chipwise_gcode::linuxcnc::MIN_ARC_RADIUS_MM;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-mod g81;
+mod drilling;
+mod precision;
 mod readback;
 mod tapping;
 
+pub use precision::LinuxCncPrecision;
 pub use readback::verification_source;
 
 const GEOMETRY_TOLERANCE: f64 = 1e-5;
@@ -61,7 +65,11 @@ impl Postprocessor for LinuxCnc {
                 "safe_z_mm": {"type":"number", "minimum":-1e6, "maximum":1e6, "title":"Safe Z in work coordinates (mm)"},
                 "retract_mm": {"type":"number", "minimum":0, "maximum":1e6, "title":"Retract above stock (mm)"},
                 "tool_change_policy": {"type":"string", "enum":["machine","preloaded"],"default":"machine","title":"Tool change policy"},
-                "units": {"type":"string", "enum":["mm"], "default":"mm", "title":"Units"},
+                "g28": {"type":"boolean", "default":true, "title":"Retract Z with G28 before M6", "description":"Requires a commissioned LinuxCNC G28 Z position and clearance route"},
+                "units": {"type":"string", "enum":["mm","inch"], "default":"mm", "title":"Units"},
+                "pathMode": {"type":"string", "enum":["blend","exact"], "default":"blend", "title":"Path mode"},
+                "blendTolerance": {"type":"number", "exclusiveMinimum":0, "maximum":1e6, "default":DEFAULT_BLEND_TOLERANCE_MM, "title":"Blend tolerance (mm)"},
+                "naiveCamTolerance": {"type":"number", "minimum":0, "maximum":1e6, "default":DEFAULT_BLEND_TOLERANCE_MM, "title":"Naive CAM tolerance (mm)"},
                 "line_numbers": {"type":"boolean", "default":false, "title":"Line numbers"},
                 "comments": {"type":"boolean", "default":true, "title":"Comments"}
             },
@@ -77,19 +85,43 @@ impl Postprocessor for LinuxCnc {
     }
 
     fn post(&self, program: &Program, options: &PostOptions) -> Result<PostedProgram, PostError> {
-        let mut post = Post::new(
-            program,
-            options,
-            options
-                .evidence_comments
-                .as_deref()
-                .unwrap_or(&program.header_comments),
-        )?;
+        let display_headers;
+        let headers = if let Some(headers) = &options.evidence_comments {
+            headers
+        } else {
+            display_headers = program
+                .header_comments
+                .iter()
+                .map(|comment| {
+                    if let Some((id, evidence)) = comment
+                        .strip_prefix("Cut ")
+                        .and_then(|cut| cut.split_once(" - "))
+                        && let Some(name) = program.operation_names.get(id)
+                    {
+                        let room =
+                            120usize.saturating_sub("Cut  - ".len() + evidence.chars().count());
+                        let label: String = name.chars().take(room).collect();
+                        return format!("Cut {label} - {evidence}");
+                    }
+                    comment.clone()
+                })
+                .collect::<Vec<_>>();
+            &display_headers
+        };
+        let mut post = Post::new(program, options, headers)?;
         let mut previous_operation = None;
-        let mut exact_path = false;
+        let last_force_motion = program.events.iter().rposition(|event| {
+            matches!(event, Event::Motion { motion } if program.force_limited.contains(&motion.operation))
+        });
         let mut operation_number = 0;
         let mut events = program.events.iter().peekable();
         while let Some(event) = events.next() {
+            if matches!(event, Event::Coolant { mode: Coolant::Off })
+                && post.continues_same_tool(events.clone())
+            {
+                events.next(); // Skip the other shutdown event as well.
+                continue;
+            }
             let operation = match (event, events.peek()) {
                 (Event::Motion { motion }, _)
                 | (Event::Cycle { .. }, Some(Event::Motion { motion })) => {
@@ -97,13 +129,20 @@ impl Postprocessor for LinuxCnc {
                 }
                 _ => None,
             };
-            // G61 retains every programmed point and permits collinear continuation.
-            // Standard operations, tool changes and the trailer keep exact-stop mode.
-            let next_exact_path = operation.is_some_and(|id| program.force_limited.contains(id));
-            if next_exact_path != exact_path {
-                post.block(if next_exact_path { "G61" } else { "G61.1" });
-                exact_path = next_exact_path;
-            }
+            // Preserve the programmed stock history through the last force
+            // check. G61 retains each programmed point while allowing collinear
+            // continuation through the force-scheduled motions themselves.
+            let index = program.events.len() - events.len() - 1;
+            let path = if operation.is_some_and(|id| program.force_limited.contains(id)) {
+                EffectivePathControl::ExactPath
+            } else if program.force_stock_prefix
+                || last_force_motion.is_some_and(|last| index <= last)
+            {
+                EffectivePathControl::ExactStop
+            } else {
+                EffectivePathControl::Configured
+            };
+            post.set_path_control(path);
             if let Some(id) = operation {
                 if previous_operation != Some(id) {
                     operation_number += 1;
@@ -113,6 +152,10 @@ impl Postprocessor for LinuxCnc {
                             .operation_comments
                             .get(id)
                             .cloned()
+                            .or_else(|| {
+                                let name = program.operation_names.get(id)?;
+                                Some(format!("OP {operation_number}: {name}"))
+                            })
                             .unwrap_or_else(|| format!("OP {operation_number}"));
                         post.comment(&label);
                         post.operation_lines.entry(id.into()).or_insert(line);
@@ -124,7 +167,10 @@ impl Postprocessor for LinuxCnc {
                 operation: operation.map(str::to_owned),
                 message,
             };
-            if let Some(covers) = post.g81(event, events.clone()).map_err(operation_error)? {
+            if let Some(covers) = post
+                .drill_cycle(event, events.clone())
+                .map_err(operation_error)?
+            {
                 for _ in 0..covers {
                     events.next();
                 }
@@ -144,9 +190,7 @@ impl Postprocessor for LinuxCnc {
                 post.event(event).map_err(operation_error)?;
             }
         }
-        if exact_path {
-            post.block("G61.1");
-        }
+        post.set_path_control(EffectivePathControl::Configured);
         post.finish(program).map_err(PostError::from)
     }
 }
@@ -159,9 +203,19 @@ fn finite_pose(position: Vec3) -> bool {
     position.iter().all(|n| n.is_finite() && n.abs() <= 1e6)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectivePathControl {
+    Configured,
+    ExactStop,
+    ExactPath,
+}
+
 struct Post<'a> {
     machine: &'a Machine,
     options: &'a PostOptions,
+    precision: LinuxCncPrecision<'a>,
+    path_control: String,
+    effective_path_control: EffectivePathControl,
     decoder: Decoder,
     lines: Vec<String>,
     position: Vec3,
@@ -181,6 +235,7 @@ struct Post<'a> {
     motion_lines: Vec<MotionLines>,
     operation_lines: BTreeMap<String, usize>,
     tool_changes: Vec<ToolChangeLine>,
+    tool_assignments: Vec<crate::PostedToolAssignment>,
     rigid_taps: u64,
     floating_taps: u64,
 }
@@ -240,9 +295,39 @@ impl<'a> Post<'a> {
             arc_word_mismatch_mm: RADIUS_TOLERANCE.written_mm,
         })?;
 
+        let precision = LinuxCncPrecision::new(machine, options)?;
+        let path_control = match options.path_mode {
+            PathMode::Exact => "G61.1".into(),
+            PathMode::Blend => {
+                let format = NumberFormat {
+                    decimals: 7,
+                    unit: precision.coordinate.unit,
+                };
+                let p = format
+                    .positive_within(options.blend_tolerance, 0., options.blend_tolerance)
+                    .map_err(|_| "blendTolerance is too small for the selected output units")?;
+                let q = if options.naive_cam_tolerance == 0. {
+                    0.
+                } else {
+                    format
+                        .positive_within(
+                            options.naive_cam_tolerance,
+                            0.,
+                            options.naive_cam_tolerance,
+                        )
+                        .map_err(
+                            |_| "naiveCamTolerance is too small for the selected output units",
+                        )?
+                };
+                format!("G64 {} {}", format.word('P', p)?, format.word('Q', q)?)
+            }
+        };
         let mut post = Self {
             machine,
             options,
+            precision,
+            path_control,
+            effective_path_control: EffectivePathControl::Configured,
             decoder,
             lines: Vec::new(),
             position,
@@ -262,12 +347,14 @@ impl<'a> Post<'a> {
             motion_lines: Vec::new(),
             operation_lines: BTreeMap::new(),
             tool_changes: Vec::new(),
+            tool_assignments: Vec::new(),
             rigid_taps: 0,
             floating_taps: 0,
         };
         post.check_clearance(position)?;
         if let Some(number) = options.program_number {
-            post.comment(&format!("Program {number}"));
+            // LinuxCNC O words are flow-control syntax. Keep the program ID inert.
+            post.inert_comment(&format!("Program O{number}"));
         }
         if let Some(name) = &options.program_name {
             post.comment(&format!("Name {name}"));
@@ -281,16 +368,43 @@ impl<'a> Post<'a> {
         for note in &program.notes {
             post.comment(note);
         }
+        post.block(post.precision.unit_code());
         for block in [
-            "G21", "G90", "G91.1", "G17", "G94", "G97", "G40", "G49", "G80", "G92.1", "G61.1",
-            "M5", "M9",
+            "G90", "G91.1", "G17", "G94", "G97", "G40", "G49", "G80", "G92.1",
         ] {
             post.block(block);
         }
+        post.restore_path_control();
+        post.block("M5");
+        post.block("M9");
         if let Some(AirControl::DigitalOutput(pin)) = air_control {
             post.block(format!("M65 P{pin}"));
         }
         Ok(post)
+    }
+
+    fn restore_path_control(&mut self) {
+        self.block(
+            self.path_control_word(self.effective_path_control)
+                .to_owned(),
+        );
+    }
+
+    fn path_control_word(&self, mode: EffectivePathControl) -> &str {
+        match mode {
+            EffectivePathControl::Configured => &self.path_control,
+            EffectivePathControl::ExactStop => "G61.1",
+            EffectivePathControl::ExactPath => "G61",
+        }
+    }
+
+    fn set_path_control(&mut self, mode: EffectivePathControl) {
+        let emit =
+            self.path_control_word(self.effective_path_control) != self.path_control_word(mode);
+        self.effective_path_control = mode;
+        if emit {
+            self.restore_path_control();
+        }
     }
 
     fn check_clearance(&self, position: Vec3) -> Result<(), String> {
@@ -368,7 +482,19 @@ impl<'a> Post<'a> {
     }
 
     fn words(&self, addresses: &str, values: &[f64]) -> Result<Vec<String>, String> {
-        format_words(addresses, values, 1., self.machine.decimals)
+        addresses
+            .chars()
+            .zip(values)
+            .map(|(address, &value)| match address {
+                'F' => self.precision.feed_word(value),
+                'P' => NumberFormat {
+                    decimals: self.machine.decimals,
+                    unit: 1.,
+                }
+                .word(address, value),
+                _ => self.precision.coordinate.word(address, value),
+            })
+            .collect()
     }
 
     fn event(&mut self, event: &Event) -> Result<(), String> {
@@ -420,6 +546,27 @@ impl<'a> Post<'a> {
         Ok(())
     }
 
+    /// The operation planner wraps each path in shutdown and startup events.
+    /// Keep the tool running only across an uninterrupted, stationary handoff.
+    fn continues_same_tool<'e>(&self, mut following: impl Iterator<Item = &'e Event>) -> bool {
+        let Some((tool, number, register)) = &self.active_tool else {
+            return false;
+        };
+        matches!(
+            (following.next(), following.next(), following.next()),
+            (
+                Some(Event::Spindle { rpm: 0., .. }),
+                Some(Event::WorkOffset { number: offset }),
+                Some(Event::ToolChange {
+                    tool: next_tool, number: next_number, length_register, position_after_mm,
+                }),
+            ) if WorkOffset::from_number(*offset) == self.source_offset
+                && next_tool == tool && next_number == number && length_register == register
+                && distance(self.position, *position_after_mm) <= self.machine.tolerance_mm
+        ) && matches!(following.next(), Some(Event::Spindle { rpm, .. }) if *rpm > 0.)
+            && matches!(following.next(), Some(Event::Coolant { .. }))
+    }
+
     fn tool_change(
         &mut self,
         tool: &str,
@@ -468,12 +615,21 @@ impl<'a> Post<'a> {
                 if !self.machine.tool_changes {
                     return Err("the machine profile disallows M6 tool changes".into());
                 }
+                let retract_line = if self.options.g28 {
+                    self.block("G91 G28 Z0");
+                    let line = self.lines.len();
+                    self.block("G90");
+                    Some(line)
+                } else {
+                    None
+                };
                 self.block(format!("T{number}"));
                 self.block("M6");
                 self.tool_changes.push(ToolChangeLine {
                     line: self.lines.len(),
                     before_motion: self.motion_lines.len(),
                     number,
+                    retract_line,
                 });
                 self.position = position;
             }
@@ -487,6 +643,12 @@ impl<'a> Post<'a> {
             }
         }
         self.block(format!("G43 H{length_register}"));
+        self.tool_assignments.push(crate::PostedToolAssignment {
+            number,
+            length_register,
+            before_motion: self.motion_lines.len(),
+            changes_tool: self.options.tool_change_policy == ToolChangePolicy::Machine,
+        });
         self.active_tool = Some(assignment);
         Ok(())
     }
@@ -496,24 +658,28 @@ impl<'a> Post<'a> {
             return Err("spindle speed must be finite and nonnegative".into());
         }
         if rpm == 0. {
-            self.block("M5");
-            self.spindle = None;
+            if self.spindle.take().is_some() {
+                self.block("M5");
+            }
             return Ok(());
         }
-        let limits = self.machine.min_spindle_rpm..=self.machine.max_spindle_rpm;
-        let word = self.words("S", &[rpm])?.join(" ");
+        let word = self.precision.spindle_word(rpm)?;
         let written = parse_word(&word)?;
-        if written <= 0. || !limits.contains(&rpm) || !limits.contains(&written) {
-            return Err(format!(
-                "spindle speed {rpm} RPM (posted {written} RPM) is outside machine limits"
-            ));
+        match self.spindle {
+            Some((_, previous, active_direction)) if active_direction == direction => {
+                if previous != written {
+                    self.block(word);
+                }
+            }
+            _ => {
+                let code = if direction == SpindleDirection::Cw {
+                    "M3"
+                } else {
+                    "M4"
+                };
+                self.block(format!("{code} {word}"));
+            }
         }
-        let code = if direction == SpindleDirection::Cw {
-            "M3"
-        } else {
-            "M4"
-        };
-        self.block(format!("{code} {word}"));
         self.spindle = Some((rpm, written, direction));
         Ok(())
     }
@@ -605,8 +771,11 @@ impl<'a> Post<'a> {
         let combined = self.checked_motion_bounds(motion, self.position, self.motion_bounds)?;
         let previous_blocks = self.readback_blocks;
         let previous_position = self.position;
-        match &motion.curve {
-            Curve::Line { start, end } => self.line(motion, *start, *end)?,
+        let stationary = match &motion.curve {
+            Curve::Line { start, end } => {
+                self.line(motion, *start, *end)?;
+                self.position == previous_position
+            }
             Curve::Arc {
                 plane, sweep_rad, ..
             }
@@ -628,18 +797,20 @@ impl<'a> Post<'a> {
                         .max_sweep_rad
                         .is_none_or(|max| sweep_rad.abs() <= max);
                 if !accepted || self.arc(motion, *plane, *sweep_rad, helix).is_err() {
-                    self.lowered(motion)?;
+                    let stationary = self.lowered(motion)?;
                     self.linearized_arcs += 1;
+                    stationary
+                } else {
+                    false
                 }
             }
-        }
+        };
         self.motion_bounds = Some(combined);
         let blocks = (self.readback_blocks - previous_blocks) as usize;
         self.motion_lines.push(MotionLines {
             first: self.lines.len() - blocks + 1,
             last: self.lines.len(),
-            stationary: matches!(motion.curve, Curve::Line { .. })
-                && self.position == previous_position,
+            stationary,
         });
         self.motions += 1;
         Ok(())
@@ -649,17 +820,21 @@ impl<'a> Post<'a> {
     fn decode(&self, block: &str, plane: Plane, feed: Option<f64>) -> Result<Curve, String> {
         let decoded = self
             .decoder
-            .decode(block, self.position, Some(1.), Some(plane))?
+            .decode(
+                block,
+                self.position,
+                Some(self.precision.coordinate.unit),
+                Some(plane),
+            )?
             .ok_or("motion block could not be decoded")?;
         if decoded.rapid != feed.is_none() {
             return Err("posted block changed rapid/feed semantics".into());
         }
-        let feed_tolerance = 0.5 * 10_f64.powi(-(self.machine.decimals as i32));
-        if let Some((actual, intended)) = decoded.feed.zip(feed)
-            && (actual > self.machine.max_feed_mm_min
-                || (actual - intended).abs() > feed_tolerance + f64::EPSILON * intended)
-        {
-            return Err("posted feed exceeds limits or output precision".into());
+        let expected = feed
+            .map(|planned| self.precision.feed_mm_min(planned, None))
+            .transpose()?;
+        if decoded.feed != expected {
+            return Err("posted feed differs from the rounded planned feed".into());
         }
         Ok(decoded.curve)
     }
@@ -722,8 +897,8 @@ impl<'a> Post<'a> {
         let (end, offsets) = circular_words(
             &motion.curve,
             self.position,
-            1.,
-            self.machine.decimals,
+            self.precision.coordinate.unit,
+            self.precision.coordinate.decimals,
             GEOMETRY_TOLERANCE,
             self.machine.tolerance_mm,
             RADIUS_TOLERANCE,
@@ -772,7 +947,7 @@ impl<'a> Post<'a> {
         Ok(())
     }
 
-    fn lowered(&mut self, motion: &Motion) -> Result<(), String> {
+    fn lowered(&mut self, motion: &Motion) -> Result<bool, String> {
         let prepared = motion.curve.prepare(GEOMETRY_TOLERANCE)?;
         let (center, sweep, plane) = arc_parameters(&motion.curve)?;
         let [u, v, _] = plane.axes();
@@ -791,11 +966,14 @@ impl<'a> Post<'a> {
         if count > 100_000. || rounding <= 0. || distance(start, self.position) > rounding {
             return Err("arc cannot be linearized within the post's geometric tolerance".into());
         }
+        let posted_start = self.position;
+        let mut stationary = true;
         for index in 1..=count as u32 {
             let end = prepared.position(f64::from(index) / count)?;
             self.write_line(end, motion.feed_mm_min, false, rounding)?;
+            stationary &= self.position == posted_start;
         }
-        Ok(())
+        Ok(stationary)
     }
 
     fn finish(mut self, program: &Program) -> Result<PostedProgram, String> {
@@ -815,6 +993,16 @@ impl<'a> Post<'a> {
         if self.options.tool_change_policy == ToolChangePolicy::Preloaded {
             warnings.push(
                 "Install the specified cutter and select its tool before running this program."
+                    .into(),
+            );
+        }
+        if self
+            .tool_changes
+            .iter()
+            .any(|change| change.retract_line.is_some())
+        {
+            warnings.push(
+                "Verify the stored LinuxCNC G28 Z position and clearance route before using the tool-change retract."
                     .into(),
             );
         }
@@ -858,6 +1046,7 @@ impl<'a> Post<'a> {
             motion_lines: self.motion_lines,
             operation_lines: self.operation_lines,
             tool_changes: self.tool_changes,
+            tool_assignments: self.tool_assignments,
         })
     }
 }
@@ -905,7 +1094,11 @@ fn check_arc(source: &Curve, decoded: &Curve, tolerance: f64) -> Result<(), Stri
     let vector_delta = ((start[u] - source_center[u]) - (posted_start[u] - posted_center[u]))
         .hypot((start[v] - source_center[v]) - (posted_start[v] - posted_center[v]));
     let posted_radius = radius(posted_start, posted_center);
-    let spiral = (posted_radius - radius(posted_end, posted_center)).abs();
+    let posted_end_radius = radius(posted_end, posted_center);
+    if posted_radius.min(posted_end_radius) < MIN_ARC_RADIUS_MM {
+        return Err("formatted IJK radius is below the LinuxCNC minimum".into());
+    }
+    let spiral = (posted_radius - posted_end_radius).abs();
     let sweep_delta = posted_radius * (sweep - posted_sweep).abs();
     // The centre shift cancels at the start. This bound covers every fraction
     // of the rotation as well as the radius mismatch permitted by LinuxCNC.

@@ -6,11 +6,12 @@ pub(crate) use comparisons::{ComparisonKey, Comparisons, NominalTimes};
 pub(crate) use progress::{Reporter, SearchProgress};
 
 use std::{
-    collections::{HashMap, VecDeque},
-    fs, io,
-    path::PathBuf,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::http::StatusCode;
@@ -21,16 +22,32 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, broadcast, oneshot};
 use uuid::Uuid;
 
-use crate::{ApiError, draft::Draft, output, presentation, write_atomic};
+use crate::{
+    ApiError, MAX_STEP_BYTES, check_filename,
+    draft::Draft,
+    output, part_cache,
+    plan_cache::{PlanCache, PlanKeys},
+    presentation, write_atomic,
+};
 
 const RETAINED_PARTS: usize = 8;
 const RETAINED_HISTORY: usize = 48;
 const RETAINED_EVENTS: usize = 32;
 const RETAINED_POSTS: usize = 8;
 
+pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
+    if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+        eprintln!(
+            "chipwise-cam server timing: revision {rev} {stage} {:.3} ms",
+            started.elapsed().as_secs_f64() * 1000.
+        );
+    }
+}
+
 pub(crate) struct App {
     pub comparisons: Comparisons,
     workspace: Option<PathBuf>,
+    plan_cache: Option<PlanCache>,
     jobs: Mutex<HashMap<String, Arc<Session>>>,
     parts: Mutex<VecDeque<(String, Analyzed)>>,
     planners: Arc<Semaphore>,
@@ -46,6 +63,7 @@ impl App {
             })
             .transpose()?;
         Ok(Arc::new(Self {
+            plan_cache: workspace.as_deref().map(PlanCache::new),
             workspace,
             comparisons: Comparisons::default(),
             jobs: Mutex::default(),
@@ -76,14 +94,45 @@ impl App {
         bytes: Vec<u8>,
     ) -> Result<Arc<Session>, ApiError> {
         let sha = format!("{:x}", Sha256::digest(&bytes));
-        let id = Uuid::new_v4().to_string();
-        let draft = Draft::new(filename, &sha);
-        if let Some(workspace) = &self.workspace {
-            let step = workspace.join(format!("{sha}.step"));
-            if !step.exists() {
-                write_atomic(&step, &bytes).map_err(ApiError::internal)?;
-            }
+        self.store_step(&sha, &bytes)?;
+        self.create_session(Draft::new(filename, &sha), bytes)
+    }
+
+    pub fn reopen(
+        self: &Arc<Self>,
+        mut draft: Draft,
+        upload: Option<Vec<u8>>,
+    ) -> Result<Arc<Session>, ApiError> {
+        let step = &mut draft.engine.step;
+        check_filename(&step.filename).map_err(ApiError::invalid)?;
+        if !valid_sha(&step.sha256) {
+            return Err(ApiError::invalid("Expected the saved STEP SHA-256"));
         }
+        step.sha256.make_ascii_lowercase();
+        let bytes = if let Some(bytes) = upload {
+            if format!("{:x}", Sha256::digest(&bytes)) != step.sha256 {
+                return Err(step_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "The selected STEP does not match the saved job",
+                    &step.filename,
+                    &step.sha256,
+                ));
+            }
+            self.store_step(&step.sha256, &bytes)?;
+            bytes
+        } else {
+            self.workspace_step(&step.filename, &step.sha256)?
+        };
+        self.create_session(draft, bytes)
+    }
+
+    fn create_session(
+        self: &Arc<Self>,
+        draft: Draft,
+        bytes: Vec<u8>,
+    ) -> Result<Arc<Session>, ApiError> {
+        let id = Uuid::new_v4().to_string();
+        let sha = draft.engine.step.sha256.clone();
         self.persist(&id, 1, &draft)?;
         let job = Arc::new(Session::new(
             id.clone(),
@@ -97,6 +146,44 @@ impl App {
             .insert(id, job.clone());
         self.start_plan(&job, 1, Some((sha, bytes)));
         Ok(job)
+    }
+
+    fn store_step(&self, sha: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        if let Some(workspace) = &self.workspace {
+            let step = workspace.join(format!("{sha}.step"));
+            if !read_step(&step).is_ok_and(|prior| prior.as_deref() == Some(bytes)) {
+                write_atomic(&step, bytes).map_err(ApiError::internal)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn workspace_step(&self, filename: &str, sha: &str) -> Result<Vec<u8>, ApiError> {
+        let missing = || {
+            step_error(
+                StatusCode::NOT_FOUND,
+                "The workspace needs the STEP for this saved job",
+                filename,
+                sha,
+            )
+        };
+        let workspace = self.workspace.as_ref().ok_or_else(missing)?;
+        let indexed = workspace.join(format!("{sha}.step"));
+        let read_matching = |path: &Path| {
+            read_step(path)
+                .map(|bytes| bytes.filter(|bytes| format!("{:x}", Sha256::digest(bytes)) == sha))
+                .map_err(ApiError::internal)
+        };
+        if let Some(bytes) = read_matching(&indexed)? {
+            return Ok(bytes);
+        }
+        if check_filename(filename).is_ok()
+            && let Some(bytes) = read_matching(&workspace.join(filename))?
+        {
+            write_atomic(&indexed, &bytes).map_err(ApiError::internal)?;
+            return Ok(bytes);
+        }
+        Err(missing())
     }
 
     pub fn find(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, ApiError> {
@@ -117,16 +204,12 @@ impl App {
             }
         })?;
         let persisted: Saved = serde_json::from_slice(&persisted).map_err(ApiError::internal)?;
-        let sha = persisted.draft.engine.step.sha256.clone();
-        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let step = &persisted.draft.engine.step;
+        if !valid_sha(&step.sha256) {
             return Err(ApiError::internal("Invalid saved STEP fingerprint"));
         }
-        let bytes = fs::read(workspace.join(format!("{sha}.step"))).map_err(ApiError::internal)?;
-        if format!("{:x}", Sha256::digest(&bytes)) != sha {
-            return Err(ApiError::internal(
-                "Saved STEP differs from its fingerprint",
-            ));
-        }
+        let sha = step.sha256.clone();
+        let bytes = self.workspace_step(&step.filename, &sha)?;
         let job = Arc::new(Session::new(
             id.into(),
             persisted.rev,
@@ -147,22 +230,41 @@ impl App {
         Ok(())
     }
 
-    fn part(&self, sha: &str, bytes: &[u8]) -> Result<Analyzed, String> {
+    fn part(&self, rev: u64, sha: &str, bytes: &[u8]) -> Result<Analyzed, String> {
+        let started = Instant::now();
         let mut parts = self.parts.lock().map_err(|err| err.to_string())?;
         if let Some(index) = parts.iter().position(|entry| entry.0 == sha) {
             let entry = parts.remove(index).expect("cache index under lock");
             let part = entry.1.clone();
             parts.push_front(entry);
+            log_timing(rev, "STEP memory hit", started);
             return Ok(part);
         }
         // All misses run under the planning permit, so two imports never analyze the same STEP.
-        let part = Analyzed {
-            part: Arc::new(analyse_step(bytes)?),
-            engine: Arc::default(),
+        let workspace = self.workspace.as_deref();
+        let part = if let Some(part) = workspace.and_then(|dir| part_cache::load(dir, sha)) {
+            log_timing(rev, "STEP disk hit", started);
+            part
+        } else {
+            let part = analyse_step(bytes)?;
+            log_timing(rev, "STEP analysis and mesh", started);
+            if let Some(dir) = workspace {
+                let started = Instant::now();
+                if let Err(error) = part_cache::save(dir, &part) {
+                    eprintln!("chipwise-cam: could not cache STEP analysis: {error}");
+                }
+                log_timing(rev, "STEP disk store", started);
+            }
+            part
         };
-        parts.push_front((sha.into(), part.clone()));
+        let analyzed = Analyzed {
+            part: Arc::new(part),
+            engine: Arc::default(),
+            import_plan: Arc::default(),
+        };
+        parts.push_front((sha.into(), analyzed.clone()));
         parts.truncate(RETAINED_PARTS);
-        Ok(part)
+        Ok(analyzed)
     }
 
     pub fn start_plan(
@@ -170,11 +272,13 @@ impl App {
         job: &Arc<Session>,
         rev: u64,
         upload: Option<(String, Vec<u8>)>,
-    ) -> oneshot::Receiver<()> {
+    ) -> oneshot::Receiver<Option<Value>> {
         let (done, result) = oneshot::channel();
         let app = self.clone();
         let job = job.clone();
+        let queued_at = Instant::now();
         tokio::spawn(async move {
+            let editing = upload.is_none();
             let worker = job.clone();
             let work_app = app.clone();
             let permit = app
@@ -183,18 +287,20 @@ impl App {
                 .acquire_owned()
                 .await
                 .expect("planner open");
+            log_timing(rev, "planner queue", queued_at);
             let result = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 work_app.plan(&worker, rev, upload)
             })
             .await;
-            let error = result
+            let published = match result
                 .map_err(|error| error.to_string())
-                .and_then(|result| result);
-            if let Err(error) = error {
-                job.fail_plan(rev, &error);
-            }
-            let _ = done.send(());
+                .and_then(|result| result)
+            {
+                Ok(snapshot) => snapshot,
+                Err(error) => job.fail_plan(rev, &error, editing),
+            };
+            let _ = done.send(published);
             app.start_verification(&job, rev);
         });
         result
@@ -205,10 +311,11 @@ impl App {
         job: &Session,
         rev: u64,
         upload: Option<(String, Vec<u8>)>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Value>, String> {
+        let editing = upload.is_none();
         let mut state = job.lock().map_err(|error| error.message)?;
         if state.rev != rev {
-            return Ok(());
+            return Ok(None);
         }
         let draft = state.draft.clone();
         let mut analyzed = state.analyzed.clone();
@@ -221,13 +328,13 @@ impl App {
         drop(state);
 
         if let Some((sha, bytes)) = upload {
-            analyzed = Some(self.part(&sha, &bytes)?);
+            analyzed = Some(self.part(rev, &sha, &bytes)?);
         }
         let analyzed = analyzed.ok_or("STEP import did not finish")?;
         let part = &analyzed.part;
         let mut state = job.lock().map_err(|error| error.message)?;
         if state.rev != rev {
-            return Ok(());
+            return Ok(None);
         }
         state.part = Some(part.clone());
         state.analyzed = Some(analyzed.clone());
@@ -235,28 +342,111 @@ impl App {
         job.phase(&mut state, "planning", 0);
         drop(state);
 
+        let started = Instant::now();
         let input = draft.prepare(part)?;
         let key = serde_json::to_value(&input).map_err(|error| error.to_string())?;
-        let plan = if prior_input.as_ref() == Some(&key) && prior.is_some() {
-            prior.expect("cached input has a plan")
+        log_timing(rev, "prepare", started);
+        let started = Instant::now();
+        let prior = prior.filter(|_| prior_input.as_ref() == Some(&key));
+        let reused = prior.is_some();
+        // Every new job owns its own draft and reports. An identical import can
+        // share its immutable native plan without repeating floor rest planning.
+        let import_plan = if editing {
+            None
+        } else {
+            analyzed
+                .import_plan
+                .lock()
+                .map_err(|error| error.to_string())?
+                .as_ref()
+                .filter(|(input, _)| *input == key)
+                .map(|(_, plan)| Arc::clone(plan))
+        };
+        let reused_import = import_plan.is_some();
+        let cache_key = self
+            .plan_cache
+            .as_ref()
+            .map(|_| PlanCache::key(&part.sha256, &key));
+        let disk_hit = if reused || reused_import {
+            None
+        } else {
+            self.plan_cache
+                .as_ref()
+                .zip(cache_key.as_deref())
+                .and_then(|(cache, key)| cache.load(key))
+                .filter(|plan| plan.job.step.sha256 == part.sha256)
+                .map(Arc::new)
+        };
+        let reused_disk = disk_hit.is_some();
+        let plan = if let Some(plan) = prior.or(import_plan).or(disk_hit) {
+            plan
         } else {
             let mut engine = analyzed.engine.lock().map_err(|error| error.to_string())?;
             Arc::new(engine.plan_preview(part, input)?)
         };
+        log_timing(
+            rev,
+            if reused {
+                "reuse plan"
+            } else if reused_import {
+                "reuse import plan"
+            } else if reused_disk {
+                "plan disk hit"
+            } else {
+                "native plan"
+            },
+            started,
+        );
+        if !editing && !reused_import {
+            *analyzed
+                .import_plan
+                .lock()
+                .map_err(|error| error.to_string())? = Some((key.clone(), plan.clone()));
+        }
 
+        let started = Instant::now();
+        let motion_summary = (!reused).then(|| {
+            let profile = presentation::libraries()["machines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|item| item["id"] == plan.job.machine)
+                .unwrap_or(&Value::Null);
+            presentation::operation_motion_summary(&plan, profile)
+        });
+        log_timing(rev, "motion summary", started);
+
+        let started = Instant::now();
         let mut state = job.lock().map_err(|error| error.message)?;
         if state.rev != rev {
-            return Ok(());
+            return Ok(None);
         }
         state.draft.reconcile(&plan);
-        // Compare against the same prepared engine fields next time, excluding calculated
-        // values and treating the newly resolved automatic setups as the current inputs.
-        state.input = state
-            .draft
-            .prepare(part)
-            .ok()
-            .and_then(|input| serde_json::to_value(input).ok())
-            .or(Some(key));
+        if let Some(summary) = motion_summary {
+            state.motion_summary = summary;
+            // Compare against the same prepared engine fields next time, excluding calculated
+            // values and treating the newly resolved automatic setups as the current inputs.
+            state.input = state
+                .draft
+                .prepare(part)
+                .ok()
+                .and_then(|input| serde_json::to_value(input).ok())
+                .or(Some(key));
+            state.plan_revision = Some(rev);
+        }
+        if !reused {
+            state.plan_cache_keys = cache_key.filter(|_| !reused_disk).map(|input| {
+                let reconciled = state
+                    .input
+                    .as_ref()
+                    .map_or_else(|| input.clone(), |job| PlanCache::key(&part.sha256, job));
+                PlanKeys {
+                    input,
+                    reconciled,
+                    overwrite: !reused_import,
+                }
+            });
+        }
         state.plan = Some(plan);
         state.working = false;
         job.phase(&mut state, "planning", 100);
@@ -265,7 +455,13 @@ impl App {
             &mut state,
             json!({"type":"rev", "rev":rev, "state":"ready"}),
         );
-        Ok(())
+        log_timing(rev, "publish plan", started);
+        // The edit snapshot and ready event describe the same published plan.
+        // Capture it while holding the lock, before any verifier can start.
+        let started = Instant::now();
+        let snapshot = editing.then(|| state.snapshot(&job.id));
+        log_timing(rev, "edit snapshot", started);
+        Ok(snapshot)
     }
 
     pub fn start_verification(self: &Arc<Self>, job: &Arc<Session>, rev: u64) -> bool {
@@ -283,19 +479,48 @@ impl App {
         }
         state.verifying = true;
         state.verification = None;
-        job.phase(&mut state, "verifying", 0);
+        state.verification_pct = 0;
         job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":0}));
         let draft = state.draft.clone();
+        let cache = self.plan_cache.clone();
         drop(state);
 
         let permits = self.verifiers.clone();
+        let app = self.clone();
         let job = job.clone();
+        let queued_at = Instant::now();
         tokio::spawn(async move {
-            let mesh_url = format!("/api/jobs/{}/verify/stock?rev={rev}", job.id);
+            let mesh_url = job.deviation_url(rev);
             let permit = permits.acquire_owned().await.expect("verifier open");
+            log_timing(rev, "verification queue", queued_at);
+            let progress_job = job.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                output::verification(&part, &plan, &draft, rev, &mesh_url)
+                // A newer edit can supersede a revision while this task waits.
+                // Skip its stock comparison and reference post entirely.
+                let cache_write = {
+                    let mut state = progress_job.lock().ok()?;
+                    if state.rev != rev || !state.verifying {
+                        return None;
+                    }
+                    cache.zip(state.plan_cache_keys.take())
+                };
+                let started = Instant::now();
+                let progress = |pct| progress_job.verify_progress(rev, pct);
+                progress(5);
+                let result = output::verification(&part, &plan, &draft, rev, &mesh_url, progress);
+                log_timing(rev, "verification", started);
+                if let Some((cache, keys)) = cache_write {
+                    let started = Instant::now();
+                    match cache.store(keys, &plan) {
+                        Ok(true) => log_timing(rev, "plan disk store", started),
+                        Ok(false) => {}
+                        Err(error) => {
+                            eprintln!("chipwise-cam: could not cache checked plan: {error}")
+                        }
+                    }
+                }
+                Some(result)
             })
             .await;
             let Ok(mut state) = job.lock() else {
@@ -306,16 +531,38 @@ impl App {
             }
             state.verifying = false;
             match result {
-                Ok(mut verification) => {
-                    state.apply_acceptances(&mut verification);
-                    state.verification = Some(verification);
+                Ok(Some(mut verification)) => {
+                    let persisted = if let Some(reviews) = state.retain_stock_reviews(&verification)
+                    {
+                        let previous = std::mem::replace(&mut state.draft.stock_reviews, reviews);
+                        app.persist(&job.id, rev, &state.draft).inspect_err(|_| {
+                            state.draft.stock_reviews = previous;
+                        })
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(error) = persisted {
+                        state.error =
+                            Some(format!("Could not save stock reviews: {}", error.message));
+                    } else {
+                        state.apply_acceptances(&mut verification);
+                        state.verification = Some(verification);
+                        state.verification_pct = 100;
+                    }
                 }
+                Ok(None) => return,
                 Err(error) => {
                     state.error = Some(format!("Verification did not finish: {error}"));
                 }
             }
-            job.phase(&mut state, "verifying", 100);
-            job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":100}));
+            if state.verification.is_some() {
+                job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":100}));
+            } else if let Some(message) = state.error.clone() {
+                job.event(
+                    &mut state,
+                    json!({"type":"rev", "rev":rev, "state":"error", "message":message}),
+                );
+            }
         });
         true
     }
@@ -325,6 +572,38 @@ impl App {
 struct Analyzed {
     part: Arc<Part>,
     engine: Arc<Mutex<Planner>>,
+    import_plan: Arc<Mutex<Option<(Value, Arc<Planned>)>>>,
+}
+
+fn valid_sha(sha: &str) -> bool {
+    sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn read_step(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let read = || {
+        let meta = fs::metadata(path)?;
+        if !meta.is_file() || meta.len() > MAX_STEP_BYTES as u64 {
+            return Ok(None);
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        fs::File::open(path)?
+            .take(MAX_STEP_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok((bytes.len() <= MAX_STEP_BYTES).then_some(bytes))
+    };
+    read().or_else(|error: io::Error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn step_error(status: StatusCode, message: &str, name: &str, sha: &str) -> ApiError {
+    let mut error = ApiError::new(status, message);
+    error.details = Some(json!({"file": {"name":name, "sha256":sha}}));
+    error
 }
 
 #[derive(Deserialize)]
@@ -353,10 +632,14 @@ pub(crate) struct JobState {
     pub part: Option<Arc<Part>>,
     analyzed: Option<Analyzed>,
     pub plan: Option<Arc<Planned>>,
+    plan_revision: Option<u64>,
+    motion_summary: HashMap<String, presentation::OperationMotionSummary>,
     input: Option<Value>,
+    plan_cache_keys: Option<PlanKeys>,
     pub working: bool,
     pub error: Option<String>,
     pub verification: Option<Value>,
+    pub verification_pct: u8,
     verifying: bool,
     pub undo: VecDeque<(String, Draft)>,
     pub redo: VecDeque<(String, Draft)>,
@@ -367,16 +650,26 @@ pub(crate) struct JobState {
 
 impl JobState {
     pub fn snapshot(&self, id: &str) -> Value {
-        presentation::snapshot(
+        let mut snapshot = presentation::snapshot(
             id,
             self.rev,
             &self.draft,
             self.part.as_deref(),
             self.current_plan(),
+            &self.motion_summary,
             self.verification.as_ref(),
             self.working,
             self.error.as_deref(),
-        )
+        );
+        snapshot["verification"] =
+            json!({"pct":self.verification_pct, "current":self.verification.is_some()});
+        snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
+        snapshot["planning"] = json!(self.working);
+        snapshot["history"] = json!({
+            "undo":self.undo.back().map(|(label, _)| label),
+            "redo":self.redo.back().map(|(label, _)| label),
+        });
+        snapshot
     }
 
     pub fn comparison_planner(&self) -> Result<Arc<Mutex<Planner>>, ApiError> {
@@ -430,11 +723,10 @@ impl JobState {
             .find_map(|(id, result)| (id == key).then_some(result))
     }
 
-    pub fn latest_post(&self) -> Option<&output::Posted> {
+    pub fn latest_post(&self) -> Option<&Arc<output::Posted>> {
         self.latest_post
             .as_deref()
             .and_then(|key| self.saved_post(key))
-            .map(Arc::as_ref)
     }
 
     pub fn save_post(&mut self, key: String, posted: output::Posted) {
@@ -451,28 +743,93 @@ impl JobState {
             .into_iter()
             .flatten()
         {
-            // Acceptance is scoped to the full finding text and location. Reusing an integer
-            // display ID after a new finding arrives cannot acknowledge a different problem.
-            if output::can_accept(problem) && self.draft.accepted.contains(&problem_key(problem)) {
+            if !output::can_accept(problem) {
+                continue;
+            }
+            let reviews = problem["setup"]
+                .as_str()
+                .and_then(|setup| self.draft.stock_reviews.get(setup));
+            if output::region_review_key(problem)
+                .is_some_and(|key| reviews.is_some_and(|known| known.contains(&key)))
+            {
+                problem["accepted"] = json!(true);
+            } else if let Some(review) = output::stock_review(problem) {
+                if reviews.is_some_and(|known| known.contains(review))
+                    || self.draft.accepted.contains(&format!("stock:{review}"))
+                {
+                    problem["accepted"] = json!(true);
+                } else if reviews
+                    .is_some_and(|known| known.iter().any(|key| !key.starts_with("region:")))
+                {
+                    problem["stockReviewChanged"] = json!(true);
+                }
+            } else if self.draft.accepted.contains(&problem_key(problem))
+                || self.draft.accepted.contains(&legacy_note_key(problem))
+            {
                 problem["accepted"] = json!(true);
             }
         }
     }
+
+    fn retain_stock_reviews(
+        &self,
+        verification: &Value,
+    ) -> Option<BTreeMap<String, BTreeSet<String>>> {
+        let mut current: HashMap<_, HashSet<_>> = verification["comparedStockSetups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|setup| self.draft.stock_reviews.contains_key(*setup))
+            .map(|setup| (setup, HashSet::new()))
+            .collect();
+        if current.is_empty() {
+            return None;
+        }
+        for finding in verification["problems"].as_array().into_iter().flatten() {
+            if let (Some(setup), Some(fingerprint)) = (
+                finding["setup"].as_str(),
+                finding["regionFingerprint"].as_str(),
+            ) && let Some(fingerprints) = current.get_mut(setup)
+            {
+                fingerprints.insert(fingerprint);
+            }
+        }
+        let mut retained = self.draft.stock_reviews.clone();
+        retained.retain(|setup, reviews| {
+            if let Some(fingerprints) = current.get(setup.as_str()) {
+                reviews.retain(|key| {
+                    key.strip_prefix("region:")
+                        .is_none_or(|fingerprint| fingerprints.contains(fingerprint))
+                });
+            }
+            !reviews.is_empty()
+        });
+        (retained != self.draft.stock_reviews).then_some(retained)
+    }
 }
 
 pub(crate) fn problem_key(problem: &Value) -> String {
-    if let Some(review) = output::stock_review(problem) {
-        return format!("stock:{review}");
-    }
+    // The native region identity is independent of presentation labels.
+    problem["noteReview"].as_str().map_or_else(
+        || legacy_note_key(problem),
+        |review| format!("note:{review}"),
+    )
+}
+
+fn legacy_note_key(problem: &Value) -> String {
     let mut value = problem.clone();
     if let Some(fields) = value.as_object_mut() {
         // Keep locators and clearer contact labels out of the persisted identity.
         // Remove these first so the original note encoding remains compatible.
         for field in [
+            "noteReview",
             "nearestFeature",
             "nearestOp",
             "contactBody",
             "contactStatus",
+            "regionFingerprint",
+            "regionDescription",
         ] {
             fields.shift_remove(field);
         }
@@ -504,9 +861,13 @@ impl Session {
                 part: None,
                 analyzed: None,
                 plan: None,
+                plan_revision: None,
+                motion_summary: HashMap::new(),
                 input: None,
+                plan_cache_keys: None,
                 error: None,
                 verification: None,
+                verification_pct: 0,
                 undo: VecDeque::new(),
                 redo: VecDeque::new(),
                 posts: VecDeque::new(),
@@ -528,12 +889,13 @@ impl Session {
         state.verifying = false;
         state.error = None;
         state.verification = None;
+        state.verification_pct = 0;
         state.latest_post = None;
         state.events.clear();
         self.event(state, json!({"type":"rev", "rev":rev, "state":"planning"}));
     }
 
-    fn fail_plan(&self, rev: u64, reason: &str) {
+    fn fail_plan(&self, rev: u64, reason: &str, editing: bool) -> Option<Value> {
         if let Ok(mut state) = self.lock()
             && state.rev == rev
         {
@@ -546,7 +908,9 @@ impl Session {
                 &mut state,
                 json!({"type":"rev","rev":rev,"state":"error","message":reason}),
             );
+            return editing.then(|| state.snapshot(&self.id));
         }
+        None
     }
 
     pub fn event(&self, state: &mut JobState, event: Value) {
@@ -562,6 +926,21 @@ impl Session {
             state,
             json!({"type":"phase", "rev":state.rev, "phase":phase, "pct":pct}),
         );
+    }
+
+    pub fn deviation_url(&self, rev: u64) -> String {
+        format!("/api/jobs/{}/verify/stock?rev={rev}", self.id)
+    }
+
+    fn verify_progress(&self, rev: u64, pct: u8) {
+        if let Ok(mut state) = self.lock()
+            && state.rev == rev
+            && state.verifying
+            && pct > state.verification_pct
+        {
+            state.verification_pct = pct;
+            self.event(&mut state, json!({"type":"verify", "rev":rev, "pct":pct}));
+        }
     }
 
     pub fn subscribe(&self) -> Result<(VecDeque<Value>, broadcast::Receiver<Value>), ApiError> {
@@ -590,5 +969,10 @@ mod tests {
         after["nearestOp"] = json!({"id":"top-roughing","name":"Roughing"});
         after["accepted"] = json!(false);
         assert_eq!(problem_key(&before), problem_key(&after));
+        after["noteReview"] = json!("native-region");
+        assert_eq!(problem_key(&before), legacy_note_key(&after));
+        let key = problem_key(&after);
+        after["text"] = json!("Updated feature label");
+        assert_eq!(key, problem_key(&after));
     }
 }

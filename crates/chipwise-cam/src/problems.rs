@@ -9,6 +9,12 @@ fn display_mm(value: f64) -> f64 {
 /// Camlib diagnostics can contain raw coordinates and distances. Format
 /// standalone decimal tokens without changing operation IDs or prose.
 pub(crate) fn detail(message: &str) -> String {
+    if message.contains("no source-admitted entry/route") {
+        return "The cutter has no clear ramp and approach to this pocket at the planned depth. Use a smaller cutter or ramp radius, clear a starting pocket first, or change the entry strategy.".into();
+    }
+    if message.contains("unsupported non-heightfield removal/reach") {
+        return "The cutting edge is too short for the stock still above the tool tip on this move. Use a longer flute length with holder clearance, or clear the upper material first.".into();
+    }
     let mut output = String::with_capacity(message.len());
     let mut start = 0;
     for (end, separator) in message.char_indices().chain([(message.len(), '\0')]) {
@@ -37,6 +43,25 @@ pub(crate) fn detail(message: &str) -> String {
         start = end + separator.len_utf8();
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detail;
+
+    #[test]
+    fn entry_and_stock_reach_diagnostics_explain_what_to_change() {
+        let entry = detail(
+            "no source-admitted entry/route for component 1; choose a smaller radius or another entry strategy",
+        );
+        assert!(entry.contains("no clear ramp and approach to this pocket"));
+        assert!(entry.contains("clear a starting pocket first"));
+        let reach = detail(
+            "cutting length cannot span committed stock upper bound at lowest tip; unsupported non-heightfield removal/reach",
+        );
+        assert!(reach.contains("stock still above the tool tip"));
+        assert!(reach.contains("longer flute length with holder clearance"));
+    }
 }
 
 pub(crate) fn problem(
@@ -101,10 +126,31 @@ pub fn stock_review(problem: &Value) -> Option<&str> {
     }
 }
 
+/// Describe the bounds of a verified residual stock region in work coordinates.
+pub fn stock_region_message(
+    description: &str,
+    feature: Option<&str>,
+    [x, y, z]: [f64; 3],
+    [width, length, _]: [f64; 3],
+    depth: f64,
+) -> String {
+    let description = description.trim_end_matches('.');
+    let location = feature.map_or_else(
+        || "Region centred".into(),
+        |name| format!("Region near {name} centred"),
+    );
+    let [x, y, z, width, length, depth] = [x, y, z, width, length, depth].map(display_mm);
+    format!(
+        "{description}. {location} at X {x}, Y {y}, Z {z} mm, about {width} by {length} mm with up to {depth} mm of confirmed excess."
+    )
+}
+
 /// Notes and confirmed leftover warnings can be acknowledged by the operator.
 pub fn can_accept(problem: &Value) -> bool {
     problem["severity"] == "note"
-        || problem["severity"] == "warning" && stock_review(problem).is_some()
+        || problem["severity"] == "warning"
+            && problem["kind"] == "left"
+            && (problem["blocksPost"] != true || stock_review(problem).is_some())
 }
 
 pub(crate) fn acceptance_key(problem: &Value, id: &str) -> String {

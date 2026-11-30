@@ -16,13 +16,23 @@ pub(crate) fn clip_fixture_paths(
     depth: f64,
     radius: f64,
 ) -> Result<(Vec<TracePath>, bool), String> {
+    let (paths, clipped) = clip_fixture_paths_with_indices(paths, built, depth, radius)?;
+    Ok((paths, !clipped.is_empty()))
+}
+
+pub(crate) fn clip_fixture_paths_with_indices(
+    paths: Vec<TracePath>,
+    built: &Value,
+    depth: f64,
+    radius: f64,
+) -> Result<(Vec<TracePath>, Vec<usize>), String> {
     let Some(raw) = built.get("limits").filter(|value| !value.is_null()) else {
-        return Ok((paths, false));
+        return Ok((paths, Vec::new()));
     };
     let limits: Limits = serde_json::from_value(raw.clone())
         .map_err(|error| format!("invalid trace limits: {error}"))?;
     if !limits.avoid.iter().any(|area| area.top_z_mm > depth) {
-        return Ok((paths, false));
+        return Ok((paths, Vec::new()));
     }
     let options = ConstructionOptions {
         tolerance_mm: number(built, "tolerance_mm")?,
@@ -38,9 +48,9 @@ pub(crate) fn clip_fixture_paths(
     // independent path proof room to check every newly placed entry and exit.
     let clearance = radius + options.tolerance_mm.max(REGION_CLEARANCE) + options.tolerance_mm;
     let mut work = 0;
-    let mut restricted = false;
+    let mut restricted = Vec::new();
     let mut clipped = Vec::new();
-    for path in paths {
+    for (index, path) in paths.into_iter().enumerate() {
         let mut current: Option<TracePath> = None;
         let mut at = path.start_mm;
         for segment in path.segments {
@@ -48,7 +58,9 @@ pub(crate) fn clip_fixture_paths(
             let end = xy(curve.end());
             let curve = curve.prepare(options.tolerance_mm)?;
             let spans = allowed_spans(&curve, &areas, clearance, &mut work)?;
-            restricted |= spans.as_slice() != [[0., 1.]];
+            if spans.as_slice() != [[0., 1.]] && restricted.last() != Some(&index) {
+                restricted.push(index);
+            }
             let mut reaches_end = false;
             for [start, finish] in spans {
                 if curve.length_mm() * (finish - start) <= 16. * options.tolerance_mm {
