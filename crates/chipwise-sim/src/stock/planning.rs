@@ -3,6 +3,10 @@ use super::*;
 use crate::tool::Component;
 use std::sync::Arc;
 
+// Planning has no dense part-classification lattice. Bound its three ray
+// grids instead, including a thin blank that would pass a voxel-only limit.
+const MAX_PLANNING_RAYS: usize = 2_000_000;
+
 mod engagement;
 pub use engagement::EngagementReplay;
 
@@ -91,7 +95,13 @@ pub fn sweep(
     let spacing = settings
         .spacing
         .unwrap_or_else(|| 0.2f64.max(longest / 256.0));
-    let grid = Grid::new(min, max, spacing)?;
+    let grid = Grid::with_pitch(min, max, spacing)?;
+    let [nx, ny, nz] = grid.dims;
+    if nx * ny + ny * nz + nz * nx > MAX_PLANNING_RAYS {
+        return Err(format!(
+            "Stock at {spacing:.6} mm pitch exceeds the planning budget of {MAX_PLANNING_RAYS} dexel rays"
+        ));
+    }
     if !settings.finish_tolerance.is_finite() || settings.finish_tolerance < 0.0 {
         return Err("Finish tolerance must be finite and nonnegative".into());
     }

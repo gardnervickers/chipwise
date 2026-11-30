@@ -14,10 +14,12 @@ use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 pub mod environment;
 mod facing;
 mod next_surface;
+pub(crate) mod stock;
 
 use environment::{
     ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
 };
+use stock::JobStock;
 
 /// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
@@ -211,6 +213,7 @@ pub(crate) fn run(
     operation: &Operation,
     geometry: &Value,
     inputs: JobInputs<'_>,
+    stock: &mut JobStock,
 ) -> Result<PlannedOperation, NextPlanError> {
     let JobInputs {
         part,
@@ -275,18 +278,21 @@ pub(crate) fn run(
         machine,
         machine_definition,
     };
-    planner.plan(input, &|op, link_options| {
-        let invalid = |message| input_error(operation, message);
+    let invalid = |message| input_error(operation, message);
+    let chain_environment = || {
+        chain_geometry
+            .get_or_init(|| Ok((ProgramGeometry::new(part, job)?, import_library(library)?)))
+            .as_ref()
+            .map_err(|message| invalid(message.clone()))
+    };
+    let result = planner.plan(input, &|op, link_options| {
         if op.op.0 != operation.id {
             return Err(invalid(format!(
                 "Pipeline input belongs to operation {}",
                 op.op.0
             )));
         }
-        let (env, library) = chain_geometry
-            .get_or_init(|| Ok((ProgramGeometry::new(part, job)?, import_library(library)?)))
-            .as_ref()
-            .map_err(|message| invalid(message.clone()))?;
+        let (env, library) = chain_environment()?;
         let tool = tool_definition(library, operation, &op.tool.0).map_err(invalid)?;
         let assembly = assembly(library, &tool).map_err(invalid)?;
         let mut setup = setup_mount(resolved_setup).map_err(invalid)?;
@@ -304,7 +310,7 @@ pub(crate) fn run(
                 machine: &env.machine,
                 setup: &setup,
                 tolerance: env.tolerance,
-                stock: &env.stock,
+                stock: stock.incoming(&env.stock),
                 link_options,
             },
         )?;
@@ -312,7 +318,25 @@ pub(crate) fn run(
             path: planned.path,
             allowance: op.allowance,
         })
-    })
+    })?;
+    let (env, library) = chain_environment()?;
+    let commit_error = |error| {
+        invalid(format!(
+            "Could not commit stock for this operation. {error}. Later operations use the last good stock."
+        ))
+    };
+    let tool = tool_definition(library, operation, &result.path.tool.0).map_err(commit_error)?;
+    let assembly = assembly(library, &tool).map_err(commit_error)?;
+    stock
+        .commit(
+            &env.stock,
+            stock_bounds,
+            &result.path,
+            assembly,
+            env.tolerance,
+        )
+        .map_err(commit_error)?;
+    Ok(result)
 }
 
 #[cfg(test)]

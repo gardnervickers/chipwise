@@ -129,11 +129,18 @@ pub struct Planned {
     pub export: ExportEligibility,
     pub readiness: Value,
     pub effective_post_options: PostOptions,
+    #[serde(skip)]
+    committed_stock: Option<chipwise_stockview::DexelStock>,
 }
 
 pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
 
 impl Planned {
+    /// In-memory stock after the last accepted canonical toolpath.
+    pub fn committed_stock(&self) -> Option<&chipwise_stockview::DexelStock> {
+        self.committed_stock.as_ref()
+    }
+
     pub fn has_toolpaths(&self) -> bool {
         self.programs
             .iter()
@@ -534,6 +541,7 @@ fn plan_inner(
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
     let chain_geometry = std::cell::OnceCell::new();
+    let mut job_stock = engine::stock::JobStock::default();
     for setup in geometry["setups"]
         .as_array_mut()
         .ok_or("invalid setup geometry")?
@@ -621,6 +629,7 @@ fn plan_inner(
                         setup,
                         chain_geometry: &chain_geometry,
                     },
+                    &mut job_stock,
                 ) {
                     Ok(result) => {
                         outcome["status"] = json!("planned");
@@ -734,6 +743,7 @@ fn plan_inner(
         warnings,
         export,
         effective_post_options,
+        committed_stock: job_stock.committed,
     })
 }
 

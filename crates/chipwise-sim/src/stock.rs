@@ -336,17 +336,25 @@ struct Grid {
 
 impl Grid {
     fn new(min: Point, max: Point, pitch: f64) -> Result<Self, String> {
+        let grid = Self::with_pitch(min, max, pitch)?;
+        if grid
+            .dims
+            .into_iter()
+            .try_fold(1usize, usize::checked_mul)
+            .is_none_or(|count| count > MAX_VOXELS)
+        {
+            return Err("Stock resolution exceeds the simulator grid budget".into());
+        }
+        Ok(grid)
+    }
+
+    fn with_pitch(min: Point, max: Point, pitch: f64) -> Result<Self, String> {
         if !pitch.is_finite() || pitch <= 0.0 {
             return Err("Stock spacing must be finite and positive".into());
         }
         let dims =
             std::array::from_fn(|i| (((max[i] - min[i]) / pitch - 1e-9).ceil() as usize).max(1));
-        if dims
-            .into_iter()
-            .try_fold(1usize, usize::checked_mul)
-            .is_none_or(|n| n > MAX_VOXELS)
-            || dims.iter().any(|&n| n > 2048)
-        {
+        if dims.iter().any(|&n| n > 2048) {
             return Err("Stock resolution exceeds the simulator grid budget".into());
         }
         let pitch = std::array::from_fn(|i| (max[i] - min[i]) / dims[i] as f64);
