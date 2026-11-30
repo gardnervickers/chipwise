@@ -328,6 +328,11 @@ dependencies = [
  "chipwise-geom",
  "chipwise-stockview",
  "chipwise-toolpath",
+ "flate2",
+ "proptest",
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

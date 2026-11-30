@@ -11,3 +11,10 @@ chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-stockview = { path = "../chipwise-stockview" }
+rayon.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+flate2 = "1"
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+serde_json.workspace = true
