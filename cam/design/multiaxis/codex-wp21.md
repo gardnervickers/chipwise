@@ -184,3 +184,104 @@ scripts/check.sh --fast` while iterating, with `CARGO_BUILD_JOBS=8` and
 Do not push. Finish by appending a `## Status` section to this brief: what
 passes, plan times, measured numbers against thresholds, mutations and where
 they failed, and any Upstream gaps.
+
+## Upstream gaps
+
+- **Selection.** WP-14d was absent from the starting `origin/main`. The app
+  adapter uses the resolved STEP target loops. The Selection adapter needs
+  target boundary chains and the containment side in setup chart coordinates,
+  with avoid regions available to the shared planner.
+- **Wear.** Chart passes cannot carry controller compensation intent, and the
+  TCP post and replay have no wear-offset handling. The smallest handoff is a
+  checked lead and motion interval with its `CompensationSide`, a wear-only
+  register assignment, and a `G40` exit that the post and decoder both honor.
+  Wear uses the nominal tool-centre geometry. The app refuses wear posting
+  with a typed diagnostic. The G41/G42 oracle is ignored pending this handoff.
+- **Exact rectangular tab edges.** Chart paths require positive chart travel
+  for a depth change. Rectangular tabs use a steep ramp whose horizontal run
+  is one eighth of the fitting share or less. An axial-only segment with a
+  constant chart coordinate would allow the exact step.
+- **Offset diagnostics.** `Contour::prepare` returns collapse and split
+  diagnostics alongside passes and checks the offset approximation against
+  the fitting budget. The shared `Pattern` interface returns passes alone.
+  A pattern result with notices and measured tolerance use would let the app
+  show the skipped-offset notes and the canonical report include the
+  construction bound.
+- **Links to recently cleared material.** The standard linker checks stay-down
+  moves against its current stock snapshot. It refreshes the snapshot after
+  a batch of pieces. An optional per-piece refresh or a swept-volume
+  certificate for the most recent cut would let it use newly cleared stock
+  within the same batch.
+- **Workbench and Lab.** Native settings accept contour side and finishing
+  count. Exposing both through browser edits requires the server parameter
+  mapping. The strategy-local coupon tests emit the tracked camcheck reports.
+  A Lab case provider that accepts strategy-supplied paths would let the Lab
+  discover these coupons without a harness dependency on the strategy.
+
+## Status
+
+The strategy and app adapter are on `wp21`. The app registers Contour under
+its existing native kind, `outside_profile`. The chart supplies the coordinates
+and metric. The axis policy, contact checks, linker and post use the shared
+pipeline. The library supports open and closed boundaries and position-based
+holding tabs. The app reads closed resolved STEP loops and derives the tool
+axis from the setup mount. The app regression exercised a bottom setup and
+checked the mounted tool axis on its cut moves.
+
+Five strategy unit tests passed. Eleven focused contour checks passed,
+including the fine planar wall reports. One wear-post check remains ignored.
+The compound pose preserved inverse-mapped cut coordinates within
+0.00000001 mm. Posted program bytes matched with one and four Rayon threads.
+All coupon references recorded zero collisions and rapids through stock.
+The strict gouge limit was 0.05 mm. The compound run measured 0.010716 mm and
+the other reference runs measured zero.
+
+| Coupon | Plan time | Posted replay evidence |
+| --- | ---: | --- |
+| Mixed exterior boss | 36.3 ms | Three levels at −0.3, −0.6 and −0.9 mm. Fast wall errors were 0.016027 mm straight, 0.020512 mm convex and 0.011877 mm concave against 0.17 mm. Fine errors were 0.005, 0.012096 and 0.009 mm against 0.12 mm. Floor error was zero and 21 arcs posted. |
+| Circular outside boss | 67.5 ms | Four arcs posted. Wall error was 0.020 mm against 0.17 mm. |
+| Circular inside pocket | 44.1 ms | Four arcs posted. Fine wall and floor errors were 0.008738 and 0.010714 mm against 0.12 mm. |
+| Holding tab | 35.1 ms | Height and width errors were 0.030 and 0.040 mm against 0.11 mm. |
+| Compound tilt | 74.6 ms | Rotating 25° about X and then 40° about Z gave at most 0.007665 mm scoped leftover against 0.17 mm. |
+| Cylinder seam, `xyza-table` | 1,097 ms | Compensated profile crossed the seam with the expected signed winding. Leftover was 0.033328 mm against 0.41 mm. |
+| Five-axis ring, `xyzac-table-table` | 41.3 ms | `TowardPoint` varied the tool axis. Leftover was 0.090 mm against 0.17 mm. |
+| Air lead | 19.6 ms | The selected arc lead began outside the blank. Axial approach ended in air. |
+
+| Mutation | Expected gate and observed failure |
+| --- | --- |
+| Wrong offset side | Posted gouge reached 0.445312 mm against the 0.05 mm strict limit. |
+| Missing cutter radius | Posted gouge reached 0.445312 mm against the same limit. |
+| Zero tab height | The missing tab left a 0.21 mm height error against the 0.11 mm limit. |
+| Last level skipped | The floor probe found 0.30 mm of leftover against the 0.11 mm limit. |
+| Flattened cut arcs | The post emitted zero cut arcs against the minimum of two. |
+| Lead starts in stock | The linker returned `NoAdmissibleEntry` at the mutated start, (−0.8, 0.0, 0.02) mm. |
+
+The ignored app sample test passed for the default-vise bracket, manifold and
+mold jobs in 20.24 s, including STEP import and posted replay. Each produced
+a setup sheet, reached its resolved floor in the canonical path and posted
+eight arcs from 32 canonical points. Posted simulation used 0.5 mm spacing and the job's 0.1 mm
+tolerance, giving a 1.1 mm wall and floor gate. All samples recorded zero
+gouge, collisions and rapids through stock.
+
+| Sample | Plan time | Wall error | Floor error | NC bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Bracket | 1,251.773 ms | 0.13444 mm | 0 mm | 1,013 |
+| Manifold | 998.367 ms | 0 mm | 0.20000 mm | 1,046 |
+| Mold | 1,305.270 ms | 0 mm | 0 mm | 996 |
+
+The bracket, mold and cylinder coupon exceeded the initial 1 s planning
+target on this run. Metrics are under `cam/acceptance/metrics/contour/`.
+The contour coupon snapshots use `.baseline.json` so the built-in acceptance
+diff leaves them with the strategy test harness. Set
+`CHIPWISE_CONTOUR_METRICS_DIR` to regenerate coupon reports.
+
+Run the app sample test with `CHIPWISE_CONTOUR_SAMPLE_OUT` to write workbench
+jobs. This run saved the three jobs under `/tmp/chipwise-wp21-samples`. Both
+the app CLI and the local Workbench API reopened each job with a generated
+contour. The focused server checks passed for registry membership, workbench
+output, empty-program views, CLI posting, setup sheets and workspace restart.
+
+The crate-layer and formatting checks passed. The project `--fast` run
+passed its Rust tests. After the baseline suffix change, the incremental
+fast run passed the built-in acceptance diff with zero failing changes and
+all 2,072 Python tests. The frozen feeds fixture check passed.
