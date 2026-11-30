@@ -632,6 +632,14 @@ pub fn jobs(
     plan: &Value,
     library_data: &Value,
 ) -> Result<(Vec<Job>, Vec<String>, HashMap<String, Value>), String> {
+    jobs_with_cut_observer(plan, library_data, None)
+}
+
+pub(crate) fn jobs_with_cut_observer(
+    plan: &Value,
+    library_data: &Value,
+    observer: Option<&mut cutting::CutObserver<'_>>,
+) -> Result<(Vec<Job>, Vec<String>, HashMap<String, Value>), String> {
     let shortest = library_data["shortest_stickout"] == true;
     let cap = library_data["max_stickout_mm"].as_f64();
     let has_override = library_data["overrides"].as_object().is_some_and(|changes| {
@@ -639,12 +647,12 @@ pub fn jobs(
     });
     let reach = if shortest || cap.is_some() || has_override {
         let mut probe = job_policy::ReachSelection::default();
-        build_jobs(plan, library_data, &HashMap::new(), Some(&mut probe))?;
+        build_jobs(plan, library_data, &HashMap::new(), Some(&mut probe), None)?;
         probe.resolve(shortest, cap)?
     } else {
         HashMap::new()
     };
-    build_jobs(plan, library_data, &reach, None)
+    build_jobs(plan, library_data, &reach, None, observer)
 }
 
 pub(crate) fn split_floor_regions(plan: &mut Value, data: &Value) -> Result<(), String> {
@@ -710,6 +718,7 @@ fn build_jobs(
     library_data: &Value,
     reach: &HashMap<String, job_policy::ReachChoice>,
     mut probe: Option<&mut job_policy::ReachSelection>,
+    mut observer: Option<&mut cutting::CutObserver<'_>>,
 ) -> Result<(Vec<Job>, Vec<String>, HashMap<String, Value>), String> {
     if plan["format"] != PLAN_FORMAT {
         return Err("not a step2cam plan".into());
@@ -2121,7 +2130,8 @@ fn build_jobs(
                     }
                 }
                 job_policy::machine_limits(&built, &mut details, &machine_profile)?;
-                let (readouts, exceeds_load) = result.readouts(&built, wanted, &machine_profile);
+                let (readouts, exceeds_load, readout_parameters) =
+                    result.readouts(&built, wanted, &machine_profile);
                 for (metric, field) in [
                     ("powerKw", "power_kw"),
                     ("mrr", "mrr_cm3_min"),
@@ -2206,6 +2216,17 @@ fn build_jobs(
                     {
                         chamfer_allowances.insert(op_id.clone(), allowance);
                     }
+                }
+                if let Some(observe) = observer.as_deref_mut() {
+                    observe(cutting::CutCalculation {
+                        operation: &engagement,
+                        tool: spec,
+                        material,
+                        machine: &machine_profile,
+                        coolant,
+                        values: &result.values,
+                        effective: readout_parameters.map(|inputs| (inputs, &details["readouts"])),
+                    });
                 }
                 Ok(Some((built, spec)))
             })();
