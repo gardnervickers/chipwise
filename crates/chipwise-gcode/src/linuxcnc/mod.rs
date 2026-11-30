@@ -16,6 +16,20 @@ use std::collections::BTreeMap;
 const MAX_EXPANDED_SUB_BLOCKS: usize = 100_000;
 const MILLIMETERS_PER_INCH: f64 = 25.4;
 
+/// Validate a rounded mm IJK arc with the same radius and sweep rules as readback.
+pub fn ijk_arc_sweep(
+    start: Xyz,
+    end: Xyz,
+    center: Xyz,
+    plane: Plane,
+    clockwise: bool,
+    turns: u32,
+) -> Option<f64> {
+    let arc = ArcPath::new(start, end, center, plane, clockwise, turns)?;
+    arc.validate_center(false).ok()?;
+    Some(arc.sweep)
+}
+
 /// Physical source lines, accepting LF, CR, and CRLF endings.
 pub fn source_lines(source: &str) -> impl Iterator<Item = &str> {
     let mut previous_cr = false;
@@ -208,6 +222,7 @@ impl<'a> Interpreter<'a> {
                 self.machine.block_delete,
                 self.machine.rotary_axes().map(|axis| axis.is_some()),
                 self.machine.tcp.as_ref(),
+                self.machine.tcp_m,
             )
             .map_err(|err| (line, err))?;
             i += 1;
@@ -426,6 +441,18 @@ impl<'a> Interpreter<'a> {
         if let Some(code) = block.g(TOOL_LENGTH) {
             self.set_tool_length(block, code, line)?;
         }
+        if let Some(code) = block.m(TCP_SWITCH) {
+            let mode = self.tcp_m_mode(code);
+            let work = self.reframed_position(mode)?;
+            self.interpolation = mode;
+            self.vector_tcp = false;
+            if let Some(work) = work {
+                self.xyz = self.machine_point(work)?;
+            }
+            self.report
+                .events
+                .push(self.event(EventKind::TcpModeChange, line, format!("M{code}")));
+        }
         if let Some(code) = block.g(WORK_OFFSET) {
             self.set_work_offset(offset_code(code), line);
         }
@@ -525,12 +552,25 @@ impl<'a> Interpreter<'a> {
             ));
         }
         let length_code = block.g(TOOL_LENGTH);
+        let m_switch = block.m(TCP_SWITCH);
+        if m_switch.is_some()
+            && (length_code.is_some()
+                || motion.is_some()
+                || block.m(TOOL_CHANGE).is_some()
+                || block.g(NONMODAL).is_some()
+                || block.g(WORK_OFFSET).is_some())
+        {
+            return Err(Problem::invalid("Use a standalone block for the TCP remap"));
+        }
         let next_tcp = length_code
             .and_then(|code| self.tcp_mode(code))
+            .or_else(|| m_switch.map(|code| self.tcp_m_mode(code)))
             .unwrap_or(self.interpolation)
             == Interpolation::Tcp;
         if next_tcp
-            && (cycle || motion == Some(331) || matches!(block.g(NONMODAL), Some(280 | 300 | 530)))
+            && (cycle && !self.machine.tcp_cycles
+                || motion == Some(331)
+                || matches!(block.g(NONMODAL), Some(280 | 300 | 530)))
         {
             return Err(Problem::invalid(
                 "Cancel TCP before machine-coordinate moves, canned cycles, or rigid tapping",
@@ -647,29 +687,43 @@ impl<'a> Interpreter<'a> {
         vector_mode && matches!(motion, Some(0 | 10)) && block.centers().iter().any(Option::is_some)
     }
 
+    fn tcp_m_mode(&self, code: u16) -> Interpolation {
+        if self.machine.tcp_m.is_some_and(|[on, _]| code == on) {
+            Interpolation::Tcp
+        } else {
+            Interpolation::Joint
+        }
+    }
+
+    fn reframed_position(&self, mode: Interpolation) -> Result<Option<Xyz>, Problem> {
+        if mode == self.interpolation {
+            return Ok(None);
+        }
+        let reframe = self.reframe.ok_or_else(|| {
+            Problem::new(
+                "tcp_requires_kinematics",
+                "TCP readback requires a kinematic frame conversion",
+            )
+        })?;
+        let rotaries = finite_point(std::array::from_fn(|i| {
+            self.rotary[i] - self.rotary_work_offset(i)
+        }))?;
+        reframe(
+            self.work(self.xyz)?,
+            rotaries,
+            mode == Interpolation::Tcp,
+            self.tool,
+        )
+        .map(Some)
+        .map_err(|message| Problem::new("tcp_frame_conversion", message))
+    }
+
     fn set_tool_length(&mut self, block: &Block, code: u16, line: usize) -> Result<(), Problem> {
         let mode = self.tcp_mode(code);
         let work_after_switch = mode
-            .filter(|mode| *mode != self.interpolation)
-            .map(|mode| {
-                let reframe = self.reframe.ok_or_else(|| {
-                    Problem::new(
-                        "tcp_requires_kinematics",
-                        "TCP readback requires a kinematic frame conversion",
-                    )
-                })?;
-                let rotaries = finite_point(std::array::from_fn(|i| {
-                    self.rotary[i] - self.rotary_work_offset(i)
-                }))?;
-                reframe(
-                    self.work(self.xyz)?,
-                    rotaries,
-                    mode == Interpolation::Tcp,
-                    self.tool,
-                )
-                .map_err(|message| Problem::new("tcp_frame_conversion", message))
-            })
-            .transpose()?;
+            .map(|mode| self.reframed_position(mode))
+            .transpose()?
+            .flatten();
         if self.interpolation == Interpolation::Tcp && mode.is_none() {
             return Err(Problem::invalid(
                 "Use a configured TCP cancellation code before changing tool length mode",
@@ -1051,8 +1105,19 @@ impl<'a> Interpreter<'a> {
         cycle: Option<u16>,
         line: usize,
     ) -> Result<(), Problem> {
-        if end_machine == self.xyz && end_rotary == self.rotary {
-            return Ok(());
+        if end_rotary == self.rotary {
+            if end_machine == self.xyz {
+                return Ok(());
+            }
+            // TCP frame conversion can leave a few ulps on the two
+            // coordinates that a stationary-rotary cycle leaves unchanged.
+            if cycle.is_some()
+                && self.interpolation == Interpolation::Tcp
+                && distance(end_machine, self.xyz) <= 1e-9
+            {
+                self.xyz = end_machine;
+                return Ok(());
+            }
         }
         let mut segment = self.segment(
             match (cycle, feed) {

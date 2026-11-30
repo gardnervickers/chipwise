@@ -53,6 +53,12 @@ pub struct MachineConfig {
     pub rotary_c: Option<RotaryAxis>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tcp: Option<TcpCodes>,
+    /// Controller-defined TCP remaps, in engage/disengage order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp_m: Option<[u16; 2]>,
+    /// Permit stationary-rotary canned cycles in TCP mode.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tcp_cycles: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_tool: Option<u32>,
     /// Assumed machine positions at the end of controller-managed M6s,
@@ -80,6 +86,8 @@ impl Default for MachineConfig {
             rotary_b: None,
             rotary_c: None,
             tcp: None,
+            tcp_m: None,
+            tcp_cycles: false,
             initial_tool: None,
             tool_change_xyz_by_line: BTreeMap::new(),
             tool_change_retract_lines: BTreeSet::new(),
@@ -102,6 +110,14 @@ impl MachineConfig {
         }
         if !self.rapid_rate_mm_min.is_finite() || self.rapid_rate_mm_min <= 0.0 {
             return Some("Machine rapid rate must be finite and positive.".into());
+        }
+        if let Some([on, off]) = self.tcp_m
+            && (on == off
+                || ![on, off]
+                    .into_iter()
+                    .all(|code| (100..=999).contains(&code)))
+        {
+            return Some("TCP remaps need distinct M100 through M999 codes.".into());
         }
         let coordinates = self
             .work_offsets
@@ -162,8 +178,7 @@ impl MachineConfig {
     }
 }
 
-/// Modal G words encoded as tenths (G43.4 is 434). M words and named
-/// commands belong to the controller dialect adapter.
+/// Modal TCP G words encoded as tenths (G43.4 is 434).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TcpCodes {
@@ -571,6 +586,7 @@ pub enum EventKind {
     CoolantChange,
     WorkOffsetChange,
     ToolLengthOffsetChange,
+    TcpModeChange,
     ProgramStop,
     ProgramEnd,
     PathControl,

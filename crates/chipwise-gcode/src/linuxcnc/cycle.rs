@@ -183,7 +183,10 @@ impl Interpreter<'_> {
                     if next >= depth && depth > bottom {
                         return Err(numeric_error());
                     }
-                    if next <= bottom {
+                    // Decimal grid values can leave a sub-nanometre
+                    // remainder at the bottom after repeated subtraction.
+                    // TCP cycle playback must not turn that into another peck.
+                    if next <= bottom || (self.machine.tcp_cycles && next - bottom <= 1e-9) {
                         break;
                     }
                     depth = next;
