@@ -92,6 +92,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         api::mesh(&loaded)
     };
     mesh["deflection_mm"] = json!(deflection);
+    mesh["edge_face_ids"] = json!(engine::chamfer::edge_faces(&loaded, &mesh["edges"]));
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -710,9 +711,22 @@ fn plan_inner(
                     planning = Some(activity);
                     match result {
                         Ok(result) => {
-                            outcome["status"] = json!("planned");
-                            allowances.insert(id.clone(), result.allowance);
-                            Some(result.path)
+                            if !result.chamfer_notes.is_empty() {
+                                outcome["chamfer_notes"] =
+                                    engine::chamfer::notes_json(&result.chamfer_notes);
+                            }
+                            if result.path.is_some() {
+                                outcome["status"] = json!("planned");
+                                allowances.insert(id.clone(), result.allowance);
+                            } else {
+                                outcome["status"] = json!("skipped");
+                                outcome["reason"] =
+                                    outcome["chamfer_notes"][0]["message"].as_str().map_or_else(
+                                        || json!("No eligible chamfer edges"),
+                                        |message| json!(message),
+                                    );
+                            }
+                            result.path
                         }
                         Err(error) => {
                             outcome["status"] = json!("refused");
@@ -731,6 +745,9 @@ fn plan_inner(
                 toolpaths.push(path);
             }
             publish_operation(operation, &outcome);
+            if let Some(notes) = outcome.get("chamfer_notes") {
+                operation.readouts["chamferNotes"] = notes.clone();
+            }
             if !registry.supports(&operation.kind) {
                 operation.readouts["strategyNote"] = outcome["reason"].clone();
             }

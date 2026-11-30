@@ -128,16 +128,18 @@ impl NextPlanner for Planner {
             Some("air") => CoolantMode::Air,
             _ => CoolantMode::Off,
         };
-        planned.path.spans.splice(
-            ..0,
-            [
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-                Span::Event(MachineEvent::Coolant(coolant)),
-            ],
-        );
+        if let Some(path) = &mut planned.path {
+            path.spans.splice(
+                ..0,
+                [
+                    Span::Event(MachineEvent::Spindle {
+                        rpm,
+                        direction: SpindleDirection::Cw,
+                    }),
+                    Span::Event(MachineEvent::Coolant(coolant)),
+                ],
+            );
+        }
         Ok(planned)
     }
 }

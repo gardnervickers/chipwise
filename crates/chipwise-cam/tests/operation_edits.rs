@@ -37,14 +37,15 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
         ..Default::default()
     });
     let selected = planner.plan_preview(&part, job).unwrap();
-    assert_eq!(
-        selected
-            .operation_outcomes
-            .iter()
-            .find(|op| op["id"] == id)
-            .unwrap()["status"],
-        "unavailable"
-    );
+    let outcome = selected
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert_eq!(outcome["status"], "skipped");
+    let notes = outcome["chamfer_notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["edge"], edges[0]);
     let mut job = selected.job;
     job.operations
         .iter_mut()
@@ -66,7 +67,7 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
             .unwrap();
         assert_eq!(op.overrides["width_mm"], 0.35);
         assert_eq!(op.overrides["tool"], "cm6");
-        assert_eq!(op.status.as_deref(), Some("unavailable"));
+        assert_eq!(op.status.as_deref(), Some("skipped"));
         assert_eq!(op.params["width_mm"]["value"], 0.35);
         let geometry = planned.plan["setups"][0]["operations"]
             .as_array()
@@ -75,5 +76,17 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
             .find(|op| op["id"] == id)
             .unwrap();
         assert_eq!(geometry["edge_ids"], json!(edges));
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == id)
+            .unwrap();
+        let skipped: Vec<_> = outcome["chamfer_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|note| note["edge"].as_str().unwrap())
+            .collect();
+        assert_eq!(skipped, edges);
     }
 }

@@ -161,10 +161,7 @@ impl NextPlanner for TimedFinishing {
                 location: None,
                 message: error.to_string(),
             })?;
-            Ok(PlannedOperation {
-                path,
-                allowance: op.allowance,
-            })
+            Ok(PlannedOperation::with_path(path, op.allowance))
         })
     }
 }

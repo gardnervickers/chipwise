@@ -8,6 +8,8 @@ struct ChamferPath {
     start: [f64; 2],
     end: [f64; 2],
     arc: Option<([f64; 2], f64)>,
+    faces: Vec<u64>,
+    features: Vec<String>,
 }
 
 impl ChamferPath {
@@ -67,6 +69,7 @@ struct Edge {
     id: String,
     points: Vec<V3>,
     z: f64,
+    faces: Vec<u64>,
 }
 
 impl Edge {
@@ -119,6 +122,8 @@ impl Edge {
             start,
             end,
             arc,
+            faces: self.faces.clone(),
+            features: Vec::new(),
         })
     }
 }
@@ -164,6 +169,11 @@ struct Group {
 
 impl Group {
     fn operation(self) -> Value {
+        let faces: std::collections::BTreeSet<_> = self
+            .paths
+            .iter()
+            .flat_map(|path| path.faces.iter().copied())
+            .collect();
         let mut result = json!({
             "kind": "edge_chamfer",
             "target_key": format!("{}-{}-{}-{}", self.filter, self.top, self.width, self.angle),
@@ -174,6 +184,7 @@ impl Group {
             "modeled": self.modeled,
             "edge_ids": self.paths.iter().map(|path| &path.edge_id).collect::<Vec<_>>(),
             "edge_labels": self.path_labels,
+            "faces": faces,
             "features": self.features,
             "chamfer_paths": self.paths,
         });
@@ -328,10 +339,11 @@ fn modeled(
             if group.paths.iter().any(|p| p.edge_id == edge.id) {
                 continue;
             }
-            group.paths.push(path);
             if let Some(id) = feature["id"].as_str() {
+                path.features.push(id.into());
                 group.features.push(id.into());
             }
+            group.paths.push(path);
         }
     }
     (groups, all_modeled_edges)
@@ -375,6 +387,7 @@ fn hole_groups(edges: &[Edge], holes: &[Hole], modeled_edges: &HashSet<String>) 
                 if sweep > 0. {
                     path.reverse();
                 }
+                path.features.push(hole.feature.clone());
                 let group = if let Some(group) = groups.iter_mut().find(|group| {
                     group.top == edge.z
                         && group.opening_radial_clearance == clearance
@@ -601,6 +614,8 @@ pub(super) fn operations(
                     id: id.to_string(),
                     points,
                     z,
+                    faces: serde_json::from_value(mesh["edge_face_ids"][id].clone())
+                        .unwrap_or_default(),
                 },
             )
         })

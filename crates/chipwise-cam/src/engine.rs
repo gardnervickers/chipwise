@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
+pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
 mod facing;
@@ -106,8 +107,19 @@ impl std::error::Error for NextPlanError {}
 /// A validated operation produced by the app chain.
 #[derive(Clone)]
 pub struct PlannedOperation {
-    pub(crate) path: Toolpath,
+    pub(crate) path: Option<Toolpath>,
     pub(crate) allowance: f64,
+    pub(crate) chamfer_notes: Vec<chipwise_ops_prismatic::chamfer::SkipNote>,
+}
+
+impl PlannedOperation {
+    pub(crate) fn with_path(path: Toolpath, allowance: f64) -> Self {
+        Self {
+            path: Some(path),
+            allowance,
+            chamfer_notes: Vec::new(),
+        }
+    }
 }
 
 pub type PlanChain<'a> =
@@ -142,6 +154,7 @@ impl NextRegistry {
         static REGISTRY: OnceLock<NextRegistry> = OnceLock::new();
         REGISTRY.get_or_init(|| {
             let mut registry = Self::default();
+            registry.register("edge_chamfer", chamfer::Planner);
             registry.register("facing", facing::Planner);
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
@@ -325,25 +338,24 @@ pub(crate) fn run(
         }
         let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
-        let planned = chain::plan_and_link(
-            op,
-            chain::PlanInput {
-                part: &env.part,
-                fixtures: &fixtures,
-                assembly: &assembly,
-                machine: &env.machine,
-                setup: &setup,
-                tolerance: env.tolerance,
-                stock: stock_view
-                    .as_ref()
-                    .map_or(&env.stock as &dyn StockView, |stock| stock),
-                link_options,
-            },
-        )?;
-        Ok(PlannedOperation {
-            path: planned.path,
-            allowance: op.allowance,
-        })
+        let input = chain::PlanInput {
+            part: &env.part,
+            fixtures: &fixtures,
+            assembly: &assembly,
+            machine: &env.machine,
+            setup: &setup,
+            tolerance: env.tolerance,
+            stock: stock_view
+                .as_ref()
+                .map_or(&env.stock as &dyn StockView, |stock| stock),
+            link_options,
+        };
+        if operation.kind == "edge_chamfer" {
+            chamfer::checked_path(op, input)
+        } else {
+            let planned = chain::plan_and_link(op, input)?;
+            Ok(PlannedOperation::with_path(planned.path, op.allowance))
+        }
     })
 }
 
