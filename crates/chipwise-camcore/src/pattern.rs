@@ -3,7 +3,7 @@
 use chipwise_cutter::Cutter;
 use chipwise_geom::{
     Point2, Polyline2, Polyline3, Vec2,
-    plane2d::{Containment, Region2, Seg2},
+    plane2d::{Containment, Contour2, Region2, Seg2},
     tolerance::ToleranceBudget,
 };
 use chipwise_stockview::StockView;
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     chart::Chart,
     pipeline::{CancellationToken, PlanError, PlanErrorKind, Projection, Stage},
+    select::Selection,
 };
 
 mod chart_path;
@@ -114,7 +115,7 @@ pub struct PatternCtx<'a> {
     pub op: &'a OpId,
     /// Coordinate mapping and local length metric.
     pub chart: &'a dyn Chart,
-    /// Filled region, or the chart's default domain if absent.
+    /// Filled region after job selection, or the chart's default domain if absent.
     pub region: Option<&'a Region2>,
     /// Tool used by the operation.
     pub cutter: &'a Cutter,
@@ -138,6 +139,38 @@ impl PatternCtx<'_> {
 pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
+
+    /// Generate passes for a tool-centre containment trace. The default traces
+    /// each supplied contour at the operation depth. Contour strategies may
+    /// override this to add depth levels or per-segment motion intent.
+    fn generate_on(
+        &self,
+        ctx: &PatternCtx<'_>,
+        contours: &[Contour2],
+    ) -> Result<Vec<Pass>, PlanError> {
+        contours
+            .iter()
+            .enumerate()
+            .map(|(i, contour)| {
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                let id = u32::try_from(i).map_err(|_| {
+                    ctx.error(PlanErrorKind::InvalidInput, "Too many containment loops.")
+                })?;
+                Ok(Pass::Chart {
+                    info: PassInfo::cut(id, ctx.depth),
+                    path: ChartPath::new(contour.segments().to_vec()),
+                    projection: None,
+                })
+            })
+            .collect()
+    }
+
+    /// Selection attached through [`crate::pipeline::OpInput::with_selection`].
+    /// Patterns without an attachment inherit the whole-part default.
+    #[doc(hidden)]
+    fn operation_selection(&self) -> Option<&Selection> {
+        None
+    }
 }
 
 /// Direction of successive parallel rows.

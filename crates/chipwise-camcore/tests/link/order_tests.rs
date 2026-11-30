@@ -1,6 +1,6 @@
 //! Ordering tests are compiled with the linker so they can inspect its schedule.
 
-use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_contact::ClearanceScene;
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
     Bvh, FaceId, FaceInfo, MeshBuildOptions, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use rayon::ThreadPoolBuilder;
 
 use crate::{
-    axis::{Admissible, AxisDecision, AxisPriority, ChartNormal},
+    axis::{Admissible, AxisDecision, AxisPriority, ChartNormal, ObstacleKind},
     chart::{CylinderChart, PlaneChart},
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, SplitReason},

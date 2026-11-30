@@ -1,22 +1,45 @@
 //! Ordered recovery at a blocked sample. Accepted poses keep the final
 //! precedence decision and never bypass assembly or cutting clearance.
 
-use chipwise_contact::{Locator, ObstacleKind, PoseReport};
+use chipwise_contact::{Locator, PoseReport};
 use chipwise_geom::{
     Point3, Unit3,
     tolerance::{ToleranceStage, ToleranceUse},
 };
 use chipwise_toolpath::PoseSample;
 
-use crate::axis::{AxisDecision, AxisRequest, PassPoint};
+use crate::{
+    axis::{AxisDecision, AxisRequest, ObstacleKind, PassPoint},
+    select::obstacles::AvoidHit,
+};
 
 use super::{
     CollisionResponse, OpInput, PlanError, PlanErrorKind, Stage,
     precedence::{GuideCast, select},
-    resolve::{PassResolver, ResolveCtx},
+    resolve::{PassResolver, ResolveCtx, pose},
 };
 
 impl PassResolver<'_, '_, '_> {
+    pub(super) fn avoid_pose(
+        &self,
+        sample: &PoseSample,
+        stage: Stage,
+    ) -> Result<Option<AvoidHit<'_>>, PlanError> {
+        let ResolveCtx {
+            job, env, sweep, ..
+        } = self.context;
+        self.avoids
+            .pose_hit(env.assembly, pose(sample), sweep)
+            .map_err(|error| PlanError::contact(&job.op, stage, Some(sample.tip), error))
+    }
+
+    fn recovered_pose_clear(&self, sample: &PoseSample) -> Result<bool, PlanError> {
+        Ok(
+            self.pose_clear(&self.pose_report(sample, Stage::Clearance)?)
+                && self.avoid_pose(sample, Stage::Clearance)?.is_none(),
+        )
+    }
+
     pub(super) fn recover(
         &self,
         recovery: Recovery<'_, '_>,
@@ -31,16 +54,23 @@ impl PassResolver<'_, '_, '_> {
             decision,
             previous,
             report,
+            pass_id,
+            avoid,
+            accept,
         } = recovery;
         // Use the failing certified assembly margin, with scene insertion
         // order breaking ties. A cutting-only blockage belongs to the part.
-        let obstacle = report
-            .clearance
-            .per_obstacle
-            .iter()
-            .filter(|obstacle| obstacle.lower_bound < 0.0)
-            .min_by(|a, b| a.lower_bound.total_cmp(&b.lower_bound))
-            .map(|obstacle| obstacle.obstacle_kind)
+        let obstacle = avoid
+            .map(|_| ObstacleKind::Avoid)
+            .or_else(|| {
+                report
+                    .clearance
+                    .per_obstacle
+                    .iter()
+                    .filter(|obstacle| obstacle.lower_bound < 0.0)
+                    .min_by(|a, b| a.lower_bound.total_cmp(&b.lower_bound))
+                    .map(|obstacle| ObstacleKind::from(obstacle.obstacle_kind))
+            })
             .or_else(|| {
                 (report.gouge.lower_bound < -env.tolerance.total()).then_some(ObstacleKind::Part)
             });
@@ -59,7 +89,11 @@ impl PassResolver<'_, '_, '_> {
                             request,
                             (locator, projection),
                             previous,
-                            (max_tilt, directions),
+                            TiltSearch {
+                                max_tilt,
+                                directions,
+                                accept,
+                            },
                         )?
                     {
                         if let Some(decision) = &mut recovered.decision {
@@ -75,7 +109,7 @@ impl PassResolver<'_, '_, '_> {
                 CollisionResponse::Lift { max } => {
                     if !matches!(projection, GuideCast::CheckOnly)
                         && let Some((sample, lift)) =
-                            self.lift(sample, previous.map(|prior| prior.sample), max)?
+                            self.lift(sample, previous.map(|prior| prior.sample), max, accept)?
                     {
                         return Ok(Some(Recovered {
                             sample,
@@ -93,6 +127,9 @@ impl PassResolver<'_, '_, '_> {
                 CollisionResponse::Trim => return Ok(blocked_contact),
                 CollisionResponse::Fail | CollisionResponse::Sequence(_) => break,
             }
+        }
+        if let Some(avoid) = avoid {
+            return Err(avoid.error(job, Stage::Clearance, Some(pass_id)));
         }
         if let Some(blocked) = blocked_contact
             && let Some(previous) = previous
@@ -129,11 +166,15 @@ impl PassResolver<'_, '_, '_> {
         request: AxisRequest,
         locate: (Option<&Locator<'_>>, GuideCast),
         previous: Option<Previous<'_>>,
-        search: (f64, usize),
+        search: TiltSearch<'_>,
     ) -> Result<Option<Recovered>, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         let (locator, projection) = locate;
-        let (max_tilt, directions) = search;
+        let TiltSearch {
+            max_tilt,
+            directions,
+            accept,
+        } = search;
         const RINGS: usize = 8;
         let axis = request.desired.get();
         let tangent = point.feed_direction.get();
@@ -177,7 +218,8 @@ impl PassResolver<'_, '_, '_> {
                 continue;
             };
             if (sample.contact.is_some() && updated.contact.is_none())
-                || !self.pose_clear(&self.pose_report(&updated, Stage::Clearance)?)
+                || !accept(&updated)
+                || !self.recovered_pose_clear(&updated)?
             {
                 tested.push(axis);
                 continue;
@@ -193,7 +235,7 @@ impl PassResolver<'_, '_, '_> {
                 else {
                     continue;
                 };
-                if !self.pose_clear(&self.pose_report(&raw, Stage::Clearance)?) {
+                if !self.recovered_pose_clear(&raw)? {
                     // Other proposals for this same final direction may clear
                     // the obstacle before projection as well as after.
                     continue;
@@ -243,6 +285,7 @@ impl PassResolver<'_, '_, '_> {
         sample: &PoseSample,
         previous: Option<&PoseSample>,
         max: f64,
+        accept: &dyn Fn(&PoseSample) -> bool,
     ) -> Result<Option<(PoseSample, f64)>, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         let mut candidate = sample.clone();
@@ -252,7 +295,8 @@ impl PassResolver<'_, '_, '_> {
             candidate.tip = sample.tip + sample.axis.get() * distance;
             Ok::<_, PlanError>(
                 candidate.tip != sample.tip
-                    && self.pose_clear(&self.pose_report(&candidate, Stage::Clearance)?),
+                    && accept(&candidate)
+                    && self.recovered_pose_clear(&candidate)?,
             )
         };
         // A scene can have disconnected clear intervals. Probe increasing
@@ -317,6 +361,15 @@ pub(super) struct Recovery<'a, 'mesh> {
     pub decision: Option<AxisDecision>,
     pub previous: Option<Previous<'a>>,
     pub report: &'a PoseReport,
+    pub pass_id: u32,
+    pub avoid: Option<AvoidHit<'a>>,
+    pub accept: &'a dyn Fn(&PoseSample) -> bool,
+}
+
+struct TiltSearch<'a> {
+    max_tilt: f64,
+    directions: usize,
+    accept: &'a dyn Fn(&PoseSample) -> bool,
 }
 
 #[derive(Clone, Copy)]
@@ -373,11 +426,7 @@ pub(super) fn collision(
     location: Point3,
     message: impl Into<String>,
 ) -> Result<(), PlanError> {
-    if responses(job)
-        .iter()
-        .find(|response| matches!(response, CollisionResponse::Trim | CollisionResponse::Fail))
-        .is_some_and(|response| matches!(response, CollisionResponse::Trim))
-    {
+    if trims(job) {
         Ok(())
     } else {
         Err(PlanError::new(
@@ -388,4 +437,11 @@ pub(super) fn collision(
             message,
         ))
     }
+}
+
+pub(super) fn trims(job: &OpInput<'_>) -> bool {
+    responses(job)
+        .iter()
+        .find(|response| matches!(response, CollisionResponse::Trim | CollisionResponse::Fail))
+        .is_some_and(|response| matches!(response, CollisionResponse::Trim))
 }

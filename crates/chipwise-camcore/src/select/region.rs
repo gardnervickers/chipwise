@@ -1,0 +1,992 @@
+//! Resolve chart-space selection before pass generation.
+
+use std::f64::consts::PI;
+
+use chipwise_geom::{
+    Aabb2, FaceId, Point2, Point3, Polyline3, TriMesh, Vec2,
+    plane2d::{BooleanOp, Contour2, OffsetOptions, Plane2dError, Region2, Seg2},
+    region::restrict_faces,
+    tolerance::ToleranceStage,
+};
+
+use super::{AvoidGeometry, BoundaryGeometry, Target, ToolContainment, projection};
+use crate::{
+    chart::Chart,
+    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage},
+};
+
+pub(crate) struct SelectionRegion {
+    pub(crate) region: Option<Region2>,
+    pub(crate) on: Vec<Contour2>,
+    pub(crate) deviation_mm: f64,
+    area: Vec<Rule>,
+    target: Option<Region2>,
+    on_groups: Vec<Vec<Contour2>>,
+}
+
+struct Rule {
+    region: Region2,
+    excluded: bool,
+}
+
+impl SelectionRegion {
+    pub(crate) fn is_active(&self, include_target: bool) -> bool {
+        !self.area.is_empty()
+            || !self.on_groups.is_empty()
+            || (include_target && self.target.is_some())
+    }
+
+    pub(crate) fn contains(
+        &self,
+        chart: &dyn Chart,
+        point: Point2,
+        tolerance: f64,
+        include_target: bool,
+    ) -> bool {
+        self.signed_clearance(chart, point, include_target) >= -tolerance
+    }
+
+    pub(crate) fn signed_clearance(
+        &self,
+        chart: &dyn Chart,
+        point: Point2,
+        include_target: bool,
+    ) -> f64 {
+        self.on_groups.iter().fold(
+            self.area_clearance(chart, point, include_target),
+            |best, contours| {
+                best.min(contours.iter().fold(f64::NEG_INFINITY, |near, contour| {
+                    near.max(periodic_clearance(chart, point, contour.bounds(), |q| {
+                        -contour.closest_point(q).distance(q)
+                    }))
+                }))
+            },
+        )
+    }
+
+    fn area_clearance(&self, chart: &dyn Chart, point: Point2, include_target: bool) -> f64 {
+        let distance_to = |region: &Region2| {
+            periodic_clearance(chart, point, region.bounds(), |q| {
+                region.signed_clearance(q)
+            })
+        };
+        let target = if include_target {
+            self.target.as_ref()
+        } else {
+            None
+        };
+        let initial = target.map_or(f64::INFINITY, distance_to);
+        self.area.iter().fold(initial, |distance, rule| {
+            let clearance = distance_to(&rule.region);
+            distance.min(if rule.excluded { -clearance } else { clearance })
+        })
+    }
+}
+
+pub(crate) fn derive_region(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    depth: f64,
+) -> Result<SelectionRegion, PlanError> {
+    let select = job.selection();
+    let error = |kind, message| PlanError::new(&job.op, Stage::Pattern, None, kind, message);
+    let invalid = |message| error(PlanErrorKind::InvalidInput, message);
+    let empty = |description: &str| {
+        error(
+            PlanErrorKind::RegionEmpty,
+            format!("The machining region is empty after {description}."),
+        )
+    };
+    let geometry = |description: &str, detail: Plane2dError| {
+        invalid(format!("Could not construct {description}. {detail}"))
+    };
+    let mut result = SelectionRegion {
+        region: None,
+        on: Vec::new(),
+        deviation_mm: 0.0,
+        area: Vec::new(),
+        target: None,
+        on_groups: Vec::new(),
+    };
+    for (name, limits, domain) in [
+        ("slope", select.slope, (0.0, PI)),
+        ("height", select.height, (-f64::MAX, f64::MAX)),
+    ] {
+        if let Some((min, max)) = limits
+            && !(min.is_finite()
+                && max.is_finite()
+                && domain.0 <= min
+                && min <= max
+                && max <= domain.1)
+        {
+            return Err(invalid(format!("Supply a finite increasing {name} range.")));
+        }
+    }
+    let target = match &select.target {
+        Target::WholePart => None,
+        Target::Faces(faces) => {
+            if faces.is_empty() {
+                return Err(empty("selecting no target faces"));
+            }
+            check_faces(env.part, faces).map_err(invalid)?;
+            Some(restrict_faces(env.part, faces))
+        }
+    };
+    if select.containment.is_empty() && select.avoid.is_empty() && target.is_none() {
+        return Ok(result);
+    }
+    result.region = job.region.cloned();
+    let chart = job.chart;
+    validate_periods(chart).map_err(|detail| geometry("the chart branch", detail))?;
+    let share = env.tolerance.share(ToleranceStage::Tessellation);
+    let options = OffsetOptions {
+        tolerance_mm: (share / 16.0).clamp(1.0e-7, 0.01),
+    };
+    let radius = env.assembly.cutter().profile().max_radius();
+    let mut construction = Construction {
+        chart,
+        options,
+        depth,
+        deviation_mm: 0.0,
+    };
+    // The supplied region establishes the branch. An inside containment can
+    // define a new finite domain when the operation supplies none.
+    if let Some(explicit) = job.region
+        && (!select.containment.is_empty()
+            || select
+                .avoid
+                .iter()
+                .any(|zone| matches!(zone.geometry, AvoidGeometry::Boundary { .. })))
+    {
+        result.area.push(Rule {
+            region: explicit.clone(),
+            excluded: false,
+        });
+    }
+
+    if select.containment.is_empty()
+        && let Some(subset) = &target
+    {
+        let mesh = subset
+            .materialize(env.part)
+            .map_err(|detail| geometry("the target faces", detail.into()))?;
+        let shadow = construction
+            .shadow(mesh_triangles(&mesh), 0.0)
+            .map_err(|detail| geometry("the target face silhouette", detail))?;
+        construction
+            .intersect(&mut result.region, shadow.pattern)
+            .map_err(|detail| geometry("the target region", detail))?;
+        if result.region.as_ref().is_some_and(is_empty) {
+            return Err(empty("projecting the selected target faces"));
+        }
+        result.target.clone_from(&result.region);
+    }
+
+    let mut exclusions = Vec::new();
+    for (index, boundary) in select.containment.iter().enumerate() {
+        env.cancellation.check(&job.op, Stage::Pattern)?;
+        let name = format!("containment boundary {}", index + 1);
+        let delta = boundary.offset + boundary.tool.delta(radius);
+        if !delta.is_finite() {
+            return Err(invalid(format!("Supply a finite offset for {name}.")));
+        }
+        let shadow = match &boundary.geometry {
+            BoundaryGeometry::Chart(contour) => {
+                construction.contour(contour, delta).map(ShadowRegion::from)
+            }
+            BoundaryGeometry::Part(path) => {
+                construction.edge_loop(path, delta).map(ShadowRegion::from)
+            }
+            BoundaryGeometry::TargetSilhouette => {
+                if let Some(subset) = &target {
+                    let mesh = subset
+                        .materialize(env.part)
+                        .map_err(|detail| geometry(&name, detail.into()))?;
+                    construction.shadow(mesh_triangles(&mesh), delta)
+                } else {
+                    construction.shadow(mesh_triangles(env.part), delta)
+                }
+            }
+            BoundaryGeometry::StockSilhouette => {
+                let stock = env.stock.ok_or_else(|| {
+                    invalid("Supply incoming stock to use its silhouette for containment.".into())
+                })?;
+                let source = stock.distance_source().map_err(|detail| {
+                    invalid(format!("Could not read the stock silhouette. {detail}"))
+                })?;
+                let mut triangles = Vec::new();
+                if let Some(bounds) = chipwise_contact::DistanceSource::bounds(&source) {
+                    chipwise_contact::DistanceSource::boundary_candidates(
+                        &source,
+                        &bounds,
+                        &mut |tri| {
+                            triangles.push(tri.vertices);
+                        },
+                    )
+                    .map_err(|detail| {
+                        invalid(format!("Could not read the stock silhouette. {detail}"))
+                    })?;
+                }
+                construction.shadow(triangles, delta)
+            }
+        }
+        .map_err(|detail| geometry(&name, detail))?;
+        let shape = shadow.pattern;
+
+        match boundary.tool {
+            ToolContainment::On => {
+                if is_empty(&shape) {
+                    return Err(empty(&name));
+                }
+                let on = if matches!(
+                    boundary.geometry,
+                    BoundaryGeometry::TargetSilhouette | BoundaryGeometry::StockSilhouette
+                ) {
+                    silhouette_contours(chart, &shape, options.tolerance_mm)
+                        .map_err(|detail| geometry(&name, detail))?
+                } else {
+                    contours(&shape).cloned().collect()
+                };
+                if on.is_empty() {
+                    return Err(empty(&name));
+                }
+                result.on_groups.push(on);
+            }
+            ToolContainment::Outside => {
+                result.area.push(Rule {
+                    region: shadow.sample.unwrap_or_else(|| shape.clone()),
+                    excluded: true,
+                });
+                exclusions.push(shape);
+            }
+            ToolContainment::Center | ToolContainment::Inside => {
+                result.area.push(Rule {
+                    region: shadow.sample.unwrap_or_else(|| shape.clone()),
+                    excluded: false,
+                });
+                construction
+                    .intersect(&mut result.region, shape)
+                    .map_err(|detail| geometry(&name, detail))?;
+                if result.region.as_ref().is_some_and(is_empty) {
+                    return Err(empty(&name));
+                }
+            }
+        }
+    }
+    if let Some(on) = result.on_groups.first() {
+        result.on.clone_from(on);
+    }
+
+    for zone in &select.avoid {
+        env.cancellation.check(&job.op, Stage::Pattern)?;
+        let name = format!("avoid zone '{}'", zone.name);
+        if zone.name.trim().is_empty() || !zone.clearance.is_finite() || zone.clearance < 0.0 {
+            return Err(invalid(
+                "Supply a name and finite nonnegative clearance for every avoid zone.".into(),
+            ));
+        }
+        let shape = match &zone.geometry {
+            AvoidGeometry::Boundary { contour, tool } => {
+                let shape = construction
+                    .contour(contour, zone.clearance + tool.delta(radius))
+                    .map_err(|detail| geometry(&name, detail))?;
+                result.area.push(Rule {
+                    region: shape.clone(),
+                    excluded: true,
+                });
+                shape
+            }
+            AvoidGeometry::Faces(faces) => {
+                if faces.is_empty() {
+                    return Err(invalid(format!("Select at least one face for {name}.")));
+                }
+                check_faces(env.part, faces)
+                    .map_err(|detail| invalid(format!("{name}. {detail}")))?;
+                let mesh = restrict_faces(env.part, faces)
+                    .materialize(env.part)
+                    .map_err(|detail| geometry(&name, detail.into()))?;
+                construction
+                    .shadow(mesh_triangles(&mesh), zone.clearance + radius)
+                    .map(|shadow| shadow.pattern)
+                    .map_err(|detail| geometry(&name, detail))?
+            }
+            AvoidGeometry::Volume(mesh) => construction
+                .shadow(mesh_triangles(mesh), zone.clearance + radius)
+                .map(|shadow| shadow.pattern)
+                .map_err(|detail| geometry(&name, detail))?,
+        };
+        exclusions.push(shape);
+    }
+
+    if result.region.is_none()
+        && !exclusions.is_empty()
+        && let Some(domain) = chart.domain()
+    {
+        result.region = Some(
+            Region2::rectangle(domain.min, domain.max)
+                .map_err(|detail| geometry("the chart domain", detail))?,
+        );
+    }
+    if let Some(ref mut region) = result.region {
+        for exclusion in exclusions {
+            *region = construction
+                .combine(region, &exclusion, BooleanOp::Difference)
+                .map_err(|detail| geometry("the machining region", detail))?;
+            if is_empty(region) {
+                return Err(empty("applying the containment and avoid zones"));
+            }
+        }
+    }
+
+    result.deviation_mm = construction.deviation_mm;
+    if result.deviation_mm > share {
+        return Err(error(
+            PlanErrorKind::ToleranceNotAchievable,
+            "The selection boundary exceeds the tessellation tolerance. Simplify the boundary or increase the tolerance.".into(),
+        ));
+    }
+    Ok(result)
+}
+
+fn check_faces(mesh: &TriMesh, faces: &[FaceId]) -> Result<(), String> {
+    if let Some(face) = faces
+        .iter()
+        .find(|face| mesh.face_triangle_ranges(**face).is_empty())
+    {
+        Err(format!(
+            "Face {} has no triangles in the operation's part.",
+            face.0
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+struct Construction<'a> {
+    chart: &'a dyn Chart,
+    options: OffsetOptions,
+    depth: f64,
+    deviation_mm: f64,
+}
+
+struct ShadowRegion {
+    pattern: Region2,
+    // Extra coverage across the clipping window preserves sample membership
+    // through a seam where the filled pattern region has a synthetic edge.
+    sample: Option<Region2>,
+}
+
+impl From<Region2> for ShadowRegion {
+    fn from(pattern: Region2) -> Self {
+        Self {
+            pattern,
+            sample: None,
+        }
+    }
+}
+
+impl Construction<'_> {
+    fn intersect(
+        &mut self,
+        region: &mut Option<Region2>,
+        shape: Region2,
+    ) -> Result<(), Plane2dError> {
+        *region = Some(match region.take() {
+            Some(previous) => self.combine(&previous, &shape, BooleanOp::Intersection)?,
+            None => shape,
+        });
+        Ok(())
+    }
+
+    fn combine(
+        &mut self,
+        left: &Region2,
+        right: &Region2,
+        op: BooleanOp,
+    ) -> Result<Region2, Plane2dError> {
+        let tiled = copy_to_bounds(self.chart, right, left.bounds(), self.options)?;
+        if is_empty(&tiled) && op == BooleanOp::Difference {
+            return Ok(left.clone());
+        }
+        let result = left.boolean(&tiled, op, self.options)?;
+        let stretch = self.scale(left.bounds().center())?.max_element().max(1.0);
+        self.deviation_mm = self
+            .deviation_mm
+            .max(result.approximation.total_error_mm() * stretch);
+        Ok(result.region)
+    }
+
+    fn contour(&mut self, contour: &Contour2, delta: f64) -> Result<Region2, Plane2dError> {
+        let region = Region2::from_contours(vec![contour.clone()], self.options.tolerance_mm)?;
+        self.offset(&region, delta)
+    }
+
+    fn edge_loop(&mut self, path: &Polyline3, delta: f64) -> Result<Region2, Plane2dError> {
+        let (region, correction) =
+            projection::edge_loop(self.chart, path, self.options.tolerance_mm)?;
+        let output = self.offset(&region, delta)?;
+        let stretch = self.scale(region.bounds().center())?.max_element();
+        self.deviation_mm = self
+            .deviation_mm
+            .max((output.approximation().total_error_mm() + correction) * stretch);
+        Ok(output)
+    }
+
+    fn shadow(
+        &mut self,
+        triangles: impl IntoIterator<Item = [Point3; 3]>,
+        delta: f64,
+    ) -> Result<ShadowRegion, Plane2dError> {
+        let minimum_stretch = self.scale(Point2::ZERO)?.min_element();
+        let pad = delta.abs() / minimum_stretch;
+        let projected = projection::shadow(self.chart, triangles, pad, self.options.tolerance_mm)?;
+        let mut region = self.offset(&projected.region, delta)?;
+        let mut sample = None;
+        if let Some(window) = projected.window
+            && !is_empty(&region)
+            && (!window.contains_point(region.bounds().min)
+                || !window.contains_point(region.bounds().max))
+        {
+            let clip = Region2::rectangle(window.min, window.max)?;
+            let result = region.boolean(&clip, BooleanOp::Intersection, self.options)?;
+            self.deviation_mm = self.deviation_mm.max(result.approximation.total_error_mm());
+            sample = Some(std::mem::replace(&mut region, result.region));
+        }
+        if projected.correction_mm > 0.0 {
+            let stretch = self.scale(Point2::ZERO)?.max_element().max(1.0);
+            self.deviation_mm = self
+                .deviation_mm
+                .max((projected.correction_mm + region.approximation().total_error_mm()) * stretch);
+        }
+        Ok(ShadowRegion {
+            pattern: region,
+            sample,
+        })
+    }
+
+    fn scale(&self, at: Point2) -> Result<Vec2, Plane2dError> {
+        let metric = self.chart.metric(at, self.depth)?;
+        let scale = Vec2::new(metric.uu.sqrt(), metric.vv.sqrt());
+        if metric.uv != 0.0 || !scale.is_finite() || scale.min_element() <= 0.0 {
+            return Err(Plane2dError::Resolution(
+                "selection offsets require a positive orthogonal chart metric",
+            ));
+        }
+        Ok(scale)
+    }
+
+    fn offset(&mut self, region: &Region2, delta: f64) -> Result<Region2, Plane2dError> {
+        if delta == 0.0 || is_empty(region) {
+            self.deviation_mm = self
+                .deviation_mm
+                .max(region.approximation().total_error_mm());
+            return Ok(region.clone());
+        }
+        if !self.chart.uniform_metric() {
+            return Err(Plane2dError::Resolution(
+                "selection offsets require a uniform metric at the pass depth",
+            ));
+        }
+        let scale = self.scale(region.bounds().center())?;
+        let physical = scale_region(region, scale, self.options.tolerance_mm)?;
+        let result = physical.offset(delta, self.options)?;
+        let output = scale_region(&result.region, scale.recip(), self.options.tolerance_mm)?;
+        let source = region.approximation().total_error_mm() * scale.max_element();
+        let rescale = if scale.x == scale.y {
+            0.0
+        } else {
+            self.options.tolerance_mm / 2.0
+        };
+        self.deviation_mm = self
+            .deviation_mm
+            .max(source + result.approximation.total_error_mm() + rescale);
+        Ok(output)
+    }
+}
+
+fn is_empty(region: &Region2) -> bool {
+    region.components().is_empty()
+}
+
+fn contours(region: &Region2) -> impl Iterator<Item = &Contour2> {
+    region
+        .components()
+        .iter()
+        .flat_map(|component| std::iter::once(&component.outer).chain(&component.holes))
+}
+
+// Clipping a wrapping silhouette to one turn creates edges at the chart
+// seam. They close the area representation but do not describe tool traces.
+fn silhouette_contours(
+    chart: &dyn Chart,
+    region: &Region2,
+    tolerance: f64,
+) -> Result<Vec<Contour2>, Plane2dError> {
+    let bounds = region.bounds();
+    if !chart
+        .period()
+        .is_some_and(|period| period.y > 0.0 && (bounds.extent().y - period.y).abs() <= tolerance)
+    {
+        return Ok(contours(region).cloned().collect());
+    }
+    let is_seam = |segment: &Seg2| {
+        matches!(segment, Seg2::Line { from, to } if [bounds.min.y, bounds.max.y].into_iter().any(|seam| {
+            (from.y - seam).abs().max((to.y - seam).abs()) <= tolerance
+        }))
+    };
+    let mut traces = Vec::new();
+    for contour in contours(region) {
+        let segments = contour.segments();
+        let Some(first_seam) = segments.iter().position(is_seam) else {
+            traces.push(contour.clone());
+            continue;
+        };
+        let mut trace = Vec::new();
+        for segment in segments
+            .iter()
+            .cycle()
+            .skip(first_seam + 1)
+            .take(segments.len())
+        {
+            if !is_seam(segment) {
+                trace.push(*segment);
+            } else if !trace.is_empty() {
+                traces.push(Contour2::new(std::mem::take(&mut trace), false, tolerance)?);
+            }
+        }
+    }
+    Ok(traces)
+}
+
+fn mesh_triangles(mesh: &TriMesh) -> impl Iterator<Item = [Point3; 3]> + '_ {
+    mesh.triangles()
+        .iter()
+        .map(|triangle| triangle.map(|id| mesh.vertices()[id as usize]))
+}
+
+fn scale_region(region: &Region2, scale: Vec2, tol: f64) -> Result<Region2, Plane2dError> {
+    if scale == Vec2::ONE {
+        return Ok(region.clone());
+    }
+    let mut loops = Vec::new();
+    for contour in contours(region) {
+        if scale.x != scale.y
+            && contour
+                .segments()
+                .iter()
+                .any(|seg| matches!(seg, Seg2::Arc { .. }))
+        {
+            let chord = tol / (4.0 * scale.max_element().max(1.0));
+            loops.push(projection::polygon(
+                contour
+                    .flatten(chord)?
+                    .points()
+                    .iter()
+                    .map(|q| *q * scale)
+                    .collect(),
+            )?);
+        } else {
+            loops.push(map_contour(contour, |q| q * scale, tol)?);
+        }
+    }
+    Region2::from_contours(loops, tol)
+}
+
+fn map_contour(
+    contour: &Contour2,
+    point: impl Fn(Point2) -> Point2,
+    tolerance: f64,
+) -> Result<Contour2, Plane2dError> {
+    let segments = contour
+        .segments()
+        .iter()
+        .map(|seg| match *seg {
+            Seg2::Line { from, to } => Seg2::Line {
+                from: point(from),
+                to: point(to),
+            },
+            Seg2::Arc {
+                from,
+                to,
+                center,
+                ccw,
+            } => Seg2::Arc {
+                from: point(from),
+                to: point(to),
+                center: point(center),
+                ccw,
+            },
+        })
+        .collect();
+    Contour2::new(segments, true, tolerance)
+}
+
+fn validate_periods(chart: &dyn Chart) -> Result<(), Plane2dError> {
+    let period = chart.period().unwrap_or(Vec2::ZERO);
+    if period.is_finite() && period.x == 0.0 && period.y >= 0.0 {
+        Ok(())
+    } else {
+        Err(Plane2dError::Resolution(
+            "selection expects the cylinder arc length in the second chart coordinate",
+        ))
+    }
+}
+
+fn copy_to_bounds(
+    chart: &dyn Chart,
+    region: &Region2,
+    bounds: Aabb2,
+    options: OffsetOptions,
+) -> Result<Region2, Plane2dError> {
+    let source = region.bounds();
+    if is_empty(region)
+        || bounds.is_empty()
+        || source.max.x < bounds.min.x
+        || source.min.x > bounds.max.x
+    {
+        return Ok(Region2::default());
+    }
+    let Some(period) = chart.period().map(|p| p.y).filter(|p| *p > 0.0) else {
+        return Ok(if source.intersects(&bounds) {
+            region.clone()
+        } else {
+            Region2::default()
+        });
+    };
+    let first = ((bounds.min.y - source.max.y) / period).ceil();
+    let last = ((bounds.max.y - source.min.y) / period).floor();
+    if !first.is_finite()
+        || !last.is_finite()
+        || last - first > 128.0
+        || first.abs().max(last.abs()) > i64::MAX as f64 / 2.0
+    {
+        return Err(Plane2dError::Resolution(
+            "selection spans too many chart turns",
+        ));
+    }
+    let mut result = Region2::default();
+    for turn in first as i64..=last as i64 {
+        let copy = if turn == 0 {
+            region.clone()
+        } else {
+            let delta = Vec2::new(0.0, turn as f64 * period);
+            let contours = contours(region)
+                .map(|contour| map_contour(contour, |q| q + delta, options.tolerance_mm))
+                .collect::<Result<Vec<_>, _>>()?;
+            Region2::from_contours(contours, options.tolerance_mm)?
+        };
+        result = result.boolean(&copy, BooleanOp::Union, options)?.region;
+    }
+    Ok(result)
+}
+
+fn periodic_clearance(
+    chart: &dyn Chart,
+    point: Point2,
+    bounds: Aabb2,
+    distance: impl Fn(Point2) -> f64,
+) -> f64 {
+    let Some(period) = chart.period().map(|p| p.y).filter(|p| *p > 0.0) else {
+        return distance(point);
+    };
+    if bounds.is_empty() {
+        return f64::NEG_INFINITY;
+    }
+    let nearest = chart.unwrap_near(point, bounds.center());
+    let mut clearance = distance(nearest);
+    let turns = (bounds.extent().y / period / 2.0).ceil().clamp(1.0, 128.0) as u32;
+    for turn in 1..=turns {
+        let offset = Vec2::new(0.0, f64::from(turn) * period);
+        clearance = clearance
+            .max(distance(nearest + offset))
+            .max(distance(nearest - offset));
+    }
+    clearance
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        axis::{Admissible, Fixed},
+        chart::{CylinderChart, PlaneChart},
+        pattern::{LineDirection, ParallelLines},
+        pipeline::{CancellationToken, CollisionResponse, MoveFeeds, Projection},
+        select::{Avoid, Boundary, Selection},
+    };
+    use chipwise_contact::ClearanceScene;
+    use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+    use chipwise_geom::{
+        Bvh, FaceInfo, Polyline3, Rigid, SurfaceHint, Unit3, Vec3, glam::DQuat,
+        tolerance::ToleranceBudget,
+    };
+    use chipwise_stockview::{AnalyticStock, StockBlank};
+    use chipwise_toolpath::{OpId, ToolId};
+
+    fn derive(
+        chart: &dyn Chart,
+        selection: &Selection,
+        explicit: Option<&Region2>,
+        depth: f64,
+    ) -> Result<SelectionRegion, PlanError> {
+        let vertices = [
+            Point2::new(-5.0, -4.0),
+            Point2::new(5.0, -4.0),
+            Point2::new(5.0, 4.0),
+            Point2::new(-5.0, 4.0),
+        ]
+        .map(|p| chart.lift(p, 0.0).unwrap().point);
+        let part = TriMesh::new(
+            vertices.to_vec(),
+            vec![[0, 1, 2], [0, 2, 3]],
+            vec![FaceId(17); 2],
+            vec![FaceInfo {
+                id: FaceId(17),
+                hint: SurfaceHint::Freeform,
+            }],
+            Default::default(),
+        )
+        .unwrap();
+        let blank = if chart.period().is_some() {
+            StockBlank::Cylinder {
+                start: Point3::new(-5.0, 0.0, 0.0),
+                end: Point3::new(5.0, 0.0, 0.0),
+                radius: 11.0,
+            }
+        } else {
+            StockBlank::Box(part.bounds().expanded(1.0))
+        };
+        let stock = AnalyticStock::new(blank, 0.1).unwrap();
+        let part_bvh = Bvh::new(&part);
+        let scene = ClearanceScene::new();
+        let assembly = Assembly::new(
+            Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap(),
+            AssemblyGeometry {
+                stickout: 4.0,
+                shank_diameter: 2.0,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap();
+        let environment = PlanEnv {
+            part: &part,
+            part_bvh: &part_bvh,
+            scene: &scene,
+            pose_obstacles: None,
+            assembly: &assembly,
+            admissible: &Admissible::Single(Unit3::Z),
+            tolerance: ToleranceBudget::finishing(),
+            stock: Some(&stock),
+            cancellation: CancellationToken::default(),
+            progress: None,
+        };
+        let job = OpInput {
+            op: OpId("region coupon".into()),
+            tool: ToolId("2 mm end mill".into()),
+            chart,
+            region: explicit,
+            pattern: &ParallelLines {
+                angle: 0.0,
+                stepover: 1.0,
+                direction: LineDirection::OneWay,
+                extend: 0.0,
+            },
+            policy: &Fixed(Unit3::Z),
+            projection: Projection::CheckOnly,
+            fit_located_arcs: false,
+            collision_response: CollisionResponse::Fail,
+            allowance: 0.0,
+            depth,
+            feeds: MoveFeeds {
+                cut: 100.0,
+                lead: 100.0,
+                plunge: 100.0,
+                ramp: 100.0,
+                link: 100.0,
+                retract: 100.0,
+                rapid: None,
+            },
+            clearance_margin: 2.0,
+            parameters: Default::default(),
+        };
+        let selected = job.with_selection(selection);
+        derive_region(&selected.as_input(), &environment, depth)
+    }
+
+    fn plane(tilt: f64) -> PlaneChart {
+        PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::from_rotation_x(tilt), Vec3::ZERO).unwrap(),
+        )
+    }
+
+    #[test]
+    fn circle_modes_preserve_analytic_offsets_in_each_reference_chart() {
+        let cylinder = CylinderChart::with_seam(Point3::ZERO, Unit3::X, 10.0, Unit3::Z).unwrap();
+        let upright = plane(0.0);
+        let tilted = plane(30.0_f64.to_radians());
+        let explicit = Region2::rectangle(Point2::splat(-9.0), Point2::splat(9.0)).unwrap();
+        let pocket = Region2::circle(Point2::ZERO, 4.0).unwrap();
+        let contour = &pocket.components()[0].outer;
+        for chart in [&upright as &dyn Chart, &tilted, &cylinder] {
+            for (tool, expected_radius) in [
+                (ToolContainment::Center, 4.25),
+                (ToolContainment::Inside, 3.25),
+                (ToolContainment::Outside, 5.25),
+                (ToolContainment::On, 4.25),
+            ] {
+                let select = Selection {
+                    containment: vec![Boundary {
+                        geometry: BoundaryGeometry::Chart(contour.clone()),
+                        tool,
+                        offset: 0.25,
+                    }],
+                    ..Selection::default()
+                };
+                let derived = derive(chart, &select, Some(&explicit), 0.0).unwrap();
+                let region = derived.region.as_ref().unwrap();
+                let boundary = match tool {
+                    ToolContainment::Outside => &region.components()[0].holes[0],
+                    ToolContainment::On => &derived.on[0],
+                    _ => &region.components()[0].outer,
+                };
+                assert!(boundary.segments().iter().all(|segment| {
+                    matches!(segment, Seg2::Arc { from, center, .. } if (from.distance(*center) - expected_radius).abs() < 1e-9)
+                }), "{tool:?} {boundary:?}");
+                let q = Point2::new(expected_radius, 0.0);
+                assert!(derived.contains(chart, q, 1e-9, false));
+                if let Some(period) = chart.period() {
+                    assert!(derived.contains(chart, q + period * 5.0, 1e-9, false));
+                }
+                assert_eq!(
+                    derived.contains(chart, Point2::ZERO, 1e-9, false),
+                    matches!(tool, ToolContainment::Center | ToolContainment::Inside),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn projected_part_loop_crosses_the_cylinder_seam_and_obeys_level_scale() {
+        let cylinder = CylinderChart::with_seam(Point3::ZERO, Unit3::X, 10.0, Unit3::Z).unwrap();
+        let period = cylinder.period().unwrap().y;
+        let loop_points = [
+            Point2::new(-4.0, -4.0),
+            Point2::new(4.0, -4.0),
+            Point2::new(4.0, 4.0),
+            Point2::new(-4.0, 4.0),
+            Point2::new(-4.0, -4.0),
+        ];
+        let part_loop = Polyline3::new(
+            loop_points
+                .into_iter()
+                .map(|q| cylinder.lift(q, 0.0).unwrap().point)
+                .collect(),
+        )
+        .unwrap();
+        let select = Selection {
+            containment: vec![Boundary {
+                geometry: BoundaryGeometry::Part(part_loop),
+                tool: ToolContainment::Inside,
+                offset: 0.0,
+            }],
+            ..Selection::default()
+        };
+        let derived = derive(&cylinder, &select, None, 10.0).unwrap();
+        let bounds = derived.region.as_ref().unwrap().bounds();
+        assert!((bounds.min.x + 3.0).abs() < 1e-8, "{bounds:?}");
+        assert!((bounds.max.x - 3.0).abs() < 1e-8, "{bounds:?}");
+        assert!((bounds.min.y - (period - 3.5)).abs() < 1e-8, "{bounds:?}");
+        assert!((bounds.max.y - (period + 3.5)).abs() < 1e-8, "{bounds:?}");
+        assert!(derived.contains(&cylinder, Point2::new(0.0, 0.0), 0.0, false));
+        assert!(!derived.contains(&cylinder, Point2::new(0.0, period / 2.0), 0.0, false));
+    }
+
+    #[test]
+    fn outside_full_cylinder_shadow_excludes_the_interior_at_the_window_seam() {
+        let cylinder = CylinderChart::with_seam(Point3::ZERO, Unit3::X, 10.0, Unit3::Z).unwrap();
+        let mut selection = Selection {
+            containment: vec![Boundary {
+                geometry: BoundaryGeometry::StockSilhouette,
+                tool: ToolContainment::Center,
+                offset: 0.0,
+            }],
+            ..Selection::default()
+        };
+        let center = derive(&cylinder, &selection, None, 0.0).unwrap();
+        let window = center.region.unwrap().bounds();
+        let period = cylinder.period().unwrap().y;
+        assert!((window.extent().y - period).abs() < 1.0e-5, "{window:?}");
+        selection.containment[0].tool = ToolContainment::Outside;
+        let outside = derive(&cylinder, &selection, None, 0.0).unwrap();
+        for y in [window.min.y, window.max.y] {
+            assert!(!outside.contains(&cylinder, Point2::new(0.0, y), 0.003, false));
+            assert!(outside.contains(&cylinder, Point2::new(7.0, y), 0.003, false));
+        }
+    }
+
+    #[test]
+    fn selecting_a_face_projects_its_silhouette_at_a_tilt() {
+        let chart = plane(30.0_f64.to_radians());
+        let selection = Selection {
+            target: Target::Faces(vec![FaceId(17)]),
+            ..Selection::default()
+        };
+        let result = derive(&chart, &selection, None, 0.0).unwrap();
+        let region = result.region.unwrap();
+        assert!((region.area() - 80.0).abs() < 1e-8);
+        assert!((region.bounds().min - Point2::new(-5.0, -4.0)).length() < 1e-8);
+    }
+
+    #[test]
+    fn stock_silhouette_defines_a_chart_domain_and_accepts_a_keepout_hole() {
+        let chart = plane(0.0);
+        let selection = Selection {
+            containment: vec![Boundary {
+                geometry: BoundaryGeometry::StockSilhouette,
+                tool: ToolContainment::Center,
+                offset: 0.0,
+            }],
+            avoid: vec![Avoid {
+                name: "bolt hole".into(),
+                geometry: AvoidGeometry::Boundary {
+                    contour: Region2::circle(Point2::ZERO, 2.0).unwrap().components()[0]
+                        .outer
+                        .clone(),
+                    tool: ToolContainment::Outside,
+                },
+                clearance: 0.25,
+            }],
+            ..Selection::default()
+        };
+        let result = derive(&chart, &selection, None, 0.0).unwrap();
+        assert!(!result.contains(&chart, Point2::new(3.0, 0.0), 0.0, false));
+        assert!(result.contains(&chart, Point2::new(3.5, 0.0), 0.0, false));
+        let region = result.region.unwrap();
+        assert!((region.bounds().max - Point2::new(6.0, 5.0)).length() < 1e-8);
+        assert_eq!(region.components()[0].holes.len(), 1);
+    }
+
+    #[test]
+    fn erosion_to_zero_reports_the_boundary() {
+        let chart = plane(0.0);
+        let selection = Selection {
+            containment: vec![Boundary {
+                geometry: BoundaryGeometry::Chart(
+                    Region2::circle(Point2::ZERO, 1.0).unwrap().components()[0]
+                        .outer
+                        .clone(),
+                ),
+                tool: ToolContainment::Inside,
+                offset: 0.0,
+            }],
+            ..Selection::default()
+        };
+        let result = derive(&chart, &selection, None, 0.0);
+        assert!(
+            matches!(result, Err(error) if error.kind == PlanErrorKind::RegionEmpty && error.message.contains("containment boundary 1"))
+        );
+    }
+}

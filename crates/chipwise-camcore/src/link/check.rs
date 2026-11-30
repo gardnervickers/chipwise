@@ -18,6 +18,7 @@ use rayon::prelude::*;
 use crate::pipeline::{
     FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_curve,
 };
+use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
     LinkOptions,
@@ -114,13 +115,15 @@ pub(super) struct Checks<'a, 'job, 'env> {
     #[cfg(test)]
     pub(super) test_fault: super::TestFault,
     pub(super) fixed: &'a ClearanceChecker<'a>,
+    pub(super) avoids: &'a AvoidScenes<'a>,
+    pub(super) avoid_block: Mutex<Option<AvoidHit<'a>>>,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
 }
 
-impl Checks<'_, '_, '_> {
+impl<'a> Checks<'a, '_, '_> {
     pub(super) fn error(&self, at: Point3, kind: PlanErrorKind, message: &str) -> PlanError {
         PlanError::new(&self.job.op, Stage::Linking, Some(at), kind, message)
     }
@@ -142,6 +145,9 @@ impl Checks<'_, '_, '_> {
 
     fn scene_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        if let Some(at) = self.avoid_blocked_at(path)? {
+            return Ok(Some(at));
+        }
         let map = |err| self.contact(path.pose(0.0).tip, err);
         let clearance = self.sweep();
         self.count.fetch_add(1, Ordering::Relaxed);
@@ -169,6 +175,44 @@ impl Checks<'_, '_, '_> {
         ))
     }
 
+    fn avoid_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
+        let hit = self
+            .avoids
+            .sweep_hit(self.env.assembly, path, self.sweep())
+            .map_err(|error| self.contact(path.pose(0.0).tip, error))?;
+        Ok(hit.map(|hit| {
+            self.record_avoid(hit);
+            hit.at
+        }))
+    }
+
+    fn record_avoid(&self, hit: AvoidHit<'a>) {
+        let order = |a: AvoidHit<'_>, b: AvoidHit<'_>| {
+            a.name
+                .cmp(b.name)
+                .then_with(|| a.at.x.total_cmp(&b.at.x))
+                .then_with(|| a.at.y.total_cmp(&b.at.y))
+                .then_with(|| a.at.z.total_cmp(&b.at.z))
+        };
+        let mut blocked = self.avoid_block.lock().unwrap_or_else(|e| e.into_inner());
+        // Candidate spans can be queried in parallel. Keep a stable witness,
+        // even when more than one rejected candidate enters an avoid zone.
+        if blocked.is_none_or(|previous| order(hit, previous).is_lt()) {
+            *blocked = Some(hit);
+        }
+    }
+
+    pub(super) fn reset_avoid(&self) {
+        *self.avoid_block.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(super) fn avoid_error(&self, pass: u32) -> Option<PlanError> {
+        self.avoid_block
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|hit| hit.error(self.job, Stage::Linking, Some(pass)))
+    }
+
     pub(super) fn line_clear(&self, motion: Motion) -> Result<bool, PlanError> {
         if motion.curve.validate(CURVE_EPS).is_err() {
             return Ok(false);
@@ -189,7 +233,12 @@ impl Checks<'_, '_, '_> {
         if cache.contains(&key) {
             return Ok(true);
         }
-        let clear = self.exterior_scene(motion) || self.scene_clear(&motion.path())?;
+        let path = motion.path();
+        let clear = if self.exterior_scene(motion) {
+            self.avoid_blocked_at(&path)?.is_none()
+        } else {
+            self.scene_clear(&path)?
+        };
         if clear {
             cache.insert(key);
         }
@@ -444,11 +493,13 @@ impl Checks<'_, '_, '_> {
                 continue;
             }
             if let Some(at) = self.scene_blocked_at(&FixedAxisCurve::new(curve, pair[0].axis))? {
-                return Err(self.error(
-                    at,
-                    PlanErrorKind::CollisionUnresolved,
-                    "A curved cutting move cannot clear the part and fixed obstacles.",
-                ));
+                return Err(self.avoid_error(pass.info.id).unwrap_or_else(|| {
+                    self.error(
+                        at,
+                        PlanErrorKind::CollisionUnresolved,
+                        "A curved cutting move cannot clear the part and fixed obstacles.",
+                    )
+                }));
             }
         }
         Ok(())
@@ -588,6 +639,20 @@ impl Checks<'_, '_, '_> {
         // a matching material point in the parked pose. Only the fixed
         // obstacle clearance matters here, even if a machine winds.
         let travel = [4.0 * self.radius];
+        // A point on the rotated assembly is within 2R of the same material
+        // point at this station. A margin of 2R certifies every orientation.
+        let avoid_options = SweepOptions {
+            required_margin: 2.0 * self.radius,
+            ..self.sweep()
+        };
+        if let Some(hit) = self
+            .avoids
+            .pose_hit(self.env.assembly, pose, avoid_options)
+            .map_err(map)?
+        {
+            self.record_avoid(hit);
+            return Ok(false);
+        }
         self.count.fetch_add(1, Ordering::Relaxed);
         if self.fixed.path_clear(&samples, &travel).is_err() {
             return Ok(false);

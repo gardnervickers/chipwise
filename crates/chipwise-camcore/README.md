@@ -74,6 +74,88 @@ a closed contour can cross its start. Use `CheckOnly` when the contour is
 already a cutter-offset tool-tip path and the plateau must retain its
 programmed depth.
 
+### Geometry selection
+
+`select::Selection` is the serializable geometry selection for one operation.
+The default selects the whole part. A job adapter can attach a selection to
+any existing `OpInput` before passing it to a strategy, resolver or linker.
+Use the same attached input for resolution and linking.
+
+```rust,ignore
+let selected = job.with_selection(&selection);
+let input = selected.as_input();
+let path = chipwise_camcore::pipeline::plan(&input, &mut env, &linker)?;
+```
+
+A target can name part faces by their mesh `FaceId`. The framework supplies
+their silhouette to the pattern when no explicit containment is selected.
+Contact location and gouge checks still query the complete part. The pattern
+receives the filled result through `PatternCtx::region`, including any
+explicit `OpInput::region` intersection. Patterns that draw their own geometry
+also receive sample and chord checks against the containment masks.
+
+Containment accepts closed chart contours, closed part-frame polylines, and
+silhouettes of the selected faces, whole part, or incoming stock. Chart
+contours use continuous coordinates. A cylinder loop can cross the seam using
+coordinates on either side of zero or one period. Part-frame loops are
+unwrapped edge by edge. A finite chart domain or explicit region supplies the
+working area for an exterior-only selection.
+
+| Tool mode | Boundary offset in mm at the pass level | Allowed center location |
+| --- | --- | --- |
+| `Center` | Extra offset | Inside or on the shifted boundary |
+| `Inside` | Extra offset − cutter footprint radius | Inside or on the contracted boundary |
+| `Outside` | Extra offset + cutter footprint radius | Outside or on the expanded boundary |
+| `On` | Extra offset | Along the shifted contour |
+
+Positive offsets expand the filled boundary. Containments combine by
+intersection. `On` supplies the trace to `Pattern::generate_on`, whose default
+follows the first `On` boundary at the operation depth. The resolver clips
+those passes against every other constraint. Contour strategies can override
+the hook for their pass levels and motion intent. Use `CheckOnly` to follow
+an already compensated center line directly.
+
+The pre-contact footprint uses the cutter profile's maximum radius. The
+cylinder metric converts offsets to physical lengths at the nominal depth.
+Offsets preserve circular arcs on isometric levels. An anisotropic
+cylindrical level tessellates circular segments within the budget when the
+scaling makes them elliptical. The framework derives the pattern region at
+the operation depth and checks each pass at its own nominal depth.
+
+| Avoid geometry | Pattern region | Cutting, lead and link checks |
+| --- | --- | --- |
+| Part faces | Subtract the silhouette expanded by cutter radius and clearance | Cutting surfaces maintain the specified clearance from both sides of the selected faces |
+| Closed solid volume | Subtract the silhouette expanded by cutter radius and clearance | Every surface of the assembly maintains the specified clearance from the solid |
+| Chart loop | Subtract the loop after applying its signed tool offset and adding clearance | Exclude that area from cutting passes |
+
+Avoid zones belong to an operation. Fixtures belong to the setup clearance
+scene and protect the whole assembly. The resolver checks physical avoid
+zones at poses and across swept chords, independently of the projected
+shadows. Blocked poses go through the configured collision response chain.
+An isolated blocked chord is split or reported according to that chain's
+terminal action. Both linkers check physical avoid zones in their route and
+entry/exit moves. A failed route or pose can report the zone name and the
+tool-tip location in part-frame mm.
+
+Slope limits compare the witness normal with the outward chart normal.
+Height limits use the witness's signed chart depth, or the tool tip for a
+`CheckOnly` pass. Ranges include both endpoints. A located face selection
+requires a witness on a selected face. A tip-only pass uses the target
+silhouette, or the explicit containment when selected. A slope limit
+requires a witness normal. A failed sample ends the piece before that
+sample. The next surviving run starts a new piece, with no cutting chord
+across the gap. For target, slope or height selection, the resolver drops pieces
+shorter than twice the Contact tolerance share, with a 0.001 mm minimum.
+Located passes with those filters use an initial sample pitch of at most
+0.25 mm before adaptive refinement and retain linear cutting chords.
+
+For WP-21, read the resolved `PatternCtx::region` to generate pocket or boss
+contours and use `generate_on` to customize a selected trace. For WP-25,
+generate finishing passes from the same region and let the resolver apply
+the contact limits. A strategy that creates a child `OpInput` with a new
+pattern should attach the parent `job.selection()` to the child before
+calling the shared pipeline.
+
 ### Contact projection
 
 Set `OpInput::projection` as the default and use the `projection` field on

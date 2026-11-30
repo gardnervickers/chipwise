@@ -1,0 +1,299 @@
+//! Part-frame checks for the three-dimensional avoid zones.
+
+use std::borrow::Cow;
+
+use chipwise_contact::{
+    BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactError, DistanceSource, MeshSource,
+    ObstacleKind, PoseCurve, SweepOptions, SweepStatus, ToolPose, clearance, gouge,
+    swept_clearance, swept_gouge,
+};
+use chipwise_cutter::Assembly;
+use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, region::restrict_faces};
+
+use super::AvoidGeometry;
+use crate::pipeline::{OpInput, PlanError, PlanErrorKind, Stage};
+
+struct AvoidMesh<'a> {
+    name: &'a str,
+    mesh: Cow<'a, TriMesh>,
+    clearance: f64,
+    volume: bool,
+}
+
+pub(crate) struct AvoidMeshes<'a>(Vec<AvoidMesh<'a>>);
+
+impl<'a> AvoidMeshes<'a> {
+    pub(crate) fn new(
+        job: &'a OpInput<'_>,
+        part: &TriMesh,
+        stage: Stage,
+    ) -> Result<Self, PlanError> {
+        let mut meshes = Vec::new();
+        for avoid in &job.selection().avoid {
+            let error = |message| {
+                PlanError::new(
+                    &job.op,
+                    stage,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    format!("Avoid zone '{}': {message}", avoid.name),
+                )
+            };
+            let (mesh, volume) = match &avoid.geometry {
+                AvoidGeometry::Faces(faces) => {
+                    if faces.is_empty()
+                        || faces
+                            .iter()
+                            .any(|face| part.face_triangle_ranges(*face).is_empty())
+                    {
+                        return Err(error("select one or more existing part faces."));
+                    }
+                    let mesh = restrict_faces(part, faces)
+                        .materialize(part)
+                        .map_err(|_| error("could not build the selected face mesh."))?;
+                    (Cow::Owned(mesh), false)
+                }
+                AvoidGeometry::Volume(mesh) => {
+                    if !mesh.is_closed() {
+                        return Err(error(
+                            "supply a closed mesh with consistent triangle winding.",
+                        ));
+                    }
+                    (Cow::Borrowed(mesh), true)
+                }
+                AvoidGeometry::Boundary { .. } => continue,
+            };
+            if !avoid.clearance.is_finite() || avoid.clearance < 0.0 {
+                return Err(error("supply a finite, nonnegative clearance."));
+            }
+            meshes.push(AvoidMesh {
+                name: &avoid.name,
+                mesh,
+                clearance: avoid.clearance,
+                volume,
+            });
+        }
+        Ok(Self(meshes))
+    }
+
+    pub(crate) fn scenes(
+        &self,
+        job: &OpInput<'_>,
+        stage: Stage,
+    ) -> Result<AvoidScenes<'_>, PlanError> {
+        let mut scenes = Vec::new();
+        for mesh in &self.0 {
+            let mut scene = ClearanceScene::new();
+            let source = AvoidSource {
+                mesh: MeshSource::new(&mesh.mesh),
+                volume: mesh.volume,
+            };
+            let result = if mesh.volume {
+                scene.add_source(
+                    mesh.name,
+                    ObstacleKind::Fixture,
+                    source,
+                    mesh.clearance.max(1e-9),
+                    0.0,
+                )
+            } else {
+                // A cut-only query uses a part's allowance as its distance
+                // threshold. Keep a positive threshold even for a zero-clearance
+                // face so a cutting surface cannot touch it.
+                scene.add_source(
+                    mesh.name,
+                    ObstacleKind::Part,
+                    source,
+                    0.0,
+                    mesh.clearance.max(1e-9),
+                )
+            };
+            result.map_err(|error| {
+                PlanError::new(
+                    &job.op,
+                    stage,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    format!("Could not prepare avoid zone '{}'. {error}", mesh.name),
+                )
+            })?;
+            scenes.push(AvoidScene {
+                name: mesh.name,
+                scene,
+                volume: mesh.volume,
+            });
+        }
+        Ok(AvoidScenes(scenes))
+    }
+
+    /// AABBs including the requested margins. Use these for link route selection
+    /// and independently sweep every eventual route against the exact geometry.
+    pub(crate) fn bounds(&self) -> impl Iterator<Item = Aabb3> + '_ {
+        self.0
+            .iter()
+            .map(|mesh| mesh.mesh.bounds().expanded(mesh.clearance))
+    }
+
+    pub(crate) fn support(&self) -> impl Iterator<Item = Point3> + '_ {
+        self.bounds().flat_map(|bounds| {
+            let Aabb3 { min, max } = bounds;
+            [
+                min,
+                Point3::new(max.x, min.y, min.z),
+                Point3::new(min.x, max.y, min.z),
+                Point3::new(max.x, max.y, min.z),
+                Point3::new(min.x, min.y, max.z),
+                Point3::new(max.x, min.y, max.z),
+                Point3::new(min.x, max.y, max.z),
+                max,
+            ]
+        })
+    }
+}
+
+struct AvoidSource<'a> {
+    mesh: MeshSource<'a>,
+    volume: bool,
+}
+
+impl DistanceSource for AvoidSource<'_> {
+    fn bounds(&self) -> Option<Aabb3> {
+        self.mesh.bounds()
+    }
+
+    fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
+        self.mesh.nearest_boundary(point)
+    }
+
+    fn boundary_candidates(
+        &self,
+        bounds: &Aabb3,
+        visit: &mut dyn FnMut(BoundaryTriangle),
+    ) -> Result<(), ContactError> {
+        self.mesh.boundary_candidates(bounds, visit)
+    }
+
+    fn boundary_bvh(&self) -> Option<&Bvh<'_>> {
+        self.mesh.boundary_bvh()
+    }
+
+    fn contains(&self, point: Point3) -> bool {
+        // Avoid faces are two-sided surfaces with no modeled interior.
+        // For a closed volume, accept either global winding orientation.
+        self.volume
+            && self.mesh.boundary_bvh().is_some_and(|bvh| {
+                let winding = bvh.winding_number(point).abs();
+                let margin = Bvh::DEFAULT_WINDING_ERROR + 0.005;
+                if (winding - 0.5).abs() <= margin {
+                    bvh.winding_number_exact(point).abs() >= 0.5
+                } else {
+                    winding >= 0.5
+                }
+            })
+    }
+
+    fn signed_distance_is_lipschitz(&self) -> bool {
+        true
+    }
+}
+
+struct AvoidScene<'a> {
+    name: &'a str,
+    scene: ClearanceScene<'a>,
+    volume: bool,
+}
+
+pub(crate) struct AvoidScenes<'a>(Vec<AvoidScene<'a>>);
+
+#[derive(Clone, Copy)]
+pub(crate) struct AvoidHit<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) at: Point3,
+}
+
+impl AvoidHit<'_> {
+    pub(crate) fn error(&self, job: &OpInput<'_>, stage: Stage, pass: Option<u32>) -> PlanError {
+        let motion = pass.map_or_else(|| "The tool".into(), |id| format!("Pass {id}"));
+        PlanError::new(
+            &job.op,
+            stage,
+            Some(self.at),
+            PlanErrorKind::CollisionUnresolved,
+            format!(
+                "{motion} cannot clear avoid zone '{}' at {} mm.",
+                self.name, self.at
+            ),
+        )
+    }
+}
+
+impl<'a> AvoidScenes<'a> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn pose_hit(
+        &self,
+        assembly: &Assembly,
+        pose: ToolPose,
+        options: SweepOptions,
+    ) -> Result<Option<AvoidHit<'a>>, ContactError> {
+        for zone in &self.0 {
+            let lower = if zone.volume {
+                clearance(&zone.scene, assembly, pose, options.tolerance)?.lower_bound
+            } else {
+                gouge(&zone.scene, assembly, pose, options.tolerance)?.lower_bound
+            };
+            if lower < options.required_margin {
+                return Ok(Some(AvoidHit {
+                    name: zone.name,
+                    at: pose.tip,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn sweep_hit(
+        &self,
+        assembly: &Assembly,
+        motion: &dyn PoseCurve,
+        options: SweepOptions,
+    ) -> Result<Option<AvoidHit<'a>>, ContactError> {
+        for zone in &self.0 {
+            let fraction = if zone.volume {
+                blocked(swept_clearance(&zone.scene, assembly, motion, options)?.status)
+            } else {
+                // The gouge certificate adds its permitted penetration.
+                // Debit it here so the avoid-face query has zero penetration.
+                blocked(
+                    swept_gouge(
+                        &zone.scene,
+                        assembly,
+                        motion,
+                        SweepOptions {
+                            required_margin: options.required_margin + options.tolerance,
+                            ..options
+                        },
+                    )?
+                    .status,
+                )
+            };
+            if let Some(fraction) = fraction {
+                return Ok(Some(AvoidHit {
+                    name: zone.name,
+                    at: motion.pose(fraction).tip,
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn blocked<R>(status: SweepStatus<R>) -> Option<f64> {
+    match status {
+        SweepStatus::Clear => None,
+        SweepStatus::Violation { s, .. } => Some(s),
+        SweepStatus::Unknown { s_range: [lo, hi] } => Some(lo.midpoint(hi)),
+    }
+}

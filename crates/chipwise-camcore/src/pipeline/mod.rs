@@ -7,6 +7,7 @@ mod linker;
 mod orientation;
 mod precedence;
 mod resolve;
+mod selection;
 mod smoothing;
 
 pub use crate::axis::AxisDecision;
@@ -18,6 +19,7 @@ pub use error::{PlanError, PlanErrorKind, Stage};
 pub(crate) use linker::simultaneous_spans;
 pub use linker::{DirectRetractLinker, Linker};
 pub use resolve::{ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options};
+pub use selection::SelectedOpInput;
 pub use smoothing::SmoothingOptions;
 
 use chipwise_toolpath::{Toolpath, ValidateOptions};

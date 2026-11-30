@@ -36,7 +36,14 @@ fn apply_curves(piece: &mut ResolvedPass, chords: Vec<(usize, Curve3)>) {
 }
 
 impl PassResolver<'_, '_, '_> {
-    fn checked_curve(&self, curve: Curve3, axis: Unit3, stage: Stage) -> Result<bool, PlanError> {
+    fn checked_curve(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        stage: Stage,
+        depth: f64,
+        check_only: bool,
+    ) -> Result<bool, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         env.cancellation.check(&job.op, stage)?;
         if curve
@@ -46,6 +53,9 @@ impl PassResolver<'_, '_, '_> {
             return Ok(false);
         }
         let motion = FixedAxisCurve::new(curve, axis);
+        if self.selection_chord(&motion, depth, check_only).is_some() {
+            return Ok(false);
+        }
         self.motion_gouge_bound(&motion, stage, env.tolerance.total())
             .map(|bound| bound.is_some())
     }
@@ -116,7 +126,7 @@ impl PassResolver<'_, '_, '_> {
                 && joined
                     .sweep()
                     .is_some_and(|angle| (angle - sweep).abs() <= 1.0e-9)
-                && self.checked_curve(joined, axis, Stage::Clearance)?
+                && self.checked_curve(joined, axis, Stage::Clearance, piece.info.depth, true)?
             {
                 output.push((end, joined));
             } else {
@@ -160,7 +170,8 @@ impl PassResolver<'_, '_, '_> {
                 }
             }
             if end > start + 1
-                && let Some((curves, bound)) = self.fit_run(&samples[start..=end], limit)?
+                && let Some((curves, bound)) =
+                    self.fit_run(&samples[start..=end], limit, piece.info.depth)?
             {
                 output.extend(curves.into_iter().map(|(i, curve)| (start + i, curve)));
                 deviation = deviation.max(bound);
@@ -194,7 +205,12 @@ impl PassResolver<'_, '_, '_> {
         Ok(())
     }
 
-    fn fit_run(&self, samples: &[PoseSample], limit: f64) -> Result<Option<FittedRun>, PlanError> {
+    fn fit_run(
+        &self,
+        samples: &[PoseSample],
+        limit: f64,
+        depth: f64,
+    ) -> Result<Option<FittedRun>, PlanError> {
         let Ok(path) = Polyline3::new(samples.iter().map(|sample| sample.tip).collect()) else {
             return Ok(None);
         };
@@ -231,7 +247,9 @@ impl PassResolver<'_, '_, '_> {
                 }
                 end = i;
             }
-            if end <= start || !self.checked_curve(curve, samples[start].axis, Stage::Fitting)? {
+            if end <= start
+                || !self.checked_curve(curve, samples[start].axis, Stage::Fitting, depth, false)?
+            {
                 return Ok(None);
             }
             output.push((end, curve));

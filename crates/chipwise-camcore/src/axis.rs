@@ -2,7 +2,7 @@
 
 use std::{f64::consts::PI, fmt};
 
-use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_contact::ClearanceScene;
 use chipwise_cutter::Cutter;
 use chipwise_geom::{Bvh, Point2, Point3, Unit3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{MachineModel, Setup};
@@ -91,6 +91,35 @@ pub enum AxisPriority {
     OperationTiltLimits,
     /// The final constraint from the machine profile.
     MachineLimits,
+}
+
+/// Obstacle that caused the framework to recover a cutting pose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ObstacleKind {
+    /// Finished part and its machining allowance.
+    Part,
+    /// Workholding or setup fixture.
+    Fixture,
+    /// In-process material.
+    Stock,
+    /// Fixed machine body.
+    Machine,
+    /// Operation-specific avoid geometry.
+    Avoid,
+}
+
+impl From<chipwise_contact::ObstacleKind> for ObstacleKind {
+    fn from(kind: chipwise_contact::ObstacleKind) -> Self {
+        use chipwise_contact::ObstacleKind as ContactKind;
+        match kind {
+            ContactKind::Part => Self::Part,
+            ContactKind::Fixture => Self::Fixture,
+            ContactKind::Stock => Self::Stock,
+            ContactKind::Machine => Self::Machine,
+        }
+    }
 }
 
 /// Axis requests and the last constraint that redirected the sample.

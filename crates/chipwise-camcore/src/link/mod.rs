@@ -27,6 +27,7 @@ use crate::pipeline::{
     Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_spans,
     validate_resolved_curves, validation_options,
 };
+use crate::select::obstacles::AvoidMeshes;
 
 use self::{
     check::{Checks, LineCertificates, Motion, SupportCache},
@@ -164,6 +165,8 @@ impl<'a> StandardLinker<'a> {
         env: &PlanEnv<'_>,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
         job_check(passes, job, env, &self.options)?;
+        let avoid_meshes = AvoidMeshes::new(job, env.part, Stage::Linking)?;
+        let avoids = avoid_meshes.scenes(job, Stage::Linking)?;
         let schedule = order(passes, job, env, &self.options)?;
         let witness = passes
             .first()
@@ -215,6 +218,7 @@ impl<'a> StandardLinker<'a> {
             .iter()
             .copied()
             .chain(stock_support.iter().copied())
+            .chain(avoid_meshes.support())
             .collect();
         let surface = clearance_surface(passes, job, env, &support, &self.options)?;
         let bands = env.assembly.bounding_cylinders();
@@ -272,6 +276,8 @@ impl<'a> StandardLinker<'a> {
                     #[cfg(test)]
                     test_fault: self.test_fault,
                     fixed: &fixed,
+                    avoids: &avoids,
+                    avoid_block: Default::default(),
                     stock_bounds,
                     stock: stock.as_ref(),
                     count: &count,

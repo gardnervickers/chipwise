@@ -7,6 +7,8 @@ use chipwise_toolpath::{
     Toolpath, ValidationCode,
 };
 
+use crate::select::obstacles::{AvoidMeshes, AvoidScenes};
+
 use super::{
     OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage,
     resolve::{bad_parameter, linear_move, pose, sweep_options},
@@ -112,15 +114,21 @@ impl Linker for DirectRetractLinker {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
+        let avoid_meshes = AvoidMeshes::new(job, env.part, Stage::Linking)?;
+        let avoids = avoid_meshes.scenes(job, Stage::Linking)?;
         let mut linker = Direct {
             job,
             stock_bounds: env.stock_bounds(&job.op, Stage::Linking)?,
             env,
+            avoid_meshes: &avoid_meshes,
+            avoids: &avoids,
+            pass: None,
             spans: Vec::new(),
         };
         let mut previous = None;
         for pass in passes {
             env.cancellation.check(&job.op, Stage::Linking)?;
+            linker.pass = Some(pass.info.id);
             let Some((first, last)) = pass
                 .samples
                 .first()
@@ -162,6 +170,8 @@ impl Linker for DirectRetractLinker {
                             axis,
                         },
                     )?;
+                } else if !linker.avoids.is_empty() && !pair[1].kind.is_cutting() {
+                    linker.checked(pose(&pair[0]), pose(&pair[1]))?;
                 }
             }
             let top = linker.retract(start)?;
@@ -192,6 +202,9 @@ struct Direct<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
     stock_bounds: Option<Aabb3>,
+    avoid_meshes: &'a AvoidMeshes<'a>,
+    avoids: &'a AvoidScenes<'a>,
+    pass: Option<u32>,
     spans: Vec<Span>,
 }
 
@@ -226,6 +239,13 @@ impl Direct<'_, '_, '_> {
     fn checked_path(&self, motion: &dyn PoseCurve, start: Point3) -> Result<(), PlanError> {
         let options = sweep_options(self.env);
         let map = |error| PlanError::contact(&self.job.op, Stage::Linking, Some(start), error);
+        if let Some(hit) = self
+            .avoids
+            .sweep_hit(self.env.assembly, motion, options)
+            .map_err(map)?
+        {
+            return Err(hit.error(self.job, Stage::Linking, self.pass));
+        }
         let report =
             swept_clearance(self.env.scene, self.env.assembly, motion, options).map_err(map)?;
         if let Some(s) = bad_parameter(report.status) {
@@ -328,6 +348,7 @@ impl Direct<'_, '_, '_> {
     fn support(&self, origin: Point3, axis: Unit3) -> f64 {
         self.env
             .bound_vertices(self.stock_bounds)
+            .chain(self.avoid_meshes.support())
             .map(|p| (p - origin).dot(axis.get()))
             .fold(f64::NEG_INFINITY, f64::max)
     }

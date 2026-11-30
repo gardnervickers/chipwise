@@ -1,0 +1,264 @@
+use chipwise_camcore::{
+    axis::ObstacleKind as DecisionObstacle,
+    link::{EntryStyle, LeadStyle, LinkOptions, StandardLinker},
+    pipeline::{DirectRetractLinker, Linker, Projection},
+    select::{Avoid, AvoidGeometry, Selection},
+};
+use chipwise_contact::gouge;
+use chipwise_toolpath::Span;
+
+use super::*;
+
+#[test]
+fn avoid_volume_uses_tilt_recovery_and_names_the_zone_on_failure() {
+    let rotation = DQuat::from_rotation_x(30_f64.to_radians());
+    let coupon = Coupon::new(rotation);
+    let wall = Coupon::wall(12.0, rotation);
+    let bvh = Bvh::new(&coupon.floor);
+    let scene = coupon.scene(&[]);
+    let env = coupon.env(&bvh, &scene, &Admissible::All);
+    let policy = normal_policy();
+    let selection = Selection {
+        avoid: vec![Avoid {
+            name: "clamp-keepout".into(),
+            geometry: AvoidGeometry::Volume(wall.clone()),
+            clearance: 0.05,
+        }],
+        ..Selection::default()
+    };
+
+    let job = coupon.job(&policy, CollisionResponse::Fail);
+    let selected = job.with_selection(&selection);
+    let failure = resolve(&selected.as_input(), &env).unwrap_err();
+    assert_eq!(failure.stage, Stage::Clearance);
+    assert_eq!(failure.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(failure.location.is_some());
+    assert!(failure.message.contains("Pass 0"), "{failure}");
+    assert!(failure.message.contains("clamp-keepout"), "{failure}");
+
+    let job = coupon.job(&policy, tilt_away());
+    let selected = job.with_selection(&selection);
+    let result = resolve(&selected.as_input(), &env).unwrap();
+    assert_eq!(result.passes.len(), 1);
+    assert!(
+        result.passes[0]
+            .axis_decisions
+            .iter()
+            .all(|decision| decision.collision_obstacle == Some(DecisionObstacle::Avoid)),
+        "{result:?}"
+    );
+    let mut oracle = coupon.scene(&[]);
+    oracle
+        .add_mesh("keepout", ObstacleKind::Fixture, &wall, 0.05)
+        .unwrap();
+    coupon.assert_clear(&result, &oracle);
+}
+
+#[test]
+fn both_linkers_retract_over_a_volume_that_blocks_the_cutting_chord() {
+    let mut coupon = Coupon::new(DQuat::IDENTITY);
+    coupon.pattern = TraceCurve::new(
+        Polyline2::new([-4.0, -2.0, 2.0, 4.0].map(|x| Point2::new(x, 0.0)).to_vec()).unwrap(),
+        0.05,
+    );
+    let zone = box_mesh(
+        Point3::new(-0.25, -0.25, 0.1),
+        Point3::new(0.25, 0.25, 0.8),
+        DQuat::IDENTITY,
+    );
+    let bvh = Bvh::new(&coupon.floor);
+    let scene = coupon.scene(&[]);
+    let mut env = coupon.env(&bvh, &scene, &Admissible::All);
+    let policy = Fixed(Unit3::Z);
+    let mut job = coupon.job(&policy, CollisionResponse::Trim);
+    job.projection = Projection::CheckOnly;
+    job.depth = 0.05;
+    let selection = Selection {
+        avoid: vec![Avoid {
+            name: "workpiece keepout".into(),
+            geometry: AvoidGeometry::Volume(zone.clone()),
+            clearance: 0.05,
+        }],
+        ..Selection::default()
+    };
+    let selected = job.with_selection(&selection);
+    let job = selected.as_input();
+    let result = resolve(&job, &env).unwrap();
+    assert_eq!(result.passes.len(), 2, "{result:?}");
+    assert_eq!(result.passes[0].split_after, Some(SplitReason::Avoid));
+    assert_eq!(result.passes[1].split_before, Some(SplitReason::Avoid));
+
+    let mut oracle = ClearanceScene::new();
+    oracle
+        .add_mesh("keepout", ObstacleKind::Fixture, &zone, 0.05)
+        .unwrap();
+    let standard = StandardLinker::new(
+        LinkOptions {
+            stock_margin: 0.0,
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    for linker in [&DirectRetractLinker as &dyn Linker, &standard] {
+        let spans = linker.link(&result.passes, &job, &mut env).unwrap();
+        let mut found_crossing = false;
+        for span in spans {
+            let Span::ConstantAxis { axis, moves } = span else {
+                panic!("fixed-axis coupon produced a non-constant move");
+            };
+            for motion in moves {
+                let [from, to] = [motion.curve.start(), motion.curve.end()];
+                if from.x < 0.0 && to.x > 0.0 {
+                    found_crossing = true;
+                    assert!(!motion.kind.is_cutting());
+                }
+                for index in 0..=100 {
+                    let pose = ToolPose {
+                        tip: motion.curve.point_at(f64::from(index) / 100.0),
+                        axis,
+                    };
+                    let report = clearance(&oracle, &coupon.assembly, pose, 1e-5).unwrap();
+                    assert!(report.ok, "{motion:?} at {pose:?}: {report:?}");
+                }
+            }
+        }
+        assert!(found_crossing);
+    }
+}
+
+#[test]
+fn both_linkers_name_the_zone_when_the_selected_approach_is_blocked() {
+    let mut coupon = Coupon::new(DQuat::IDENTITY);
+    coupon.pattern = TraceCurve::new(
+        Polyline2::new(vec![Point2::new(-0.5, 0.0), Point2::new(0.5, 0.0)]).unwrap(),
+        0.05,
+    );
+    let zone = box_mesh(
+        Point3::new(-2.0, -2.0, 12.0),
+        Point3::new(2.0, 2.0, 13.0),
+        DQuat::IDENTITY,
+    );
+    let bvh = Bvh::new(&coupon.floor);
+    let scene = coupon.scene(&[]);
+    let mut env = coupon.env(&bvh, &scene, &Admissible::All);
+    let policy = Fixed(Unit3::Z);
+    let mut job = coupon.job(&policy, CollisionResponse::Fail);
+    job.projection = Projection::CheckOnly;
+    job.depth = 0.05;
+    let selection = Selection {
+        avoid: vec![Avoid {
+            name: "bridge over part".into(),
+            geometry: AvoidGeometry::Volume(zone),
+            clearance: 0.1,
+        }],
+        ..Selection::default()
+    };
+    let selected = job.with_selection(&selection);
+    let job = selected.as_input();
+    let result = resolve(&job, &env).unwrap();
+    let standard = StandardLinker::new(
+        LinkOptions {
+            stock_margin: 0.0,
+            entry: vec![EntryStyle::Plunge],
+            lead_in: vec![LeadStyle::None],
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    for linker in [&DirectRetractLinker as &dyn Linker, &standard] {
+        let failure = linker.link(&result.passes, &job, &mut env).unwrap_err();
+        assert_eq!(failure.stage, Stage::Linking);
+        assert_eq!(failure.kind, PlanErrorKind::CollisionUnresolved);
+        assert!(failure.message.contains("bridge over part"), "{failure}");
+        assert!(failure.location.is_some_and(|at| at.z > 0.05));
+    }
+}
+
+#[test]
+fn protected_face_respects_requested_cutting_clearance() {
+    let mut coupon = Coupon::new(DQuat::IDENTITY);
+    let mut vertices = coupon.floor.vertices().to_vec();
+    let offset = vertices.len() as u32;
+    vertices.extend([
+        Point3::new(-0.2, 0.55, 0.2),
+        Point3::new(0.2, 0.55, 0.2),
+        Point3::new(0.2, 0.55, 1.0),
+        Point3::new(-0.2, 0.55, 1.0),
+    ]);
+    let mut faces = coupon.floor.faces().to_vec();
+    faces.push(FaceInfo {
+        id: FaceId(1),
+        hint: SurfaceHint::Freeform,
+    });
+    let mut triangles = coupon.floor.triangles().to_vec();
+    triangles.extend([
+        [offset, offset + 1, offset + 2],
+        [offset, offset + 2, offset + 3],
+    ]);
+    let mut face_of = coupon.floor.face_of().to_vec();
+    face_of.extend([FaceId(1); 2]);
+    coupon.floor = TriMesh::new(
+        vertices,
+        triangles,
+        face_of,
+        faces,
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    coupon.pattern = TraceCurve::new(
+        Polyline2::new([-4.0, -2.0, 2.0, 4.0].map(|x| Point2::new(x, 0.0)).to_vec()).unwrap(),
+        0.05,
+    );
+    let bvh = Bvh::new(&coupon.floor);
+    let scene = coupon.scene(&[]);
+    let env = coupon.env(&bvh, &scene, &Admissible::All);
+    let policy = Fixed(Unit3::Z);
+    let mut job = coupon.job(&policy, CollisionResponse::Trim);
+    job.projection = Projection::CheckOnly;
+    job.depth = 0.05;
+    assert_eq!(resolve(&job, &env).unwrap().passes.len(), 1);
+
+    let selection = Selection {
+        avoid: vec![Avoid {
+            name: "protected side".into(),
+            geometry: AvoidGeometry::Faces(vec![FaceId(1)]),
+            clearance: 0.1,
+        }],
+        ..Selection::default()
+    };
+    let selected = job.with_selection(&selection);
+    let result = resolve(&selected.as_input(), &env).unwrap();
+    assert_eq!(result.passes.len(), 2, "{result:?}");
+    assert_eq!(result.passes[0].split_after, Some(SplitReason::Avoid));
+    let face = chipwise_geom::region::restrict_faces(&coupon.floor, &[FaceId(1)])
+        .materialize(&coupon.floor)
+        .unwrap();
+    let mut oracle = ClearanceScene::new();
+    oracle.add_part("protected side", &face, 0.0, 0.0).unwrap();
+    for pass in &result.passes {
+        for pair in pass.samples.windows(2) {
+            let path = LinearMove::new(
+                ToolPose {
+                    tip: pair[0].tip,
+                    axis: pair[0].axis,
+                },
+                ToolPose {
+                    tip: pair[1].tip,
+                    axis: pair[1].axis,
+                },
+                &coupon.assembly,
+            )
+            .unwrap();
+            for i in 0..=100 {
+                let report = gouge(
+                    &oracle,
+                    &coupon.assembly,
+                    path.pose(f64::from(i) / 100.0),
+                    1e-5,
+                )
+                .unwrap();
+                assert!(report.min_distance >= 0.1, "{report:?}");
+            }
+        }
+    }
+}

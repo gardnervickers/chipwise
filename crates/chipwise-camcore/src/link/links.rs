@@ -82,6 +82,7 @@ impl State {
             .env
             .cancellation
             .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
+        checks.reset_avoid();
         checks.resolved_curves_clear(pass)?;
         let tag = tag(pass.info.id);
         let mut selected = None;
@@ -96,15 +97,16 @@ impl State {
             }
         }
         let Some((lead, connection)) = selected else {
-            return Err(checks.error(
+            return Err(checks.avoid_error(pass.info.id).unwrap_or_else(|| checks.error(
                 pass.samples[0].tip, PlanErrorKind::NoAdmissibleEntry,
                 "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
-            ));
+            )));
         };
 
+        checks.reset_avoid();
         if !checks.explicit_links_clear(pass)? {
-            return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
-                "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them."));
+            return Err(checks.avoid_error(pass.info.id).unwrap_or_else(|| checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
+                "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them.")));
         }
         if !checks.cut_stock_clear(pass)? {
             return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
@@ -125,11 +127,13 @@ impl State {
             }
         }
         let Some(out) = exit_lead else {
-            return Err(checks.error(
-                last.tip,
-                PlanErrorKind::CollisionUnresolved,
-                "No admissible lead-out leaves this piece.",
-            ));
+            return Err(checks.avoid_error(pass.info.id).unwrap_or_else(|| {
+                checks.error(
+                    last.tip,
+                    PlanErrorKind::CollisionUnresolved,
+                    "No admissible lead-out leaves this piece.",
+                )
+            }));
         };
 
         self.spans.extend(connection.spans);
@@ -509,6 +513,7 @@ impl State {
         let Some(previous) = self.end else {
             return Ok(());
         };
+        checks.reset_avoid();
         let from = previous.pose();
         let via = raise(surface, checks.options.retract_distance);
         if let Some(top) = self.withdraw(checks, via, from, previous.cut_here)? {
@@ -518,8 +523,8 @@ impl State {
             );
             return Ok(());
         }
-        Err(checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
-            "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding."))
+        Err(checks.avoid_error(previous.pass).unwrap_or_else(|| checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
+            "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding.")))
     }
 }
 

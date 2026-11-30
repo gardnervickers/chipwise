@@ -1,0 +1,299 @@
+//! Sample predicates and chart-containment checks on resolved motion.
+
+use chipwise_contact::PoseCurve;
+use chipwise_geom::{FaceId, Point3, tolerance::ToleranceStage};
+use chipwise_toolpath::{MoveTag, PoseSample};
+
+use crate::{
+    chart::OffsetModel,
+    select::{Target, obstacles::AvoidHit},
+};
+
+use super::{
+    PassInfo, PassResolver, PlanError, PlanErrorKind, ResolveCtx, SplitReason, Stage, WorkGuide,
+    guide_parameters, slerp,
+};
+
+pub(super) const CONTACT_SPACING_MM: f64 = 0.25;
+const MAX_CHORD_DEPTH: u8 = 24;
+
+impl PassResolver<'_, '_, '_> {
+    pub(super) fn contact_selection(&self) -> bool {
+        let selection = self.context.job.selection();
+        matches!(selection.target, Target::Faces(_))
+            || selection.slope.is_some()
+            || selection.height.is_some()
+    }
+
+    pub(super) fn selection_min_length(&self) -> f64 {
+        if self.contact_selection() {
+            let share = self.context.env.tolerance.share(ToleranceStage::Contact);
+            (2.0 * share).max(0.001)
+        } else {
+            0.0
+        }
+    }
+
+    pub(super) fn selection_reason(
+        &self,
+        sample: &PoseSample,
+        depth: f64,
+        tip_only: bool,
+        explicit: bool,
+    ) -> Option<SplitReason> {
+        let job = self.context.job;
+        let selection = job.selection();
+        if let Target::Faces(faces) = &selection.target
+            && !(tip_only && sample.contact.is_none())
+            && !sample.contact.is_some_and(|contact| {
+                let face = if explicit {
+                    self.context
+                        .env
+                        .part_bvh
+                        .closest_point(
+                            contact.point,
+                            self.context.env.tolerance.share(ToleranceStage::Contact),
+                        )
+                        .map(|hit| hit.face)
+                } else {
+                    match sample.tag.source.as_slice() {
+                        [face] => Some(FaceId(*face)),
+                        _ => None,
+                    }
+                };
+                face.is_some_and(|face| faces.contains(&face))
+            })
+        {
+            return Some(SplitReason::OffTarget);
+        }
+        if let Some(range) = selection.slope {
+            let inside = sample.contact.is_some_and(|contact| {
+                job.chart
+                    .to_chart(contact.point)
+                    .and_then(|point| job.chart.nominal_axis(point, 0.0))
+                    .is_ok_and(|normal| in_range(contact.normal.angle_to(&normal), range))
+            });
+            if !inside {
+                return Some(SplitReason::SlopeLimit);
+            }
+        }
+        if let Some(range) = selection.height {
+            let point = if tip_only {
+                Some(sample.tip)
+            } else {
+                sample.contact.map(|contact| contact.point)
+            };
+            if !point
+                .and_then(|point| self.chart_depth(point))
+                .is_some_and(|z| in_range(z, range))
+            {
+                return Some(SplitReason::HeightLimit);
+            }
+        }
+        let region = &self.regions[&depth.to_bits()];
+        if region.is_active(tip_only)
+            && !job.chart.to_chart(sample.tip).is_ok_and(|point| {
+                region.contains(job.chart, point, self.chart_band(depth), tip_only)
+            })
+        {
+            return Some(SplitReason::OutsideContainment);
+        }
+        None
+    }
+
+    pub(super) fn check_only_samples(
+        &self,
+        guide: &WorkGuide,
+        info: PassInfo,
+    ) -> Result<(Vec<PoseSample>, Vec<f64>), PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        let parameters = guide_parameters(guide, job)?;
+        let points = guide.path.points();
+        let sample = |tip, axis| PoseSample {
+            tip,
+            axis,
+            kind: info.kind,
+            feed: job.feeds.for_kind(info.kind),
+            tag: MoveTag {
+                pass: Some(info.id),
+                ..MoveTag::default()
+            },
+            contact: None,
+        };
+        if !self.regions[&info.depth.to_bits()].is_active(true)
+            && job.selection().height.is_none()
+            && job.selection().avoid.is_empty()
+        {
+            return Ok((
+                points
+                    .iter()
+                    .zip(&guide.axes)
+                    .map(|(&tip, &axis)| sample(tip, axis))
+                    .collect(),
+                parameters,
+            ));
+        }
+        let mut samples = vec![sample(points[0], guide.axes[0])];
+        let mut distances = vec![parameters[0]];
+        for (i, pair) in parameters.windows(2).enumerate() {
+            let [from, to] = [pair[0], pair[1]];
+            let segments = ((to - from) / CONTACT_SPACING_MM).ceil().max(1.0);
+            let cannot_sample = || {
+                PlanError::new(
+                    &job.op,
+                    Stage::Chart,
+                    Some(points[i]),
+                    PlanErrorKind::ToleranceNotAchievable,
+                    "The selected pass exceeds the supported sampling resolution.",
+                )
+            };
+            if !segments.is_finite() || segments >= usize::MAX as f64 {
+                return Err(cannot_sample());
+            }
+            let segments = segments as usize;
+            samples.try_reserve(segments).map_err(|_| cannot_sample())?;
+            distances
+                .try_reserve(segments)
+                .map_err(|_| cannot_sample())?;
+            for j in 1..segments {
+                env.cancellation.check(&job.op, Stage::Chart)?;
+                let fraction = j as f64 / segments as f64;
+                let s = (to - from).mul_add(fraction, from);
+                let tip = guide.field.at(job, s - guide.original_start)?.0.guide;
+                let axis =
+                    slerp(guide.axes[i], guide.axes[i + 1], fraction).ok_or_else(cannot_sample)?;
+                samples.push(sample(tip, axis));
+                distances.push(s);
+            }
+            samples.push(sample(points[i + 1], guide.axes[i + 1]));
+            distances.push(to);
+        }
+        Ok((samples, distances))
+    }
+
+    pub(super) fn selection_chord(
+        &self,
+        motion: &dyn PoseCurve,
+        depth: f64,
+        tip_only: bool,
+    ) -> Option<SplitReason> {
+        let job = self.context.job;
+        let region = &self.regions[&depth.to_bits()];
+        let height = job.selection().height.filter(|_| tip_only);
+        let has_area = region.is_active(tip_only);
+        if !has_area && height.is_none() {
+            return None;
+        }
+        let band = self.chart_band(depth);
+        let model = job.chart.offset_model();
+        let height_band = self
+            .context
+            .env
+            .tolerance
+            .share(ToleranceStage::Tessellation);
+        let mut pending = vec![(0.0_f64, 1.0_f64, 0)];
+        while let Some((from, to, level)) = pending.pop() {
+            let mid = from.midpoint(to);
+            let tip = motion.pose(mid).tip;
+            let travel = motion
+                .displacement_bound(from, mid)
+                .max(motion.displacement_bound(mid, to));
+            let clearance = if has_area {
+                job.chart.to_chart(tip).map_or(f64::NEG_INFINITY, |p| {
+                    region.signed_clearance(job.chart, p, tip_only)
+                })
+            } else {
+                f64::INFINITY
+            };
+            if clearance < -band {
+                return Some(SplitReason::OutsideContainment);
+            }
+            let (height_certified, radial) = if let Some(range) = height {
+                let Some(z) = self.chart_depth(tip).filter(|z| in_range(*z, range)) else {
+                    return Some(SplitReason::HeightLimit);
+                };
+                (
+                    (z - range.0).min(range.1 - z) + height_band >= travel,
+                    Some(z),
+                )
+            } else {
+                (true, None)
+            };
+            let chart_travel = match model {
+                Some(OffsetModel::Cylinder { radius }) if has_area => {
+                    let z = radial
+                        .or_else(|| self.chart_depth(tip))
+                        .unwrap_or(f64::NEG_INFINITY);
+                    let min_radius = radius + z - travel;
+                    if min_radius > 0.0 {
+                        travel * (radius / min_radius).max(1.0)
+                    } else {
+                        f64::INFINITY
+                    }
+                }
+                _ => travel,
+            };
+            let chart_certified = !has_area || clearance + band >= chart_travel;
+            if chart_certified && height_certified {
+                continue;
+            }
+            if level >= MAX_CHORD_DEPTH || self.context.env.cancellation.is_cancelled() {
+                return Some(if chart_certified {
+                    SplitReason::HeightLimit
+                } else {
+                    SplitReason::OutsideContainment
+                });
+            }
+            pending.push((mid, to, level + 1));
+            pending.push((from, mid, level + 1));
+        }
+        None
+    }
+
+    pub(super) fn selects_tip_motion(&self, depth: f64, tip_only: bool) -> bool {
+        self.regions[&depth.to_bits()].is_active(tip_only)
+            || (tip_only && self.context.job.selection().height.is_some())
+    }
+
+    fn chart_band(&self, depth: f64) -> f64 {
+        let part = self
+            .context
+            .env
+            .tolerance
+            .share(ToleranceStage::Tessellation)
+            - self.regions[&depth.to_bits()].deviation_mm;
+        match self.context.job.chart.offset_model() {
+            Some(OffsetModel::Cylinder { radius }) if radius + depth > 0.0 => {
+                let band = part * (radius / (radius + depth)).max(1.0);
+                if band.is_finite() { band } else { part }
+            }
+            _ => part,
+        }
+        .max(1.0e-9)
+    }
+
+    fn chart_depth(&self, point: Point3) -> Option<f64> {
+        let chart = self.context.job.chart;
+        let coordinates = chart.to_chart(point).ok()?;
+        let zero = chart.lift(coordinates, 0.0).ok()?;
+        Some((point - zero.point).dot(zero.normal.get()))
+    }
+
+    pub(super) fn avoid_sweep(
+        &self,
+        motion: &dyn PoseCurve,
+        stage: Stage,
+    ) -> Result<Option<AvoidHit<'_>>, PlanError> {
+        let context = &self.context;
+        self.avoids
+            .sweep_hit(context.env.assembly, motion, context.sweep)
+            .map_err(|error| {
+                PlanError::contact(&context.job.op, stage, Some(motion.pose(1.0).tip), error)
+            })
+    }
+}
+
+fn in_range(value: f64, (min, max): (f64, f64)) -> bool {
+    let roundoff = 32.0 * f64::EPSILON * value.abs().max(min.abs()).max(max.abs()).max(1.0);
+    value.is_finite() && value >= min - roundoff && value <= max + roundoff
+}
