@@ -254,7 +254,7 @@ pub(super) struct Patch {
 }
 
 impl Patch {
-    fn disc(z: f64, r: f64) -> Self {
+    pub(super) fn disc(z: f64, r: f64) -> Self {
         Self {
             start: ProfilePoint::new(0.0, z),
             end: ProfilePoint::new(r, z),

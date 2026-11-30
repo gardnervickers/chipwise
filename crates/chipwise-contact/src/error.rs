@@ -43,6 +43,18 @@ pub enum ContactError {
         /// Description of the invalid grid argument.
         what: &'static str,
     },
+    /// The push direction is not perpendicular to the tool axis.
+    InvalidPushDirection {
+        /// Part-frame location on the first fibre, when available.
+        location: Option<Point3>,
+    },
+    /// A guide or its refinement options are invalid.
+    InvalidGuide {
+        /// Part-frame guide location.
+        location: Point3,
+        /// Description of the invalid input.
+        what: &'static str,
+    },
     /// The requested contact mode has no implementation in this increment.
     Unsupported {
         /// Part-frame location.
@@ -102,6 +114,16 @@ impl fmt::Display for ContactError {
             }
             Self::InvalidGrid { location, what } => {
                 write!(f, "Invalid locate grid at {location}. {what}")
+            }
+            Self::InvalidPushDirection { location } => {
+                write!(f, "Push direction must be perpendicular to the tool axis")?;
+                if let Some(p) = location {
+                    write!(f, " at {p}")?;
+                }
+                Ok(())
+            }
+            Self::InvalidGuide { location, what } => {
+                write!(f, "Invalid adaptive guide at {location}. {what}")
             }
             Self::Unsupported { location, what } => write!(f, "{what} at {location}"),
             Self::StartInCollision { location, triangle } => {

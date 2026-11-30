@@ -28,6 +28,10 @@ pub use {
     error::ContactError,
     // `Contact` at the crate root is the clearance witness (WP-12); the
     // locate result is `locate::Contact`, also exported as `LocateContact`.
-    locate::{Contact as LocateContact, ContactFeature, LocateGrid, LocateQuery, Locator},
+    locate::{
+        AdaptiveInterval, AdaptiveOptions, AdaptivePath, AdaptiveStats, Contact as LocateContact,
+        ContactFeature, Guide, GuideAxes, GuideProjection, LocateGrid, LocateQuery, LocatedSample,
+        Locator, PushFibre,
+    },
     pose::ToolPose,
 };

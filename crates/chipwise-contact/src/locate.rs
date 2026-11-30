@@ -1,15 +1,23 @@
 //! Locate the programmed tool tip by descending toward a triangle mesh.
 
+mod adaptive;
+mod arc;
+mod directional;
 mod edge;
+mod polynomial;
 mod surface;
 mod triangle;
 
 use chipwise_cutter::{BoundingCylinder, Cutter, Profile, SegmentRole};
 use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
-use chipwise_geom::{Bvh, Point3, Unit3, Vec3, VecIn};
+use chipwise_geom::{Bvh, Part, Point3, Rigid, Tool, TriMesh, Unit3, Vec2, Vec3, VecIn};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+pub use self::adaptive::{
+    AdaptiveInterval, AdaptiveOptions, AdaptivePath, AdaptiveStats, Guide, GuideAxes,
+    GuideProjection, LocatedSample,
+};
 use self::surface::{Hit, Piece, roundoff};
 use self::triangle::Triangle;
 use crate::pose::{CandidateScratch, checked_direction};
@@ -22,7 +30,7 @@ pub struct LocateQuery {
     pub guide: Point3,
     /// Tool axis from the tip toward the spindle.
     pub axis: Unit3,
-    /// Projection direction. This increment accepts the tool axis.
+    /// Unit projection direction. Descent proceeds against this direction.
     pub direction: Unit3,
     /// Lower search limit, inclusive, in millimetres.
     pub t_min: f64,
@@ -142,6 +150,19 @@ pub struct LocateGrid {
     pub t_max: f64,
 }
 
+/// First boundary event from either end of a push-cutter fibre.
+///
+/// Both contact parameters use the original direction and parameter origin.
+/// If both ends are free, the two events bound the outermost blocked span.
+/// There may be free gaps between them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PushFibre {
+    /// Descending from the upper limit against the projection direction.
+    pub from_max: Result<Contact, ContactError>,
+    /// Ascending from the lower limit along the projection direction.
+    pub from_min: Result<Contact, ContactError>,
+}
+
 /// An immutable cutter envelope prepared for repeated queries on one BVH.
 pub struct Locator<'m> {
     bvh: &'m Bvh<'m>,
@@ -149,11 +170,12 @@ pub struct Locator<'m> {
     offset: Profile,
     pieces: Vec<Piece>,
     implicit_top_radius: Option<f64>,
+    directional_bands: Vec<directional::Band>,
     tolerance: f64,
 }
 
 impl<'m> Locator<'m> {
-    /// Prepares a cutter for axial locate using the contact share of the budget.
+    /// Prepares a cutter for locate using the contact share of the budget.
     pub fn new(
         bvh: &'m Bvh<'m>,
         cutter: &Cutter,
@@ -225,6 +247,7 @@ impl<'m> Locator<'m> {
             .map(|s| s.end().r)
             .filter(|&r| r > 0.0);
         Ok(Self {
+            directional_bands: directional::bands(&offset),
             bvh,
             swept_bound,
             offset,
@@ -240,23 +263,79 @@ impl<'m> Locator<'m> {
         self.tolerance
     }
 
-    /// Descends from the upper limit to the first axial contact.
+    /// Descends from the upper limit to the first contact.
     ///
     /// A miss returns `t_min`. An already penetrating start pose is an
     /// error. Winding affects the reported normal, while contact itself
     /// uses the two-sided mesh.
     pub fn locate(&self, query: &LocateQuery) -> Result<Contact, ContactError> {
-        self.locate_with(query, &mut CandidateScratch::default())
+        self.locate_with(query, &mut Scratch::default())
     }
 
     /// Locates each query in order, in the active Rayon pool.
     pub fn locate_batch(&self, queries: &[LocateQuery]) -> Vec<Result<Contact, ContactError>> {
         queries
-            .par_iter()
-            .map_init(CandidateScratch::default, |scratch, query| {
-                self.locate_with(query, scratch)
+            .par_chunks(64)
+            .map_init(Scratch::batch, |scratch, packet| {
+                scratch.directional.begin_packet();
+                packet
+                    .iter()
+                    .map(|query| self.locate_with(query, scratch))
+                    .collect::<Vec<_>>()
             })
+            .flat_map_iter(|packet| packet)
             .collect()
+    }
+
+    /// Locates transverse fibres in input order from both endpoints.
+    ///
+    /// An already penetrating endpoint is reported in that endpoint's
+    /// result. A miss from an endpoint returns the opposite limit.
+    pub fn locate_push_fibres(
+        &self,
+        guides: &[Point3],
+        axis: Unit3,
+        direction: Unit3,
+        [t_min, t_max]: [f64; 2],
+    ) -> Result<Vec<PushFibre>, ContactError> {
+        let base = LocateQuery {
+            direction,
+            ..LocateQuery::axial(Point3::ZERO, axis, t_min, t_max)
+        };
+        base.validate()?;
+        if axis.get().dot(direction.get()).abs() > 16.0 * f64::EPSILON {
+            return Err(ContactError::InvalidPushDirection {
+                location: guides.first().copied().filter(|point| point.is_finite()),
+            });
+        }
+        let reverse_direction =
+            checked_direction(-direction.get(), "Push direction", Point3::ZERO)?;
+        Ok(guides
+            .par_chunks(64)
+            .map_init(Scratch::batch, |scratch, packet| {
+                scratch.directional.begin_packet();
+                packet
+                    .iter()
+                    .map(|&guide| {
+                        let query = LocateQuery { guide, ..base };
+                        let reverse = LocateQuery {
+                            direction: reverse_direction,
+                            t_min: -t_max,
+                            t_max: -t_min,
+                            ..query
+                        };
+                        PushFibre {
+                            from_max: self.locate_with(&query, scratch),
+                            from_min: self.locate_with(&reverse, scratch).map(|contact| Contact {
+                                t: -contact.t,
+                                ..contact
+                            }),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .flat_map_iter(|packet| packet)
+            .collect())
     }
 
     /// Locates a perpendicular grid in row-major order.
@@ -292,16 +371,46 @@ impl<'m> Locator<'m> {
         results
             .try_reserve_exact(count)
             .map_err(|_| invalid("Grid is too large."))?;
+        let block_width = ((self.swept_bound.r_max / grid.step) as usize).clamp(1, 8);
         (0..count)
             .into_par_iter()
-            .map_init(CandidateScratch::default, |scratch, i| {
-                let xx = (i % grid.nx) as f64 * grid.step;
-                let yy = (i / grid.nx) as f64 * grid.step;
-                let query = LocateQuery {
-                    guide: grid.origin + x * xx + y * yy,
-                    ..base
-                };
-                self.locate_with(&query, scratch)
+            .map_init(GridScratch::default, |scratch, i| {
+                let column = i % grid.nx;
+                let row = i / grid.nx;
+                let xx = column as f64 * grid.step;
+                let yy = row as f64 * grid.step;
+                let guide = grid.origin + x * xx + y * yy;
+                let query = LocateQuery { guide, ..base };
+                query.validate()?;
+                if block_width == 1 {
+                    return self.locate_axial_with(&query, &mut scratch.axial);
+                }
+                let block = column / block_width * block_width;
+                let key = [row, block];
+                if scratch.key != Some(key) {
+                    let last = (block.saturating_add(block_width - 1)).min(grid.nx - 1);
+                    let center = (block as f64).midpoint(last as f64) * grid.step;
+                    let anchor = grid.origin + x * center + y * yy;
+                    let reach = grid.step * (last - block) as f64 * 0.5;
+                    scratch.prepare(
+                        self,
+                        &LocateQuery {
+                            guide: anchor,
+                            ..base
+                        },
+                        reach,
+                        key,
+                    );
+                }
+                scratch.filter(guide, self.swept_bound.r_max);
+                self.locate_axial_candidates(
+                    &query,
+                    &mut scratch.axial,
+                    scratch
+                        .frame
+                        .is_some()
+                        .then_some(scratch.filtered.as_slice()),
+                )
             })
             .collect_into_vec(&mut results);
         Ok(results)
@@ -310,17 +419,49 @@ impl<'m> Locator<'m> {
     fn locate_with(
         &self,
         query: &LocateQuery,
-        scratch: &mut CandidateScratch,
+        scratch: &mut Scratch,
     ) -> Result<Contact, ContactError> {
         query.validate()?;
         let axis = query.axis.get().normalize();
         let direction = query.direction.get().normalize();
-        if (axis - direction).abs().max_element() > 4.0 * f64::EPSILON {
-            return Err(ContactError::Unsupported {
-                location: query.guide,
-                what: "This locator requires the projection direction to match the tool axis",
-            });
+        if (axis - direction).abs().max_element() <= 4.0 * f64::EPSILON {
+            self.locate_axial_with(query, &mut scratch.axial)
+        } else {
+            self.locate_directional_with(
+                query,
+                &mut scratch.directional,
+                &mut scratch.axial,
+                scratch.reuse,
+            )
         }
+    }
+
+    /// Runs the directional solver even when the projection is axial.
+    pub fn locate_directional(&self, query: &LocateQuery) -> Result<Contact, ContactError> {
+        query.validate()?;
+        self.locate_directional_with(
+            query,
+            &mut directional::Scratch::default(),
+            &mut CandidateScratch::default(),
+            false,
+        )
+    }
+
+    fn locate_axial_with(
+        &self,
+        query: &LocateQuery,
+        scratch: &mut CandidateScratch,
+    ) -> Result<Contact, ContactError> {
+        self.locate_axial_candidates(query, scratch, None)
+    }
+
+    fn locate_axial_candidates(
+        &self,
+        query: &LocateQuery,
+        scratch: &mut CandidateScratch,
+        candidates: Option<&[u32]>,
+    ) -> Result<Contact, ContactError> {
+        let axis = query.axis.get().normalize();
         let tip_at = |t| query.guide + axis * t;
         let start_tip = tip_at(query.t_max);
         let end_tip = tip_at(query.t_min);
@@ -348,13 +489,17 @@ impl<'m> Locator<'m> {
                 .max(bound.z_low.abs())
                 .max(bound.z_high.abs()),
         );
-        let frame = scratch.gather(
-            self.bvh,
-            pose,
-            &[bound],
-            [query.t_min, query.t_max],
-            padding,
-        )?;
+        let frame = if let Some(indices) = candidates {
+            scratch.gather_indices(self.bvh, pose, indices)?
+        } else {
+            scratch.gather(
+                self.bvh,
+                pose,
+                &[bound],
+                [query.t_min, query.t_max],
+                padding,
+            )?
+        };
         let mut best: Option<(Hit, u32, &Piece)> = None;
         let precision = || ContactError::Precision {
             location: query.guide,
@@ -363,13 +508,14 @@ impl<'m> Locator<'m> {
             if !Triangle::bounds_reach(candidate.points, bound.r_max) {
                 continue;
             }
-            let triangle = Triangle::new(candidate.points, candidate.vertices);
-            let upper = triangle.max_z - bound.z_low;
+            let [a, b, c] = candidate.points;
+            let upper = a.z.max(b.z).max(c.z) - bound.z_low;
             let below_start = upper < query.t_max - roundoff(upper.abs().max(query.t_max.abs()));
             let minimum = best.map_or(query.t_min, |(hit, _, _)| hit.t);
             if below_start && upper + roundoff(upper.abs().max(minimum.abs())) < minimum {
                 continue;
             }
+            let triangle = Triangle::new(candidate.points, candidate.vertices);
             let mut previous_slab: Option<&Piece> = None;
             for piece in &self.pieces {
                 let has_interior = piece.low.lowest_z() < -piece.high.lowest_z();
@@ -450,24 +596,9 @@ impl<'m> Locator<'m> {
             }
         }
         let Some((hit, index, piece)) = best else {
-            return Ok(Contact {
-                t: query.t_min,
-                tip: end_tip,
-                touched: false,
-                triangle: None,
-                feature: ContactFeature::Facet,
-                cc_point: end_tip,
-                cc_normal: None,
-                band_index: None,
-                role: SegmentRole::Cutting,
-            });
+            return Ok(miss(query.t_min, end_tip));
         };
-        let mesh = self.bvh.mesh();
-        let cc_normal = match hit.feature {
-            ContactFeature::Vertex(vertex) => mesh.vertex_pseudo_normal(vertex),
-            ContactFeature::Edge(edge) => mesh.edge_pseudo_normal(edge),
-            ContactFeature::Facet => mesh.triangle_normal(index),
-        };
+        let cc_normal = contact_normal(self.bvh.mesh(), index, hit.feature);
         let cc_point = pose.tip
             + frame
                 .inverse()
@@ -503,6 +634,118 @@ impl<'m> Locator<'m> {
                 piece.role
             },
         })
+    }
+}
+
+#[derive(Default)]
+struct GridScratch {
+    axial: CandidateScratch,
+    key: Option<[usize; 2]>,
+    anchor: Point3,
+    frame: Option<Rigid<Part, Tool>>,
+    bounds: Vec<(u32, Vec2, Vec2, f64)>,
+    filtered: Vec<u32>,
+    padding: f64,
+}
+
+impl GridScratch {
+    fn prepare(&mut self, locator: &Locator<'_>, query: &LocateQuery, reach: f64, key: [usize; 2]) {
+        let bound = locator.swept_bound;
+        let pose = ToolPose {
+            tip: query.guide,
+            axis: query.axis,
+        };
+        self.key = Some(key);
+        self.anchor = pose.tip;
+        self.bounds.clear();
+        let scale = self
+            .anchor
+            .abs()
+            .max_element()
+            .max(query.t_min.abs())
+            .max(query.t_max.abs())
+            .max(bound.r_max)
+            .max(bound.z_low.abs())
+            .max(bound.z_high.abs());
+        self.padding = 8.0 * roundoff(scale + reach);
+        self.frame = self
+            .axial
+            .gather(
+                locator.bvh,
+                pose,
+                &[bound],
+                [query.t_min, query.t_max],
+                reach + self.padding,
+            )
+            .ok();
+        if self.frame.is_some() {
+            self.bounds
+                .extend(self.axial.triangles.iter().map(|triangle| {
+                    let [a, b, c] = triangle.points.map(surface::radial);
+                    let [p, q, r] = triangle.points;
+                    let error = 8.0 * roundoff(p.abs().max(q.abs()).max(r.abs()).max_element());
+                    (triangle.index, a.min(b).min(c), a.max(b).max(c), error)
+                }));
+        }
+    }
+
+    fn filter(&mut self, guide: Point3, radius: f64) {
+        self.filtered.clear();
+        let Some(frame) = self.frame else {
+            return;
+        };
+        let center = surface::radial(
+            frame
+                .apply_vec(VecIn::new(guide - self.anchor))
+                .into_inner(),
+        );
+        for &(index, min, max, error) in &self.bounds {
+            let delta = center - center.clamp(min, max);
+            // Include cancellation error from the block-local transform,
+            // including triangles with vertices far from the grid.
+            let r = radius + self.padding + error;
+            if delta.length_squared() <= r * r {
+                self.filtered.push(index);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Scratch {
+    axial: CandidateScratch,
+    directional: directional::Scratch,
+    reuse: bool,
+}
+
+impl Scratch {
+    fn batch() -> Self {
+        Self {
+            reuse: true,
+            ..Self::default()
+        }
+    }
+}
+
+fn miss(t: f64, tip: Point3) -> Contact {
+    Contact {
+        t,
+        tip,
+        touched: false,
+        triangle: None,
+        feature: ContactFeature::Facet,
+        cc_point: tip,
+        cc_normal: None,
+        band_index: None,
+        role: SegmentRole::Cutting,
+    }
+}
+
+fn contact_normal(mesh: &TriMesh, triangle: u32, feature: ContactFeature) -> Option<Unit3> {
+    match feature {
+        ContactFeature::Vertex(vertex) => mesh.vertex_pseudo_normal(vertex),
+        ContactFeature::Edge(edge) => mesh.edge_pseudo_normal(edge),
+        ContactFeature::Facet => mesh.triangle_normal(triangle),
     }
 }
 
