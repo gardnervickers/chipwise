@@ -30,7 +30,9 @@ impl ContactNormals {
     }
 
     pub(super) fn smoothed_facet_bound_rad(&self) -> Option<f64> {
-        self.phong.as_ref().map(PhongNormals::max_facet_deviation_rad)
+        self.phong
+            .as_ref()
+            .map(PhongNormals::max_facet_deviation_rad)
     }
 
     pub(super) fn prepare(

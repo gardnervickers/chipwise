@@ -283,7 +283,11 @@ The policy normal is the normalized barycentric blend of the triangle's
 three fan normals at the contact witness. On an edge it uses the two edge
 normals, and at a vertex it uses the contacted triangle's fan normal.
 Both sides of a smooth edge therefore share the same reference there.
-At a crease each side keeps its own reference.
+At a crease, separate fans supply the one-sided references. If a crease
+ends at a vertex and the incident triangles reconnect around it through
+smooth edges, both sides share the endpoint normal. An isolated sharp
+edge with such a reconnection at both ends needs an additional vertex
+along the edge for this vertex-based field to represent its jump.
 
 The cutter-surface normal remains available on the locate result. Its
 opposite supplies the policy fallback when a smoothed reference is
