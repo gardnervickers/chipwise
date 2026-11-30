@@ -259,7 +259,7 @@ impl Dialect for LinuxCnc {
     }
 }
 
-/// Discover the built-in TCP posts independently of the camlib post registry.
+/// Discover the built-in TCP posts.
 pub fn registry() -> Vec<Box<dyn Dialect>> {
     vec![Box::new(Iso), Box::new(LinuxCnc)]
 }

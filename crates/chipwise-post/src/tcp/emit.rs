@@ -420,10 +420,7 @@ fn machine_config(
 }
 
 fn num(decimals: usize) -> NumberFormat {
-    NumberFormat {
-        decimals,
-        unit: 1.0,
-    }
+    NumberFormat { decimals }
 }
 
 const XYZ: &[u8; 3] = b"XYZ";
