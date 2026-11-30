@@ -16,6 +16,7 @@ mod leads;
 pub mod medial;
 mod offset;
 mod path;
+mod profile;
 mod region;
 mod section;
 mod tabs;
@@ -28,6 +29,9 @@ pub use leads::{
     LeadRejection, LeadRejectionReason, LeadRequest, LeadResult, lead_at,
 };
 pub use offset::{Offset2, OffsetOptions, OffsetSide};
+pub use profile::{
+    ProfileBoundary, ProfileOffset, ProfileOffsetRequest, ProfileSide, ProfileTopology,
+};
 pub use region::{Component2, Containment, Region2};
 pub use section::{SectionOptions, region_from_section, section_region};
 pub use tabs::{
