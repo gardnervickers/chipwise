@@ -32,3 +32,21 @@ def test_source_hashes_follow_the_machine_profile_read(tmp_path):
     edited = (tmp_path / used).read_bytes() + b"\n# loaded profile edit\n"
     (tmp_path / used).write_bytes(edited)
     assert generate() == original | {str(used): hashlib.sha256(edited).hexdigest()}
+
+
+def test_check_tolerates_last_digit_float_noise_only():
+    import importlib.util
+    repo = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "feeds_fixture_generator", repo / "scripts/generate-rust-feeds-fixtures.py")
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    diff = generator.first_difference
+    base = {"a": [1.0000000000000002, 2], "s": "x", "b": True}
+    assert diff(base, {"a": [1.0, 2], "s": "x", "b": True}) is None
+    assert diff(base, {"a": [1.001, 2], "s": "x", "b": True}) == "$.a[0]"
+    assert diff(base, {"a": [1.0, 3], "s": "x", "b": True}) == "$.a[1]"
+    assert diff(base, {"a": [1.0], "s": "x", "b": True}) == "$.a"
+    assert diff(base, {"a": [1.0, 2], "s": "y", "b": True}) == "$.s"
+    assert diff(base, {"a": [1.0, 2], "s": "x", "b": 1}) == "$.b"
+    assert diff(base, {"a": [1.0, 2], "s": "x"}) == "$"
