@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="350" height="315" viewBox="0 0 350 315" font-family="monospace" font-size="12">
+<rect width="350" height="315" fill="#141b23"/>
+<text x="12" y="25" fill="#f5f7fa">fin / f</text>
+<path d="M14 169h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0v-13m0 13v-13m0 0v-13m0 13v-13m0 0h-13m13 0h-13M14 143h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h13m-13 0h13m0 0h14m-14 0h14m0 0h13m-13 0h13m0 0h14m-14 0h14" stroke="#8497a9" stroke-width=".7" fill="none"/>
+<path d="M27 169m13 0M33 143" fill="none" stroke="#363588" stroke-width=".9"/>
+<path d="M53 169M48 143m19 26M63 143m17 26M77 143" fill="none" stroke="#54449a" stroke-width=".9"/>
+<path d="M93 169M90 143m16 26m-2 -26m15 26m-2 -26" fill="none" stroke="#7555ac" stroke-width=".9"/>
+<path d="M132 169m-1 -26m14 26m-1 -26m15 26m-2 -26" fill="none" stroke="#9972bd" stroke-width=".9"/>
+<path d="M172 169m-2 -26m15 26m-1 -26m14 26m-1 -26" fill="none" stroke="#bb88c5" stroke-width=".9"/>
+<path d="M211 169m-1 -26m14 26m-1 -26m14 26m0 -26" fill="none" stroke="#ce9eba" stroke-width=".9"/>
+<path d="M251 169m-1 -26m14 26m-1 -26m14 26m-1 -26" fill="none" stroke="#e1b49d" stroke-width=".9"/>
+<path d="M290 169m-1 -26m14 26m-1 -26m14 26m0 -26" fill="none" stroke="#edcc7e" stroke-width=".9"/>
+<path d="M329 169m0 -26" fill="none" stroke="#f3e173" stroke-width=".9"/>
+<text x="12" y="53" fill="#bfccd9">Top · distance contours · 1 boundary loops</text>
+</svg>

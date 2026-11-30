@@ -1,0 +1,14 @@
+{
+  "case": "lobe",
+  "distance_error": {"max_mm":6.030209e-9,"max_spacing":1.230911e-8,"mean_mm":3.42022e-9,"mean_spacing":6.981496e-9,"p95_mm":5.987046e-9,"p95_spacing":1.222101e-8,"samples":5576},
+  "mesh": {"geometry_key":"mesh-05","topology":{"triangles":10880,"vertices":5576}},
+  "nominal_spacing_mm": 0.4898979,
+  "requested_cusp_mm": 0.01,
+  "settings": {"band_h_mm":0.2449489742783178,"band_halfwidth_mm":0.3674234614174767,"band_order":1,"bridge_seams":false,"constrained_poisson":false,"diagnostic_levels":false,"distance_only":true,"h1_target_edge_mm":0.4898979485566356,"heat_boundary":"neumann","heat_m":1.0,"heat_time_mm2_override":null,"isolate_remesh":false,"local_heat_time":false,"opened_seams":false,"refinement":1,"swept_metric":false,"tessellation":"good","true_boundary_only":false,"weld_mm":0.005,"work_max_edge_mm":null},
+  "solver": "f",
+  "status": "ok",
+  "timing": {"median_levels_ms":0.0,"median_metric_ms":0.0,"median_planner_ms":42.64683,"median_prep_ms":9.254125,"median_unweighted":{"factor_ms":0.0,"prep_ms":0.0,"setup_ms":26.95754,"solve_ms":5.633625,"transfer_ms":0.707833},"median_weighted":null,"peak_rss_bytes":18006016,"trials":[{"load_before":[4.97,5.92,12.69],"peak_rss_bytes":18006016,"planner_ms":43.24646},{"load_before":[4.97,5.92,12.69],"peak_rss_bytes":15482880,"planner_ms":42.37763},{"load_before":[4.97,5.92,12.69],"peak_rss_bytes":18006016,"planner_ms":42.64683}],"verification_replay_ms":0.000041},
+  "uniform_spacing_mm": 0.4898979,
+  "unweighted": {"max":20.0,"min":0.0,"solver":{"active_nodes":58732,"half_width_mm":0.3674235,"heap_peak_entries":1905,"missing_interpolation_vertices_before_source_clamp":0,"nearest_interpolation_vertices":0,"node_cap":2500000,"order":1,"partial_interpolation_vertices":0,"reached_nodes":58732,"source_nodes":1905,"unreached_vertices":0,"voxel_mm":0.244949},"vertices":5576},
+  "unweighted_local": {"gradient":{"relative_abs_p50":1.887379e-15,"relative_abs_p95":1.421085e-14,"relative_signed_p50":0.0,"relative_signed_p95":1.398881e-14,"spacing_abs_p50":1.998401e-15,"spacing_abs_p95":1.421085e-14,"target":"one","unmeasured_area_mm2":0.0},"level_jitter":null,"resolution":{"all_seed_centroid_part_mm":null,"area_all_seed_vertices_mm2":0.0,"area_face_edge_gt_spacing_mm2":1130.873,"area_gradient_below_half_target_mm2":0.0,"area_long_low_variation_mm2":0.0,"area_mm2":1130.873,"area_numerically_zero_field_mm2":0.0,"long_low_variation_centroid_part_mm":null}}
+}

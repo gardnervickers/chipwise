@@ -1,0 +1,12 @@
+{
+  "case": "sphere-apex",
+  "error": {"message":"3 of 4 mesh components have no heat source","stage":"unweighted field"},
+  "mesh": {"geometry_key":"mesh-01","topology":{"triangles":51696,"vertices":26608}},
+  "nominal_spacing_mm": 0.4898979,
+  "requested_cusp_mm": 0.01,
+  "settings": {"band_h_mm":0.2449489742783178,"band_halfwidth_mm":0.3674234614174767,"band_order":1,"bridge_seams":false,"constrained_poisson":false,"diagnostic_levels":false,"distance_only":true,"h1_target_edge_mm":0.4898979485566356,"heat_boundary":"neumann","heat_m":1.0,"heat_time_mm2_override":null,"isolate_remesh":false,"local_heat_time":false,"opened_seams":true,"refinement":1,"swept_metric":false,"tessellation":"cad","true_boundary_only":false,"weld_mm":0.0,"work_max_edge_mm":null},
+  "solver": "h0",
+  "status": "error",
+  "timing": {"median_levels_ms":0.0,"median_metric_ms":0.0,"median_planner_ms":85.03321,"median_prep_ms":39.18721,"median_unweighted":null,"median_weighted":null,"peak_rss_bytes":45891584,"trials":[{"load_before":[4.6,6.33,13.63],"peak_rss_bytes":44777472,"planner_ms":85.03321},{"load_before":[4.6,6.33,13.63],"peak_rss_bytes":45891584,"planner_ms":85.67025},{"load_before":[4.6,6.33,13.63],"peak_rss_bytes":44793856,"planner_ms":84.15283}],"verification_replay_ms":0.000125},
+  "uniform_spacing_mm": 0.4898979
+}

@@ -1,0 +1,12 @@
+{
+  "case": "ramp-tilted",
+  "error": {"message":"4 of 5 mesh components have no heat source","stage":"unweighted field"},
+  "mesh": {"geometry_key":"mesh-04","topology":{"triangles":22272,"vertices":11635}},
+  "nominal_spacing_mm": 0.2,
+  "requested_cusp_mm": 0.005,
+  "settings": {"band_h_mm":0.1,"band_halfwidth_mm":0.15000000000000002,"band_order":1,"bridge_seams":false,"constrained_poisson":false,"diagnostic_levels":false,"distance_only":true,"h1_target_edge_mm":0.2,"heat_boundary":"neumann","heat_m":1.0,"heat_time_mm2_override":null,"isolate_remesh":false,"local_heat_time":false,"opened_seams":true,"refinement":1,"swept_metric":false,"tessellation":"good","true_boundary_only":false,"weld_mm":0.0,"work_max_edge_mm":null},
+  "solver": "h2",
+  "status": "error",
+  "timing": {"median_levels_ms":0.0,"median_metric_ms":0.0,"median_planner_ms":25.38521,"median_prep_ms":14.8995,"median_unweighted":null,"median_weighted":null,"peak_rss_bytes":15106048,"trials":[{"load_before":[4.4,5.86,12.79],"peak_rss_bytes":14794752,"planner_ms":25.38521},{"load_before":[4.4,5.86,12.79],"peak_rss_bytes":14761984,"planner_ms":25.50333},{"load_before":[4.4,5.86,12.79],"peak_rss_bytes":15106048,"planner_ms":25.10462}],"verification_replay_ms":0.000042},
+  "uniform_spacing_mm": 0.2
+}

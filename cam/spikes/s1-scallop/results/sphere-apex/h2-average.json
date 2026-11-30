@@ -1,0 +1,14 @@
+{
+  "case": "sphere-apex",
+  "distance_error": {"max_mm":0.04078582,"max_spacing":0.0832537,"mean_mm":0.01766265,"mean_spacing":0.03605374,"p95_mm":0.02793686,"p95_spacing":0.05702588,"samples":26449},
+  "mesh": {"geometry_key":"mesh-08","topology":{"triangles":51696,"vertices":26449}},
+  "nominal_spacing_mm": 0.4898979,
+  "requested_cusp_mm": 0.01,
+  "settings": {"band_h_mm":0.2449489742783178,"band_halfwidth_mm":0.3674234614174767,"band_order":1,"bridge_seams":false,"constrained_poisson":false,"diagnostic_levels":false,"distance_only":true,"h1_target_edge_mm":0.4898979485566356,"heat_boundary":"average","heat_m":1.0,"heat_time_mm2_override":null,"isolate_remesh":false,"local_heat_time":false,"opened_seams":false,"refinement":1,"swept_metric":false,"tessellation":"cad","true_boundary_only":false,"weld_mm":0.005,"work_max_edge_mm":null},
+  "solver": "h2",
+  "status": "ok",
+  "timing": {"median_levels_ms":0.0,"median_metric_ms":0.0,"median_planner_ms":223.5615,"median_prep_ms":57.87817,"median_unweighted":{"factor_ms":46.28825,"prep_ms":0.0,"setup_ms":116.7959,"solve_ms":1.926791,"transfer_ms":0.0},"median_weighted":null,"peak_rss_bytes":95174656,"trials":[{"load_before":[4.19,5.27,9.25],"peak_rss_bytes":84443136,"planner_ms":220.8655},{"load_before":[4.19,5.27,9.25],"peak_rss_bytes":79855616,"planner_ms":223.5615},{"load_before":[4.19,5.27,9.25],"peak_rss_bytes":95174656,"planner_ms":225.0055}],"verification_replay_ms":0.0},
+  "uniform_spacing_mm": 0.4898979,
+  "unweighted": {"max":27.80847,"min":0.0,"solver":{"boundary":"Average","components":1,"dirichlet_absorbing_vertices":1200,"effective_local_m":1.013407,"intrinsic_flips":7852,"intrinsic_mollification_mm":0.0,"intrinsic_negative_cotangent_boundary_edges":0,"intrinsic_remaining_nondelaunay_interior_edges":0,"m":1.0,"mean_edge_in_metric":0.5204151,"negative_heat_vertices":0,"negative_nonsource_vertices":0,"piecewise_constant_conformal_scale":false,"pre_zeroed_source_residual_max":0.0,"pre_zeroed_source_residual_min":0.0,"relative_edge_scale_jump_max":null,"relative_edge_scale_jump_p95":null,"time_in_metric_squared":0.2744628,"uses_common_diffusion_time":true,"zero_gradient_triangles":0},"vertices":26449},
+  "unweighted_local": {"gradient":{"relative_abs_p50":0.005382198,"relative_abs_p95":0.02003517,"relative_signed_p50":-0.0007304039,"relative_signed_p95":0.01722422,"spacing_abs_p50":0.005382024,"spacing_abs_p95":0.01999462,"target":"one","unmeasured_area_mm2":0.0},"level_jitter":null,"resolution":{"all_seed_centroid_part_mm":null,"area_all_seed_vertices_mm2":0.0,"area_face_edge_gt_spacing_mm2":2261.73,"area_gradient_below_half_target_mm2":0.0,"area_long_low_variation_mm2":0.0,"area_mm2":2261.73,"area_numerically_zero_field_mm2":0.0,"long_low_variation_centroid_part_mm":null}}
+}
