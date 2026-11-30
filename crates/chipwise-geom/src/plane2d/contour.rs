@@ -81,6 +81,56 @@ impl Seg2 {
         }
     }
 
+    pub(super) fn validate(self, tol: f64) -> Result<()> {
+        if !self.from().is_finite() || !self.to().is_finite() {
+            return Err(GeomError::NonFinite {
+                what: "planar endpoint",
+            }
+            .into());
+        }
+        if let Self::Arc {
+            from, to, center, ..
+        } = self
+        {
+            let start_mm = norm(from - center);
+            let end_mm = norm(to - center);
+            let extent = center.abs() + Vec2::splat(start_mm);
+            if !extent.is_finite() || !end_mm.is_finite() {
+                return Err(GeomError::NonFinite { what: "planar arc" }.into());
+            }
+            if end_mm == 0.0 || (start_mm - end_mm).abs() > tol {
+                return Err(GeomError::RadiusMismatch { start_mm, end_mm }.into());
+            }
+        }
+        let length = self.length();
+        if !length.is_finite() {
+            return Err(GeomError::NonFinite {
+                what: "planar segment length",
+            }
+            .into());
+        }
+        if length == 0.0 {
+            return Err(GeomError::Degenerate {
+                what: "planar segment",
+                value_mm: length,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn roundoff(self) -> f64 {
+        let center_scale = match self {
+            Self::Arc { center, .. } => center.abs().max_element(),
+            Self::Line { .. } => 0.0,
+        };
+        center_scale
+            .max(self.from().abs().max_element())
+            .max(self.to().abs().max_element())
+            .max(1.0)
+            * (32.0 * f64::EPSILON)
+    }
+
     /// Evaluates a clamped fractional parameter, with NaN selecting the start.
     pub fn point_at(self, fraction: f64) -> Point2 {
         if fraction.is_nan() || fraction <= 0.0 {
@@ -429,6 +479,18 @@ impl Contour2 {
         self.approximation
     }
 
+    pub(super) fn with_source_approximation(mut self, source: Approximation) -> Result<Self> {
+        self.approximation.chord_error_mm += source.chord_error_mm;
+        self.approximation.quantization_grid_mm += source.quantization_grid_mm;
+        self.approximation.normalization_error_mm += source.normalization_error_mm;
+        if !self.approximation.valid() {
+            return Err(Plane2dError::Resolution(
+                "contour approximation is not representable",
+            ));
+        }
+        Ok(self)
+    }
+
     /// Total length in millimetres.
     pub fn length(&self) -> f64 {
         self.segments.iter().map(|s| s.length()).sum()
@@ -588,40 +650,7 @@ impl Contour2 {
             return Err(Plane2dError::Topology("empty contour"));
         }
         for &seg in &self.segments {
-            if !seg.from().is_finite() || !seg.to().is_finite() {
-                return Err(GeomError::NonFinite {
-                    what: "planar endpoint",
-                }
-                .into());
-            }
-            if let Seg2::Arc {
-                from, to, center, ..
-            } = seg
-            {
-                let start_mm = norm(from - center);
-                let end_mm = norm(to - center);
-                let extent = center.abs() + Vec2::splat(start_mm);
-                if !extent.is_finite() || !end_mm.is_finite() {
-                    return Err(GeomError::NonFinite { what: "planar arc" }.into());
-                }
-                if end_mm == 0.0 || (start_mm - end_mm).abs() > tol {
-                    return Err(GeomError::RadiusMismatch { start_mm, end_mm }.into());
-                }
-            }
-            let length = seg.length();
-            if !length.is_finite() {
-                return Err(GeomError::NonFinite {
-                    what: "planar segment length",
-                }
-                .into());
-            }
-            if length == 0.0 {
-                return Err(GeomError::Degenerate {
-                    what: "planar segment",
-                    value_mm: length,
-                }
-                .into());
-            }
+            seg.validate(tol)?;
         }
         if !self.length().is_finite() || !self.signed_area().is_finite() {
             return Err(GeomError::NonFinite {
@@ -678,16 +707,8 @@ impl Contour2 {
     pub(super) fn roundoff(&self) -> f64 {
         self.segments
             .iter()
-            .map(|s| {
-                match *s {
-                    Seg2::Arc { center, .. } => center.abs().max_element(),
-                    _ => 0.0,
-                }
-                .max(s.from().abs().max_element())
-                .max(s.to().abs().max_element())
-            })
-            .fold(1.0, f64::max)
-            * (32.0 * f64::EPSILON)
+            .map(|s| s.roundoff())
+            .fold(32.0 * f64::EPSILON, f64::max)
     }
 
     pub(super) fn canonicalize(&mut self, ccw: bool) {
@@ -852,7 +873,7 @@ pub(super) fn norm(v: Vec2) -> f64 {
     v.x.hypot(v.y)
 }
 
-fn directed_angle(a: Vec2, b: Vec2, ccw: bool) -> f64 {
+pub(super) fn directed_angle(a: Vec2, b: Vec2, ccw: bool) -> f64 {
     let a = a / norm(a);
     let b = b / norm(b);
     let cross = a.perp_dot(b);
