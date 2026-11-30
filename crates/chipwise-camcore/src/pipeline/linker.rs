@@ -13,6 +13,9 @@ use super::{
     validation_options,
 };
 
+#[cfg(test)]
+mod tests;
+
 /// Convert ordered checked pass pieces to canonical motion. A linker owns
 /// entry, exit, order and clearance of every connector it supplies.
 pub trait Linker: Send + Sync {

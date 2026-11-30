@@ -16,7 +16,10 @@ use chipwise_camcore::{
         PlanErrorKind, Projection, SplitReason, Stage, plan, resolve,
     },
 };
-use chipwise_contact::{ClearanceScene, ObstacleKind, ToolPose, clearance};
+use chipwise_contact::{
+    AdaptiveOptions, ClearanceScene, Guide, GuideAxes, GuideProjection, Locator, ObstacleKind,
+    ToolPose, clearance,
+};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
     Aabb3, Bvh, Curve3, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, Polyline3,
@@ -791,17 +794,18 @@ fn per_vertex_surface_normals_reach_the_ball_offset_of_a_sphere() {
     let assembly = ball();
     let bvh = Bvh::new(&part);
     let scene = scene(&part, None);
-    let directions = [-0.09_f64, -0.03, 0.03, 0.09]
-        .map(|angle| Unit3::new(Vec3::new(angle.sin(), 0.0, angle.cos())).unwrap())
-        .to_vec();
+    let angles = [-0.09_f64, -0.03, 0.03, 0.09];
+    let normal = |angle: f64| Vec3::new(angle.sin(), 0.0, angle.cos());
+    let directions = angles.map(|angle| Unit3::new(normal(angle)).unwrap());
     let guide = directions
         .iter()
         .map(|n| n.get() * (radius - 0.3) - Vec3::Z * TOOL_RADIUS)
         .collect();
+    let guide = Polyline3::new(guide).unwrap();
     let pattern = Passes(vec![Pass::Guide {
         info: PassInfo::cut(0, 0.0),
-        path: Polyline3::new(guide).unwrap(),
-        projection: Some(Projection::PerVertex(directions)),
+        path: guide.clone(),
+        projection: Some(Projection::PerVertex(directions.to_vec())),
     }]);
     let job = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::ToolAxis);
     let result = resolve(&job, &env(&part, &bvh, &scene, &assembly)).unwrap();
@@ -812,8 +816,23 @@ fn per_vertex_surface_normals_reach_the_ball_offset_of_a_sphere() {
         );
     };
     assert!(piece.samples.len() >= 4);
-    for sample in &piece.samples {
+    for (sample, &s) in piece
+        .samples
+        .iter()
+        .zip(piece.guide_parameters.as_ref().unwrap())
+    {
         assert_eq!(sample.axis, Unit3::Z);
+        // The equal angular steps give equal guide chord lengths, so shortest-arc
+        // interpolation advances at a single angular rate along the guide.
+        let angle = angles[0] + (angles[3] - angles[0]) * s / guide.length();
+        let direction = normal(angle);
+        let offset = sample.tip - guide.point_at(s);
+        let off_ray = offset.cross(direction).length();
+        assert!(
+            off_ray < 1e-10,
+            "tip is {off_ray} mm off the locate ray at {s} mm"
+        );
+        assert!(offset.dot(direction) > 0.0);
         let center = sample.tip + Vec3::Z * TOOL_RADIUS;
         assert_close(center.length(), radius + TOOL_RADIUS, 0.0002);
         let witness = sample.contact.as_ref().unwrap();
@@ -1060,17 +1079,68 @@ fn fitting_is_opt_in_and_reports_its_deviation_for_located_ball_tips() {
             Point2::new(radius * angle.cos(), radius * angle.sin())
         })
         .collect();
-    let pattern = TraceCurve::new(Polyline2::new(samples).unwrap(), -0.4);
+    let chart_path = Polyline2::new(samples).unwrap();
+    let depth = -0.4;
+    let guide_path = Polyline3::new(
+        chart_path
+            .points()
+            .iter()
+            .map(|&point| point.extend(depth))
+            .collect(),
+    )
+    .unwrap();
+    let pattern = TraceCurve::new(chart_path, depth);
     let mut job = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::ToolAxis);
     let lines = resolve(&job, &env).unwrap();
-    assert_eq!(lines.tolerance.used(ToleranceStage::Fitting), 0.0);
+    let located = Locator::new(&bvh, assembly.cutter(), job.allowance, &BUDGET)
+        .unwrap()
+        .sample_guide(
+            &Guide {
+                path: &guide_path,
+                axes: GuideAxes::Fixed(Unit3::Z),
+                projection: GuideProjection::ToolAxis,
+                t_min: 0.0,
+                t_max: -depth + job.clearance_margin,
+            },
+            &AdaptiveOptions {
+                minimum_step: BUDGET.share(ToleranceStage::Contact).min(0.001),
+                ..AdaptiveOptions::default()
+            },
+            &BUDGET,
+        )
+        .unwrap();
+    let [line_piece] = lines.passes.as_slice() else {
+        panic!("expected one uninterrupted located pass");
+    };
     assert!(
-        lines
-            .passes
+        line_piece
+            .samples
             .iter()
-            .flat_map(|pass| &pass.curves)
-            .all(|curve| matches!(curve, Curve3::Line { .. }))
+            .map(|sample| sample.tip)
+            .eq(located.samples.iter().map(|sample| sample.contact.tip))
     );
+    assert!(
+        line_piece
+            .guide_parameters
+            .as_ref()
+            .unwrap()
+            .iter()
+            .copied()
+            .eq(located.samples.iter().map(|sample| sample.s))
+    );
+    assert_eq!(lines.tolerance.used(ToleranceStage::Fitting), 0.0);
+    let line_path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let line_moves = pass_moves(&line_path, 0);
+    assert_eq!(line_moves.len(), located.samples.len() - 1);
+    for (movement, pair) in line_moves.iter().zip(located.samples.windows(2)) {
+        assert_eq!(
+            movement.curve,
+            Curve3::Line {
+                from: pair[0].contact.tip,
+                to: pair[1].contact.tip
+            }
+        );
+    }
 
     job.fit_located_arcs = true;
     let fitted = resolve(&job, &env).unwrap();
