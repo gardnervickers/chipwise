@@ -269,3 +269,59 @@ files changed.
   native outcome and readouts. Browser per-edge annotation still consumes
   legacy edge stop fields, and Lab registration still lacks a strategy case
   provider. This branch keeps the server changes to registry test expectations.
+
+## Pass 2: sharp-edge deburr and plan speed (review findings)
+
+Reviewer findings on pass 1:
+
+1. **Sharp edges are not cut in the app.** The manifold (35 notes) and mold
+   skip every sharp edge; only the bracket's modelled bevel is cut. Sharp
+   edge deburr is the core of this package and must work on the manifold.
+2. **Bracket cold plan is 984 ms**, 16 ms under the hard limit. "Well under
+   1 s" was the requirement; target under 250 ms. Linking is 644 ms because
+   `StockView::distance_source()` materializes a full committed boundary.
+3. The branch is 7 commits behind `origin/main`.
+
+Do:
+
+0. `robo-git fetch origin main` and merge `origin/main` into this branch
+   (no rebase); resolve conflicts.
+1. **Authorized removal instead of a subtracted part.** Do not build a
+   boolean part-minus-bevel. Step back: what the contact scene and the
+   simulator need is "part penetration is a gouge except inside an
+   authorized removal volume". Add that in the owning crates with the
+   smallest behaviour-preserving change: an optional set of closed
+   authorized-removal volumes (for chamfer, the chamfer cross-section
+   triangle, plus the tolerance band, swept along each selected edge chain;
+   lines exact, arcs tessellated within a stated chordal bound that is
+   added to the error budget; capped and with mitred or rounded corner
+   joins so adjacent edges leave no uncovered wedge). Part clearance in
+   contact and gouge measurement in the simulator/replay ignore penetration
+   inside those volumes and nowhere else; with no volumes, every existing
+   result and byte is unchanged. If an existing mechanism already expresses
+   this (stock-to-leave allowances, avoid/keep volumes, fixture classes),
+   prefer it and explain. The verified chamfer width on sharp edges is then
+   measured in the simulated stock as for modelled bevels. The coupon must
+   include sharp edges cut through the app-shaped path (not only directly
+   supplied bevel meshes).
+2. **Edge classification.** Extend beyond level edges on axis-parallel
+   walls and bore rims as far as the manifold and bracket need: any sharp
+   convex edge whose chain lies in a plane normal to the tool axis, between
+   a face whose normal is the tool axis and a wall (vertical or drafted,
+   planar or cylindrical). List what remains unsupported.
+3. **Plan speed.** Profile the bracket and manifold chamfer operations
+   cold and report a stage table before and after. Replace the full
+   boundary materialization on the link and envelope path with a local
+   query (dexel exclusion along the swept link band, or a lazily built
+   boundary limited to the operation's bounding region, cached per stock
+   snapshot) in the owning crate, behaviour preserved for other operations.
+   Gate: sample chamfer operations under 1 s cold each in the sample test,
+   warn above 250 ms; target under 250 ms. Coupon fast test stays under
+   100 ms cold.
+4. End to end on bracket and manifold: sharp-edge chamfers cut, width within
+   tolerance on sampled edges in the simulated stock, arcs posted, zero
+   gouge outside authorized volumes, zero collisions, zero rapids through
+   stock, setup sheet. Mold: whatever eligible edges it has, without error.
+5. Rerun focused tests and `scripts/check.sh --fast`. Replace Status and
+   update Upstream gaps; list every shared-crate change. Commit; do not
+   push.
