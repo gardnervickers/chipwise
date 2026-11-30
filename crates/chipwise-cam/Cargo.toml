@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 chipwise-camcore = { path = "../chipwise-camcore" }
+chipwise-gate = { path = "../chipwise-gate" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-feeds = { path = "../chipwise-feeds" }

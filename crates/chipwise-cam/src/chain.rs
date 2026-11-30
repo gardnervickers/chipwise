@@ -1,19 +1,21 @@
-//! Mirrors `chipwise_gate::chain`. Replace these calls with that chain once it lands.
+//! The app's plan, lower and post chain.
+//!
+//! Planning and linking call `chipwise_gate::chain` so the app and the gate share one
+//! pipeline. Lowering and posting mirror that chain with the cancellation control,
+//! dialect options and operation labels the workbench needs; move them onto the gate's
+//! `lower` and `post` once those accept the same inputs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcore::{
-    axis::{AdmissibleAxes, Projection},
-    link::{
-        ContactPoseClearance, LinkOptions, StandardLinker, StockViewAdapter, lowering_clearance,
-    },
-    pipeline::{self, OpInput, PlanEnv},
+    link::{ContactPoseClearance, lowering_clearance},
+    pipeline::OpInput,
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Bvh, Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
+use chipwise_geom::{Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
-    Admissible, LowerOptions, Lowered, MachineModel, PoseClearance, Setup,
+    LowerOptions, Lowered, MachineModel, PoseClearance, Setup,
     lower::{LowerControl, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
@@ -22,22 +24,7 @@ use chipwise_toolpath::Toolpath;
 
 use crate::engine::NextPlanError;
 
-pub struct FixtureMesh<'a> {
-    pub name: &'a str,
-    pub mesh: &'a TriMesh,
-    pub clearance_mm: f64,
-}
-
-pub struct PlanInput<'a, 'scene> {
-    pub part: &'scene TriMesh,
-    pub fixtures: &'a [FixtureMesh<'scene>],
-    pub assembly: &'a Assembly,
-    pub machine: &'a MachineModel,
-    pub setup: &'a Setup,
-    pub tolerance: ToleranceBudget,
-    pub stock: &'a dyn StockView,
-    pub link_options: LinkOptions,
-}
+pub use chipwise_gate::chain::{FixtureMesh, PlanInput, Planned};
 
 pub fn clearance_scene<'scene>(
     part: &'scene TriMesh,
@@ -57,47 +44,19 @@ pub fn clearance_scene<'scene>(
     Ok(scene)
 }
 
-pub struct Planned<'scene> {
-    pub path: Toolpath,
-    pub scene: ClearanceScene<'scene>,
-}
-
-/// Generate passes, resolve contact and axes, then link and validate.
+/// Generate passes, resolve contact and axes, then link and validate with the gate's chain.
 pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    let configure = |message| NextPlanError::Input {
-        operation: operation.op.0.clone(),
-        message,
-    };
-    let mut stock_source =
-        StockViewAdapter::new(input.stock).map_err(|e| configure(e.to_string()))?;
-    let scene = clearance_scene(input.part, input.fixtures, operation.allowance)
-        .map_err(|e| configure(e.to_string()))?;
-    let mut env = PlanEnv {
-        part: input.part,
-        part_bvh: &Bvh::new(input.part),
-        scene: &scene,
-        assembly: input.assembly,
-        admissible: &MachineAxes {
-            machine: input.machine,
-            setup: input.setup,
-        },
-        tolerance: input.tolerance,
-        stock: Some(&mut stock_source),
-        cancellation: Default::default(),
-        progress: None,
-    };
-    let linker = StandardLinker::new(input.link_options, Some(input.stock));
-    let path =
-        pipeline::plan(operation, &mut env, &linker).map_err(|e| NextPlanError::Strategy {
-            operation: e.op.0,
-            stage: format!("{:?}", e.stage),
-            location: e.location.map(|point| point.to_array()),
-            message: e.message,
-        })?;
-    Ok(Planned { path, scene })
+    chipwise_gate::chain::plan_and_link(operation, input).map_err(|failure| {
+        NextPlanError::Strategy {
+            operation: operation.op.0.clone(),
+            stage: format!("{:?}", failure.stage),
+            location: None,
+            message: failure.detail,
+        }
+    })
 }
 
 pub struct LowerTool<'a> {
@@ -192,21 +151,6 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
         lowering_options: Some(&lowering.options),
     };
     tcp::post(&request, input.dialect, input.options).map_err(|e| e.to_string())
-}
-
-struct MachineAxes<'a> {
-    machine: &'a MachineModel,
-    setup: &'a Setup,
-}
-
-impl AdmissibleAxes for MachineAxes<'_> {
-    fn project(&self, desired: Unit3) -> Projection {
-        let result = Admissible::project_for_machine(self.machine, self.setup, desired);
-        Projection {
-            axis: result.axis,
-            error_rad: result.error_rad,
-        }
-    }
 }
 
 struct AssemblyClearance<'a>(&'a [ContactPoseClearance<'a>]);
