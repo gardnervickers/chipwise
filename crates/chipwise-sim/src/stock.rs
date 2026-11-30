@@ -131,6 +131,7 @@ pub struct Region {
     pub kind: RegionKind,
     pub min: Point,
     pub max: Point,
+    pub location: Point,
     pub max_mm: f64,
     pub volume_mm3: f64,
     pub t: f64,
@@ -822,6 +823,29 @@ impl Simulation {
         }
     }
 
+    /// Test whether any excess-stock voxel overlaps a setup-frame region.
+    pub fn has_leftover(&self, min: Point, max: Point) -> bool {
+        let grid = self.grid;
+        if (0..3).any(|axis| {
+            !min[axis].is_finite()
+                || !max[axis].is_finite()
+                || min[axis] > max[axis]
+                || max[axis] < grid.min[axis]
+                || min[axis] > grid.max[axis]
+        }) {
+            return false;
+        }
+        let lo = grid.coord_index(min);
+        let hi = grid.coord_index(max);
+        (lo[2]..=hi[2]).any(|z| {
+            (lo[1]..=hi[1]).any(|y| {
+                let start = grid.index([lo[0], y, z]);
+                let end = grid.index([hi[0], y, z]);
+                self.classes[start..=end].contains(&LEFTOVER)
+            })
+        })
+    }
+
     /// Topmost remaining material on the nearest vertical dexel.
     pub fn top_z(&self, [x, y]: [f64; 2]) -> Option<f64> {
         if x < self.grid.min[0]
@@ -1041,6 +1065,7 @@ impl Simulation {
                 kind,
                 min,
                 max,
+                location: grid.point(indices),
                 max_mm,
                 volume_mm3: queue.len() as f64 * grid.pitch.into_iter().product::<f64>(),
                 t,

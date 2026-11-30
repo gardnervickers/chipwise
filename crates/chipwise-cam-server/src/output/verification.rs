@@ -59,8 +59,7 @@ pub(crate) fn simulation_evidence(
                 // axial plan also supplies the existing material review scope.
                 issues.retain(|issue| {
                     if issue["kind"] == "left" {
-                        return scoped_review
-                            && review_region_has_excess(issue, &simulation.issues);
+                        return scoped_review && review_region_has_excess(issue, &simulation.stock);
                     }
                     issue["with"] != "posted G-code"
                         && issue["what"] != "stock comparison"
@@ -98,24 +97,16 @@ pub(crate) fn simulation_evidence(
     evidence
 }
 
-fn review_region_has_excess(review: &Value, posted: &[Value]) -> bool {
+fn review_region_has_excess(review: &Value, stock: &chipwise_sim::stock::Simulation) -> bool {
     let center: Option<Vec3> = serde_json::from_value(review["xyz"].clone()).ok();
     let size: Option<Vec3> = serde_json::from_value(review["regionSize"].clone()).ok();
     let Some((center, size)) = center.zip(size) else {
         return false;
     };
-    posted
-        .iter()
-        .filter(|issue| issue["kind"] == "left")
-        .any(|issue| {
-            let bounds = serde_json::from_value::<Bounds>(issue["bounds"].clone());
-            bounds.is_ok_and(|bounds| {
-                (0..3).all(|axis| {
-                    center[axis] + size[axis] / 2. >= bounds.min[axis] - 0.001
-                        && center[axis] - size[axis] / 2. <= bounds.max[axis] + 0.001
-                })
-            })
-        })
+    stock.has_leftover(
+        std::array::from_fn(|i| center[i] - size[i] / 2. - 0.001),
+        std::array::from_fn(|i| center[i] + size[i] / 2. + 0.001),
+    )
 }
 
 pub(crate) fn format_verification(
@@ -261,7 +252,9 @@ pub(crate) fn format_verification(
             }
             if let Some(size) = region_size {
                 problem["regionSize"] = json!(size);
-                if let Some(center) = xyz {
+                if issue["bounds"].is_null()
+                    && let Some(center) = xyz
+                {
                     problem["bounds"] = json!({
                         "min": std::array::from_fn::<_, 3, _>(|i| center[i] - size[i] / 2.),
                         "max": std::array::from_fn::<_, 3, _>(|i| center[i] + size[i] / 2.),

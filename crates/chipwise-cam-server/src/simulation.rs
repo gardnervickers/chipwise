@@ -223,8 +223,12 @@ impl SetupSimulation {
         }
         for region in &stock.regions {
             let size: [f64; 3] = std::array::from_fn(|i| region.max[i] - region.min[i]);
-            let xyz: [f64; 3] = std::array::from_fn(|i| (region.min[i] + region.max[i]) * 0.5);
             let leftover = region.kind == RegionKind::Leftover;
+            let xyz = if leftover {
+                std::array::from_fn(|i| (region.min[i] + region.max[i]) * 0.5)
+            } else {
+                region.location
+            };
             let unresolved = !leftover && region.max_mm - tolerance <= mesh_deflection;
             let line = (region.line != 0).then_some(region.line);
             issues.push(json!({

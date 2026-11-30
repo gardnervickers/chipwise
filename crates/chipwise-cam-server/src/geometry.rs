@@ -3,7 +3,7 @@
 use base64::Engine;
 use camlib::motion::{Curve, Motion, MoveKind, Vec3};
 use chipwise_cam::{Bounds, Operation, Part, Planned};
-use serde::{Serialize, Serializer, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -846,6 +846,41 @@ pub(crate) fn setup_model_point(planned: &Planned, setup: &str, xyz: Vec3) -> Op
 /// Translate a setup-local verification witness into the viewport's work frame.
 pub(crate) fn display_point(planned: &Planned, setup: &str, xyz: Vec3) -> Option<Vec3> {
     display_model_point(planned, setup_model_point(planned, setup, xyz)?)
+}
+
+/// Simulation problem markers follow the selected stock and part frame.
+pub(crate) fn reframe_problems(
+    planned: &Planned,
+    setup: &str,
+    problems: &mut [Value],
+) -> Result<(), String> {
+    if display_setup(planned, None)?["id"] == setup {
+        return Ok(());
+    }
+    let display = display_frame(planned, None)?;
+    let selected = display_frame(planned, Some(setup))?;
+    let point = |point| {
+        selected
+            .work(display.model(point))
+            .map(|x| rounded(x, 1000.))
+    };
+    for problem in problems {
+        if let Ok(xyz) = Vec3::deserialize(&problem["xyz"]) {
+            problem["xyz"] = json!(point(xyz));
+        }
+        if let Ok(bounds) = Bounds::deserialize(&problem["bounds"]) {
+            let a = point(bounds.min);
+            let b = point(bounds.max);
+            let min: Vec3 = std::array::from_fn(|i| a[i].min(b[i]));
+            let max: Vec3 = std::array::from_fn(|i| a[i].max(b[i]));
+            problem["bounds"] = json!({"min":min,"max":max});
+            if problem["regionSize"].is_array() {
+                let size: Vec3 = std::array::from_fn(|i| rounded(max[i] - min[i], 1000.));
+                problem["regionSize"] = json!(size);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Build the signed-distance mesh in the same setup coordinates as /mesh.

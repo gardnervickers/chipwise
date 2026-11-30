@@ -181,7 +181,7 @@ pub(super) fn run(
             "text":if leftover { "Excess stock remains" } else { "Cutter removes material inside the part" },
             "line":(region.line != 0).then_some(region.line),
             "t":if leftover { motion.total } else { region.t },
-            "op":operation_id(region.op),"bounds":{"min":region.min,"max":region.max},
+            "op":operation_id(region.op),"xyz":region.location,"bounds":{"min":region.min,"max":region.max},
             "volumeMm3":region.volume_mm3,"depth":region.max_mm,"regionFingerprint":region.fingerprint,
         }));
     }

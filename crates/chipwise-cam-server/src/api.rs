@@ -948,14 +948,17 @@ async fn with_simulation<T: Send + 'static>(
                 )
             });
             work_job.lock()?.apply_acceptances(&mut report);
-            json!(
-                output::verification_response(&report)["problems"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|problem| problem["setup"] == setup)
-                    .collect::<Vec<_>>()
-            )
+            let response = output::verification_response(&report);
+            let mut problems: Vec<_> = response["problems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|problem| problem["setup"] == setup)
+                .cloned()
+                .collect();
+            geometry::reframe_problems(&planned, &setup, &mut problems)
+                .map_err(ApiError::invalid)?;
+            json!(problems)
         } else {
             Value::Null
         };
