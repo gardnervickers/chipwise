@@ -24,9 +24,7 @@ pub(super) fn mesh(sim: &Simulation) -> Result<StockMesh, String> {
     let grid = sim.grid;
     let cells = grid.dims.into_iter().try_fold(1usize, usize::checked_mul);
     if cells.is_none_or(|count| count > MAX_VOXELS) {
-        return Err(format!(
-            "Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_VOXELS} lattice points"
-        ));
+        return coarse_bound(sim);
     }
     let classes = (0..grid.count())
         .into_par_iter()
@@ -43,6 +41,126 @@ pub(super) fn mesh(sim: &Simulation) -> Result<StockMesh, String> {
             "Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_TRIANGLES} triangles"
         )
     })
+}
+
+/// Clearance needs an outer bound of the stock, not its exact boundary.
+/// Contour a coarser lattice whose samples are stock when uncut material on
+/// any native ray lies within one coarse pitch plus one native pitch of
+/// them. Every corner of a coarse cell that holds native stock, or the half
+/// native cell around it, is then stock, so the mesh encloses the native
+/// contour. Coarsen further if the triangle budget is exceeded.
+fn coarse_bound(sim: &Simulation) -> std::result::Result<StockMesh, String> {
+    let native = sim.grid;
+    let fits = |dims: [usize; 3]| {
+        dims.into_iter()
+            .try_fold(1usize, usize::checked_mul)
+            .is_some_and(|count| count <= MAX_VOXELS)
+    };
+    let coarse_dims = |factor: usize| native.dims.map(|n| n.div_ceil(factor));
+    let mut factor = 2;
+    while !fits(coarse_dims(factor)) {
+        factor += 1;
+    }
+    for factor in factor..factor + 8 {
+        let dims = coarse_dims(factor);
+        let pitch = std::array::from_fn(|i| (native.max[i] - native.min[i]) / dims[i] as f64);
+        let coarse = Grid {
+            min: native.min,
+            max: native.max,
+            dims,
+            pitch,
+        };
+        let classes = coarse_classes(sim, coarse);
+        if let Some(mesh) =
+            contour::contour_bounded(coarse, &classes, &NEVER_CANCELED, MAX_TRIANGLES)
+        {
+            return Ok(mesh);
+        }
+    }
+    Err(format!(
+        "Incoming stock exceeds the planning boundary budget of {MAX_TRIANGLES} triangles even on a coarsened lattice"
+    ))
+}
+
+fn coarse_classes(sim: &Simulation, coarse: Grid) -> Vec<u8> {
+    let native = sim.grid;
+    let reach: [f64; 3] = std::array::from_fn(|i| coarse.pitch[i] + native.pitch[i]);
+    let words = |n: usize| n.div_ceil(64);
+    // For each axis: per native ray, the coarse samples along the ray that
+    // lie within reach of uncut material. Then OR native rays into each
+    // coarse transverse sample within reach.
+    let per_axis: Vec<Vec<u64>> = (0..3)
+        .map(|axis| {
+            let (u, v) = axes(axis);
+            let along = coarse.dims[axis];
+            let stride = words(along);
+            let rays: Vec<Vec<u64>> = sim.rays[axis]
+                .par_iter()
+                .map(|ray| {
+                    let mut bits = vec![0u64; stride];
+                    for interval in ray.intervals.iter().filter(|i| i.source == UNCUT) {
+                        let low = interval.range.low - reach[axis];
+                        let high = interval.range.high + reach[axis];
+                        let first = ((low - coarse.min[axis]) / coarse.pitch[axis] - 0.5)
+                            .ceil()
+                            .max(0.0) as usize;
+                        let last = ((high - coarse.min[axis]) / coarse.pitch[axis] - 0.5)
+                            .floor()
+                            .min((along - 1) as f64);
+                        if last < 0.0 {
+                            continue;
+                        }
+                        for index in first..=last as usize {
+                            bits[index / 64] |= 1 << (index % 64);
+                        }
+                    }
+                    bits
+                })
+                .collect();
+            let native_range = |axis: usize, index: usize| {
+                let centre = coarse.coordinate(axis, index);
+                let low = ((centre - reach[axis] - native.min[axis]) / native.pitch[axis] - 0.5)
+                    .ceil()
+                    .max(0.0) as usize;
+                let high = ((centre + reach[axis] - native.min[axis]) / native.pitch[axis] - 0.5)
+                    .floor()
+                    .min((native.dims[axis] - 1) as f64);
+                (high >= 0.0 && high as usize >= low).then(|| low..=high as usize)
+            };
+            (0..coarse.dims[u] * coarse.dims[v])
+                .into_par_iter()
+                .flat_map_iter(|transverse| {
+                    let (a, b) = (transverse % coarse.dims[u], transverse / coarse.dims[u]);
+                    let mut bits = vec![0u64; stride];
+                    if let (Some(us), Some(vs)) = (native_range(u, a), native_range(v, b)) {
+                        for nv in vs {
+                            for nu in us.clone() {
+                                for (word, ray) in
+                                    bits.iter_mut().zip(&rays[nu + native.dims[u] * nv])
+                                {
+                                    *word |= ray;
+                                }
+                            }
+                        }
+                    }
+                    bits
+                })
+                .collect()
+        })
+        .collect();
+    (0..coarse.count())
+        .into_par_iter()
+        .map(|index| {
+            let xyz = coarse.xyz(index);
+            let stock = (0..3).any(|axis| {
+                let (u, v) = axes(axis);
+                let stride = words(coarse.dims[axis]);
+                let ray = xyz[u] + coarse.dims[u] * xyz[v];
+                per_axis[axis][ray * stride + xyz[axis] / 64] >> (xyz[axis] % 64) & 1 == 1
+            });
+            if stock { STOCK } else { AIR }
+        })
+        .collect()
 }
 
 /// If all three ray grids agree on one cuboid of uncut sample centres, the
@@ -244,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_non_box_boundary_is_refused() {
+    fn oversized_non_box_boundary_uses_a_coarse_outer_bound() {
         let swept = sweep(
             &[],
             StockShape::Cylinder {
@@ -261,12 +379,80 @@ mod tests {
         )
         .unwrap();
         assert_eq!(swept.stock.sampling_grid().dims, [401; 3]);
-        assert!(
-            swept
-                .stock
-                .mesh()
-                .unwrap_err()
-                .contains("planning boundary budget")
-        );
+        let (vertices, triangles, _) = swept.stock.mesh().unwrap();
+        assert!(!triangles.is_empty());
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for vertex in &vertices {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(vertex[axis]);
+                max[axis] = max[axis].max(vertex[axis]);
+            }
+        }
+        // The bound covers the cylinder and stays within a few coarse cells of it.
+        for (axis, (low, high)) in [(0.0, 401.0), (-200.5, 200.5), (-200.5, 200.5)]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(f64::from(min[axis]) <= low + 0.5 && f64::from(max[axis]) >= high - 0.5);
+            assert!(f64::from(min[axis]) >= low - 8.0 && f64::from(max[axis]) <= high + 8.0);
+        }
+    }
+
+    #[test]
+    fn coarse_classes_cover_every_cell_holding_native_stock() {
+        let swept = sweep(
+            &[],
+            StockShape::Cylinder {
+                start: [0.0; 3],
+                end: [41.0, 0.0, 0.0],
+                radius: 17.3,
+            },
+            &BTreeMap::new(),
+            Settings {
+                spacing: Some(1.0),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+        let sim = &swept.stock.stock;
+        let native = sim.grid;
+        let factor = 3;
+        let dims = native.dims.map(|n| n.div_ceil(factor));
+        let coarse = Grid {
+            min: native.min,
+            max: native.max,
+            dims,
+            pitch: std::array::from_fn(|i| (native.max[i] - native.min[i]) / dims[i] as f64),
+        };
+        let classes = coarse_classes(sim, coarse);
+        let mut checked = 0;
+        for index in 0..native.count() {
+            let xyz = native.xyz(index);
+            let point = native.point(xyz);
+            if !matches!(sim.material(point, xyz), Material::Stock) {
+                continue;
+            }
+            checked += 1;
+            // Every coarse sample within one coarse pitch is stock, so the
+            // coarse cell around this native sample is inside the contour.
+            let cell: [usize; 3] = std::array::from_fn(|i| {
+                (((point[i] - coarse.min[i]) / coarse.pitch[i] - 0.5)
+                    .floor()
+                    .max(0.0) as usize)
+                    .min(dims[i] - 1)
+            });
+            for corner in 0..8 {
+                let at: [usize; 3] =
+                    std::array::from_fn(|i| (cell[i] + (corner >> i & 1)).min(dims[i] - 1));
+                assert_eq!(
+                    classes[coarse.index(at)],
+                    STOCK,
+                    "native {xyz:?} corner {at:?}"
+                );
+            }
+        }
+        assert!(checked > 0);
     }
 }
