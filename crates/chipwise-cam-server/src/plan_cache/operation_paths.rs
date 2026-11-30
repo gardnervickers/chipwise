@@ -94,13 +94,13 @@ mod tests {
                     .iter()
                     .map(|setup| setup.toolpaths.len())
                     .sum::<usize>(),
-                2
+                3
             );
             serde_json::to_vec(&plan).unwrap()
         };
         let cold = store();
         let expected = run(cold.clone());
-        assert_eq!(cold.writes.load(Ordering::Relaxed), 2);
+        assert_eq!(cold.writes.load(Ordering::Relaxed), 3);
 
         let restart = store();
         assert_eq!(run(restart.clone()), expected);
