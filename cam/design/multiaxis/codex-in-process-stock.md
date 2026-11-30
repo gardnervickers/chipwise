@@ -264,3 +264,72 @@ as separate commits:
 
 Same rules as above: focused tests and `check.sh --fast` only, commit with
 `robo-git commit`, do not push, append a "Round 2 status" section and commit.
+
+## Round 2 status
+
+Rebased onto `06708ba`. That tip includes the ray archive change
+(`8a80370`), export blocking for enabled operations without a strategy
+(`5ed4212`), and WP-26’s finishing and clearance changes.
+
+A preview settles a pending path when an enabled, registered operation
+with a resolved target needs its incoming stock for planning or cache
+lookup. Standalone posting and callers requesting final stock use
+`Planner::plan_with_final_stock` to settle the last path too. Failed
+sweeps refuse their producers and retain the preceding stock. A retained
+prefix lets an edit to the last eligible operation skip job-level sweeps.
+The linker can still replay batches inside that operation. The dispatch
+cache resolves incoming stock before strategy-specific input checks, so an
+early refusal at that stage can incur the prefix sweep.
+
+Canonical results and committed snapshots have separate in-memory LRU
+limits of 24 entries each, with 32 MiB for paths and 352 MiB for replays
+in estimated bytes. The server also keeps up to 256 canonical path entries
+and 256 MiB on disk per workspace, scoped to the planner build. Missing
+or corrupt entries fall back to planning. The manifold restart test
+loaded both paths without regenerating either. Truncating one entry
+regenerated just that path and produced identical canonical bytes.
+
+Operation outcomes report whether the result was freshly planned or
+reused, with elapsed planning time in milliseconds. The Workbench marks
+fresh attempts and shows the time on hover. The timing metadata is
+excluded from the canonical plan bytes. WP-14d's stable `OpInput`
+fingerprint was absent from main, so the resolved-input digest remains
+in use with a TODO.
+
+### Manifold replay profile
+
+Four-thread wall time in milliseconds on the two-path default workload.
+These are paired instrumented runs on the first rebase. Set
+`CHIPWISE_CAM_TIMINGS=1` when running the timing test to log these stages.
+
+| Stage | Before ray sharing | After ray sharing |
+| --- | ---: | ---: |
+| Blank initialization | 75.17 | 23.00 |
+| Canonical lowering of the first path | 0.018 | 0.015 |
+| First path's inter-operation sweep | 78.18 | 56.64 |
+| Boundary mesh on the next query | 14.59 | 12.94 |
+| Linker batch sweep during the last-operation edit | 62.66 | 44.65 |
+
+Most of the replay cost was blank initialization and sweeping. Untouched
+rays share their archived intervals, and the sweep allocates mutable
+intervals only when a ray is cut. Boundary meshing still happens on query.
+Replay uses the smaller of `√2 × job tolerance` and `longest stock side / 128`.
+
+### Verification
+
+- `scripts/check.sh --fast` passed in the requested Nix shell. It ran
+  396 Rust tests and all six fast CAM acceptance cases. The baseline diff
+  reported zero failing changes.
+- The two-facing stock test agreed with independently decoded posted
+  replay. The three posted-facing sample tests passed their gates with
+  zero floor error, flatness error, gouge and collisions.
+- Cold and warm canonical plan bytes matched for every sample. All three
+  SHA-256 digests matched at one and four Rayon threads and matched the
+  first rebase's sample digests from before lazy replay and ray sharing.
+- The manifold's last-operation edit invoked only that operation's
+  planner. A first-operation edit changed its path and invoked both
+  planners. The counting registry also confirmed early cutoff for an
+  edited input that produced identical path bytes.
+- The native API revision test verified that a display-only edit reports
+  reuse. The mock-server Playwright test verified that only the freshly
+  planned row carries the timed marker after a cutting edit.
