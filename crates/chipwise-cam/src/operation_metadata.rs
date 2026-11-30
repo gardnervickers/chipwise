@@ -105,7 +105,8 @@ pub(crate) fn name_operation(operation: &mut Operation, geometry: &Value) {
     {
         return;
     }
-    if operation.kind == "tap" && operation.overrides.get("tap_mode") == Some(&json!("threadMill")) {
+    if operation.kind == "tap" && operation.overrides.get("tap_mode") == Some(&json!("threadMill"))
+    {
         operation.name = name("thread", geometry);
         return;
     }
@@ -154,7 +155,9 @@ pub(crate) fn region(
 ) -> OperationRegion {
     let effective = &values["effective"];
     let mut params = values["params"].as_object().cloned().unwrap_or_default();
-    if let Some(stickout) = crate::settings::parameters(values, &serde_json::Map::new()).get("stickout") {
+    if let Some(stickout) =
+        crate::settings::parameters(values, &serde_json::Map::new()).get("stickout")
+    {
         params.insert("stickout_mm".into(), stickout.clone());
     }
     if let Some(rpm) = params.get_mut("spindle_rpm") {

@@ -5,20 +5,18 @@ use std::{
     sync::OnceLock,
 };
 
-use camlib::motion::{Curve, Event, MoveKind};
-use chipwise_cam::{Operation, Part, Planned, cutting};
-use chipwise_post::ToolChangePolicy;
+use chipwise_cam::{NO_TOOLPATHS, Operation, Part, Planned, cutting};
+use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde_json::{Map, Value, json};
 
 use crate::{
     draft::{Draft, client_param, engine_catalog, native_param, param_error},
     geometry, output,
+    program::LoweredSetup,
     setup_context::SetupContext,
 };
 
-mod arc_feed;
 mod diagnostics;
-use arc_feed::ArcFeedSummary;
 pub(crate) use diagnostics::{DiagnosticLabels, tool_description, tool_entry};
 
 pub fn libraries() -> &'static Value {
@@ -248,9 +246,6 @@ pub(crate) fn snapshot(
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
                         view["timeSharePct"] = json!(share);
                         view["dominatesTime"] = json!(share >= 35.);
-                        if let Some(feed) = motion.arc_feed.view() {
-                            view["readouts"]["arcFeed"] = feed;
-                        }
                     }
                     if let Some(z) = motion.and_then(|motion| motion.z_min) {
                         view["zMin"] = json!(rounded(z, 100.));
@@ -262,7 +257,6 @@ pub(crate) fn snapshot(
                         if view["params"]["retract"]["value"].is_null()
                             && let Some(z) = view["params"]["clearance"]["value"].as_f64()
                         {
-                            // Camlib uses the clearance plane if no distinct retract is set.
                             view["params"]["retract"] = parameter(json!(z), "calc", "mm");
                         }
                     }
@@ -315,7 +309,12 @@ pub(crate) fn snapshot(
 
     if !working {
         if let Some(plan) = planned {
-            for reason in &plan.export.blocking_reasons {
+            for reason in plan
+                .export
+                .blocking_reasons
+                .iter()
+                .filter(|reason| reason.as_str() != NO_TOOLPATHS)
+            {
                 let op = reason.split_once(": ").and_then(|(id, _)| {
                     plan.job
                         .operations
@@ -441,7 +440,8 @@ pub(crate) fn snapshot(
         blocker["postDisposition"] = json!(if reviewable { "confirm" } else { "resolve" });
     }
 
-    let state = if working || (verification.is_none() && error.is_none()) {
+    let program_empty = planned.is_some_and(|plan| !plan.has_toolpaths());
+    let state = if working || (verification.is_none() && error.is_none() && !program_empty) {
         "working"
     } else if blockers.is_empty() {
         "ready"
@@ -476,7 +476,8 @@ pub(crate) fn snapshot(
         settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
         settings["stockResult"] = plan.plan["stock_result"].clone();
     }
-    json!({"jobId":id, "rev":rev,
+    json!({"jobId":id, "rev":rev, "programEmpty":program_empty,
+        "programMessage":program_empty.then_some(NO_TOOLPATHS),
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
             "modelBounds":part.map(|part| part.bbox),
             "featureCount":part.map(geometry::feature_count)},
@@ -690,15 +691,16 @@ fn operation_view(
         }
     }
     let status = if !op.enabled {
-        // The independent enabled field carries the user's decision.
-        "generated"
+        "disabled"
     } else if working {
         "planning"
+    } else if outcome["status"] == "unavailable" {
+        "unavailable"
     } else if invalid {
         "blocked"
     } else {
         match outcome["status"].as_str() {
-            Some("generated") => "generated",
+            Some("generated" | "planned") => "generated",
             Some("skipped") => "skipped",
             Some("manual") => "manual",
             Some("uncertain") => "uncertain",
@@ -1119,7 +1121,6 @@ pub(crate) struct OperationMotionSummary {
     dwell: f64,
     z_min: Option<f64>,
     rapid_z: Option<f64>,
-    arc_feed: ArcFeedSummary,
 }
 
 impl OperationMotionSummary {
@@ -1141,114 +1142,67 @@ impl OperationMotionSummary {
 }
 
 pub(crate) fn operation_motion_summary(
+    part: &Part,
     planned: &Planned,
     profile: &Value,
 ) -> HashMap<String, OperationMotionSummary> {
-    let rapid = profile["rapid"].as_f64();
     let tool_change_seconds = profile["toolChangeSeconds"].as_f64().unwrap_or(0.);
-    let tool_changes =
-        planned.effective_post_options.tool_change_policy == ToolChangePolicy::Machine;
     let mut summaries = HashMap::<_, OperationMotionSummary>::new();
-    let mut cutter_diameters = HashMap::new();
     for setup in &planned.programs {
-        let tolerance = setup.program.machine.tolerance_mm;
-        let mut position = setup.program.initial_position_mm;
-        let mut active_tool = None;
-        let mut active_operation = None;
-        let mut pending_changes = 0;
-        for event in &setup.program.events {
-            let motion = match event {
-                Event::ToolChange {
-                    tool,
-                    number,
-                    length_register,
-                    position_after_mm,
-                } if tool_changes => {
-                    let assignment = (tool.as_str(), *number, *length_register);
-                    let distance_squared = position
-                        .iter()
-                        .zip(position_after_mm)
-                        .map(|(old, next)| (old - next).powi(2))
-                        .sum::<f64>();
-                    // The post skips a repeated assignment at the same tip position.
-                    if active_tool != Some(assignment) || distance_squared > tolerance.powi(2) {
-                        pending_changes += 1;
-                        active_tool = Some(assignment);
-                        position = *position_after_mm;
-                    }
-                    continue;
-                }
-                Event::Dwell { seconds } => {
-                    if let Some(operation) = active_operation {
-                        summaries.entry(operation).or_default().dwell += seconds;
-                    }
-                    continue;
-                }
-                Event::Motion { motion } => motion,
-                _ => continue,
+        if setup.toolpaths.is_empty() {
+            continue;
+        }
+        let (Ok(lowered), Ok(frame)) = (
+            LoweredSetup::build(part, planned, setup, None),
+            geometry::display_frame(planned, Some(&setup.setup)),
+        ) else {
+            continue;
+        };
+        let motion = lowered.lowering.lowered;
+        let mut active = None;
+        for movement in motion.moves() {
+            let id = &motion.ops[movement.op].0;
+            let summary = summaries.entry(id.clone()).or_default();
+            if active != Some(movement.tool) {
+                active = Some(movement.tool);
+                summary.tool_changes += 1;
+                summary.tool_change += tool_change_seconds;
+            }
+            let z = |joints: chipwise_kinematics::Joints| {
+                frame.work([joints[0], joints[1], joints[2]])[2]
             };
-            let operation = motion.operation.as_str();
-            active_operation = Some(operation);
-            position = motion.curve.end();
-            let summary = summaries.entry(operation).or_default();
-            summary.tool_changes += pending_changes;
-            summary.tool_change += pending_changes as f64 * tool_change_seconds;
-            pending_changes = 0;
-            let Ok(curve) = motion.curve.prepare(tolerance) else {
-                continue;
-            };
-            if !matches!(motion.curve, Curve::Line { .. }) {
-                let diameter = cutter_diameters
-                    .entry(motion.tool.as_str())
-                    .or_insert_with(|| {
-                        tool_entry(&planned.job, &motion.tool)
-                            .and_then(|tool| tool["diameter"].as_f64())
-                    });
-                if let Some(diameter) = *diameter {
-                    summary.arc_feed.record(motion, &curve, diameter, tolerance);
+            match movement.semantic {
+                MoveKind::Cut => {
+                    summary.cutting += movement.duration_s;
+                    let low = z(movement.from).min(z(movement.to));
+                    summary.z_min = Some(summary.z_min.map_or(low, |previous| previous.min(low)));
+                }
+                MoveKind::Ramp | MoveKind::Plunge => {
+                    summary.ramps += movement.duration_s;
+                }
+                MoveKind::Rapid => {
+                    summary.rapids += movement.duration_s;
+                    let high = z(movement.from).max(z(movement.to));
+                    summary.rapid_z =
+                        Some(summary.rapid_z.map_or(high, |previous| previous.max(high)));
+                }
+                MoveKind::Lead | MoveKind::Retract | MoveKind::Link => {
+                    summary.linking += movement.duration_s
                 }
             }
-            if let Some(feed) = motion.feed_mm_min.or(rapid).filter(|f| *f > 0.) {
-                let seconds = curve.length_mm() / feed * 60.;
-                match motion.kind {
-                    MoveKind::Cut | MoveKind::Tap | MoveKind::Thread => summary.cutting += seconds,
-                    MoveKind::Plunge => summary.ramps += seconds,
-                    MoveKind::Lead if (position[2] - motion.curve.start()[2]).abs() > tolerance => {
-                        summary.ramps += seconds;
-                    }
-                    MoveKind::Rapid | MoveKind::Shift if motion.feed_mm_min.is_none() => {
-                        summary.rapids += seconds;
-                    }
-                    MoveKind::Rapid
-                    | MoveKind::Shift
-                    | MoveKind::Lead
-                    | MoveKind::Link
-                    | MoveKind::Retract => {
-                        summary.linking += seconds;
-                    }
-                }
-            }
-            if matches!(
-                motion.kind,
-                MoveKind::Cut
-                    | MoveKind::Lead
-                    | MoveKind::Plunge
-                    | MoveKind::Tap
-                    | MoveKind::Thread
-            ) {
-                let z = curve.bounds().min[2];
-                summary.z_min = Some(summary.z_min.map_or(z, |previous| previous.min(z)));
-            }
-            if motion.kind.is_rapid() {
-                let z = motion.curve.end()[2];
-                summary.rapid_z = Some(summary.rapid_z.map_or(z, |previous| previous.max(z)));
-            }
+        }
+        for path in &setup.toolpaths {
+            summaries.entry(path.op.0.clone()).or_default().dwell += path
+                .spans
+                .iter()
+                .filter_map(|span| match span {
+                    Span::Event(MachineEvent::Dwell { seconds }) => Some(seconds),
+                    _ => None,
+                })
+                .sum::<f64>();
         }
     }
     summaries
-        .into_iter()
-        .map(|(id, summary)| (id.to_owned(), summary))
-        .collect()
 }
 
 fn geometry_targets(geometry: &Value) -> Value {

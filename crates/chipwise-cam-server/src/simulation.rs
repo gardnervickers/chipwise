@@ -1,4 +1,8 @@
-//! Posted-program simulation and revision-local playback artifacts.
+//! Lowered canonical replay and revision-local playback artifacts.
+//!
+//! Replay uses the generic XYZ profile and setup work frame. Physical NC line
+//! attribution and fixture sweeps are deferred. The TCP post separately checks
+//! its output with the independent controller decoder.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -10,17 +14,11 @@ use std::{
 };
 
 use axum::body::Bytes;
-use chipwise_cam::{
-    Bounds, Part, Planned, SetupProgram,
-    verification::{ProgramVerification, restricted_tool_numbers},
-};
-use chipwise_gcode::contract::{RotaryAxis, Severity};
-use chipwise_kinematics::{IDENTITY, Kinematics, for_machine};
-use chipwise_post::PostedProgram;
+use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned, SetupProgram};
+use chipwise_kinematics::{Kinematics, Setup};
 use chipwise_sim::{
-    motion::{
-        MotionProgram, OperationLines, from_interpreted_with_tools_until, interpret_with_kinematics,
-    },
+    lowered,
+    motion::{MotionProgram, MoveKind, Timing},
     playback,
     stock::{
         RegionKind, Settings, Simulation, StockShape, StockTransfer, simulate_with_transfer_until,
@@ -30,7 +28,10 @@ use chipwise_sim::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{draft::Draft, geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
+use crate::{
+    draft::Draft, geometry, presentation::DiagnosticLabels, program::LoweredSetup,
+    sessions::log_timing,
+};
 
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
 
@@ -66,7 +67,6 @@ impl Simulations {
         part: &Part,
         planned: &Planned,
         draft: &Draft,
-        snapshot: &Value,
     ) -> SetupResult {
         if !self.is_current() {
             return Err("Simulation revision was superseded".into());
@@ -89,7 +89,7 @@ impl Simulations {
                     .last()
                     .and_then(|setup| setup["id"].as_str());
                 let previous = previous_id.and_then(|id| {
-                    let result = self.get(rev, id, part, planned, draft, snapshot).ok()?;
+                    let result = self.get(rev, id, part, planned, draft).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
                     (!result
@@ -109,11 +109,10 @@ impl Simulations {
                     part,
                     planned,
                     draft,
-                    snapshot,
                     transfer,
                     self.canceled(),
                 );
-                log_timing(rev, &format!("{setup_id} posted simulation"), started);
+                log_timing(rev, &format!("{setup_id} canonical simulation"), started);
                 result.map(Arc::new)
             })
             .clone()
@@ -143,27 +142,11 @@ struct Operation {
 }
 
 impl SetupSimulation {
-    pub(crate) fn time_at_line(&self, line: usize) -> f64 {
-        self.motion.time_at_line(line)
-    }
-
-    pub(crate) fn has_axial_stock_model(&self) -> bool {
-        self.motion.moves.iter().all(|movement| {
-            !movement.has_rotary_motion()
-                && movement.pose(self.machine.as_ref(), 0.).axis == [0., 0., 1.]
-        })
-    }
-
-    pub(crate) fn stock_review_time(&self) -> f64 {
-        self.motion.total
-    }
-
     fn build(
         setup_id: &str,
         part: &Part,
         planned: &Planned,
         draft: &Draft,
-        snapshot: &Value,
         transfer: Option<StockTransfer<'_>>,
         canceled: &AtomicBool,
     ) -> Result<Self, String> {
@@ -172,46 +155,68 @@ impl SetupSimulation {
         let Bounds { min, max } = serde_json::from_value(setup["stock"].clone())
             .map_err(|err| format!("Stock bounds for {setup_id}: {err}"))?;
         let mesh_deflection = part.mesh["deflection_mm"].as_f64().unwrap_or(0.);
-        let part = geometry::simulation_mesh(part, planned, setup_id)?;
         if canceled.load(Ordering::Relaxed) {
             return Err("Simulation revision was superseded".into());
         }
-        let model = chipwise_tools::bundled_machines()
-            .map_err(|err| err.to_string())?
-            .into_iter()
-            .find(|model| model.name == chipwise_tools::canonical_machine_id(&planned.job.machine))
-            .ok_or_else(|| format!("Unknown machine profile {}", planned.job.machine))?;
-        let machine = for_machine(&model, IDENTITY).map_err(|err| err.to_string())?;
         let tolerance = planned.job.finish_tolerance_mm;
         let program = planned
             .programs
             .iter()
-            .find(|entry| entry.setup == setup_id);
-        let (mut motion, physical_lines, mut issues, tools) = if let Some(program) = program {
-            let tool_change_seconds = model
-                .tool_changer
-                .as_ref()
-                .and_then(|changer| changer.tool_change_time_s);
-            read_post(
-                planned,
-                program,
-                snapshot,
-                &model,
-                machine.as_ref(),
-                tool_change_seconds,
-                canceled,
-            )?
-        } else {
-            let config = chipwise_gcode::contract::MachineConfig::default();
-            (
-                chipwise_sim::motion::decode("", &config, machine.as_ref(), &[], None),
-                Vec::new(),
-                Vec::new(),
-                BTreeMap::new(),
-            )
+            .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
+            .ok_or(NO_TOOLPATHS)?;
+        let lowered = LoweredSetup::build(part, planned, program, Some(canceled))?;
+        let part = geometry::simulation_mesh(part, planned, setup_id)?;
+        // Lowered moves carry part-frame tips, while setup meshes and stock
+        // volumes are in the setup work frame. Transform all geometry once.
+        let frame = geometry::display_frame(planned, Some(setup_id))?;
+        let machine = lowered
+            .lowering
+            .machine
+            .kinematics(&Setup::default())
+            .map_err(|error| error.to_string())?;
+        let moves = lowered::joint_moves(&lowered.lowering.lowered)
+            .into_iter()
+            .map(|mut movement| {
+                let work = |joints: &mut chipwise_kinematics::Joints| {
+                    let [x, y, z, ..] = *joints;
+                    joints[..3].copy_from_slice(&frame.work([x, y, z]));
+                };
+                work(&mut movement.from);
+                work(&mut movement.to);
+                if let MoveKind::Arc {
+                    center,
+                    normal,
+                    sweep,
+                } = movement.kind
+                {
+                    movement.kind = MoveKind::Arc {
+                        center: frame.work(center),
+                        normal: frame.direction(normal),
+                        sweep,
+                    };
+                }
+                movement
+            })
+            .collect();
+        let mut motion = MotionProgram {
+            moves,
+            tools: lowered
+                .lowering
+                .lowered
+                .tools
+                .iter()
+                .map(|tool| lowered.assignments[&tool.id.0].number)
+                .collect(),
+            findings: Vec::new(),
+            total: lowered.lowering.lowered.total_time_s,
+            timing: Timing::Feed,
+            max_tip_feed_ratio: 1.0,
+            winding_turns: 0.0,
+            winding_turns_by_axis: BTreeMap::new(),
         };
-        let tools = playback::bind_tools(&mut motion, tools)?;
+        let tools = playback::bind_tools(&mut motion, simulation_tools(&lowered)?)?;
         let ops = operations(program, &motion, draft, planned);
+        let mut issues = Vec::new();
         let transferred = transfer.is_some();
         let stock = simulate_with_transfer_until(
             machine.as_ref(),
@@ -226,25 +231,6 @@ impl SetupSimulation {
             transfer,
             canceled,
         )?;
-        for finding in &motion.findings {
-            if issues.iter().any(|issue| {
-                issue["code"] == finding.code
-                    && issue["line"].as_u64() == finding.line.map(|line| line as u64)
-            }) {
-                continue;
-            }
-            let line = finding.line;
-            let mut issue = json!({
-                "kind":"limit", "severity":finding.severity, "message":finding.message,
-                "code":finding.code, "line":line, "t":finding.t,
-                "xyz":finding.location, "op":operation_id(&ops, finding.op),
-                "moveIndex":line.and_then(|line| motion_index(&physical_lines, line)),
-            });
-            if let Some(source) = finding.source {
-                issue["source"] = json!(source);
-            }
-            issues.push(issue);
-        }
         for collision in &stock.collisions {
             let component = collision.component;
             let kind = if component == Component::Cutter {
@@ -262,9 +248,8 @@ impl SetupSimulation {
             };
             let mut issue = json!({
                 "kind":kind, "severity":"error", "message":message,
-                "line":collision.line, "t":collision.t,
+                "line":null, "t":collision.t,
                 "xyz":collision.location, "op":operation_id(&ops, collision.op),
-                "moveIndex":motion_index(&physical_lines, collision.line),
                 "contact_body":"stock", "tool_part":component, "volumeMm3":collision.volume_mm3,
             });
             if let Some(source) = collision.source {
@@ -278,7 +263,6 @@ impl SetupSimulation {
             }
             let size: [f64; 3] = std::array::from_fn(|i| region.max[i] - region.min[i]);
             let unresolved = region.max_mm - tolerance <= mesh_deflection;
-            let line = (region.line != 0).then_some(region.line);
             let mut issue = json!({
                 "kind":"gouge",
                 "severity":if unresolved { "warning" } else { "error" },
@@ -286,9 +270,8 @@ impl SetupSimulation {
                     else { "Cutter removes material inside the part" },
                 "status":unresolved.then_some("unresolved"),
                 "contact_body":"part", "tool_part":"cutter",
-                "t":region.t, "line":line,
+                "t":region.t, "line":null,
                 "op":operation_id(&ops, region.op),
-                "moveIndex":line.and_then(|line| motion_index(&physical_lines, line)),
                 "xyz":region.location, "depth":region.max_mm, "volumeMm3":region.volume_mm3,
                 "bounds":{"min":region.min,"max":region.max},
                 "regionSize":size, "regionFingerprint":region.fingerprint,
@@ -329,20 +312,18 @@ impl SetupSimulation {
         url: String,
         resolution: usize,
         problems: &[Value],
-        leftover_in_scope: Option<f64>,
     ) -> Value {
         let volume = self.stock.volume_spec(resolution, self.motion.total);
         let spec = &self.stock.summary;
         let joints = playback::joint_names(self.machine.as_ref());
         json!({
-            "rev":rev,"setup":setup,"source":"posted","joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
+            "rev":rev,"setup":setup,"source":"lowered","joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
             "kinematics":playback::kinematics(self.machine.as_ref()),
             "tools":self.tools, "ops":self.ops,
             "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "timing":self.motion.timing,
             "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":spec.remaining_mm3, "leftoverMaxMm":spec.leftover_max_mm,
-                "leftoverInScopeMaxMm":leftover_in_scope,
                 "gougeMaxMm":spec.gouge_max_mm, "collisions":spec.collisions,
                 "maxTipFeedRatio":self.motion.max_tip_feed_ratio, "windingTurns":self.motion.winding_turns,
                 "windingTurnsByAxis":self.motion.winding_turns_by_axis,
@@ -387,161 +368,12 @@ impl SetupSimulation {
     }
 }
 
-type ReadPost = (
-    MotionProgram,
-    Vec<(usize, usize, u64)>,
-    Vec<Value>,
-    BTreeMap<u32, Tool>,
-);
-
-fn read_post(
-    planned: &Planned,
-    program: &SetupProgram,
-    snapshot: &Value,
-    model: &chipwise_tools::Machine,
-    machine: &dyn Kinematics,
-    tool_change_seconds: Option<f64>,
-    canceled: &AtomicBool,
-) -> Result<ReadPost, String> {
-    let processor = chipwise_post::lookup(&planned.job.postprocessor)
-        .ok_or_else(|| format!("Unknown postprocessor {}", planned.job.postprocessor))?;
-    let mut options = planned.effective_post_options.clone();
-    output::configure_setup_post(
-        planned,
-        program,
-        Some(snapshot),
-        &output::effective_tools(planned),
-        &mut options,
-    );
-    let index = output::setup_index(planned, program);
-    options.program_number = Some(output::program_number(options.program_number, index)?);
-    let posted = processor
-        .post(&program.program, &options)
-        .map_err(|err| err.to_string())?;
-    let mut verification =
-        ProgramVerification::new(program, &posted, &options, restricted_tool_numbers(planned))?;
-    if let Some(axis) = model.rotary.as_ref() {
-        verification = verification.with_rotary_a(
-            RotaryAxis {
-                rapid_rate_deg_min: axis.max_velocity.map_or_else(
-                    || RotaryAxis::default().rapid_rate_deg_min,
-                    |speed| speed * 60.,
-                ),
-                ..RotaryAxis::default()
-            },
-            Some(axis.min),
-            Some(axis.max),
-        );
-    }
-    let tools = simulation_tools(
-        planned,
-        program,
-        posted.tool_assignments.iter().map(|tool| tool.number),
-    )?;
-    let gauge_lengths = tools
-        .iter()
-        .map(|(&number, tool)| (number, tool.effective_gauge_length()))
-        .collect();
-    let mut config = verification.machine_config().clone();
-    playback::configure_controller(&mut config, model, [0.; 6])?;
-    let report = verification.verify_with_interpreter(&posted.text, |source, _| {
-        interpret_with_kinematics(source, &config, machine, &gauge_lengths)
-    });
-    let lines = operation_lines(program, &posted);
-    let motion = from_interpreted_with_tools_until(
-        &report.program,
-        &config,
-        machine,
-        &lines,
-        tool_change_seconds,
-        &gauge_lengths,
-        canceled,
-    )
-    .ok_or("Simulation revision was superseded")?;
-    let physical_lines: Vec<_> = posted
-        .motion_lines
-        .iter()
-        .zip(&program.motions)
-        .map(|(lines, movement)| (lines.first, lines.last, movement.id.saturating_sub(1)))
-        .collect();
-    let op = |line| {
-        let index = lines.partition_point(|range| range.last < line);
-        Some(
-            program
-                .operations
-                .get(lines.get(index).filter(|range| range.first <= line)?.op)?
-                .id
-                .as_str(),
-        )
-    };
-    let issue_at = |line: Option<usize>| {
-        let movement = line.and_then(|line| motion.move_at_line(line));
-        (
-            movement.map_or(motion.total, |movement| movement.t0),
-            line.and_then(op),
-            line.and_then(|line| motion_index(&physical_lines, line)),
-        )
-    };
-    let mut issues: Vec<_> = report.findings.into_iter().flatten().map(|finding| {
-        let (t, op, index) = issue_at(finding.line);
-        json!({
-            "kind":"limit", "severity":if finding.severity == Severity::Error { "error" } else { "note" },
-            "message":finding.message, "code":finding.code, "line":finding.line, "t":t,
-            "xyz":finding.xyz, "op":op, "moveIndex":index,
-        })
-    }).collect();
-    if let Some(divergence) = report
-        .comparison
-        .and_then(|comparison| comparison.first_divergence)
-    {
-        let (t, op, index) = issue_at(divergence.line);
-        issues.push(json!({
-            "kind":"limit", "severity":"error", "message":divergence.message,
-            "line":divergence.line, "t":t, "op":op, "moveIndex":index,
-        }));
-    }
-    Ok((motion, physical_lines, issues, tools))
-}
-
-fn operation_lines(program: &SetupProgram, posted: &PostedProgram) -> Vec<OperationLines> {
-    let mut result: Vec<OperationLines> = Vec::new();
-    for (op, operation) in program.operations.iter().enumerate() {
-        for i in operation.start as usize..operation.end as usize {
-            let Some(lines) = posted.motion_lines.get(i) else {
-                break;
-            };
-            let planned_feed = program.motions[i].feed_mm_min;
-            if let Some(previous) = result.last_mut()
-                && previous.op == op
-                && previous.first == lines.first
-                && previous.last == lines.last
-            {
-                previous.planned_feed = previous.planned_feed.or(planned_feed);
-                continue;
-            }
-            result.push(OperationLines {
-                first: lines.first,
-                last: lines.last,
-                op,
-                planned_feed,
-            });
-        }
-    }
-    result.sort_by_key(|range| (range.last, range.first));
-    result
-}
-
 fn operation_id(ops: &[Operation], index: Option<usize>) -> Option<&str> {
     Some(ops.get(index?)?.id.as_str())
 }
 
-fn motion_index(lines: &[(usize, usize, u64)], line: usize) -> Option<u64> {
-    let (first, _, i) = lines.get(lines.partition_point(|(_, last, _)| *last < line))?;
-    (*first <= line).then_some(*i)
-}
-
 fn operations(
-    program: Option<&SetupProgram>,
+    program: &SetupProgram,
     motion: &MotionProgram,
     draft: &Draft,
     planned: &Planned,
@@ -560,15 +392,15 @@ fn operations(
         }
     }
     program
-        .into_iter()
-        .flat_map(|program| &program.operations)
+        .toolpaths
+        .iter()
         .enumerate()
         .map(|(color_index, operation)| {
             let (t0, t1, tool) = spans.get(&color_index).copied().unwrap_or_default();
             Operation {
-                id: operation.id.clone(),
+                id: operation.op.0.clone(),
                 name: labels
-                    .operation(&operation.id)
+                    .operation(&operation.op.0)
                     .unwrap_or("Machining pass")
                     .to_owned(),
                 color_index,
@@ -580,81 +412,16 @@ fn operations(
         .collect()
 }
 
-fn simulation_tools(
-    planned: &Planned,
-    program: &SetupProgram,
-    numbers: impl IntoIterator<Item = u32>,
-) -> Result<BTreeMap<u32, Tool>, String> {
-    let library = chipwise_cam::effective_tool_library(&planned.job)?;
-    let library = chipwise_tools::import_default(&library.to_string(), None)
-        .map_err(|err| err.to_string())?
-        .library;
-    let mut result = BTreeMap::new();
-    for number in numbers
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        let original = library
-            .tools
-            .iter()
-            .find(|tool| tool.number == Some(number))
-            .ok_or_else(|| format!("No cutter geometry for T{number}"))?;
-        let mut definition = original.clone();
-        definition.stickout = planned
-            .job
-            .operations
-            .iter()
-            .filter_map(|operation| {
-                let calculated = operation.calculated.as_ref()?;
-                (operation.setup == program.setup && calculated["tool"] == original.id)
-                    .then(|| calculated["stickout_mm"].as_f64())
-                    .flatten()
-            })
-            .reduce(f64::min)
-            .or(definition.stickout);
-        let tool = Tool::from_definition(number, &definition, library.holder_for(original))
-            .ok_or_else(|| format!("Incomplete simulation geometry for T{number}"))?;
-        result.insert(number, tool);
-    }
-    Ok(result)
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod tolerance_tests {
-    use super::*;
-
-    #[test]
-    fn omitted_and_explicit_tolerances_match_native_comparison() {
-        let part = chipwise_cam::analyse_step(include_bytes!(
-            "../../../cam/fixtures/step-units/cube-mm.step"
-        ))
-        .unwrap();
-        let mut draft = Draft::new("cube-mm.step", &part.sha256);
-        for (settings, expected) in [
-            (Value::Null, chipwise_cam::DEFAULT_FINISH_TOLERANCE_MM),
-            (json!({"tolerance":0.16}), 0.16),
-        ] {
-            draft.settings["simulation"] = settings;
-            let planned = chipwise_cam::plan(&part, draft.prepare(&part).unwrap()).unwrap();
-            let setup = geometry::display_setup(&planned, None).unwrap()["id"]
-                .as_str()
-                .unwrap();
-            let native = chipwise_cam::simulate(&planned);
-            let report = native["setups"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|report| report["setup"] == setup)
-                .unwrap();
-            assert_eq!(report["leftover"]["tolerance_mm"].as_f64(), Some(expected));
-            let revision = Simulations::default();
-            let replay = revision
-                .get(1, setup, &part, &planned, &draft, &Value::Null)
-                .unwrap();
-            assert_eq!(replay.tolerance, expected);
-        }
-    }
+fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, String> {
+    lowered
+        .definitions
+        .iter()
+        .map(|(id, definition)| {
+            let number = lowered.assignments[id].number;
+            let tool =
+                Tool::from_definition(number, definition, lowered.library.holder_for(definition))
+                    .ok_or_else(|| format!("Incomplete simulation geometry for T{number}"))?;
+            Ok((number, tool))
+        })
+        .collect()
 }

@@ -1,8 +1,5 @@
 import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
-// next-engine extension point
-import { operationEnginePanel } from './next/engine.js';
-
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
     ['slot','Slot'],['chamfer','Chamfer/deburr'],['flatFinish','Flat finish'],['wallFinish','Wall finish']),
@@ -25,11 +22,9 @@ const engagement = num('radialEngagementPct','Radial engagement','%');
 const ra = num('ra','Surface finish Ra','µm');
 const lead = num('lead','Lead in/out','mm');
 const entry = select('entry','Entry',options('helix','ramp','plunge'));
-const pocket = [select('strategy','Strategy',choices(['adaptive','Adaptive'],['offset','Offset pocket'],['zigzag','Zig-zag pocket'],['rest','Rest machining'])),
-  engagement,stepdown,direction,walls,floors,entry,['restFrom','Rest from',{}]];
-const rough = [select('strategy','Strategy',options('adaptive','offset','zigzag','rest')),engagement,stepdown,stepover,direction,walls,floors];
-const finish3d = [select('finishStrategy','Finish strategy',options('parallel','waterline','scallop')),
-  stepover,stepdown,num('floorZ','Finish depth limit Z','mm'),ra,num('slopeMin','Slope limits minimum','°'),num('slopeMax','Slope limits maximum','°'),direction];
+const pocket = [engagement,stepdown,direction,walls,floors,entry,['restFrom','Rest from',{}]];
+const rough = [engagement,stepdown,stepover,direction,walls,floors];
+const finish3d = [stepover,stepdown,num('floorZ','Finish depth limit Z','mm'),ra,num('slopeMin','Slope limits minimum','°'),num('slopeMax','Slope limits maximum','°'),direction];
 const drill = [select('cycle','Cycle',choices(['G81','G81'],['G83','G83 peck'],['G73','G73 chipbreak'],['G82','G82 dwell'])),
   num('peck','Peck','mm'),num('dwell','Dwell','s',0),num('depth','Depth','mm'),num('breakthrough','Breakthrough','mm'),num('retractR','Retract R','mm'),
   num('holeEntryZ','Hole entry Z','mm'),num('boreEntryZ','Bore entry Z','mm'),num('modelBoreEndZ','Modeled bore end Z','mm'),
@@ -82,7 +77,6 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   const p = op.params?.[key];
   if (!editable && p?.value == null) return '';
   let value = p?.value ?? fallback;
-  if (key === 'finishStrategy' && editable && p?.source !== 'override') value = '';
   if (['tapMode','mode'].includes(key) && value === 'floating_holder') value = 'floating';
   if (key === 'linking' && value === 'one-way') value = 'oneWay';
   const regionValues = value == null ? (op.regions || []).map((region) => region[key]).filter(Number.isFinite) : [];
@@ -161,7 +155,7 @@ export function opPanel(s) {
   const op = activeOp(s);
   if (!op) return `<header class="phead"><h2>Operations</h2></header><div class="sect">${note('Select an operation to inspect its geometry, tool and parameters.')}
     <p>${button('+ Add operation…','add-op')} ${button('Choose geometry…','choose-targets')}</p></div>`;
-  const [status, color] = opState(op,s.planning);
+  const [status, color, reason] = opState(op,s.planning);
   const kind = aliases[op.kind] || op.kind;
   const catalog = operationKind(s,kind);
   const canEdit = (key) => catalog ? catalog.editableParams?.includes(key) : kind !== 'tap' || !['feed','plunge'].includes(key);
@@ -171,20 +165,11 @@ export function opPanel(s) {
     if (definition[0] === 'tapMode' && kind === 'tap' && !op.params?.thread_mill_alternative?.value && op.params?.tapMode?.value !== 'threadMill') {
       return select('tapMode','Mode',tapModes.filter(([value]) => value !== 'threadMill'));
     }
-    if (definition[0] === 'finishStrategy') {
-      const effective = op.params?.finishStrategy?.value ?? kind;
-      const automatic = effective ? `Automatic (${titleCase(effective)})` : 'Automatic';
-      return select('finishStrategy','Finish strategy',[['',automatic],...options(...(catalog?.finishStrategies || ['parallel','waterline','scallop']))]);
-    }
-    if (definition[0] === 'strategy' && catalog?.strategies?.length) {
-      const choices = catalog.strategies.filter(({value}) => value !== 'raster').map(({value,label}) => [value,label]);
-      return select('strategy','Strategy',choices);
-    }
     return definition;
   });
   const existing = new Set([...common,...strategy].map(([key]) => key));
   const extra = Object.entries(op.params || {}).filter(([key,p]) =>
-    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','material','tool','wcs','rigidTap'].includes(key) &&
+    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','material','tool','wcs','rigidTap','strategy','finishStrategy'].includes(key) &&
     ['string','number','boolean'].includes(typeof p?.value));
   const source = `${nameFor(s.materials,s.job.settings.material)} · ${nameFor(s.machines,s.job.settings.machine?.profileId)}`;
   const toolSettings = s.job.settings.tools || {};
@@ -218,8 +203,8 @@ export function opPanel(s) {
     chamfer:['chamferWidth','angle','tipOffset'],
     bore:['depth','stepdown','stepover'], counterbore:['depth','stepdown','stepover'],
   };
-  const preferred = essentialKeys[kind] || (visibleStrategy.some(([key]) => key === 'finishStrategy')
-    ? ['finishStrategy','stepover','floorZ'] : ['strategy','radialEngagementPct','stepdown','stepover']);
+  const preferred = essentialKeys[kind] || (strategies[kind] === finish3d
+    ? ['stepover','floorZ'] : ['radialEngagementPct','stepdown','stepover']);
   const available = visibleStrategy.map(([key]) => key).filter((key) =>
     (kind !== 'contour' || !advancedProfile.has(key)) && (canEdit(key) || op.params?.[key]?.value != null));
   const ranked = [...new Set([...preferred.filter((key) => available.includes(key)),...available])];
@@ -254,18 +239,17 @@ export function opPanel(s) {
   const toolField = field('op-tool','Tool',op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:toolId`,
     disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
     (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
-  // next-engine extension point
-  const enginePanel = operationEnginePanel(s,op);
   const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
   return `<header class="op-heading">
       <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status ${color}">${h(statusText)}</span></div>
       <h2>${h(op.name)}</h2>
     </header>
     <div class="pbody op-inspector">
-      ${op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
+      ${status === 'No strategy' ? `<div class="sect">${hint(reason)}</div>` :
+        op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
       ${regionalReasons.length ? `<div class="sect">${regionalReasons.map(({name,reason}) => note(`${name} · ${reason}`,'warn')).join('')}</div>` : ''}
       ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
-      ${enginePanel}<section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
+      <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
         ${button('Edit geometry…','edit-targets',{name:'Edit geometry…'})}
         ${!hasTargets(op.targets) ? button('Pick in view','pick-in-view') : ''}</section>
       ${op.edgeNotes?.length ? section('Edges to review',`<ul>${op.edgeNotes.map(({id,reason}) => {

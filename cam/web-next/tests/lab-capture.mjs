@@ -171,14 +171,14 @@ async function checkFocus(page, attribute) {
 
 async function checkComparison(page, current, record) {
   if (!current.comparison) {
-    assert.match(await page.locator('#lab-comparison').innerText(), /no camlib counterpart/i);
+    assert.match(await page.locator('#lab-comparison').innerText(), /no reference program/i);
     return;
   }
   const control = page.locator('#lab-show-comparison');
   await control.uncheck();
-  assert.equal((await state(page)).comparisonOverlay, false, 'Camlib overlay remained visible');
+  assert.equal((await state(page)).comparisonOverlay, false, 'Reference overlay remained visible');
   await control.check();
-  assert.equal((await state(page)).comparisonOverlay, true, 'Camlib overlay did not render');
+  assert.equal((await state(page)).comparisonOverlay, true, 'Reference overlay did not render');
   const table = page.locator('#lab-comparison table');
   assert(await table.locator('tbody tr').count(), 'Comparison has no metric rows');
   record.comparison = true;
@@ -296,7 +296,7 @@ async function run() {
         console.error(`  ${frame.name} · ${frame.error ?? (100 * frame.differingFraction).toFixed(3) + '% differing pixels'}`);
       }
     }
-    if (fixtureMode) assert(summary.cases.some((record) => record.comparison), 'Missing the synthetic camlib comparison');
+    if (fixtureMode) assert(summary.cases.some((record) => record.comparison), 'Missing the synthetic reference comparison');
     if (fixtureMode || live) {
       for (const kind of ['gate', 'mutation']) {
         assert(summary.cases.some((record) => record[kind]?.highlighted),

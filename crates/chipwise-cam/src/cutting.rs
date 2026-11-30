@@ -1,55 +1,20 @@
-//! Native calculator inputs for the STEP CAM operation builders.
+//! Resolve feeds and speeds for an operation and its engagement inputs.
 use chipwise_feeds::{
     CalculationOptions, CalculationOutcome, CoolantMode, CutPoint, CutResult, ExplainRequest,
     Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile, MaterialProfile,
-    ProfileSnapshot, ProfiledOptions, Range, RecommendationRequest, StrategyProfile, TappingOptions,
-    TappingResult, ThreadMillOptions, ToolFamilyProfile, ToolProfile,
-    calculate_profiled_with_coolant, calculate_tapping,
-    calculate_thread_milling, calculate_with_intent, coolant_effect, evaluate_cut, explain_cut,
+    ProfileSnapshot, ProfiledOptions, Range, RecommendationRequest, StrategyProfile,
+    TappingOptions, TappingResult, ThreadMillOptions, ToolFamilyProfile, ToolProfile,
+    calculate_profiled_with_coolant, calculate_tapping, calculate_thread_milling,
+    calculate_with_intent, coolant_effect, evaluate_cut, explain_cut,
     path_feed::{PlanarFeedInput, PlanarFeedReference, Side, planar_circular_feed},
 };
+use chipwise_feeds::{EngagementRequest, deflection_limited_engagement};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
-use chipwise_feeds::{EngagementRequest, deflection_limited_engagement};
 
 pub const DEFAULT_MATERIAL: &str = "aluminum";
 pub const DEFAULT_MACHINE: &str = "generic-mill";
-
-/// The selected tool, engagement and nominal calculator result for one
-/// operation resolved during job preparation.
-pub struct CutCalculation<'a> {
-    /// Native operation and the engagement settings sent to the calculator.
-    pub operation: &'a Value,
-    /// Native tool and selected stickout for this operation.
-    pub tool: &'a Value,
-    /// Material catalog key.
-    pub material: &'a str,
-    /// Resolved machine, including job overrides.
-    pub machine: &'a MachineProfile,
-    /// Effective job coolant.
-    pub coolant: CoolantMode,
-    /// Nominal calculator feeds, speeds and readouts.
-    pub values: &'a Value,
-    /// The milling or drilling model's accepted tip feed and engagement,
-    /// after downstream path settings and overrides.
-    pub effective: Option<(CutReadoutParameters, &'a Value)>,
-}
-
-pub(crate) type CutObserver<'a> = dyn FnMut(CutCalculation<'_>) + 'a;
-
-/// Inputs used to evaluate a programmed milling or drilling cut.
-#[derive(Clone, Copy)]
-pub struct CutReadoutParameters {
-    /// Axial engagement in millimetres.
-    pub doc_mm: f64,
-    /// Radial engagement in millimetres.
-    pub woc_mm: f64,
-    /// Programmed revolutions per minute.
-    pub rpm: f64,
-    /// Programmed tool-tip feed in millimetres per minute.
-    pub tip_feed_mm_min: f64,
-}
 
 const POWER_FRACTION: f64 = 0.85;
 
@@ -129,39 +94,14 @@ pub fn machine_profile(id: &str) -> Result<MachineProfile, String> {
         .map_err(|error| format!("machine profile {id:?}: {error}"))
 }
 
-/// The CAM motion constraints for the selected calculator profile.
+/// Travel and rapid limits from the machine catalog.
 pub fn machine(id: &str) -> Result<Value, String> {
-    Ok(cam_machine(
-        &machine_profile(id)?,
-        crate::catalogs::machine_profile(id)?,
-    ))
-}
-
-pub(crate) fn cam_machine(profile: &MachineProfile, machine: &chipwise_tools::Machine) -> Value {
-    let supports = |mode| machine.coolant.is_empty() || machine.coolant.contains(&mode);
-    json!({
-        "name": profile.name,
-        "dialect": "linuxcnc",
-        "output_units": "mm",
-        "decimals": 4,
-        "max_feed_mm_min": profile.max_feed_mm_min,
-        "min_spindle_rpm": profile.min_rpm,
-        "max_spindle_rpm": profile.max_rpm,
-        "spindle_power_kw": profile.spindle_power_kw,
+    let profile = machine_profile(id)?;
+    let machine = crate::catalogs::machine_profile(id)?;
+    Ok(json!({
         "rapid_mm_min": machine.max_rapid_mm_min.unwrap_or(profile.max_feed_mm_min),
         "travel_mm": machine.travel.map(|travel| [travel.x, travel.y, travel.z]),
-        "planes": ["xy", "xz", "yz"],
-        "arcs": true,
-        "helices": true,
-        "max_sweep_rad": std::f64::consts::TAU,
-        "max_tool_number": 99,
-        "max_length_register": 99,
-        "tool_changes": true,
-        "rigid_tapping": machine.rigid_tapping,
-        "flood": supports(chipwise_tools::Coolant::Flood),
-        "mist": supports(chipwise_tools::Coolant::Mist),
-        "tool_change_position_mode": "table"
-    })
+    }))
 }
 
 fn required_number(value: &Value, field: &str) -> Result<f64, String> {
@@ -278,14 +218,12 @@ impl CutData {
         op: &Value,
         overrides: &Value,
         machine: &MachineProfile,
-    ) -> (Value, bool, Option<CutReadoutParameters>) {
+    ) -> (Value, bool) {
         if let Some(tap) = &self.tap {
-            let (values, exceeds) = tap.readouts(op, machine);
-            return (values, exceeds, None);
+            return tap.readouts(op, machine);
         }
         let Some((request, base, conversion)) = &self.model else {
-            let (values, exceeds) = self.holemaking_readouts(op, overrides);
-            return (values, exceeds, None);
+            return self.holemaking_readouts(op, overrides);
         };
         let kind = op["kind"].as_str().unwrap_or("");
         let stepdown = op["stepdown_mm"].as_f64().unwrap_or(base.doc_mm);
@@ -329,16 +267,7 @@ impl CutData {
             values["peakPowerPct"] = json!(100. * peak.power_kw / machine.spindle_power_kw);
             exceeds |= exceeds_load(&peak, check_deflection);
         }
-        (
-            values,
-            exceeds,
-            Some(CutReadoutParameters {
-                doc_mm: doc,
-                woc_mm: width,
-                rpm,
-                tip_feed_mm_min: programmed_feed.unwrap_or(base.feed_mm_min * conversion),
-            }),
-        )
+        (values, exceeds)
     }
 
     fn holemaking_readouts(&self, operation: &Value, overrides: &Value) -> (Value, bool) {
@@ -398,7 +327,8 @@ fn cut_at_feed(
         return base.clone();
     }
     let reference = evaluate_cut(request, &point);
-    point.surface_speed_m_min = reference.effective_diameter_mm * std::f64::consts::PI * rpm / 1000.;
+    point.surface_speed_m_min =
+        reference.effective_diameter_mm * std::f64::consts::PI * rpm / 1000.;
     // Hold the programmed feed and RPM fixed as the geometry changes. The
     // reference at the new width captures its chip-thinning factor, so that
     // factor does not increase feed a second time in the edited power check.
@@ -410,14 +340,18 @@ fn exceeds_load(cut: &CutResult, deflection: bool) -> bool {
     cut.rpm <= 0.
         || cut.violations.iter().any(|(key, excess)| {
             *excess > 1e-7
-                && (matches!(key.as_str(), "power_max" | "torque_max" | "rpm_range_gap" | "thrust_max")
-                    || (deflection && key == "deflection_max"))
+                && (matches!(
+                    key.as_str(),
+                    "power_max" | "torque_max" | "rpm_range_gap" | "thrust_max"
+                ) || (deflection && key == "deflection_max"))
         })
 }
 
 impl TapLoad {
     fn readouts(&self, operation: &Value, machine: &MachineProfile) -> (Value, bool) {
-        let rpm = operation["spindle_rpm"].as_f64().unwrap_or(self.baseline.rpm);
+        let rpm = operation["spindle_rpm"]
+            .as_f64()
+            .unwrap_or(self.baseline.rpm);
         if rpm == self.baseline.rpm {
             return (tap_readouts(&self.baseline, machine), !self.baseline.valid);
         }
@@ -524,11 +458,17 @@ pub(crate) fn calculate_for_job(
         && !matches!(operation["kind"].as_str(), Some("drilling" | "tapping"))
     {
         let diameter = required_number(tool, "diameter")?;
-        let carbide = profile.tooling.get_mut("carbide").expect("titanium carbide profile");
+        let carbide = profile
+            .tooling
+            .get_mut("carbide")
+            .expect("titanium carbide profile");
         // The grade-5 CAM catalog uses the conservative part of the broader titanium band.
         // Smaller mills also use a smaller chipload-to-diameter ratio. A constant ratio
         // cancels out the diameter term in RPM and makes unrelated mills run at one feed.
-        carbide.surface_speed_m_min = Range { minimum: 45., maximum: 66.5 };
+        carbide.surface_speed_m_min = Range {
+            minimum: 45.,
+            maximum: 66.5,
+        };
         let scale = (0.6 + 0.4 * (diameter / 12.).sqrt()).clamp(0.7, 1.2);
         carbide.chipload_ratio = carbide.chipload_ratio.scaled(scale);
     }
@@ -566,7 +506,10 @@ fn calculate_cut(
     let floor_finish = kind == "flat"
         || (kind == "parallel"
             && operation["selected_finish_flat"] == true
-            && matches!(family_name, "flat_endmill" | "single_flute_endmill" | "bullnose_endmill"));
+            && matches!(
+                family_name,
+                "flat_endmill" | "single_flute_endmill" | "bullnose_endmill"
+            ));
     let full_width_roughing = kind == "roughing" && !adaptive;
     let (cutting_profile, strategy) = match kind {
         "facing" => ("facing", "facing"),
@@ -625,7 +568,10 @@ fn calculate_cut(
                 calculate_with_intent(
                     profiles,
                     &options,
-                    IntentRequest { coolant, ..Default::default() },
+                    IntentRequest {
+                        coolant,
+                        ..Default::default()
+                    },
                 )
                 .map_err(|error| error.to_string())
             })?;
@@ -648,8 +594,11 @@ fn calculate_cut(
             None,
         ),
         "roughing" if full_width_roughing => (
-            depth.unwrap_or(reach).min(reach).min(diameter * 0.35)
-                .min(operation["axial_step_limit_mm"].as_f64().unwrap_or(f64::INFINITY)),
+            depth.unwrap_or(reach).min(reach).min(diameter * 0.35).min(
+                operation["axial_step_limit_mm"]
+                    .as_f64()
+                    .unwrap_or(f64::INFINITY),
+            ),
             None,
             None,
             None,
@@ -688,8 +637,8 @@ fn calculate_cut(
         ),
         "flat" | "parallel" if floor_finish => {
             let allowance = operation["engagement_doc_mm"].as_f64().unwrap_or(0.2);
-            let overlap_width = (diameter - 2. * snapshot.tool.corner_radius_mm.unwrap_or(0.))
-                .min(diameter * 0.99);
+            let overlap_width =
+                (diameter - 2. * snapshot.tool.corner_radius_mm.unwrap_or(0.)).min(diameter * 0.99);
             (
                 allowance,
                 Some(allowance),
@@ -724,7 +673,9 @@ fn calculate_cut(
     };
     let long = long_roughing(&snapshot.tool, kind);
     let authored_doc = operation["authored_stepdown_mm"].as_f64();
-    let fixed_doc = authored_doc.map(|doc| doc.min(depth.unwrap_or(reach))).or(fixed_doc);
+    let fixed_doc = authored_doc
+        .map(|doc| doc.min(depth.unwrap_or(reach)))
+        .or(fixed_doc);
     let authored_width = operation["authored_stepover_mm"].as_f64();
     let min_doc_mm = if operation["profile_entry"].is_object() && fixed_doc.is_none() {
         // An exterior pass can open into the whole stock allowance. Let the
@@ -759,7 +710,10 @@ fn calculate_cut(
         if adaptive
             && options.min_doc_mm.is_some()
             && !cut.as_ref().is_ok_and(|cut| {
-                cut.outcome.result.as_ref().is_some_and(|result| result.valid)
+                cut.outcome
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| result.valid)
             })
         {
             options.min_doc_mm = None;
@@ -825,7 +779,12 @@ fn calculate_cut(
     ))
 }
 
-type RecommendedCut = (CutResult, RecommendationRequest, Vec<String>, Vec<Explanation>);
+type RecommendedCut = (
+    CutResult,
+    RecommendationRequest,
+    Vec<String>,
+    Vec<Explanation>,
+);
 
 fn resolve(outcome: IntentOutcome) -> Result<RecommendedCut, String> {
     let request = outcome.outcome.request.clone();
@@ -879,7 +838,9 @@ fn budgeted_cut(
             ..Default::default()
         };
         outcome.outcome.result = Some(accepted);
-        outcome.explanations.retain(|hint| hint.limited_by == LimitKind::Coolant);
+        outcome
+            .explanations
+            .retain(|hint| hint.limited_by == LimitKind::Coolant);
         outcome.explanations.extend(
             explain_cut(&ExplainRequest {
                 outcome: Some(outcome.outcome.clone()),
@@ -898,7 +859,15 @@ fn budgeted_cut(
         // bite at the same depth. Shorten the axial pass only if needed.
         let holder = can_reduce_width.then(|| recommend(&limited, Some(normal.doc_mm)));
         outcome = match holder {
-            Some(Ok(cut)) if cut.outcome.result.as_ref().is_some_and(|result| result.valid) => cut,
+            Some(Ok(cut))
+                if cut
+                    .outcome
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| result.valid) =>
+            {
+                cut
+            }
             _ => recommend(&limited, None)?,
         };
     }
@@ -989,7 +958,11 @@ fn tapping(
         .floor()
         .max(machine.min_rpm.ceil());
     if rpm != result.rpm && rpm <= machine.max_rpm {
-        let fixed_speed = MachineProfile { min_rpm: rpm, max_rpm: rpm, ..machine.clone() };
+        let fixed_speed = MachineProfile {
+            min_rpm: rpm,
+            max_rpm: rpm,
+            ..machine.clone()
+        };
         let mut actual = calculate_tapping(&fixed_speed, material, &options)
             .map_err(|error| error.to_string())?;
         actual.warnings = result.warnings;
@@ -1054,7 +1027,11 @@ fn thread_milling(
         ));
     }
     let mut explanations = effect.explanations;
-    if result.constraint_utilization.get("power").is_some_and(|fraction| *fraction >= 0.95) {
+    if result
+        .constraint_utilization
+        .get("power")
+        .is_some_and(|fraction| *fraction >= 0.95)
+    {
         let hint = power_explanation(result.power_kw);
         result.warnings.push(hint.text.clone());
         explanations.push(hint);

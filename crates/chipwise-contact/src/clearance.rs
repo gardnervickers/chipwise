@@ -30,8 +30,25 @@
 //! distance uses the nearest meridian projection, equivalent to
 //! [chipwise_cutter::Profile::signed_distance]. Cylinder and disc queries
 //! specialize the projection and solve constant-height triangle slices
-//! directly. Other triangles are subdivided with a centroid minus covering
-//! radius bound and additional enclosing-cylinder and supporting-plane bounds.
+//! directly.
+//!
+//! Near a tilted ball tip, a triangle's supporting plane may pass close to
+//! the tool even when the closest point on the triangle is on an edge or
+//! vertex. The enclosing cylinders also overestimate the rounded tip.
+//! Projecting the sphere center onto the triangle supplies a candidate
+//! witness and a direction for a tighter support plane. For an oblique
+//! capped cylinder, alternating projections between the triangle and the
+//! cylinder supply candidates and support directions at its side, cap or
+//! rim. These projections run in the tool frame and apply at any tilt.
+//!
+//! In each direction, the smallest triangle vertex projection minus the
+//! tool support, with a roundoff allowance, bounds signed distance from
+//! below. This holds inside the tool too, since crossing the support plane
+//! exits the solid. The full solid supplies the support and measures each
+//! witness. A spherical tip on a longer cutter therefore retains its
+//! cylinder and cap geometry. If a bound cannot meet the query precision,
+//! subdivision uses it alongside the centroid minus covering radius and
+//! enclosing-cylinder bounds.
 //!
 //! Reports include a sampled witness and a lower bound. The separation between
 //! them is normally at most the query tolerance, plus floating-point roundoff.

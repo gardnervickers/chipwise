@@ -1,5 +1,67 @@
 use super::*;
-use crate::operation_chamfer::ChamferPath;
+use serde::Serialize;
+
+/// Recognized edge geometry before cutter compensation.
+#[derive(Clone, Debug, Serialize)]
+struct ChamferPath {
+    edge_id: String,
+    start: [f64; 2],
+    end: [f64; 2],
+    arc: Option<([f64; 2], f64)>,
+}
+
+impl ChamferPath {
+    /// Geometry is oriented with the retained part on the left.
+    fn reverse(&mut self) {
+        std::mem::swap(&mut self.start, &mut self.end);
+        if let Some((_, sweep)) = &mut self.arc {
+            *sweep = -*sweep;
+        }
+    }
+
+    fn tangent_midpoint(&self) -> ([f64; 2], [f64; 2]) {
+        self.point_tangent(0.5)
+    }
+
+    fn length(&self) -> f64 {
+        if let Some((center, sweep)) = self.arc {
+            (self.start[0] - center[0]).hypot(self.start[1] - center[1]) * sweep.abs()
+        } else {
+            (self.end[0] - self.start[0]).hypot(self.end[1] - self.start[1])
+        }
+    }
+
+    fn portion(&self, from: f64, to: f64) -> Self {
+        let mut section = self.clone();
+        section.start = self.point_tangent(from).0;
+        section.end = self.point_tangent(to).0;
+        section.arc = self
+            .arc
+            .map(|(center, sweep)| (center, sweep * (to - from)));
+        section
+    }
+
+    fn point_tangent(&self, fraction: f64) -> ([f64; 2], [f64; 2]) {
+        if let Some((center, sweep)) = self.arc {
+            let radial = [self.start[0] - center[0], self.start[1] - center[1]];
+            let (sin, cos) = (sweep * fraction).sin_cos();
+            let [x, y] = [
+                cos * radial[0] - sin * radial[1],
+                sin * radial[0] + cos * radial[1],
+            ];
+            let sign = sweep.signum() / x.hypot(y);
+            ([center[0] + x, center[1] + y], [-sign * y, sign * x])
+        } else {
+            let dx = self.end[0] - self.start[0];
+            let dy = self.end[1] - self.start[1];
+            let len = dx.hypot(dy);
+            (
+                [self.start[0] + dx * fraction, self.start[1] + dy * fraction],
+                [dx / len, dy / len],
+            )
+        }
+    }
+}
 
 struct Edge {
     id: String,

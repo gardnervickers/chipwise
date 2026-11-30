@@ -2,13 +2,10 @@ import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
 import { atTime, jointsAt, loadSimulationManifest, loadSimulationVolume } from './simulation.js';
-import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
+import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, emptyProgramMessage, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
 import { bulkFeedsDialog, featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
-import { canDownload, defaultPostOptions, dock, postPanel, readiness, readinessDetails, simPanel, topBar, tree, viewportControls } from './views.js';
-
-// next-engine extension point
-import { planNext, setEngine } from './next/engine.js';
+import { canDownload, dock, postPanel, readiness, readinessDetails, simPanel, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
 const model = new Workbench();
@@ -106,7 +103,7 @@ function render(reason) {
   const app = byId('app');
   app.classList.toggle('empty',!s.job);
   app.dataset.step = s.job ? s.step : 'empty';
-  byId('dock').hidden = !s.job || s.step !== 'sim';
+  byId('dock').hidden = !s.job || s.step !== 'sim' || Boolean(emptyProgramMessage(s.job));
   const [readinessClass, content] = readiness(s);
   byId('readiness').dataset.state = readinessClass;
   patch(byId('readiness'),content);
@@ -359,7 +356,6 @@ function editToolSelection(update) {
 function settings(path,value) {
   const [group,field,surface] = path.split('.');
   const before = s.job?.settings.material;
-  if (path === 'prefs.pocketRoughing' && value === '') value = null;
   const label = field === 'finishAllowance' && surface ? `finish allowance on ${surface}` : titleCase(path.split('.').at(-1)).toLowerCase();
   if (group === 'stock') return editStock(`Change ${label}`,(job) => {
     const patch = objectPath(path,value).stock;
@@ -384,7 +380,7 @@ function settings(path,value) {
         s.materialChange = { ...result?.changed, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
       }
       if (path === 'post') {
-        s.postOptions.options = {...defaultPostOptions};
+        s.postOptions.options = {};
         s.fileIndex = 0;
       }
     },
@@ -718,7 +714,7 @@ function tabPosition(update,id = s.op) {
 function syncSimulation() {
   const rev = s.job?.rev;
   const setup = s.simSetup;
-  const revision = setup && rev >= model.revFloor ? JSON.stringify([model.epoch,rev]) : undefined;
+  const revision = setup && rev >= model.revFloor && !emptyProgramMessage(s.job) ? JSON.stringify([model.epoch,rev]) : undefined;
   const key = revision && s.step === 'sim' ? JSON.stringify([model.epoch,rev,setup]) : undefined;
   if (key !== simulationKey) {
     for (const request of activeSimulation?.requests.values() || []) request.abort();
@@ -1264,8 +1260,6 @@ const actions = {
   'setup-actions':(id) => openDialog('Setup actions',`<div class="dialog-menu">
     ${button('+ Add operation…','add-op',{value:id})}${button('Re-suggest all','suggest',{value:id})}${button('+ Add setup','add-setup')}</div>`,{kind:'actions',cancel:'Close'}),
   step:setStep,
-  // next-engine extension point
-  'compare-engines':() => planNext(model,api),
   undo:() => model.history('undo'),
   redo:() => model.history('redo'),
   settings:jumpSetting,
@@ -1523,8 +1517,6 @@ function handleBinding(el, typing = false) {
   if (el.type === 'radio' && !el.checked) return;
   if (el.type === 'number' && (el.value === '' || el.validity.badInput)) return;
   const value = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' ? Number(el.value) : el.value;
-  // next-engine extension point
-  if (type === 'next-engine') return setEngine(model,api,first,value);
   if (type === 'ui') {
     if (s[first] !== value) { s[first] = value; render(); }
   } else if (['bulk-scope','bulk-field','bulk-op'].includes(type)) updateBulkFeedsDialog();
@@ -1572,11 +1564,8 @@ function handleBinding(el, typing = false) {
     });
   } else if (type === 'op') editOp(first,{[second]:value},`Change ${second === 'toolId' ? 'tool' : 'operation name'}`);
   else if (type === 'param') {
-    if (second === 'finishStrategy' && value === '') editOp(first,{reset:[second]},'Reset finish strategy');
-    else {
-      const reset = second === 'tabPlacement' && value !== 'auto' ? ['tabCount'] : undefined;
-      editOp(first,{params:{[second]:value},reset},`Change ${titleCase(second).toLowerCase()}`);
-    }
+    const reset = second === 'tabPlacement' && value !== 'auto' ? ['tabCount'] : undefined;
+    editOp(first,{params:{[second]:value},reset},`Change ${titleCase(second).toLowerCase()}`);
   }
   else if (type === 'tab') tabPosition((positions) => { positions[Number(second)][Number(third)] = value; },first);
   else if (type === 'vise') mutateFixtures('Change vise',(fixtures) => { fixtures.vise = {...fixtures.vise,[first]:value}; });

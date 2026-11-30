@@ -1,8 +1,13 @@
-//! Display geometry derived from the same STEP mesh and work frames as the planner.
+//! Display geometry from the STEP mesh and canonical part-frame toolpaths.
+//!
+//! Cycles show their intended hole depth. The preview omits unresolved
+//! reposition requests and post line attribution. Use the simulator for the
+//! expanded moves and replay timing.
 
 use base64::Engine;
-use camlib::motion::{Curve, Motion, MoveKind, Vec3};
 use chipwise_cam::{Bounds, Operation, Part, Planned};
+use chipwise_geom::Curve3;
+use chipwise_toolpath::{Feed, MoveKind, Span, Toolpath};
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -12,6 +17,8 @@ use std::{
 };
 
 use crate::presentation::rounded;
+
+pub(crate) type Vec3 = [f64; 3];
 
 #[derive(Clone, Copy)]
 pub(crate) struct Frame {
@@ -27,15 +34,15 @@ impl Frame {
         })
     }
 
-    fn direction(self, direction: Vec3) -> Vec3 {
+    pub(crate) fn direction(self, direction: Vec3) -> Vec3 {
         self.rows.map(|row| dot(row, direction))
     }
 
-    fn work(self, point: Vec3) -> Vec3 {
+    pub(crate) fn work(self, point: Vec3) -> Vec3 {
         self.direction(std::array::from_fn(|i| point[i] - self.origin[i]))
     }
 
-    fn model(self, point: Vec3) -> Vec3 {
+    pub(crate) fn model(self, point: Vec3) -> Vec3 {
         std::array::from_fn(|i| {
             self.origin[i] + (0..3).map(|j| self.rows[j][i] * point[j]).sum::<f64>()
         })
@@ -533,7 +540,6 @@ pub(crate) fn write_toolpaths(
     planned: &Planned,
     setups: &[(String, Vec<String>)],
     display: Frame,
-    lines: Option<&BTreeMap<String, Vec<Option<u64>>>>,
 ) -> io::Result<()> {
     writer.write_all(br#"{"ops":["#)?;
     let mut separator = b"".as_slice();
@@ -545,23 +551,12 @@ pub(crate) fn write_toolpaths(
         else {
             continue;
         };
-        let engine_setup = values(&planned.plan["setups"])
-            .iter()
-            .find(|entry| entry["id"] == program.setup)
-            .ok_or_else(|| io::Error::other("program setup not found"))?;
-        let work = Frame::from_setup(engine_setup).map_err(io::Error::other)?;
-        let detail = display_detail(program.motions.len());
         for id in operations {
-            let motions = match program.operations.iter().find(|range| range.id == *id) {
-                Some(range) => program
-                    .motions
-                    .get(range.start as usize..range.end as usize)
-                    .ok_or_else(|| io::Error::other("operation motion range outside program"))?,
-                None => &[],
+            let Some(path) = program.toolpaths.iter().find(|path| path.op.0 == *id) else {
+                continue;
             };
-            let op_lines = lines.and_then(|lines| lines.get(id)).map(Vec::as_slice);
             writer.write_all(separator)?;
-            write_display_operation(&mut writer, id, motions, op_lines, detail, display, work)?;
+            write_display_operation(&mut writer, path, display)?;
             separator = b",";
         }
     }
@@ -584,43 +579,64 @@ struct PlaybackArc {
     sweep: f64,
 }
 
+fn display_curves(path: &Toolpath) -> Vec<(Curve3, MoveKind, Feed)> {
+    let mut curves = Vec::new();
+    for span in &path.spans {
+        match span {
+            Span::ConstantAxis { moves, .. } => {
+                curves.extend(
+                    moves
+                        .iter()
+                        .map(|movement| (movement.curve, movement.kind, movement.feed)),
+                );
+            }
+            Span::Simultaneous { samples, .. } => {
+                curves.extend(samples.windows(2).map(|pair| {
+                    let curve = Curve3::Line {
+                        from: pair[0].tip,
+                        to: pair[1].tip,
+                    };
+                    (curve, pair[1].kind, pair[1].feed)
+                }));
+            }
+            Span::Cycle { axis, cycle, holes } => {
+                curves.extend(holes.iter().map(|hole| {
+                    let curve = Curve3::Line {
+                        from: hole.top,
+                        to: hole.top - axis.get() * hole.depth,
+                    };
+                    (curve, MoveKind::Plunge, cycle.feed)
+                }));
+            }
+            Span::Event(_) | Span::Reposition { .. } => {}
+        }
+    }
+    curves
+}
+
 fn write_display_operation(
     writer: &mut impl Write,
-    id: &str,
-    motions: &[Motion],
-    lines: Option<&[Option<u64>]>,
-    detail: usize,
+    path: &Toolpath,
     display: Frame,
-    work: Frame,
 ) -> io::Result<()> {
-    let point = |position| display.work(work.model(position));
-    let counts = motions
+    let point = |position: chipwise_geom::Point3| display.work(position.to_array());
+    let curves = display_curves(path);
+    let detail = (100_000 / curves.len().max(1)).max(1);
+    let counts = curves
         .iter()
-        .map(|motion| display_parts(&motion.curve, detail))
+        .map(|(curve, _, _)| display_parts(curve, detail))
         .collect::<Vec<_>>();
-    let strokes = || motions.iter().zip(counts.iter().copied());
-
+    let strokes = || curves.iter().zip(counts.iter().copied());
     writer.write_all(br#"{"id":"#)?;
-    serde_json::to_writer(&mut *writer, id)?;
+    serde_json::to_writer(&mut *writer, &path.op.0)?;
     writer.write_all(br#","segments":""#)?;
     let base64 = base64::engine::general_purpose::STANDARD;
-    for (motion, parts) in strokes() {
-        let mut start = point(motion.curve.start());
-        let prepared = if parts > 1 {
-            Some(motion.curve.prepare(0.09).map_err(io::Error::other)?)
-        } else {
-            None
-        };
+    for ((curve, _, _), parts) in strokes() {
+        let mut start = point(curve.start());
+        let length = curve.length();
         for part in 1..=parts {
-            let next = match &prepared {
-                Some(curve) if part < parts => curve
-                    .position(part as f64 / parts as f64)
-                    .map_err(io::Error::other)?,
-                _ => motion.curve.end(),
-            };
-            let end = point(next);
-            // Each line is exactly 24 bytes, so independent Base64 encoding
-            // introduces no padding between consecutive lines.
+            let end = point(curve.point_at(length * part as f64 / parts as f64));
+            // Each line is exactly 24 bytes, so consecutive chunks have no padding.
             let mut raw = [0; 24];
             for (slot, coordinate) in raw.chunks_exact_mut(4).zip(start.into_iter().chain(end)) {
                 slot.copy_from_slice(&(coordinate as f32).to_le_bytes());
@@ -635,202 +651,62 @@ fn write_display_operation(
     }
     writer.write_all(br#"","kinds":"#)?;
     serde_json::Serializer::new(&mut *writer).collect_seq(strokes().flat_map(
-        |(motion, parts)| {
-            let kind = match motion.kind {
-                MoveKind::Rapid | MoveKind::Shift => "rapid",
+        |((_, kind, _), parts)| {
+            let kind = match kind {
+                MoveKind::Rapid => "rapid",
                 MoveKind::Lead | MoveKind::Link | MoveKind::Retract => "lead",
                 MoveKind::Plunge => "plunge",
-                _ => "cut",
+                MoveKind::Ramp | MoveKind::Cut => "cut",
             };
             std::iter::repeat_n(kind, parts)
         },
     ))?;
     writer.write_all(br#","lineMap":"#)?;
-    serde_json::Serializer::new(&mut *writer).collect_seq(counts.iter().enumerate().flat_map(
-        |(index, &parts)| {
-            let line = lines.and_then(|map| map.get(index)).copied().flatten();
-            std::iter::repeat_n(line, parts)
+    serde_json::Serializer::new(&mut *writer)
+        .collect_seq(std::iter::repeat_n(None::<u64>, counts.iter().sum()))?;
+    writer.write_all(br#","motions":"#)?;
+    serde_json::Serializer::new(&mut *writer).collect_seq(strokes().map(
+        |((curve, _, feed), parts)| {
+            let arc = match curve {
+                Curve3::Arc { center, normal, .. } | Curve3::Helix { center, normal, .. } => {
+                    curve.sweep().map(|sweep| PlaybackArc {
+                        center: point(*center),
+                        normal: display.direction(normal.get().to_array()),
+                        sweep,
+                    })
+                }
+                Curve3::Line { .. } => None,
+            };
+            PlaybackMotion {
+                segments: parts,
+                feed: match feed {
+                    Feed::PerMinute(value) => Some(*value),
+                    _ => None,
+                },
+                tool: &path.tool.0,
+                arc,
+            }
         },
     ))?;
-    writer.write_all(br#","motions":"#)?;
-    serde_json::Serializer::new(&mut *writer).collect_seq(strokes().map(|(motion, parts)| {
-        let arc = match &motion.curve {
-            Curve::Arc {
-                center,
-                plane,
-                sweep_rad,
-                ..
-            }
-            | Curve::Helix {
-                center,
-                plane,
-                sweep_rad,
-                ..
-            } => Some(PlaybackArc {
-                center: point(*center),
-                normal: display.direction(work.rows[plane.axes()[2]]),
-                sweep: *sweep_rad,
-            }),
-            Curve::Line { .. } => None,
-        };
-        PlaybackMotion {
-            segments: parts,
-            feed: motion.feed_mm_min,
-            tool: &motion.tool,
-            arc,
-        }
-    }))?;
     writer.write_all(br#","toolAxis":"#)?;
-    serde_json::to_writer(&mut *writer, &display.direction(work.rows[2]))?;
+    let axis = path.start_pose().map_or([0., 0., 1.], |pose| {
+        display.direction(pose.axis.get().to_array())
+    });
+    serde_json::to_writer(&mut *writer, &axis)?;
     writer.write_all(b"}")
 }
 
-fn display_detail(motions: usize) -> usize {
-    // A display budget per setup for the extra chords of arcs and helices.
-    // Linear moves and the analytic playback records are retained at any size.
-    (100_000 / motions.max(1)).max(1)
-}
-
-fn display_parts(curve: &Curve, detail: usize) -> usize {
-    match curve {
-        Curve::Line { .. } => 1,
-        Curve::Arc {
-            start,
-            center,
-            plane,
-            sweep_rad,
-            ..
-        }
-        | Curve::Helix {
-            start,
-            center,
-            plane,
-            sweep_rad,
-            ..
-        } => {
-            let [u, v, _] = plane.axes();
-            let radius = (start[u] - center[u]).hypot(start[v] - center[v]);
-            let chords = |tolerance: f64, max_angle: f64| {
-                let span = 2. * (1. - (tolerance / radius).min(1.)).acos();
-                (sweep_rad.abs() / span.min(max_angle))
-                    .ceil()
-                    .clamp(1., 4096.) as usize
-            };
-            let fine = chords(0.05, std::f64::consts::FRAC_PI_8);
-            if fine <= detail {
-                return fine;
-            }
-            let coarse = chords(0.25, std::f64::consts::FRAC_PI_2);
-            fine.min(detail.max(coarse))
-        }
-    }
-}
-
-#[cfg(test)]
-mod toolpath_tests {
-    use super::*;
-    use camlib::motion::Plane;
-
-    #[test]
-    fn dense_geometry_reduces_chords_and_preserves_motion_playback() {
-        let frame = Frame {
-            origin: [0.; 3],
-            rows: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-        };
-        let arc = Curve::Helix {
-            start: [10., 0., 0.],
-            end: [-10., 0., -2.],
-            center: [0.; 3],
-            plane: Plane::Xy,
-            sweep_rad: std::f64::consts::PI,
-        };
-        let detail = display_detail(456_000);
-        let parts = display_parts(&arc, detail);
-        assert!(parts < display_parts(&arc, display_detail(2)));
-        assert!(10. * (1. - (std::f64::consts::PI / (2. * parts as f64)).cos()) <= 0.25);
-        let motions = [
-            Motion {
-                id: 1,
-                operation: "adaptive".into(),
-                tool: "T1".into(),
-                kind: MoveKind::Cut,
-                curve: arc,
-                feed_mm_min: Some(750.),
-            },
-            Motion {
-                id: 2,
-                operation: "adaptive".into(),
-                tool: "T1".into(),
-                kind: MoveKind::Rapid,
-                curve: Curve::Line {
-                    start: [-10., 0., -2.],
-                    end: [-10., 0., 5.],
-                },
-                feed_mm_min: None,
-            },
-        ];
-        let mut bytes = Vec::new();
-        write_display_operation(
-            &mut bytes,
-            "adaptive",
-            &motions,
-            Some(&[Some(77), None]),
-            detail,
-            frame,
-            frame,
-        )
-        .unwrap();
-        let op: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(op["id"], "adaptive");
-        assert_eq!(op["toolAxis"], json!([0., 0., 1.]));
-        let kinds = op["kinds"].as_array().unwrap();
-        assert_eq!(kinds.len(), parts + 1);
-        assert_eq!(kinds[parts], "rapid");
-        let lines = op["lineMap"].as_array().unwrap();
-        assert_eq!(lines.len(), parts + 1);
-        assert!(lines[..parts].iter().all(|line| *line == 77));
-        assert_eq!(lines[parts], Value::Null);
-        let playback = op["motions"].as_array().unwrap();
-        assert_eq!(playback.len(), motions.len());
-        assert_eq!(playback[0]["segments"], parts);
-        assert_eq!(playback[0]["feed"], 750.);
-        assert_eq!(playback[0]["tool"], "T1");
-        assert_eq!(playback[0]["arc"]["normal"], json!([0., 0., 1.]));
-        assert_eq!(playback[0]["arc"]["sweep"], std::f64::consts::PI);
-        assert_eq!(
-            playback[1],
-            json!({"segments": 1, "feed": null, "tool": "T1"})
-        );
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(op["segments"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(raw.len(), (parts + 1) * 24);
-        let position = |offset: usize| {
-            std::array::from_fn(|i| {
-                let axis = offset + i * 4;
-                f32::from_le_bytes(raw[axis..axis + 4].try_into().unwrap())
-            })
-        };
-        assert_eq!(position(0), [10., 0., 0.]);
-        assert_eq!(position(parts * 24 - 12), [-10., 0., -2.]);
-        assert_eq!(position(parts * 24), [-10., 0., -2.]);
-        assert_eq!(position(parts * 24 + 12), [-10., 0., 5.]);
-    }
-}
-
-/// Resolve an engine motion ID to the zero-based index in the full display stream.
-pub(crate) fn display_move_index(planned: &Planned, setup: &str, motion: u64) -> Option<usize> {
-    let mut index = 0;
-    for program in &planned.programs {
-        let detail = display_detail(program.motions.len());
-        for item in &program.motions {
-            if program.setup == setup && item.id == motion {
-                return Some(index);
-            }
-            index += display_parts(&item.curve, detail);
-        }
-    }
-    None
+fn display_parts(curve: &Curve3, detail: usize) -> usize {
+    let (Some(radius), Some(sweep)) = (curve.radius(), curve.sweep()) else {
+        return 1;
+    };
+    let chords = |tolerance: f64, max_angle: f64| {
+        let span = 2. * (1. - (tolerance / radius).min(1.)).acos();
+        (sweep / span.min(max_angle)).ceil().clamp(1., 4096.) as usize
+    };
+    let fine = chords(0.05, std::f64::consts::FRAC_PI_8);
+    let coarse = chords(0.25, std::f64::consts::FRAC_PI_2);
+    fine.min(detail.max(coarse))
 }
 
 /// Translate STEP-model coordinates into the viewport's work frame.

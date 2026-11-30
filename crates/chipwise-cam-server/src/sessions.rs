@@ -13,7 +13,7 @@ use std::{
 };
 
 use axum::http::StatusCode;
-use chipwise_cam::{Part, Planned, Planner, analyse_step};
+use chipwise_cam::{Part, Planned, Planner, analyse_step, engine::NextRegistry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -47,6 +47,7 @@ pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
 }
 
 pub(crate) struct App {
+    registry: Option<NextRegistry>,
     workspace: Option<PathBuf>,
     plan_cache: Option<PlanCache>,
     jobs: Mutex<HashMap<String, Arc<Session>>>,
@@ -114,6 +115,12 @@ impl VerificationRun {
 }
 
 impl App {
+    pub(crate) fn registry(&self) -> &NextRegistry {
+        match &self.registry {
+            Some(registry) => registry,
+            None => NextRegistry::production(),
+        }
+    }
     async fn simulation_permit(&self, run: &VerificationRun) -> Option<OwnedSemaphorePermit> {
         tokio::select! {
             biased;
@@ -169,6 +176,13 @@ impl App {
     }
 
     pub fn open(workspace: Option<PathBuf>) -> io::Result<Arc<Self>> {
+        Self::open_with_registry(workspace, None)
+    }
+
+    pub(crate) fn open_with_registry(
+        workspace: Option<PathBuf>,
+        registry: Option<NextRegistry>,
+    ) -> io::Result<Arc<Self>> {
         let workspace = workspace
             .map(|path| {
                 fs::create_dir_all(&path)?;
@@ -176,7 +190,12 @@ impl App {
             })
             .transpose()?;
         Ok(Arc::new(Self {
-            plan_cache: workspace.as_deref().map(PlanCache::new),
+            plan_cache: if registry.is_none() {
+                workspace.as_deref().map(PlanCache::new)
+            } else {
+                None
+            },
+            registry,
             workspace,
             jobs: Mutex::default(),
             parts: Mutex::default(),
@@ -438,7 +457,7 @@ impl App {
         let prior = prior.filter(|_| prior_input.as_ref() == Some(&key));
         let reused = prior.is_some();
         // Every new job owns its own draft and reports. An identical import can
-        // share its immutable native plan without repeating floor rest planning.
+        // share its immutable native plan without recomputing plan metadata.
         let import_plan = if editing {
             None
         } else {
@@ -470,7 +489,7 @@ impl App {
             plan
         } else {
             let mut engine = analyzed.engine.lock().map_err(|error| error.to_string())?;
-            Arc::new(engine.plan_preview(part, input)?)
+            Arc::new(engine.plan_preview_with_registry(part, input, self.registry())?)
         };
         log_timing(
             rev,
@@ -500,7 +519,7 @@ impl App {
                 .flatten()
                 .find(|item| item["id"] == plan.job.machine)
                 .unwrap_or(&Value::Null);
-            presentation::operation_motion_summary(&plan, profile)
+            presentation::operation_motion_summary(part, &plan, profile)
         });
         log_timing(rev, "motion summary", started);
 
@@ -584,15 +603,12 @@ impl App {
             let result = app
                 .run_simulation_work(&run, move || {
                     log_timing(rev, "verification queue", queued_at);
-                    let (snapshot, cache_write) = {
+                    let cache_write = {
                         let mut state = progress_job.lock().ok()?;
                         if state.rev != rev || !state.verifying || !worker_run.is_current() {
                             return None;
                         }
-                        (
-                            state.snapshot(&progress_job.id),
-                            cache.zip(state.plan_cache_keys.take()),
-                        )
+                        cache.zip(state.plan_cache_keys.take())
                     };
                     let started = Instant::now();
                     let progress = |pct| progress_job.verify_progress(rev, pct);
@@ -601,7 +617,6 @@ impl App {
                         &part,
                         &plan,
                         &draft,
-                        &snapshot,
                         &simulations,
                         rev,
                         progress,

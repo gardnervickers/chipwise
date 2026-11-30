@@ -11,7 +11,7 @@ use chipwise_cam::Planned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const DIRECTORY: &str = ".chipwise-cache/plans-v1";
+const DIRECTORY: &str = ".chipwise-cache/plans-v2";
 const BUILD: &str = env!("CHIPWISE_CAM_BUILD_FINGERPRINT");
 const DIGEST_LEN: usize = 32;
 const MAX_ENTRY: usize = 64 * 1024 * 1024;
@@ -74,7 +74,7 @@ impl PlanCache {
         if digest != checksum(path.file_name()?.to_str()?, payload) {
             return None;
         }
-        let plan = Planned::read_cache(payload).ok()?;
+        let plan = serde_json::from_slice(payload).ok()?;
         let _ = file.set_modified(SystemTime::now());
         Some(plan)
     }
@@ -93,7 +93,7 @@ impl PlanCache {
         }
         let name = format!("{}-{}.plan", keys.input, keys.reconciled);
         let mut encoded = BoundedPayload::default();
-        if let Err(error) = plan.write_cache(&mut encoded) {
+        if let Err(error) = serde_json::to_writer(&mut encoded, plan) {
             if encoded.full {
                 return Ok(false);
             }
@@ -220,7 +220,7 @@ mod build_fingerprint;
 
 #[cfg(test)]
 mod tests {
-    use chipwise_cam::{Job, Planner, analyse_step, simulate};
+    use chipwise_cam::{Job, Planner, analyse_step};
     use serde_json::json;
 
     use super::*;
@@ -231,7 +231,7 @@ mod tests {
         let source = workspace.path().join("source");
         for directory in [
             "crates",
-            "cam/vendor",
+            "cam/vendor/unbuilt-port-source/src",
             "cam/tools",
             "mymill_feeds/data",
             "mymill_feeds/profiles/machines",
@@ -243,7 +243,7 @@ mod tests {
             "Cargo.toml",
             "Cargo.lock",
             "cam/tools/default-library.json",
-            "cam/upstream-sources.json",
+            "cam/vendor/unbuilt-port-source/Cargo.toml",
         ] {
             fs::write(source.join(file), "").unwrap();
         }
@@ -265,9 +265,14 @@ mod tests {
         let job = Job::default();
         let input = serde_json::to_value(&job).unwrap();
         let plan = Planner::default().plan_preview(&part, job).unwrap();
-        simulate(&plan);
         let cache = PlanCache::new(workspace.path());
         let key = key_for_build(&build(), &part.sha256, &input);
+        fs::write(
+            source.join("cam/vendor/unbuilt-port-source/src/lib.rs"),
+            "// An optional checkout is not a build input.",
+        )
+        .unwrap();
+        assert_eq!(key, key_for_build(&build(), &part.sha256, &input));
         cache
             .store(
                 PlanKeys {

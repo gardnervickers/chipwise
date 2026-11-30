@@ -1,4 +1,4 @@
-//! Build inputs that affect the checked plan cache and its embedded catalogs.
+//! Build inputs for reproducible STEP geometry, plans and Lab artifacts.
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,11 +10,15 @@ const REPOSITORY_INPUTS: &[&str] = &[
     "Cargo.toml",
     "Cargo.lock",
     "cam/tools/default-library.json",
-    "cam/upstream-sources.json",
     // Machines are embedded directly. Other profile and data files are
     // inputs to the embedded feeds tables under chipwise-feeds/src.
     "mymill_feeds/profiles",
     "mymill_feeds/data",
+];
+
+const VENDORED_PACKAGES: &[&str] = &[
+    "cam/vendor/specify-core",
+    "cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd",
 ];
 
 fn collect(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -36,20 +40,25 @@ fn packages(
     // Track package additions and changes to manifests, including new build scripts.
     watch(directory);
     for entry in fs::read_dir(directory)? {
-        let package = entry?.path();
-        if !package.join("Cargo.toml").is_file() {
-            continue;
+        let path = entry?.path();
+        if path.join("Cargo.toml").is_file() {
+            package(&path, files, watch)?;
         }
-        for name in ["Cargo.toml", "build.rs", "src", "schema"] {
-            let path = package.join(name);
-            if path.exists() {
-                collect(&path, files)?;
-            }
+    }
+    Ok(())
+}
+
+fn package(path: &Path, files: &mut Vec<PathBuf>, watch: &mut impl FnMut(&Path)) -> io::Result<()> {
+    watch(path);
+    for name in ["Cargo.toml", "build.rs", "src", "schema"] {
+        let input = path.join(name);
+        if input.exists() {
+            collect(&input, files)?;
         }
-        let children = package.join("crates");
-        if children.is_dir() {
-            packages(&children, files, watch)?;
-        }
+    }
+    let children = path.join("crates");
+    if children.is_dir() {
+        packages(&children, files, watch)?;
     }
     Ok(())
 }
@@ -67,7 +76,9 @@ pub(crate) fn source_fingerprint(root: &Path, mut watch: impl FnMut(&Path)) -> i
         collect(&path, &mut files)?;
     }
     packages(&root.join("crates"), &mut files, &mut watch)?;
-    packages(&root.join("cam/vendor"), &mut files, &mut watch)?;
+    for relative in VENDORED_PACKAGES {
+        package(&root.join(relative), &mut files, &mut watch)?;
+    }
     files.sort_unstable();
 
     let mut hash = Sha256::new();

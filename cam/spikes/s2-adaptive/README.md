@@ -4,7 +4,7 @@ From the repository root, materialize the pinned camlib sources and enter the
 project shell. The spike is a standalone Cargo workspace.
 
 ```sh
-python3 cam/scripts/fetch_camlib.py
+python3 cam/scripts/fetch_camlib.py --port-source
 nix develop
 cd cam/spikes/s2-adaptive
 cargo test --release --locked

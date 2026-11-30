@@ -9,28 +9,27 @@ Machine-aware feeds and speeds for Fusion CAM, backed by a native Rust calculato
 - `docs/feeds/` and `tests/`: calculation contracts and source/headless validation with frozen offline fixtures.
 
 - `cam/`: the native STEP-to-CAM app's web workbench, samples, tools and dependency pins.
-- `crates/chipwise-cam/`, `crates/chipwise-post/`, and `crates/chipwise-cam-server/`: STEP planning, checked posts, and the local server and CLI.
+- `crates/chipwise-cam/`, `crates/chipwise-post/`, and `crates/chipwise-cam-server/`: STEP job authoring, canonical toolpaths and TCP posting, and the local server and CLI.
 
 The active project includes feeds and speeds, the Fusion add-ins and native STEP-to-CAM under `cam/`. The earlier browser/WASM CAM and GPU prototypes are preserved in Git history.
 
 ## Local STEP CAM
 
-Build with the project Nix shell, which supplies Rust 1.98.1 and Python. On a system without Nix, use Python 3.12+, Rust 1.98.1 or newer, Git, and a system linker. The dependency bootstrap verifies pinned archives or Git trees and applies the native CAM patches. The workbench and its three.js dependency are embedded in the binary.
+Build with the project Nix shell, which supplies Rust 1.98.1 and Python. On a system without Nix, use Python 3.12+, Rust 1.98.1 or newer, Git, and a system linker. The dependency bootstrap verifies and patches the pinned STEP import dependencies. The workbench and its three.js dependency are embedded in the binary.
 
 ```sh
-python3 cam/scripts/fetch_camlib.py
+nix develop -c python cam/scripts/fetch_camlib.py
 nix develop -c cargo build --release -p chipwise-cam-server
 target/release/chipwise-cam serve --host 127.0.0.1 --port 8737 --workspace ./jobs
 ```
 
-Open `http://127.0.0.1:8737`, or add `--open` on a desktop. Upload a STEP and review the job's stock, tools, calculated cutting data, operation outcomes and simulation before exporting. The CLI accepts the saved workbench job payload as well as standalone native job JSON.
+Open `http://127.0.0.1:8737`, or add `--open` on a desktop. Upload a STEP to inspect the part, define stock and fixtures, edit the operation list and review calculated cutting data or the setup sheet. The CLI accepts the saved workbench job payload as well as standalone native job JSON.
 
 ```sh
 target/release/chipwise-cam plan cam/samples/bracket.step --out bracket-plan.json
-target/release/chipwise-cam post cam/samples/bracket.step --out bracket.ngc
 ```
 
-The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Pass `--job FILE` to use a saved job JSON file. Posting multiple setups requires an existing output directory. See the [API and job model](cam/API.md) and the [postprocessor extension guide](crates/chipwise-post/README.md).
+The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Pass `--job FILE` to use a saved job JSON file. The legacy planning engine was removed on 2026-11-30. The strategy registry is currently empty pending 2D profiling (WP-21) and 3D adaptive clearing (WP-25). The toolpath view, Simulate, Verify, Post and setup sheets show the empty program state, and Post refuses to write a file. The pinned legacy engine is port source only. Fetch it with `nix develop -c python cam/scripts/fetch_camlib.py --port-source` for strategy ports or the standalone S2 spike. See the [API and job model](cam/API.md) and the [postprocessor extension guide](crates/chipwise-post/README.md).
 
 The pinned `specify-core` runs in process with its CLI disabled. Its upstream geometry kernel scales lengths to millimetres. The carried unit qualification patches require explicit supported, uniform STEP units before geometry import so omitted or conflicting units cannot silently be interpreted as millimetres.
 
@@ -41,7 +40,7 @@ Use the project Nix shell. Standalone Cargo commands in a fresh checkout require
 ```sh
 nix develop -c scripts/check.sh
 # Focused checks:
-python3 cam/scripts/fetch_camlib.py
+nix develop -c python cam/scripts/fetch_camlib.py
 nix develop -c cargo build --locked --release -p chipwise-feeds --bin chipwise-feeds-native
 nix develop -c python -m pytest -q
 nix develop -c node --test tests/dashboard_*.test.cjs

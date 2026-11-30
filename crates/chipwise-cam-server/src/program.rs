@@ -1,0 +1,146 @@
+//! Shared mounting, tool assignments and lowering for job playback and output.
+//!
+//! The workbench uses the generic XYZ profile until job-specific kinematics
+//! and measured work offsets are available.
+
+use std::{collections::BTreeMap, sync::atomic::AtomicBool};
+
+use chipwise_cam::{
+    NO_TOOLPATHS, Part, Planned, SetupProgram, chain, effective_tool_library,
+    engine::environment::{
+        ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
+    },
+};
+use chipwise_kinematics::lower::LowerControl;
+use chipwise_post::tcp::ToolAssignment;
+use chipwise_toolpath::{MachineEvent, Span};
+
+use crate::geometry;
+
+pub(crate) struct LoweredSetup {
+    pub lowering: chain::LowerOutput,
+    pub definitions: BTreeMap<String, chipwise_tools::Tool>,
+    pub assignments: BTreeMap<String, ToolAssignment>,
+    pub library: chipwise_tools::Library,
+}
+
+impl LoweredSetup {
+    pub(crate) fn build(
+        part: &Part,
+        planned: &Planned,
+        program: &SetupProgram,
+        canceled: Option<&AtomicBool>,
+    ) -> Result<Self, String> {
+        if program.toolpaths.is_empty() {
+            return Err(NO_TOOLPATHS.into());
+        }
+        let env = ProgramGeometry::new(part, &planned.job)?;
+        let library = import_library(&effective_tool_library(&planned.job)?)?;
+        let resolved_setup = geometry::display_setup(planned, Some(&program.setup))?;
+        let mut setup = setup_mount(resolved_setup)?;
+        let mut assemblies = BTreeMap::new();
+        let mut definitions = BTreeMap::new();
+        let mut assignments = BTreeMap::<String, ToolAssignment>::new();
+        let mut explicit_registers = BTreeMap::new();
+        for path in &program.toolpaths {
+            let id = &path.tool.0;
+            let operation = planned
+                .job
+                .operations
+                .iter()
+                .find(|operation| operation.id == path.op.0)
+                .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
+            let definition = tool_definition(&library, operation, id)?;
+            let assembly = assembly(&library, &definition)?;
+            if let Some(previous) = assemblies.get(id)
+                && previous != &assembly
+            {
+                return Err(format!(
+                    "Tool {id} has conflicting assemblies in setup {}",
+                    program.setup
+                ));
+            }
+            assemblies.insert(id.clone(), assembly);
+            if let Some(gauge) = definition.assembly_gauge_length(library.holder_for(&definition)) {
+                setup.gauge_lengths.insert(id.clone(), gauge);
+            }
+            let number = definition
+                .number
+                .ok_or_else(|| format!("Tool {id} has no tool number"))?;
+            let assignment = assignments
+                .entry(id.clone())
+                .or_insert_with(|| ToolAssignment {
+                    number,
+                    length_register: number,
+                    comment: Some(definition.name.clone()),
+                });
+            for span in &path.spans {
+                if let Span::Event(MachineEvent::ToolChange {
+                    number: requested,
+                    length_register,
+                    ..
+                }) = span
+                {
+                    if *requested != number {
+                        return Err(format!(
+                            "Tool {id} requests T{requested}; catalog assigns T{number}"
+                        ));
+                    }
+                    if explicit_registers
+                        .insert(id, *length_register)
+                        .is_some_and(|previous| previous != *length_register)
+                    {
+                        return Err(format!("Tool {id} has conflicting length registers"));
+                    }
+                    assignment.length_register = *length_register;
+                }
+            }
+            definitions.insert(id.clone(), definition);
+        }
+        let operations: Vec<_> = program
+            .toolpaths
+            .iter()
+            .map(|path| path.op.0.as_str())
+            .collect();
+        let fixtures = fixture_meshes(resolved_setup, &operations)?;
+        let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        // Lowering queries one shared scene across operation boundaries.
+        // Use the largest allowance and the union of applicable fixtures.
+        let allowance = program.allowances.values().copied().fold(0.0, f64::max);
+        let scene = chain::clearance_scene(&env.part, &fixtures, allowance)
+            .map_err(|error| error.to_string())?;
+        let tools = assemblies
+            .iter()
+            .map(|(id, assembly)| {
+                (
+                    id.clone(),
+                    chain::LowerTool {
+                        assembly,
+                        axis_lever_mm: None,
+                    },
+                )
+            })
+            .collect();
+        let lowering = chain::lower(
+            chain::LowerInput {
+                paths: &program.toolpaths,
+                machine: &env.machine,
+                setup: &setup,
+                tolerance: env.tolerance,
+                scene: &scene,
+                stock: &env.stock,
+                tools: &tools,
+            },
+            &LowerControl {
+                cancel: canceled,
+                progress: None,
+            },
+        )?;
+        Ok(Self {
+            lowering,
+            definitions,
+            assignments,
+            library,
+        })
+    }
+}

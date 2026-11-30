@@ -7,7 +7,7 @@ description = "Machine joint and tool pose transforms for Chipwise CAM"
 [dependencies]
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-geom = { path = "../chipwise-geom" }
-chipwise-toolpath = { path = "../chipwise-toolpath", default-features = false }
+chipwise-toolpath = { path = "../chipwise-toolpath" }
 serde.workspace = true
 
 [dev-dependencies]

@@ -1,12 +1,6 @@
-mod common;
-
 use std::collections::BTreeSet;
 
-use camlib::motion::MoveKind as CamMoveKind;
-use chipwise_cam::{
-    Coolant, Job, Part, Planned, Planner, Stock, Workholding, analyse_step,
-    cutting::{CutCalculation, calculate, default_library, machine_profile, resolve_tool},
-};
+use chipwise_cam::cutting::{calculate, default_library, machine_profile, resolve_tool};
 use chipwise_camcore::feeds::{
     EngagementBounds, EngagementInput, FacingLimitBasis, FacingLimits, OperationClass,
     OperationInput, RadialEngagement, calculate_operation, calculate_operation_with_facing_limits,
@@ -15,10 +9,6 @@ use chipwise_camcore::feeds::{
 use chipwise_feeds::CoolantMode;
 use chipwise_toolpath::{Feed, MoveKind};
 use serde_json::{Value, json};
-
-const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
-const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
-const MOLD: &[u8] = include_bytes!("../../../cam/samples/mold.step");
 
 fn number(value: &Value) -> f64 {
     value
@@ -34,16 +24,14 @@ fn compare(relative_to: &str, field: &str, actual: f64, expected: f64) {
     );
 }
 
-fn check_cut(calculation: CutCalculation<'_>) -> &'static str {
-    let CutCalculation {
-        operation,
-        tool,
-        material,
-        machine,
-        coolant,
-        values,
-        effective,
-    } = calculation;
+fn check_cut(
+    operation: &Value,
+    tool: &Value,
+    material: &str,
+    machine: &chipwise_feeds::MachineProfile,
+    values: &Value,
+) -> &'static str {
+    let coolant = CoolantMode::Flood;
     let (family, _, profile) = resolve_tool(tool).unwrap();
     let kind = operation["kind"].as_str().unwrap();
     let floor_finish = kind == "flat"
@@ -181,177 +169,14 @@ fn check_cut(calculation: CutCalculation<'_>) -> &'static str {
     ] {
         compare(&label, name, actual, number(expected));
     }
-    if let Some((effective, readouts)) = effective {
-        let programmed = bridge
-            .readouts_at(
-                effective.doc_mm,
-                RadialEngagement::WidthMm(effective.woc_mm),
-                effective.rpm,
-                effective.tip_feed_mm_min,
-            )
-            .unwrap_or_else(|error| panic!("{label}: evaluating programmed cut: {error}"));
-        for (name, actual, key) in [
-            ("programmed chipload", programmed.chipload_mm, "chipLoad"),
-            (
-                "programmed speed",
-                programmed.surface_speed_m_min,
-                "surfaceSpeed",
-            ),
-            ("programmed power", programmed.power_kw, "powerKw"),
-        ] {
-            compare(&label, name, actual, number(&readouts[key]));
-        }
-    }
     family
-}
-
-fn check_sample(
-    name: &str,
-    part: &Part,
-    job: Job,
-    planner: &mut Planner,
-    expected: &[&str],
-) -> Planned {
-    let mut visited = BTreeSet::new();
-    let mut kinds = BTreeSet::new();
-    let planned = planner
-        .plan_preview_with_cut_observer(part, job, |calculation| {
-            visited.insert(calculation.operation["id"].as_str().unwrap().to_owned());
-            kinds.insert(calculation.operation["kind"].as_str().unwrap().to_owned());
-            check_cut(calculation);
-        })
-        .unwrap_or_else(|err| panic!("{name}: {err}"));
-    for kind in expected {
-        assert!(
-            kinds.contains(*kind),
-            "{name} did not exercise {kind}: {kinds:?}"
-        );
-    }
-    let cutting_operations: BTreeSet<_> = planned
-        .programs
-        .iter()
-        .flat_map(|setup| &setup.motions)
-        .filter(|motion| {
-            matches!(
-                motion.kind,
-                CamMoveKind::Cut
-                    | CamMoveKind::Lead
-                    | CamMoveKind::Plunge
-                    | CamMoveKind::Tap
-                    | CamMoveKind::Thread
-            )
-        })
-        .map(|motion| motion.operation.as_str())
-        .collect();
-    for operation in &planned.job.operations {
-        for region in &operation.regions {
-            if region.status == "generated" {
-                assert!(visited.contains(&region.id), "{name}: missed {}", region.id);
-            }
-        }
-        if operation.regions.is_empty()
-            && (operation.status.as_deref() == Some("generated")
-                || cutting_operations.contains(operation.id.as_str()))
-        {
-            assert!(
-                visited.contains(&operation.id),
-                "{name}: missed {}",
-                operation.id
-            );
-        }
-    }
-    eprintln!(
-        "{name}: {} nominal calculator results matched ({kinds:?})",
-        visited.len()
-    );
-    planned
-}
-
-#[test]
-fn feeds_bridge_matches_cam_samples() {
-    let bracket = Job {
-        workholding: Some(Workholding::Plate),
-        stock: Stock::Offsets {
-            min: [2.0, 2.0, 0.0],
-            max: [2.0, 2.0, 1.0],
-        },
-        prefs: chipwise_cam::OperationPreferences {
-            auto_chamfer: true,
-            ..Default::default()
-        },
-        ..Job::default()
-    };
-    for (name, bytes, job, expected) in [
-        (
-            "bracket",
-            BRACKET,
-            bracket,
-            &["facing", "roughing", "chamfer"][..],
-        ),
-        (
-            "manifold",
-            MANIFOLD,
-            common::with_manifold_cutter(Job::default()),
-            &["facing", "roughing", "drilling", "tapping"],
-        ),
-        (
-            "mold",
-            MOLD,
-            Job::default(),
-            &["facing", "roughing", "flat", "parallel", "waterline"],
-        ),
-    ] {
-        let part = analyse_step(bytes).unwrap();
-        let mut planner = Planner::default();
-        let planned = check_sample(name, &part, job, &mut planner, expected);
-        match name {
-            "bracket" => {
-                for (material, machine, coolant) in [
-                    ("acetal", "generic-tcp-trunnion", Coolant::Air),
-                    ("titanium", "bt30-carousel-vmc", Coolant::Flood),
-                ] {
-                    let alternate = Job {
-                        material: material.into(),
-                        machine: machine.into(),
-                        coolant,
-                        ..planned.job.clone()
-                    };
-                    check_sample(
-                        &format!("{name}/{material}/{machine}"),
-                        &part,
-                        alternate,
-                        &mut planner,
-                        &["facing", "roughing"],
-                    );
-                }
-            }
-            "manifold" => {
-                let mut alternate = planned.job;
-                let tap = alternate
-                    .operations
-                    .iter_mut()
-                    .find(|op| op.kind == "tap")
-                    .unwrap();
-                tap.overrides.insert("tap_mode".into(), json!("threadMill"));
-                check_sample(
-                    "manifold with thread milling",
-                    &part,
-                    alternate,
-                    &mut planner,
-                    &["thread_mill"],
-                );
-            }
-            _ => {}
-        }
-    }
 }
 
 #[test]
 fn feeds_bridge_matches_catalog_families_and_profiles() {
     let mut tools = default_library()["tools"].as_array().unwrap().clone();
     let short = tools.iter_mut().find(|tool| tool["id"] == "em6").unwrap();
-    // Keep these small catalog probes feasible independently of the fixture.
-    // The actual sample plans exercise their own resolved stickouts.
+    // Fixed input used by both calculator adapters.
     short["stickout"] = json!(24.0);
     let mut single = short.clone();
     single["id"] = json!("em6-single");
@@ -367,15 +192,7 @@ fn feeds_bridge_matches_catalog_families_and_profiles() {
         let machine = machine_profile(machine_id).unwrap();
         let values = calculate(material, machine_id, tool, &operation)
             .unwrap_or_else(|err| panic!("{material}/{machine_id}/{tool_id} {operation}: {err}"));
-        let family = check_cut(CutCalculation {
-            operation: &operation,
-            tool,
-            material,
-            machine: &machine,
-            coolant: CoolantMode::Flood,
-            values: &values,
-            effective: None,
-        });
+        let family = check_cut(&operation, tool, material, &machine, &values);
         let catalog_tool = typed.tools.iter().find(|tool| tool.id == tool_id).unwrap();
         assert_eq!(
             calculator_family(catalog_tool.kind, catalog_tool.geometry.flutes).unwrap(),

@@ -11,11 +11,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chipwise_cam::{
-    Job, Part, Planned, plan,
-    verification::{ProgramVerification, restricted_tool_numbers},
-};
-use chipwise_post::lookup;
+use chipwise_cam::{Job, NO_TOOLPATHS, Part, Planned, plan};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -29,6 +25,7 @@ mod output;
 mod part_cache;
 mod plan_cache;
 mod presentation;
+mod program;
 mod sessions;
 mod setup_context;
 mod simulation;
@@ -155,6 +152,9 @@ pub struct PostResult {
 
 fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiError> {
     let planned = prepare_plan(part, filename, job).map_err(ApiError::invalid)?;
+    if !planned.has_toolpaths() {
+        return Err(ApiError::invalid(NO_TOOLPATHS));
+    }
     if !planned.export.eligible {
         let mut blocked = ApiError::invalid("Export is blocked by the plan");
         let labels = presentation::DiagnosticLabels::new(None, Some(&planned));
@@ -168,67 +168,55 @@ fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiErro
         ));
         return Err(blocked);
     }
-    write_posts(&planned).map_err(ApiError::invalid)
+    write_posts(part, &planned).map_err(ApiError::invalid)
 }
 
-fn write_posts(planned: &Planned) -> Result<PostResult, String> {
-    let post = lookup(&planned.job.postprocessor)
-        .ok_or_else(|| format!("Unknown postprocessor {}", planned.job.postprocessor))?;
+fn write_posts(part: &Part, planned: &Planned) -> Result<PostResult, String> {
+    let post = output::lookup(&planned.job.postprocessor)?;
     let labels = presentation::DiagnosticLabels::new(None, Some(planned));
-    let mut results = PostResult {
-        files: vec![],
+    let mut result = PostResult {
+        files: Vec::new(),
         warnings: planned
             .warnings
             .iter()
             .map(|warning| labels.text(warning))
             .collect(),
-        checks: vec![],
+        checks: Vec::new(),
     };
-    let tools = output::effective_tools(planned);
-    let allowed_tools = restricted_tool_numbers(planned);
     let stem = Path::new(&planned.job.step.filename)
         .file_stem()
         .and_then(|name| name.to_str())
         .unwrap_or("part");
     let stem = output::clean_stem(stem);
-    for setup in &planned.programs {
-        let setup_index = output::setup_index(planned, setup);
-        let mut options = planned.effective_post_options.clone();
-        options.program_number = Some(output::program_number(options.program_number, setup_index)?);
-        output::configure_setup_post(planned, setup, None, &tools, &mut options);
-        let posted = post.post(&setup.program, &options).map_err(|error| {
-            format!("Setup {}: {}", setup.setup, labels.text(&error.to_string()))
-        })?;
-        let name = output::program_file_name(&stem, post.file_extension(), Some(setup_index));
-        let mut readback = Vec::new();
-        if post.id() == "linuxcnc" {
-            let verification =
-                ProgramVerification::new(setup, &posted, &options, allowed_tools.clone())?;
-            let mut blockers = Vec::new();
-            output::collect_post_checks(
-                &verification,
-                &posted.text,
-                &name,
-                &setup.setup,
-                &mut readback,
-                &mut blockers,
-            );
-            if !blockers.is_empty() {
-                return Err(labels.text(&blockers.join("\n")));
-            }
-        }
-        results.files.push(File {
+    let options = output::tcp_options(planned, None)?;
+    for setup in planned
+        .programs
+        .iter()
+        .filter(|setup| !setup.toolpaths.is_empty())
+    {
+        let index = output::setup_index(planned, setup);
+        let number = output::program_number(planned.effective_post_options.program_number, index)?;
+        let posted = output::post_setup(
+            part,
+            planned,
+            setup,
+            post.as_ref(),
+            &options,
+            number,
+            &labels,
+            &[],
+        )?;
+        let name = output::program_file_name(&stem, post.file_extension(), Some(index));
+        result.files.push(File {
             name,
             text: posted.text,
         });
-        results
-            .warnings
-            .extend(posted.warnings.iter().map(|warning| labels.text(warning)));
-        results
+        result.warnings.extend(posted.warnings);
+        result
             .checks
-            .push(json!({"setup": setup.setup, "checks": posted.checks, "readback":readback}));
+            .push(json!({"setup":setup.setup, "checks":posted.checks}));
     }
-    Ok(results)
+    Ok(result)
 }
 
 pub fn post_for_part(part: &Part, filename: &str, job: Job) -> Result<PostResult, String> {

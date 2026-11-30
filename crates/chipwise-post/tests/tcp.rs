@@ -5,7 +5,7 @@ use std::{
     f64::consts::{FRAC_PI_2, TAU},
 };
 
-use chipwise_geom::{Point3, Unit3, Vec3};
+use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, LoweredItem, LoweredTool, MachineModel, Setup, Source,
     TcpMotion, TcpMove, lower, profiles,
@@ -16,7 +16,8 @@ use chipwise_post::{
 };
 use chipwise_sim::motion::{Interpolation, MoveKind as SimMove, decode_with_tools};
 use chipwise_toolpath::{
-    CycleKind, Feed, HoleCycle, HoleTarget, MoveKind, OpId, Span, ToolId, Toolpath,
+    CoolantMode, CycleKind, Feed, HoleCycle, HoleTarget, MachineEvent, Move, MoveKind, OpId, Span,
+    SpindleDirection, ToolId, Toolpath,
 };
 
 #[path = "tcp/cycles.rs"]
@@ -149,6 +150,78 @@ fn at(error: tcp::Error, kind: ErrorKind, line: Option<usize>, item: usize) {
     assert_eq!(error.line, line, "{error}");
     assert_eq!(error.item, Some(item), "{error}");
     assert!(error.location.is_some(), "{error}");
+}
+
+#[test]
+fn linuxcnc_xyz_canonical_facing_snapshot() {
+    let top = Point3::new(0.0, 0.0, 5.0);
+    let depth = Point3::new(0.0, 0.0, -0.5);
+    let cut_end = Point3::new(10.0, 0.0, -0.5);
+    let exit = Point3::new(10.0, 0.0, 5.0);
+    let movement = |from, to, kind, feed| Move {
+        curve: Curve3::line(from, to).unwrap(),
+        kind,
+        feed,
+        tag: Default::default(),
+    };
+    let path = Toolpath {
+        op: OpId("face-top".into()),
+        tool: ToolId("flat-6".into()),
+        spans: vec![
+            Span::Event(MachineEvent::ToolChange {
+                tool: ToolId("flat-6".into()),
+                number: 4,
+                length_register: 4,
+            }),
+            Span::Event(MachineEvent::Spindle {
+                rpm: 16_000.0,
+                direction: SpindleDirection::Cw,
+            }),
+            Span::Event(MachineEvent::Coolant(CoolantMode::Flood)),
+            Span::ConstantAxis {
+                axis: Unit3::new(Vec3::new(0.0, 0.0, 1.0)).unwrap(),
+                moves: vec![
+                    movement(top, depth, MoveKind::Plunge, Feed::PerMinute(120.0)),
+                    movement(depth, cut_end, MoveKind::Cut, Feed::PerMinute(800.0)),
+                    movement(cut_end, exit, MoveKind::Rapid, Feed::Rapid),
+                ],
+            },
+        ],
+        tolerance: Default::default(),
+    };
+    let machine = profiles::named("xyz").unwrap();
+    let setup = Setup {
+        work_offset: Some([0.0; 3]),
+        start_joints: Some([0.0, 0.0, 5.0, 0.0, 0.0, 0.0]),
+        gauge_lengths: [("flat-6".into(), 12.0)].into(),
+        ..Setup::default()
+    };
+    let options = LowerOptions::default();
+    let lowered = lower(&[path], &machine, &setup, &options, None).unwrap();
+    let request = Request {
+        lowered: &lowered,
+        machine: &machine,
+        setup: &setup,
+        tools: &[(
+            "flat-6".into(),
+            ToolAssignment {
+                number: 4,
+                length_register: 4,
+                comment: Some("6 mm flat end mill".into()),
+            },
+        )]
+        .into(),
+        operation_names: &[("face-top".into(), "Face top".into())].into(),
+        work_offset: WorkOffset::G54,
+        header_comments: &["Facing coupon".into()],
+        lowering_options: Some(&options),
+    };
+    let dialect = tcp::lookup("linuxcnc-tcp").unwrap();
+    let output = tcp::post(&request, dialect.as_ref(), &Options::default()).unwrap();
+
+    assert_eq!(output.text, include_str!("fixtures/tcp/xyz-facing.ngc"));
+    assert_eq!(output.decoded_moves.len(), 3);
+    assert!(output.checks.max_tip_error_mm < 1e-8);
 }
 
 #[test]

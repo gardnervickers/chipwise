@@ -210,19 +210,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "camlib"
-version = "0.1.0"
-dependencies = [
- "cavalier_contours",
- "clipper2-rust",
- "crc32fast",
- "robust",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
 name = "cavalier_contours"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -265,11 +252,15 @@ dependencies = [
 name = "chipwise-cam"
 version = "0.1.0"
 dependencies = [
- "camlib",
  "chipwise-camcore",
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-feeds",
- "chipwise-gcode",
+ "chipwise-gate",
+ "chipwise-geom",
+ "chipwise-kinematics",
  "chipwise-post",
+ "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
  "serde",
@@ -285,9 +276,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
- "camlib",
  "chipwise-cam",
  "chipwise-camcheck",
+ "chipwise-camcore",
  "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
@@ -505,7 +496,6 @@ dependencies = [
 name = "chipwise-post"
 version = "0.1.0"
 dependencies = [
- "camlib",
  "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
@@ -560,7 +550,6 @@ dependencies = [
 name = "chipwise-toolpath"
 version = "0.1.0"
 dependencies = [
- "camlib",
  "chipwise-geom",
  "serde",
  "serde_json",

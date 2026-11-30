@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -73,9 +72,9 @@ pub enum PathMode {
     Exact,
 }
 
-pub(crate) const DEFAULT_BLEND_TOLERANCE_MM: f64 = 0.01;
+const DEFAULT_BLEND_TOLERANCE_MM: f64 = 0.01;
 
-/// User-facing post settings; safe height and retract feed into planning.
+/// Persisted job settings. A TCP dialect receives its own narrower options.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PostOptions {
@@ -108,18 +107,6 @@ pub struct PostOptions {
     pub naive_cam_tolerance: f64,
     pub line_numbers: bool,
     pub comments: bool,
-    /// Tool records formatted by the caller for inert NC comments.
-    #[serde(skip)]
-    pub tool_comments: BTreeMap<u32, String>,
-    /// Setup identification stays in CAM output when optional prose is off.
-    #[serde(skip)]
-    pub setup_comments: Vec<String>,
-    /// Optional projection of the program's planned evidence into UI labels.
-    #[serde(skip)]
-    pub evidence_comments: Option<Vec<String>>,
-    /// Inert operation labels keyed by native operation identity.
-    #[serde(skip)]
-    pub operation_comments: BTreeMap<String, String>,
 }
 
 impl Default for PostOptions {
@@ -141,10 +128,6 @@ impl Default for PostOptions {
             naive_cam_tolerance: DEFAULT_BLEND_TOLERANCE_MM,
             line_numbers: false,
             comments: true,
-            tool_comments: BTreeMap::new(),
-            setup_comments: Vec::new(),
-            evidence_comments: None,
-            operation_comments: BTreeMap::new(),
         }
     }
 }

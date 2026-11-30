@@ -1,9 +1,5 @@
 import { api } from './api.js';
-import { allOps } from './ui.js';
-import { defaultPostOptions, postPathOptionKeys } from './views.js';
-
-// next-engine extension point
-import { loadNextKinds, refreshEngineSettings } from './next/engine.js';
+import { allOps, emptyProgramMessage } from './ui.js';
 
 const sessionKey = 'chipwise.cam.open-job.v1';
 
@@ -23,7 +19,7 @@ export class Workbench extends EventTarget {
       speed:1, playing:false, problem:null, selectionMode:'Faces', selected:{}, pickPoint:null,
       layers:initialLayers().setup, layersByStep:initialLayers(),
       simulation:{ stock:true, tool:true, trail:false, view:'machine' }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Deviation',
-      postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{...defaultPostOptions} },
+      postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{} },
       postFiles:[], postBusy:false, fileIndex:0, ackChecks:new Set(), codeQuery:'',
       materialSearch:'', toolSearch:'', log:[], setupSections:new Set(),
     };
@@ -47,8 +43,6 @@ export class Workbench extends EventTarget {
   }
 
   async libraries() {
-    // next-engine extension point
-    void loadNextKinds(this,api);
     const libraries = ['materials','machines','tools','posts','operationKinds'];
     const results = await Promise.allSettled(libraries.map((name) => name === 'posts' ? api.posts() : api.library(name === 'operationKinds' ? 'operation-kinds' : name)));
     results.forEach((result,i) => {
@@ -103,7 +97,7 @@ export class Workbench extends EventTarget {
       geometryPick:null, selectionActive:false, selectionMode:'Faces',
       addingFixture:false, setupSections:new Set(Array.isArray(resumeView?.setupSections) ? resumeView.setupSections : []),
       camera:'Iso', selectionFilterByStep:{paths:true}, selectedOnly:true, verifyPct:null, verifyProgressRev:null, layersByStep:initialLayers(),
-      postOptions:{ programNumber:'O1001',fileName:'',split:'perSetup',options:{...defaultPostOptions} },
+      postOptions:{ programNumber:'O1001',fileName:'',split:'perSetup',options:{} },
     });
     this.s.layers = this.s.layersByStep.setup;
     this.controller = new AbortController();
@@ -233,7 +227,7 @@ export class Workbench extends EventTarget {
       if (!this.apply(job)) { this.scheduleSync(); return; }
       if (this.s.loading) {
         if (this.resumeView && !this.stream) this.listen(undefined,epoch);
-        const planned = job.readiness?.state !== 'working' || this.s.phase.planning >= 100 ||
+        const planned = (!this.s.planning && emptyProgramMessage(job)) || job.readiness?.state !== 'working' || this.s.phase.planning >= 100 ||
           this.s.phase.verifying != null || (allOps(job).length > 0 && allOps(job).every((op) => op.status !== 'planning'));
         if (planned) this.finishLoad();
         else { this.scheduleSync(); return; }
@@ -287,8 +281,6 @@ export class Workbench extends EventTarget {
     this.s.planning = job.planning ?? allOps(job).some((op) => op.status === 'planning');
     if (job.history) Object.assign(this.s,{undoLabel:job.history.undo,redoLabel:job.history.redo});
     if (this.s.op && !allOps(job).some((op) => op.id === this.s.op)) this.s.op = allOps(job)[0]?.id || null;
-    // next-engine extension point
-    void refreshEngineSettings(this,api);
     return true;
   }
 
@@ -322,6 +314,7 @@ export class Workbench extends EventTarget {
     const signal = (this.displayController ||= new AbortController()).signal;
     const guard = () => this.epoch === epoch && s.job?.rev === rev && this.revFloor <= rev && !signal.aborted;
     const current = () => guard() && token === this.auxToken && !this.editing;
+    const programEmpty = Boolean(emptyProgramMessage(s.job));
     const verification = api.verification(id).then((result) => {
       if (!current() || result.rev < rev) return;
       if (result.rev > rev) {
@@ -331,10 +324,10 @@ export class Workbench extends EventTarget {
         return;
       }
       s.verification = result;
-      s.verified = result.current === true && s.job.readiness?.state !== 'working';
+      s.verified = !programEmpty && result.current === true && s.job.readiness?.state !== 'working';
       this.emit('verification');
     });
-    const geometryKey = JSON.stringify([epoch,setup,s.job.planRevision ?? rev]);
+    const geometryKey = JSON.stringify([epoch,setup,s.job.planRevision ?? rev,programEmpty]);
     const work = [verification];
     if (this.pathRev !== geometryKey || (this.pathLineRev != null && this.pathLineRev !== rev)) {
       const visible = setup == null ? allOps(s.job) : s.job.setups.find(({id}) => id === setup)?.ops ?? [];
@@ -345,7 +338,7 @@ export class Workbench extends EventTarget {
       if (this.pathsRequest?.key !== requestKey) {
         this.pathsRequest?.controller.abort();
         const controller = new AbortController();
-        const paths = selected.length ? api.paths(id,selected,controller.signal,setup) : Promise.resolve([]);
+        const paths = !programEmpty && selected.length ? api.paths(id,selected,controller.signal,setup) : Promise.resolve([]);
         const pending = {key:requestKey,controller,paths};
         this.pathsRequest = pending;
         paths.catch(() => {
@@ -388,7 +381,7 @@ export class Workbench extends EventTarget {
         this.log(result.reason.message);
       }
     }
-    if (!s.verified) this.scheduleSync();
+    if (s.planning || (!s.verified && !programEmpty)) this.scheduleSync();
     else this.maybePost();
   }
 
@@ -507,6 +500,7 @@ export class Workbench extends EventTarget {
   }
 
   verify() {
+    if (emptyProgramMessage(this.s.job)) return;
     this.enqueue('Verify current program',(id) => api.verify(id),{ history:false, affectsGeometry:false });
   }
 
@@ -553,7 +547,7 @@ export class Workbench extends EventTarget {
 
   maybePost() {
     const s = this.s;
-    if (s.step !== 'post' || !s.verified || s.pending || s.offline || this.postRequest || s.postBusy || s.postResult || s.postError || !s.job?.settings.post) return;
+    if (s.step !== 'post' || !s.verified || s.pending || s.offline || this.postRequest || s.postBusy || s.postResult || s.postError || !s.job?.settings.post || emptyProgramMessage(s.job)) return;
     clearTimeout(this.postTimer);
     const epoch = this.epoch;
     const rev = s.job.rev;
@@ -567,13 +561,14 @@ export class Workbench extends EventTarget {
       try {
         const entry = s.posts.find(({id}) => id === s.job.settings.post);
         const schema = entry?.optionsSchema?.properties || {};
-        // The native job supplies these defaults. Send a path option only after a post-form edit.
         const defaults = Object.fromEntries(Object.entries(schema)
-          .filter(([key,property]) => !postPathOptionKeys.has(key) && property.default !== undefined)
+          .filter(([,property]) => property.default !== undefined)
           .map(([key,property]) => [key,property.default]));
+        const options = Object.fromEntries(Object.entries(s.postOptions.options).filter(([key]) => Object.hasOwn(schema,key)));
         const body = {
           ...s.postOptions, confirmPost:s.postConfirmation || undefined, fileName:s.postOptions.fileName || s.job.file.name.replace(/\.(step|stp)$/i,''),
-          post:s.job.settings.post, options:{...defaults,...s.postOptions.options},
+          split:s.job.setups.length === 1 ? s.postOptions.split : 'perSetup',
+          post:s.job.settings.post, options:{...defaults,...options},
         };
         api.setRevision(this.jobId,rev);
         const result = await api.post(this.jobId,body);

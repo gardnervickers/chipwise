@@ -9,8 +9,3 @@ description = "Canonical part-frame toolpath, validation, and serialization"
 chipwise-geom = { path = "../chipwise-geom" }
 serde.workspace = true
 serde_json.workspace = true
-camlib = { path = "../../cam/vendor/camlib", optional = true }
-
-[features]
-default = ["camlib"]
-camlib = ["dep:camlib"]

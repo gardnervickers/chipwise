@@ -2,7 +2,6 @@
 # The Python source distribution ships a subset of these crates.
 members = ["crates/chipwise-*"]
 exclude = [
-    "cam/vendor/camlib",
     "cam/vendor/specify-core",
     "cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd",
     "cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd/crates/haecceity",
@@ -29,18 +28,12 @@ lto = false
 codegen-units = 16
 incremental = false
 
-# The CAM integration tests tessellate STEP and verify production toolpaths.
+# The CAM integration tests tessellate STEP and replay toolpath fixtures.
 [profile.test]
 opt-level = 2
 
-[profile.test.package.camlib]
-opt-level = 3
-
-[profile.test.package.chipwise-cam]
-opt-level = 3
-
 # Cavalier's debug-only slice validator uses a fixed 0.00001 mm epsilon,
-# larger than camlib's construction epsilon for short valid offset segments.
+# which can reject short valid segments in the planar offset kernel.
 [profile.test.package.cavalier_contours]
 debug-assertions = false
 

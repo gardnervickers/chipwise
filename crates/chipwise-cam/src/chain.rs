@@ -1,0 +1,173 @@
+//! The app's plan, lower and post chain.
+//!
+//! Planning and linking call `chipwise_gate::chain` so the app and the gate share one
+//! pipeline. Lowering and posting mirror that chain with the cancellation control,
+//! dialect options and operation labels the workbench needs; move them onto the gate's
+//! `lower` and `post` once those accept the same inputs.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chipwise_camcore::{
+    link::{ContactPoseClearance, lowering_clearance},
+    pipeline::OpInput,
+};
+use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_cutter::Assembly;
+use chipwise_geom::{Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
+use chipwise_kinematics::{
+    LowerOptions, Lowered, MachineModel, PoseClearance, Setup,
+    lower::{LowerControl, lower_with_control},
+};
+use chipwise_post::{WorkOffset, tcp};
+use chipwise_stockview::StockView;
+use chipwise_toolpath::Toolpath;
+
+use crate::engine::NextPlanError;
+
+pub use chipwise_gate::chain::{FixtureMesh, PlanInput, Planned};
+
+pub fn clearance_scene<'scene>(
+    part: &'scene TriMesh,
+    fixtures: &[FixtureMesh<'scene>],
+    allowance: f64,
+) -> Result<ClearanceScene<'scene>, chipwise_contact::ContactError> {
+    let mut scene = ClearanceScene::new();
+    scene.add_part("target", part, 0.0, allowance)?;
+    for fixture in fixtures {
+        scene.add_mesh(
+            fixture.name,
+            ObstacleKind::Fixture,
+            fixture.mesh,
+            fixture.clearance_mm,
+        )?;
+    }
+    Ok(scene)
+}
+
+/// Generate passes, resolve contact and axes, then link and validate with the gate's chain.
+pub fn plan_and_link<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+) -> Result<Planned<'scene>, NextPlanError> {
+    chipwise_gate::chain::plan_and_link(operation, input).map_err(|failure| {
+        NextPlanError::Strategy {
+            operation: operation.op.0.clone(),
+            stage: format!("{:?}", failure.stage),
+            location: None,
+            message: failure.detail,
+        }
+    })
+}
+
+pub struct LowerTool<'a> {
+    pub assembly: &'a Assembly,
+    pub axis_lever_mm: Option<f64>,
+}
+
+pub struct LowerInput<'a> {
+    pub paths: &'a [Toolpath],
+    pub machine: &'a MachineModel,
+    pub setup: &'a Setup,
+    pub tolerance: ToleranceBudget,
+    pub scene: &'a ClearanceScene<'a>,
+    pub stock: &'a dyn StockView,
+    pub tools: &'a BTreeMap<String, LowerTool<'a>>,
+}
+
+pub struct LowerOutput {
+    pub lowered: Lowered,
+    pub machine: MachineModel,
+    setup: Setup,
+    options: LowerOptions,
+}
+
+/// Carry state across operations. Each reposition must clear all used tools.
+pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerOutput, String> {
+    let mut clearances = Vec::new();
+    let mut levers = BTreeMap::new();
+    let mut radius = 0.0_f64;
+    let tool_ids: BTreeSet<_> = input.paths.iter().map(|path| &path.tool.0).collect();
+    for id in tool_ids {
+        let tool = input
+            .tools
+            .get(id)
+            .ok_or_else(|| format!("Missing assembly for tool {id}"))?;
+        let clearance = lowering_clearance(input.scene, tool.assembly, Some(input.stock))
+            .map_err(|e| e.to_string())?;
+        radius = radius.max(clearance.clearance_radius_mm());
+        clearances.push(clearance);
+        levers.insert(
+            id.clone(),
+            tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
+        );
+    }
+    let options = LowerOptions {
+        tolerance: input.tolerance,
+        tool_axis_levers: levers,
+        clearance_radius_mm: radius,
+        ..LowerOptions::default()
+    };
+    let all = AssemblyClearance(&clearances);
+    let clearance: &dyn PoseClearance = match clearances.as_slice() {
+        [only] => only,
+        _ => &all,
+    };
+    let lowered = lower_with_control(
+        input.paths,
+        input.machine,
+        input.setup,
+        &options,
+        Some(clearance),
+        control,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(LowerOutput {
+        lowered,
+        machine: input.machine.clone(),
+        setup: input.setup.clone(),
+        options,
+    })
+}
+
+pub struct PostInput<'a> {
+    pub dialect: &'a dyn tcp::Dialect,
+    pub options: &'a tcp::Options,
+    pub assignments: &'a BTreeMap<String, tcp::ToolAssignment>,
+    pub operation_names: &'a BTreeMap<String, String>,
+    pub work_offset: WorkOffset,
+    pub header_comments: &'a [String],
+}
+
+/// Emit and independently read back TCP G-code using the lowering configuration.
+pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted, String> {
+    let request = tcp::Request {
+        lowered: &lowering.lowered,
+        machine: &lowering.machine,
+        setup: &lowering.setup,
+        tools: input.assignments,
+        operation_names: input.operation_names,
+        work_offset: input.work_offset,
+        header_comments: input.header_comments,
+        lowering_options: Some(&lowering.options),
+    };
+    tcp::post(&request, input.dialect, input.options).map_err(|e| e.to_string())
+}
+
+struct AssemblyClearance<'a>(&'a [ContactPoseClearance<'a>]);
+
+impl PoseClearance for AssemblyClearance<'_> {
+    fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
+        self.0
+            .iter()
+            .map(|tool| tool.pose_margin(tip, axis))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
+        self.0
+            .iter()
+            .filter_map(|tool| tool.path_clear(poses, bounds).err())
+            .min()
+            .map_or(Ok(()), Err)
+    }
+}

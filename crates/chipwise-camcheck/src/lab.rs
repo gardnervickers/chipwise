@@ -203,7 +203,7 @@ struct ComparisonMetric {
     metric: String,
     unit: String,
     lab: Option<f64>,
-    camlib: Option<f64>,
+    reference: Option<f64>,
 }
 
 /// Build the Lab display and playback projection of a canonical case.

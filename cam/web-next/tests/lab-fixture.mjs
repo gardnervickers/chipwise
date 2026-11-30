@@ -22,10 +22,10 @@ assert(positions.length > 0, 'Fixture needs reference cutting segments');
 bundle.comparison = {
   toolpath: { positions },
   metrics: [
-    { metric: 'Cycle time', unit: 's', lab: metrics.cycle_time_s, camlib: metrics.cycle_time_s * 1.1 },
-    { metric: 'Leftover', unit: 'mm', lab: metrics.leftover_max_mm, camlib: metrics.leftover_max_mm + 0.04 },
-    { metric: 'Gouge', unit: 'mm', lab: metrics.gouge_max_mm, camlib: metrics.gouge_max_mm + 0.01 },
-    { metric: 'Collisions', unit: 'count', lab: metrics.collisions.length, camlib: 1 },
+    { metric: 'Cycle time', unit: 's', lab: metrics.cycle_time_s, reference: metrics.cycle_time_s * 1.1 },
+    { metric: 'Leftover', unit: 'mm', lab: metrics.leftover_max_mm, reference: metrics.leftover_max_mm + 0.04 },
+    { metric: 'Gouge', unit: 'mm', lab: metrics.gouge_max_mm, reference: metrics.gouge_max_mm + 0.01 },
+    { metric: 'Collisions', unit: 'count', lab: metrics.collisions.length, reference: 1 },
   ],
 };
 await writeFile(bundlePath, JSON.stringify(bundle) + '\n');

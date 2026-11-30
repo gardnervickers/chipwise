@@ -1,42 +1,28 @@
-//! Per-operation engine selection and canonical Next previews.
-//!
-//! The production registry starts empty. A registered Next operation yields a
-//! part-frame toolpath in its outcome and contributes no camlib motions. The
-//! preview API can compare it with a separate camlib baseline. Lowering and
-//! posting canonical paths, and simulating their effect on subsequent stock,
-//! need integration before a job with a Next preview can be exported.
+//! Strategy registration and dispatch for canonical part-frame toolpaths.
 
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeMap, fmt, sync::OnceLock};
+use std::{cell::OnceCell, collections::BTreeMap, fmt, sync::OnceLock};
 
+use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
 use chipwise_feeds::MachineProfile;
-use chipwise_toolpath::{Toolpath, ValidateOptions, ValidationError};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use chipwise_toolpath::Toolpath;
+use serde_json::Value;
 
-use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, effective_tool_library};
+use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
-/// Planning engine selected at the job or operation level.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Engine {
-    #[default]
-    Camlib,
-    Next,
-}
+pub mod environment;
 
-impl Job {
-    /// An explicit operation choice overrides the job's default.
-    pub fn effective_engine(&self, operation: &Operation) -> Engine {
-        operation.engine.or(self.engine).unwrap_or_default()
-    }
-}
+use environment::{
+    ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
+};
 
-/// Resolved job inputs for one operation's canonical preview.
+/// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
     pub job: &'a Job,
     pub operation: &'a Operation,
+    /// Resolved operation targets and setup-local feature geometry.
+    pub geometry: &'a Value,
     pub setup: &'a Setup,
     pub part: &'a Part,
     pub stock: &'a Stock,
@@ -44,7 +30,7 @@ pub struct NextPlanInput<'a> {
     pub stock_bounds: Bounds,
     /// Effective catalog rows after applying job-level restrictions.
     pub tools: &'a [Value],
-    /// The explicit tool override, if set.
+    /// The resolved tool, if selected during cutting resolution.
     pub tool: Option<&'a Value>,
     /// The feeds-and-speeds profile with applicable job overrides.
     pub machine: &'a MachineProfile,
@@ -70,10 +56,6 @@ pub enum NextPlanError {
         location: Option<[f64; 3]>,
         message: String,
     },
-    InvalidToolpath {
-        operation: String,
-        diagnostics: Vec<ValidationError>,
-    },
 }
 
 impl fmt::Display for NextPlanError {
@@ -81,7 +63,7 @@ impl fmt::Display for NextPlanError {
         match self {
             Self::OperationNotFound { operation } => write!(f, "Unknown operation {operation}"),
             Self::UnsupportedKind { kind } => {
-                write!(f, "Next is unavailable for operation kind {kind}")
+                write!(f, "no strategy available yet for {kind}")
             }
             Self::Input { operation, message } => write!(f, "{operation}: {message}"),
             Self::Strategy {
@@ -96,31 +78,28 @@ impl fmt::Display for NextPlanError {
                 }
                 Ok(())
             }
-            Self::InvalidToolpath {
-                operation,
-                diagnostics,
-            } => {
-                write!(f, "{operation}: invalid canonical toolpath")?;
-                if let Some(diagnostic) = diagnostics.first() {
-                    write!(f, ": {}", diagnostic.message)?;
-                }
-                Ok(())
-            }
         }
     }
 }
 
 impl std::error::Error for NextPlanError {}
 
-/// Produces the same part-frame path for the same input, independently of call order.
-pub trait NextPlanner: Send + Sync {
-    /// Validation limits for the strategy. Roughing strategies can supply their
-    /// own budget, and sampled strategies can specify the tool-axis lever arm.
-    fn validation_options(&self, _input: &NextPlanInput<'_>) -> ValidateOptions {
-        ValidateOptions::default()
-    }
+/// A validated operation produced by the app chain.
+pub struct PlannedOperation {
+    pub(crate) path: Toolpath,
+    pub(crate) allowance: f64,
+}
 
-    fn plan(&self, input: NextPlanInput<'_>) -> Result<Toolpath, NextPlanError>;
+pub type PlanChain<'a> =
+    dyn Fn(&OpInput<'_>, LinkOptions) -> Result<PlannedOperation, NextPlanError> + 'a;
+
+/// A strategy builds the pipeline input and submits it to the app's chain.
+pub trait NextPlanner: Send + Sync {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError>;
 }
 
 #[derive(Default)]
@@ -151,66 +130,43 @@ impl NextRegistry {
         self.planners.contains_key(kind)
     }
 
-    /// Plan one normalized operation with Next, irrespective of its saved engine choice.
-    pub fn plan_operation(
+    /// Retrieve one operation's canonical path from the published job plan.
+    pub fn plan_operation<'a>(
         &self,
-        part: &Part,
-        planned: &Planned,
+        planned: &'a Planned,
         id: &str,
-    ) -> Result<Toolpath, NextPlanError> {
-        let job = &planned.job;
-        let operation = job
+    ) -> Result<&'a Toolpath, NextPlanError> {
+        let operation = planned
+            .job
             .operations
             .iter()
             .find(|operation| operation.id == id)
             .ok_or_else(|| NextPlanError::OperationNotFound {
                 operation: id.into(),
             })?;
-        let planner = self.planner(&operation.kind)?;
-        let stock = job
-            .stock
-            .bounds(part.bbox)
-            .map_err(|message| input_error(operation, message))?;
-        let library =
-            effective_tool_library(job).map_err(|message| input_error(operation, message))?;
-        let machine = job
-            .machine_overrides
-            .resolve(&job.machine)
-            .map_err(|message| input_error(operation, message))?;
-        run(planner, part, job, operation, stock, &library, &machine)
+        self.planner(&operation.kind)?;
+        planned
+            .programs
+            .iter()
+            .filter(|setup| setup.setup == operation.setup)
+            .flat_map(|setup| &setup.toolpaths)
+            .find(|path| path.op.0 == id)
+            .ok_or_else(|| {
+                input_error(
+                    operation,
+                    operation
+                        .reason
+                        .as_deref()
+                        .unwrap_or("The operation has no published toolpath"),
+                )
+            })
     }
 
-    fn planner(&self, kind: &str) -> Result<&dyn NextPlanner, NextPlanError> {
+    pub(crate) fn planner(&self, kind: &str) -> Result<&dyn NextPlanner, NextPlanError> {
         self.planners
             .get(kind)
             .map(Box::as_ref)
             .ok_or_else(|| NextPlanError::UnsupportedKind { kind: kind.into() })
-    }
-
-    pub(crate) fn dispatch(
-        &self,
-        part: &Part,
-        job: &Job,
-        stock: Bounds,
-        library: &Value,
-        machine: &MachineProfile,
-    ) -> EnginePlans {
-        EnginePlans(
-            job.operations
-                .iter()
-                .filter(|operation| job.effective_engine(operation) == Engine::Next)
-                .filter_map(|operation| {
-                    let plan = match self.planner(&operation.kind) {
-                        Ok(planner) if operation.enabled => EnginePlan::Preview(run(
-                            planner, part, job, operation, stock, library, machine,
-                        )),
-                        Ok(_) => return None,
-                        Err(note) => EnginePlan::Fallback(note),
-                    };
-                    Some((operation.id.clone(), plan))
-                })
-                .collect(),
-        )
     }
 }
 
@@ -221,15 +177,34 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
     }
 }
 
-fn run(
+pub(crate) type ChainGeometry =
+    OnceCell<Result<(ProgramGeometry, chipwise_tools::Library), String>>;
+
+pub(crate) struct JobInputs<'a> {
+    pub part: &'a Part,
+    pub job: &'a Job,
+    pub stock_bounds: Bounds,
+    pub library: &'a Value,
+    pub machine: &'a MachineProfile,
+    pub setup: &'a Value,
+    pub chain_geometry: &'a ChainGeometry,
+}
+
+pub(crate) fn run(
     planner: &dyn NextPlanner,
-    part: &Part,
-    job: &Job,
     operation: &Operation,
-    stock_bounds: Bounds,
-    library: &Value,
-    machine: &MachineProfile,
-) -> Result<Toolpath, NextPlanError> {
+    geometry: &Value,
+    inputs: JobInputs<'_>,
+) -> Result<PlannedOperation, NextPlanError> {
+    let JobInputs {
+        part,
+        job,
+        stock_bounds,
+        library,
+        machine,
+        setup: resolved_setup,
+        chain_geometry,
+    } = inputs;
     let setup = job
         .setups
         .iter()
@@ -239,14 +214,33 @@ fn run(
     let tool = operation
         .overrides
         .get("tool")
+        .or_else(|| {
+            operation
+                .calculated
+                .as_ref()
+                .and_then(|cut| cut.get("tool"))
+        })
         .and_then(Value::as_str)
-        .map(|id| {
-            tools.iter().find(|tool| tool["id"] == id).ok_or_else(|| {
-                input_error(
-                    operation,
-                    format!("Tool {id} is outside the effective catalog"),
-                )
-            })
+        .map(|id| -> Result<Value, NextPlanError> {
+            let mut tool = tools
+                .iter()
+                .find(|tool| tool["id"] == id)
+                .cloned()
+                .ok_or_else(|| {
+                    input_error(
+                        operation,
+                        format!("Tool {id} is outside the effective catalog"),
+                    )
+                })?;
+            if let Some(stickout) = operation
+                .calculated
+                .as_ref()
+                .filter(|cut| cut["tool"] == id)
+                .and_then(|cut| cut.get("stickout_mm"))
+            {
+                tool["stickout"] = stickout.clone();
+            }
+            Ok(tool)
         })
         .transpose()?;
     let machine_definition = crate::catalogs::machine_profile(&job.machine)
@@ -254,88 +248,54 @@ fn run(
     let input = NextPlanInput {
         job,
         operation,
+        geometry,
         setup,
         part,
         stock: &job.stock,
         stock_bounds,
         tools,
-        tool,
+        tool: tool.as_ref(),
         machine,
         machine_definition,
     };
-    let options = planner.validation_options(&input);
-    let path = planner.plan(input)?;
-    if path.op.0 != operation.id {
-        return Err(input_error(
-            operation,
-            format!("Next toolpath belongs to operation {}", path.op.0),
-        ));
-    }
-    path.validate(&options)
-        .map_err(|diagnostics| NextPlanError::InvalidToolpath {
-            operation: operation.id.clone(),
-            diagnostics,
-        })?;
-    Ok(path)
-}
-
-enum EnginePlan {
-    Fallback(NextPlanError),
-    Preview(Result<Toolpath, NextPlanError>),
-}
-
-pub(crate) struct EnginePlans(BTreeMap<String, EnginePlan>);
-
-impl EnginePlans {
-    pub(crate) fn uses_next(&self, id: &str) -> bool {
-        matches!(self.0.get(id), Some(EnginePlan::Preview(_)))
-    }
-
-    pub(crate) fn exclude_from_camlib(&self, geometry: &mut Value) {
-        for operation in geometry["setups"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-            .flat_map(|setup| setup["operations"].as_array_mut().into_iter().flatten())
-        {
-            if operation["id"]
-                .as_str()
-                .is_some_and(|id| self.uses_next(id))
-            {
-                operation["enabled"] = json!(false);
-            }
+    planner.plan(input, &|op, link_options| {
+        let invalid = |message| input_error(operation, message);
+        if op.op.0 != operation.id {
+            return Err(invalid(format!(
+                "Pipeline input belongs to operation {}",
+                op.op.0
+            )));
         }
-    }
-
-    pub(crate) fn publish(&self, operation: &mut Operation, outcome: &mut Value) {
-        match self.0.get(&operation.id) {
-            Some(EnginePlan::Fallback(note)) => {
-                let note = format!("{note}. Using camlib.");
-                if let Some(readouts) = operation.readouts.as_object_mut() {
-                    readouts.insert("engineNote".into(), json!(note));
-                }
-                outcome["engineNote"] = json!(note);
-            }
-            Some(EnginePlan::Preview(preview)) => {
-                outcome["engine"] = json!(Engine::Next);
-                operation.regions.clear();
-                match preview {
-                    Ok(toolpath) => {
-                        operation.tool_ids = vec![toolpath.tool.0.clone()];
-                        outcome["toolpath"] = json!(toolpath);
-                        outcome["status"] = json!("preview");
-                        outcome["reason"] =
-                            json!("Next preview requires lowering before simulation or posting");
-                    }
-                    Err(error) => {
-                        outcome["status"] = json!("refused");
-                        outcome["reason"] = json!(error.to_string());
-                    }
-                }
-            }
-            None => {}
+        let (env, library) = chain_geometry
+            .get_or_init(|| Ok((ProgramGeometry::new(part, job)?, import_library(library)?)))
+            .as_ref()
+            .map_err(|message| invalid(message.clone()))?;
+        let tool = tool_definition(library, operation, &op.tool.0).map_err(invalid)?;
+        let assembly = assembly(library, &tool).map_err(invalid)?;
+        let mut setup = setup_mount(resolved_setup).map_err(invalid)?;
+        if let Some(gauge) = tool.assembly_gauge_length(library.holder_for(&tool)) {
+            setup.gauge_lengths.insert(tool.id, gauge);
         }
-    }
+        let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
+        let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        let planned = chain::plan_and_link(
+            op,
+            chain::PlanInput {
+                part: &env.part,
+                fixtures: &fixtures,
+                assembly: &assembly,
+                machine: &env.machine,
+                setup: &setup,
+                tolerance: env.tolerance,
+                stock: &env.stock,
+                link_options,
+            },
+        )?;
+        Ok(PlannedOperation {
+            path: planned.path,
+            allowance: op.allowance,
+        })
+    })
 }
 
 #[cfg(test)]

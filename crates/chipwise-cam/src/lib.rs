@@ -1,32 +1,24 @@
-//! Native STEP recognition, operation planning and stock verification.
+//! Native STEP recognition, the job model, and canonical strategy dispatch.
 
 mod catalogs;
+pub mod chain;
 pub mod cutting;
 pub mod engine;
-mod execution;
 mod feature_coverage;
-mod finish_scope;
-mod fixture_planning;
 pub mod fixtures;
 pub mod job;
 mod job_policy;
 mod model;
-mod operation_chamfer;
 mod operation_metadata;
-mod operation_order;
-mod operation_patterns;
 mod operation_settings;
 mod operation_targets;
-mod persisted_plan;
 pub use operation_settings::{
     FinishAllowance, OperationPreferences, OperationTargets, TargetFilter,
 };
 pub mod plan;
-mod planner_cache;
 mod problems;
 mod settings;
-pub mod strategy;
-mod timing;
+pub mod timing;
 pub mod verification;
 
 pub use catalogs::job_library as effective_tool_library;
@@ -37,19 +29,17 @@ pub use model::{
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
-pub use execution::StockReviewScope;
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
-use camlib::motion::Motion;
-use chipwise_post::{OperationRange, PostOptions, Program};
-pub use planner_cache::Planner;
-use serde::Serialize;
+use chipwise_post::PostOptions;
+use chipwise_toolpath::Toolpath;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use specify_core::{api, mesh, part};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 use uuid::Uuid;
 
@@ -92,8 +82,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         api::analyse(&loaded).map_err(|error| error.to_string())?
     };
     let _timing = timing::stage("STEP mesh");
-    // Camlib admits at most 0.1 mm of surface error. Bound the generator's nominal
-    // deflection well inside this limit, with room for measurement and coordinate rounding.
+    // Use a tighter tessellation when STEP's nominal deflection exceeds 0.04 mm.
     let deflection = mesh::deflection(&loaded).min(0.04);
     let mut mesh = if deflection < mesh::deflection(&loaded) {
         mesh::mesh_with(&loaded, |face, _| {
@@ -114,16 +103,13 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     })
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct SetupProgram {
     pub setup: String,
     pub work_offset: String,
-    pub motions: Vec<Motion>,
-    pub operations: Vec<OperationRange>,
-    #[serde(skip)]
-    pub program: Program,
-    #[serde(skip)]
-    pub posted: Option<Arc<chipwise_post::PostedProgram>>,
+    pub toolpaths: Vec<Toolpath>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub allowances: BTreeMap<String, f64>,
 }
 
 #[derive(Clone, serde::Deserialize, Serialize)]
@@ -132,108 +118,26 @@ pub struct ExportEligibility {
     pub blocking_reasons: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Planned {
     pub job: Job,
     pub plan: Value,
-    #[serde(skip)]
     setup_geometry: Arc<Value>,
     pub programs: Vec<SetupProgram>,
     pub operation_outcomes: Vec<Value>,
     pub warnings: Vec<String>,
     pub export: ExportEligibility,
     pub readiness: Value,
-    #[serde(skip)]
     pub effective_post_options: PostOptions,
-    #[serde(skip)]
-    simulations: Vec<Arc<execution::RunResult>>,
-    #[serde(skip)]
-    stock_preview: OnceLock<Value>,
-    #[serde(skip)]
-    explicit_problems: Vec<(String, Value)>,
-    #[serde(skip)]
-    verification: OnceLock<verification::CheckedPlan>,
 }
 
-pub fn simulate(planned: &Planned) -> Value {
-    simulate_with_progress(planned, |_| {})
-}
-
-/// Sample checked end stock for display while the full comparison runs.
-pub fn simulation_preview(planned: &Planned) -> Value {
-    planned.sampled_stock().clone()
-}
-
-/// Full-resolution planning stock, for native verifier comparisons.
-#[doc(hidden)]
-pub fn planning_heightfield<'a>(
-    planned: &'a Planned,
-    setup: &str,
-) -> Option<&'a camlib::stock::Stock> {
-    planned
-        .simulations
-        .iter()
-        .find_map(|result| result.simulation.heightfield_stock(setup))
-}
-
-/// Compare checked end stock and read back the reference post. Progress stops
-/// short of 100 until the API has published the completed result.
-pub fn simulate_with_progress(planned: &Planned, progress: impl Fn(u8) + Sync) -> Value {
-    let checked = planned
-        .verification
-        .get_or_init(|| verification::check_plan(planned, &progress));
-    simulation_report(planned, checked, progress)
-}
-
-/// Compare stock and reference posts while the caller's revision is current.
-/// Cancellation leaves an unfinished comparison available for another caller.
-pub fn simulate_with_progress_until(
-    planned: &Planned,
-    progress: impl Fn(u8) + Sync,
-    canceled: &std::sync::atomic::AtomicBool,
-) -> Option<Value> {
-    use std::sync::atomic::Ordering;
-    if canceled.load(Ordering::Relaxed) {
-        return None;
-    }
-    if planned.verification.get().is_none() {
-        let checked = verification::check_plan_until(planned, &progress, canceled)?;
-        let _ = planned.verification.set(checked);
-    }
-    if canceled.load(Ordering::Relaxed) {
-        return None;
-    }
-    Some(simulation_report(
-        planned,
-        planned.verification.get()?,
-        progress,
-    ))
-}
-
-fn simulation_report(
-    planned: &Planned,
-    checked: &verification::CheckedPlan,
-    progress: impl Fn(u8) + Sync,
-) -> Value {
-    progress(90);
-    let problems: Vec<_> = checked
-        .reports
-        .iter()
-        .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
-        .collect();
-    let export = planned.checked_export();
-    json!({
-        "setups": checked.reports, "problems": problems,
-        "leftoverCount": verification::leftover_count(problems.iter().copied()),
-        "readiness": planned.checked_readiness(&export), "export": export
-    })
-}
+pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
 
 impl Planned {
-    fn sampled_stock(&self) -> &Value {
-        self.stock_preview.get_or_init(|| {
-            json!({"setups":self.simulations.iter().map(|result| result.simulation.preview()).collect::<Vec<_>>()})
-        })
+    pub fn has_toolpaths(&self) -> bool {
+        self.programs
+            .iter()
+            .any(|setup| !setup.toolpaths.is_empty())
     }
 
     /// Resolve an edited target selection against the same setup geometry as this plan.
@@ -257,80 +161,6 @@ impl Planned {
             return Err(format!("Geometry selection was not applied. {reason}"));
         }
         Ok(())
-    }
-
-    fn checked(&self) -> &verification::CheckedPlan {
-        self.verification
-            .get_or_init(|| verification::check_plan(self, &|_| {}))
-    }
-
-    fn checked_export(&self) -> ExportEligibility {
-        let mut blocking_reasons = self.export.blocking_reasons.clone();
-        for reason in &self.checked().blocking_reasons {
-            if !blocking_reasons.contains(reason) {
-                blocking_reasons.push(reason.clone());
-            }
-        }
-        ExportEligibility {
-            eligible: blocking_reasons.is_empty(),
-            blocking_reasons,
-        }
-    }
-
-    fn checked_readiness(&self, export: &ExportEligibility) -> Value {
-        let mut readiness = self.readiness.clone();
-        if !export.eligible {
-            readiness["state"] = json!("blocked");
-        }
-        readiness["leftoverCount"] = json!(verification::leftover_count(
-            self.checked()
-                .reports
-                .iter()
-                .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
-        ));
-        readiness["warnings"] = json!(self
-            .checked()
-            .reports
-            .iter()
-            .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
-            .filter(|issue| issue["severity"] == "warning" && issue["accepted"] != true)
-            .collect::<Vec<_>>());
-        let blockers = readiness["blockers"]
-            .as_array_mut()
-            .expect("readiness blockers");
-        for issue in self
-            .checked()
-            .reports
-            .iter()
-            .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
-            .filter(|issue| issue["severity"] == "error")
-        {
-            let blocker = json!({
-                "kind":issue["kind"], "text":issue["message"], "fix":issue["fix"],
-                "target":{"setup":issue["setup"],"op":issue["op"],"problem":issue["id"]}
-            });
-            if !blockers.contains(&blocker) {
-                blockers.push(blocker);
-            }
-        }
-        readiness
-    }
-
-    /// Acknowledge a current finding by ID and return the persisted job for rechecking.
-    pub fn accept_problem(&self, id: &str) -> Result<Job, String> {
-        let issue = self
-            .checked()
-            .reports
-            .iter()
-            .flat_map(|setup| setup["problems"].as_array().into_iter().flatten())
-            .find(|problem| problem["id"] == id && problems::can_accept(problem))
-            .ok_or("No current reviewable verification finding with that ID")?;
-        let key = problems::acceptance_key(issue, id);
-        let mut job = self.job.clone();
-        if !job.accepted_problems.contains(&key) {
-            job.accepted_problems.push(key);
-        }
-        Ok(job)
     }
 }
 
@@ -364,7 +194,6 @@ pub fn operation_catalog() -> Value {
                 "floor_z_mm",
                 "radial_allowance_mm",
                 "bottom_allowance_mm",
-                "strategy",
                 "max_engagement_pct",
                 "cut_direction",
             ],
@@ -377,7 +206,6 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepover_mm",
                 "surface_finish_ra",
-                "finish_strategy",
                 "floor_z_mm",
                 "cut_direction",
             ],
@@ -390,7 +218,6 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "surface_finish_ra",
-                "finish_strategy",
                 "floor_z_mm",
                 "cut_direction",
             ],
@@ -403,7 +230,6 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepover_mm",
                 "surface_finish_ra",
-                "finish_strategy",
                 "floor_z_mm",
                 "cut_direction",
             ],
@@ -468,7 +294,6 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
-                "strategy",
                 "max_engagement_pct",
                 "cut_direction",
             ],
@@ -507,67 +332,102 @@ pub fn operation_catalog() -> Value {
     let mut catalog: Vec<_> = kinds.into_iter().map(|(kind, name, extras)| {
         let fields = cut.iter().chain(extras).chain(["clearance_z_mm"].iter()).filter(|key| kind != "tap" || **key != "feed_mm_min");
         let mut result = json!({"id":kind, "display_name":name, "editable_params": fields.collect::<Vec<_>>()});
-        if matches!(kind, "parallel_finish" | "waterline_finish" | "scallop_finish") {
-            result["finish_strategies"] = json!(["parallel", "waterline", "scallop"]);
-        }
         if kind == "holes" {
             result["parameter_condition"] = json!({"peck_mm":"drilling", "plunge_mm_min":"bore", "stepdown_mm":"bore", "stepover_mm":"bore"});
         }
-        if matches!(kind, "roughing" | "slot") {
-            result["strategies"] = strategy::capabilities()["operations"]["roughing"]["choices"].clone();
-        }
         result
     }).collect();
-    catalog.extend([
-        ("rest", "Rest pocket"),
-        ("restRough", "Rest rough"),
-        ("pencil", "Pencil"),
-    ].into_iter().map(|(id, name)| json!({
-        "id":id, "display_name":name, "editable_params":[],
-        "available":false, "reason":unavailable_operation_reason(id),
-    })));
+    catalog.extend(
+        [
+            ("rest", "Rest pocket"),
+            ("restRough", "Rest rough"),
+            ("pencil", "Pencil"),
+        ]
+        .into_iter()
+        .map(|(id, name)| {
+            json!({
+                "id":id, "display_name":name, "editable_params":[],
+                "available":false, "reason":unavailable_operation_reason(id),
+            })
+        }),
+    );
     Value::Array(catalog)
 }
 
 pub fn unavailable_operation_reason(kind: &str) -> Option<&'static str> {
     match kind {
-        "rest" | "rest_pocket" =>
-            Some("Rest pocket cannot yet limit a pass to stock left by a previous pocket. Select the remaining floor for a flat finish with a smaller cutter."),
-        "restRough" | "rest_rough" | "rest-rough" =>
-            Some("Rest roughing cannot yet generate cuts from verified remaining stock. Limit a roughing operation to the remaining region."),
-        "pencil" =>
-            Some("Pencil finishing cannot yet trace concave intersections. Select the affected faces for a 3D finish with a smaller cutter."),
+        "rest" | "rest_pocket" => Some(
+            "Rest pocket cannot yet limit a pass to stock left by a previous pocket. Select the remaining floor for a flat finish with a smaller cutter.",
+        ),
+        "restRough" | "rest_rough" | "rest-rough" => Some(
+            "Rest roughing cannot yet generate cuts from verified remaining stock. Limit a roughing operation to the remaining region.",
+        ),
+        "pencil" => Some(
+            "Pencil finishing cannot yet trace concave intersections. Select the affected faces for a 3D finish with a smaller cutter.",
+        ),
         _ => None,
     }
 }
 
 pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
-    let mut planned = Planner::default().plan_preview(part, job)?;
-    planned.export = planned.checked_export();
-    planned.readiness = planned.checked_readiness(&planned.export);
-    let checked = planned.verification.get().expect("plan was checked");
-    for program in &mut planned.programs {
-        program.posted = checked.posts.get(&program.setup).cloned();
+    Planner::default().plan_preview(part, job)
+}
+
+/// Caches STEP target recognition while a job is being edited.
+/// Strategy results are dispatched against the current job on every call.
+#[derive(Default)]
+pub struct Planner {
+    geometry: Option<(String, Value, Arc<Value>)>,
+}
+
+impl Planner {
+    pub fn plan_preview(&mut self, part: &Part, job: Job) -> Result<Planned, String> {
+        self.plan_preview_with_registry(part, job, engine::NextRegistry::production())
     }
-    Ok(planned)
+
+    pub fn plan_preview_with_registry(
+        &mut self,
+        part: &Part,
+        job: Job,
+        registry: &engine::NextRegistry,
+    ) -> Result<Planned, String> {
+        plan_inner(part, job, self, registry)
+    }
+
+    fn geometry(&mut self, part: &Part, options: &plan::Options) -> Result<Arc<Value>, String> {
+        let key = json!(options);
+        if let Some((sha256, prior_key, geometry)) = &self.geometry
+            && *sha256 == part.sha256
+            && *prior_key == key
+        {
+            return Ok(geometry.clone());
+        }
+        let geometry = Arc::new(plan::plan(&part.analysis, Some(&part.mesh), options)?);
+        self.geometry = Some((part.sha256.clone(), key, geometry.clone()));
+        Ok(geometry)
+    }
 }
 
 fn plan_inner(
     part: &Part,
     mut job: Job,
     cache: &mut Planner,
-    observer: Option<&mut cutting::CutObserver<'_>>,
     registry: &engine::NextRegistry,
 ) -> Result<Planned, String> {
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
-    if job.tools.max_stickout.is_some_and(|mm| !mm.is_finite() || mm <= 0.) {
+    if job
+        .tools
+        .max_stickout
+        .is_some_and(|mm| !mm.is_finite() || mm <= 0.)
+    {
         return Err("tools.maxStickout must be finite and positive".into());
     }
     let machine = catalogs::machine_profile(&job.machine)?;
     let coolant = settings::coolant_setting(&job, machine);
     let effective_coolant = coolant.value;
+    let coolant_details = json!(coolant);
     let effective_post_options = settings::post_options(&job, effective_coolant)?;
     job.machine.clone_from(&machine.name);
     let machine_profile = job.machine_overrides.resolve(&job.machine)?;
@@ -616,7 +476,6 @@ fn plan_inner(
         cache.geometry(part, &options)?
     };
     let mut geometry = (*setup_geometry).clone();
-    cache.retain_setups(&geometry);
     let stock_result = settings::stock_result(part.bbox, stock, &rough_from);
     geometry["stock_result"] = json!(stock_result);
     let mut warnings = geometry["warnings"]
@@ -626,42 +485,13 @@ fn plan_inner(
         .filter_map(Value::as_str)
         .map(String::from)
         .collect::<Vec<_>>();
-    let mut operations = normalize_operations(&mut geometry, &mut job, part.bbox)?;
-    let mut library = catalogs::job_library(&job)?;
-    let next = registry.dispatch(part, &job, stock, &library, &machine_profile);
-    next.exclude_from_camlib(&mut geometry);
-    library["material"] = json!(job.material);
-    library["machine_id"] = json!(job.machine);
-    library["machine"] = cutting::cam_machine(&machine_profile, machine);
-    library["calculator_machine"] = json!(machine_profile);
-    library["rigid_tap"] = json!(rigid_tap);
-    library["plastic_finish"] = json!(plastic_finish);
-    library["no_dwell_drill"] = json!(job.material == "acetal");
-    library["shortest_stickout"] = json!(
-        job.tools
-            .shortest_stickout
-            .unwrap_or(job.material == "titanium")
-    );
-    library["max_stickout_mm"] = json!(job.tools.max_stickout);
-    library["tools_restricted"] = json!(job.tools.restrict || job.tool_library.only_use_these);
-    library["machine"]["rigid_tapping"] = json!(rigid_tap);
-    library["postprocessor"] = json!(job.postprocessor);
-    library["prefs"] = json!(job.prefs);
-    let (walls, floors) = job.prefs.finish_allowance.values();
-    library["finish_allowance_walls"] = json!(walls);
-    library["finish_allowance_floors"] = json!(floors);
-    library["overrides"] = json!(
-        job.operations
-            .iter()
-            .map(|operation| {
-                let mut overrides = operation.overrides.clone();
-                overrides.remove(operation_targets::WORKBENCH_TARGETS);
-                (&operation.id, overrides)
-            })
-            .collect::<BTreeMap<_, _>>()
-    );
-    library["coolant"] = json!(effective_coolant);
-    library["coolant_setting"] = json!(coolant);
+    let mut outcomes = normalize_operations(&mut geometry, &mut job, part.bbox)?;
+    let library = effective_tool_library(&job)?;
+    let tools = job::Library::new(&library)?;
+    let shortest_stickout = job
+        .tools
+        .shortest_stickout
+        .unwrap_or(job.material == "titanium");
     let (workholding, workholding_source) = job.workholding_setting(None);
     geometry["job_settings"] = json!({
         "material":{"value":job.material,"source":"job"},
@@ -672,11 +502,11 @@ fn plan_inner(
             "rpmMin":machine_profile.min_rpm,
             "rpmMax":machine_profile.max_rpm,
             "maxFeed":machine_profile.max_feed_mm_min,
-            "rigidTap":library["rigid_tap"],
+            "rigidTap":rigid_tap,
         },"source":"job"},
-        "shortestStickout":{"value":library["shortest_stickout"],"source":if job.tools.shortest_stickout.is_some() {"job"} else {"auto"}},
-        "maxStickout":{"value":library["max_stickout_mm"],"source":if job.tools.max_stickout.is_some() {"job"} else {"auto"}},
-        "plasticFinish":{"value":library["plastic_finish"],"source":if job.prefs.plastic_finish.is_some() {"job"} else {"auto"}},
+        "shortestStickout":{"value":shortest_stickout,"source":if job.tools.shortest_stickout.is_some() {"job"} else {"auto"}},
+        "maxStickout":{"value":job.tools.max_stickout,"source":if job.tools.max_stickout.is_some() {"job"} else {"auto"}},
+        "plasticFinish":{"value":plastic_finish,"source":if job.prefs.plastic_finish.is_some() {"job"} else {"auto"}},
         "stock":{"value":job.stock,"source":"job","result":geometry["stock_result"]},
         "workholding":{"value":workholding,"source":workholding_source},
         "wcs":{"value":job.post_options.work_offset.or(job.wcs).map(|wcs| wcs.code()),
@@ -684,372 +514,172 @@ fn plan_inner(
         "origin":{"value":job.origin,"source":if job.origin.is_some() {"job"} else {"auto"}},
         "tools":{"value":job.tools,"source":"job"},
     });
-    library["retract_mm"] = json!(job.post_options.retract_mm);
-    library["safe_z_mm"] = json!(job.post_options.safe_z_mm);
-    {
-        let _timing = timing::stage("floor rest planning");
-        job::split_floor_regions(&mut geometry, &library)?;
-    }
-    let (native_jobs, notes, mut calculated) = {
-        let _timing = timing::stage("feeds and operation preparation");
-        job::jobs_with_cut_observer(&geometry, &library, observer)?
-    };
-    warnings.extend(notes);
-    operation_order::publish_order(&mut job.operations, &native_jobs);
-    let mut programs = Vec::new();
-    let mut grouped_regions = HashMap::new();
+    let mut programs = Vec::with_capacity(job.setups.len());
     let mut cutting_operations = HashSet::new();
-    let mut operation_tools = HashMap::<String, Vec<String>>::new();
-    let mut simulations = Vec::new();
-    let mut incoming_stock = stock;
+    let mut operation_outcomes = Vec::with_capacity(job.operations.len());
+    let mut blocking_reasons = Vec::new();
+    let mut blockers = Vec::new();
+    let chain_geometry = std::cell::OnceCell::new();
     for setup in geometry["setups"]
         .as_array_mut()
         .ok_or("invalid setup geometry")?
     {
         let setup_id = setup["id"].as_str().ok_or("setup has no id")?.to_owned();
-        let offset = setup["work_offset"].as_str().unwrap_or("G54").to_owned();
-        let native = native_jobs.iter().find(|native| native.setup == setup_id);
-        if let Some(native) = native {
-            for operation in native.manifest["operations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                if let Some(id) = operation["id"].as_str() {
-                    operations
-                        .get_mut(native.operation_id(id))
-                        .expect("known operation")["status"] = json!("pending");
-                }
-            }
-            warnings.extend(native.notes.iter().cloned());
-        }
-        let evidence = execution::Evidence {
-            material: &job.material,
-            coolant: effective_coolant,
-            stock_result: (setup["side"] == rough_from).then_some(stock_result.as_str()),
-            calculated: &calculated,
-            finish_tolerance_mm: job.finish_tolerance_mm,
-        };
-        let result = cache.execute(native, setup, offset, evidence)?;
-        if let Some(bounds) = plan::stock_bounds(incoming_stock, setup, false) {
+        let offset = setup["work_offset"]
+            .as_str()
+            .ok_or("setup has no work offset")?
+            .to_owned();
+        if let Some(bounds) = plan::stock_bounds(stock, setup, false) {
             setup["incoming_stock"] = json!(bounds);
         }
-        if job.setups.len() > 1
-            && simulations.is_empty()
-            && let Some(bounds) = result.simulation.remaining_stock()
-            && let Some(model) = plan::stock_bounds(bounds, setup, true)
+        let setup_inputs = json!({
+            "stock":setup["stock"],
+            "work_offset":setup["work_offset"],
+            "vise_lowest_side_z":setup["vise_lowest_side_z"],
+        });
+        let mut toolpaths = Vec::new();
+        let mut allowances = BTreeMap::new();
+        let mut setup_operations = std::mem::take(&mut setup["operations"]);
+        for target in setup_operations
+            .as_array_mut()
+            .ok_or("setup has no operations")?
         {
-            incoming_stock = model;
-        }
-        cutting_operations.extend(result.cutting_operations.iter().cloned());
-        if let Some(native) = native {
-            for (id, (status, reason)) in &result.outcomes {
-                if matches!(*status, "generated" | "skipped")
-                    && let Some(reason) = reason
-                {
-                    warnings.push(format!("{}: {reason}", native.operation_id(id)));
-                }
-                if let Some(values) = calculated.get_mut(id) {
-                    values["status"] = json!(status);
-                    values["reason"] = json!(reason);
-                }
-                let outcome = operations
-                    .get_mut(native.operation_id(id))
-                    .expect("known operation");
-                if outcome["status"] != "refused"
-                    && (outcome["status"] != "uncertain" || *status == "refused")
-                {
-                    outcome["status"] = json!(status);
-                    outcome["reason"] = json!(reason);
-                }
-            }
-            for (id, reason) in &native.refusals {
-                let outcome = operations
-                    .get_mut(native.operation_id(id))
-                    .expect("known refused operation");
-                outcome["status"] = json!(if calculated
-                    .get(id)
-                    .is_some_and(|value| value["issue"] == "noTool")
-                {
-                    "noTool"
-                } else {
-                    "refused"
-                });
-                outcome["reason"] = json!(reason);
-            }
-        }
-        if let Some(mut program) = result.program.clone() {
-            // Names are presentation data. Bind them even when the setup's
-            // motions were reused from the cache.
-            let names = &mut program.program.operation_names;
-            names.extend(
-                setup["operations"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|op| {
-                        Some((op["id"].as_str()?.to_owned(), op["name"].as_str()?.to_owned()))
-                    }),
-            );
-            if let Some(native) = native {
-                for (id, parent) in &native.parents {
-                    if let Some(name) = names.get(parent).cloned() {
-                        names.insert(id.clone(), name);
-                    }
-                }
-            }
-            for range in &program.operations {
-                let tools = operation_tools.entry(range.id.clone()).or_default();
-                for motion in &program.motions[range.start as usize..range.end as usize] {
-                    if !tools.contains(&motion.tool) {
-                        tools.push(motion.tool.clone());
-                    }
-                }
-            }
-            programs.push(program);
-        }
-        simulations.push(result);
-        setup.as_object_mut().expect("setup object").remove("avoid");
-        setup.as_object_mut().expect("setup object").remove("scene");
-        for op in setup["operations"].as_array_mut().into_iter().flatten() {
-            let id = op["id"].as_str().expect("known operation ID").to_owned();
-            let kind = op["kind"]
+            let id = target["id"]
                 .as_str()
-                .expect("known operation kind")
+                .ok_or("missing operation ID")?
                 .to_owned();
-            let enabled = op["enabled"] != false;
-            let op = op.as_object_mut().expect("operation object");
-            op.remove("positions");
-            op.remove("indices");
-            op.remove("face_ranges");
-            if let Some(regions) = op.get_mut("regions").and_then(Value::as_array_mut) {
-                let mut details = Vec::with_capacity(regions.len());
-                let mut region_values = Vec::with_capacity(regions.len());
-                for (index, region) in regions.iter_mut().enumerate() {
-                    let region_id = format!("{id}-{index}");
-                    let values = calculated.remove(&region_id).unwrap_or_default();
-                    let status = values["status"].as_str().unwrap_or(if enabled {
-                        "refused"
-                    } else {
-                        "disabled"
-                    });
-                    let detail = operation_metadata::region(
-                        region_id,
-                        &kind,
-                        region,
-                        &values,
-                        status,
-                        values["reason"].as_str().map(str::to_owned),
-                    );
+            let operation_index = job
+                .operations
+                .iter()
+                .position(|op| op.id == id)
+                .ok_or("operation is missing from the job")?;
+            let operation = &mut job.operations[operation_index];
+            let inputs = job::CutContext {
+                tools: &tools,
+                job_material: &job.material,
+                machine: &machine_profile,
+                coolant: effective_coolant,
+                coolant_details: &coolant_details,
+                setup: &setup_inputs,
+                stickout_cap: job.tools.max_stickout,
+                shortest_stickout,
+                preferences: &job.prefs,
+            };
+            inputs.update_operation(operation, target);
+            operation.params["rigidTap"] = settings::rigid_tap_param(rigid_tap);
+            operation.planned_order = None;
+            operation.tool_ids.clear();
+            if let Some(regions) = target["regions"].as_array_mut() {
+                for (region, detail) in regions.iter_mut().zip(&operation.regions) {
                     region["id"] = json!(detail.id);
                     region["name"] = json!(detail.name);
-                    if let Some(region) = region.as_object_mut() {
-                        region.remove("positions");
-                        region.remove("indices");
-                        region.remove("face_ranges");
-                        region.remove("floor_rest_region");
+                    remove_internal_mesh(region);
+                }
+            }
+            remove_internal_mesh(target);
+            let operation = &job.operations[operation_index];
+            let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
+            let path = match registry.planner(&operation.kind) {
+                Err(error) => {
+                    if operation.enabled {
+                        outcome["status"] = json!("unavailable");
                     }
-                    details.push(detail);
-                    region_values.push(values);
+                    outcome["reason"] = json!(error.to_string());
+                    None
                 }
-                if let Some(summary) = operation_metadata::common_calculation(&region_values) {
-                    calculated.insert(id.clone(), summary);
+                Ok(_) if !operation.enabled => None,
+                Ok(_) if target["refusal"].is_string() => {
+                    outcome["status"] = json!("refused");
+                    outcome["reason"] = target["refusal"].clone();
+                    None
                 }
-                grouped_regions.insert(id, details);
-            }
-        }
-    }
-    let mut operation_outcomes = Vec::with_capacity(job.operations.len());
-    let mut blocking_reasons = Vec::new();
-    let mut blockers = Vec::new();
-    for operation in &mut job.operations {
-        operation.regions = grouped_regions.remove(&operation.id).unwrap_or_default();
-        operation.tool_ids = operation_tools.remove(&operation.id).unwrap_or_default();
-        operation.calculated = calculated.remove(&operation.id);
-        let manual_reason = operation.calculated.as_ref().and_then(|values| {
-            (values["manual"] == true).then(|| {
-                values["reason"]
-                    .as_str()
-                    .unwrap_or("No compatible tapping cycle")
-                    .to_owned()
-            })
-        });
-        let tagged = operation
-            .calculated
-            .as_mut()
-            .and_then(Value::as_object_mut)
-            .and_then(|values| values.remove("params"));
-        let details = operation.calculated.as_ref().unwrap_or(&Value::Null);
-        operation.params = if !details.is_null() || !operation.overrides.is_empty() {
-            settings::parameters(details, &operation.overrides)
-        } else {
-            Value::Null
-        };
-        if let Some(tags) = tagged.and_then(|value| value.as_object().cloned()) {
-            if operation.params.is_null() {
-                operation.params = json!({});
-            }
-            operation
-                .params
-                .as_object_mut()
-                .expect("tagged operation parameters")
-                .extend(tags);
-        }
-        operation.params["rigidTap"] = settings::rigid_tap_param(rigid_tap);
-        operation.readouts = details["readouts"].clone();
-        let mut outcome = operations.remove(&operation.id).expect("known operation");
-        if let Some(reason) = manual_reason {
-            outcome["status"] = json!("manual");
-            outcome["reason"] = json!(reason);
-        }
-        if let Some(params) = operation
-            .calculated
-            .as_ref()
-            .and_then(|values| values.get("fixtureParams"))
-        {
-            outcome["params"] = params.clone();
-        }
-        if let Some(settings) = &operation.calculated
-            && let Some(skipped) = settings.get("skippedFeatures")
-        {
-            outcome["skippedFeatures"] = skipped.clone();
-            if settings["status"] == "skipped" {
-                outcome["status"] = json!("skipped");
-                outcome["reason"] =
-                    json!("All hole features in this operation were deferred by keep-outs");
-            }
-        }
-        if outcome["status"] == "requested" {
-            outcome["status"] = if details["issue"] == "noTool" {
-                json!("noTool")
-            } else {
-                json!("refused")
+                Ok(planner) => match engine::run(
+                    planner,
+                    operation,
+                    target,
+                    engine::JobInputs {
+                        part,
+                        job: &job,
+                        stock_bounds: stock,
+                        library: &library,
+                        machine: &machine_profile,
+                        setup,
+                        chain_geometry: &chain_geometry,
+                    },
+                ) {
+                    Ok(result) => {
+                        outcome["status"] = json!("planned");
+                        allowances.insert(id.clone(), result.allowance);
+                        Some(result.path)
+                    }
+                    Err(error) => {
+                        outcome["status"] = json!("refused");
+                        outcome["reason"] = json!(error.to_string());
+                        None
+                    }
+                },
             };
-            let prefix = format!("{}: ", operation.id);
-            let messages: Vec<&str> = warnings
-                .iter()
-                .filter_map(|note| note.strip_prefix(&prefix))
-                .collect();
-            outcome["reason"] = json!(if messages.is_empty() {
-                "no supported toolpath could be prepared".into()
-            } else {
-                messages.join(". ")
-            });
-        }
-        if details["issue"] == "note" && outcome["status"] == "refused" {
-            outcome["status"] = json!("skipped");
-        }
-        if outcome["status"] == "refused" {
-            for (key, value) in &operation.overrides {
-                let affected = match details["field"].as_str() {
-                    Some("stepdown") => key == "stepdown_mm",
-                    Some("floorZ") => key == "floor_z_mm",
-                    Some("clearance") => key == "clearance_z_mm",
-                    _ => true,
-                };
-                if !affected || key == operation_targets::WORKBENCH_TARGETS {
-                    continue;
+            let operation = &mut job.operations[operation_index];
+            if let Some(path) = path {
+                operation.tool_ids.push(path.tool.0.clone());
+                if path.cutting_length() > 0. {
+                    cutting_operations.insert(id.clone());
                 }
-                let calc = operation
-                    .params
-                    .get(key)
-                    .and_then(|tag| tag.get("calc"))
-                    .cloned();
-                operation.params[key] = json!({"value":value,"source":"override",
-                    "valid":false,"calc":calc,"message":outcome["reason"]});
+                toolpaths.push(path);
             }
-        }
-        let issue = details["issue"].as_str().filter(|issue| *issue != "note");
-        let has_issue = issue.is_some();
-        if let Some(issue) = issue {
-            outcome["issue"] = json!(issue);
-            outcome["fix"] = details["fix"].clone();
-            let field = details["field"].as_str();
-            if field == Some("stepdown") {
-                outcome["fix"]["patch"] = json!({
-                    "op":operation.id,
-                    "params":{"stepdown":{"source":"calc"}},
-                });
-            } else if let Some(name @ ("feed" | "plunge" | "rpm" | "retractFeed")) = field
-                && !details["suggested"].is_null()
-            {
-                outcome["fix"]["patch"] = json!({
-                    "op":operation.id,
-                    "params":{(name):details["suggested"]},
-                });
+            publish_operation(operation, &outcome);
+            if !registry.supports(&operation.kind) {
+                operation.readouts["strategyNote"] = outcome["reason"].clone();
             }
-            if let Some(name) = field
-                && let Some(parameter) = operation.params.get_mut(match name {
-                    "floorZ" => "floor_z_mm",
-                    "clearance" => "clearance_z_mm",
-                    _ => name,
-                })
-            {
-                parameter["valid"] = json!(false);
-                parameter["message"] = outcome["reason"].clone();
-                parameter["suggested"] = details["suggested"].clone();
-            }
-            blockers.push(json!({
-                "kind": issue, "text": outcome["reason"], "fix": outcome["fix"],
-                "target": {"op":operation.id,"field":field}
-            }));
-        }
-        next.publish(operation, &mut outcome);
-        if matches!(
-            outcome["status"].as_str(),
-            Some("refused" | "uncertain" | "pending" | "noTool" | "preview")
-        ) {
-            blocking_reasons.push(format!(
-                "{}: {}",
-                operation.id,
-                outcome["reason"]
-                    .as_str()
-                    .unwrap_or("operation was not verified")
-            ));
-        }
-        if !has_issue
-            && matches!(
-                outcome["status"].as_str(),
-                Some("refused" | "uncertain" | "pending" | "preview")
-            )
-        {
-            blockers.push(json!({"kind":outcome["status"],"text":outcome["reason"],"target":{"op":operation.id}}));
-        }
-        operation.status = outcome["status"].as_str().map(String::from);
-        operation.reason = outcome["reason"].as_str().map(String::from);
-        if let Some(geometry) = geometry["setups"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-            .flat_map(|setup| setup["operations"].as_array_mut().into_iter().flatten())
-            .find(|op| op["id"] == operation.id)
-        {
-            if next.uses_next(&operation.id) {
-                geometry["enabled"] = json!(operation.enabled);
-            }
-            geometry["params"] = operation.params.clone();
-            geometry["readouts"] = operation.readouts.clone();
-            geometry["status"] = outcome["status"].clone();
+            target["params"] = operation.params.clone();
+            target["readouts"] = operation.readouts.clone();
+            target["status"] = outcome["status"].clone();
             if let Some(reason) = &operation.reason {
-                geometry["reason"] = json!(reason);
+                target["reason"] = json!(reason);
             }
+            if outcome["status"] == "refused" {
+                let reason = operation
+                    .reason
+                    .as_deref()
+                    .unwrap_or("operation was refused");
+                blocking_reasons.push(format!("{id}: {reason}"));
+                blockers.push(json!({"kind":"refused","text":reason,"target":{"op":id}}));
+            }
+            operation_outcomes.push(outcome);
         }
-        operation_outcomes.push(outcome);
+        setup["operations"] = setup_operations;
+        programs.push(SetupProgram {
+            setup: setup_id,
+            work_offset: offset,
+            toolpaths,
+            allowances,
+        });
     }
-    let explicit_problems = job
-        .operations
-        .iter_mut()
-        .filter_map(|operation| {
-            let issue = operation
-                .calculated
-                .as_mut()?
-                .as_object_mut()?
-                .remove("verificationProblem")?;
-            Some((operation.setup.clone(), issue))
-        })
-        .collect();
-    if simulations.len() > 1 {
-        warnings.push("Each setup's tool contact is checked against its own stock envelope. Final margin review credits material that a checked opposing setup clears.".into());
+    for op in &mut job.operations {
+        if let Some(mut outcome) = outcomes.remove(&op.id) {
+            if !registry.supports(&op.kind) {
+                outcome["status"] = json!(if op.enabled {
+                    "unavailable"
+                } else {
+                    "disabled"
+                });
+                outcome["reason"] = json!(format!("no strategy available yet for {}", op.kind));
+            } else if op.enabled {
+                let reason = outcome["reason"]
+                    .as_str()
+                    .unwrap_or("operation has no setup");
+                blocking_reasons.push(format!("{}: {reason}", op.id));
+                blockers.push(json!({"kind":"refused","text":reason,"target":{"op":op.id}}));
+            }
+            op.calculated = None;
+            op.params = settings::parameters(&Value::Null, &op.overrides);
+            op.readouts = json!({});
+            op.regions.clear();
+            op.tool_ids.clear();
+            op.planned_order = None;
+            publish_operation(op, &outcome);
+            operation_outcomes.push(outcome);
+        }
     }
     warnings.extend(feature_coverage::notes(
         &part.analysis,
@@ -1058,9 +688,9 @@ fn plan_inner(
         &cutting_operations,
         &options.rough_from,
     ));
-    if programs.is_empty() {
-        blockers.push(json!({"kind":"planning","text":"No checked program contains motions"}));
-        blocking_reasons.push("no checked program contains motions".into());
+    let empty = programs.iter().all(|program| program.toolpaths.is_empty());
+    if empty {
+        blocking_reasons.push(NO_TOOLPATHS.into());
     }
     let export = ExportEligibility {
         eligible: blocking_reasons.is_empty(),
@@ -1072,15 +702,33 @@ fn plan_inner(
         setup_geometry,
         programs,
         operation_outcomes,
-        readiness: json!({"state":if export.eligible {"ready"} else {"blocked"},"blockers":blockers,"notes":warnings}),
+        readiness: json!({
+            "state": if empty { "empty" } else if export.eligible { "ready" } else { "blocked" },
+            "message": empty.then_some(NO_TOOLPATHS),
+            "blockers": blockers,
+            "notes": warnings,
+        }),
         warnings,
         export,
         effective_post_options,
-        simulations,
-        stock_preview: OnceLock::new(),
-        explicit_problems,
-        verification: OnceLock::new(),
     })
+}
+
+fn publish_operation(operation: &mut Operation, outcome: &Value) {
+    operation.status = outcome["status"].as_str().map(String::from);
+    operation.reason = outcome["reason"].as_str().map(String::from);
+    for region in &mut operation.regions {
+        region.status = operation.status.clone().unwrap_or_default();
+        region.reason = operation.reason.clone();
+    }
+}
+
+fn remove_internal_mesh(target: &mut Value) {
+    if let Some(target) = target.as_object_mut() {
+        for field in ["positions", "indices", "face_ranges"] {
+            target.remove(field);
+        }
+    }
 }
 
 fn normalize_operations(
@@ -1407,7 +1055,10 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
 }
 
 fn apply_workbench_targets(geometry: &mut Value, operation: &Operation, templates: &[Value]) {
-    let Some(targets) = operation.overrides.get(operation_targets::WORKBENCH_TARGETS) else {
+    let Some(targets) = operation
+        .overrides
+        .get(operation_targets::WORKBENCH_TARGETS)
+    else {
         return;
     };
     if geometry.get("refusal").is_some() {
@@ -1420,7 +1071,9 @@ fn apply_workbench_targets(geometry: &mut Value, operation: &Operation, template
     if let Some(selection) = targets.get("selection") {
         let resolved = serde_json::from_value(selection.clone())
             .map_err(|error| format!("Invalid operation targets: {error}"))
-            .and_then(|selection| operation_targets::retarget(operation, geometry, templates, selection));
+            .and_then(|selection| {
+                operation_targets::retarget(operation, geometry, templates, selection)
+            });
         match resolved {
             Ok(selected) => *geometry = selected,
             Err(refusal) => geometry["refusal"] = json!(refusal),

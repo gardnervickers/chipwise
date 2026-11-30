@@ -1,4 +1,4 @@
-{"format":"chipwise-camlib","version":1,"toolpaths":[{"op":"op-1",
+{"format":"wrong-format","version":1,"toolpaths":[{"op":"op-1",
     "tool":"tool-1",
     "spans":[
       {"constant_axis":{"axis":[0.0,0.0,1.0],"moves":[{"curve":{"line":{"from":[0.0,0.0,0.0],"to":[1.0,0.0,0.0]}},"kind":"cut","feed":{"per_minute":100.0},"tag":{}}]}}
