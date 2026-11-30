@@ -1,6 +1,5 @@
 //! Workholding authored in the job, resolved in each setup's work frame.
 use crate::{Bounds, SetupFixture, Workholding, plan};
-use camlib::motion::WorkFrame;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -369,18 +368,9 @@ fn resolved_box(
     bounds: Bounds,
     scope: &AppliesTo,
 ) -> Value {
-    let [x0, y0, z0] = bounds.min;
-    let [x1, y1, z1] = bounds.max;
-    let footprint = json!({
-        "version":1, "units":"mm", "name":id, "boundary_error_mm":0.,
-        "components":[{"outer":{"vertices":[[x0,y0,0.],[x1,y0,0.],[x1,y1,0.],[x0,y1,0.]]},"holes":[]}],
-        "source":{"label":label, "kind":kind},
-    });
     json!({
         "id":id, "appliesTo":scope, "label":label, "kind":kind, "source":"job",
         "min":bounds.min, "max":bounds.max,
-        "avoid":{"region":footprint,"top_z_mm":z1},
-        "body":{"id":id,"role":"fixture","footprint":footprint,"z_min_mm":z0,"z_max_mm":z1,"z_error_mm":0.},
     })
 }
 
@@ -506,7 +496,8 @@ pub(crate) fn resolve(
     Ok(())
 }
 
-pub(crate) fn applicable<'a>(setup: &'a Value, op: &'a str) -> impl Iterator<Item = &'a Value> {
+/// Fixture bodies whose scope includes the given operation.
+pub fn applicable<'a>(setup: &'a Value, op: &'a str) -> impl Iterator<Item = &'a Value> {
     setup["fixtures"]
         .as_array()
         .into_iter()
@@ -517,13 +508,6 @@ pub(crate) fn applicable<'a>(setup: &'a Value, op: &'a str) -> impl Iterator<Ite
                     .as_array()
                     .is_some_and(|ids| ids.iter().any(|id| id == op))
         })
-}
-
-pub(crate) fn scene(bodies: Vec<&Value>) -> Value {
-    json!({
-        "version":1, "units":"mm", "id":"fixtures", "revision":"1",
-        "work_to_machine":WorkFrame::identity(), "bodies":bodies, "machine":null,
-    })
 }
 
 pub(crate) fn limit_side_depth(
@@ -572,41 +556,4 @@ fn slot_reaches_stock_edge(setup: &Value, geometry: &Value) -> bool {
                     .is_some_and(|max| center + radius >= max)
         })
     })
-}
-
-pub(crate) fn operation_params(
-    op: &Value,
-    wanted: &Value,
-    fixture_clearance: f64,
-    vise_limited: bool,
-) -> Value {
-    let mut params = json!({});
-    for (field, overridden, automatic) in [
-        (
-            "clearance_z_mm",
-            wanted.get("clearance_z_mm") == op.get("clearance_z_mm"),
-            fixture_clearance > f64::MIN,
-        ),
-        ("retract_z_mm", false, fixture_clearance > f64::MIN),
-        (
-            "floor_z_mm",
-            wanted.get("floor_z_mm") == op.get("floor_z_mm"),
-            vise_limited,
-        ),
-    ] {
-        if let Some(value) = op.get(field) {
-            let source = if overridden {
-                "override"
-            } else if automatic {
-                "auto"
-            } else {
-                "calc"
-            };
-            params[field] = json!({"value":value,"unit":"mm","source":source});
-        }
-    }
-    if vise_limited {
-        params["floor_z_mm"]["note"] = json!("depth limited by vise, finish in setup 2");
-    }
-    params
 }

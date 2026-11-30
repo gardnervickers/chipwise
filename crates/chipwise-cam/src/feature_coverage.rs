@@ -1,4 +1,4 @@
-//! Reconcile recognized STEP features with the operations that actually cut.
+//! Relate recognized STEP features to the operations and their cutting intent.
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -34,7 +34,7 @@ pub(crate) fn notes(
             continue;
         };
         let status = statuses.get(id).copied().unwrap_or("requested");
-        let cuts = status == "generated" && cutting.contains(id);
+        let cuts = status == "planned" && cutting.contains(id);
         roughing |= side == rough_from && op["kind"] == "roughing" && cuts;
         // A spot, counterbore or thread alone does not machine the pilot hole.
         if matches!(
@@ -46,7 +46,7 @@ pub(crate) fn notes(
         let regions = op["regions"].as_array().into_iter().flatten();
         for target in std::iter::once(op).chain(regions) {
             let target_id = target["id"].as_str().unwrap_or(id);
-            let cuts = cutting.contains(target_id);
+            let cuts = cutting.contains(target_id) || cutting.contains(id);
             if cuts
                 && matches!(
                     op["kind"].as_str(),
@@ -116,7 +116,10 @@ pub(crate) fn notes(
         }
         let reason = match attempted.get(id).copied() {
             Some("disabled") => "The dedicated operation is disabled.",
-            Some("generated") => "The dedicated operation emitted no cutting motions.",
+            Some("planned") => "The dedicated operation has no cutting moves.",
+            Some("unavailable") => {
+                "A dedicated operation targets the feature. Its strategy is unavailable."
+            }
             Some(_) => "The dedicated operation has no verified cutting motions.",
             None if roughing && rough_features.contains(id) => {
                 "General roughing targets this area. No verified operation explicitly targets the feature."
@@ -211,7 +214,7 @@ mod tests {
         ], "covered_by_roughing":["third"]});
         let outcomes = [
             json!({"id":"floors", "status":"refused"}),
-            json!({"id":"rough", "status":"generated"}),
+            json!({"id":"rough", "status":"planned"}),
         ];
         let cutting = ["floors-0".into(), "rough".into()].into();
         let messages = notes(&analysis, &mut geometry, &outcomes, &cutting, "top");

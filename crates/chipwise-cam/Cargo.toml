@@ -6,17 +6,12 @@ license = "Apache-2.0"
 description = "Native STEP recognition and checked CAM planning"
 publish = false
 
-[features]
-profile-planning = ["camlib/profile-planning"]
-
 [dependencies]
-camlib = { path = "../../cam/vendor/camlib" }
-chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 chipwise-tools = { path = "../chipwise-tools" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2.workspace = true
 specify-core = { path = "../../cam/vendor/specify-core", default-features = false }
@@ -24,5 +19,3 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 chipwise-camcore = { path = "../chipwise-camcore" }
-chipwise-gcode = { path = "../chipwise-gcode" }
-chipwise-toolpath = { path = "../chipwise-toolpath" }

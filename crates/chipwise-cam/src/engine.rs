@@ -1,10 +1,4 @@
-//! Per-operation engine selection and canonical Next previews.
-//!
-//! The production registry starts empty. A registered Next operation yields a
-//! part-frame toolpath in its outcome and contributes no camlib motions. The
-//! preview API can compare it with a separate camlib baseline. Lowering and
-//! posting canonical paths, and simulating their effect on subsequent stock,
-//! need integration before a job with a Next preview can be exported.
+//! Strategy registration and dispatch for canonical part-frame toolpaths.
 
 #![forbid(unsafe_code)]
 
@@ -12,31 +6,16 @@ use std::{collections::BTreeMap, fmt, sync::OnceLock};
 
 use chipwise_feeds::MachineProfile;
 use chipwise_toolpath::{Toolpath, ValidateOptions, ValidationError};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, effective_tool_library};
 
-/// Planning engine selected at the job or operation level.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Engine {
-    #[default]
-    Camlib,
-    Next,
-}
-
-impl Job {
-    /// An explicit operation choice overrides the job's default.
-    pub fn effective_engine(&self, operation: &Operation) -> Engine {
-        operation.engine.or(self.engine).unwrap_or_default()
-    }
-}
-
-/// Resolved job inputs for one operation's canonical preview.
+/// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
     pub job: &'a Job,
     pub operation: &'a Operation,
+    /// Resolved operation targets and setup-local feature geometry.
+    pub geometry: &'a Value,
     pub setup: &'a Setup,
     pub part: &'a Part,
     pub stock: &'a Stock,
@@ -44,7 +23,7 @@ pub struct NextPlanInput<'a> {
     pub stock_bounds: Bounds,
     /// Effective catalog rows after applying job-level restrictions.
     pub tools: &'a [Value],
-    /// The explicit tool override, if set.
+    /// The resolved tool, if selected during cutting resolution.
     pub tool: Option<&'a Value>,
     /// The feeds-and-speeds profile with applicable job overrides.
     pub machine: &'a MachineProfile,
@@ -81,7 +60,7 @@ impl fmt::Display for NextPlanError {
         match self {
             Self::OperationNotFound { operation } => write!(f, "Unknown operation {operation}"),
             Self::UnsupportedKind { kind } => {
-                write!(f, "Next is unavailable for operation kind {kind}")
+                write!(f, "no strategy available yet for {kind}")
             }
             Self::Input { operation, message } => write!(f, "{operation}: {message}"),
             Self::Strategy {
@@ -151,7 +130,7 @@ impl NextRegistry {
         self.planners.contains_key(kind)
     }
 
-    /// Plan one normalized operation with Next, irrespective of its saved engine choice.
+    /// Preview one operation with its registered strategy.
     pub fn plan_operation(
         &self,
         part: &Part,
@@ -177,40 +156,28 @@ impl NextRegistry {
             .machine_overrides
             .resolve(&job.machine)
             .map_err(|message| input_error(operation, message))?;
-        run(planner, part, job, operation, stock, &library, &machine)
+        let geometry = planned.plan["setups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|setup| setup["operations"].as_array().into_iter().flatten())
+            .find(|target| target["id"] == id)
+            .ok_or_else(|| {
+                input_error(operation, "The operation has no resolved setup geometry")
+            })?;
+        if let Some(reason) = geometry["refusal"].as_str() {
+            return Err(input_error(operation, reason));
+        }
+        run(
+            planner, part, job, operation, geometry, stock, &library, &machine,
+        )
     }
 
-    fn planner(&self, kind: &str) -> Result<&dyn NextPlanner, NextPlanError> {
+    pub(crate) fn planner(&self, kind: &str) -> Result<&dyn NextPlanner, NextPlanError> {
         self.planners
             .get(kind)
             .map(Box::as_ref)
             .ok_or_else(|| NextPlanError::UnsupportedKind { kind: kind.into() })
-    }
-
-    pub(crate) fn dispatch(
-        &self,
-        part: &Part,
-        job: &Job,
-        stock: Bounds,
-        library: &Value,
-        machine: &MachineProfile,
-    ) -> EnginePlans {
-        EnginePlans(
-            job.operations
-                .iter()
-                .filter(|operation| job.effective_engine(operation) == Engine::Next)
-                .filter_map(|operation| {
-                    let plan = match self.planner(&operation.kind) {
-                        Ok(planner) if operation.enabled => EnginePlan::Preview(run(
-                            planner, part, job, operation, stock, library, machine,
-                        )),
-                        Ok(_) => return None,
-                        Err(note) => EnginePlan::Fallback(note),
-                    };
-                    Some((operation.id.clone(), plan))
-                })
-                .collect(),
-        )
     }
 }
 
@@ -221,11 +188,12 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
     }
 }
 
-fn run(
+pub(crate) fn run(
     planner: &dyn NextPlanner,
     part: &Part,
     job: &Job,
     operation: &Operation,
+    geometry: &Value,
     stock_bounds: Bounds,
     library: &Value,
     machine: &MachineProfile,
@@ -239,14 +207,32 @@ fn run(
     let tool = operation
         .overrides
         .get("tool")
+        .or_else(|| {
+            operation
+                .calculated
+                .as_ref()
+                .and_then(|cut| cut.get("tool"))
+        })
         .and_then(Value::as_str)
-        .map(|id| {
-            tools.iter().find(|tool| tool["id"] == id).ok_or_else(|| {
-                input_error(
-                    operation,
-                    format!("Tool {id} is outside the effective catalog"),
-                )
-            })
+        .map(|id| -> Result<Value, NextPlanError> {
+            let mut tool = tools
+                .iter()
+                .find(|tool| tool["id"] == id)
+                .cloned()
+                .ok_or_else(|| {
+                    input_error(
+                        operation,
+                        format!("Tool {id} is outside the effective catalog"),
+                    )
+                })?;
+            if let Some(stickout) = operation
+                .calculated
+                .as_ref()
+                .and_then(|cut| cut.get("stickout_mm"))
+            {
+                tool["stickout"] = stickout.clone();
+            }
+            Ok(tool)
         })
         .transpose()?;
     let machine_definition = crate::catalogs::machine_profile(&job.machine)
@@ -254,12 +240,13 @@ fn run(
     let input = NextPlanInput {
         job,
         operation,
+        geometry,
         setup,
         part,
         stock: &job.stock,
         stock_bounds,
         tools,
-        tool,
+        tool: tool.as_ref(),
         machine,
         machine_definition,
     };
@@ -268,7 +255,7 @@ fn run(
     if path.op.0 != operation.id {
         return Err(input_error(
             operation,
-            format!("Next toolpath belongs to operation {}", path.op.0),
+            format!("Toolpath belongs to operation {}", path.op.0),
         ));
     }
     path.validate(&options)
@@ -277,65 +264,6 @@ fn run(
             diagnostics,
         })?;
     Ok(path)
-}
-
-enum EnginePlan {
-    Fallback(NextPlanError),
-    Preview(Result<Toolpath, NextPlanError>),
-}
-
-pub(crate) struct EnginePlans(BTreeMap<String, EnginePlan>);
-
-impl EnginePlans {
-    pub(crate) fn uses_next(&self, id: &str) -> bool {
-        matches!(self.0.get(id), Some(EnginePlan::Preview(_)))
-    }
-
-    pub(crate) fn exclude_from_camlib(&self, geometry: &mut Value) {
-        for operation in geometry["setups"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-            .flat_map(|setup| setup["operations"].as_array_mut().into_iter().flatten())
-        {
-            if operation["id"]
-                .as_str()
-                .is_some_and(|id| self.uses_next(id))
-            {
-                operation["enabled"] = json!(false);
-            }
-        }
-    }
-
-    pub(crate) fn publish(&self, operation: &mut Operation, outcome: &mut Value) {
-        match self.0.get(&operation.id) {
-            Some(EnginePlan::Fallback(note)) => {
-                let note = format!("{note}. Using camlib.");
-                if let Some(readouts) = operation.readouts.as_object_mut() {
-                    readouts.insert("engineNote".into(), json!(note));
-                }
-                outcome["engineNote"] = json!(note);
-            }
-            Some(EnginePlan::Preview(preview)) => {
-                outcome["engine"] = json!(Engine::Next);
-                operation.regions.clear();
-                match preview {
-                    Ok(toolpath) => {
-                        operation.tool_ids = vec![toolpath.tool.0.clone()];
-                        outcome["toolpath"] = json!(toolpath);
-                        outcome["status"] = json!("preview");
-                        outcome["reason"] =
-                            json!("Next preview requires lowering before simulation or posting");
-                    }
-                    Err(error) => {
-                        outcome["status"] = json!("refused");
-                        outcome["reason"] = json!(error.to_string());
-                    }
-                }
-            }
-            None => {}
-        }
-    }
 }
 
 #[cfg(test)]

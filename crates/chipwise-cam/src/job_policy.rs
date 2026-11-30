@@ -1,6 +1,6 @@
 //! Policy applied at the point where recognized geometry meets a selected tool.
 use crate::cutting;
-use chipwise_feeds::{MachineProfile, ReachPlan, ReachRequest, reach_plan};
+use chipwise_feeds::{ReachPlan, ReachRequest, reach_plan};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -59,7 +59,11 @@ impl ReachSelection {
     }
 }
 
-pub(crate) fn stickout_override(wanted: &Value, tool: &Value, cap: Option<f64>) -> Result<Option<f64>, String> {
+pub(crate) fn stickout_override(
+    wanted: &Value,
+    tool: &Value,
+    cap: Option<f64>,
+) -> Result<Option<f64>, String> {
     let Some(requested) = wanted.get("stickout_mm") else {
         return Ok(None);
     };
@@ -105,162 +109,4 @@ pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) ->
         _ => operation["floor_z_mm"].as_f64().unwrap_or(stock_top),
     };
     (stock_top - lowest).max(0.)
-}
-
-pub(crate) fn reaches(tool: &Value, depth: f64) -> bool {
-    number(tool, "stickout") + 1e-7 >= required_stickout(tool, depth)
-}
-
-pub(crate) fn required_stickout(tool: &Value, depth: f64) -> f64 {
-    depth + holder_clearance(tool, depth)
-}
-
-pub(crate) fn milling_floor(tool: &Value, stock_top: f64) -> Result<f64, String> {
-    let reach = crate::job::num(tool, "flute_length")?.min(crate::job::num(tool, "stickout")? - 1.);
-    // Keep native construction and the post clear of the flute shoulder.
-    Ok(stock_top - reach + 0.01)
-}
-
-pub(crate) fn floor_override(
-    wanted: &Value,
-    default: f64,
-    low: f64,
-    high: f64,
-) -> Result<f64, String> {
-    match wanted.get("floor_z_mm") {
-        None => Ok(default),
-        Some(value) => value
-            .as_f64()
-            .filter(|z| (low..high).contains(z))
-            .ok_or_else(|| format!("floor_z_mm must be at or above Z {low} and below Z {high}")),
-    }
-}
-
-pub(crate) fn limit(values: &mut Value, field: Option<&str>, message: &str, suggested: Value) {
-    values["issue"] = json!("limit");
-    values["field"] = json!(field);
-    values["fix"] = json!({"label":message});
-    values["suggested"] = suggested;
-}
-
-pub(crate) fn configured_values(
-    values: &mut Value,
-    operation: &mut Value,
-    material: &str,
-    coolant_setting: &Value,
-    offset: &Value,
-    have_job_offset: bool,
-) {
-    let coolant = &coolant_setting["value"];
-    values["material"] = json!(material);
-    values["coolant"] = coolant.clone();
-    if let Some(reason) = coolant_setting.get("reason") {
-        values["coolant_reason"] = reason.clone();
-    }
-    values["work_offset"] = offset.clone();
-    values["sources"]["material"] = json!("job");
-    values["sources"]["coolant"] = coolant_setting["source"].clone();
-    values["sources"]["tool"] = json!("auto");
-    values["sources"]["work_offset"] = json!(if have_job_offset { "job" } else { "auto" });
-    // Camlib's intent enums carry the relay states. The post maps the wet
-    // state used here for air to M7 or the configured digital output.
-    operation["coolant"] = if coolant == "air" {
-        json!("mist")
-    } else {
-        coolant.clone()
-    };
-}
-
-pub(crate) fn apply_preset(
-    operation: &mut Value,
-    values: &mut Value,
-    tool: &Value,
-    stock_top: f64,
-    no_dwell: bool,
-    full_depth: bool,
-) {
-    if operation["kind"] == "drilling" && no_dwell {
-        operation["canned_cycle"] = json!(true);
-        values["dwell"] = json!(0.);
-        values["sources"]["dwell"] = json!("job");
-    }
-    if operation["kind"] == "thread_mill" && full_depth {
-        operation["spring_passes"] = json!(0);
-        values["spring_passes"] = json!(0);
-        values["sources"]["spring_passes"] = json!("job");
-    }
-    if full_depth
-        && matches!(
-            operation["kind"].as_str(),
-            Some("contour" | "parallel" | "flat" | "waterline" | "scallop")
-        )
-    {
-        if operation["kind"] == "contour" {
-            let depth = stock_top - number(operation, "floor_z_mm");
-            let depth = depth.min(number(tool, "flute_length"));
-            operation["stepdown_mm"] = json!(depth);
-            values["stepdown_mm"] = json!(depth);
-            values["sources"]["stepdown_mm"] = json!("job");
-        }
-        for (key, value) in [
-            ("passes", json!(1)),
-            ("spring_passes", json!(0)),
-            ("finish_stepdown_mode", json!("full")),
-        ] {
-            values[key] = value;
-            values["sources"][key] = json!("job");
-        }
-        if operation["kind"] == "contour" {
-            values["finish_passes"] = json!(1);
-            values["sources"]["finish_passes"] = json!("job");
-        }
-    }
-}
-
-pub(crate) fn machine_limits(
-    operation: &Value,
-    values: &mut Value,
-    machine: &MachineProfile,
-) -> Result<(), String> {
-    for (key, field) in [
-        ("feed_mm_min", "feed"),
-        ("plunge_mm_min", "plunge"),
-        ("entry_feed_mm_min", "plunge"),
-        ("retract_feed_mm_min", "retractFeed"),
-    ] {
-        if number(operation, key) > machine.max_feed_mm_min {
-            let message = format!(
-                "{key} exceeds the machine's maximum of {} mm/min",
-                machine.max_feed_mm_min
-            );
-            let recommended = if values[key].is_null() {
-                json!(machine.max_feed_mm_min)
-            } else {
-                values[key].clone()
-            };
-            limit(
-                values,
-                Some(field),
-                "Reset the feed to its calculated value or increase the machine feed limit",
-                recommended,
-            );
-            return Err(message);
-        }
-    }
-    let rpm = number(operation, "spindle_rpm");
-    if rpm < machine.min_rpm || rpm > machine.max_rpm {
-        let message = format!(
-            "spindle RPM must be between {} and {}",
-            machine.min_rpm, machine.max_rpm
-        );
-        let recommended = values["spindle_rpm"].clone();
-        limit(
-            values,
-            Some("rpm"),
-            "Reset RPM to its calculated value or select a compatible spindle range",
-            recommended,
-        );
-        return Err(message);
-    }
-    Ok(())
 }
