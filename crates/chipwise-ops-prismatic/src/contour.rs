@@ -1,0 +1,761 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 camlib contributors
+// Adapts profile pass and lead behavior from camlib src/contour.rs and
+// src/contour/entry.rs at d05c0df8d74d. See chipwise-geom's LICENSE.camlib.md.
+
+//! Profile oriented boundaries on a chart using the caller's tool-axis policy.
+
+mod metric;
+#[cfg(test)]
+mod tests;
+
+use chipwise_camcore::{
+    link::{LeadSide, LeadStyle, LinkOptions},
+    pattern::{ContourPath, Pass, Pattern, PatternCtx, Tab},
+    pipeline::{PlanError, PlanErrorKind, Projection, Stage},
+};
+use chipwise_geom::{
+    Point2, Point3, Unit2,
+    plane2d::{
+        Contour2, OffsetOptions, OffsetSide, Plane2dError, Region2, Seg2, plan_tabs,
+        tab_positions_on_path,
+    },
+    tolerance::ToleranceStage,
+};
+
+pub use chipwise_geom::plane2d::{TabPlacement, TabShape};
+
+use metric::MetricFrame;
+
+// Bound the allocation before expanding a very small stepdown into passes.
+const MAX_PASSES: usize = 100_000;
+
+/// Direction of offset from the supplied boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// Toward the area enclosed by a loop, or left of an authored open chain.
+    Inside,
+    /// Away from the area enclosed by a loop, or right of an authored open chain.
+    Outside,
+    /// Trace the boundary with the cutter center.
+    On,
+}
+
+impl Side {
+    fn open_offset(self) -> OffsetSide {
+        if self == Self::Inside {
+            OffsetSide::Left
+        } else {
+            OffsetSide::Right
+        }
+    }
+}
+
+/// Ordered chart geometry. Periodic coordinates must already be unwrapped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Boundary {
+    /// Connected lines and arcs, with closure when the path encloses a region.
+    pub contour: Contour2,
+    /// Offset side for this boundary.
+    pub side: Side,
+}
+
+/// Cutter travel for a right-hand spindle rotation viewed from the spindle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// Keep retained material on the right. On-center paths follow the authored direction.
+    #[default]
+    Climb,
+    /// Keep retained material on the left. On-center paths reverse the authored direction.
+    Conventional,
+}
+
+/// Requested pass ordering, subject to the linker's precedence constraints.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Ordering {
+    /// Run through all levels on one boundary before starting the next.
+    #[default]
+    ByLoop,
+    /// Complete each level on every boundary before descending.
+    ByDepth,
+}
+
+/// Cutter-centre computation and requested controller compensation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Compensation {
+    /// The computed path includes the tool radius and requested stock allowance.
+    #[default]
+    Computer,
+    /// The same nominal path, intended for a wear-only controller register.
+    ///
+    /// The current chart pass and TCP post have no wear handoff. A caller must
+    /// reject controller output in this mode until the post can emit it.
+    Wear,
+}
+
+/// Additional radial passes at the final depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Finishing {
+    /// Number of finishing passes. The last leaves the programmed radial stock.
+    pub count: usize,
+    /// Radial increment in mm. Roughing reserves `count * stepover`.
+    pub stepover: f64,
+}
+
+/// Holding tab settings. Lengths in physical millimetres along the tool path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tabs {
+    /// Count or physical spacing, or explicit centers on the source boundary
+    /// as chart positions. Arc-length centers refer to the offset contour.
+    pub placement: TabPlacement,
+    /// Shape of the depth changes at either end.
+    pub shape: TabShape,
+    /// Desired retained material width.
+    pub width: f64,
+    /// Height above the final depth.
+    pub height: f64,
+    /// Minimum distance from a tab to a non-tangent joint.
+    pub corner_clearance: f64,
+    /// Also carry tabs on finishing and spring passes.
+    pub on_finishing: bool,
+}
+
+/// Checked lead candidate. Its size is in millimetres.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub enum Lead {
+    /// Use the profile endpoint directly.
+    #[default]
+    None,
+    /// A perpendicular line on the clear side.
+    Line(f64),
+    /// A tangent quarter-circle with a line fallback of the same size.
+    Arc(f64),
+}
+
+impl Lead {
+    fn styles(self) -> Vec<LeadStyle> {
+        match self {
+            Self::None => vec![LeadStyle::None],
+            Self::Line(length) => vec![LeadStyle::PerpendicularLine { length }, LeadStyle::None],
+            Self::Arc(radius) => vec![
+                LeadStyle::TangentArc {
+                    radius,
+                    vertical: false,
+                },
+                LeadStyle::PerpendicularLine { length: radius },
+                LeadStyle::None,
+            ],
+        }
+    }
+}
+
+/// Chart-space contour strategy. The operation supplies the chart, tool and axis policy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contour {
+    /// Boundaries in deterministic input order.
+    pub boundaries: Vec<Boundary>,
+    /// Starting chart depth toward the spindle.
+    pub top: f64,
+    /// Final chart depth, strictly below the top.
+    pub floor: f64,
+    /// Maximum axial increment in mm. Levels divide the total depth evenly.
+    pub stepdown: f64,
+    /// Radial material to retain in mm on compensated sides.
+    pub radial_stock: f64,
+    /// Spindle-relative cutting direction.
+    pub direction: Direction,
+    /// Additional radial passes at the floor.
+    pub finishing: Option<Finishing>,
+    /// Repeat the final tool-centre path at the floor.
+    pub spring_pass: bool,
+    /// Optional holding tabs on closed paths.
+    pub tabs: Option<Tabs>,
+    /// Ordering of boundaries and axial levels.
+    pub ordering: Ordering,
+    /// Requested controller compensation. Both modes calculate the nominal tool path.
+    pub compensation: Compensation,
+}
+
+/// Offset topology observed on one boundary at a planned level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OffsetNote {
+    /// Zero-based boundary index in the strategy input.
+    pub boundary: usize,
+    /// Signed chart depth.
+    pub depth: f64,
+    /// Number of surviving chains. Zero denotes a skipped, collapsed offset.
+    pub chains: usize,
+}
+
+/// Passes and offset diagnostics before contact and linking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreparedContour {
+    /// Passes in the requested order, with stable operation-local IDs.
+    pub passes: Vec<Pass>,
+    /// Offsets that collapsed or split.
+    pub notes: Vec<OffsetNote>,
+}
+
+impl Pattern for Contour {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(self.prepare(ctx)?.passes)
+    }
+}
+
+impl Contour {
+    /// Use the standard linker for checked leads and stock-aware connections.
+    ///
+    /// Direct axial approaches require a clear swept cutter. Callers may add
+    /// explicit fed entry strategies for a blank that surrounds the profile.
+    pub fn link_options(&self, lead_in: Lead, lead_out: Lead) -> LinkOptions {
+        LinkOptions {
+            lead_in: lead_in.styles(),
+            lead_out: lead_out.styles(),
+            lead_side: if self
+                .boundaries
+                .iter()
+                .any(|boundary| boundary.side == Side::On)
+            {
+                LeadSide::Auto
+            } else if self.direction == Direction::Climb {
+                LeadSide::Left
+            } else {
+                LeadSide::Right
+            },
+            entry: Vec::new(),
+            ..LinkOptions::default()
+        }
+    }
+
+    /// Generate passes and report skipped or split offsets.
+    pub fn prepare(&self, ctx: &PatternCtx<'_>) -> Result<PreparedContour, PlanError> {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let steps = self.validate(ctx)?;
+        let radius = ctx.cutter.profile().max_radius();
+        if !positive(radius) {
+            return Err(self.error(
+                ctx,
+                PlanErrorKind::InvalidInput,
+                "Supply a cutter with a positive, finite radius.",
+            ));
+        }
+        let mut passes = Vec::new();
+        let mut notes = Vec::new();
+        let fitting_share = ctx.tolerance.share(ToleranceStage::Fitting);
+        let tolerance = fitting_share / 8.0;
+        let options = OffsetOptions {
+            tolerance_mm: tolerance.clamp(1.0e-7, 0.01),
+        };
+
+        for (boundary_index, boundary) in self.boundaries.iter().enumerate() {
+            let at = |kind, message| boundary.error(ctx, self.floor, kind, message);
+            let start = boundary.contour.segments()[0].from();
+            let orientation = chart_orientation(ctx, start, self.floor)
+                .map_err(|message| at(PlanErrorKind::InvalidInput, message))?;
+            let mut previous = None;
+            for (level, step) in steps.iter().enumerate() {
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                let distance = if boundary.side == Side::On {
+                    0.0
+                } else {
+                    radius + self.radial_stock + step.finish_stock
+                };
+                let tabs = self.tabs.as_ref().filter(|tabs| {
+                    (!step.finishing || tabs.on_finishing) && step.depth < self.floor + tabs.height
+                });
+                let frame = if distance > 0.0 || tabs.is_some() {
+                    MetricFrame::for_level(ctx.chart, start, step.depth)
+                        .map_err(|message| at(PlanErrorKind::InvalidInput, message))?
+                } else {
+                    MetricFrame::IDENTITY
+                };
+                let cached = match &previous {
+                    Some((last_frame, last_distance, _)) => {
+                        *last_frame == frame && *last_distance == distance
+                    }
+                    None => false,
+                };
+                if !cached {
+                    let offset = boundary
+                        .offset(frame, distance, options, tolerance, fitting_share)
+                        .map_err(|error| boundary.geometry_error(ctx, step.depth, error))?;
+                    previous = Some((frame, distance, offset));
+                }
+                let Some((_, _, offset)) = &previous else {
+                    continue;
+                };
+                let rings = &offset.rings;
+                if rings.len() != 1 {
+                    notes.push(OffsetNote {
+                        boundary: boundary_index,
+                        depth: step.depth,
+                        chains: rings.len(),
+                    });
+                }
+                for ring in rings {
+                    let reverse = boundary.reverse(ring, self.direction, orientation);
+                    let ring = if reverse {
+                        ring.reversed()
+                    } else {
+                        ring.clone()
+                    };
+                    let part_tabs = tabs
+                        .map(|tabs| {
+                            let placement =
+                                if let TabPlacement::Positions(positions) = &tabs.placement {
+                                    let positions = positions
+                                        .iter()
+                                        .map(|&q| frame.physical(q))
+                                        .collect::<Vec<_>>();
+                                    TabPlacement::ArcLengths(tab_positions_on_path(
+                                        &offset.source,
+                                        &ring,
+                                        &positions,
+                                        tabs.width / 2.0,
+                                        distance + fitting_share,
+                                        tolerance,
+                                    )?)
+                                } else {
+                                    tabs.placement.clone()
+                                };
+                            tabs.for_ring(
+                                &ring, self.floor, step.depth, radius, tolerance, placement,
+                            )
+                        })
+                        .transpose()
+                        .map_err(|error| boundary.geometry_error(ctx, step.depth, error))?;
+                    let (contour, tabs) = part_tabs.unwrap_or((ring, Vec::new()));
+                    let pattern = ContourPath {
+                        contour,
+                        depth: step.depth,
+                        tabs,
+                    };
+                    let mut generated = pattern.generate(ctx).map_err(|error| {
+                        boundary.error(ctx, step.depth, error.kind, error.message)
+                    })?;
+                    for pass in &mut generated {
+                        if let Pass::Chart {
+                            path, projection, ..
+                        } = pass
+                        {
+                            *projection = Some(Projection::CheckOnly);
+                            frame
+                                .to_chart(path, tolerance)
+                                .map_err(|error| boundary.geometry_error(ctx, step.depth, error))?;
+                        }
+                    }
+                    if passes.len() + generated.len() > MAX_PASSES {
+                        return Err(at(
+                            PlanErrorKind::InvalidInput,
+                            "Contour exceeds the maximum number of passes.".into(),
+                        ));
+                    }
+                    passes.extend(generated.into_iter().map(|pass| (level, pass)));
+                }
+            }
+        }
+
+        if passes.is_empty() {
+            return Err(self.error(
+                ctx,
+                PlanErrorKind::RegionEmpty,
+                "Every contour offset collapsed. Choose a smaller cutter or less radial stock.",
+            ));
+        }
+        if self.ordering == Ordering::ByDepth {
+            // Stable sorting preserves the boundary and split-ring order at each level.
+            passes.sort_by_key(|(level, _)| *level);
+        }
+        let passes = passes
+            .into_iter()
+            .enumerate()
+            .map(|(id, (_, mut pass))| {
+                if let Pass::Chart { info, .. } = &mut pass {
+                    info.id = id as u32;
+                }
+                pass
+            })
+            .collect();
+        Ok(PreparedContour { passes, notes })
+    }
+
+    fn validate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Level>, PlanError> {
+        let invalid = |message| self.error(ctx, PlanErrorKind::InvalidInput, message);
+        if self.boundaries.is_empty() {
+            return Err(self.error(
+                ctx,
+                PlanErrorKind::RegionEmpty,
+                "Select at least one profile boundary.",
+            ));
+        }
+        let height = self.top - self.floor;
+        if !positive(height) || !positive(self.stepdown) || !nonnegative(self.radial_stock) {
+            return Err(invalid(
+                "Supply a top above the final depth, positive stepdown, and nonnegative radial stock.",
+            ));
+        }
+
+        let finishing = if let Some(finishing) = self.finishing {
+            if finishing.count == 0 || !positive(finishing.stepover) {
+                return Err(invalid(
+                    "Supply a positive number of finishing passes and a positive finishing stepover.",
+                ));
+            }
+            if self
+                .boundaries
+                .iter()
+                .any(|boundary| boundary.side == Side::On)
+            {
+                return Err(invalid(
+                    "Radial finishing passes require a compensated boundary side.",
+                ));
+            }
+            finishing
+        } else {
+            Finishing {
+                count: 0,
+                stepover: 0.0,
+            }
+        };
+        if self.radial_stock > 0.0
+            && self
+                .boundaries
+                .iter()
+                .any(|boundary| boundary.side == Side::On)
+        {
+            return Err(invalid(
+                "Radial stock requires a compensated boundary side.",
+            ));
+        }
+
+        if let Some(tabs) = &self.tabs {
+            let tab_top = self.floor + tabs.height;
+            if !positive(tabs.width)
+                || !(self.floor < tab_top && tab_top <= self.top)
+                || !nonnegative(tabs.corner_clearance)
+                || matches!(&tabs.placement, TabPlacement::Count(0))
+                || matches!(&tabs.placement, TabPlacement::Spacing(value) if !positive(*value))
+                || matches!(&tabs.shape, TabShape::Trapezoid { rise_per_mm } if !positive(*rise_per_mm))
+            {
+                return Err(invalid(
+                    "Supply positive tab sizes and placement, a tab top within the cut, and nonnegative corner clearance.",
+                ));
+            }
+            if let Some(boundary) = self
+                .boundaries
+                .iter()
+                .find(|boundary| !boundary.contour.is_closed())
+            {
+                return Err(boundary.error(
+                    ctx,
+                    self.floor,
+                    PlanErrorKind::InvalidInput,
+                    "Holding tabs require closed boundaries.".into(),
+                ));
+            }
+        }
+        let count = (height / self.stepdown).ceil().max(1.0);
+        let extra = finishing
+            .count
+            .saturating_add(usize::from(self.spring_pass));
+        if count as usize > MAX_PASSES
+            || (count as usize)
+                .saturating_add(extra)
+                .saturating_mul(self.boundaries.len())
+                > MAX_PASSES
+        {
+            return Err(invalid(
+                "Contour exceeds the maximum number of passes. Increase stepdown or reduce the finishing count.",
+            ));
+        }
+        let count = count as usize;
+        let rough_stock = finishing.stepover * finishing.count as f64;
+        if !(rough_stock + self.radial_stock).is_finite() {
+            return Err(invalid(
+                "Finishing stepover and count produce an unrepresentable radial offset.",
+            ));
+        }
+        let mut previous = self.top;
+        let mut levels = Vec::with_capacity(count + extra);
+        for index in 1..=count {
+            let depth = if index == count {
+                self.floor
+            } else {
+                self.top - height * (index as f64 / count as f64)
+            };
+            if !(self.floor <= depth && depth < previous) {
+                return Err(self.error(
+                    ctx,
+                    PlanErrorKind::ToleranceNotAchievable,
+                    "Stepdown levels are too close to distinguish at this chart depth.",
+                ));
+            }
+            levels.push(Level {
+                depth,
+                finish_stock: rough_stock,
+                finishing: false,
+            });
+            previous = depth;
+        }
+        levels.extend((0..finishing.count).rev().map(|remaining| Level {
+            depth: self.floor,
+            finish_stock: finishing.stepover * remaining as f64,
+            finishing: true,
+        }));
+        if self.spring_pass {
+            levels.push(Level {
+                depth: self.floor,
+                finish_stock: 0.0,
+                finishing: true,
+            });
+        }
+        Ok(levels)
+    }
+
+    fn error(&self, ctx: &PatternCtx<'_>, kind: PlanErrorKind, message: &str) -> PlanError {
+        let location = self
+            .boundaries
+            .first()
+            .and_then(|boundary| boundary.location(ctx, self.floor));
+        PlanError::new(ctx.op, Stage::Pattern, location, kind, message)
+    }
+}
+
+struct Level {
+    depth: f64,
+    finish_stock: f64,
+    finishing: bool,
+}
+
+struct Offset {
+    source: Contour2,
+    rings: Vec<Contour2>,
+}
+
+impl Boundary {
+    /// Start a closed boundary at the point nearest the given chart coordinate.
+    /// Offset passes use the nearest point on each resulting ring.
+    pub fn with_start_near(mut self, point: Point2, tolerance: f64) -> Result<Self, Plane2dError> {
+        if !self.contour.is_closed() || !point.is_finite() || !nonnegative(tolerance) {
+            return Err(Plane2dError::Topology(
+                "a profile start requires a closed contour, finite point, and nonnegative tolerance",
+            ));
+        }
+        self.contour = rotate_to_nearest(&self.contour, point, tolerance)?;
+        Ok(self)
+    }
+
+    fn location(&self, ctx: &PatternCtx<'_>, depth: f64) -> Option<Point3> {
+        let start = self.contour.segments().first()?.from();
+        ctx.chart.lift(start, depth).ok().map(|at| at.point)
+    }
+
+    fn error(
+        &self,
+        ctx: &PatternCtx<'_>,
+        depth: f64,
+        kind: PlanErrorKind,
+        message: String,
+    ) -> PlanError {
+        PlanError::new(
+            ctx.op,
+            Stage::Pattern,
+            self.location(ctx, depth),
+            kind,
+            message,
+        )
+    }
+
+    fn geometry_error(&self, ctx: &PatternCtx<'_>, depth: f64, error: Plane2dError) -> PlanError {
+        let kind = match error {
+            Plane2dError::Resolution(_) => PlanErrorKind::ToleranceNotAchievable,
+            _ => PlanErrorKind::InvalidInput,
+        };
+        self.error(ctx, depth, kind, error.to_string())
+    }
+
+    fn offset(
+        &self,
+        frame: MetricFrame,
+        distance: f64,
+        options: OffsetOptions,
+        tolerance: f64,
+        fitting_share: f64,
+    ) -> Result<Offset, Plane2dError> {
+        let (source, source_error) = frame.to_physical(&self.contour, tolerance)?;
+        let (rings, offset_error) = if distance == 0.0 {
+            (vec![source.clone()], 0.0)
+        } else if source.is_closed() {
+            let delta = if self.side == Side::Inside {
+                -distance
+            } else {
+                distance
+            };
+            let start = source.segments()[0].from();
+            let before_region = source.approximation().total_error_mm();
+            let region = Region2::from_contours(vec![source.clone()], tolerance)?;
+            let offset = region.offset(delta, options)?;
+            let error = (offset.approximation.total_error_mm() - before_region).max(0.0);
+            let rings = offset
+                .region
+                .components()
+                .iter()
+                .flat_map(|component| std::iter::once(&component.outer).chain(&component.holes))
+                .map(|ring| rotate_to_nearest(ring, start, tolerance))
+                .collect::<Result<Vec<_>, _>>()?;
+            (rings, error)
+        } else {
+            let rings =
+                source.offset_open_with_options(distance, self.side.open_offset(), options)?;
+            let error = rings
+                .iter()
+                .map(|ring| ring.approximation().total_error_mm())
+                .fold(0.0_f64, f64::max);
+            (rings, error)
+        };
+        if source_error + offset_error > fitting_share - tolerance {
+            return Err(Plane2dError::Resolution(
+                "profile offset exceeds the geometry tolerance share",
+            ));
+        }
+        Ok(Offset { source, rings })
+    }
+
+    fn reverse(&self, ring: &Contour2, direction: Direction, positive_chart: bool) -> bool {
+        let climb = direction == Direction::Climb;
+        if self.side == Side::On {
+            return !climb;
+        }
+        if ring.is_closed() {
+            // The offset region winds its outer edges counterclockwise and
+            // its holes clockwise. Material is on the same side of every
+            // directed ring for a given offset sign.
+            ((self.side == Side::Outside) == climb) == positive_chart
+        } else {
+            // In the authored direction, retained material is opposite the open offset.
+            let material_on_right = (self.side == Side::Inside) == positive_chart;
+            material_on_right != climb
+        }
+    }
+}
+
+impl Tabs {
+    fn for_ring(
+        &self,
+        ring: &Contour2,
+        floor: f64,
+        depth: f64,
+        radius: f64,
+        tolerance: f64,
+        placement: TabPlacement,
+    ) -> Result<(Contour2, Vec<Tab>), Plane2dError> {
+        let shape = match self.shape {
+            // ChartPath requires a positive horizontal span for a depth change.
+            // A steep ramp keeps each rectangular edge within the fitting share.
+            TabShape::Rectangle => TabShape::Trapezoid {
+                rise_per_mm: self.height / tolerance,
+            },
+            shape => shape,
+        };
+        let plan = plan_tabs(
+            ring,
+            &chipwise_geom::plane2d::TabOptions {
+                width_mm: self.width,
+                height_mm: self.height,
+                tool_radius_mm: radius,
+                corner_clearance_mm: self.corner_clearance,
+                seam_clearance_mm: tolerance,
+                placement,
+                shape,
+            },
+            tolerance,
+        )?;
+        let TabShape::Trapezoid { rise_per_mm } = shape else {
+            return Err(Plane2dError::Topology("unsupported holding tab shape"));
+        };
+        let height = floor + self.height - depth;
+        let tabs = plan
+            .intervals()
+            .iter()
+            .map(|interval| Tab {
+                at: interval.start_mm.midpoint(interval.end_mm),
+                length: interval.end_mm - interval.start_mm,
+                height,
+                ramp: height / rise_per_mm,
+            })
+            .collect();
+        Ok((plan.contour().clone(), tabs))
+    }
+}
+
+fn rotate_to_nearest(
+    ring: &Contour2,
+    start: Point2,
+    tolerance: f64,
+) -> Result<Contour2, Plane2dError> {
+    let mut along = 0.0;
+    let mut nearest = (f64::INFINITY, 0.0);
+    for &segment in ring.segments() {
+        let point = segment.closest_point(start);
+        let distance = point.distance_squared(start);
+        if distance < nearest.0 {
+            let span = match segment {
+                _ if point == segment.from() => 0.0,
+                _ if point == segment.to() => segment.length(),
+                Seg2::Line { from, .. } => from.distance(point),
+                Seg2::Arc {
+                    from, center, ccw, ..
+                } => Seg2::Arc {
+                    from,
+                    to: point,
+                    center,
+                    ccw,
+                }
+                .length(),
+            };
+            let length = segment.length();
+            let span = if span <= tolerance {
+                0.0
+            } else if length - span <= tolerance {
+                length
+            } else {
+                span
+            };
+            nearest = (distance, along + span);
+        }
+        along += segment.length();
+    }
+    let seam = nearest.1;
+    if seam <= tolerance || along - seam <= tolerance {
+        return Ok(ring.clone());
+    }
+    let pieces = ring.split_at(&[seam], tolerance)?;
+    let segments = pieces
+        .iter()
+        .rev()
+        .flat_map(|piece| piece.segments().iter().copied())
+        .collect();
+    Contour2::new(segments, true, tolerance)
+}
+
+fn chart_orientation(ctx: &PatternCtx<'_>, q: Point2, depth: f64) -> Result<bool, String> {
+    let value = (|| {
+        let u = ctx.chart.lift_tangent(q, depth, Unit2::X)?;
+        let v = ctx.chart.lift_tangent(q, depth, Unit2::Y)?;
+        let normal = ctx.chart.nominal_axis(q, depth)?;
+        Ok::<_, chipwise_geom::GeomError>(u.get().cross(v.get()).dot(normal.get()))
+    })()
+    .map_err(|error| error.to_string())?;
+    if !value.is_finite() || value.abs() < f64::EPSILON {
+        return Err("The profile chart has no oriented tangent plane at the boundary.".into());
+    }
+    Ok(value > 0.0)
+}
+
+fn positive(value: f64) -> bool {
+    value.is_finite() && value > 0.0
+}
+
+fn nonnegative(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
+}

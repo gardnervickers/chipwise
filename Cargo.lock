@@ -462,6 +462,14 @@ version = "0.1.0"
 dependencies = [
  "chipwise-camcheck",
  "chipwise-camcore",
+ "chipwise-contact",
+ "chipwise-geom",
+ "chipwise-kinematics",
+ "chipwise-sim",
+ "chipwise-stockview",
+ "chipwise-toolpath",
+ "chipwise-tools",
+ "rayon",
 ]
 
 [[package]]
