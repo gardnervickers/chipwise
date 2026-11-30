@@ -2,7 +2,7 @@
 
 use std::sync::atomic::AtomicUsize;
 
-use chipwise_contact::{ClearanceChecker, DistanceSource, SweepOptions, ToolPose};
+use chipwise_contact::{ClearanceChecker, SweepOptions, ToolPose};
 use chipwise_geom::{Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Move, MoveKind, Span, Toolpath};
 
@@ -16,7 +16,7 @@ use super::{
     check::{CURVE_EPS, Checks, LineCertificates, LinkAvoids, Motion, SupportCache},
     clearance::assembly_radius,
     contact_error,
-    stock::{StockScenes, corners},
+    stock::{LocalStock, corners},
 };
 
 impl StandardLinker<'_> {
@@ -110,7 +110,7 @@ impl StandardLinker<'_> {
         let stock = self.stock.or(env.stock).ok_or_else(|| {
             invalid("Supply the incoming stock to certify the hole cycle's rapid planes.")
         })?;
-        let source = stock.distance_source().map_err(|error| {
+        let stock_bounds = stock.clearance_bounds().map_err(|error| {
             PlanError::new(
                 &job.op,
                 Stage::Linking,
@@ -119,9 +119,7 @@ impl StandardLinker<'_> {
                 format!("Could not query incoming stock for hole cycles. {error}"),
             )
         })?;
-        let stock_bounds = source.bounds();
         let support = stock_bounds.map(corners);
-        let stock = StockScenes::new(&source).map_err(|e| contact_error(job, location, e))?;
         let avoids = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
         let avoid_scenes = avoids
             .as_ref()
@@ -150,7 +148,8 @@ impl StandardLinker<'_> {
             fixed: &fixed,
             avoid: avoid_scenes.as_ref().map(LinkAvoids::new),
             stock_bounds,
-            stock: Some(&stock),
+            stock: None,
+            local_stock: Some(LocalStock::new(stock)),
             count: &AtomicUsize::new(0),
             radius: assembly_radius(env.assembly),
         };
@@ -160,7 +159,7 @@ impl StandardLinker<'_> {
             env.cancellation.check(&job.op, Stage::Linking)?;
             let from = pair[0].1.top;
             let to = pair[1].1.top;
-            near.push(checks.exterior_transfer(&rapid_route(&checks, from, to, from, axis)?)?);
+            near.push(checks.try_exterior_transfer(&rapid_route(&checks, from, to, from, axis)?)?);
         }
         let mut spans = Vec::new();
         let mut from = initial;

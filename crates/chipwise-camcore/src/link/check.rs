@@ -7,8 +7,8 @@ use std::{
 };
 
 use chipwise_contact::{
-    ClearanceChecker, LinearMove, PolylineMove, PoseCurve, SweepOptions, SweepStatus, ToolPose,
-    swept_clearance, swept_gouge,
+    ClearanceChecker, DistanceSource, LinearMove, PolylineMove, PoseCurve, SweepOptions,
+    SweepStatus, ToolPose, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
@@ -23,11 +23,12 @@ use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
     LinkOptions,
-    stock::{StockScenes, corners},
+    stock::{LocalStock, StockScenes, corners},
 };
 
 pub(super) const ANGULAR_EPS: f64 = 1.0e-12;
 pub(super) const CURVE_EPS: f64 = 1.0e-8;
+const MAX_AXIAL_BAND_SPLITS: u8 = 4;
 
 #[derive(Clone, Copy)]
 pub(super) struct Motion {
@@ -149,6 +150,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) avoid: Option<LinkAvoids<'a>>,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
+    pub(super) local_stock: Option<LocalStock<'a>>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
 }
@@ -253,7 +255,9 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(true);
         }
         let path = motion.path();
-        let clear = if self.exterior_scene(motion) {
+        let clear = if self.local_stock.is_some() && self.fixed_bands_disjoint(motion)
+            || self.exterior_scene(motion)
+        {
             match &self.avoid {
                 Some(avoid) => self.avoid_blocked_at(avoid, &path)?.is_none(),
                 None => true,
@@ -303,6 +307,17 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(true)
     }
 
+    pub(super) fn try_exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
+        for &motion in motions {
+            if !self.stock_enclosure_clear(motion, false, self.options.stock_margin)
+                || !self.line_clear(motion)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn stock_top(&self, pose: ToolPose) -> f64 {
         self.support_cache.height(self.stock_support, pose)
     }
@@ -318,7 +333,14 @@ impl<'a> Checks<'a, '_, '_> {
             return true;
         };
         let a = axis.get();
-        let cross = (Vec3::ONE - a * a).max(Vec3::ZERO).sqrt();
+        let axial = self.local_stock.is_some()
+            && [Vec3::X, Vec3::Y, Vec3::Z].contains(&a.abs())
+            && tip_bounds.extent() * (Vec3::ONE - a.abs()) == Vec3::ZERO;
+        let cross = if self.local_stock.is_some() {
+            Vec3::new(a.y.hypot(a.z), a.x.hypot(a.z), a.x.hypot(a.y))
+        } else {
+            (Vec3::ONE - a * a).max(Vec3::ZERO).sqrt()
+        };
         self.bands
             .iter()
             .filter(|band| !only_noncutting || band.role == SegmentRole::NonCutting)
@@ -331,7 +353,81 @@ impl<'a> Checks<'a, '_, '_> {
                     max: tip_bounds.max + lo.max(hi) + radial,
                 };
                 !solid.intersects(&stock)
+                    || self.local_stock.as_ref().is_some_and(|local| {
+                        local.excludes(solid)
+                            || axial
+                                && self.axial_band_clear(
+                                    local,
+                                    tip_bounds,
+                                    a,
+                                    *band,
+                                    margin,
+                                    MAX_AXIAL_BAND_SPLITS,
+                                )
+                    })
             })
+    }
+
+    fn axial_band_clear(
+        &self,
+        stock: &LocalStock<'_>,
+        tip: Aabb3,
+        axis: Vec3,
+        band: BoundingCylinder,
+        margin: f64,
+        splits: u8,
+    ) -> bool {
+        let lo = axis * band.z_low;
+        let hi = axis * band.z_high;
+        let extension = axis.abs() * margin;
+        if stock.excludes_axial_cylinder(
+            tip.min + lo.min(hi) - extension,
+            tip.max + lo.max(hi) + extension,
+            band.r_max + margin,
+        ) {
+            return true;
+        }
+        // A bounding cylinder for the entire drill point includes air on
+        // either side of its taper. Clip the profile to smaller axial bands
+        // to certify the approach into a narrow, previously cut spot.
+        let mid = band.z_low.midpoint(band.z_high);
+        splits > 0
+            && band.z_low < mid
+            && mid < band.z_high
+            && [(band.z_low, mid), (mid, band.z_high)]
+                .into_iter()
+                .all(|(low, high)| {
+                    self.env
+                        .assembly
+                        .profile()
+                        .bounding_cylinder(low, high)
+                        .is_some_and(|piece| {
+                            self.axial_band_clear(stock, tip, axis, piece, margin, splits - 1)
+                        })
+                })
+    }
+
+    fn fixed_bands_disjoint(&self, motion: Motion) -> bool {
+        let tip = motion.curve.bounds();
+        let a = motion.axis.get();
+        let cross = Vec3::new(a.y.hypot(a.z), a.x.hypot(a.z), a.x.hypot(a.y));
+        self.env.scene.obstacles().all(|obstacle| {
+            obstacle.source.bounds().is_none_or(|bounds| {
+                let bounds =
+                    bounds.expanded(obstacle.required_clearance + obstacle.allowance.max(0.0));
+                !bounds.is_empty()
+                    && self.bands.iter().all(|band| {
+                        let lo = a * band.z_low;
+                        let hi = a * band.z_high;
+                        let radial = cross * band.r_max;
+                        let swept = Aabb3 {
+                            min: tip.min + lo.min(hi) - radial,
+                            max: tip.max + lo.max(hi) + radial,
+                        };
+                        !swept.is_empty() && !swept.expanded(CURVE_EPS).intersects(&bounds)
+                    })
+            })
+        })
     }
 
     fn above_stock(&self, motion: Motion, margin: f64, only_noncutting: bool) -> bool {
@@ -362,9 +458,7 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
-        if self.above_stock(motion, margin, cutting)
-            || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, cutting)
-        {
+        if self.stock_enclosure_clear(motion, cutting, margin) {
             return Ok(true);
         }
         if !cutting
@@ -380,6 +474,11 @@ impl<'a> Checks<'a, '_, '_> {
         self.stock_sweep(&motion.path(), cutting, margin)
     }
 
+    fn stock_enclosure_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
+        self.above_stock(motion, margin, cutting)
+            || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, cutting)
+    }
+
     fn stock_sweep(
         &self,
         path: &dyn PoseCurve,
@@ -393,7 +492,8 @@ impl<'a> Checks<'a, '_, '_> {
             super::TestFault::IgnoreStockMargin => 0.0,
             _ => margin,
         };
-        let Some(stock) = self.stock else {
+        let fallback = self.fallback_stock(path.pose(0.0).tip)?;
+        let Some(stock) = self.stock.or(fallback) else {
             return Ok(false);
         };
         let scene = if cutting {
@@ -415,6 +515,21 @@ impl<'a> Checks<'a, '_, '_> {
         .map_err(|err| self.contact(path.pose(0.0).tip, err))?;
         stats::sweep_evaluations(result.evaluations);
         Ok(matches!(result.status, SweepStatus::Clear))
+    }
+
+    fn fallback_stock(&self, at: Point3) -> Result<Option<&StockScenes<'_>>, PlanError> {
+        self.local_stock
+            .as_ref()
+            .map(|local| {
+                local.fallback().map_err(|error| {
+                    self.error(
+                        at,
+                        PlanErrorKind::CollisionUnresolved,
+                        &format!("Could not certify incoming stock clearance. {error}"),
+                    )
+                })
+            })
+            .transpose()
     }
 
     pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
@@ -536,11 +651,14 @@ impl<'a> Checks<'a, '_, '_> {
             // The terminal pose can already clear the actual stock even
             // when its enclosure overlaps the cutter. A positive swept gap
             // is enough for an exit that starts next to a cut surface.
-            if self
-                .stock
-                .is_some_and(|stock| !stock.source.contains(from.tip))
-                && self.stock_clear(motion, false, CURVE_EPS)?
-            {
+            let clear_rapid = if self.local_stock.is_some() {
+                self.stock_enclosure_clear(motion, false, CURVE_EPS)
+            } else {
+                self.stock
+                    .is_some_and(|stock| !stock.source.contains(from.tip))
+                    && self.stock_clear(motion, false, CURVE_EPS)?
+            };
+            if clear_rapid {
                 return Ok(Some(vec![motion]));
             }
             let rise = (stock_top + margin + 4.0 * CURVE_EPS).max(0.0);
@@ -744,7 +862,8 @@ impl<'a> Checks<'a, '_, '_> {
         }) {
             return Ok(true);
         }
-        let Some(stock) = self.stock else {
+        let fallback = self.fallback_stock(pose.tip)?;
+        let Some(stock) = self.stock.or(fallback) else {
             return Ok(false);
         };
         self.count.fetch_add(1, Ordering::Relaxed);

@@ -123,7 +123,7 @@ pub fn resolve_with_options(
     env: &PlanEnv<'_>,
     options: &PlanOptions,
 ) -> Result<ResolvedOperation, PlanError> {
-    resolve_inner(job, env, options, None)
+    resolve_inner(job, env, options, false, None)
 }
 
 /// Resolve an operation and collect stage times and deterministic work counts.
@@ -133,14 +133,15 @@ pub fn resolve_with_stats(
     options: &PlanOptions,
 ) -> Result<(ResolvedOperation, PlanStats), PlanError> {
     let mut stats = PlanStats::default();
-    let resolved = resolve_inner(job, env, options, Some(&mut stats))?;
+    let resolved = resolve_inner(job, env, options, false, Some(&mut stats))?;
     Ok((resolved, stats))
 }
 
-fn resolve_inner(
+pub(super) fn resolve_inner(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     options: &PlanOptions,
+    local_stock: bool,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<ResolvedOperation, PlanError> {
     let error =
@@ -171,7 +172,7 @@ fn resolve_inner(
             "Supply a finite positive clearance margin.",
         ));
     }
-    let stock_bounds = env.stock_bounds(&job.op, Stage::Clearance)?;
+    let stock_bounds = env.stock_bounds_with(&job.op, Stage::Clearance, local_stock)?;
     if env.bound_vertices(stock_bounds).any(|p| !p.is_finite()) {
         return Err(error(
             Stage::Clearance,
