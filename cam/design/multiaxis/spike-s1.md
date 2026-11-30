@@ -2,6 +2,30 @@
 
 ## Recommendation (decides WP-27)
 
+Reviewed 2026-11-30 against the brief, the committed results and a cloud rerun of the test suite. The mold timing table and crest figures below were checked against the JSON (for example `work-bridged-mesh` 0.7416 and `work-bridged-h2` 0.7404).
+
+**WP-27 builds its scallop field with fast marching directly on the triangle mesh, after a mandatory refinement step that subdivides the working mesh to about one stepover per edge.** Neither the heat method nor the narrow-band grid is ported. `faer` stays out of the production crates.
+
+Why:
+
+- **Refinement matters more than the solver.** On the raw mold tessellation, a 211.5 mm² floor face (27% of the region) is built from 34 triangles whose vertices all sit on the region boundary, so every solver returns zero over the whole face. Subdividing the original facets without moving the surface (46,659 to 165,174 triangles) removes that gap for every solver. This becomes a T1 `chipwise-geom` operation. Isotropic remeshing that changes geometry stays T2.
+- **Mesh marching ties on cusp and wins on cost.** On the stitched, refined mold, mesh marching, the intrinsic-Delaunay heat method (H2) and second-order narrow-band marching all put about 74% of the fitting area within ±20% of the requested crest, with residual p95 about 9.4 µm. Mesh marching computes both field passes in 0.19 s against 0.87 s for H2, and needs no sparse solver.
+- **The narrow band fails silently.** It jumps across a 1 mm fin (22.8 mm p95 distance error) and drifts across sharp creases. Surface connectivity, which mesh marching uses, cannot leak like that.
+- **Generality.** The same field works on the rotary lobe (closed tube, no seam) and with a tilted bull nose, provided the tool enters through the swept cutter envelope: about 96 to 99% crest compliance on the tilted ramp, against 0 to 3% when the effective radius comes from a normal section. A weighted metric (isotropic, two passes) lifts the ramp from 86.8% to 97.9% within ±20%, against 61.3% for a parallel raster. An anisotropic metric was analysed, not built.
+
+How firm: moderate. H2 is clearly more accurate on a well-shaped sphere (0.0007 against 0.0202 mm distance error at 4x refinement), so it stays a comparator in the spike. If contour jitter on smooth curved surfaces becomes the limiting gate, revisit it.
+
+Gates and open items that WP-27 inherits:
+
+1. **Redefine the ±20% gate.** Pointwise cusp is the wrong measure: ideal passes put only about 10.6% of the area inside the band. Measure inter-pass crests, coverage and penetration instead (plan 6.2's scallop oracle needs this rewording).
+2. **Selective refinement.** Blanket subdivision explodes on strip meshes (198 to 493,632 triangles). Refine only where an edge exceeds the stepover.
+3. **Seams.** 39 partial seam matches on the mold remain unresolved by geometry alone. Seam stitching is a tolerance-checked T1 import step that uses CAD face provenance.
+4. **Pre-solve checks.** Seed reachability per component, non-manifold edges, and coverage after extraction, as in the failure catalogue below. Most failures were silent.
+5. **Fallback.** Slope-corrected constant stepover on a valid chart when field or extraction checks fail.
+6. **Timing.** The field and guide stages fit well inside the 20 s mold gate, but contact, clearance and linking were not included and still need an integrated timed run.
+
+The rest of this document is the spike's method, measurements and analysis as written during the run. Codex's own five-point summary follows.
+
 1. Make a stepover-resolved working mesh mandatory in T1. Preserve the tessellated surface with conforming subdivision and budget any seam snap separately.
 2. Start WP-27 with direct triangle fast marching and bounded obtuse unfolding for its cost, connectivity and accuracy on the oblique controls.
 3. Keep H2 as a comparator. It gives materially lower truth-based contour error on the sphere. Keep `faer` in the spike.
