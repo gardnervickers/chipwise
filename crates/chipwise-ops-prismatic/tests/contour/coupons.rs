@@ -130,6 +130,51 @@ pub fn circular_boss() -> (Case, Contour) {
     (case, profile(outline, Side::Outside, 0.0, floor, 0.35))
 }
 
+pub fn roughing_boss(radial_stock: f64) -> (Case, Contour) {
+    let radius = 5.0;
+    let floor = -4.0;
+    let tool_radius = 2.0;
+    let outline = circle(radius);
+    let mut case = Case::from_mesh(
+        "contour/stock-roughing",
+        "Circular boss inside a cylindrical blank",
+        boss_mesh(&outline, floor),
+        StockShape::Cylinder {
+            start: [0.0, 0.0, floor],
+            end: [0.0, 0.0, 0.0],
+            radius: radius + radial_stock,
+        },
+    );
+    case.face_sets.insert("wall".into(), [CONVEX].into());
+    let mut cutter = tool(ToolKind::FlatEndmill, tool_radius);
+    cutter.definition.geometry.flute_length = Some(6.0);
+    cutter.definition.stickout = Some(8.0);
+    case.tools.push(cutter);
+    case.expectations.push(Expected::surface(
+        "wall-round",
+        "wall",
+        Point3::new(radius, 0.0, -2.0),
+        Unit3::X,
+        0.0,
+        Threshold::with_spacing(case.tolerance_mm, 2.0),
+    ));
+    case.expectations.push(thickness(
+        "floor-through-cut",
+        Point3::new(radius + tool_radius, 0.0, floor),
+        Unit3::Z,
+        0.0,
+    ));
+    if radial_stock > tool_radius * 2.0 {
+        case.expectations.push(thickness(
+            "cleared-outer-collar",
+            Point3::new(radius + radial_stock - 0.5, 0.0, floor),
+            Unit3::Z,
+            0.0,
+        ));
+    }
+    (case, profile(outline, Side::Outside, 0.0, floor, 4.0))
+}
+
 pub fn inside_pocket() -> (Case, Contour) {
     let outline = circle(POCKET_RADIUS);
     let floor = -0.60;

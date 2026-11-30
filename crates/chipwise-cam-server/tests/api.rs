@@ -1064,6 +1064,9 @@ async fn unavailable_and_invalid_target_adds_leave_the_revision_intact() {
         "profileStart",
         "breakthrough",
         "stickout",
+        "roughingStepdown",
+        "roughingStepover",
+        "roughingFeed",
     ] {
         assert!(fields.iter().any(|field| field == key), "{key}: {fields:?}");
     }

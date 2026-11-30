@@ -138,6 +138,13 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
     } else {
         &samples[samples.len() - 1]
     };
+    if pass.info.prepared_entry {
+        return vec![Lead {
+            outer: at(sample),
+            motion: None,
+            selection: LeadSelection::None,
+        }];
+    }
     let styles = if incoming {
         &checks.options.lead_in
     } else {

@@ -310,6 +310,9 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
+                "roughing_stepdown_mm",
+                "roughing_stepover_mm",
+                "roughing_feed_mm_min",
                 "floor_z_mm",
                 "radial_allowance_mm",
                 "bottom_allowance_mm",
@@ -671,7 +674,7 @@ fn plan_inner(
             let operation = &job.operations[operation_index];
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let mut planning = None;
-            let path = match registry.planner(&operation.kind) {
+            let planned = match registry.planner(&operation.kind) {
                 Err(error) => {
                     if operation.enabled {
                         outcome["status"] = json!("unavailable");
@@ -712,7 +715,7 @@ fn plan_inner(
                         Ok(result) => {
                             outcome["status"] = json!("planned");
                             allowances.insert(id.clone(), result.allowance);
-                            Some(result.path)
+                            Some(result)
                         }
                         Err(error) => {
                             outcome["status"] = json!("refused");
@@ -723,7 +726,18 @@ fn plan_inner(
                 }
             };
             let operation = &mut job.operations[operation_index];
-            if let Some(path) = path {
+            if let Some(planned) = planned {
+                let path = planned.path;
+                if let Some(execution) = planned.execution {
+                    if let Value::Object(readouts) = execution.readouts {
+                        for (key, value) in readouts {
+                            operation.readouts[key] = value;
+                        }
+                    }
+                    if !execution.notes.is_empty() {
+                        operation.readouts["operationNotes"] = json!(execution.notes);
+                    }
+                }
                 operation.tool_ids.push(path.tool.0.clone());
                 if path.cutting_length() > 0. {
                     cutting_operations.insert(id.clone());

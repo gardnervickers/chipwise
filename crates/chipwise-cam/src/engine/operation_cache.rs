@@ -184,11 +184,9 @@ impl OperationCache {
             .filter(|_| inputs.persist_paths)
             .zip(key);
         let persisted = store.and_then(|(store, key)| {
-            let (path, allowance) = store.load(key)?;
-            let cached =
-                CachedOperation::new(PlannedOperation { path, allowance }, &inputs, operation)
-                    .ok()?;
-            (allowance.is_finite() && cached.sweep.validates(&cached.planned.path))
+            let planned = store.load(key)?;
+            let cached = CachedOperation::new(planned, &inputs, operation).ok()?;
+            (cached.planned.allowance.is_finite() && cached.sweep.validates(&cached.planned.path))
                 .then_some(cached)
         });
         let (result, activity) = if let Some(cached) = persisted {
@@ -199,13 +197,13 @@ impl OperationCache {
                 .and_then(|planned| CachedOperation::new(planned, &inputs, operation));
             let activity = OperationPlanning::planned(start.elapsed());
             if let (Some((store, key)), Ok(cached)) = (store, &result) {
-                store.store(key, &cached.planned.path, cached.planned.allowance);
+                store.store(key, &cached.planned);
             }
             (result, activity)
         };
         if let Some(key) = key {
             let payload_bytes = match &result {
-                Ok(cached) => serde_json::to_vec(&cached.planned.path)
+                Ok(cached) => serde_json::to_vec(&cached.planned)
                     .ok()
                     .map(|bytes| bytes.len() * 2),
                 Err(error) => Some(error.to_string().len()),
@@ -239,7 +237,7 @@ impl CachedOperation {
         operation: &Operation,
     ) -> Result<Self, NextPlanError> {
         let sweep = Arc::new(prepare_sweep(inputs, operation, &planned.path)?);
-        let fingerprint = digest((&planned.path, planned.allowance));
+        let fingerprint = digest(&planned);
         Ok(Self {
             planned,
             fingerprint,
@@ -248,8 +246,7 @@ impl CachedOperation {
     }
 
     fn valid(&self) -> bool {
-        self.fingerprint.is_some()
-            && digest((&self.planned.path, self.planned.allowance)) == self.fingerprint
+        self.fingerprint.is_some() && digest(&self.planned) == self.fingerprint
     }
 }
 

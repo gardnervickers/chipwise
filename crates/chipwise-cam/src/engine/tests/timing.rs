@@ -164,6 +164,7 @@ impl NextPlanner for TimedFinishing {
             Ok(PlannedOperation {
                 path,
                 allowance: op.allowance,
+                execution: None,
             })
         })
     }

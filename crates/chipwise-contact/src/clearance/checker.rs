@@ -4,7 +4,7 @@ use chipwise_geom::{Point3, Unit3};
 use super::{
     pose_query::{Certificate, PoseReport, Query, evaluate, query},
     scene::ClearanceScene,
-    solid::{Prepared, prepare_assembly},
+    solid::{MAX_COORDINATE, Prepared, prepare_assembly, radial_scale},
     support::{ContactError, ToolPose},
     sweep::{
         PoseCurve, SweepOptions, SweepStatus, interval_legacy_range, interval_lower, radius, sweep,
@@ -75,6 +75,68 @@ impl<'scene> ClearanceChecker<'scene> {
             Query::All,
         )
         .map(|evaluated| evaluated.report())
+    }
+
+    /// Certify clearance from the bounds of an entire fixed-axis motion.
+    /// Inconclusive bounds leave the regular swept checks to the caller.
+    pub fn sweep_bounds_clear(&self, curve: &dyn PoseCurve, gouge_tolerance: f64) -> bool {
+        let Some((tip, axis)) = curve.fixed_axis_bounds() else {
+            return false;
+        };
+        if !tip.min.is_finite()
+            || !tip.max.is_finite()
+            || tip.min.cmpgt(tip.max).any()
+            || tip.min.abs().max(tip.max.abs()).max_element() > MAX_COORDINATE
+            || !gouge_tolerance.is_finite()
+            || gouge_tolerance < 0.0
+        {
+            return false;
+        }
+        let axis = axis.get().normalize();
+        let radial = radial_scale(axis);
+        self.scene.obstacles.iter().all(|obstacle| {
+            let Some(body) = obstacle.source.bounds() else {
+                return true;
+            };
+            if !body.min.is_finite() || !body.max.is_finite() || body.min.cmpgt(body.max).any() {
+                return false;
+            }
+            Query::All
+                .solids(&self.solids, obstacle.kind)
+                .into_iter()
+                .all(|(solids, cutting)| {
+                    let clearance = if cutting {
+                        obstacle.allowance - gouge_tolerance
+                    } else {
+                        obstacle.required_clearance
+                    };
+                    solids
+                        .iter()
+                        .flat_map(|solid| &solid.cylinders)
+                        .all(|band| {
+                            let a = axis * band.z_low;
+                            let b = axis * band.z_high;
+                            let r = radial * band.r_max;
+                            let min = tip.min + a.min(b) - r;
+                            let max = tip.max + a.max(b) + r;
+                            let scale = tip
+                                .min
+                                .abs()
+                                .max(tip.max.abs())
+                                .max(body.min.abs())
+                                .max(body.max.abs())
+                                .max_element()
+                                + band.z_low.abs().max(band.z_high.abs())
+                                + band.r_max;
+                            let separation = (min - body.max).max(body.min - max).max_element();
+                            // Each separating plane also bounds permitted penetration.
+                            separation
+                                > clearance
+                                    + self.options.required_margin
+                                    + 128.0 * f64::EPSILON * scale
+                        })
+                })
+        })
     }
 
     /// Conservative margin for the entire motion, less the requested extra margin.

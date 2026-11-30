@@ -259,3 +259,30 @@ fn feeds_bridge_matches_catalog_families_and_profiles() {
         ])
     );
 }
+
+#[test]
+fn contour_resolves_side_roughing_and_slotting_from_the_selected_tool() {
+    let library = default_library();
+    let mut tool = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == "em6")
+        .unwrap()
+        .clone();
+    tool["stickout"] = json!(24.0);
+    let solve = |operation| calculate("aluminum", "generic-mill", &tool, &operation).unwrap();
+    let contour = solve(json!({"kind":"contour","top_z_mm":18.,"floor_z_mm":0.}));
+    for (prefix, clearing) in [("roughing", "adaptive"), ("slotting", "offset")] {
+        let reference = solve(json!({
+            "kind":"roughing","clearing":{"kind":clearing},"top_z_mm":18.,"floor_z_mm":0.,
+        }));
+        for field in ["stepdown_mm", "feed_mm_min", "plunge_mm_min", "spindle_rpm"] {
+            assert_eq!(contour[format!("{prefix}_{field}")], reference[field]);
+        }
+        if prefix == "roughing" {
+            assert_eq!(contour["roughing_stepover_mm"], reference["stepover_mm"]);
+        }
+    }
+    assert!(number(&contour["slotting_stepdown_mm"]) <= 0.35 * number(&tool["diameter"]));
+}

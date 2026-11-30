@@ -14,6 +14,9 @@ pub enum OrderingMode {
     /// Preserve input order wherever precedence permits.
     #[default]
     AsGiven,
+    /// Preserve the strategy's sequence when it prepares material entry.
+    /// Otherwise use the standard precedence rules for the supplied order.
+    AsPrepared,
     /// Choose nearby ready pieces and improve their order with bounded local search.
     ShortestLink,
     /// Finish each chart level before descending to the next.
