@@ -11,6 +11,18 @@ reverse dependents for tests. Tests use the existing release profile to keep
 geometry tests optimized and share builds with the full suite. Cargo defaults
 to half the logical CPUs. Set `CARGO_BUILD_JOBS` to override it.
 
+Measured on the arm64 Mac for WP-08.
+
+| Check | Wall time |
+| --- | ---: |
+| Fast, camcheck CLI change with warm dependencies | 54.85 s |
+| Fast, docs-only change | 0.29 s |
+| Full source suite | 37m 14.38s |
+
+The camcheck measurement includes rebuilding the changed CLI. The full
+measurement includes 29m 21s for the Rust workspace test build. Both used
+four Cargo jobs.
+
 ## Baseline review
 
 Run the full source suite once per frozen candidate. Then run the full camcheck
