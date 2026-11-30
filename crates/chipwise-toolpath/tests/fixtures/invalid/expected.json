@@ -1,0 +1,134 @@
+{
+  "antipodal_axes.json": [
+    "antipodal_axes"
+  ],
+  "axis_spacing.json": [
+    "axis_spacing"
+  ],
+  "cycle_start_discontinuity.json": [
+    "span_tip_discontinuity"
+  ],
+  "duplicate_pose.json": [
+    "duplicate_pose"
+  ],
+  "duplicate_source.json": [
+    "unsorted_source"
+  ],
+  "empty_holes.json": [
+    "empty_holes"
+  ],
+  "empty_moves.json": [
+    "empty_moves"
+  ],
+  "empty_op_id.json": [
+    "empty_op_id"
+  ],
+  "empty_spans.json": [
+    "empty_spans"
+  ],
+  "empty_tool_id.json": [
+    "empty_tool_id"
+  ],
+  "forbidden_cycle_parameter.json": [
+    "forbidden_cycle_parameter"
+  ],
+  "invalid_arc_normal.json": "deserialize_error",
+  "invalid_clearance_radius.json": [
+    "invalid_clearance_radius"
+  ],
+  "invalid_contact_normal.json": "deserialize_error",
+  "invalid_curve.json": [
+    "invalid_curve"
+  ],
+  "invalid_cycle_parameter.json": [
+    "invalid_cycle_parameter"
+  ],
+  "invalid_dwell.json": [
+    "invalid_dwell"
+  ],
+  "invalid_feed.json": [
+    "invalid_feed"
+  ],
+  "invalid_hole_depth.json": [
+    "invalid_hole_depth"
+  ],
+  "invalid_hole_retract.json": [
+    "invalid_hole_retract"
+  ],
+  "invalid_option.json": [
+    "invalid_option",
+    "empty_op_id"
+  ],
+  "invalid_spindle_rpm.json": [
+    "invalid_spindle_rpm"
+  ],
+  "invalid_tool_axis.json": "deserialize_error",
+  "missing_cycle_parameter.json": [
+    "missing_cycle_parameter"
+  ],
+  "missing_fine_bore_angle.json": [
+    "missing_cycle_parameter"
+  ],
+  "move_discontinuity.json": [
+    "move_discontinuity"
+  ],
+  "negative_tolerance_use.json": "deserialize_error",
+  "ordered_diagnostics.json": [
+    "rapid_cutting_feed",
+    "move_discontinuity",
+    "unsorted_source",
+    "invalid_dwell",
+    "span_tip_discontinuity"
+  ],
+  "overflowing_fine_bore_shift.json": [
+    "non_finite",
+    "non_finite"
+  ],
+  "overflowing_hole_return.json": [
+    "non_finite"
+  ],
+  "per_revolution_traverse.json": [
+    "per_revolution_traverse"
+  ],
+  "rapid_cutting_feed.json": [
+    "rapid_cutting_feed"
+  ],
+  "rapid_cycle_feed.json": [
+    "rapid_cycle_feed"
+  ],
+  "short_line.json": [
+    "zero_length_move"
+  ],
+  "span_axis_discontinuity.json": [
+    "span_axis_discontinuity"
+  ],
+  "span_tip_discontinuity.json": [
+    "span_tip_discontinuity"
+  ],
+  "tip_spacing.json": [
+    "tip_spacing"
+  ],
+  "tolerance_exceeded.json": [
+    "tolerance_exceeded",
+    "tolerance_exceeded",
+    "tolerance_exceeded"
+  ],
+  "too_few_samples.json": [
+    "too_few_samples"
+  ],
+  "tool_change_mismatch.json": [
+    "tool_change_mismatch"
+  ],
+  "unknown_span_field.json": "deserialize_error",
+  "unknown_tag_field.json": "deserialize_error",
+  "unknown_tolerance_stage.json": "deserialize_error",
+  "unrepresentable_numeric_field.json": "deserialize_error",
+  "unsorted_source.json": [
+    "unsorted_source"
+  ],
+  "wrong_format.json": "deserialize_error",
+  "wrong_version.json": "deserialize_error",
+  "zero_length_move.json": [
+    "zero_length_move"
+  ]
+}

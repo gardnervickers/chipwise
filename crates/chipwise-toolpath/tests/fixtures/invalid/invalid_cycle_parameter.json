@@ -1,0 +1,6 @@
+{"format":"chipwise-toolpath","version":1,"toolpaths":[{"op":"op-1",
+    "tool":"tool-1",
+    "spans":[
+      {"cycle":{"axis":[0.0,0.0,1.0],"cycle":{"kind":"rigid_tap","feed":{"per_minute":50.0},"pitch":-1.0},"holes":[{"top":[0.0,0.0,0.0],"depth":2.0,"retract":0.5}]}}
+    ],
+    "tolerance":{"used":{"tessellation":0.0,"contact":0.0,"orientation":0.0,"fitting":0.0,"post":0.0}}}]}
