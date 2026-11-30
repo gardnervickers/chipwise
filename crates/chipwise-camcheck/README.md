@@ -1,0 +1,238 @@
+# Chipwise CAM oracle harness
+
+`chipwise-camcheck` runs A1 acceptance for canonical toolpaths. It combines
+L1 structural validation, L2 analytic checks, L3 part-frame stock replay,
+L6 mutation proofs and L7 rigid replay. It depends only on lower-layer
+crates. Strategy crates can use it as a development dependency.
+
+## Strategy test
+
+Start with a coupon when its part and setup match the strategy. Replace the
+reference operation with the planner output while preserving the operation
+ID and tool ID. Authored mutations identify canonical spans and items, so
+write matching mutations for the planner's own output before claiming L6.
+
+```rust,ignore
+use chipwise_camcheck::{RunOptions, cases, run_case};
+
+let mut case = cases().into_iter()
+    .find(|case| case.id == "coupon/pocket-box/flat6")
+    .ok_or("pocket coupon is unavailable")?;
+let pocket = case.operations.iter_mut()
+    .find(|op| op.path.op.0 == "rect-pocket")
+    .ok_or("rectangular pocket operation is unavailable")?;
+pocket.path = plan_rectangular_pocket(&case.part, &pocket.path.tool)?;
+case.mutations = mutations_for_my_planner(&case)?;
+let report = run_case(&case, &RunOptions {
+    point_count: Some(planner_point_count),
+    ..RunOptions::default()
+})?;
+assert!(report.passed, "{:#?}", report.gates);
+```
+
+Use `Case::from_mesh` for a new part. Supply an outward-wound tessellation
+with stable `FaceId`s, its stock, resolved tool and fixture definitions,
+operation paths, allowances and target face-set names. Analytic expectations
+are optional. Add independent `Expected::surface`, `Expected::removed_volume`
+or `Expected::custom` observations where the geometry has a known answer.
+Custom probes receive a rigid map from their authored frame to the active
+case frame.
+
+Each operation is one canonical `Toolpath`. Order sets the simulator op
+index, starting at zero. `ToolDefinition` pairs the canonical tool ID
+with a controller number and resolved catalog geometry. Both replay and
+clearance derive their dimensions from the simulator's catalog mapping.
+That mapping conservatively uses the larger diameter of each holder
+segment, so the clearance assembly uses the same cylindrical envelope.
+Bullnose corners use the simulator's 32 inscribed frusta and an analytic
+torus in clearance. Tapered endmills require a corresponding simulator
+profile. Taps are replayed as cylindrical removal envelopes.
+
+## Reference coupons
+
+| ID | Reference motion and checks | Deliberate breaks |
+| --- | --- | --- |
+| `coupon/pocket-box/flat6` | Ø6 flat, prefinish and finish facing, helical entries, analytic contours and zigzag clearing of a rounded rectangle and a circle. Two floors at Z = −2 mm, named walls, closed-form removed volume, vise jaw clearance. | Missing pocket feed, traverse lowered into stock, negated 0.9 mm prefinish allowance, holder moved toward the tip. |
+| `coupon/sphere-cap/ball6` | Ø6 ball, 2 mm raster stepover on a sphere of radius 9 mm and the surrounding plate. Plate crest from the closed form and cap crests from an independent swept-ball calculation. Target patches leave the sharp cap-to-plate ridge available for separate diagnosis. | Ball radius omitted from one pass and missing cutting feed. |
+| `coupon/helical-groove/ball4` | Ø4 ball on a 15 mm long X-axis bar of radius 4 mm. A radial tool axis sweeps 1.5 turns in stock. Floor radius 2.8 mm and lead 10 mm are queried from stock. Five sections recover groove phase from depth-weighted circular moments across 96 rays per section. The tool includes its holder. | First turn dropped and radial tool axis reversed. |
+
+The pocket volume target is 694.604409 mm³. Its volume-scale spacing term
+uses the plan-view and wall areas that contribute to dexel integration
+error. Sphere crest probes leave the outer 0.2 mm plate edge in its own
+face set, beyond the measurement patch, since transverse dexel projection
+can miss grazing rays at a cylindrical silhouette.
+Pocket and groove use a 0.05 mm case tolerance. Sphere uses 0.10 mm
+for its strict penetration check at the fast pitch, where the transverse
+projection error on the cap exceeded 0.075 mm.
+
+The full tier repeats the pocket after a 90° X rotation and the sphere after
+a 30° rotation about a non-principal axis. Cylinders transform exactly.
+It checks matching gate decisions and compares scoped depths and crest
+statistics within two pitches. Scoped volume uses that distance multiplied
+by the area of the named mesh faces.
+For an oblique box, the simulator receives its enclosing AABB. Compare only
+targets whose stock neighbourhood and approaches are unaffected by extra
+corner material. For the built-in transforms, the pocket remains a box and
+the sphere uses a cylindrical blank. Case volume is always for the actual
+replay blank.
+
+## Canonical replay
+
+`sweep::motion` compiles the canonical program into timed `PoseMove`s.
+`sweep::sweep` runs the shared simulator and fixed-fixture clearance. Feed
+is tool-tip mm/min, or mm/rev times the active positive spindle rpm. Rapid
+tip speed is 3,000 mm/min, and clearance or in-place rotations use a nominal
+limit of 60 deg/s. Program time includes explicit dwell, nominal tool change
+(2 s), spindle changes (1 s) and coolant changes (0.2 s). Stops contribute
+zero modeled duration. L3 reports programmed duration and has no selected
+controller acceleration profile.
+
+- Lines keep exact endpoints and exact length. Analytic arcs and helices
+  are chorded to one-quarter of case tolerance in mm. Timing uses analytic
+  arc length.
+- Simultaneous samples interpolate the tip on the chord and the tool axis
+  on its shortest spherical arc. The adapter splits large angular moves
+  at 90°; consecutive antipodal samples need an intermediate axis because
+  the canonical rule does not identify a turning plane. The simulator adds
+  its own finer changing-axis sweep subdivisions.
+- Cycles expand to axial feed, staged return-plane travel, chip-break lift
+  or full peck return and rapid re-entry, plus dwell when requested.
+  Fine boring includes its oriented shift. L3 rigid tapping verifies its
+  path and axial envelope; posted spindle synchronization belongs to L4.
+- Reposition retracts to the requested plane, cylinder or sphere, traverses
+  on the clearance side and approaches the destination. Cylindrical and
+  spherical traverses are chorded outside the clearance surface.
+- Tool-change, spindle, coolant and stop events add no geometric moves.
+  Operations have independent initial poses. Encode an inter-operation
+  traverse in the path that owns it when that traverse is part of the test.
+
+Every move has a one-based simulator `line` indexing `Motion::origin`.
+The source includes the stable operation ID, zero-based span, move, arriving
+sample, hole or reposition leg, kind, canonical tags and emitted endpoint
+poses. Simulator regions and collisions retain this source when available.
+Uncut excess material has a spatial witness and possibly an operation target,
+with no actual cutting move to attribute it to. Fixture checks use the
+same cutter assembly and swept contact certificate on every move. An
+unresolved clearance certificate fails the collision gate.
+
+## Deviations and gates
+
+Measurements use mm, mm/min, mm³, seconds and the part frame. L3 angular
+rate is in deg/s. Recording fields and thresholds carry their units where
+the schema supports a single unit.
+
+| Field | Definition |
+| --- | --- |
+| `gouge_max_mm`, `gouge_volume_mm3` | Maximum signed-distance magnitude and native voxel volume of removed target material. For an operation, only its own attributed removal counts. |
+| `leftover_max_mm`, `leftover_volume_mm3` | Maximum residual beyond allowance and voxel volume farther outside than allowance. Whole-case and final face-set summaries use zero allowance. Each operation is also measured at its own checkpoint, overall and on its requested face sets. |
+| `leftover_p95_mm` | Area-weighted p95 of positive outward normal thickness beyond allowance. Uses deterministic stratified triangle samples, at most about 12,000 per scope. Final stock uses `ray_intervals`. Historical checkpoints use half-pitch occupancy samples and refine the local stock boundary with bisection. |
+| `cusp_height_mm` | Map by face set with individual crests, mean, maximum, coverage, maximum pass gap and minimum signed thickness. A missing crest statistic is `null`. |
+| `collisions`, `regions` | Ordered findings with nominal program time, component or error kind, location and provenance. A fixture has no affected stock volume. |
+| `engagement_max_deg`, `engagement_p95_deg`, `axial_engagement_max_mm` | `null` until WP-13 provides per-cut engagement. |
+| `air_cut_fraction` | `null` until the stock oracle can attribute removed material continuously along cutting-feed time. Point occupancy alone misses flank contact and small cuts. |
+| `removed_volume_mm3` | Analytic replay blank volume less integrated dexel remainder. Curved initial blanks can show a small integration residual. |
+| `cycle_time_s`, `rotary_rate_max`, `joint_limit_margin` | Modeled program time, tool-axis angular rate and joint limit margin. Margin is `null` at L3. |
+| `tolerance_used` | Canonical tolerance recorded per stage and per operation. |
+| `point_count`, `sweep_move_count` | Caller-supplied planner count or `null`, and actual emitted replay count. |
+| `sim_spacing_mm`, `timing.sim_time_s`, `timing.plan_time_s` | Requested dexel pitch ceiling and optional wall-clock replay and planning times. |
+| `validation`, `expectations` | Structured L1 diagnostics and named analytic observations with witnesses. Replay is withheld after L1 failure, and the diagnostics are still in the report. |
+
+The standard maximum spatial deviation is `tolerance_mm + 2 × spacing_mm`.
+The default multiplier 2 rounds up the simulator's transverse projection
+bound (0.707 pitches), half voxel diagonal (0.866 pitches), and changing-axis
+midpoint allowance (at most about 0.25 pitches from its sweep subdivision).
+The analytic probe and volume budgets can use smaller or unit-appropriate
+coefficients. A volume coefficient is an area in mm² multiplied by pitch.
+Separate terms cover tessellation, curve approximation and analytical
+feature-specific error. The pitch bound does not guarantee discovery of
+sub-pitch features or grazing contacts. Measure those at a finer pitch.
+A baseline gates unexpected gouge, collisions, rapid-through-stock,
+operation target excess, and the registered analytic and crest checks.
+
+### Inter-pass crests
+
+`CuspSpec` names a chart and transect stations on a single-valued patch.
+The path supplies the actual direction and adjacent pass crossings. On
+each usable interval, the detector samples the reconstructed stock along
+the surface normal and records its largest signed thickness. Uniform
+area sampling measures coverage within the specified pass reach, and the
+transects also measure the largest pass gap and minimum signed thickness.
+The flat ball reference is `r - sqrt(r² - (s/2)²)`. The spherical reference
+intersects the outward normal with the finite capsules swept by the
+independent ball-centre polylines, using the segment and endpoint solutions.
+The detector searches the independent target maximum over the same
+interval. A crest passes within ±20% of that interval's target plus the
+configured spacing term. Coverage must meet its minimum, gaps must stay
+within the declared maximum, and penetration must stay above minus the
+case tolerance. Use crests for terminal finishing operations because the
+stock ray API currently reports final stock. The localized stepover test
+omits a pass so only the interval with the doubled spacing gains a ridge.
+
+### Prove a gate can fail
+
+A `Mutation` edits a separate clone of the case. Declare each required
+`ExpectedFailure` by gate name and a `LocationWindow`. Set an operation,
+span range, item range and part-frame box wherever the oracle has that
+provenance. An omitted cut can have only a spatial or target-operation
+witness. A mutation is successful when every required gate fails inside
+its window and the unmodified reference passes. A validation failure, a
+collision elsewhere or an abort cannot earn credit for an unrelated
+expected gate. The result records all failed gates and all unsatisfied
+contracts, including absent or mistakenly passing gates.
+
+## CLI and JSON
+
+```sh
+nix develop -c cargo run -p chipwise-camcheck --release -- list
+nix develop -c cargo run -p chipwise-camcheck --release -- run --tier fast --out /tmp/camcheck-wp05
+nix develop -c cargo run -p chipwise-camcheck --release -- run --tier full --out /tmp/camcheck-wp05-full
+nix develop -c cargo run -p chipwise-camcheck --release -- export --case coupon/pocket-box/flat6 --out /tmp/camcheck-lab
+```
+
+Fast uses 0.18 mm stock pitch and all three reference and mutation sets.
+Full uses 0.08 mm stock pitch, the same mutations and both rigid cases.
+Local optimized runs took 14–24 s for fast and about 107 s for full,
+excluding compilation. Both timings include metrics and mutation checks.
+`run` accepts repeated `--case ID`. It prints a summary, writes
+`summary.json` and `<case id>.json` under `--out`, and exits nonzero if any
+run fails. `export` writes `display.json`.
+
+Case reports are schema version 1. Top-level keys are `schema_version`,
+`case_id`, `tier`, `level`, `spacing_mm`, `metrics`, `validation`,
+`gates`, `mutations`, `transforms`, `passed` and optional `timing`.
+Gates have `name`, `metric`, `value`, `limit`, `pass`, `location`.
+Locations have `op_id`, `span`, `item`, `point_mm`. Unknown
+coordinates or values are `null`. Each mutation has `kind`, `name`,
+`failed_gates`, `checks`, `unexpected_passes`, `error` and `passed`.
+Each check gives the expected gate and window, whether the gate failed
+and whether the witness matched. Transform reports carry the additional
+setup's name, metrics and gates, including L7 comparison gates.
+
+- **WP-07** can read `display.json` for part positions, triangle indices,
+  face IDs, named face sets, stock, fixture meshes, tool records and the
+  versioned canonical toolpath document. `sweep::sweep` exposes timed
+  moves, origins and the simulator's playback volume without changing a
+  baseline. Tool poses and findings share the display bundle's part frame.
+- **WP-08** can use `CaseReport::baseline_json`, which removes `timing`.
+  Quantized report floats use 0.000001 in their named units. Decisions
+  are made before rounding. Program time is a stable motion measurement
+  under `metrics`. Wall time and supplied plan time are in `timing`.
+  Report output order follows operation order and sorted keys.
+- **WP-09** can construct real-part cases directly with `Case::from_mesh`.
+  The optional mold case is deferred. Toolpath's camlib feature imports
+  events but does not run the finishing planner. A preplanned canonical
+  fixture, or a corpus driver that supplies the converted path, fits the
+  package dependency boundary.
+- **WP-04/WP-16** should feed the same replay/metrics boundary with
+  independently decoded posted motion, keeping a posted-line to canonical
+  source mapping and substituting joint rates and limit margins. Planned
+  profiles are XYZ, XYZA table, XYZAC table-table including tight limits,
+  and XYZBC head-table and head-head. L4 currently returns an explicit
+  dependency error.
+- **WP-13** can fill engagement slots and provide sweep-time material
+  removal attribution. Simulator follow-ups include timed ray intervals,
+  per-operation allowance and scoped voxel witnesses in one deviation query,
+  plus `MoveSource` on `PoseMove`. Toolpath can expose cycle lowering
+  and the fine-bore azimuth helper. Contact can carry the nearest uncertain
+  fixture witness in an unresolved certificate. No geometry-crate changes
+  are required for these coupons.
