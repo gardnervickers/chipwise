@@ -7,3 +7,8 @@ description = "Cutter and assembly solids of revolution and profile queries"
 
 [dependencies]
 chipwise-geom = { path = "../chipwise-geom" }
+chipwise-tools = { path = "../chipwise-tools" }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
