@@ -3,14 +3,14 @@ use std::f64::consts::TAU;
 use chipwise_camcheck::{Case, Fixture, ToolDefinition};
 use chipwise_camcore::{
     axis::{AxisCtx, AxisFreedom, AxisPolicy, AxisRequest, PassPoint},
-    chart::{Chart, ChartPoint, LiftedPolyline, Metric2},
+    chart::{Chart, ChartGeometry, ChartPoint, LiftedPolyline, Metric2},
     link::LinkOptions,
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Stage},
 };
 use chipwise_contact::{
     ToolPose,
-    level::{Fibre, LevelContact},
+    level::{AxisField, Fibre, FibreDirection, LevelContact},
 };
 use chipwise_cutter::{
     Assembly, AssemblyGeometry, Cutter, CutterShape, Profile, ProfilePoint, ProfileSegment,
@@ -55,7 +55,7 @@ impl ConeChart {
     }
 }
 
-impl Chart for ConeChart {
+impl ChartGeometry for ConeChart {
     fn to_chart(&self, point: Point3) -> Result<Point2, GeomError> {
         let radius = point.truncate().length();
         let q = Point2::new(
@@ -102,6 +102,23 @@ impl Chart for ConeChart {
         Some(Vec2::new(0.0, RADIUS * TAU))
     }
 
+    fn lift_speed_bound(
+        &self,
+        from: Point2,
+        to: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, GeomError> {
+        // The radius is affine and positive, so stretch peaks at an endpoint.
+        let delta = to - from;
+        Ok(Some(
+            self.metric(from, depth)?
+                .length(delta)
+                .max(self.metric(to, depth)?.length(delta)),
+        ))
+    }
+}
+
+impl Chart for ConeChart {
     fn lift_polyline(
         &self,
         path: &Polyline2,
@@ -210,7 +227,7 @@ impl Ring {
     }
 }
 
-/// A fixture with a prescribed chart interval, usable before H1 lands.
+/// A fixture with a prescribed chart interval and no stock or contact queries.
 struct AuthoredRing(Ring);
 
 impl Pattern for AuthoredRing {
@@ -278,6 +295,11 @@ impl Pattern for MaterialRing<'_> {
             stock,
             self.contact,
             self.policy,
+            &AxisCtx {
+                cutter: ctx.cutter,
+                tolerance: ctx.tolerance,
+                env: None,
+            },
             ctx.depth,
             self.ring,
         )
@@ -288,18 +310,52 @@ impl Pattern for MaterialRing<'_> {
 }
 
 fn ring_sections(
-    _chart: &dyn Chart,
-    _stock: &dyn StockView,
-    _contact: &LevelContact<'_>,
-    _policy: &dyn AxisPolicy,
-    _depth: f64,
-    _ring: Ring,
+    chart: &dyn Chart,
+    stock: &dyn StockView,
+    contact: &LevelContact<'_>,
+    policy: &dyn AxisPolicy,
+    axis_ctx: &AxisCtx<'_>,
+    depth: f64,
+    ring: Ring,
 ) -> Result<RingSections, &'static str> {
-    // Query material intervals and certify the retained-part fibre in the
-    // planning chart's coordinates using the policy's varying tool axis.
-    Err(
-        "H1: StockView needs material intervals on a custom Chart level, and LevelContact needs certified blocked and unresolved intervals along its curved fibre with a policy-supplied axis field",
-    )
+    let stock = stock
+        .material_intervals_on(chart, depth, ring.meridian, ring.azimuth, 0.01)
+        .map_err(|_| "cone stock fibre query failed")?;
+    let axis = |q: Point2, at: ChartPoint| {
+        let tangent =
+            Unit3::new(Vec3::new(-at.point.y, at.point.x, 0.0)).ok_or(GeomError::Degenerate {
+                what: "cone ring tangent",
+                value_mm: 0.0,
+            })?;
+        let point = PassPoint {
+            guide: at.point,
+            guide_parameter: (q.y - ring.azimuth[0]) * at.metric.vv.sqrt(),
+            pass: PassInfo::cut(0, depth),
+            previous_axis: None,
+            tip: None,
+            chart_point: Some(q),
+            chart_normal: at.normal,
+            feed_direction: tangent,
+            contact_normal: None,
+        };
+        Ok(policy.axis(&point, axis_ctx).desired)
+    };
+    // LeadNormal co-rotates with the normal and feed tangent about Z.
+    let axis_field = AxisField::Varying {
+        axis: &axis,
+        max_angular_rate: 1.0 / RADIUS,
+    };
+    let contact = contact
+        .chart_fibre(
+            chart,
+            depth,
+            axis_field,
+            FibreDirection::Y,
+            ring.meridian,
+            ring.azimuth,
+        )
+        .map_err(|_| "cone retained-part fibre query failed")?;
+    Ok(RingSections { stock, contact })
 }
 
 fn fixture() -> (Case, AnalyticStock, Assembly) {
@@ -479,7 +535,6 @@ fn authored_cone_ring_through_posted_replay() {
 }
 
 #[test]
-#[ignore = "blocked on H1: StockView lacks material intervals on a custom Chart level, and LevelContact lacks certified curved fibres with a policy-supplied axis field"]
 fn stock_selected_cone_ring_through_posted_replay() {
     let (case, _, assembly) = fixture();
     let bvh = Bvh::new(&case.part);
