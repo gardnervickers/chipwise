@@ -99,8 +99,6 @@ mod sweep;
 mod profile;
 #[cfg(test)]
 mod test_support;
-#[cfg(test)]
-use crate::{ContactError, ToolPose};
 
 pub use access::{AccessibilityOptions, DirectionAccess, accessibility, hemisphere};
 pub use checker::ClearanceChecker;

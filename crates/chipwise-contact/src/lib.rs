@@ -8,6 +8,11 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+// Lets the shared clearance test fixtures name this crate the same way
+// from unit tests and integration tests.
+#[cfg(test)]
+extern crate self as chipwise_contact;
+
 // WP-12
 pub mod clearance;
 pub use clearance::{

@@ -1,6 +1,6 @@
 #![allow(dead_code)] // Shared by the pose and motion acceptance tests.
 
-use super::{
+use chipwise_contact::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactError, DistanceSource, MeshSource,
     ObstacleKind, ToolPose,
 };
