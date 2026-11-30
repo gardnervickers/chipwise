@@ -155,8 +155,6 @@ RUST_ASSETS = (
     ("cam/gcode-fixtures/", ("chipwise-gcode", "chipwise-gcode-cli")),
     ("cam/report/", ("chipwise-report",)),
     ("cam/web-next/", (CAM_SERVER,)),
-    ("cam/vendor/camlib/fixtures/operations/parallel.json", ("chipwise-cam",)),
-    ("cam/vendor/camlib/fixtures/operations/roughing-adaptive.json", ("chipwise-cam",)),
 )
 
 
