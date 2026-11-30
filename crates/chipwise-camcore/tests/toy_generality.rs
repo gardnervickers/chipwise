@@ -2,6 +2,8 @@
 
 #[path = "toy/contact_policy.rs"]
 mod contact_policy;
+#[path = "toy/freeform_normals.rs"]
+mod freeform_normals;
 #[path = "toy/gates.rs"]
 mod gates;
 

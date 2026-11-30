@@ -6,10 +6,11 @@ use chipwise_contact::{ContactFeature, LocateContact};
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{FaceId, Point3, SurfaceHint, TriMesh, Unit3};
 
-use super::{OpInput, PlanEnv};
+use super::{OpInput, PlanEnv, phong::PhongNormals};
 
 #[derive(Default)]
 pub(super) struct ContactNormals {
+    phong: Option<PhongNormals>,
     ball_radius: f64,
     spheres: BTreeMap<FaceId, Sphere>,
     trim_edges: BTreeSet<[u32; 2]>,
@@ -24,21 +25,34 @@ struct Sphere {
 }
 
 impl ContactNormals {
-    pub(super) fn prepare(job: &OpInput<'_>, env: &PlanEnv<'_>, available_mm: f64) -> Self {
-        if !job.policy.needs_contact_normal()
-            || !job.policy.prefers_source_normal()
-            || !std::ptr::eq(env.part, env.part_bvh.mesh())
-            || available_mm <= 0.0
-        {
+    pub(super) fn uses_mesh_reference(&self) -> bool {
+        self.phong.is_some() && self.spheres.is_empty()
+    }
+
+    pub(super) fn smoothed_facet_bound_rad(&self) -> Option<f64> {
+        self.phong.as_ref().map(PhongNormals::max_facet_deviation_rad)
+    }
+
+    pub(super) fn prepare(
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+        available_mm: f64,
+        crease_angle_rad: Option<f64>,
+    ) -> Self {
+        if !job.policy.needs_contact_normal() {
             return Self::default();
         }
-        let CutterShape::Ball { diameter } = env.assembly.cutter().shape() else {
-            return Self::default();
-        };
         let mut normals = Self {
-            ball_radius: diameter / 2.0,
+            phong: crease_angle_rad.map(|angle| PhongNormals::prepare(env.part, angle)),
             ..Self::default()
         };
+        if !job.policy.prefers_source_normal() || available_mm <= 0.0 {
+            return normals;
+        }
+        let CutterShape::Ball { diameter } = env.assembly.cutter().shape() else {
+            return normals;
+        };
+        normals.ball_radius = diameter / 2.0;
         for face in env.part.faces() {
             if let SurfaceHint::Sphere { center, radius_mm } = face.hint
                 && let Some(deviation) =
@@ -87,7 +101,9 @@ impl ContactNormals {
     }
 
     pub(super) fn at(&self, mesh: &TriMesh, axis: Unit3, contact: &LocateContact) -> Option<Unit3> {
-        let cutter_normal = -contact.tool_normal?;
+        let cutter_normal = contact.tool_normal.map(|normal| -normal);
+        let faces_cutter =
+            |normal: Unit3| cutter_normal.is_none_or(|cutter| normal.get().dot(cutter.get()) > 0.0);
         let sphere_normal = || {
             // The nose arc is the first band. Offset allowance expands it
             // without moving its center relative to the programmed tip.
@@ -104,10 +120,17 @@ impl ContactNormals {
             if on_trim {
                 return None;
             }
-            let radial = Unit3::new((contact.tip - sphere.center) + self.ball_radius * axis.get())?;
-            (radial.get().dot(cutter_normal.get()) > 0.0).then_some(radial)
+            Unit3::new((contact.tip - sphere.center) + self.ball_radius * axis.get())
         };
-        Some(sphere_normal().unwrap_or(cutter_normal))
+        sphere_normal()
+            .filter(|normal| faces_cutter(*normal))
+            .or_else(|| {
+                self.phong
+                    .as_ref()?
+                    .at(mesh, contact)
+                    .filter(|normal| faces_cutter(*normal))
+            })
+            .or(cutter_normal)
     }
 }
 

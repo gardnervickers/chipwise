@@ -7,6 +7,7 @@ mod fingerprint;
 mod levels;
 mod linker;
 mod orientation;
+mod phong;
 mod policy_normal;
 mod precedence;
 mod resolve;
@@ -38,10 +39,24 @@ use chipwise_toolpath::{Toolpath, ValidateOptions};
 use std::time::Instant;
 
 /// Optional stages of the shared pipeline.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanOptions {
     /// Smooth each resolved pass piece at the unchanged programmed feed.
     pub smoothing: Option<SmoothingOptions>,
+    /// Smooth contact-policy normals across dihedrals below this angle in radians.
+    ///
+    /// Defaults to 30 degrees. Use `None` to retain the cutter normal where
+    /// no verified analytic source normal is available.
+    pub contact_normal_crease_rad: Option<f64>,
+}
+
+impl Default for PlanOptions {
+    fn default() -> Self {
+        Self {
+            smoothing: None,
+            contact_normal_crease_rad: Some(std::f64::consts::FRAC_PI_6),
+        }
+    }
 }
 
 /// Run the standard pipeline and validate its canonical toolpath. The linker

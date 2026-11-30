@@ -67,7 +67,13 @@ fn resolve_feature(
                 projection: Projection::Fixed(projection),
                 ..job.clone()
             };
-            pipeline::resolve_with_stats(&job, env, &PlanOptions::default()).unwrap()
+            // These fixtures exercise the physical ball-offset normal and
+            // its fixed-point solve, including on the stationary witnesses.
+            let options = PlanOptions {
+                contact_normal_crease_rad: None,
+                ..PlanOptions::default()
+            };
+            pipeline::resolve_with_stats(&job, env, &options).unwrap()
         })
     };
     let (one, stats) = run(1);

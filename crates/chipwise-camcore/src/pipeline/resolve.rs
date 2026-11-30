@@ -112,6 +112,11 @@ pub struct ResolvedOperation {
     pub tolerance: ToleranceUse,
     /// Largest policy-to-machine projection angle, including flexible retargeting.
     pub max_projection_error_rad: f64,
+    /// Upper bound on the Phong reference's angle to the wound mesh facet
+    /// containing a witness, in radians. Covers the prepared mesh, including
+    /// unused facets. Independent of the error used to certify the axis field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoothed_normal_facet_bound_rad: Option<f64>,
 }
 
 /// Resolve a pattern into pieces for a linker. Passes resolve in parallel;
@@ -172,6 +177,14 @@ fn resolve_inner(
         return Err(error(
             Stage::Clearance,
             "Supply a finite positive clearance margin.",
+        ));
+    }
+    if let Some(angle) = options.contact_normal_crease_rad
+        && (!angle.is_finite() || angle <= 0.0 || angle > std::f64::consts::PI)
+    {
+        return Err(error(
+            Stage::AxisPolicy,
+            "Supply a positive mesh-normal crease angle at most pi radians.",
         ));
     }
     let stock_bounds = env.stock_bounds(&job.op, Stage::Clearance)?;
@@ -306,6 +319,7 @@ fn resolve_inner(
                     job,
                     env,
                     env.tolerance.share(ToleranceStage::Tessellation) - used_tessellation,
+                    options.contact_normal_crease_rad,
                 )
             } else {
                 ContactNormals::default()
@@ -488,6 +502,7 @@ fn resolve_inner(
         passes,
         tolerance,
         max_projection_error_rad,
+        smoothed_normal_facet_bound_rad: context.normals.smoothed_facet_bound_rad(),
     })
 }
 

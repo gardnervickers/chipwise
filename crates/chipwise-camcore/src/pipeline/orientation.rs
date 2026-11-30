@@ -418,6 +418,11 @@ pub(super) fn orient_guide(
         );
     }
 
+    let policy_share = if normals.uses_mesh_reference() {
+        0.90
+    } else {
+        0.5
+    };
     for (i, pair) in joints.windows(2).enumerate() {
         let [from, to] = [&pair[0], &pair[1]];
         let residual = from.residual_mm.max(to.residual_mm);
@@ -428,7 +433,8 @@ pub(super) fn orient_guide(
         let edge = Edge {
             vertices: [vertices[i], vertices[i + 1]],
             tangents: [from.outgoing, to.incoming],
-            reserve: (orientation_share / 2.0).max(residual + (orientation_share - residual) / 4.0),
+            reserve: (orientation_share * policy_share)
+                .max(residual + (orientation_share - residual) / 4.0),
             chart,
             exact: chart
                 .filter(|_| matches!(projection, ProjectionMode::CheckOnly))
@@ -734,6 +740,12 @@ impl PolicySampler<'_, '_, '_> {
             }
             self.sampled.push((to, end.direction.axis));
             self.segments.push((edge, [start.fraction, end.fraction]));
+            if contact
+                && self.normals.uses_mesh_reference()
+                && self.job.policy.guide_keys().is_empty()
+            {
+                self.compact_tail()?;
+            }
         } else {
             let at_limit =
                 depth == MAX_POLICY_DEPTH || middle.point == a.point || middle.point == to;
@@ -830,6 +842,71 @@ impl PolicySampler<'_, '_, '_> {
             };
             self.refine(edge, start, mid, depth + 1)?;
             self.refine(edge, mid, end, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    // Bisection can leave short adjacent intervals on either side of a
+    // narrow change in the normal field. Keep an original guide edge and
+    // its tangent definition intact. Remove a subdivision knot only after
+    // rechecking that location and the usual probes on the longer chord.
+    fn compact_tail(&mut self) -> Result<(), PlanError> {
+        'merge: while let [.., (previous, [left, join]), (edge, [next, right])] =
+            self.segments.as_slice()
+        {
+            let [left, join, next, right] = [*left, *join, *next, *right];
+            let edge = *edge;
+            if previous.vertices.map(|vertex| vertex.s) != edge.vertices.map(|vertex| vertex.s)
+                || join != next
+                || left >= join
+                || join >= right
+            {
+                break;
+            }
+            let [.., (_, start_axis), _, (_, end_axis)] = self.sampled.as_slice() else {
+                break;
+            };
+            let [start_axis, end_axis] = [*start_axis, *end_axis];
+            let join_fraction = (join - left) / (right - left);
+            let mut deviation: f64 = 0.0;
+            for (index, t) in [join_fraction, 0.5, 0.25, 0.75].into_iter().enumerate() {
+                if index != 0 && t == join_fraction {
+                    continue;
+                }
+                let fraction = if index == 0 {
+                    join
+                } else {
+                    (right - left).mul_add(t, left)
+                };
+                let vertex = edge.vertex(fraction);
+                let tangent = edge.tangents[0]
+                    .interpolate(edge.tangents[1], fraction)
+                    .ok_or_else(|| tangent_error(self.job, vertex))?;
+                let Some(axis) = slerp(start_axis, end_axis, t) else {
+                    break 'merge;
+                };
+                let trial = match self.evaluate(vertex, tangent, Solve::Probe(axis)) {
+                    Ok(trial) => trial,
+                    // An inconclusive cast rejects this optional chord.
+                    Err(error) if matches!(&error.kind, PlanErrorKind::Contact(_)) => break 'merge,
+                    Err(error) => return Err(error),
+                };
+                let error =
+                    displacement(self.reach, axis.angle_to(&trial.axis)) + trial.residual_mm;
+                if error > edge.reserve {
+                    break 'merge;
+                }
+                deviation = deviation.max(error);
+            }
+            // The endpoint residuals were checked on the original intervals.
+            // Keep the recorded maximum, including any larger original error.
+            self.policy_interpolation_mm = self.policy_interpolation_mm.max(deviation);
+            let end = self.sampled.pop();
+            self.sampled.pop();
+            self.sampled.extend(end);
+            self.segments.pop();
+            self.segments.pop();
+            self.segments.push((edge, [left, right]));
         }
         Ok(())
     }

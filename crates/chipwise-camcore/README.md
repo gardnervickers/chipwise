@@ -272,16 +272,26 @@ axes through shared references. `TiltAway` uses the same clearance scene.
 | `Ruled` | Request the source's unit ruling at the original lifted guide distance. The ruling is exact. |
 | `Interpolated` | Slerp on the shortest arc between keyed axes at constant angle per mm of original lifted guide distance. The end keys extend outward. The constructor rejects non-increasing parameters and consecutive antipodes. In-range keys become guide vertices. |
 
-`PassPoint.contact_normal` normally points from the witness into the offset
-cutter, opposite the cutter profile's outward normal. For a ball it points
-from the witness toward the ball center. That direction turns continuously on
-the rounded offset over convex mesh edges and vertices, even while the
-witness stays on one mesh feature. Previously the policies used the
-mesh's winding normal on each facet and its pseudonormal at each feature.
-The jumps prevented spherical interpolation within tolerance and could
-make successive locates cycle between facets. Slope selection and the
-published contact witness still use the mesh normal, since slope limits
-describe the part and its selected surface.
+`PassPoint.contact_normal` normally uses a Phong-style reference on the
+mesh. The resolver prepares angle-weighted vertex normals once for the
+operation and shares them across the passes. Each corner belongs to a fan
+of coherently wound triangles connected across smooth edges. An edge
+between two triangles is smooth when its dihedral is below
+`PlanOptions::contact_normal_crease_rad`, which defaults to 30 degrees.
+Boundary, inconsistent, nonmanifold and sharper edges never join fans.
+The policy normal is the normalized barycentric blend of the triangle's
+three fan normals at the contact witness. On an edge it uses the two edge
+normals, and at a vertex it uses the contacted triangle's fan normal.
+Both sides of a smooth edge therefore share the same reference there.
+At a crease each side keeps its own reference.
+
+The cutter-surface normal remains available on the locate result. Its
+opposite supplies the policy fallback when a smoothed reference is
+unavailable or faces away from the cutter. Setting the crease option to
+`None` uses this fallback wherever a verified source normal is unavailable.
+Gouge and clearance still use the cutter profile and mesh. Slope selection
+and the published contact witness still use the winding or feature
+pseudonormal, since slope limits describe the part and its selected surface.
 
 On a tessellated sphere, even the cutter normal can turn steeply as a
 function of the guide position. For a ball of radius `r`, the programmed
@@ -296,16 +306,28 @@ allocation even where the midpoint policy solve converged. The
 short-interval cutoff treated those transitions as discontinuities,
 breaking a continuous raster row into pieces.
 
-For ball-nose contact on an outward spherical source face, `LeadLean` can
-use the analytic radial normal at the located ball center. The planner
-checks the winding and bounds the radial deviation over every triangle
-of the source face. It debits that bound from the remaining tessellation
-share. Absent or out-of-budget spherical metadata, non-nose contact, and
-trim features where the incident source surfaces disagree use the cutter
-normal. The guide still projects the tool tip along the specified
-direction, and contact witnesses, slope selection and clearance still use
-the mesh. Orientation interpolation and the final policy recheck use the
-same normal reference and the original orientation allocation.
+For ball-nose contact on an outward spherical source face, `LeadLean`
+prefers the analytic radial normal at the located ball center. The planner
+checks the winding and bounds the radial deviation over every triangle of
+the source face. It debits that bound from the remaining tessellation share.
+This preserves the exact source axis reference where supported. Absent or
+out-of-budget spherical metadata, non-nose contact, and trim features where
+the incident sources disagree use the prepared mesh reference.
+
+Orientation interpolation and the final policy recheck use the selected
+normal reference and the original orientation allocation. The smoothed
+reference also reports a separate bound on its angular difference from
+the mesh facet normal in `ResolvedOperation::smoothed_normal_facet_bound_rad`.
+For each triangle, the cone around the facet normal containing all three
+corner normals also contains their nonnegative blend when the cone
+half-angle is below 90 degrees. Its half-angle is the maximum of the three
+corner deviations. At or above 90 degrees the bound uses π. The operation
+reports the largest of these bounds over the prepared mesh.
+A mesh without source derivatives cannot bound the difference from the
+underlying CAD normal from facet positions alone. The angular diagnostic
+measures the finite change of reference from the tessellation. The
+orientation budget certifies the requested axis field about that
+reference. The mesh remains the geometric reference for contact deviation.
 
 The contact sampler also subdivided the dome heavily after the axis field
 was smooth. It bounded the motion of an enclosed ball using the rotation
@@ -369,12 +391,18 @@ These fields are additive in the serialized result.
    the orientation share. Probe each edge at one-quarter, one-half, and
    three-quarters and bisect until the projected policy matches spherical
    interpolation within its allocation. The default is half the
-   orientation share. A contact-normal probe locates once at the
+   orientation share. A guide using the mesh-interpolated contact field
+   can spend up to nine tenths on interpolation. Adaptive contact
+   certification spends the measured remainder of the same share on
+   cutter-point secant deviation. A contact-normal probe locates once at the
    interpolated axis and measures the policy residual there. A probe
    within budget needs no fixed-point solve. When refinement is needed,
    the midpoint's measured result seeds its solve and becomes the
    boundary of the two child intervals. Each accepted interval checks
-   all three probes. An edge next to a blended corner reserves extra
+   all three probes. Two adjacent accepted intervals on the same guide
+   edge can share a chord after rechecking the removed knot and all three
+   probes on that chord. Original vertices and keyed orientations remain.
+   An edge next to a blended corner reserves extra
    room if needed for the endpoint residual. A localized jump in a
    contact-normal policy splits the guide with `PolicyDiscontinuity`.
    The two sides keep their independently certified chords.

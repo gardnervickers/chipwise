@@ -43,9 +43,9 @@ pub struct PassPoint {
     /// Directed unit tangent along the guide. At a sharp corner each
     /// side supplies its one-sided tangent.
     pub feed_direction: Unit3,
-    /// The part-frame normal pointing into the cutter at the located contact.
-    /// Usually the opposite of the cutter's outward normal at the witness.
-    /// A policy can request a verified analytic source normal when available.
+    /// The part-frame surface normal reference at the located contact.
+    /// The pipeline usually interpolates mesh normals within a smoothing group.
+    /// A policy can request a verified analytic source normal where available.
     pub contact_normal: Option<Unit3>,
 }
 
@@ -189,7 +189,8 @@ pub trait AxisPolicy: Send + Sync {
     /// Whether to prefer a verified analytic source normal at a ball nose contact.
     ///
     /// The pipeline currently supports outward spherical source faces within
-    /// the tessellation budget. Other contacts still use the cutter normal.
+    /// the tessellation budget. Other contacts use the standard contact-normal
+    /// selection in the planning options.
     fn prefers_source_normal(&self) -> bool {
         false
     }

@@ -221,7 +221,9 @@ fn blade_lead_lean_wrap_reports_blocked_stock_entry() {
             .map(|value| value.parse().unwrap())
             .collect();
         let location = Point3::from_array(coordinates.try_into().unwrap());
-        let expected = Point3::new(-2.08973414, 2.03110858, 69.49727283);
+        // The smoothed wrap reaches earlier guide sections before this
+        // remaining stock opening blocks entry.
+        let expected = Point3::new(-4.79260397, 0.17847543, 69.43666501);
         assert!(
             location.distance(expected) <= case.tolerance_mm,
             "{machine}: expected stock entry near {expected}, got {error}"
