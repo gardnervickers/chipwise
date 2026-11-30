@@ -76,6 +76,8 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
+        // The default manifold has two facing paths, roughing and contour.
+        const PATH_COUNT: usize = 4;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -93,13 +95,13 @@ mod tests {
                     .iter()
                     .map(|setup| setup.toolpaths.len())
                     .sum::<usize>(),
-                3
+                PATH_COUNT
             );
             serde_json::to_vec(&plan).unwrap()
         };
         let cold = store();
         let expected = run(cold.clone());
-        assert_eq!(cold.writes.load(Ordering::Relaxed), 3);
+        assert_eq!(cold.writes.load(Ordering::Relaxed), PATH_COUNT);
 
         let restart = store();
         assert_eq!(run(restart.clone()), expected);

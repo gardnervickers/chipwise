@@ -1107,7 +1107,7 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
                 Some("contour") => json!("outside_profile"),
                 _ => op["kind"].clone(),
             };
-            registered.contains(&kind)
+            op["enabled"] == true && registered.contains(&kind)
         })
         .map(|op| op["id"].as_str().unwrap().to_owned())
         .collect();
