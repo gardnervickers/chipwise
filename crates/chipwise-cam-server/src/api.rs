@@ -34,6 +34,9 @@ use crate::{
     simulation::{DEFAULT_RESOLUTION, SetupSimulation},
 };
 
+#[path = "next.rs"]
+mod next;
+
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
@@ -85,6 +88,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         )
         .route("/api/posts", get(|| async { library("posts") }))
         .merge(crate::lab::router()) // WP-07 Lab
+        .merge(next::router())
         .fallback(get(asset))
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
         .layer(middleware::from_fn(local_request))
@@ -624,6 +628,7 @@ async fn mutate(
                 draft = target.clone();
                 json!({"label":label})
             }
+            "next-engine" => next::set_choice(&mut draft, edit.target.as_deref(), edit.body)?,
             action => draft
                 .edit(
                     action,
