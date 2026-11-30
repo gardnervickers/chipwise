@@ -252,6 +252,11 @@ impl DexelStock {
             let (slabs, bound) = slabs(
                 assembly,
                 replay_share(path, options, ToleranceStage::Tessellation),
+                |height, radius| {
+                    replay.moves.iter().all(|motion| {
+                        self.excludes_box(shoulder_bounds(&motion.pose, height, radius))
+                    })
+                },
             )
             .map_err(|detail| StockError::UnsupportedProfile {
                 tool: path.tool.clone(),
@@ -663,6 +668,7 @@ impl Lowering {
 fn slabs(
     assembly: &Assembly,
     tolerance: f64,
+    shoulder_clear: impl Fn(f64, f64) -> bool,
 ) -> std::result::Result<(Vec<ProfileSlab>, f64), String> {
     let mut slabs = Vec::new();
     let mut bound: f64 = 0.0;
@@ -679,8 +685,10 @@ fn slabs(
         } else {
             segments[..i].iter().rev().find(|s| s.start().z < s.end().z)
         };
-        if side.is_none_or(|s| s.role() != disc.role()) {
-            return Err("Simulator slabs cannot assign different roles to a radial face and its supporting side".into());
+        if side.is_none_or(|s| s.role() != disc.role())
+            && !shoulder_clear(start.z, start.r.max(end.r))
+        {
+            return Err("A tool shoulder may touch stock and the simulator cannot distinguish its cutting role from the adjacent side".into());
         }
     }
     for ((band, segment), kind) in assembly
@@ -789,6 +797,27 @@ fn slabs(
         return Err("Assembly has no volumetric cutting layer".into());
     }
     Ok((slabs, bound))
+}
+
+// A radial face with a different role from its supporting slab can be
+// omitted only when it cannot touch incoming stock during any replay move.
+fn shoulder_bounds(movement: &PoseMove, height: f64, radius: f64) -> Aabb3 {
+    let from = Point3::from_array(movement.from.tip);
+    let to = Point3::from_array(movement.to.tip);
+    let (offset, extent) = if movement.from.axis == movement.to.axis {
+        let axis = Point3::from_array(movement.from.axis);
+        (
+            axis * height,
+            (Point3::ONE - axis * axis).max(Point3::ZERO).sqrt() * radius,
+        )
+    } else {
+        (Point3::ZERO, Point3::splat(height.hypot(radius)))
+    };
+    let pad = Point3::splat(1e-9);
+    Aabb3 {
+        min: from.min(to) + offset - extent - pad,
+        max: from.max(to) + offset + extent + pad,
+    }
 }
 
 #[cfg(test)]
