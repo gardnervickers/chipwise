@@ -6,6 +6,16 @@ use glam::{DMat4, DQuat};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::marker::PhantomData;
 
+fn normalize_rotation(rotation: DQuat) -> DQuat {
+    // Leave unit quaternions untouched within floating-point roundoff so
+    // deserializing a stored rotation preserves its representation.
+    if (rotation.length_squared() - 1.0).abs() <= 8.0 * f64::EPSILON {
+        rotation
+    } else {
+        rotation.normalize()
+    }
+}
+
 mod sealed {
     pub trait Sealed {}
 }
@@ -118,7 +128,9 @@ impl<From: Frame, To: Frame> Rigid<From, To> {
     /// Builds a transform from a unit quaternion and a translation in millimetres.
     ///
     /// Both inputs must be finite. The quaternion length must be within
-    /// `1e-9` of one, a representation guard. The accepted value is normalized.
+    /// `1e-9` of one, a representation guard. The accepted value is normalized
+    /// unless its squared length is already within `8 * f64::EPSILON` of one.
+    /// This roundoff allowance preserves the stored rotation through decoding.
     pub fn from_rotation_translation(
         rotation: DQuat,
         translation: Vec3,
@@ -139,7 +151,7 @@ impl<From: Frame, To: Frame> Rigid<From, To> {
             });
         }
         Ok(Self {
-            rotation: rotation.normalize(),
+            rotation: normalize_rotation(rotation),
             translation,
             frames: PhantomData,
         })
@@ -212,7 +224,7 @@ impl<From: Frame, To: Frame> Rigid<From, To> {
     /// `a` first and `b` second.
     pub fn then<Next: Frame>(self, next: Rigid<To, Next>) -> Rigid<From, Next> {
         Rigid {
-            rotation: (next.rotation * self.rotation).normalize(),
+            rotation: normalize_rotation(next.rotation * self.rotation),
             translation: next.rotation * self.translation + next.translation,
             frames: PhantomData,
         }

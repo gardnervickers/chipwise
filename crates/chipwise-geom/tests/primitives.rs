@@ -13,6 +13,12 @@ fn round_trip<T: Serialize + DeserializeOwned + Debug + PartialEq>(value: T) {
     assert_eq!(serde_json::from_str::<T>(&json).unwrap(), value);
 }
 
+fn assert_rigid_json_stable<F: Frame, T: Frame>(value: Rigid<F, T>) {
+    let original = serde_json::to_string(&value).unwrap();
+    let decoded: Rigid<F, T> = serde_json::from_str(&original).unwrap();
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), original);
+}
+
 #[test]
 fn unit_directions_validate_without_renormalizing_decoded_values() {
     for vector in [Vec3::ZERO, Vec3::NAN, Vec3::INFINITY, Vec3::X * 0.5] {
@@ -99,6 +105,22 @@ fn rigid_json_has_no_frame_markers_and_validates() {
 }
 
 #[test]
+fn rigid_normalizes_only_outside_the_rotation_roundoff_guard() {
+    let almost_unit = DQuat::IDENTITY * (1.0 + f64::EPSILON);
+    let rigid = Rigid::<Part, Part>::from_rotation_translation(almost_unit, Vec3::ZERO).unwrap();
+    assert_eq!(
+        serde_json::to_value(rigid).unwrap()["rotation"],
+        serde_json::to_value(almost_unit).unwrap()
+    );
+
+    let json = r#"{"rotation":[0.0,0.0,0.0,1.0000000005],"translation":[0.0,0.0,0.0]}"#;
+    let normalized = serde_json::from_str::<Rigid<Part, Part>>(json).unwrap();
+    assert_eq!(normalized, Rigid::identity());
+    assert_rigid_json_stable(normalized);
+    assert_rigid_json_stable(normalized.inverse());
+}
+
+#[test]
 fn bounds_handle_empty_boxes_and_inclusive_faces() {
     let a = Aabb3::from_points([Point3::ZERO, Point3::splat(2.0)]);
     let b = Aabb3::from_points([Point3::splat(2.0), Point3::splat(5.0)]);
@@ -153,6 +175,28 @@ proptest! {
         rng_seed: RngSeed::Fixed(0x01a),
         .. ProptestConfig::default()
     })]
+
+    #[test]
+    fn rigid_json_is_byte_stable_for_constructed_and_derived_transforms(
+        first in (rotation(), vector()),
+        second in (rotation(), vector()),
+        scale_error in -0.9e-9..0.9e-9f64,
+    ) {
+        let a = Rigid::<Part, Work>::from_rotation_translation(first.0, first.1).unwrap();
+        let b = Rigid::<Work, Tool>::from_rotation_translation(second.0 * (1.0 + scale_error), second.1).unwrap();
+        let x = Unit3::new(second.0 * Vec3::X).unwrap();
+        let y = Unit3::new(second.0 * Vec3::Y).unwrap();
+        let axes = Rigid::<Work, Tool>::from_axes(second.1, x, y, 1e-12).unwrap();
+        let composed = a.then(b);
+
+        assert_rigid_json_stable(a);
+        assert_rigid_json_stable(b);
+        assert_rigid_json_stable(a.inverse());
+        assert_rigid_json_stable(axes);
+        assert_rigid_json_stable(composed);
+        assert_rigid_json_stable(composed.inverse());
+        assert_rigid_json_stable(a.then(axes));
+    }
 
     #[test]
     fn rigid_inverse_round_trips_and_preserves_metric(

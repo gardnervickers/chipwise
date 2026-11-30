@@ -4,12 +4,14 @@ use crate::{Aabb3, Frame, GeomError, Point3, PointIn, Rigid, Unit3, UnitIn, Vec3
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
-/// A directed 3D curve parameterized by arc length in millimetres.
+/// A directed 3D curve parameterized by nominal arc length in millimetres.
 ///
 /// Use the constructors or call [`Self::validate`] when reading literal or
 /// deserialized curves. Queries assume validated geometry. The stored points
 /// are the exact endpoints, even when validation allows small deviations from
-/// the nominal circle defined by the start, center and normal.
+/// the nominal circle or helix. Circular curves use the smaller projected
+/// endpoint radius in either direction. The nominal path starts at the stored
+/// start; a linear correction brings its other end to the stored endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Curve3 {
@@ -161,8 +163,10 @@ impl Curve3 {
         }
     }
 
-    /// Returns the length in millimetres.
+    /// Returns the nominal length in millimetres.
     ///
+    /// For a circular curve, the sampled path's length differs from this by
+    /// at most the distance between its nominal and stored end points.
     /// Returns `NaN` if a malformed circular curve has no representable length.
     pub fn length(&self) -> f64 {
         match self.circular(None) {
@@ -183,7 +187,8 @@ impl Curve3 {
         }
     }
 
-    /// Returns the nominal start radius in millimetres, or `None` for a line.
+    /// Returns the smaller projected endpoint radius in millimetres, or
+    /// `None` for a line.
     ///
     /// Malformed circular curves without a defined radius yield `Some(NaN)`.
     pub fn radius(&self) -> Option<f64> {
@@ -194,7 +199,7 @@ impl Curve3 {
         }
     }
 
-    /// Evaluates the point at arc length `s` in millimetres.
+    /// Evaluates the point at nominal arc length `s` in millimetres.
     ///
     /// Clamps `s` to the endpoints, with `NaN` treated as the start. Returns
     /// the start if a malformed curve has no representable length.
@@ -212,10 +217,10 @@ impl Curve3 {
         }
     }
 
-    /// Returns the forward unit tangent at arc length `s` in millimetres.
+    /// Returns the forward unit tangent at nominal arc length `s` in millimetres.
     ///
-    /// Clamps `s` to the endpoints, with `NaN` treated as the start. If a
-    /// malformed curve has no defined tangent, returns [`Unit3::X`].
+    /// Clamps `s` to the endpoints, with `NaN` treated as the start.
+    /// When the tangent is undefined, returns [`Unit3::X`].
     pub fn tangent_at(&self, s: f64) -> Unit3 {
         let direction = match self.circular(None) {
             Ok(None) => self.end() - self.start(),
@@ -262,8 +267,8 @@ impl Curve3 {
         }
     }
 
-    /// Returns the axis-aligned bounds, exact for lines and arcs and
-    /// conservative for helices.
+    /// Returns the axis-aligned bounds. These are exact for lines and arcs
+    /// with zero endpoint correction, and conservative for other curves.
     pub fn bounds(&self) -> Aabb3 {
         let endpoints = Aabb3::from_points([self.start(), self.end()]);
         if let Ok(Some(geometry)) = self.circular(None)
@@ -300,13 +305,27 @@ impl Curve3 {
                 center,
                 normal,
                 turns,
-            } => Self::Helix {
-                from: point(from),
-                to: point(to),
-                center: point(center),
-                normal: unit(normal),
-                turns,
-            },
+            } => {
+                let axis = normal.get().normalize();
+                let rise = (to - from).dot(axis);
+                let closed = helix_closes(from, to, axis * rise, 0.0);
+                let start = point(from);
+                let normal = unit(normal);
+                // Re-encode closure at the destination scale. A direct
+                // endpoint transform can carry rounding from the source.
+                let end = if closed {
+                    start + normal.get().normalize() * rise
+                } else {
+                    point(to)
+                };
+                Self::Helix {
+                    from: start,
+                    to: end,
+                    center: point(center),
+                    normal,
+                    turns,
+                }
+            }
         }
     }
 
@@ -330,15 +349,15 @@ impl Curve3 {
 
     /// Returns a uniform segment count meeting chord error `tol` in millimetres.
     ///
-    /// Returns zero if `tol` is invalid, the curve has no valid length, the
-    /// endpoint deviations are too large, or the point count is unrepresentable.
+    /// Returns zero if `tol` is invalid for the curve, the curve has no valid
+    /// length, or the point count is unrepresentable.
     /// Zero tolerance is supported for lines.
     pub fn segments_for_chord_error(&self, tol: f64) -> usize {
         match self.circular(None) {
             Ok(None) => usize::from(
                 check_tolerance(tol).is_ok() && check_length(self.line_length(), "line").is_ok(),
             ),
-            Ok(Some(geometry)) => geometry.segments(tol, self.start(), self.end()),
+            Ok(Some(geometry)) => geometry.segments(tol),
             Err(_) => 0,
         }
     }
@@ -351,7 +370,7 @@ impl Curve3 {
         match self.circular(None) {
             Ok(None) if self.segments_for_chord_error(tol) == 1 => vec![self.start(), self.end()],
             Ok(Some(geometry)) => {
-                let segments = geometry.segments(tol, self.start(), self.end());
+                let segments = geometry.segments(tol);
                 let mut points = Vec::new();
                 if segments > 0 && points.try_reserve_exact(segments + 1).is_ok() {
                     points.push(self.start());
@@ -398,6 +417,7 @@ struct Circular {
     radius: f64,
     rise: f64,
     sweep: f64,
+    correction: Vec3,
 }
 
 impl Circular {
@@ -432,62 +452,75 @@ impl Circular {
 
         let radial = start_offset - normal * start_height;
         let end_radial = end_offset - normal * end_height;
-        let radius = vector_length(radial);
+        let start_radius = vector_length(radial);
         let end_radius = vector_length(end_radial);
-        check_length(radius, "circular curve start radius")?;
+        check_length(start_radius, "circular curve start radius")?;
         check_length(end_radius, "circular curve end radius")?;
         if let Some(tol) = tol {
             check_plane(start_height, tol, start_name)?;
             if turns.is_none() {
                 check_plane(end_height, tol, end_name)?;
             }
-            if (radius - end_radius).abs() > tol {
+            if (start_radius - end_radius).abs() > tol {
                 return Err(GeomError::RadiusMismatch {
-                    start_mm: radius,
+                    start_mm: start_radius,
                     end_mm: end_radius,
                 });
             }
         }
 
-        let rise = if turns.is_some() {
-            (to - from).dot(normal)
-        } else {
-            0.0
-        };
-        let start_direction = radial / radius;
+        let height_change = (to - from).dot(normal);
+        let rise = if turns.is_some() { height_change } else { 0.0 };
+        let start_direction = radial / start_radius;
         let end_direction = end_radial / end_radius;
         let signed_angle = normal
             .dot(start_direction.cross(end_direction))
             .atan2(start_direction.dot(end_direction));
-        // A tilted axial move can leave a projected lateral component at the
-        // precision of the supplied coordinates. Treat that as coincident so
-        // changing frame or traversal direction preserves a full turn.
+        let axial = normal * rise;
         let closes = if turns.is_some() {
-            let coordinate_scale = from
-                .abs()
-                .max_element()
-                .max(to.abs().max_element())
-                .max(center.abs().max_element());
-            let roundoff = (f64::EPSILON * coordinate_scale) * 4.0;
-            vector_length((to - from) - normal * rise) <= tol.unwrap_or(0.0).max(roundoff)
+            helix_closes(from, to, axial, tol.unwrap_or(0.0))
         } else {
             from == to || tol.is_some_and(|tol| vector_length(to - from) <= tol)
-        };
-        let planar_sweep = if closes || signed_angle == 0.0 {
+        } || signed_angle == 0.0;
+        let planar_sweep = if closes {
             TAU
         } else if signed_angle < 0.0 {
             TAU + signed_angle
         } else {
             signed_angle
         };
+        // Share the nominal radius across traversal directions. Shift the
+        // nominal center to preserve the stored start at this radius.
+        let radius = start_radius.min(end_radius);
+        let start_shift = start_direction * (start_radius - radius);
+        let radial = if radius == start_radius {
+            radial
+        } else {
+            start_direction * radius
+        };
+        let correction = if closes {
+            (to - from) - axial
+        } else {
+            // Compute the endpoint residual from the projections, avoiding
+            // spurious correction from evaluating sin/cos at the endpoint.
+            let end_shift = end_direction * (end_radius - radius);
+            let plane_shift = if turns.is_some() {
+                Vec3::ZERO
+            } else {
+                normal * height_change
+            };
+            end_shift - start_shift + plane_shift
+        };
+        check_finite(correction.is_finite(), "circular curve endpoint correction")?;
         let geometry = Self {
-            center: center + normal * start_height,
+            center: center + normal * start_height + start_shift,
             normal,
             radial,
             quadrature: normal.cross(start_direction) * radius,
             radius,
             rise,
             sweep: planar_sweep + TAU * f64::from(turns.unwrap_or(0)),
+            correction,
         };
         check_length(geometry.length(), "circular curve")?;
         if tol.is_some() {
@@ -501,6 +534,10 @@ impl Circular {
     }
 
     fn point(&self, fraction: f64) -> Point3 {
+        self.nominal_point(fraction) + self.correction * fraction
+    }
+
+    fn nominal_point(&self, fraction: f64) -> Point3 {
         let (sin, cos) = (self.sweep * fraction).sin_cos();
         let axis_point = self.center + self.normal * (self.rise * fraction);
         axis_point + (self.radial * cos + self.quadrature * sin)
@@ -508,11 +545,13 @@ impl Circular {
 
     fn tangent(&self, fraction: f64) -> Vec3 {
         let (sin, cos) = (self.sweep * fraction).sin_cos();
-        let length = self.length();
+        let scale = self.length().max(self.correction.abs().max_element());
         let arc_run = self.radius * self.sweep;
         let radial_tangent =
             (self.quadrature / self.radius) * cos - (self.radial / self.radius) * sin;
-        radial_tangent * (arc_run / length) + self.normal * (self.rise / length)
+        radial_tangent * (arc_run / scale)
+            + self.normal * (self.rise / scale)
+            + self.correction / scale
     }
 
     fn extent(&self, axis: usize) -> f64 {
@@ -520,7 +559,7 @@ impl Circular {
     }
 
     fn bounds(&self, helical: bool) -> Result<Aabb3, GeomError> {
-        let bounds = if helical {
+        let mut bounds = if helical {
             let extent = Vec3::from_array(std::array::from_fn(|axis| self.extent(axis)));
             let far_center = self.center + self.normal * self.rise;
             check_finite(
@@ -532,8 +571,8 @@ impl Circular {
                 max: self.center.max(far_center) + extent,
             }
         } else {
-            let start = self.point(0.0);
-            let end = self.point(1.0);
+            let start = self.nominal_point(0.0);
+            let end = self.nominal_point(1.0);
             check_finite(start.is_finite() && end.is_finite(), "arc bounds")?;
             let mut bounds = Aabb3::from_points([start, end]);
             for axis in 0..3 {
@@ -549,33 +588,40 @@ impl Circular {
             }
             bounds
         };
+        // Each component of the correction runs from zero to its end value.
+        bounds.min += self.correction.min(Vec3::ZERO);
+        bounds.max += self.correction.max(Vec3::ZERO);
         check_finite(!bounds.is_empty(), "circular curve bounds")?;
         Ok(bounds)
     }
 
-    fn segments(&self, tol: f64, start: Point3, end: Point3) -> usize {
-        // Moving the end of a chord by an error e moves every point on that
-        // chord by at most e. The same bound applies to the start.
-        let endpoint_error =
-            vector_length(self.point(0.0) - start).max(vector_length(self.point(1.0) - end));
-        let sagitta = tol - endpoint_error;
-        if !sagitta.is_finite() || sagitta <= 0.0 {
+    fn segments(&self, tol: f64) -> usize {
+        if !tol.is_finite() || tol <= 0.0 {
             return 0;
         }
         // s = r * (1 - cos(θ/2)) = 2r * sin²(θ/4). A helix has the
-        // same bound because its chord interpolates the rise exactly.
-        let max_step = if sagitta >= self.radius {
+        // same bound: the chord interpolates both the rise and the affine
+        // endpoint correction exactly.
+        let max_step = if tol >= self.radius {
             PI
         } else {
-            4.0 * (FRAC_1_SQRT_2 * (sagitta.sqrt() / self.radius.sqrt())).asin()
+            4.0 * (FRAC_1_SQRT_2 * (tol.sqrt() / self.radius.sqrt())).asin()
         };
         let count = (self.sweep / max_step).ceil();
         let max_points = isize::MAX as usize / std::mem::size_of::<Point3>();
         if !count.is_finite() || count >= max_points as f64 {
             return 0;
         }
-        count as usize
+        (count as usize).max(1)
     }
+}
+
+fn helix_closes(from: Point3, to: Point3, axial: Vec3, tol: f64) -> bool {
+    // Detect coincidence at the precision of the endpoints. The same scale
+    // applies after reversal, independent of the axis point's coordinates.
+    let coordinate_scale = from.abs().max_element().max(to.abs().max_element());
+    let roundoff = (f64::EPSILON * coordinate_scale) * 4.0;
+    vector_length((to - from) - axial) <= tol.max(roundoff)
 }
 
 fn vector_length(vector: Vec3) -> f64 {

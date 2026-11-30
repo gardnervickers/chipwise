@@ -1,4 +1,5 @@
-use chipwise_geom::{Curve3, GeomError, Part, Point3, PointIn, Rigid, Unit3, Vec3, glam::DQuat};
+use chipwise_geom::glam::{DQuat, EulerRot};
+use chipwise_geom::{Curve3, GeomError, Part, Point3, PointIn, Rigid, Unit3, Vec3};
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -149,6 +150,140 @@ fn full_circles_and_axial_helices_keep_their_turns() {
 }
 
 #[test]
+fn axial_full_turn_survives_a_large_translation_and_its_removal() {
+    let start = Point3::X * 10.0;
+    let helix =
+        Curve3::helix(start, start - Vec3::Z * 5.0, Point3::ZERO, Unit3::Z, 0, 0.0).unwrap();
+    let offset = Vec3::new(1000.0, -700.0, 300.0);
+    let return_to_origin =
+        Rigid::<Part, Part>::from_rotation_translation(DQuat::IDENTITY, -offset).unwrap();
+    for i in 0..2000 {
+        let a = f64::from(i);
+        let rotation = DQuat::from_euler(EulerRot::XYZ, a * 0.013, a * 0.021, a * 0.031);
+        let relocate = Rigid::<Part, Part>::from_rotation_translation(rotation, offset).unwrap();
+        let shifted = helix.transformed(&relocate);
+        let returned = shifted.transformed(&return_to_origin);
+        for curve in [shifted, shifted.reversed(), returned, returned.reversed()] {
+            assert_eq!(curve.sweep(), Some(TAU), "case {i}");
+            assert!((curve.length() - (10.0 * TAU).hypot(5.0)).abs() < 1e-9);
+            assert!(curve.validate(1e-6).is_ok());
+        }
+    }
+}
+
+#[test]
+fn a_distant_center_does_not_turn_a_near_axial_helix_into_a_full_turn() {
+    let helix = Curve3::Helix {
+        from: Point3::ZERO,
+        to: Point3::new(-1e-4, 0.0, -5.0),
+        center: Point3::new(0.0, -1e12, 0.0),
+        normal: Unit3::Z,
+        turns: 0,
+    };
+    assert!(helix.validate(1e-8).is_ok());
+    assert!(helix.sweep().unwrap() < 1e-12);
+    assert!((helix.length() - 5.0).abs() < 1e-7);
+}
+
+#[test]
+fn circular_endpoint_correction_is_continuous_and_keeps_small_chord_tolerances() {
+    let validation_tol = 0.003;
+    let start = 10.0 * Point3::X;
+    let cases = [
+        (
+            Curve3::arc_from_center(
+                start,
+                Point3::new(0.0, 10.002, 0.0),
+                Point3::ZERO,
+                Unit3::Z,
+                validation_tol,
+            )
+            .unwrap(),
+            10.0 * FRAC_PI_2,
+            0.002,
+        ),
+        (
+            Curve3::arc_from_center(
+                start,
+                Point3::new(0.0, 10.002, -0.001),
+                Point3::ZERO,
+                Unit3::Z,
+                validation_tol,
+            )
+            .unwrap(),
+            10.0 * FRAC_PI_2,
+            0.002_f64.hypot(0.001),
+        ),
+        (
+            Curve3::helix(
+                start,
+                Point3::new(0.0, 10.002, -5.0),
+                Point3::ZERO,
+                Unit3::Z,
+                1,
+                validation_tol,
+            )
+            .unwrap(),
+            (10.0 * (TAU + FRAC_PI_2)).hypot(5.0),
+            0.002,
+        ),
+    ];
+    for (curve, length, endpoint_error) in cases {
+        assert!((curve.length() - length).abs() < 1e-12);
+        assert_eq!(curve.point_at(0.0), start);
+        assert_eq!(curve.point_at(length), curve.end());
+        assert!(curve.point_at(length.next_down()).distance(curve.end()) <= 1e-10);
+
+        for tol in [0.002, 0.001, 1e-6] {
+            let points = curve.flatten(tol);
+            assert!(points.len() >= 2);
+            assert_sagitta(&curve, &points, tol);
+            assert!(
+                points
+                    .iter()
+                    .all(|&point| curve.bounds().contains_point(point))
+            );
+        }
+
+        let reversed = curve.reversed();
+        assert!(reversed.validate(validation_tol).is_ok());
+        assert!((reversed.length() - length).abs() <= 1e-12);
+        let bounds = curve.bounds();
+        let mut previous = start;
+        let mut sampled_length = 0.0;
+        for i in 1..=10_000 {
+            let fraction = f64::from(i) / 10_000.0;
+            let point = curve.point_at(fraction * length);
+            assert!(bounds.contains_point(point));
+            assert!(point.distance(reversed.point_at((1.0 - fraction) * length)) < 1e-10);
+            sampled_length += previous.distance(point);
+            previous = point;
+        }
+        assert!((sampled_length - length).abs() <= endpoint_error);
+
+        // A one-sided difference at the endpoint includes the affine term.
+        let ds = 1e-5;
+        let measured = Unit3::new(curve.end() - curve.point_at(length - ds)).unwrap();
+        assert!(measured.angle_to(&curve.tangent_at(length)) < 1e-6);
+    }
+}
+
+#[test]
+fn reversing_a_major_arc_keeps_the_same_corrected_path() {
+    let sweep = TAU - 0.01;
+    let from = Point3::X * 10.002;
+    let to = Point3::new(sweep.cos(), sweep.sin(), 0.0) * 10.0;
+    let arc = Curve3::arc_from_center(from, to, Point3::ZERO, Unit3::Z, 0.003).unwrap();
+    let reversed = arc.reversed();
+    for i in 0..=100 {
+        let fraction = f64::from(i) / 100.0;
+        let point = arc.point_at(fraction * arc.length());
+        let opposite = reversed.point_at((1.0 - fraction) * reversed.length());
+        assert!(point.distance(opposite) < 1e-12);
+    }
+}
+
+#[test]
 fn validation_rejects_bad_geometry_and_tolerances() {
     assert!(matches!(
         Curve3::line(Point3::ZERO, Point3::ZERO),
@@ -234,6 +369,37 @@ proptest! {
         rng_seed: RngSeed::Fixed(0x0a4c),
         .. ProptestConfig::default()
     })]
+
+    #[test]
+    fn axial_full_turn_survives_chained_transforms_and_reversals(
+        transformations in prop::collection::vec(
+            (
+                prop::array::uniform3(-PI..PI),
+                prop::array::uniform3(-2000.0..2000.0),
+            ),
+            4..10
+        )
+    ) {
+        let start = 10.0 * Point3::X;
+        let mut curve =
+            Curve3::helix(start, start - 5.0 * Vec3::Z, Point3::ZERO, Unit3::Z, 0, 0.0).unwrap();
+        for ([x, y, z], translation) in transformations {
+            let rotation = DQuat::from_euler(EulerRot::XYZ, x, y, z);
+            let translate = Rigid::<Part, Part>::from_rotation_translation(
+                rotation, Vec3::from_array(translation),
+            ).unwrap();
+            let recenter = Rigid::<Part, Part>::from_rotation_translation(
+                DQuat::IDENTITY, -Vec3::from_array(translation),
+            ).unwrap();
+            for rigid in [translate, recenter] {
+                curve = curve.transformed(&rigid);
+                prop_assert_eq!(curve.sweep(), Some(TAU));
+                curve = curve.reversed();
+                prop_assert_eq!(curve.sweep(), Some(TAU));
+                prop_assert!(curve.validate(1e-6).is_ok());
+            }
+        }
+    }
 
     #[test]
     fn flatten_respects_sagitta_on_random_arcs(
