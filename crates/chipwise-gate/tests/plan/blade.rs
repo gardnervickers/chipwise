@@ -6,7 +6,7 @@ use chipwise_camcheck::{
 };
 use chipwise_camcore::{
     axis::{AxisCtx, AxisPolicy, AxisRequest, LeadLean, PassPoint},
-    chart::{Chart, ChartPoint, LiftedPolyline, Metric2},
+    chart::{Chart, ChartGeometry, ChartPoint, LiftedPolyline, Metric2},
     link::{EntryStyle, LeadStyle, LinkOptions},
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{CollisionResponse, OpInput, PlanError},
@@ -36,6 +36,7 @@ impl Pattern for Wrap {
         Ok(vec![Pass::Guide {
             info: PassInfo::cut(0, 0.0),
             path: Polyline3::new(points).unwrap(),
+            projection: None,
         }])
     }
 }
@@ -59,6 +60,7 @@ impl Pattern for Sides {
                 Pass::Guide {
                     info: PassInfo::cut(id as u32, 0.0),
                     path: Polyline3::new(points).unwrap(),
+                    projection: None,
                 }
             })
             .collect())
@@ -69,7 +71,7 @@ impl Pattern for Sides {
 // local surface normal, including spanwise taper and twist.
 struct BladeChart(BladeParams);
 
-impl Chart for BladeChart {
+impl ChartGeometry for BladeChart {
     fn to_chart(&self, point: Point3) -> Result<Point2, GeomError> {
         let station = (point.z / self.0.span_mm).clamp(0.0, 1.0);
         Ok(Point2::new(station, self.0.section_angle(station, point)))
@@ -91,7 +93,9 @@ impl Chart for BladeChart {
             },
         })
     }
+}
 
+impl Chart for BladeChart {
     fn nominal_axis(&self, q: Point2, _: f64) -> Result<Unit3, GeomError> {
         Ok(self.0.normal(q.x, q.y))
     }
