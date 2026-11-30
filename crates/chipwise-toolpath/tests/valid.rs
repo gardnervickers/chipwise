@@ -175,7 +175,7 @@ fn tolerance_use_defaults_missing_stages_and_rejects_unknown_stages() {
 #[test]
 fn validation_options_use_named_stage_keys() {
     let options = ValidateOptions::default();
-    let mut wire = serde_json::to_value(&options).unwrap();
+    let mut wire = serde_json::to_value(options).unwrap();
     assert_eq!(
         serde_json::to_string(&wire["budget"]).unwrap(),
         r#"{"total":0.01,"shares":{"tessellation":0.003,"contact":0.003,"orientation":0.002,"fitting":0.001,"post":0.001}}"#,
