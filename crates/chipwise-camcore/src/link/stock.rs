@@ -2,6 +2,7 @@ use chipwise_contact::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactError, DistanceSource, ObstacleKind,
 };
 use chipwise_geom::{Aabb3, Bvh, Point3};
+use chipwise_stockview::StockDistance;
 
 pub(super) fn corners(bounds: Aabb3) -> [Point3; 8] {
     let [min, max] = [bounds.min, bounds.max];
@@ -51,13 +52,13 @@ impl DistanceSource for BorrowedDistance<'_> {
 }
 
 pub(super) struct StockScenes<'a> {
-    pub(super) source: &'a dyn DistanceSource,
     pub(super) solid: ClearanceScene<'a>,
     pub(super) cuttable: ClearanceScene<'a>,
+    pub(super) source: &'a StockDistance<'a>,
 }
 
 impl<'a> StockScenes<'a> {
-    pub(super) fn new(source: &'a dyn DistanceSource) -> Result<Self, ContactError> {
+    pub(super) fn new(source: &'a StockDistance<'a>) -> Result<Self, ContactError> {
         let mut solid = ClearanceScene::new();
         let mut cuttable = ClearanceScene::new();
         solid.add_source(
@@ -75,9 +76,9 @@ impl<'a> StockScenes<'a> {
             0.0,
         )?;
         Ok(Self {
-            source,
             solid,
             cuttable,
+            source,
         })
     }
 }

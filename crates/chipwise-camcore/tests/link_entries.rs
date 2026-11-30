@@ -432,6 +432,38 @@ fn supplied_link_can_retrace_a_cut_but_cannot_cross_uncut_stock() {
 }
 
 #[test]
+fn tilted_cylinder_retract_uses_stock_height_along_the_tool_axis() {
+    let tilt = DQuat::from_rotation_x(0.75);
+    let blank = StockBlank::Cylinder {
+        start: tilt * Point3::new(4.0, 0.0, -1.5),
+        end: tilt * Point3::new(4.0, 0.0, 0.6),
+        radius: 3.1,
+    };
+    let stock = chipwise_stockview::AnalyticStock::new(blank, 0.005).unwrap();
+    let assembly = tool(CutterShape::Flat { diameter: 0.8 });
+    let (path, _) = linked(
+        &assembly,
+        Some(&stock),
+        &[],
+        tilt,
+        entry_options(Vec::new()),
+    )
+    .unwrap();
+    assert!(fixed_moves(&path).any(|movement| {
+        movement.kind == MoveKind::Retract && movement.curve.start() == tilt * END
+    }));
+    let dexels = DexelStock::new(
+        blank,
+        DexelSettings {
+            spacing: Some(0.15),
+            ..DexelSettings::default()
+        },
+    )
+    .unwrap();
+    replay(&path, &assembly, &dexels);
+}
+
+#[test]
 fn solid_stock_helix_uses_tool_scaled_radius_and_bounded_ramp_angle() {
     let stock = blank(-3.0);
     let tool = tool(CutterShape::Flat { diameter: 0.8 });

@@ -365,7 +365,9 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn stock_top(&self, pose: ToolPose) -> f64 {
-        self.support_cache.height(self.stock_support, pose)
+        self.stock
+            .and_then(|stock| stock.source.cylinder_support(pose.tip, pose.axis))
+            .unwrap_or_else(|| self.support_cache.height(self.stock_support, pose))
     }
 
     fn bands_disjoint(
