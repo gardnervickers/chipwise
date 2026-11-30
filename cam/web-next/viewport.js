@@ -12,6 +12,8 @@ const zAxis = vector([0,0,1]);
 const fixedLayers = new Set(['Origin','Tool']);
 const colourModes = { Plain:0, Operation:1, Deviation:2 };
 const trailLength = 100;
+// Allow for the projected depth of a voxel on angled cut surfaces.
+const partDepthTolerance = 2.5;
 
 function clear(group) {
   const geometries = new Set();
@@ -23,6 +25,18 @@ function clear(group) {
   group.clear();
   for (const geometry of geometries) geometry.dispose();
   for (const material of materials) material.dispose();
+}
+
+function offsetPartDepth(material, bias) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.partDepthBias = bias;
+    // The workbench camera is orthographic. Push only nominal part geometry
+    // back in depth, keeping its silhouette and every other layer in place.
+    shader.vertexShader = 'uniform float partDepthBias;\n' + shader.vertexShader.replace(
+      '#include <project_vertex>',
+      '#include <project_vertex>\n gl_Position.z -= projectionMatrix[2][2] * partDepthBias;',
+    );
+  };
 }
 
 function toolModel(tool) {
@@ -104,6 +118,7 @@ export class Viewport {
     this.marker.hidden = true;
     this.canRenderVolume = false;
     this.volumeCache = new Map();
+    this.partDepthBias = {value:0};
     this.volumeCacheController = new AbortController();
     this.volumeUploads = new VolumeUploadQueue();
     try {
@@ -208,6 +223,9 @@ export class Viewport {
       ));
     });
     if (layer === 'Part') {
+      scene.traverse((object) => {
+        for (const material of [object.material].flat().filter(Boolean)) offsetPartDepth(material,this.partDepthBias);
+      });
       this.bounds = new THREE.Box3().setFromObject(scene);
       this.partOutline = undefined;
       this.mappedFinding = undefined;
@@ -519,9 +537,10 @@ export class Viewport {
     const stock = sim && simulation.stock;
     const volume = stock && Boolean(this.volumeMesh);
     const fallback = stock && !volume && this.layers.Deviation.children.length > 0;
-    this.layers.Part.visible = part && !(colour === 'Deviation' && (volume || fallback));
+    this.layers.Part.visible = part && !(colour === 'Deviation' && fallback);
     this.layers.Deviation.visible = fallback;
     this.layers.Volume.visible = volume;
+    this.partDepthBias.value = volume ? this.volumeMesh.userData.voxelPitch * partDepthTolerance : 0;
     if (volume) this.volumeMesh.material.uniforms.colourMode.value = colourModes[colour] ?? 0;
   }
 
@@ -903,6 +922,7 @@ function createVolumeMesh({ dims, min, max, timeScale }, { removal, operation, c
   const geometry = new THREE.BoxGeometry(...extent.toArray());
   geometry.translate(min[0]+extent.x/2,min[1]+extent.y/2,min[2]+extent.z/2);
   const mesh = new THREE.Mesh(geometry,material);
+  mesh.userData.voxelPitch = Math.max(pitch.x,pitch.y,pitch.z);
   const localFromWorld = new THREE.Matrix4();
   mesh.onBeforeRender = (_renderer,_scene,camera) => {
     const u = material.uniforms;
@@ -1041,7 +1061,6 @@ const volumeFragmentShader = `
     if (colourMode == 0) return stockColor;
     float bestWeight = -1.0;
     uint label = 0u;
-    uint lastCut = 0u;
     for (int n = 0; n < 8; n++) {
       ivec3 offset = ivec3(n & 1, (n >> 1) & 1, (n >> 2) & 1);
       ivec3 neighbor = cell + offset;
@@ -1049,18 +1068,22 @@ const volumeFragmentShader = `
       uint code = texelFetch(removal, neighbor, 0).r;
       if (code == 0u) continue;
       bool stock = hasStock(code);
+      if (colourMode == 1 && stock) continue;
+      vec3 weight = mix(1.0 - f, f, bvec3(offset));
+      float w = weight.x * weight.y * weight.z;
       if (colourMode == 1) {
-        if (stock || code <= lastCut) continue;
+        // Keep cell order for near ties, below the resolution of the hit
+        // refinement. Removal time only determines whether a cut has reached
+        // this voxel. Weight determines which cut owns the visible surface.
+        if (w <= 0.0 || w <= bestWeight + 1.0 / 64.0) continue;
         uint op = texelFetch(operation, neighbor, 0).r;
         if (op < 255u) {
-          lastCut = code;
+          bestWeight = w;
           label = op;
         }
       } else {
         uint cls = texelFetch(classification, neighbor, 0).r;
         if (!stock && cls < 3u) continue;
-        vec3 weight = mix(1.0 - f, f, bvec3(offset));
-        float w = weight.x * weight.y * weight.z;
         if (w > bestWeight) {
           bestWeight = w;
           label = stock && cls >= 3u ? 0u : min(cls, 4u);
@@ -1068,7 +1091,7 @@ const volumeFragmentShader = `
       }
     }
     if (colourMode == 2) return deviationColors[int(label)];
-    return lastCut > 0u ? texelFetch(opPalette, ivec2(int(label),0), 0).rgb : stockColor;
+    return bestWeight > 0.0 ? texelFetch(opPalette, ivec2(int(label),0), 0).rgb : stockColor;
   }
 
   void main() {
