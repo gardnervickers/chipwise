@@ -64,6 +64,12 @@
 //! unsigned probe distance. Subdivision or an `Unknown` result preserves
 //! conservativeness at the evaluation and travel limits.
 //!
+//! Motion samples can reuse the obstacle's support planes perpendicular to a
+//! tilted tool axis. A plane through the extreme mesh vertices bounds every
+//! triangle by convexity. A ray toward the plane can supply a boundary witness
+//! close enough to that bound to finish the distance query without visiting
+//! triangle candidates. Probe occupancy is still checked independently.
+//!
 //! # Integration
 //!
 //! WP-04 can declare this trait below contact's layer and forward each method
@@ -85,6 +91,7 @@
 //! Source order and the reported face IDs are preserved for diagnostics.
 
 mod access;
+mod axial;
 mod candidates;
 mod checker;
 mod extended;
@@ -98,7 +105,15 @@ mod sweep;
 #[cfg(test)]
 mod profile;
 #[cfg(test)]
+#[path = "../tests/clearance_sweep_pruning/mod.rs"]
+mod sweep_pruning_tests;
+#[cfg(test)]
 mod test_support;
+
+#[cfg(test)]
+fn without_motion_pruning<T>(run: impl FnOnce() -> T) -> T {
+    axial::without_pruning(run)
+}
 
 pub use access::{AccessibilityOptions, DirectionAccess, accessibility, hemisphere};
 pub use checker::ClearanceChecker;

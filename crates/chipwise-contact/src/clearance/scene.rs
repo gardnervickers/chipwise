@@ -2,7 +2,10 @@ use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
-use super::support::{ContactError, candidate_triangles, invalid};
+use super::{
+    axial::AxialCache,
+    support::{ContactError, candidate_triangles, invalid},
+};
 
 /// The rule applied to a scene obstacle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,10 +238,35 @@ impl BoundaryEdge {
     fn integral_bound(&self, point: Point3) -> f64 {
         let delta = point - self.start;
         let along = delta.dot(self.dir).clamp(0.0, self.length);
-        let pad = 128.0 * f64::EPSILON * (1.0 + norm(delta) + self.length);
-        let segment = (norm(delta - self.dir * along) - pad).max(0.0);
-        let line = (norm(delta.cross(self.dir)) - pad).max(0.0);
-        (self.length / segment / segment).min(PI / line) * self.multiplicity
+        #[cfg(test)]
+        if super::axial::pruning_disabled() {
+            let pad = 128.0 * f64::EPSILON * (1.0 + norm(delta) + self.length);
+            let segment = (norm(delta - self.dir * along) - pad).max(0.0);
+            let line = (norm(delta.cross(self.dir)) - pad).max(0.0);
+            return (self.length / segment / segment).min(PI / line) * self.multiplicity;
+        }
+        let pad = 128.0 * f64::EPSILON * (1.0 + edge_norm(delta) + self.length);
+        let segment = (edge_norm(delta - self.dir * along) - pad).max(0.0);
+        let segment_bound = self.length / segment / segment;
+        // The line is at most as far away as the segment. For a short
+        // edge the finite-segment bound already wins, even with slack
+        // for rounding in the comparison.
+        let bound = if self.length <= (PI / 2.0) * segment {
+            segment_bound
+        } else {
+            let line = (edge_norm(delta.cross(self.dir)) - pad).max(0.0);
+            segment_bound.min(PI / line)
+        };
+        bound * self.multiplicity
+    }
+}
+
+fn edge_norm(value: Vec3) -> f64 {
+    let squared = value.length_squared();
+    if squared.is_normal() {
+        squared.sqrt()
+    } else {
+        norm(value)
     }
 }
 
@@ -252,6 +280,7 @@ pub(super) struct Obstacle<'scene> {
     pub source: Box<dyn DistanceSource + 'scene>,
     pub required_clearance: f64,
     pub allowance: f64,
+    pub axial_cache: AxialCache,
 }
 
 /// Ordered collection of fixed obstacles for a planning query.
@@ -322,6 +351,7 @@ impl<'scene> ClearanceScene<'scene> {
             source: Box::new(source),
             required_clearance,
             allowance,
+            axial_cache: AxialCache::default(),
         });
         Ok(())
     }

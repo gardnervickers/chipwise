@@ -13,6 +13,11 @@
 //! end planes by `d` and their individual radii reduced by `d`.
 //! Roundoff widens all tests before either pruning step.
 //!
+//! A known mesh projection can tighten the positive-distance test. A point
+//! within distance `d` of a band has axial displacement at most `d`. If
+//! the band and mesh projections are separated by `g`, the radial
+//! displacement is at most `sqrt(d² - g²)` by orthogonality.
+//!
 //! A sampled boundary point provides the upper bound, so a discarded
 //! triangle cannot improve it or reduce the certified minimum. Burial
 //! probes and the interval certificate still use their original checks.
@@ -31,6 +36,7 @@ pub(super) fn visit(
     solid: &Solid,
     bounds: &Aabb3,
     upper: f64,
+    axial_range: Option<[f64; 2]>,
     visitor: &mut dyn FnMut(BoundaryTriangle),
 ) -> Result<(), ContactError> {
     let tip = placed.tip();
@@ -65,9 +71,22 @@ pub(super) fn visit(
         if lo > hi || radius < 0.0 {
             continue;
         }
+        let (lo, hi, capsule_radius, extent) =
+            if let Some([mesh_lo, mesh_hi]) = axial_range.filter(|_| upper > 0.0) {
+                let gap = (mesh_lo - hi).max(lo - mesh_hi).max(0.0);
+                let lo = (lo - pad).max(mesh_lo);
+                let hi = (hi + pad).min(mesh_hi);
+                if lo > hi || gap > pad {
+                    continue;
+                }
+                let radial_pad = ((pad - gap) * (pad + gap)).sqrt();
+                let capsule_radius = radius + radial_pad + guard;
+                (lo, hi, capsule_radius, radial * capsule_radius + guard)
+            } else {
+                (lo, hi, radius + pad, radial * radius + pad)
+            };
         let a = placed.part(Point3::Z * lo);
         let b = placed.part(Point3::Z * hi);
-        let extent = radial * radius + pad;
         let band_bounds = Aabb3 {
             min: (a.min(b) - extent).max(bounds.min),
             max: (a.max(b) + extent).min(bounds.max),
@@ -78,7 +97,7 @@ pub(super) fn visit(
         if axial {
             bvh.triangles_in_aabb(&band_bounds, &mut band_indices)
         } else {
-            bvh.triangles_near_segment_cylinder(a, b, radius + pad, &mut band_indices)
+            bvh.triangles_near_segment_cylinder(a, b, capsule_radius, &mut band_indices)
         }
         .map_err(|error| invalid(tip, error.to_string()))?;
         if !axial {

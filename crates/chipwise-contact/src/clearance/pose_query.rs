@@ -337,6 +337,9 @@ pub(super) fn evaluate(
     let mut complete = true;
     for obstacle in &scene.obstacles {
         let mut summary = Summary::default();
+        let source = obstacle.source.as_ref();
+        let axial =
+            motion_margin.and_then(|_| obstacle.axial_cache.get(source, pose.tip, pose.axis));
         for (solid, is_gouge) in mode
             .solids(tool, obstacle.kind)
             .into_iter()
@@ -353,17 +356,15 @@ pub(super) fn evaluate(
                 (obstacle.required_clearance, 0.0, None)
             };
             let threshold = debit - penetration;
-            let distance = narrow::distance(
-                obstacle.source.as_ref(),
-                &placed,
-                solid,
-                exclusion,
-                Precision {
-                    tolerance: tol,
-                    cutoff: threshold + motion_margin.unwrap_or(0.0),
-                    motion: motion_margin.is_some(),
-                },
-            )?;
+            let precision = Precision {
+                tolerance: tol,
+                cutoff: threshold + motion_margin.unwrap_or(0.0),
+                motion: motion_margin.is_some(),
+            };
+            let distance = match axial {
+                Some(axis) => narrow::distance_with_axis(source, &placed, solid, precision, axis),
+                None => narrow::distance(source, &placed, solid, exclusion, precision),
+            }?;
             let lower = distance.lower - debit;
             let sampled = distance
                 .witness

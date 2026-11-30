@@ -1,6 +1,7 @@
 use chipwise_geom::{Aabb3, FaceId, Point3, Vec3, glam::DVec2};
 
 use super::{
+    axial::AxialBounds,
     candidates,
     scene::{BoundaryPoint, BoundaryTriangle, DistanceSource},
     solid::{Exclusion, Fast, Feature, MAX_COORDINATE, PlacedTool, Solid},
@@ -64,7 +65,17 @@ pub(super) fn distance(
     exclusion: Option<Exclusion>,
     precision: Precision,
 ) -> Result<Distance, ContactError> {
-    distance_impl(source, placed, solid, exclusion, precision, true)
+    distance_impl(source, placed, solid, exclusion, precision, true, None)
+}
+
+pub(super) fn distance_with_axis(
+    source: &dyn DistanceSource,
+    placed: &PlacedTool,
+    solid: &Solid,
+    precision: Precision,
+    axis: &AxialBounds,
+) -> Result<Distance, ContactError> {
+    distance_impl(source, placed, solid, None, precision, true, Some(axis))
 }
 
 fn distance_impl(
@@ -74,6 +85,7 @@ fn distance_impl(
     exclusion: Option<Exclusion>,
     precision: Precision,
     fast: bool,
+    axial: Option<&AxialBounds>,
 ) -> Result<Distance, ContactError> {
     let mut result = Distance {
         witness: None,
@@ -108,7 +120,25 @@ fn distance_impl(
             "The intended contact location is outside the supported coordinate range",
         ));
     }
-    let nearest = nearest_boundary(source, origin)
+    let axial_hit = axial.and_then(|axis| {
+        let (direction, plane) = axis.toward(origin);
+        let world_direction = direction.get();
+        let (support, _) = solid.support(placed.local_vector(world_direction));
+        let lower = (plane - placed.tip().dot(world_direction))
+            - support
+            - solid.roundoff(axis.scale(origin).max(axis.scale(placed.tip())));
+        if lower < precision.cutoff + precision.tolerance / 2.0 {
+            return None;
+        }
+        let (hit, probe_lower) = axis.nearest(source.boundary_bvh()?, origin, direction, plane)?;
+        let upper = solid.distance(placed.local(hit.point), fast).0;
+        precision
+            .can_prune(lower, upper)
+            .then_some((hit, probe_lower, lower))
+    });
+    let nearest = axial_hit
+        .map(|(point, _, _)| point)
+        .or_else(|| nearest_boundary(source, origin))
         .ok_or_else(|| invalid(origin, "The obstacle has no usable boundary point"))?;
     let mut scan = Scan {
         solid,
@@ -129,8 +159,10 @@ fn distance_impl(
     scan.sample(nearest_local, nearest.face_id);
     let gap = (tool_bounds.min - source_bounds.max).max(source_bounds.min - tool_bounds.max);
     let axis = gap.max_position();
-    let mut separated = false;
-    if gap[axis] > 0.0 {
+    let mut separated = axial_hit.is_some();
+    if let Some((_, _, lower)) = axial_hit {
+        scan.lower = lower;
+    } else if gap[axis] > 0.0 {
         // A world-coordinate plane separates the entire obstacle and tool.
         // A nearest boundary point from the tool support often attains that
         // bound directly, including long moves above planar mesh faces.
@@ -227,7 +259,15 @@ fn distance_impl(
             });
         };
         if let Some(bvh) = bvh.filter(|_| upper.is_finite()) {
-            candidates::visit(bvh, placed, solid, &bounds, upper, &mut visit)?;
+            candidates::visit(
+                bvh,
+                placed,
+                solid,
+                &bounds,
+                upper,
+                axial.map(|axis| axis.local_range(placed, solid)),
+                &mut visit,
+            )?;
         } else {
             source.boundary_candidates(&bounds, &mut visit)?;
         }
@@ -257,13 +297,13 @@ fn distance_impl(
     let closed = source.signed_distance_is_lipschitz();
     for probe in solid.probes(exclusion) {
         let point = placed.part(probe);
-        let boundary = if probe == solid.probe {
+        let mut boundary = if probe == solid.probe {
             nearest
         } else {
             nearest_boundary(source, point)
                 .ok_or_else(|| invalid(point, "The obstacle has no usable boundary point"))?
         };
-        let distance = norm(point - boundary.point);
+        let mut distance = norm(point - boundary.point);
         if !distance.is_finite() {
             return Err(invalid(
                 point,
@@ -278,7 +318,20 @@ fn distance_impl(
             stats.inside_calls += usize::from(distance > 0.0);
             stats.inside += elapsed;
         });
-        let signed = if inside { -distance } else { distance };
+        // A ray at the support plane brackets the nearest distance. Use
+        // the plane side for an exterior certificate and restore the exact
+        // nearest query when a buried witness is needed.
+        let probe_lower = axial_hit.map(|(_, lower, _)| lower);
+        if inside && probe_lower.is_some() {
+            boundary = nearest_boundary(source, point)
+                .ok_or_else(|| invalid(point, "The obstacle has no usable boundary point"))?;
+            distance = norm(point - boundary.point);
+        }
+        let signed = if inside {
+            -distance
+        } else {
+            probe_lower.unwrap_or(distance)
+        };
         let pad = 64.0 * f64::EPSILON * (1.0 + point.abs().max_element() + distance);
         if inside {
             // With the accessibility mask, the retained probe is itself
@@ -321,7 +374,7 @@ fn distance_impl(
                 let outside_radius = if inside {
                     0.0
                 } else {
-                    (source.outside_radius(point, (distance - pad).max(0.0)) - pad)
+                    (source.outside_radius(point, (signed - pad).max(0.0)) - pad)
                         .clamp(0.0, (distance - pad).max(0.0))
                 };
                 #[cfg(test)]
@@ -726,9 +779,10 @@ mod tests {
                     cutoff: 0.0,
                     motion: false,
                 };
-                let fast = distance_impl(&source, &placed, solid, None, precision, true).unwrap();
+                let fast =
+                    distance_impl(&source, &placed, solid, None, precision, true, None).unwrap();
                 let generic =
-                    distance_impl(&source, &placed, solid, None, precision, false).unwrap();
+                    distance_impl(&source, &placed, solid, None, precision, false, None).unwrap();
                 let fast = fast.witness.unwrap().0.distance;
                 let value = generic.witness.unwrap().0.distance;
                 assert!(
