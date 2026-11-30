@@ -3,7 +3,7 @@ use chipwise_camcore::{
     chart::PlaneChart,
     link::EntryStyle,
     pattern::TraceCurve,
-    pipeline::{CollisionResponse, MoveFeeds, Projection},
+    pipeline::{CollisionResponse, MoveFeeds},
 };
 use chipwise_geom::{
     Point2, Point3, Polyline2, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget,

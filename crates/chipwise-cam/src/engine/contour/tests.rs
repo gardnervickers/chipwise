@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 use chipwise_camcheck::{Case, Fixture, Operation, ToolDefinition, gate, posted::PostedCase};
-use chipwise_camcore::chart::Chart;
+use chipwise_camcore::chart::{Chart, ChartGeometry};
 use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3};
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
