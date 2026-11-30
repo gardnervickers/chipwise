@@ -922,6 +922,12 @@ fn append_span(
     Ok(())
 }
 
+struct TransverseRows {
+    across: usize,
+    first: usize,
+    sections: Vec<Option<Range>>,
+}
+
 fn sweep_grid(
     grid: Grid,
     axis: usize,
@@ -949,13 +955,70 @@ fn sweep_grid(
             }
         })
         .collect();
+    let footprints: Vec<_> = sweeps
+        .iter()
+        .map(|record| {
+            let swept = record.sweep;
+            (
+                grid.coord_index(swept.min),
+                grid.coord_index(swept.max),
+                swept.planar_axis(),
+            )
+        })
+        .collect();
+    // The transverse ray intersection is identical for every spindle
+    // coordinate within a horizontal cylindrical band. Cache each radial
+    // row once across all tiles, using the original intersection solver.
+    const MAX_CACHED_ROWS: usize = 4_000_000;
+    let mut row_budget = MAX_CACHED_ROWS;
+    let mut rows_to_prepare = Vec::with_capacity(sweeps.len());
+    for &(min, max, spindle) in &footprints {
+        let rows = spindle
+            .filter(|&spindle| spindle != axis)
+            .and_then(|spindle| {
+                let across = if spindle == v { u } else { v };
+                let count = max[across] - min[across] + 1;
+                // The cache is only useful when a band spans multiple axial tiles.
+                if count > row_budget || max[spindle] - min[spindle] < TILE {
+                    return None;
+                }
+                row_budget -= count;
+                Some((spindle, across, min[across]..=max[across]))
+            });
+        rows_to_prepare.push(rows);
+    }
+    let transverse_rows: Vec<_> = sweeps
+        .par_iter()
+        .zip(rows_to_prepare)
+        .map(|(record, rows)| {
+            let Some((spindle, across, rows)) = rows else {
+                return Ok(None);
+            };
+            check_canceled(canceled)?;
+            let swept = record.sweep;
+            let middle = swept.min[spindle].midpoint(swept.max[spindle]);
+            let first = *rows.start();
+            let sections = rows
+                .map(|index| {
+                    let mut point = [0.0; 3];
+                    point[spindle] = middle;
+                    point[across] = grid.coordinate(across, index);
+                    swept.ray(point, axis, limits)
+                })
+                .collect();
+            Ok::<_, String>(Some(TransverseRows {
+                across,
+                first,
+                sections,
+            }))
+        })
+        .collect::<Result<_, _>>()?;
     let mut references = 0usize;
-    for (index, record) in sweeps.iter().enumerate() {
+    for index in 0..sweeps.len() {
         if index % 128 == 0 {
             check_canceled(canceled)?;
         }
-        let min = grid.coord_index(record.sweep.min);
-        let max = grid.coord_index(record.sweep.max);
+        let (min, max, _) = footprints[index];
         for b in min[v] / TILE..=max[v] / TILE {
             for a in min[u] / TILE..=max[u] / TILE {
                 references += 1;
@@ -998,38 +1061,80 @@ fn sweep_grid(
         // original archived intervals until a ray actually loses material.
         let mut changed = Vec::with_capacity(rays.len());
         changed.resize_with(rays.len(), || None::<RaySweep>);
+        let mut axial_rows = BTreeMap::<[u64; 2], [u32; TILE]>::new();
         for (i, &source) in tile.sweeps.iter().enumerate() {
             if i % 32 == 0 {
                 check_canceled(canceled)?;
             }
             let swept = sweeps[source as usize].sweep;
-            let min = grid.coord_index(swept.min);
-            let max = grid.coord_index(swept.max);
-            for b in b0.max(min[v])..b1.min(max[v] + 1) {
-                for a in a0.max(min[u])..a1.min(max[u] + 1) {
+            let (min, max, spindle) = footprints[source as usize];
+            let columns = a0.max(min[u])..a1.min(max[u] + 1);
+            let rows = b0.max(min[v])..b1.min(max[v] + 1);
+            if columns.is_empty() || rows.is_empty() {
+                continue;
+            }
+            let caps = Range::new(swept.min[axis], swept.max[axis]);
+            let mut axial = if spindle == Some(axis) {
+                // An axial ray loses the complete band interval on the
+                // first hit. Preserve the first sweep and skip proven
+                // empty intervals on future sweeps at those exact heights.
+                let key = [caps.low.to_bits(), caps.high.to_bits()];
+                if axial_rows.len() >= 64 && !axial_rows.contains_key(&key) {
+                    axial_rows.clear();
+                }
+                Some(axial_rows.entry(key).or_insert([0; TILE]))
+            } else {
+                None
+            };
+            let transverse = &transverse_rows[source as usize];
+            for b in rows {
+                let mut completed = axial.as_ref().map_or(0, |rows| rows[b - b0]);
+                let low_bit = columns.start - a0;
+                let high_bit = columns.end - a0;
+                let mut pending = ((1_u32 << high_bit) - (1_u32 << low_bit)) & !completed;
+                while pending != 0 {
+                    let bit = pending.trailing_zeros();
+                    let a = a0 + bit as usize;
+                    pending &= pending - 1;
                     let index = (a - a0) + (b - b0) * width;
                     let original = &rays[index];
                     let ray = &mut changed[index];
                     let material = ray.as_ref().map_or(original.material, |ray| ray.material);
-                    let Some(limits) = material.and_then(|range| {
-                        range.intersect(Range::new(swept.min[axis], swept.max[axis]))
-                    }) else {
+                    let Some(limits) = material.and_then(|range| range.intersect(caps)) else {
+                        completed |= 1 << bit;
                         continue;
                     };
                     let p = ray_point(grid, axis, a, b);
-                    if p[u] >= swept.min[u]
-                        && p[u] <= swept.max[u]
-                        && p[v] >= swept.min[v]
-                        && p[v] <= swept.max[v]
+                    if p[u] < swept.min[u]
+                        || p[u] > swept.max[u]
+                        || p[v] < swept.min[v]
+                        || p[v] > swept.max[v]
+                    {
+                        continue;
+                    }
+                    let removed = match transverse {
+                        Some(rows) => {
+                            let radial = if rows.across == u { a } else { b };
+                            rows.sections[radial - rows.first]
+                                .and_then(|range| range.intersect(limits))
+                        }
+                        None => swept.ray(p, axis, limits),
+                    };
+                    if let Some(removed) = removed
                         && ray.as_ref().map_or_else(
-                            || original.has_material(limits),
-                            |ray| ray.has_material(limits),
+                            || original.has_material(removed),
+                            |ray| ray.has_material(removed),
                         )
-                        && let Some(removed) = swept.ray(p, axis, limits)
                     {
                         ray.get_or_insert_with(|| RaySweep::from_ray(original))
                             .remove(removed, source + source_offset);
                     }
+                    if removed.is_some() {
+                        completed |= 1 << bit;
+                    }
+                }
+                if let Some(rows) = &mut axial {
+                    rows[b - b0] = completed;
                 }
             }
         }

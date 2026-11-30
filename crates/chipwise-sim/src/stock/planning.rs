@@ -135,7 +135,17 @@ pub fn sweep(
             Ok((id, layers))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let profiling = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+    let start = std::time::Instant::now();
     let sweeps = pose::compile(moves, &layers, grid, &NEVER_CANCELED)?;
+    if profiling {
+        eprintln!(
+            "planning stock: {} moves compiled to {} slabs in {:.3} ms",
+            moves.len(),
+            sweeps.len(),
+            start.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
     if previous_sweeps.len() + sweeps.len() >= UNCUT as usize {
         return Err("Planning history exceeds the sweep index budget".into());
     }
@@ -153,6 +163,7 @@ pub fn sweep(
             },
             |stock| InitialStock::Continued(&stock.rays[axis]),
         );
+        let start = std::time::Instant::now();
         *output = sweep_grid(
             grid,
             axis,
@@ -162,6 +173,13 @@ pub fn sweep(
             offset,
             &NEVER_CANCELED,
         )?;
+        if profiling {
+            eprintln!(
+                "planning stock: axis {axis}, {} rays swept in {:.3} ms",
+                output.len(),
+                start.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
         let (u, v) = axes(axis);
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
         for (index, ray) in output.iter().enumerate() {
