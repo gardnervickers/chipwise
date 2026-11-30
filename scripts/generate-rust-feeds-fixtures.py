@@ -422,6 +422,55 @@ def source_hashes():
             for path in sorted(paths)}
 
 
+FLOAT_RELATIVE = 1e-9
+FLOAT_ABSOLUTE = 1e-11
+
+
+def first_difference(old, new, path="$"):
+    """Return where two fixture documents differ beyond float rounding, or None.
+
+    Floats may differ in their last digits across platform libm builds, so
+    they compare within the fixtures' declared tolerances. Everything else,
+    including key sets, array lengths and order, must match exactly.
+    """
+    if isinstance(old, float) or isinstance(new, float):
+        if (type(old) in (int, float) and type(new) in (int, float)
+                and math.isclose(old, new, rel_tol=FLOAT_RELATIVE, abs_tol=FLOAT_ABSOLUTE)):
+            return None
+        return path
+    if type(old) is not type(new):
+        return path
+    if isinstance(old, dict):
+        if old.keys() != new.keys():
+            return path
+        for key in old:
+            found = first_difference(old[key], new[key], f"{path}.{key}")
+            if found:
+                return found
+        return None
+    if isinstance(old, list):
+        if len(old) != len(new):
+            return path
+        for index, (a, b) in enumerate(zip(old, new)):
+            found = first_difference(a, b, f"{path}[{index}]")
+            if found:
+                return found
+        return None
+    return None if old == new else path
+
+
+def check_fixture(path, contents, failed):
+    if not path.exists():
+        failed.append(f"{path.relative_to(ROOT)} (missing)")
+        return
+    existing = path.read_text()
+    if existing == contents:
+        return
+    found = first_difference(json.loads(existing), json.loads(contents))
+    if found:
+        failed.append(f"{path.relative_to(ROOT)} at {found}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -446,8 +495,7 @@ def main():
         path = table_dir / (name + ".json")
         contents = json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if args.check:
-            if not path.exists() or path.read_text() != contents:
-                failed.append(str(path.relative_to(ROOT)))
+            check_fixture(path, contents, failed)
         else:
             table_dir.mkdir(parents=True, exist_ok=True)
             path.write_text(contents)
@@ -456,13 +504,12 @@ def main():
         if len(ids) != len(set(ids)):
             raise ValueError(f"Duplicate case IDs in {name}")
         document = {"schema_version": 1, "oracle": metadata,
-                    "tolerances": {"float_relative": 1e-9, "float_absolute": 1e-11,
+                    "tolerances": {"float_relative": FLOAT_RELATIVE, "float_absolute": FLOAT_ABSOLUTE,
                                    "categorical": "exact", "array_order": "exact"}, "cases": cases}
         contents = json.dumps(document, indent=2, sort_keys=True, allow_nan=False) + "\n"
         path = DEST / (name + ".json")
         if args.check:
-            if not path.exists() or path.read_text() != contents:
-                failed.append(str(path.relative_to(ROOT)))
+            check_fixture(path, contents, failed)
         else:
             DEST.mkdir(parents=True, exist_ok=True)
             path.write_text(contents)

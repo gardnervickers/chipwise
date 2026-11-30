@@ -1,0 +1,1577 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/pocket-box/flat6",
+  "tier": "full",
+  "level": "l3",
+  "spacing_mm": 0.08,
+  "metrics": {
+    "gouge_max_mm": 0.001443,
+    "gouge_volume_mm3": 0.051014,
+    "gouge_location": {
+      "op_id": "rect-pocket",
+      "span": 1,
+      "item": 4,
+      "point_mm": [
+        -3.48,
+        4.28,
+        -1.967391
+      ]
+    },
+    "leftover_max_mm": 0.004316,
+    "leftover_p95_mm": 0.011271,
+    "leftover_volume_mm3": 0.102029,
+    "faces": {
+      "floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "rect-floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "rect-walls": {
+        "gouge_max_mm": 0.001443,
+        "gouge_volume_mm3": 0.051014,
+        "leftover_max_mm": 0.003127,
+        "leftover_p95_mm": 0.027844,
+        "leftover_volume_mm3": 0.051014,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -2.84,
+            3.96,
+            -1.967391
+          ]
+        }
+      },
+      "round-floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "round-wall": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.004316,
+        "leftover_p95_mm": 0.037978,
+        "leftover_volume_mm3": 0.051014,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            9.16,
+            2.76,
+            -1.967391
+          ]
+        }
+      },
+      "sides": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "top": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "walls": {
+        "gouge_max_mm": 0.001443,
+        "gouge_volume_mm3": 0.051014,
+        "leftover_max_mm": 0.004316,
+        "leftover_p95_mm": 0.035235,
+        "leftover_volume_mm3": 0.102029,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            9.16,
+            2.76,
+            -1.967391
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "face-prefinish": {
+        "allowance_mm": 0.9,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 1.922464,
+          "leftover_p95_mm": 2.162464,
+          "leftover_volume_mm3": 175.659223,
+          "leftover_location": {
+            "op_id": "face-prefinish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              6.755012,
+              -0.851587,
+              -0.928084
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 11.287
+      },
+      "face-top": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 1.945652,
+          "leftover_p95_mm": 2.185652,
+          "leftover_volume_mm3": 260.990145,
+          "leftover_location": {
+            "op_id": "face-top",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              7.364935,
+              -1.481502,
+              -0.928084
+            ]
+          }
+        },
+        "faces": {
+          "top": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 11.550312
+      },
+      "rect-pocket": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.001443,
+          "gouge_volume_mm3": 0.051014,
+          "leftover_max_mm": 1.945652,
+          "leftover_p95_mm": 2.187095,
+          "leftover_volume_mm3": 110.089275,
+          "leftover_location": {
+            "op_id": "rect-pocket",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              7.363931,
+              -1.480465,
+              -0.928084
+            ]
+          }
+        },
+        "faces": {
+          "rect-floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "rect-walls": {
+            "gouge_max_mm": 0.001443,
+            "gouge_volume_mm3": 0.051014,
+            "leftover_max_mm": 0.003127,
+            "leftover_p95_mm": 0.027846,
+            "leftover_volume_mm3": 0.051014,
+            "leftover_location": {
+              "op_id": "rect-pocket",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -7.924162,
+                -4.400003,
+                -0.423583
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 4.269955
+      },
+      "round-pocket": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.004316,
+          "leftover_p95_mm": 0.011271,
+          "leftover_volume_mm3": 0.102029,
+          "leftover_location": {
+            "op_id": "round-pocket",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              9.16,
+              2.76,
+              -1.967391
+            ]
+          }
+        },
+        "faces": {
+          "round-floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "round-wall": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.004316,
+            "leftover_p95_mm": 0.037978,
+            "leftover_volume_mm3": 0.051014,
+            "leftover_location": {
+              "op_id": "round-pocket",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                9.16,
+                2.76,
+                -1.967391
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 3.25777
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 12,
+      "gouge_count": 4,
+      "max_mm": 0.004316,
+      "volume_mm3": 0.153048
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 696.09975,
+    "cycle_time_s": 30.365038,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "face-prefinish": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "face-top": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "rect-pocket": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "round-pocket": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 96,
+    "sim_spacing_mm": 0.08,
+    "validation": [],
+    "expectations": {
+      "analytic/rect-floor": {
+        "value": -0.007246,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -6.0,
+            0.0,
+            -2.007246
+          ]
+        }
+      },
+      "analytic/rect-wall-negative-y": {
+        "value": 0.02,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -6.0,
+            -4.48,
+            -1.0
+          ]
+        }
+      },
+      "analytic/rect-wall-positive-x": {
+        "value": 0.0,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -1.2,
+            0.0,
+            -1.0
+          ]
+        }
+      },
+      "analytic/removed-volume": {
+        "value": 696.09975,
+        "location": {
+          "op_id": "rect-pocket",
+          "span": 1,
+          "item": 4,
+          "point_mm": [
+            -3.48,
+            4.28,
+            -1.967391
+          ]
+        }
+      },
+      "analytic/round-floor": {
+        "value": -0.007246,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            6.0,
+            0.0,
+            -2.007246
+          ]
+        }
+      },
+      "analytic/round-wall-negative-x": {
+        "value": 0.000267,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            1.800267,
+            0.0,
+            -1.0
+          ]
+        }
+      },
+      "analytic/round-wall-positive-y": {
+        "value": 0.04,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            6.0,
+            4.16,
+            -1.0
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.001443,
+      "limit": 0.21,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/face-top/top",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.21,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/rect-pocket/rect-floor",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.21,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/rect-pocket/rect-walls",
+      "metric": "leftover_max_mm",
+      "value": 0.003127,
+      "limit": 0.21,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/round-pocket/round-floor",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.21,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/round-pocket/round-wall",
+      "metric": "leftover_max_mm",
+      "value": 0.004316,
+      "limit": 0.21,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/removed-volume",
+      "metric": "absolute_error",
+      "value": 1.495341,
+      "limit": 22.63679,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/rect-floor",
+      "metric": "absolute_error",
+      "value": 0.007246,
+      "limit": 0.13,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/round-floor",
+      "metric": "absolute_error",
+      "value": 0.007246,
+      "limit": 0.13,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/rect-wall-positive-x",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.13,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/rect-wall-negative-y",
+      "metric": "absolute_error",
+      "value": 0.02,
+      "limit": 0.13,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/round-wall-positive-y",
+      "metric": "absolute_error",
+      "value": 0.04,
+      "limit": 0.13,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/round-wall-negative-x",
+      "metric": "absolute_error",
+      "value": 0.000267,
+      "limit": 0.13,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "missing-pocket-feed",
+      "kind": "feed_missing",
+      "failed_gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "rect-pocket",
+            "span": 1,
+            "item": 1,
+            "point_mm": [
+              -5.75,
+              0.0,
+              -2.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "validation",
+            "window": {
+              "op_id": "rect-pocket",
+              "spans": {
+                "start": 1,
+                "end": 1
+              },
+              "items": {
+                "start": 1,
+                "end": 1
+              },
+              "min_mm": [
+                -7.5,
+                -1.6,
+                -2.01
+              ],
+              "max_mm": [
+                -4.5,
+                0.1,
+                -1.99
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "low-facing-link",
+      "kind": "link_through_stock_or_fixture",
+      "failed_gates": [
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "face-prefinish",
+            "span": 0,
+            "item": 1,
+            "point_mm": [
+              11.96,
+              -4.04,
+              1.0
+            ]
+          }
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "face-prefinish",
+            "span": 0,
+            "item": 1,
+            "point_mm": [
+              11.96,
+              -4.04,
+              1.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "rapid_through_stock",
+            "window": {
+              "op_id": "face-prefinish",
+              "spans": {
+                "start": 0,
+                "end": 0
+              },
+              "items": {
+                "start": 1,
+                "end": 1
+              },
+              "min_mm": [
+                -12.001,
+                -6.001,
+                0.49
+              ],
+              "max_mm": [
+                12.001,
+                0.001,
+                1.501
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "negated-facing-allowance",
+      "kind": "allowance_negated",
+      "failed_gates": [
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.851449,
+          "limit": 0.21,
+          "pass": false,
+          "location": {
+            "op_id": "face-prefinish",
+            "span": 1,
+            "item": 1,
+            "point_mm": [
+              -8.84,
+              -5.08,
+              -0.851449
+            ]
+          }
+        },
+        {
+          "name": "analytic/removed-volume",
+          "metric": "absolute_error",
+          "value": 140.390665,
+          "limit": 22.63679,
+          "pass": false,
+          "location": {
+            "op_id": "face-prefinish",
+            "span": 1,
+            "item": 1,
+            "point_mm": [
+              -8.84,
+              -5.08,
+              -0.851449
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "gouge",
+            "window": {
+              "op_id": "face-prefinish",
+              "spans": {
+                "start": 1,
+                "end": 1
+              },
+              "items": {
+                "start": 1,
+                "end": 5
+              },
+              "min_mm": [
+                -12.001,
+                -6.001,
+                -0.901
+              ],
+              "max_mm": [
+                12.001,
+                6.001,
+                0.001
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "holder-too-close-to-tip",
+      "kind": "holder_shortened",
+      "failed_gates": [
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "face-top",
+            "span": 1,
+            "item": 5,
+            "point_mm": [
+              0.0,
+              8.1,
+              4.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "collisions",
+            "window": {
+              "op_id": "face-top",
+              "spans": {
+                "start": 1,
+                "end": 1
+              },
+              "items": {
+                "start": 5,
+                "end": 5
+              },
+              "min_mm": [
+                -2.01,
+                8.09,
+                3.1
+              ],
+              "max_mm": [
+                2.01,
+                11.51,
+                4.01
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [
+    {
+      "name": "side-90-x",
+      "metrics": {
+        "gouge_max_mm": 0.001443,
+        "gouge_volume_mm3": 0.051014,
+        "gouge_location": {
+          "op_id": "rect-pocket",
+          "span": 1,
+          "item": 4,
+          "point_mm": [
+            -3.48,
+            0.054348,
+            4.28
+          ]
+        },
+        "leftover_max_mm": 0.004316,
+        "leftover_p95_mm": 0.011271,
+        "leftover_volume_mm3": 0.102029,
+        "faces": {
+          "floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "rect-floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "rect-walls": {
+            "gouge_max_mm": 0.001443,
+            "gouge_volume_mm3": 0.051014,
+            "leftover_max_mm": 0.003127,
+            "leftover_p95_mm": 0.027844,
+            "leftover_volume_mm3": 0.051014,
+            "leftover_location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -2.84,
+                0.054348,
+                3.96
+              ]
+            }
+          },
+          "round-floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "round-wall": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.004316,
+            "leftover_p95_mm": 0.037978,
+            "leftover_volume_mm3": 0.051014,
+            "leftover_location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                9.16,
+                0.054348,
+                2.76
+              ]
+            }
+          },
+          "sides": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "top": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "walls": {
+            "gouge_max_mm": 0.001443,
+            "gouge_volume_mm3": 0.051014,
+            "leftover_max_mm": 0.004316,
+            "leftover_p95_mm": 0.035235,
+            "leftover_volume_mm3": 0.102029,
+            "leftover_location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                9.16,
+                0.054348,
+                2.76
+              ]
+            }
+          }
+        },
+        "per_operation": {
+          "face-prefinish": {
+            "allowance_mm": 0.9,
+            "deviation": {
+              "gouge_max_mm": 0.0,
+              "gouge_volume_mm3": 0.0,
+              "leftover_max_mm": 1.922464,
+              "leftover_p95_mm": 2.162464,
+              "leftover_volume_mm3": 175.659223,
+              "leftover_location": {
+                "op_id": "face-prefinish",
+                "span": null,
+                "item": null,
+                "point_mm": [
+                  6.755012,
+                  0.928084,
+                  -0.851587
+                ]
+              }
+            },
+            "faces": {},
+            "collision_count": 0,
+            "motion_window_s": 11.287
+          },
+          "face-top": {
+            "allowance_mm": 0.0,
+            "deviation": {
+              "gouge_max_mm": 0.0,
+              "gouge_volume_mm3": 0.0,
+              "leftover_max_mm": 1.945652,
+              "leftover_p95_mm": 2.185652,
+              "leftover_volume_mm3": 260.990145,
+              "leftover_location": {
+                "op_id": "face-top",
+                "span": null,
+                "item": null,
+                "point_mm": [
+                  7.364935,
+                  0.928084,
+                  -1.481502
+                ]
+              }
+            },
+            "faces": {
+              "top": {
+                "gouge_max_mm": 0.0,
+                "gouge_volume_mm3": 0.0,
+                "leftover_max_mm": 0.0,
+                "leftover_p95_mm": 0.0,
+                "leftover_volume_mm3": 0.0,
+                "leftover_location": null
+              }
+            },
+            "collision_count": 0,
+            "motion_window_s": 11.550312
+          },
+          "rect-pocket": {
+            "allowance_mm": 0.0,
+            "deviation": {
+              "gouge_max_mm": 0.001443,
+              "gouge_volume_mm3": 0.051014,
+              "leftover_max_mm": 1.945652,
+              "leftover_p95_mm": 2.187095,
+              "leftover_volume_mm3": 110.089275,
+              "leftover_location": {
+                "op_id": "rect-pocket",
+                "span": null,
+                "item": null,
+                "point_mm": [
+                  7.363931,
+                  0.928084,
+                  -1.480465
+                ]
+              }
+            },
+            "faces": {
+              "rect-floor": {
+                "gouge_max_mm": 0.0,
+                "gouge_volume_mm3": 0.0,
+                "leftover_max_mm": 0.0,
+                "leftover_p95_mm": 0.0,
+                "leftover_volume_mm3": 0.0,
+                "leftover_location": null
+              },
+              "rect-walls": {
+                "gouge_max_mm": 0.001443,
+                "gouge_volume_mm3": 0.051014,
+                "leftover_max_mm": 0.003127,
+                "leftover_p95_mm": 0.027846,
+                "leftover_volume_mm3": 0.051014,
+                "leftover_location": {
+                  "op_id": "rect-pocket",
+                  "span": null,
+                  "item": null,
+                  "point_mm": [
+                    -7.924162,
+                    0.423583,
+                    -4.400003
+                  ]
+                }
+              }
+            },
+            "collision_count": 0,
+            "motion_window_s": 4.269955
+          },
+          "round-pocket": {
+            "allowance_mm": 0.0,
+            "deviation": {
+              "gouge_max_mm": 0.0,
+              "gouge_volume_mm3": 0.0,
+              "leftover_max_mm": 0.004316,
+              "leftover_p95_mm": 0.011271,
+              "leftover_volume_mm3": 0.102029,
+              "leftover_location": {
+                "op_id": "round-pocket",
+                "span": null,
+                "item": null,
+                "point_mm": [
+                  9.16,
+                  0.054348,
+                  2.76
+                ]
+              }
+            },
+            "faces": {
+              "round-floor": {
+                "gouge_max_mm": 0.0,
+                "gouge_volume_mm3": 0.0,
+                "leftover_max_mm": 0.0,
+                "leftover_p95_mm": 0.0,
+                "leftover_volume_mm3": 0.0,
+                "leftover_location": null
+              },
+              "round-wall": {
+                "gouge_max_mm": 0.0,
+                "gouge_volume_mm3": 0.0,
+                "leftover_max_mm": 0.004316,
+                "leftover_p95_mm": 0.037978,
+                "leftover_volume_mm3": 0.051014,
+                "leftover_location": {
+                  "op_id": "round-pocket",
+                  "span": null,
+                  "item": null,
+                  "point_mm": [
+                    9.16,
+                    0.054348,
+                    2.76
+                  ]
+                }
+              }
+            },
+            "collision_count": 0,
+            "motion_window_s": 3.25777
+          }
+        },
+        "cusp_height_mm": {},
+        "collisions": [],
+        "regions": [],
+        "region_summary": {
+          "count": 12,
+          "gouge_count": 4,
+          "max_mm": 0.004316,
+          "volume_mm3": 0.153048
+        },
+        "engagement_max_deg": null,
+        "engagement_p95_deg": null,
+        "axial_engagement_max_mm": null,
+        "air_cut_fraction": null,
+        "removed_volume_mm3": 696.09975,
+        "cycle_time_s": 30.365038,
+        "rotary_rate_max": 0.0,
+        "joint_limit_margin": null,
+        "tolerance_used": {
+          "face-prefinish": {
+            "used": {
+              "tessellation": 0.0,
+              "contact": 0.0,
+              "orientation": 0.0,
+              "fitting": 0.0,
+              "post": 0.0
+            }
+          },
+          "face-top": {
+            "used": {
+              "tessellation": 0.0,
+              "contact": 0.0,
+              "orientation": 0.0,
+              "fitting": 0.0,
+              "post": 0.0
+            }
+          },
+          "rect-pocket": {
+            "used": {
+              "tessellation": 0.0,
+              "contact": 0.0,
+              "orientation": 0.0,
+              "fitting": 0.0,
+              "post": 0.0
+            }
+          },
+          "round-pocket": {
+            "used": {
+              "tessellation": 0.0,
+              "contact": 0.0,
+              "orientation": 0.0,
+              "fitting": 0.0,
+              "post": 0.0
+            }
+          }
+        },
+        "point_count": null,
+        "sweep_move_count": 96,
+        "sim_spacing_mm": 0.08,
+        "validation": [],
+        "expectations": {
+          "analytic/rect-floor": {
+            "value": -0.007246,
+            "location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -6.0,
+                2.007246,
+                0.0
+              ]
+            }
+          },
+          "analytic/rect-wall-negative-y": {
+            "value": 0.02,
+            "location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -6.0,
+                1.0,
+                -4.48
+              ]
+            }
+          },
+          "analytic/rect-wall-positive-x": {
+            "value": 0.0,
+            "location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -1.2,
+                1.0,
+                0.0
+              ]
+            }
+          },
+          "analytic/removed-volume": {
+            "value": 696.09975,
+            "location": {
+              "op_id": "rect-pocket",
+              "span": 1,
+              "item": 4,
+              "point_mm": [
+                -3.48,
+                0.054348,
+                4.28
+              ]
+            }
+          },
+          "analytic/round-floor": {
+            "value": -0.007246,
+            "location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                6.0,
+                2.007246,
+                0.0
+              ]
+            }
+          },
+          "analytic/round-wall-negative-x": {
+            "value": 0.000267,
+            "location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                1.800267,
+                1.0,
+                0.0
+              ]
+            }
+          },
+          "analytic/round-wall-positive-y": {
+            "value": 0.04,
+            "location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                6.0,
+                1.0,
+                4.16
+              ]
+            }
+          }
+        }
+      },
+      "gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.001443,
+          "limit": 0.21,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "leftover/face-top/top",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.21,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "leftover/rect-pocket/rect-floor",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.21,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "leftover/rect-pocket/rect-walls",
+          "metric": "leftover_max_mm",
+          "value": 0.003127,
+          "limit": 0.21,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "leftover/round-pocket/round-floor",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.21,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "leftover/round-pocket/round-wall",
+          "metric": "leftover_max_mm",
+          "value": 0.004316,
+          "limit": 0.21,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "analytic/removed-volume",
+          "metric": "absolute_error",
+          "value": 1.495341,
+          "limit": 22.63679,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "analytic/rect-floor",
+          "metric": "absolute_error",
+          "value": 0.007246,
+          "limit": 0.13,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "analytic/round-floor",
+          "metric": "absolute_error",
+          "value": 0.007246,
+          "limit": 0.13,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "analytic/rect-wall-positive-x",
+          "metric": "absolute_error",
+          "value": 0.0,
+          "limit": 0.13,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "analytic/rect-wall-negative-y",
+          "metric": "absolute_error",
+          "value": 0.02,
+          "limit": 0.13,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "analytic/round-wall-positive-y",
+          "metric": "absolute_error",
+          "value": 0.04,
+          "limit": 0.13,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "analytic/round-wall-negative-x",
+          "metric": "absolute_error",
+          "value": 0.000267,
+          "limit": 0.13,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/gate-verdicts",
+          "metric": "changed_gate_verdicts",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/face-top/top/gouge_max_mm",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/face-top/top/leftover_max_mm",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/face-top/top/leftover_p95_mm",
+          "metric": "leftover_p95_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/face-top/top/gouge_volume_mm3",
+          "metric": "gouge_volume_mm3",
+          "value": 0.0,
+          "limit": 25.080445,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/face-top/top/leftover_volume_mm3",
+          "metric": "leftover_volume_mm3",
+          "value": 0.0,
+          "limit": 25.080445,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-floor/gouge_max_mm",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-floor/leftover_max_mm",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-floor/leftover_p95_mm",
+          "metric": "leftover_p95_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-floor/gouge_volume_mm3",
+          "metric": "gouge_volume_mm3",
+          "value": 0.0,
+          "limit": 12.136724,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-floor/leftover_volume_mm3",
+          "metric": "leftover_volume_mm3",
+          "value": 0.0,
+          "limit": 12.136724,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-walls/gouge_max_mm",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-walls/leftover_max_mm",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-walls/leftover_p95_mm",
+          "metric": "leftover_p95_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-walls/gouge_volume_mm3",
+          "metric": "gouge_volume_mm3",
+          "value": 0.0,
+          "limit": 9.97983,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rect-pocket/rect-walls/leftover_volume_mm3",
+          "metric": "leftover_volume_mm3",
+          "value": 0.0,
+          "limit": 9.97983,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-floor/gouge_max_mm",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-floor/leftover_max_mm",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-floor/leftover_p95_mm",
+          "metric": "leftover_p95_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-floor/gouge_volume_mm3",
+          "metric": "gouge_volume_mm3",
+          "value": 0.0,
+          "limit": 8.862831,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-floor/leftover_volume_mm3",
+          "metric": "leftover_volume_mm3",
+          "value": 0.0,
+          "limit": 8.862831,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-wall/gouge_max_mm",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-wall/leftover_max_mm",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-wall/leftover_p95_mm",
+          "metric": "leftover_p95_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-wall/gouge_volume_mm3",
+          "metric": "gouge_volume_mm3",
+          "value": 0.0,
+          "limit": 8.443649,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/round-pocket/round-wall/leftover_volume_mm3",
+          "metric": "leftover_volume_mm3",
+          "value": 0.0,
+          "limit": 8.443649,
+          "pass": true,
+          "location": null
+        }
+      ],
+      "passed": true
+    }
+  ],
+  "passed": true
+}

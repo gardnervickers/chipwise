@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     Job, Part, Planned,
     cutting::{CutCalculation, CutObserver},
+    engine::NextRegistry,
     execution, fixtures, job, plan, timing,
 };
 
@@ -107,7 +108,18 @@ pub struct Planner {
 
 impl Planner {
     pub fn plan_preview(&mut self, part: &Part, job: Job) -> Result<Planned, String> {
-        self.plan_preview_inner(part, job, None)
+        self.plan_preview_inner(part, job, None, NextRegistry::production())
+    }
+
+    /// Plan a job with the supplied Next strategies. An empty registry produces
+    /// camlib motion for every operation kind.
+    pub fn plan_preview_with_registry(
+        &mut self,
+        part: &Part,
+        job: Job,
+        registry: &NextRegistry,
+    ) -> Result<Planned, String> {
+        self.plan_preview_inner(part, job, None, registry)
     }
 
     /// Preview a job and visit its resolved operation calculator inputs and
@@ -118,7 +130,7 @@ impl Planner {
         job: Job,
         mut observer: impl FnMut(CutCalculation<'_>),
     ) -> Result<Planned, String> {
-        self.plan_preview_inner(part, job, Some(&mut observer))
+        self.plan_preview_inner(part, job, Some(&mut observer), NextRegistry::production())
     }
 
     fn plan_preview_inner(
@@ -126,6 +138,7 @@ impl Planner {
         part: &Part,
         job: Job,
         observer: Option<&mut CutObserver<'_>>,
+        registry: &NextRegistry,
     ) -> Result<Planned, String> {
         if self.part_sha != part.sha256 || self.triangles.is_none() {
             self.part_sha.clone_from(&part.sha256);
@@ -133,7 +146,7 @@ impl Planner {
             self.geometry = None;
             self.setups.clear();
         }
-        crate::plan_inner(part, job, self, observer)
+        crate::plan_inner(part, job, self, observer, registry)
     }
 
     pub(crate) fn geometry(

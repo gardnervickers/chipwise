@@ -1,5 +1,8 @@
 import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
+// next-engine extension point
+import { operationEnginePanel } from './next/engine.js';
+
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
     ['slot','Slot'],['chamfer','Chamfer/deburr'],['flatFinish','Flat finish'],['wallFinish','Wall finish']),
@@ -251,6 +254,8 @@ export function opPanel(s) {
   const toolField = field('op-tool','Tool',op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:toolId`,
     disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
     (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
+  // next-engine extension point
+  const enginePanel = operationEnginePanel(s,op);
   const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
   return `<header class="op-heading">
       <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status ${color}">${h(statusText)}</span></div>
@@ -260,7 +265,7 @@ export function opPanel(s) {
       ${op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
       ${regionalReasons.length ? `<div class="sect">${regionalReasons.map(({name,reason}) => note(`${name} · ${reason}`,'warn')).join('')}</div>` : ''}
       ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
-      <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
+      ${enginePanel}<section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
         ${button('Edit geometry…','edit-targets',{name:'Edit geometry…'})}
         ${!hasTargets(op.targets) ? button('Pick in view','pick-in-view') : ''}</section>
       ${op.edgeNotes?.length ? section('Edges to review',`<ul>${op.edgeNotes.map(({id,reason}) => {

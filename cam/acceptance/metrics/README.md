@@ -1,0 +1,107 @@
+# CAM acceptance metrics
+
+## Worker checks
+
+Run `nix develop -c scripts/check.sh --fast` from the repository root. It
+uses the merge base with `origin/main` and includes staged, unstaged and
+untracked files. Use `--since REF` to choose the comparison ref, `--all` to
+select every check or `--dry-run` to inspect the plan. The planner always
+checks crate layers. `cargo fmt --check` runs on changed crates but fails only
+for changed `.rs` files, since several crates on main are not yet formatted. Cargo metadata selects affected crates and their workspace
+reverse dependents for tests. Rust tests and the camcheck CLI build with the
+`ci` profile in the workspace `Cargo.toml`: release optimization without LTO
+and with 16 codegen units, shared with the full suite. Cargo defaults
+to half the logical CPUs. Set `CARGO_BUILD_JOBS` to override it.
+
+Measured on the arm64 Mac for WP-08.
+
+| Check | Wall time |
+| --- | ---: |
+| Fast, camcheck CLI change with warm dependencies | 28.65 s |
+| Fast, docs-only change | 0.29 s |
+| Full source suite | 37m 14.38s |
+
+The camcheck measurement includes rebuilding the changed CLI and used seven
+Cargo jobs. The full measurement includes 29m 21s for the Rust workspace
+test build and used four Cargo jobs.
+
+Those Mac numbers predate the `ci` profile. The workspace has about 100 test
+binaries, and with `lto = "thin"` and `codegen-units = 1` each one paid for
+a whole-program link. On a 4-core Linux cloud machine, a cold workspace test
+build took 2,511 s with the release profile and 571 s with `ci`. Running the
+tests took 965 s and 943 s, all passing. About 900 s of that is the
+`chipwise-cam` and `chipwise-cam-server` integration tests (`api` alone is
+327 s). The new library crates take about 60 s together. The camcheck fast
+and full baselines match under both profiles.
+
+## Baseline review
+
+Run the full source suite once per frozen candidate. Then run the full camcheck
+tier and compare its evidence with the tracked baseline.
+
+```sh
+nix develop -c scripts/check.sh
+nix develop -c python scripts/acceptance.py run --tier full
+nix develop -c python scripts/acceptance.py diff --tier full
+```
+
+The full source suite includes the fast camcheck tier. The full camcheck tier
+uses the finer pitch and rigid-replay cases. It is the baseline authority.
+Use `--tier fast` for the coarse coupon checks. Both tiers support repeated
+`--case ID` and `--out DIR`. Use the same output directory for run and diff.
+The default is `.cache/cam-acceptance/<tier>/`. Read `diff.md` for the old and
+new values, deltas, allowed bands, verdicts and structural changes.
+`diff.json` contains the same evidence in machine-readable form.
+
+The tracked reports are camcheck's baseline JSON with each `regions` list
+emptied and its count, gouge count, largest depth and total volume kept in a
+sibling `region_summary`. The files still decode as camcheck reports, which
+the Lab reads for its "change since baseline" column. The
+unreduced report sits beside each tracked one in the run directory as
+`<case>.<tier>.json.raw` for diagnosis. The tracked reports use camcheck's
+1e-6 quantization. The oracle evaluates gates
+before rounding. [Bands](bands.json) apply to the diff. For symmetric bands,
+use the largest of the absolute allowance, the relative allowance times the old
+value's magnitude, and the spacing allowance times the old case pitch. Distance
+bands use pitch. Volume, modeled time and angle bands scale with the old value.
+Other floats get a small absolute allowance. Counts, indices, case spacing and
+decisions are exact. The performance counters `point_count`,
+`sweep_move_count` and serialized report bytes instead fail when they increase
+to at least twice the baseline. A new nonzero counter from zero also fails.
+Update [bands.json](bands.json) with a case ID and a JSON pointer to override a
+single field. Include the reason and keep the default for other fields.
+Set `tier` on an override that applies to just one tier. For the sphere-cap full
+coupon, the Mac and Linux classified one fine-pitch cell on opposite sides of
+the plate-edge and side boundary. They also chose diametrically opposite XY
+witnesses for the same maximum on the cylindrical side. The overrides cover
+the two scoped volumes and the two diagnostic coordinates.
+
+Wall-clock time and peak process RSS are in the untracked `timings.json`
+sidecar. Scheduling, system load and memory pressure vary across machines.
+Timings are advisory by default. Save a prior sidecar from the same machine
+and tier, then pass `--perf-reference FILE` to `diff` to fail on 2× growth.
+Use the same cases and thread settings for performance comparisons.
+
+Use `update --tier TIER` with the same run directory to print the diff and
+write new baselines from a passing run. Limit the update with repeated
+`--case ID`. Explain each moved number in the commit message, including the
+case, metric, magnitude, reason and whether it crossed the band. Include the
+gate or mutation evidence if an outcome changed. Register each new case ID
+and its strategy key in [strategies.json](strategies.json). Track both tiers at
+`<strategy>/<case-id>.<tier>.json`.
+
+## Try-out server
+
+```sh
+nix develop -c python scripts/tryout-refresh.py
+```
+
+The default clean checkout is `~/.claude/worktrees/chipwise-try`. The script
+fetches `origin/main`, builds before replacing the listener, and waits for
+`http://127.0.0.1:8792/`. It prints the commit, server log and 2× screenshots
+of the workbench and the Lab when present. Use `--checkout`, `--ref`,
+`--port`, `--host` and `--screenshot-dir` to override the defaults. Port
+`8792` defaults to `~/chipwise-jobs`. Other ports use
+`.cache/chipwise-tryout/<port>/jobs` in the chosen checkout. Pass
+`--workspace` to use a different job directory. Playwright uses
+`CHROMIUM_PATH`, Google Chrome on macOS when installed, or Playwright Chromium.

@@ -1,0 +1,790 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/pocket-box/flat6",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.002819,
+    "leftover_p95_mm": 0.080645,
+    "leftover_volume_mm3": 0.273184,
+    "faces": {
+      "floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "rect-floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "rect-walls": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.064022,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "round-floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "round-wall": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.002819,
+        "leftover_p95_mm": 0.060851,
+        "leftover_volume_mm3": 0.273184,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            9.223881,
+            2.686567,
+            -1.959677
+          ]
+        }
+      },
+      "sides": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "top": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.080645,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "walls": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.002819,
+        "leftover_p95_mm": 0.066152,
+        "leftover_volume_mm3": 0.273184,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            9.223881,
+            2.686567,
+            -1.959677
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "face-prefinish": {
+        "allowance_mm": 0.9,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 1.979032,
+          "leftover_p95_mm": 2.516346,
+          "leftover_volume_mm3": 191.843402,
+          "leftover_location": {
+            "op_id": "face-prefinish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              6.508847,
+              -0.597353,
+              -0.928084
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 11.287
+      },
+      "face-top": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 1.991935,
+          "leftover_p95_mm": 2.529249,
+          "leftover_volume_mm3": 280.833061,
+          "leftover_location": {
+            "op_id": "face-top",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              7.125924,
+              -1.234657,
+              -0.928084
+            ]
+          }
+        },
+        "faces": {
+          "top": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.080643,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 11.550312
+      },
+      "rect-pocket": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 1.991935,
+          "leftover_p95_mm": 2.529249,
+          "leftover_volume_mm3": 118.903298,
+          "leftover_location": {
+            "op_id": "rect-pocket",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              7.125924,
+              -1.234657,
+              -0.928084
+            ]
+          }
+        },
+        "faces": {
+          "rect-floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "rect-walls": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.064027,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 4.269955
+      },
+      "round-pocket": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.002819,
+          "leftover_p95_mm": 0.080645,
+          "leftover_volume_mm3": 0.273184,
+          "leftover_location": {
+            "op_id": "round-pocket",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              9.223881,
+              2.686567,
+              -1.959677
+            ]
+          }
+        },
+        "faces": {
+          "round-floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "round-wall": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.002819,
+            "leftover_p95_mm": 0.060851,
+            "leftover_volume_mm3": 0.273184,
+            "leftover_location": {
+              "op_id": "round-pocket",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                9.223881,
+                2.686567,
+                -1.959677
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 3.25777
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 4,
+      "gouge_count": 0,
+      "max_mm": 0.002819,
+      "volume_mm3": 0.273184
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 690.610721,
+    "cycle_time_s": 30.365038,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "face-prefinish": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "face-top": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "rect-pocket": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "round-pocket": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 96,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {
+      "analytic/rect-floor": {
+        "value": -0.048387,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -6.0,
+            0.0,
+            -2.048387
+          ]
+        }
+      },
+      "analytic/rect-wall-negative-y": {
+        "value": -0.067164,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -6.0,
+            -4.567164,
+            -1.0
+          ]
+        }
+      },
+      "analytic/rect-wall-positive-x": {
+        "value": 0.053731,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -1.253731,
+            0.0,
+            -1.0
+          ]
+        }
+      },
+      "analytic/removed-volume": {
+        "value": 690.610721,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            9.223881,
+            2.686567,
+            -1.959677
+          ]
+        }
+      },
+      "analytic/round-floor": {
+        "value": -0.048387,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            6.0,
+            0.0,
+            -2.048387
+          ]
+        }
+      },
+      "analytic/round-wall-negative-x": {
+        "value": -0.008955,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            1.791045,
+            0.0,
+            -1.0
+          ]
+        }
+      },
+      "analytic/round-wall-positive-y": {
+        "value": -0.008955,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            6.0,
+            4.208955,
+            -1.0
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/face-top/top",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/rect-pocket/rect-floor",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/rect-pocket/rect-walls",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/round-pocket/round-floor",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/round-pocket/round-wall",
+      "metric": "leftover_max_mm",
+      "value": 0.002819,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/removed-volume",
+      "metric": "absolute_error",
+      "value": 3.993688,
+      "limit": 49.133387,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/rect-floor",
+      "metric": "absolute_error",
+      "value": 0.048387,
+      "limit": 0.23,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/round-floor",
+      "metric": "absolute_error",
+      "value": 0.048387,
+      "limit": 0.23,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/rect-wall-positive-x",
+      "metric": "absolute_error",
+      "value": 0.053731,
+      "limit": 0.23,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/rect-wall-negative-y",
+      "metric": "absolute_error",
+      "value": 0.067164,
+      "limit": 0.23,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/round-wall-positive-y",
+      "metric": "absolute_error",
+      "value": 0.008955,
+      "limit": 0.23,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/round-wall-negative-x",
+      "metric": "absolute_error",
+      "value": 0.008955,
+      "limit": 0.23,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "missing-pocket-feed",
+      "kind": "feed_missing",
+      "failed_gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "rect-pocket",
+            "span": 1,
+            "item": 1,
+            "point_mm": [
+              -5.75,
+              0.0,
+              -2.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "validation",
+            "window": {
+              "op_id": "rect-pocket",
+              "spans": {
+                "start": 1,
+                "end": 1
+              },
+              "items": {
+                "start": 1,
+                "end": 1
+              },
+              "min_mm": [
+                -7.5,
+                -1.6,
+                -2.01
+              ],
+              "max_mm": [
+                -4.5,
+                0.1,
+                -1.99
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "low-facing-link",
+      "kind": "link_through_stock_or_fixture",
+      "failed_gates": [
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "face-prefinish",
+            "span": 0,
+            "item": 1,
+            "point_mm": [
+              11.910448,
+              -3.940299,
+              1.0
+            ]
+          }
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "face-prefinish",
+            "span": 0,
+            "item": 1,
+            "point_mm": [
+              11.910448,
+              -3.940299,
+              1.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "rapid_through_stock",
+            "window": {
+              "op_id": "face-prefinish",
+              "spans": {
+                "start": 0,
+                "end": 0
+              },
+              "items": {
+                "start": 1,
+                "end": 1
+              },
+              "min_mm": [
+                -12.001,
+                -6.001,
+                0.49
+              ],
+              "max_mm": [
+                12.001,
+                0.001,
+                1.501
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "negated-facing-allowance",
+      "kind": "allowance_negated",
+      "failed_gates": [
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.895161,
+          "limit": 0.41,
+          "pass": false,
+          "location": {
+            "op_id": "face-prefinish",
+            "span": 1,
+            "item": 1,
+            "point_mm": [
+              -11.014925,
+              -5.014925,
+              -0.895161
+            ]
+          }
+        },
+        {
+          "name": "analytic/removed-volume",
+          "metric": "absolute_error",
+          "value": 154.138717,
+          "limit": 49.133387,
+          "pass": false,
+          "location": {
+            "op_id": "face-prefinish",
+            "span": 1,
+            "item": 1,
+            "point_mm": [
+              -11.014925,
+              -5.014925,
+              -0.895161
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "gouge",
+            "window": {
+              "op_id": "face-prefinish",
+              "spans": {
+                "start": 1,
+                "end": 1
+              },
+              "items": {
+                "start": 1,
+                "end": 5
+              },
+              "min_mm": [
+                -12.001,
+                -6.001,
+                -0.901
+              ],
+              "max_mm": [
+                12.001,
+                6.001,
+                0.001
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "holder-too-close-to-tip",
+      "kind": "holder_shortened",
+      "failed_gates": [
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "face-top",
+            "span": 1,
+            "item": 5,
+            "point_mm": [
+              0.0,
+              8.1,
+              4.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "collisions",
+            "window": {
+              "op_id": "face-top",
+              "spans": {
+                "start": 1,
+                "end": 1
+              },
+              "items": {
+                "start": 5,
+                "end": 5
+              },
+              "min_mm": [
+                -2.01,
+                8.09,
+                3.1
+              ],
+              "max_mm": [
+                2.01,
+                11.51,
+                4.01
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

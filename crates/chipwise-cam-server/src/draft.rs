@@ -227,6 +227,7 @@ impl Draft {
             !op.enabled
                 || is_authored(op)
                 || !op.overrides.is_empty()
+                || op.engine.is_some()
                 || self
                     .ops
                     .get(&op.id)

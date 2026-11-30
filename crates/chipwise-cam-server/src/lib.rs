@@ -121,7 +121,7 @@ fn prepare_plan(part: &Part, filename: &str, mut job: Job) -> Result<Planned, St
 /// Parse a standalone engine job or the workbench file returned by the HTTP API.
 pub fn read_job_file(part: &Part, bytes: &[u8]) -> Result<Job, String> {
     let file: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    if file.get("engine").is_none() {
+    if !file["engine"].is_object() {
         return serde_json::from_value(file).map_err(|error| error.to_string());
     }
     let draft: draft::Draft = serde_json::from_value(file).map_err(|error| error.to_string())?;

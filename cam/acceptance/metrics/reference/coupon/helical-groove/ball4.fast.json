@@ -1,0 +1,496 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/helical-groove/ball4",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.00349,
+    "leftover_p95_mm": 0.070102,
+    "leftover_volume_mm3": 2.031746,
+    "faces": {
+      "end-caps": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "groove": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.003439,
+        "leftover_p95_mm": 0.063651,
+        "leftover_volume_mm3": 0.474074,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            13.303571,
+            1.955556,
+            3.022222
+          ]
+        }
+      },
+      "groove-flanks": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.003439,
+        "leftover_p95_mm": 0.062986,
+        "leftover_volume_mm3": 0.406349,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            13.303571,
+            1.955556,
+            3.022222
+          ]
+        }
+      },
+      "groove-floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.000114,
+        "leftover_p95_mm": 0.056501,
+        "leftover_volume_mm3": 0.067725,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            12.232143,
+            0.888889,
+            2.666667
+          ]
+        }
+      },
+      "outer": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.00349,
+        "leftover_p95_mm": 0.073064,
+        "leftover_volume_mm3": 1.557672,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            7.053571,
+            1.422222,
+            3.733333
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "mill-helix": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.00349,
+          "leftover_p95_mm": 0.070102,
+          "leftover_volume_mm3": 2.031746,
+          "leftover_location": {
+            "op_id": "mill-helix",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              7.053571,
+              1.422222,
+              3.733333
+            ]
+          }
+        },
+        "faces": {
+          "groove": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.003439,
+            "leftover_p95_mm": 0.063651,
+            "leftover_volume_mm3": 0.474074,
+            "leftover_location": {
+              "op_id": "mill-helix",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                13.303571,
+                1.955556,
+                3.022222
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 4.451914
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 326,
+      "gouge_count": 0,
+      "max_mm": 0.00349,
+      "volume_mm3": 2.031806
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 111.53984,
+    "cycle_time_s": 4.451914,
+    "rotary_rate_max": 160.110927,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "mill-helix": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.000221,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 495,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {
+      "groove_centre_position_mm": {
+        "value": 0.158186,
+        "location": {
+          "op_id": "mill-helix",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            2.5,
+            -0.110702,
+            2.797811
+          ]
+        }
+      },
+      "groove_floor_radius_mm": {
+        "value": 2.755556,
+        "location": {
+          "op_id": "mill-helix",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            2.5,
+            0.0,
+            2.755556
+          ]
+        }
+      },
+      "groove_lead_mm": {
+        "value": 10.0,
+        "location": {
+          "op_id": "mill-helix",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            12.5,
+            -0.110702,
+            2.797811
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/mill-helix/groove",
+      "metric": "leftover_max_mm",
+      "value": 0.003439,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "groove_floor_radius_mm",
+      "metric": "absolute_error",
+      "value": 0.044444,
+      "limit": 0.32,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "groove_centre_position_mm",
+      "metric": "absolute_error",
+      "value": 0.158186,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "groove_lead_mm",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "drop-first-turn",
+      "kind": "turn_dropped",
+      "failed_gates": [
+        {
+          "name": "leftover/mill-helix/groove",
+          "metric": "leftover_max_mm",
+          "value": 1.194587,
+          "limit": 0.41,
+          "pass": false,
+          "location": {
+            "op_id": "mill-helix",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              6.875,
+              -1.422222,
+              -3.733333
+            ]
+          }
+        },
+        {
+          "name": "groove_floor_radius_mm",
+          "metric": "absolute_error",
+          "value": 1.2,
+          "limit": 0.32,
+          "pass": false,
+          "location": {
+            "op_id": "mill-helix",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              2.5,
+              0.0,
+              4.0
+            ]
+          }
+        },
+        {
+          "name": "groove_centre_position_mm",
+          "metric": "absolute_error",
+          "value": null,
+          "limit": 0.41,
+          "pass": false,
+          "location": {
+            "op_id": "mill-helix",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              2.5,
+              0.0,
+              2.8
+            ]
+          }
+        },
+        {
+          "name": "groove_lead_mm",
+          "metric": "absolute_error",
+          "value": null,
+          "limit": 0.41,
+          "pass": false,
+          "location": null
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "groove_floor_radius_mm",
+            "window": {
+              "op_id": "mill-helix",
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                2.49,
+                -0.01,
+                3.55
+              ],
+              "max_mm": [
+                2.51,
+                0.01,
+                4.05
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "reverse-radial-tool-axis",
+      "kind": "axis_sign_flipped",
+      "failed_gates": [
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 3.350779,
+          "limit": 0.41,
+          "pass": false,
+          "location": {
+            "op_id": "mill-helix",
+            "span": 0,
+            "item": 100,
+            "point_mm": [
+              3.482143,
+              0.355556,
+              -0.533333
+            ]
+          }
+        },
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 966.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "mill-helix",
+            "span": 0,
+            "item": 1,
+            "point_mm": [
+              0.713885,
+              -1.422222,
+              3.733333
+            ]
+          }
+        },
+        {
+          "name": "leftover/mill-helix/groove",
+          "metric": "leftover_max_mm",
+          "value": 1.194587,
+          "limit": 0.41,
+          "pass": false,
+          "location": {
+            "op_id": "mill-helix",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              6.875,
+              -1.422222,
+              -3.733333
+            ]
+          }
+        },
+        {
+          "name": "groove_floor_radius_mm",
+          "metric": "absolute_error",
+          "value": 1.2,
+          "limit": 0.32,
+          "pass": false,
+          "location": {
+            "op_id": "mill-helix",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              2.5,
+              0.0,
+              4.0
+            ]
+          }
+        },
+        {
+          "name": "groove_centre_position_mm",
+          "metric": "absolute_error",
+          "value": 12.436725,
+          "limit": 0.41,
+          "pass": false,
+          "location": {
+            "op_id": "mill-helix",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              2.5,
+              0.090736,
+              -2.798529
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "collisions",
+            "window": {
+              "op_id": "mill-helix",
+              "spans": {
+                "start": 0,
+                "end": 0
+              },
+              "items": {
+                "start": 1,
+                "end": 16
+              },
+              "min_mm": [
+                0.0,
+                -3.0,
+                2.5
+              ],
+              "max_mm": [
+                1.8,
+                3.0,
+                4.0
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

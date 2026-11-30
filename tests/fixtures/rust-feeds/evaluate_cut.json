@@ -13360,7 +13360,7 @@
       "mymill_feeds/profiles/tool_families/single_flute_endmill.yaml": "613ddc14a9f42ffb86de785a0ed05869d306e49be82cd476597d2ab7858c0925",
       "mymill_feeds/profiles/tool_families/spot_drill.yaml": "f7276ac322133c44c45f811b85c9ae22adb2dd907f763c10dc2439aa8ae63da6",
       "mymill_feeds/ramp_feed.py": "d2a0319ac52e6415ba67907f89690485178f451bcdc06995ad21154a093aea99",
-      "scripts/generate-rust-feeds-fixtures.py": "f19df57a0968e42acc97f6e6c3e3a32e682336c25fdf104cccced3c7221fed1b",
+      "scripts/generate-rust-feeds-fixtures.py": "9b75ee80e5bc0df6ff828e52a01784b64742b82f676bb7e6016d14789483af2d",
       "tests/fixtures/mill-config/mymill_feeds/profiles/machines/pm728vt.yaml": "170b166bbe01c53acc5749a3f9bcc40c2dbc14b96d4b27292c3ed0785e4e2c73"
     },
     "version": 1
