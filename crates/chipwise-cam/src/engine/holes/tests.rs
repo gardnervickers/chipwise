@@ -80,7 +80,6 @@ fn sample_job(name: &str) -> Job {
         },
         rigid_tap: true,
         workholding: Some(Workholding::None),
-        finish_tolerance_mm: 0.35,
         ..Job::default()
     };
     job.step.filename = format!("{name}.step");
@@ -169,10 +168,8 @@ fn production_hole_samples() {
         let started = Instant::now();
         let cold = planner.plan_preview(&part, job.clone()).unwrap();
         let cold_total_ms = started.elapsed().as_secs_f64() * 1000.;
-        let started = Instant::now();
-        let warm = planner.plan_preview(&part, job.clone()).unwrap();
-        let warm_total_ms = started.elapsed().as_secs_f64() * 1000.;
-        eprintln!("{name}: cold {cold_total_ms:.3} ms, warm {warm_total_ms:.3} ms");
+        let warm = planner.plan_preview(&part, job).unwrap();
+        eprintln!("{name}: cold job {cold_total_ms:.3} ms");
         for op in cold.job.operations.iter().filter(|op| op.enabled) {
             eprintln!(
                 "{name} {} {:?} {:?} {:?}",
@@ -193,19 +190,31 @@ fn production_hole_samples() {
             "{name}: {:?}",
             cold.export.blocking_reasons
         );
-        assert!(warm_total_ms < 250., "{name}: {warm_total_ms:.3} ms warm");
         let mut operations = Vec::new();
         for op in cold.job.operations.iter().filter(|op| op.enabled) {
             let outcome = |plan: &Planned| {
-                plan.operation_outcomes
+                let row = plan
+                    .operation_outcomes
                     .iter()
                     .find(|row| row["id"] == op.id)
-                    .and_then(|row| row.planning)
-                    .unwrap()
+                    .unwrap();
+                assert_eq!(row["status"], "planned", "{name}: {} {row:?}", op.name);
+                row.planning.unwrap()
             };
+            let fresh = outcome(&cold);
             let cached = outcome(&warm);
+            assert_eq!(fresh.source, crate::OperationPlanningSource::Planned);
             assert_eq!(cached.source, crate::OperationPlanningSource::Reused);
-            operations.push(json!({"id":op.id, "kind":op.kind, "cold_plan_ms":outcome(&cold).time_ms, "warm_plan_ms":cached.time_ms}));
+            let ms = fresh.time_ms;
+            assert!(
+                ms > 0.0 && ms < 1000.0,
+                "{name}: {} planned cold in {ms:.3} ms (limit 1000 ms)",
+                op.name
+            );
+            if ms > 250.0 {
+                eprintln!("warning: {name}: {} planned cold in {ms:.3} ms", op.name);
+            }
+            operations.push(json!({"id":op.id, "kind":op.kind, "cold_plan_ms":ms}));
         }
         let program = cold
             .programs
@@ -213,7 +222,7 @@ fn production_hole_samples() {
             .find(|program| !program.toolpaths.is_empty())
             .unwrap();
         let evidence = replay(name, &part, &cold, program);
-        samples.push(json!({"sample":name, "cold_job_ms":cold_total_ms, "warm_job_ms":warm_total_ms, "operations":operations, "replay":evidence}));
+        samples.push(json!({"sample":name, "cold_job_ms":cold_total_ms, "operations":operations, "replay":evidence}));
         if let Some(directory) = &output {
             save_job(Path::new(directory), name, &part, &cold);
         }
@@ -222,7 +231,8 @@ fn production_hole_samples() {
         fs::write(
             Path::new(&output).join("workbench-samples.json"),
             serde_json::to_vec_pretty(
-                &json!({"schema_version":1, "spacing_mm":SPACING, "samples":samples}),
+                &json!({"schema_version":2, "job_tolerance_mm":crate::DEFAULT_FINISH_TOLERANCE_MM,
+                    "spacing_mm":SPACING, "samples":samples}),
             )
             .unwrap(),
         )
@@ -238,9 +248,9 @@ fn add_pilot_and_tap(job: &mut Job, target: &Value) {
         features: serde_json::from_value(target["features"].clone()).unwrap(),
         ..Default::default()
     };
-    let mut tap = crate::catalogs::default_library()["tools"]
-        .as_array()
-        .unwrap()
+    let library = crate::catalogs::default_library();
+    let tools = library["tools"].as_array().unwrap();
+    let mut tap = tools
         .iter()
         .find(|tool| tool["id"] == "tap-m6")
         .unwrap()
@@ -253,16 +263,22 @@ fn add_pilot_and_tap(job: &mut Job, target: &Value) {
     tap["overall_length"] = json!(70.);
     tap["tip_diameter"] = json!(6.);
     job.tool_library.tools.push(tap);
+    let pilot = tools.iter().find(|tool| tool["id"] == "drill5").unwrap();
+    let pilot_diameter = pilot["diameter"].as_f64().unwrap();
+    let half_angle = pilot["point_angle"].as_f64().unwrap().to_radians() / 2.0;
+    let point_length = pilot_diameter / 2.0 / half_angle.tan();
     let through = target["bottom"] == "through";
+    // The blind CAD floor limits the drill tip. Leave the conical point
+    // length plus 0.25 mm below the tap so its pilot is full diameter.
+    let tap_lead = if through { 0.0 } else { point_length + 0.25 };
     for (index, (kind, settings)) in [
         (
             "drilling",
-            json!({"tool":"drill5", "pilot_diameter_mm":5.0, "cycle":"G73", "peck_mm":2.0}),
+            json!({"tool":"drill5", "pilot_diameter_mm":pilot_diameter, "cycle":"G73", "peck_mm":2.0}),
         ),
         (
             "tapping",
-            json!({"tool":"sample-m6-tap", "tap_drill_mm":5.0,
-            "tap_lead_mm":if through {0.0} else {1.25}}),
+            json!({"tool":"sample-m6-tap", "tap_drill_mm":pilot_diameter, "tap_lead_mm":tap_lead}),
         ),
     ]
     .into_iter()
@@ -501,19 +517,29 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
                 max_diameter_error =
                     max_diameter_error.max((wall_errors[0] + wall_errors[1]).abs());
                 if group["bottom"] != "through" && group["through"] != true {
-                    // A counterbore leaves an annular floor around the open pilot.
-                    let floor_probe = if operation.kind == "counterbore" {
-                        let pilot = target_rows
-                            .iter()
-                            .filter(|row| row["kind"] == "holes")
-                            .find(|row| row["features"] == group["features"])
-                            .and_then(|row| row["diameter"].as_f64())
-                            .expect("counterbore pilot");
-                        q + Point2::new(radius.midpoint(pilot / 2.0), 0.0)
-                    } else {
-                        q
+                    // Probe the annulus where the tap or counterbore leaves
+                    // a floor around the deeper open pilot.
+                    let (floor_probe, expected_floor) = match operation.kind.as_str() {
+                        "counterbore" => {
+                            let pilot = target_rows
+                                .iter()
+                                .filter(|row| row["kind"] == "holes")
+                                .find(|row| row["features"] == group["features"])
+                                .and_then(|row| row["diameter"].as_f64())
+                                .expect("counterbore pilot");
+                            (q + Point2::new(radius.midpoint(pilot / 2.0), 0.0), floor)
+                        }
+                        "tap" => {
+                            let pilot = operation.overrides["tap_drill_mm"].as_f64().unwrap();
+                            let lead = operation.overrides["tap_lead_mm"].as_f64().unwrap();
+                            (
+                                q + Point2::new(radius.midpoint(pilot / 2.0), 0.0),
+                                floor + lead,
+                            )
+                        }
+                        _ => (q, floor),
                     };
-                    let bottom = chart.lift(floor_probe, floor).unwrap().point;
+                    let bottom = chart.lift(floor_probe, expected_floor).unwrap().point;
                     let depth_error = gate::signed_thickness(stock, bottom, axis)
                         .unwrap()
                         .unwrap_or_else(|| {

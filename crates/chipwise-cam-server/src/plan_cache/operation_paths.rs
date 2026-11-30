@@ -77,6 +77,8 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
+        // The default manifold produces both facing and hole toolpaths.
+        const EXPECTED_PATHS: usize = 6;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -94,13 +96,13 @@ mod tests {
                     .iter()
                     .map(|setup| setup.toolpaths.len())
                     .sum::<usize>(),
-                2
+                EXPECTED_PATHS
             );
             serde_json::to_vec(&plan).unwrap()
         };
         let cold = store();
         let expected = run(cold.clone());
-        assert_eq!(cold.writes.load(Ordering::Relaxed), 2);
+        assert_eq!(cold.writes.load(Ordering::Relaxed), EXPECTED_PATHS);
 
         let restart = store();
         assert_eq!(run(restart.clone()), expected);
