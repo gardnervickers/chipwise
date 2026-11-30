@@ -1,0 +1,585 @@
+use chipwise_cutter::{Assembly, Profile};
+use chipwise_geom::{Point3, Unit3, Vec3};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    extended,
+    pose_query::{
+        Certificate, ClearanceOptions, ClearanceReport, GougeReport, GougeTool, Query, evaluate,
+        validate_pose,
+    },
+    scene::ClearanceScene,
+    shim::{ContactError, ToolPose, invalid},
+    solid::{Prepared, prepare_assembly, prepare_cutting},
+};
+
+/// Continuous motion in normalized parameter space, with a certified travel bound.
+pub trait PoseCurve: Send + Sync {
+    /// Pose for a parameter in `[0, 1]`.
+    fn pose(&self, s: f64) -> ToolPose;
+
+    /// Upper bound on the path length of any material point over `[s0, s1]`.
+    ///
+    /// The bound must include translation and rotation (axial roll can be
+    /// omitted for these solids of revolution). A bound on just the endpoint
+    /// separation or the span's diameter is insufficient.
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64;
+
+    /// If known, the maximum tip-relative radius covered by the bound.
+    ///
+    /// Custom curves that leave this unspecified guarantee coverage of the
+    /// actual tool geometry themselves.
+    fn covered_radius(&self) -> Option<f64> {
+        None
+    }
+}
+
+impl<T: PoseCurve + ?Sized> PoseCurve for &T {
+    fn pose(&self, s: f64) -> ToolPose {
+        (**self).pose(s)
+    }
+
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+        (**self).displacement_bound(s0, s1)
+    }
+
+    fn covered_radius(&self) -> Option<f64> {
+        (**self).covered_radius()
+    }
+}
+
+/// Part-frame linear tip motion with a great-circle interpolation of the tool axis.
+#[derive(Clone, Copy, Debug)]
+pub struct LinearMove {
+    start: ToolPose,
+    end: ToolPose,
+    tangent: Vec3,
+    angle: f64,
+    radius: f64,
+    travel: f64,
+}
+
+impl LinearMove {
+    /// Constructs a move with a displacement bound for the whole assembly.
+    pub fn new(start: ToolPose, end: ToolPose, assembly: &Assembly) -> Result<Self, ContactError> {
+        Self::with_radius(start, end, radius(assembly.profile()))
+    }
+
+    /// Constructs a move bounded for the supplied cutter or assembly profile.
+    pub fn for_gouge(
+        start: ToolPose,
+        end: ToolPose,
+        tool: &dyn GougeTool,
+    ) -> Result<Self, ContactError> {
+        Self::with_radius(start, end, radius(tool.cutting_profile()))
+    }
+
+    fn with_radius(start: ToolPose, end: ToolPose, radius: f64) -> Result<Self, ContactError> {
+        validate_pose(start, 1.0)?;
+        validate_pose(end, 1.0)?;
+        let a = start.axis.get().normalize();
+        let b = end.axis.get().normalize();
+        let cross = a.cross(b);
+        let angle = cross.x.hypot(cross.y).hypot(cross.z).atan2(a.dot(b));
+        // Antipodal axes have multiple geodesics. Choose a fixed one.
+        let tangent = Unit3::new(cross).map_or_else(
+            || start.axis.any_orthonormal_pair().0.get(),
+            |normal| normal.get().cross(a).normalize(),
+        );
+        let travel = start.tip.distance(end.tip) + radius * angle;
+        if !travel.is_finite() || !radius.is_finite() {
+            return Err(invalid(
+                start.tip,
+                "Tool travel exceeds the supported coordinate range",
+            ));
+        }
+        Ok(Self {
+            start,
+            end,
+            tangent,
+            angle,
+            radius,
+            travel,
+        })
+    }
+}
+
+impl PoseCurve for LinearMove {
+    fn pose(&self, s: f64) -> ToolPose {
+        if s <= 0.0 || s.is_nan() {
+            return self.start;
+        }
+        if s >= 1.0 {
+            return self.end;
+        }
+        let (sin, cos) = (self.angle * s).sin_cos();
+        let axis = Unit3::new(self.start.axis.get().normalize() * cos + self.tangent * sin)
+            .unwrap_or(self.start.axis);
+        ToolPose {
+            tip: self.start.tip.lerp(self.end.tip, s),
+            axis,
+        }
+    }
+
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+        if !s0.is_finite() || !s1.is_finite() {
+            return f64::INFINITY;
+        }
+        let span = (s1.clamp(0.0, 1.0) - s0.clamp(0.0, 1.0)).abs();
+        if span == 0.0 || self.travel == 0.0 {
+            0.0
+        } else {
+            self.travel * span + 64.0 * f64::EPSILON * (self.travel + self.radius)
+        }
+    }
+
+    fn covered_radius(&self) -> Option<f64> {
+        Some(self.radius)
+    }
+}
+
+/// A sequence of great-circle linear moves with equal parameter widths.
+#[derive(Clone, Debug)]
+pub struct PolylineMove {
+    first: ToolPose,
+    segments: Vec<LinearMove>,
+    radius: f64,
+}
+
+impl PolylineMove {
+    /// Constructs a polyline with a displacement bound for the whole assembly.
+    pub fn new(poses: &[ToolPose], assembly: &Assembly) -> Result<Self, ContactError> {
+        Self::with_radius(poses, radius(assembly.profile()))
+    }
+
+    /// Constructs a polyline bounded for the supplied cutter or assembly profile.
+    pub fn for_gouge(poses: &[ToolPose], tool: &dyn GougeTool) -> Result<Self, ContactError> {
+        Self::with_radius(poses, radius(tool.cutting_profile()))
+    }
+
+    fn with_radius(poses: &[ToolPose], radius: f64) -> Result<Self, ContactError> {
+        let first = *poses
+            .first()
+            .ok_or_else(|| invalid(Point3::ZERO, "Supply at least one pose for a polyline"))?;
+        validate_pose(first, 1.0)?;
+        let segments = poses
+            .windows(2)
+            .map(|pair| LinearMove::with_radius(pair[0], pair[1], radius))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            first,
+            segments,
+            radius,
+        })
+    }
+}
+
+impl PoseCurve for PolylineMove {
+    fn pose(&self, s: f64) -> ToolPose {
+        if self.segments.is_empty() || s <= 0.0 || s.is_nan() {
+            return self.first;
+        }
+        let t = s.min(1.0) * self.segments.len() as f64;
+        let segment = (t as usize).min(self.segments.len() - 1);
+        self.segments[segment].pose(t - segment as f64)
+    }
+
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+        if !s0.is_finite() || !s1.is_finite() {
+            return f64::INFINITY;
+        }
+        let n = self.segments.len();
+        let a = s0.min(s1).clamp(0.0, 1.0) * n as f64;
+        let b = s0.max(s1).clamp(0.0, 1.0) * n as f64;
+        if a == b {
+            return 0.0;
+        }
+        let first = a.floor() as usize;
+        let last = (b.ceil() as usize).min(n);
+        let travel: f64 = self.segments[first..last]
+            .iter()
+            .enumerate()
+            .map(|(i, segment)| {
+                let start = (first + i) as f64;
+                segment.displacement_bound((a - start).max(0.0), (b - start).min(1.0))
+            })
+            .sum();
+        travel + 64.0 * f64::EPSILON * travel * (last - first) as f64
+    }
+
+    fn covered_radius(&self) -> Option<f64> {
+        Some(self.radius)
+    }
+}
+
+pub(super) fn radius(profile: &Profile) -> f64 {
+    profile
+        .bounding_cylinders()
+        .into_iter()
+        .map(|band| band.z_low.abs().max(band.z_high.abs()).hypot(band.r_max))
+        .fold(0.0, f64::max)
+}
+
+/// Limits and target margin for certified sweeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepOptions {
+    /// Pose distance accuracy in mm. Sweeps stop at half this interval travel.
+    pub tolerance: f64,
+    /// Additional margin beyond the pose rules, in mm.
+    pub required_margin: f64,
+    /// Maximum number of pose evaluations, including endpoints.
+    pub max_evaluations: usize,
+}
+
+impl SweepOptions {
+    pub(super) fn validate(self) -> Result<(), ContactError> {
+        if !self.tolerance.is_finite()
+            || self.tolerance <= 0.0
+            || !self.required_margin.is_finite()
+            || self.required_margin < 0.0
+        {
+            return Err(invalid(
+                Point3::ZERO,
+                "Supply a positive sweep tolerance and nonnegative finite required margin",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for SweepOptions {
+    fn default() -> Self {
+        Self {
+            tolerance: 0.003,
+            required_margin: 0.0,
+            max_evaluations: 4096,
+        }
+    }
+}
+
+/// Outcome of a swept query.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SweepStatus<R> {
+    /// The lower bound proves that the entire move satisfies the requested margin.
+    Clear,
+    /// A sampled witness proves failure to satisfy the requested margin.
+    Violation {
+        /// Normalized parameter of the witness.
+        s: f64,
+        /// Pose report at the witness.
+        report: R,
+    },
+    /// The requested margin could not be certified within the search limits.
+    Unknown {
+        /// A normalized subinterval that remains unresolved.
+        s_range: [f64; 2],
+    },
+}
+
+/// Outcome and certificate gathered while sweeping a pose query.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SweptReport<R> {
+    /// Classification of the move.
+    pub status: SweepStatus<R>,
+    /// Lower bound over the entire interval, in mm.
+    #[serde(with = "extended")]
+    pub lower_bound: f64,
+    /// Smallest sampled witness margin, in mm.
+    #[serde(with = "extended")]
+    pub min_sampled: f64,
+    /// Number of pose evaluations.
+    pub evaluations: usize,
+}
+
+/// Swept collision report, in pose collision-margin units.
+pub type SweptClearance = SweptReport<ClearanceReport>;
+
+/// Swept cutting report, in allowance-adjusted gouge margin units plus pose tolerance.
+pub type SweptGouge = SweptReport<GougeReport>;
+
+/// Certifies collision clearance along the move using its displacement bound.
+pub fn swept_clearance(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+) -> Result<SweptClearance, ContactError> {
+    let solids = prepare_assembly(assembly)?;
+    sweep_collision(scene, &solids, radius(assembly.profile()), curve, options)
+}
+
+/// Certifies collision clearance for a parallel batch of moves, in input order.
+pub fn swept_clearance_batch<C: PoseCurve>(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    curves: &[C],
+    options: SweepOptions,
+) -> Vec<Result<SweptClearance, ContactError>> {
+    let solids = prepare_assembly(assembly);
+    let radius = radius(assembly.profile());
+    curves
+        .par_iter()
+        .map(|curve| {
+            sweep_collision(
+                scene,
+                solids.as_ref().map_err(Clone::clone)?,
+                radius,
+                curve,
+                options,
+            )
+        })
+        .collect()
+}
+
+fn sweep_collision(
+    scene: &ClearanceScene<'_>,
+    solids: &Prepared,
+    radius: f64,
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+) -> Result<SweptClearance, ContactError> {
+    sweep(curve, options, radius, |pose| {
+        let evaluated = evaluate(
+            scene,
+            solids,
+            pose,
+            options.tolerance,
+            Query::Collision(ClearanceOptions::default()),
+            Some(options.required_margin),
+        )?;
+        Ok((
+            evaluated.clearance.min_margin,
+            evaluated.clearance,
+            evaluated.certificate,
+        ))
+    })
+}
+
+/// Certifies cutting clearance against the part throughout a move.
+pub fn swept_gouge(
+    scene: &ClearanceScene<'_>,
+    tool: &dyn GougeTool,
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+) -> Result<SweptGouge, ContactError> {
+    let profile = tool.cutting_profile();
+    let solids = prepare_cutting(profile)?;
+    sweep(curve, options, radius(profile), |pose| {
+        let evaluated = evaluate(
+            scene,
+            &solids,
+            pose,
+            options.tolerance,
+            Query::Gouge,
+            Some(options.required_margin),
+        )?;
+        Ok((
+            evaluated.gouge.min_distance + options.tolerance,
+            evaluated.gouge,
+            evaluated.certificate,
+        ))
+    })
+}
+
+fn two_sided(a: f64, b: f64, travel: f64) -> f64 {
+    // Each one-sided bound is also valid and can be tighter when a pose
+    // supplied a loose lower bound. Midpoint avoids overflow in a + b.
+    let one_sided = (a - travel).max(b - travel);
+    let bound = if a == f64::NEG_INFINITY || b == f64::NEG_INFINITY {
+        one_sided
+    } else {
+        (a.midpoint(b) - travel / 2.0).max(one_sided)
+    };
+    if bound.is_finite() {
+        bound - arithmetic_pad(a.abs().max(b.abs()).min(f64::MAX), travel)
+    } else {
+        bound
+    }
+}
+
+fn arithmetic_pad(distance: f64, travel: f64) -> f64 {
+    (16.0 * f64::EPSILON) * distance.max(travel)
+}
+
+fn one_endpoint_lower(certificate: &Certificate, travel: f64) -> f64 {
+    let distance = certificate.continuous_lower;
+    let mut lower = distance - travel;
+    if distance.is_finite() {
+        lower -= arithmetic_pad(distance.abs(), travel);
+    }
+    for probe in &certificate.open_probes {
+        if probe.outside_radius > travel || (travel == 0.0 && !probe.inside) {
+            continue;
+        }
+        let upper = probe.unsigned + travel + arithmetic_pad(probe.unsigned, travel);
+        lower = lower.min(-upper - probe.threshold);
+    }
+    lower
+}
+
+pub(super) fn interval_lower(a: &Certificate, b: &Certificate, travel: f64) -> f64 {
+    if a.open_probes.len() != b.open_probes.len() {
+        return f64::NEG_INFINITY;
+    }
+    let mut lower = two_sided(a.continuous_lower, b.continuous_lower, travel);
+    for (a, b) in a.open_probes.iter().zip(&b.open_probes) {
+        let reach = a.outside_radius + b.outside_radius;
+        if (travel == 0.0 && !a.inside && !b.inside)
+            || reach - arithmetic_pad(reach, travel) > travel
+        {
+            continue;
+        }
+        // The probe can lie in material somewhere in this interval. Use
+        // minus the largest possible unsigned distance to the mesh (a
+        // continuous function even if the winding classification jumps).
+        let unsigned_upper = a.unsigned.midpoint(b.unsigned)
+            + travel / 2.0
+            + arithmetic_pad(a.unsigned.max(b.unsigned), travel);
+        lower = lower.min(-unsigned_upper - a.threshold);
+    }
+    lower
+}
+
+struct Sample {
+    s: f64,
+    certificate: Certificate,
+}
+
+struct Interval {
+    start: usize,
+    end: usize,
+    lower: f64,
+    travel: f64,
+}
+
+fn interval(
+    curve: &dyn PoseCurve,
+    samples: &[Sample],
+    start: usize,
+    end: usize,
+) -> Result<Interval, ContactError> {
+    let a = &samples[start];
+    let b = &samples[end];
+    let travel = travel_bound(curve, a.s, b.s)?;
+    Ok(Interval {
+        start,
+        end,
+        lower: interval_lower(&a.certificate, &b.certificate, travel),
+        travel,
+    })
+}
+
+fn travel_bound(curve: &dyn PoseCurve, start: f64, end: f64) -> Result<f64, ContactError> {
+    let travel = curve.displacement_bound(start, end);
+    if !travel.is_finite() || travel < 0.0 {
+        return Err(invalid(
+            curve.pose(start).tip,
+            "A move supplied a non-finite or negative travel bound",
+        ));
+    }
+    Ok(travel)
+}
+
+pub(super) fn sweep<R>(
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+    radius: f64,
+    mut sample: impl FnMut(ToolPose) -> Result<(f64, R, Certificate), ContactError>,
+) -> Result<SweptReport<R>, ContactError> {
+    options.validate()?;
+    if curve
+        .covered_radius()
+        .is_some_and(|covered| !covered.is_finite() || covered < radius)
+    {
+        return Err(invalid(
+            Point3::ZERO,
+            "The move bound does not cover the tool's full radius about its tip",
+        ));
+    }
+    let mut samples = Vec::new();
+    let mut min_sampled = f64::INFINITY;
+    let mut initial_lower = f64::NEG_INFINITY;
+    for s in [0.0, 1.0] {
+        if samples.len() == options.max_evaluations {
+            return Ok(SweptReport {
+                status: SweepStatus::Unknown {
+                    s_range: [0.0, 1.0],
+                },
+                lower_bound: initial_lower,
+                min_sampled,
+                evaluations: samples.len(),
+            });
+        }
+        let (upper, report, certificate) = sample(curve.pose(s))?;
+        min_sampled = min_sampled.min(upper);
+        if s == 0.0 {
+            initial_lower = one_endpoint_lower(&certificate, travel_bound(curve, 0.0, 1.0)?);
+        }
+        samples.push(Sample { s, certificate });
+        if upper < options.required_margin {
+            let lower = if samples.len() == 2 {
+                interval(curve, &samples, 0, 1)?.lower
+            } else {
+                initial_lower
+            };
+            return Ok(SweptReport {
+                status: SweepStatus::Violation { s, report },
+                lower_bound: lower,
+                min_sampled,
+                evaluations: samples.len(),
+            });
+        }
+    }
+    let mut pending = vec![interval(curve, &samples, 0, 1)?];
+    let mut finished = f64::INFINITY;
+    let mut unresolved = None;
+    while let Some(current) = pending.pop() {
+        let [a, b] = [samples[current.start].s, samples[current.end].s];
+        let mid = a.midpoint(b);
+        if current.lower >= options.required_margin {
+            finished = finished.min(current.lower);
+        } else if current.travel <= options.tolerance / 2.0
+            || mid <= a
+            || mid >= b
+            || samples.len() >= options.max_evaluations
+        {
+            unresolved.get_or_insert([a, b]);
+            finished = finished.min(current.lower);
+        } else {
+            let (upper, report, certificate) = sample(curve.pose(mid))?;
+            min_sampled = min_sampled.min(upper);
+            let index = samples.len();
+            samples.push(Sample {
+                s: mid,
+                certificate,
+            });
+            let mut right = interval(curve, &samples, index, current.end)?;
+            let mut left = interval(curve, &samples, current.start, index)?;
+            left.lower = left.lower.max(current.lower);
+            right.lower = right.lower.max(current.lower);
+            pending.push(right);
+            pending.push(left);
+            if upper < options.required_margin {
+                let lower_bound = pending
+                    .iter()
+                    .fold(finished, |min, interval| min.min(interval.lower));
+                return Ok(SweptReport {
+                    status: SweepStatus::Violation { s: mid, report },
+                    lower_bound,
+                    min_sampled,
+                    evaluations: samples.len(),
+                });
+            }
+        }
+    }
+    Ok(SweptReport {
+        status: unresolved.map_or(SweepStatus::Clear, |s_range| SweepStatus::Unknown {
+            s_range,
+        }),
+        lower_bound: finished,
+        min_sampled,
+        evaluations: samples.len(),
+    })
+}
