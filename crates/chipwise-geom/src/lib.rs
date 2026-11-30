@@ -20,3 +20,9 @@ pub use frame::{Chart, Frame, InFrame, Part, PointIn, Rigid, Tool, UnitIn, VecIn
 pub use glam;
 pub use polyline::{Polyline2, Polyline3};
 pub use vector::{Point2, Point3, Unit2, Unit3, Vec2, Vec3};
+
+pub mod plane2d;
+pub use plane2d::{
+    Approximation, Boolean2, BooleanOp, Component2, Containment, Contour2, Flattened2, Offset2,
+    OffsetOptions, OffsetSide, Plane2dError, Region2, Seg2,
+};

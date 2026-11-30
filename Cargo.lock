@@ -355,10 +355,14 @@ dependencies = [
 name = "chipwise-geom"
 version = "0.1.0"
 dependencies = [
+ "cavalier_contours",
+ "clipper2-rust",
  "glam",
  "proptest",
+ "robust",
  "serde",
  "serde_json",
+ "spade",
 ]
 
 [[package]]
