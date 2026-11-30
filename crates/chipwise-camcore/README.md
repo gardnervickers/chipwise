@@ -388,6 +388,39 @@ tolerance maxima reduce in pass order, and progress is delivered from the
 planning caller. Cancellation is checked between queries. An in-flight
 contact or sweep query completes before the next check.
 
+### Operation fingerprints
+
+Use `op_fingerprint` to key a resolved operation with the default planning
+options. Use `op_fingerprint_with_options` when smoothing is configured,
+and `plan_fingerprint` to key a canonical toolpath including linker
+identity, linking options, and any stock separately configured on the
+linker. The fingerprint is a 32-byte SHA-256 digest with lowercase hex
+serde encoding. It covers the job and the immutable planning inputs,
+including part and obstacle mesh contents. BVHs are derived acceleration
+structures under the same semantic query contract. Floats contribute their
+bit patterns with signed zeros normalized. Maps are hashed in content order.
+Scene obstacle insertion order participates in the key because ties can
+select the first witness. Even an insertion reorder that leaves the result
+unchanged invalidates the key.
+
+Supply a content fingerprint for every stock snapshot used by the operation
+or linker. The stock key must identify all query-relevant contents and
+configuration for the lifetime of the snapshot. Custom distance sources
+return a cacheable mesh only when it completely describes their queries.
+Opaque sources and stock snapshots without a key make the operation
+uncacheable. Cancellation and progress callbacks are transient services.
+Only successful results from valid inputs belong in a cache.
+
+The camcore pattern, chart, axis policy, and admissible-axis traits default
+to an uncacheable fingerprint. Built-in implementations contribute a
+stable identity and their planning parameters. Wrappers delegate to their
+inputs, including custom ruling fields behind `Ruled`. Custom linkers
+also opt in. Third-party implementations must encode a unique schema
+identity, version and every input that can affect results. A component that
+depends on additional state can include a stable content key for it or call
+`mark_uncacheable`. When planning behavior or key encoding changes within
+the same package version, increment `CAMCORE_FINGERPRINT_VERSION`'s suffix.
+
 ## Clearance scene
 
 Register the finished part with `ClearanceScene::add_part`, using the
@@ -745,6 +778,29 @@ let lowered = clearance.lower(&paths, machine, setup, &options)?;
 ```
 
 ### Performance
+
+`pipeline::resolve_with_stats` and `pipeline::plan_with_stats` return the
+usual resolved result or toolpath alongside a serializable `PlanStats`.
+The optional counters measure generated passes, checked guide samples,
+policy and locator work, pose checks, sweep evaluations, selection,
+smoothing, and link attempts. Parallel passes and candidate spans collect
+their counters locally and reduce them in input order. Use `PlanWork` as
+the performance regression signal for strategy packages, the gate, and
+camcheck metrics. Compare counts across Rayon thread counts and runs.
+
+A default selection has zero region derivations, predicate checks, and
+avoid queries. Active regions are derived once per level. The resolver
+chooses the active sample and chord checks before walking the pass.
+
+Stage wall times are informational. Selection time covers region derivation
+and avoid scene preparation. Clearance and smoothing time include the
+selection predicates they evaluate. `swept_checks` and `sweep_evaluations`
+count the queries and evaluations reported by the contact sweep API. The
+linker's separate endpoint-travel certificates report query count under
+`bounded_path_checks`. `locate_calls` includes point casts and the query
+count from each adaptive attempt, including failed recovery probes. Work
+inside custom planner callbacks contributes to the stage time. Built-in queries routed
+through the measured pipeline contribute to its counters.
 
 The linker caches stock support by axis and accepted fixed-scene chords
 at piece endpoints. Analytic box and projection tests precede stock

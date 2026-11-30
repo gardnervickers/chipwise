@@ -12,7 +12,7 @@ use crate::select::obstacles::{AvoidMeshes, AvoidScenes};
 use super::{
     OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage,
     resolve::{bad_parameter, linear_move, pose, sweep_options},
-    validation_options,
+    stats, validation_options,
 };
 
 #[cfg(test)]
@@ -28,6 +28,16 @@ pub trait Linker: Send + Sync {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError>;
+
+    /// Include connector inputs in an operation fingerprint. Custom linkers
+    /// may provide a stable, complete encoding of their settings and stock use.
+    fn fingerprint(
+        &self,
+        h: &mut super::FingerprintHasher,
+        _stock: Option<super::StockFingerprint>,
+    ) {
+        h.mark_uncacheable();
+    }
 }
 
 /// Toy-strategy and test linker. Withdraws along the tool axis, checks a
@@ -108,6 +118,17 @@ fn norm(v: Vec3) -> f64 {
 }
 
 impl Linker for DirectRetractLinker {
+    fn fingerprint(
+        &self,
+        h: &mut super::FingerprintHasher,
+        stock: Option<super::StockFingerprint>,
+    ) {
+        h.write_str("chipwise/direct-retract");
+        if stock.is_some() {
+            h.mark_uncacheable();
+        }
+    }
+
     fn link(
         &self,
         passes: &[ResolvedPass],
@@ -251,6 +272,7 @@ impl Direct<'_, '_, '_> {
         }
         let report =
             swept_clearance(self.env.scene, self.env.assembly, motion, options).map_err(map)?;
+        stats::sweep_evaluations(report.evaluations);
         if let Some(s) = bad_parameter(report.status) {
             return Err(self.error(
                 Some(motion.pose(s).tip),
@@ -268,6 +290,7 @@ impl Direct<'_, '_, '_> {
             },
         )
         .map_err(map)?;
+        stats::sweep_evaluations(report.evaluations);
         if let Some(s) = bad_parameter(report.status) {
             return Err(self.error(
                 Some(motion.pose(s).tip),
@@ -285,6 +308,7 @@ impl Direct<'_, '_, '_> {
         kind: MoveKind,
         tag: &MoveTag,
     ) -> Result<(), PlanError> {
+        stats::link_candidate();
         self.checked(from, to)?;
         self.line(from, to, kind, tag);
         Ok(())
@@ -312,6 +336,7 @@ impl Direct<'_, '_, '_> {
         {
             return Ok(());
         }
+        stats::link_candidate();
         let via = self.clearance_plane(from, to).ok_or_else(|| {
             self.error(
                 Some(from.tip),

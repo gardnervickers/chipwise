@@ -13,6 +13,7 @@ use super::{
     PassInfo, PassResolver, PlanError, PlanErrorKind, ResolveCtx, SplitReason, Stage, WorkGuide,
     guide_parameters, level_key, pose, slerp,
 };
+use crate::pipeline::stats;
 
 pub(super) const CONTACT_SPACING_MM: f64 = 0.25;
 const MAX_CHORD_DEPTH: u8 = 24;
@@ -41,6 +42,7 @@ impl PassResolver<'_, '_, '_> {
         tip_only: bool,
         explicit: bool,
     ) -> Option<SplitReason> {
+        stats::record(|work| work.selection_pose_checks += 1);
         let job = self.context.job;
         let selection = job.selection();
         if let Target::Faces(faces) = &selection.target
@@ -192,6 +194,7 @@ impl PassResolver<'_, '_, '_> {
         if !has_area && height.is_none() {
             return None;
         }
+        stats::record(|work| work.selection_chord_checks += 1);
         let band = self.chart_band(depth);
         let model = job.chart.standard();
         let footprint_band = self.part_band(depth);

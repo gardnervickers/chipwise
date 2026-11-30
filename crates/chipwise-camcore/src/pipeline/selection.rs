@@ -9,7 +9,7 @@ use crate::{
     select::Selection,
 };
 
-use super::{OpInput, PlanError};
+use super::{FingerprintHasher, OpInput, PlanError};
 
 impl<'a> OpInput<'a> {
     /// The job's geometry selection, or the whole-part default.
@@ -52,6 +52,10 @@ struct SelectedPattern<'a> {
 }
 
 impl Pattern for SelectedPattern<'_> {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        self.pattern.fingerprint(h);
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.pattern.generate(ctx)
     }

@@ -11,7 +11,7 @@ use chipwise_cutter::Assembly;
 use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, region::restrict_faces};
 
 use super::AvoidGeometry;
-use crate::pipeline::{OpInput, PlanError, PlanErrorKind, Stage};
+use crate::pipeline::{OpInput, PlanError, PlanErrorKind, Stage, stats};
 
 struct AvoidMesh<'a> {
     name: &'a str,
@@ -95,6 +95,7 @@ impl<'a> AvoidMeshes<'a> {
     ) -> Result<AvoidScenes<'_>, PlanError> {
         let mut scenes = Vec::new();
         for mesh in &self.0 {
+            stats::record(|work| work.avoid_scenes += 1);
             let mut scene = ClearanceScene::new();
             let source = AvoidSource {
                 mesh: MeshSource::new(&mesh.mesh),
@@ -247,6 +248,14 @@ impl<'a> AvoidScenes<'a> {
         options: SweepOptions,
     ) -> Result<Option<AvoidHit<'a>>, ContactError> {
         for zone in &self.0 {
+            stats::record(|work| {
+                work.avoid_pose_checks += 1;
+                if zone.volume {
+                    work.pose_clearance_checks += 1;
+                } else {
+                    work.pose_gouge_checks += 1;
+                }
+            });
             let lower = if zone.volume {
                 clearance(&zone.scene, assembly, pose, options.tolerance)?.lower_bound
             } else {
@@ -269,23 +278,25 @@ impl<'a> AvoidScenes<'a> {
         options: SweepOptions,
     ) -> Result<Option<AvoidHit<'a>>, ContactError> {
         for zone in &self.0 {
+            stats::record(|work| work.avoid_swept_checks += 1);
             let fraction = if zone.volume {
-                blocked(swept_clearance(&zone.scene, assembly, motion, options)?.status)
+                let report = swept_clearance(&zone.scene, assembly, motion, options)?;
+                stats::sweep_evaluations(report.evaluations);
+                blocked(report.status)
             } else {
                 // The gouge certificate adds its permitted penetration.
                 // Debit it here so the avoid-face query has zero penetration.
-                blocked(
-                    swept_gouge(
-                        &zone.scene,
-                        assembly,
-                        motion,
-                        SweepOptions {
-                            required_margin: options.required_margin + options.tolerance,
-                            ..options
-                        },
-                    )?
-                    .status,
-                )
+                let report = swept_gouge(
+                    &zone.scene,
+                    assembly,
+                    motion,
+                    SweepOptions {
+                        required_margin: options.required_margin + options.tolerance,
+                        ..options
+                    },
+                )?;
+                stats::sweep_evaluations(report.evaluations);
+                blocked(report.status)
             };
             if let Some(fraction) = fraction {
                 return Ok(Some(AvoidHit {

@@ -75,6 +75,34 @@ fn coarse_options(initial_spacing: f64) -> AdaptiveOptions {
     }
 }
 
+#[test]
+fn adaptive_query_count_includes_a_failed_locate() {
+    let part = strips(&[Vec2::new(-2.0, 0.0), Vec2::new(2.0, 0.0)]);
+    let bvh = Bvh::new(&part);
+    let cutter = ball(0.5);
+    let locator = Locator::new(&bvh, &cutter, 0.0, &FINISH).unwrap();
+    let path = path_between(Vec3::ZERO, Vec3::X);
+    let guide = drop_guide(&path);
+    let options = AdaptiveOptions::default();
+    let mut queries = 123;
+    let solved = locator
+        .sample_guide_with_query_count(&guide, &options, &FINISH, &mut queries)
+        .unwrap();
+    assert_eq!(queries, solved.stats.locate_queries);
+    assert!(queries > 1);
+
+    let blocked = Guide {
+        t_min: -0.5,
+        t_max: -0.25,
+        ..guide
+    };
+    assert!(matches!(
+        locator.sample_guide_with_query_count(&blocked, &options, &FINISH, &mut queries),
+        Err(chipwise_contact::ContactError::StartInCollision { .. })
+    ));
+    assert_eq!(queries, 1);
+}
+
 fn assert_dense_chord_bound(result: &AdaptivePath, length: f64, tip_at: impl Fn(f64) -> Vec3) {
     assert!(result.samples.len() > 2);
     assert_eq!(result.samples.first().unwrap().s, 0.0);

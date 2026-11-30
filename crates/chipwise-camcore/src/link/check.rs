@@ -16,7 +16,8 @@ use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
 use crate::pipeline::{
-    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_curve,
+    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage,
+    resolved_curve, stats,
 };
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
@@ -182,12 +183,10 @@ impl<'a> Checks<'a, '_, '_> {
         let map = |err| self.contact(path.pose(0.0).tip, err);
         let clearance = self.sweep();
         self.count.fetch_add(1, Ordering::Relaxed);
-        if let Some(at) = blocked_at(
-            path,
-            swept_clearance(self.env.scene, self.env.assembly, path, clearance)
-                .map_err(map)?
-                .status,
-        ) {
+        let report =
+            swept_clearance(self.env.scene, self.env.assembly, path, clearance).map_err(map)?;
+        stats::sweep_evaluations(report.evaluations);
+        if let Some(at) = blocked_at(path, report.status) {
             return Ok(Some(at));
         }
         // Near a cutting endpoint gouge may need a finer subdivision than
@@ -198,12 +197,9 @@ impl<'a> Checks<'a, '_, '_> {
             tolerance: self.env.tolerance.total(),
             ..clearance
         };
-        Ok(blocked_at(
-            path,
-            swept_gouge(self.env.scene, self.env.assembly, path, gouge)
-                .map_err(map)?
-                .status,
-        ))
+        let report = swept_gouge(self.env.scene, self.env.assembly, path, gouge).map_err(map)?;
+        stats::sweep_evaluations(report.evaluations);
+        Ok(blocked_at(path, report.status))
     }
 
     fn avoid_blocked_at(
@@ -292,6 +288,7 @@ impl<'a> Checks<'a, '_, '_> {
             16.0 * f64::EPSILON * (from.tip.abs().max(to.tip.abs()).max_element() + length);
         let bounds = vec![length / count + roundoff; segments as usize];
         self.count.fetch_add(1, Ordering::Relaxed);
+        stats::record(|work| work.bounded_path_checks += 1);
         self.fixed.path_clear(&samples, &bounds).is_ok()
     }
 
@@ -416,6 +413,7 @@ impl<'a> Checks<'a, '_, '_> {
             },
         )
         .map_err(|err| self.contact(path.pose(0.0).tip, err))?;
+        stats::sweep_evaluations(result.evaluations);
         Ok(matches!(result.status, SweepStatus::Clear))
     }
 
@@ -467,7 +465,21 @@ impl<'a> Checks<'a, '_, '_> {
         }
         // Collect in execution order so a worker's completion order has no
         // effect on which diagnostic or candidate the caller sees.
-        for result in motions.par_iter().map(check).collect::<Vec<_>>() {
+        let results: Vec<_> = if stats::enabled() {
+            motions
+                .par_iter()
+                .map(|motion| stats::measure(true, || check(motion)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|(result, work)| {
+                    stats::record(|total| total.merge(work));
+                    result
+                })
+                .collect()
+        } else {
+            motions.par_iter().map(check).collect()
+        };
+        for result in results {
             if !result? {
                 return Ok(false);
             }
@@ -682,6 +694,7 @@ impl<'a> Checks<'a, '_, '_> {
             }
         }
         self.count.fetch_add(1, Ordering::Relaxed);
+        stats::record(|work| work.bounded_path_checks += 1);
         if self.fixed.path_clear(&samples, &travel).is_err() {
             return Ok(false);
         }
@@ -704,6 +717,7 @@ impl<'a> Checks<'a, '_, '_> {
             },
         )
         .map_err(map)?;
+        stats::record(|work| work.bounded_path_checks += 1);
         Ok(checker.path_clear(&samples, &travel).is_ok())
     }
 }

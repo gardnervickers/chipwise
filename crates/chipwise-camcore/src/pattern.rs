@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     chart::Chart,
-    pipeline::{CancellationToken, PlanError, PlanErrorKind, Projection, Stage},
+    pipeline::{CancellationToken, FingerprintHasher, PlanError, PlanErrorKind, Projection, Stage},
     select::Selection,
 };
 
@@ -140,6 +140,12 @@ pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
 
+    /// Append this pattern's stable identity and all generation parameters.
+    /// The default opts the operation out of caching.
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.mark_uncacheable();
+    }
+
     /// Generate passes for a tool-centre containment trace. The default traces
     /// each supplied contour at the operation depth. Contour strategies may
     /// override this to add depth levels or per-segment motion intent.
@@ -197,6 +203,17 @@ pub struct ParallelLines {
 }
 
 impl Pattern for ParallelLines {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/parallel-lines");
+        h.write_f64(self.angle);
+        h.write_f64(self.stepover);
+        h.write_str(match self.direction {
+            LineDirection::OneWay => "one-way",
+            LineDirection::Zigzag => "zigzag",
+        });
+        h.write_f64(self.extend);
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         let invalid = |message| ctx.error(PlanErrorKind::InvalidInput, message);
         let resolution = |message| ctx.error(PlanErrorKind::ToleranceNotAchievable, message);
@@ -338,6 +355,13 @@ impl TraceCurve {
 }
 
 impl Pattern for TraceCurve {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/trace-curve");
+        h.write_value(&self.chart_polyline);
+        h.write_f64(self.depth);
+        h.write_value(&self.shortest_wrap);
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         if !self.depth.is_finite() {

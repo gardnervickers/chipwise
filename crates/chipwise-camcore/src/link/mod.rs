@@ -375,6 +375,19 @@ impl<'a> StandardLinker<'a> {
 }
 
 impl Linker for StandardLinker<'_> {
+    fn fingerprint(
+        &self,
+        h: &mut crate::pipeline::FingerprintHasher,
+        stock: Option<crate::pipeline::StockFingerprint>,
+    ) {
+        h.write_str("chipwise/standard-linker");
+        if self.stock.is_some() != stock.is_some() {
+            h.mark_uncacheable();
+        }
+        h.write_value(&self.options);
+        h.write_value(&stock);
+    }
+
     fn link(
         &self,
         passes: &[ResolvedPass],
