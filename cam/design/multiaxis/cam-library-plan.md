@@ -782,6 +782,8 @@ Most of it is already in that thread's brief. The additions:
 5. A table-table AC kinematics implementation (it was optional in that brief). If it does not land there, WP-04 builds it.
 6. Stable, documented spacing-to-error behaviour so thresholds can be expressed in spacings.
 
+**Status, 2026-11-30.** The simulator is on main (d165f52). Items 1, 2, 3, 5 and 6 landed: the G-code-free sweep of part-frame poses and moves, stock queries (occupancy, plane and cylinder sections, height field along any axis), per-operation and per-face metrics, spacing-to-error documentation in `crates/chipwise-sim/README.md`, and table-table AC and BC kinematics. The machine profile is generic with TCP (G43.4 and G43.5). Item 4, engagement sampling, did not land and is now part of WP-13. Wave 0 is unblocked.
+
 ### 7.7 Performance gates
 
 Recorded per strategy on the three samples and the coupons, and failing the build on a 2x regression: plan time, peak memory, toolpath point count, posted file size. Initial targets: 2.5D operations under 1 s, adaptive 3D on the mold under 30 s, each finishing strategy on the mold under 20 s, on the simulator thread's reference machine class.
