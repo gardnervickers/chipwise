@@ -1,5 +1,6 @@
 //! Deterministic analytic coupons and their handwritten reference paths.
 
+pub mod blade;
 mod groove;
 mod pocket;
 mod sphere;
@@ -19,6 +20,7 @@ pub fn cases() -> Vec<Case> {
         groove::build().expect("built-in helical groove geometry is valid"),
         pocket::build().expect("built-in pocket geometry is valid"),
         sphere::build().expect("built-in sphere cap geometry is valid"),
+        blade::build().expect("built-in turbine blade geometry is valid"),
     ]
 }
 

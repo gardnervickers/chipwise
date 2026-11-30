@@ -56,6 +56,7 @@ profile. Taps are replayed as cylindrical removal envelopes.
 | `coupon/pocket-box/flat6` | Ø6 flat, prefinish and finish facing, helical entries, analytic contours and zigzag clearing of a rounded rectangle and a circle. Two floors at Z = −2 mm, named walls, closed-form removed volume, vise jaw clearance. | Missing pocket feed, traverse lowered into stock, negated 0.9 mm prefinish allowance, holder moved toward the tip. |
 | `coupon/sphere-cap/ball6` | Ø6 ball, 2 mm raster stepover on a sphere of radius 9 mm and the surrounding plate. Plate crest from the closed form and cap crests from an independent swept-ball calculation. Target patches leave the sharp cap-to-plate ridge available for separate diagnosis. | Ball radius omitted from one pass and missing cutting feed. |
 | `coupon/helical-groove/ball4` | Ø4 ball on a 15 mm long X-axis bar of radius 4 mm. A radial tool axis sweeps 1.5 turns in stock. Floor radius 2.8 mm and lead 10 mm are queried from stock. Five sections recover groove phase from depth-weighted circular moments across 96 rays per section. The tool includes its holder. | First turn dropped and radial tool axis reversed. |
+| `coupon/turbine-blade/ball4` | Ø4 ball with a holder on a 70 mm upright airfoil. The chord tapers from 34 to 26 mm through 35° of twist. Authored rings replay the rectangular airfoil blank over a preformed root and platform in two vise jaws. | 0.75 mm work-offset shift and a rapid into the suction jaw. |
 
 The pocket volume target is 694.604409 mm³. Its volume-scale spacing term
 uses the plan-view and wall areas that contribute to dexel integration
@@ -76,6 +77,19 @@ targets whose stock neighbourhood and approaches are unaffected by extra
 corner material. For the built-in transforms, the pocket remains a box and
 the sphere uses a cylindrical blank. Case volume is always for the actual
 replay blank.
+
+The blade uses closed analytic sections and an approximate quarter-round
+root blend made from in-plane offsets. Export the oracle tessellation
+as binary STL with the CLI. The companion `cam/samples/make_turbine_blade.py`
+lofts the same section equations when build123d is available.
+The blade replays at 0.18 mm in Fast and 0.10 mm in Full. The standard
+0.08 mm Full pitch would exceed the simulator's 64-million-voxel budget
+on its blank. An explicit `RunOptions::spacing_mm` overrides the case pitch.
+
+```sh
+nix develop -c cargo run --release -p chipwise-camcheck -- stl \
+  --case coupon/turbine-blade/ball4 --out target/blade/turbine-blade.stl
+```
 
 ## Posted replay and cross-checks
 
