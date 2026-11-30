@@ -11,3 +11,10 @@ chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-stockview = { path = "../chipwise-stockview" }
+chipwise-feeds = { path = "../chipwise-feeds" }
+chipwise-tools = { path = "../chipwise-tools" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-sim = { path = "../chipwise-sim" }
+
+[dev-dependencies]
+rayon.workspace = true

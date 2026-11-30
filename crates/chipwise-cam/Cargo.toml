@@ -22,4 +22,6 @@ specify-core = { path = "../../cam/vendor/specify-core", default-features = fals
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+chipwise-camcore = { path = "../chipwise-camcore" }
 chipwise-gcode = { path = "../chipwise-gcode" }
+chipwise-toolpath = { path = "../chipwise-toolpath" }
