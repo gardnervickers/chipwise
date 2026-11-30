@@ -895,7 +895,7 @@ M3 can be reached before M4. If the rotary matters more to Gardner than retiring
 ### 9.3 Decisions for Gardner
 
 1. **Order after the foundations.** Recommended: prismatic parity, then indexed on the PM728 (M2 then M3), then 3D parity. The alternative is to finish all 3-axis parity before any rotary work.
-2. **Port or rewrite the 2D code.** Recommended: port camlib's planar offset, pocket, contour, hole and entry code onto the new types (it is MIT and already tuned on your samples). The alternative is a clean-room rewrite, which costs roughly 6 to 10 more weeks and risks regressions for no architectural gain.
+2. **Port or rewrite the 2D code.** Decided by Gardner on 2026-11-30: port camlib's planar offset, pocket, contour, hole and entry code onto the new types, with MIT attribution. No clean-room rewrite.
 3. **How far to take five axis without a machine.** Recommended: build wave 4 as planned, verified in simulation only, after M5. The alternative is to stop at contracts (the types allow 5-axis, nothing produces it) and save roughly 8 to 14 weeks until a tilting axis exists.
 
 Hardware facts still open from the 4th-axis study, needed by WP-30: which way the part turns for positive A, how the centreline is located after remounting, the rotary's swing and rated torque, and the vise dimensions.
