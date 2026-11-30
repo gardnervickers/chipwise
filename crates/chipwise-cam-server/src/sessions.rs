@@ -568,6 +568,7 @@ impl App {
                 }
             });
         }
+        state.reused_plan = reused || reused_import || reused_disk;
         state.plan = Some(plan);
         state.working = false;
         job.phase(&mut state, "planning", 100);
@@ -777,6 +778,7 @@ pub(crate) struct JobState {
     analyzed: Option<Analyzed>,
     pub plan: Option<Arc<Planned>>,
     plan_revision: Option<u64>,
+    reused_plan: bool,
     motion_summary: HashMap<String, presentation::OperationMotionSummary>,
     input: Option<Value>,
     plan_cache_keys: Option<PlanKeys>,
@@ -805,6 +807,7 @@ impl JobState {
             &self.draft,
             self.part.as_deref(),
             self.current_plan(),
+            self.reused_plan,
             &self.motion_summary,
             self.verification.as_ref(),
             self.working,
@@ -989,6 +992,7 @@ impl Session {
                 analyzed: None,
                 plan: None,
                 plan_revision: None,
+                reused_plan: false,
                 motion_summary: HashMap::new(),
                 input: None,
                 plan_cache_keys: None,

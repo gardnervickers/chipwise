@@ -99,11 +99,17 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     let initial = job.plan(1).await;
     assert_eq!(initial["planRevision"], 1);
     let op = facing(&initial);
+    assert_eq!(op["planning"]["source"], "planned");
+    assert!(op["planning"]["timeMs"].as_f64().unwrap() > 0.0);
     let path = format!("/ops/{}", op["id"].as_str().unwrap());
     let renamed = job
         .edit("PATCH", &path, json!({"name":"Face the bracket"}), 1)
         .await;
     assert_eq!(renamed["job"]["planRevision"], 1);
+    assert_eq!(
+        facing(&renamed["job"])["planning"],
+        json!({"source":"reused","timeMs":0.0})
+    );
     assert_eq!(renamed["op"]["name"], "Face the bracket");
     assert_eq!(renamed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(2).await["rev"], 2);
@@ -113,6 +119,7 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
         .edit("PATCH", &path, json!({"params":{"feed":feed}}), 2)
         .await;
     assert_eq!(changed["job"]["planRevision"], 3);
+    assert_eq!(facing(&changed["job"])["planning"]["source"], "planned");
     assert_eq!(changed["op"]["params"]["feed"]["source"], "override");
     assert_eq!(changed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(3).await["rev"], 3);

@@ -118,13 +118,59 @@ pub struct ExportEligibility {
     pub blocking_reasons: Vec<String>,
 }
 
+/// One operation's deterministic outcome and its activity during this plan.
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct OperationOutcome {
+    value: Value,
+    /// Runtime metadata is excluded from the canonical plan bytes.
+    #[serde(skip)]
+    pub planning: Option<OperationPlanning>,
+}
+
+impl std::ops::Deref for OperationOutcome {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        &self.value
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationPlanning {
+    pub source: OperationPlanningSource,
+    pub time_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationPlanningSource {
+    Planned,
+    Reused,
+}
+
+impl OperationPlanning {
+    pub const REUSED: Self = Self {
+        source: OperationPlanningSource::Reused,
+        time_ms: 0.0,
+    };
+
+    fn planned(time: std::time::Duration) -> Self {
+        Self {
+            source: OperationPlanningSource::Planned,
+            time_ms: time.as_secs_f64() * 1000.0,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Planned {
     pub job: Job,
     pub plan: Value,
     setup_geometry: Arc<Value>,
     pub programs: Vec<SetupProgram>,
-    pub operation_outcomes: Vec<Value>,
+    pub operation_outcomes: Vec<OperationOutcome>,
     pub warnings: Vec<String>,
     pub export: ExportEligibility,
     pub readiness: Value,
@@ -620,6 +666,7 @@ fn plan_inner(
             remove_internal_mesh(target);
             let operation = &job.operations[operation_index];
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
+            let mut planning = None;
             let path = match registry.planner(&operation.kind) {
                 Err(error) => {
                     if operation.enabled {
@@ -639,7 +686,7 @@ fn plan_inner(
                     if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
                         failed_sweeps.push(error);
                     }
-                    match cache.operations.plan(
+                    let (result, activity) = cache.operations.plan(
                         planner,
                         operation,
                         target,
@@ -655,7 +702,9 @@ fn plan_inner(
                             persist_paths: registry.revision == 0,
                         },
                         &mut job_stock,
-                    ) {
+                    );
+                    planning = Some(activity);
+                    match result {
                         Ok(result) => {
                             outcome["status"] = json!("planned");
                             allowances.insert(id.clone(), result.allowance);
@@ -695,7 +744,10 @@ fn plan_inner(
                 blocking_reasons.push(format!("{id}: {reason}"));
                 blockers.push(json!({"kind":"refused","text":reason,"target":{"op":id}}));
             }
-            operation_outcomes.push(outcome);
+            operation_outcomes.push(OperationOutcome {
+                value: outcome,
+                planning,
+            });
         }
         setup["operations"] = setup_operations;
         programs.push(SetupProgram {
@@ -731,7 +783,10 @@ fn plan_inner(
             op.tool_ids.clear();
             op.planned_order = None;
             publish_operation(op, &outcome);
-            operation_outcomes.push(outcome);
+            operation_outcomes.push(OperationOutcome {
+                value: outcome,
+                planning: None,
+            });
         }
     }
     if final_stock && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
@@ -747,8 +802,8 @@ fn plan_inner(
             .iter_mut()
             .find(|outcome| outcome["id"] == id)
             .expect("stock producer has an outcome");
-        outcome["status"] = json!("refused");
-        outcome["reason"] = json!(reason);
+        outcome.value["status"] = json!("refused");
+        outcome.value["reason"] = json!(reason);
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {
@@ -777,7 +832,7 @@ fn plan_inner(
     warnings.extend(feature_coverage::notes(
         &part.analysis,
         &mut geometry,
-        &operation_outcomes,
+        operation_outcomes.iter().map(|outcome| &outcome.value),
         &cutting_operations,
         &options.rough_from,
     ));

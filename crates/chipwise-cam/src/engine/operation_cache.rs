@@ -3,7 +3,7 @@
 //! the successor stock key, so edits that generate identical paths and tool
 //! assemblies reuse the same sweep.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, sync::Arc, time::Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -14,7 +14,7 @@ use super::{
     run,
     stock::{Committed, JobStock, StockKey, Sweep},
 };
-use crate::{Job, Operation, Part};
+use crate::{Job, Operation, OperationPlanning, Part};
 
 pub(crate) type Key = [u8; 32];
 
@@ -156,7 +156,7 @@ impl OperationCache {
         target: &Value,
         inputs: JobInputs<'_>,
         stock: &mut JobStock,
-    ) -> Result<PlannedOperation, NextPlanError> {
+    ) -> (Result<PlannedOperation, NextPlanError>, OperationPlanning) {
         let mut setup = inputs.setup.clone();
         // The published job stores the same offset with an explicit source
         // on the next edit. The mount and offset value determine the path.
@@ -172,7 +172,7 @@ impl OperationCache {
             && result.as_ref().map_or(true, |cached| cached.valid())
         {
             self.paths.insert(key, result.clone(), bytes);
-            return publish(result, stock);
+            return (publish(result, stock), OperationPlanning::REUSED);
         }
         let inputs = JobInputs {
             setup: &setup,
@@ -191,15 +191,17 @@ impl OperationCache {
             (allowance.is_finite() && cached.sweep.validates(&cached.planned.path))
                 .then_some(cached)
         });
-        let result = if let Some(cached) = persisted {
-            Ok(cached)
+        let (result, activity) = if let Some(cached) = persisted {
+            (Ok(cached), OperationPlanning::REUSED)
         } else {
+            let start = Instant::now();
             let result = run(planner, operation, target, inputs, stock)
                 .and_then(|planned| CachedOperation::new(planned, &inputs, operation));
+            let activity = OperationPlanning::planned(start.elapsed());
             if let (Some((store, key)), Ok(cached)) = (store, &result) {
                 store.store(key, &cached.planned.path, cached.planned.allowance);
             }
-            result
+            (result, activity)
         };
         if let Some(key) = key {
             let payload_bytes = match &result {
@@ -217,7 +219,7 @@ impl OperationCache {
                 );
             }
         }
-        publish(result, stock)
+        (publish(result, stock), activity)
     }
 }
 

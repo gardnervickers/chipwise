@@ -166,6 +166,7 @@ pub(crate) fn snapshot(
     draft: &Draft,
     part: Option<&Part>,
     planned: Option<&Planned>,
+    reused_plan: bool,
     motion_summary: &HashMap<String, OperationMotionSummary>,
     verification: Option<&Value>,
     working: bool,
@@ -218,13 +219,11 @@ pub(crate) fn snapshot(
                     let seconds = motion.map_or(0., OperationMotionSummary::seconds);
                     time += seconds;
                     tool_change_time += motion.map_or(0., |motion| motion.tool_change);
-                    let outcome = planned
-                        .and_then(|plan| {
-                            plan.operation_outcomes
-                                .iter()
-                                .find(|value| value["id"] == op.id)
-                        })
-                        .unwrap_or(&empty);
+                    let outcome = planned.and_then(|plan| {
+                        plan.operation_outcomes
+                            .iter()
+                            .find(|outcome| outcome["id"] == op.id)
+                    });
                     let geometry = rows(&native["operations"])
                         .find(|value| value["id"] == op.id)
                         .unwrap_or(&empty);
@@ -234,13 +233,22 @@ pub(crate) fn snapshot(
                         op,
                         native,
                         geometry,
-                        outcome,
+                        outcome.map_or(&empty, |outcome| &**outcome),
                         n,
                         seconds,
                         working,
                         &labels,
                         &mut blockers,
                     );
+                    let planning = outcome.and_then(|outcome| {
+                        if reused_plan {
+                            (outcome.planning.is_some() || outcome["status"] == "planned")
+                                .then_some(chipwise_cam::OperationPlanning::REUSED)
+                        } else {
+                            outcome.planning
+                        }
+                    });
+                    view["planning"] = json!(planning);
                     if let Some(motion) = motion {
                         let share = if job_seconds > 0. { rounded(100. * seconds / job_seconds, 10.) } else { 0. };
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
