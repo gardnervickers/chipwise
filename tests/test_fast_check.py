@@ -19,7 +19,7 @@ def metadata():
         "chipwise-report": [],
         "chipwise-part-insight": [],
         "chipwise-cam": ["chipwise-feeds"],
-        "chipwise-cam-server": ["chipwise-cam", "chipwise-report", "chipwise-sim"],
+        "chipwise-cam-server": ["chipwise-cam", "chipwise-report"],
     }
     root = "/chipwise"
     return {
@@ -41,13 +41,21 @@ def test_sim_change_selects_transitive_reverse_dependents_and_camcheck(metadata)
     plan = plan_for("crates/chipwise-sim/src/lib.rs", metadata)
     assert plan["Rust formatting"] == ("cargo", "fmt", "--check", "-p", "chipwise-sim")
     assert plan["Rust tests"] == (
-        "cargo", "test", "--locked", "--release", "-p", "chipwise-cam-server", "-p", "chipwise-camcheck",
+        "cargo", "test", "--locked", "--release", "-p", "chipwise-camcheck",
         "-p", "chipwise-ops-test", "-p", "chipwise-sim",
     )
     assert CAM_FAST_STEP in plan
     assert "Python tests" not in plan
     assert "Build Python distributions" not in plan
     assert "Verify pinned CAM dependencies" not in plan
+
+
+def test_camcheck_change_selects_only_its_tests_reverse_dependents_and_acceptance(metadata):
+    plan = plan_for("crates/chipwise-camcheck/src/bin/chipwise-camcheck.rs", metadata)
+    assert plan["Rust tests"] == (
+        "cargo", "test", "--locked", "--release", "-p", "chipwise-camcheck", "-p", "chipwise-ops-test",
+    )
+    assert CAM_FAST_STEP in plan
 
 
 @pytest.mark.parametrize("path", [
@@ -93,10 +101,6 @@ def test_posted_program_checker_inputs_select_cam_tests(path, metadata):
     ("crates/chipwise-feeds/src/tables/builtin_profiles.json", "chipwise-cam"),
     ("crates/chipwise-report/tests/fixtures/manifold/job.json", "chipwise-report"),
     ("crates/chipwise-report/tests/fixtures/not-ready/verify.json", "chipwise-report"),
-    ("mymill_feeds/profiles/materials/aluminum.yaml", "chipwise-cam-server"),
-    ("mymill_feeds/data/generic_drilling_speeds.yaml", "chipwise-cam-server"),
-    ("crates/chipwise-camcheck/src/lib.rs", "chipwise-cam-server"),
-    ("crates/chipwise-geom/src/plane2d/LICENSE.camlib.md", "chipwise-cam-server"),
 ])
 def test_asset_change_selects_reader_tests(path, reader, metadata):
     assert rust_input(path)

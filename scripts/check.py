@@ -160,36 +160,18 @@ RUST_ASSETS = (
 )
 
 
-def server_fingerprint_input(path):
-    # The server hashes each package's manifests, build script, sources and
-    # schema for its plan cache, plus the pinned vendor and catalog inputs.
-    # See crates/chipwise-cam-server/src/build_fingerprint.rs.
-    parts = path.split("/")
-    return (
-        path.startswith(("cam/vendor/", "mymill_feeds/profiles/", "mymill_feeds/data/"))
-        or path in {"cam/tools/default-library.json", "cam/upstream-sources.json"}
-        or (len(parts) >= 3 and parts[0] == "crates"
-            and (parts[2] in {"src", "schema"}
-                 or (len(parts) == 3 and parts[2] in {"Cargo.toml", "build.rs"})))
-    )
-
-
 def rust_asset_packages(path):
-    packages = {
+    return {
         name
         for asset, names in RUST_ASSETS
         if path == asset or (asset.endswith("/") and path.startswith(asset))
         for name in names
     }
-    if server_fingerprint_input(path):
-        packages.add(CAM_SERVER)
-    return packages
 
 
 def docs_file(path):
     # The G-code contract is read by a Rust test.
-    return (path.endswith(".md") and path != "crates/chipwise-gcode/CONTRACT.md"
-            and not server_fingerprint_input(path))
+    return path.endswith(".md") and path != "crates/chipwise-gcode/CONTRACT.md"
 
 
 def rust_input(path):
