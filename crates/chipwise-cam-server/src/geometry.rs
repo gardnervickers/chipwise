@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::{self, Write},
+    sync::atomic::AtomicBool,
 };
 
 use crate::presentation::rounded;
@@ -898,15 +899,27 @@ pub(crate) fn simulation_mesh(
     if !indices.len().is_multiple_of(3) {
         return Err("invalid STEP mesh indices".into());
     }
-    let triangles = indices
+    let triangles: Vec<_> = indices
         .chunks_exact(3)
         .map(|chunk| [chunk[0], chunk[1], chunk[2]])
         .collect();
-    chipwise_sim::part::PartMesh::new(vertices, triangles)
+    let mut face_ids = vec![usize::MAX; triangles.len()];
+    for (id, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
+        face_ids
+            .get_mut(start..start + count)
+            .ok_or("face range outside STEP mesh")?
+            .fill(id);
+    }
+    chipwise_sim::part::PartMesh::with_face_ids(vertices, triangles, face_ids)
 }
 
-pub(crate) fn deviation(simulation: &chipwise_sim::stock::Simulation) -> Result<Vec<u8>, String> {
-    let (positions, triangles, classes) = simulation.mesh();
+pub(crate) fn deviation(
+    simulation: &chipwise_sim::stock::Simulation,
+    canceled: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    let (positions, triangles, classes) = simulation
+        .mesh_until(canceled)
+        .ok_or("Simulation revision was superseded")?;
     let positions: Vec<_> = positions
         .into_iter()
         .map(|point| point.map(f64::from))

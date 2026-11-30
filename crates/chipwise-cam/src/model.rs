@@ -491,6 +491,8 @@ pub struct Job {
     pub machine_overrides: MachineOverrides,
     pub tools: ToolSelection,
     pub prefs: JobPreferences,
+    /// Signed stock-deviation threshold in millimetres.
+    pub finish_tolerance_mm: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wcs: Option<WorkOffset>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -527,6 +529,7 @@ impl Default for Job {
             machine_overrides: MachineOverrides::default(),
             tools: ToolSelection::default(),
             prefs: JobPreferences::default(),
+            finish_tolerance_mm: DEFAULT_FINISH_TOLERANCE_MM,
             wcs: None,
             origin: None,
             postprocessor: "linuxcnc".into(),
@@ -544,6 +547,8 @@ impl Default for Job {
         }
     }
 }
+
+pub const DEFAULT_FINISH_TOLERANCE_MM: f64 = 0.1;
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -579,6 +584,9 @@ impl Job {
 
     pub(crate) fn validate(&self, sha256: &str) -> Result<(), String> {
         self.prefs.validate()?;
+        if !(1e-7..=1.).contains(&self.finish_tolerance_mm) {
+            return Err("finish tolerance must be between 0.0000001 and 1 mm".into());
+        }
         if self.units != "mm" {
             return Err("job units must be mm".into());
         }

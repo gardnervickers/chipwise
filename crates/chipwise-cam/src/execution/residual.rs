@@ -16,6 +16,9 @@ use std::{
     num::NonZeroUsize,
 };
 
+mod volumetric;
+pub use volumetric::StockReviewScope;
+
 const Z_MARGIN_MM: f64 = 1e-6;
 
 #[derive(Clone, Copy)]
@@ -139,6 +142,7 @@ pub(super) struct Intent {
     keepouts: Vec<Bounds>,
     skipped_bores: Vec<Bore>,
     through_profiles: Vec<PreparedRegion>,
+    through_sources: Vec<camlib::planar::PlanarRegion>,
     tabs: Vec<Tab>,
     held_to: Option<f64>,
     opposite_exterior: Option<(f64, f64)>,
@@ -181,6 +185,7 @@ struct Corner {
     inside: [f64; 2],
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Bore {
     center: [f64; 2],
     radius: f64,
@@ -188,6 +193,7 @@ struct Bore {
     bottom: f64,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Tab {
     curve: Curve,
     radius: f64,
@@ -457,6 +463,7 @@ impl Intent {
             }
             if let Ok(region) = silhouette.prepare(ConstructionOptions::default()) {
                 self.through_profiles.push(region);
+                self.through_sources.push(silhouette);
             }
         }
         if let Some(tabs) = &contour.tabs
@@ -508,12 +515,22 @@ impl Intent {
     }
 
     fn permits(&self, finding: &Finding) -> bool {
-        let [x0, y0, x1, y1] = finding.xy_mm;
-        let [_, stock_top] = finding.actual_height_mm;
-        let [_, target_top] = finding.target_height_mm;
+        self.permits_extent(
+            finding.xy_mm,
+            finding.actual_height_mm,
+            finding.target_height_mm[1],
+        )
+    }
+
+    fn permits_extent(
+        &self,
+        [x0, y0, x1, y1]: [f64; 4],
+        actual: [f64; 2],
+        target_top: f64,
+    ) -> bool {
+        let [definite_top, stock_top] = actual;
         let center = [(x0 + x1) / 2., (y0 + y1) / 2.];
         let cell_radius = (x1 - x0).hypot(y1 - y0) / 2.;
-        let definite_top = finding.actual_height_mm[0];
         self.held_to
             .is_some_and(|z| target_top < z && definite_top <= z + Z_MARGIN_MM + 0.001)
             || self.opposite_exterior.is_some_and(|(bottom, floor)| {
@@ -676,6 +693,7 @@ pub(super) struct Review {
     intentional: usize,
     deferred: usize,
     opposing_setup: usize,
+    opposing_cells: Vec<(usize, f64)>,
     cells: Sha256,
 }
 
@@ -821,6 +839,8 @@ impl Review {
                 return true;
             }
             self.opposing_setup += 1;
+            self.opposing_cells
+                .push((index, stock.cells()[index].upper_mm));
             if cell.deferred_area.is_some() {
                 self.deferred -= 1;
             } else {

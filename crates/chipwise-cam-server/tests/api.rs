@@ -613,7 +613,9 @@ async fn posted_simulation_manifest_and_volume() {
     let job = Job::cube().await;
     let snapshot = job.plan(1).await;
     let setup = snapshot["setups"][0]["id"].as_str().unwrap();
-    let manifest = get(&job.path(&format!("/sim?rev=1&setup={setup}&resolution=20"))).await;
+    let manifest_path = job.path(&format!("/sim?rev=1&setup={setup}&resolution=20"));
+    let (manifest, concurrent) = tokio::join!(get(&manifest_path), get(&manifest_path));
+    assert_eq!(manifest, concurrent);
     assert_eq!(manifest["rev"], 1);
     assert_eq!(manifest["setup"], setup);
     assert_eq!(manifest["source"], "posted");
@@ -629,7 +631,7 @@ async fn posted_simulation_manifest_and_volume() {
     let segments = &manifest["segments"];
     let count = segments["count"].as_u64().unwrap() as usize;
     assert!(count > 0);
-    for key in ["t0", "t1", "kind", "op", "tool", "line"] {
+    for key in ["t0", "t1", "kind", "interp", "op", "tool", "line"] {
         assert_eq!(segments[key].as_array().unwrap().len(), count, "{key}");
     }
     for key in ["from", "to"] {
@@ -642,11 +644,16 @@ async fn posted_simulation_manifest_and_volume() {
         let t0 = segments["t0"][i].as_f64().unwrap();
         let t1 = segments["t1"][i].as_f64().unwrap();
         assert!(t0 >= end && t1 >= t0);
+        assert_eq!(segments["interp"][i], 0);
         assert!(segments["line"][i].as_u64().unwrap() > 0);
         end = t1;
     }
     let total = manifest["total"].as_f64().unwrap();
     assert!(total >= end);
+    let summary = &manifest["summary"];
+    let scoped = summary["leftoverInScopeMaxMm"].as_f64().unwrap();
+    let leftover = summary["leftoverMaxMm"].as_f64().unwrap();
+    assert!(scoped >= 0. && scoped <= leftover + 1e-6);
     let volume = &manifest["volume"];
     let dims: [usize; 3] = serde_json::from_value(volume["dims"].clone()).unwrap();
     assert_eq!(dims.into_iter().max(), Some(32));
@@ -693,6 +700,15 @@ async fn posted_simulation_manifest_and_volume() {
         .await,
         bytes
     );
+    let accepted = json_request(
+        "POST",
+        &job.path("/verify"),
+        json!({}),
+        Some(1),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(accepted["pct"], 100);
     let verified = job.verify(1).await;
     let expected: Vec<_> = verified["problems"]
         .as_array()

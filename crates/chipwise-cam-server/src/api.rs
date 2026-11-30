@@ -4,7 +4,7 @@ use std::{
     convert::Infallible,
     io::{self, Write},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::Instant,
 };
 
@@ -892,14 +892,28 @@ impl SimulationQuery {
     }
 }
 
+#[derive(Default)]
+struct PlaybackReview {
+    problems: Vec<Value>,
+    leftover_in_scope: Option<f64>,
+}
+
 async fn with_simulation<T: Send + 'static>(
-    app: &App,
+    app: &Arc<App>,
     job: Arc<Session>,
     query: SimulationQuery,
-    response: impl FnOnce(u64, &str, &SetupSimulation, &Value) -> Result<T, String> + Send + 'static,
+    response: impl FnOnce(
+        u64,
+        &str,
+        &SetupSimulation,
+        &PlaybackReview,
+        &AtomicBool,
+    ) -> Result<T, String>
+    + Send
+    + 'static,
     include_problems: bool,
 ) -> Result<T, ApiError> {
-    let (rev, setup, planned, part, draft, snapshot, cache) = {
+    let (rev, setup, planned, part, draft, run, cache) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
         let plan = state.require_plan()?;
@@ -908,66 +922,69 @@ async fn with_simulation<T: Send + 'static>(
             .as_str()
             .expect("setup ID")
             .to_owned();
+        let run = state.verification_run();
+        let cache = app.simulation_cache(&job.id, state.rev, &run);
         (
             state.rev,
             setup,
             plan,
             state.part.clone().expect("planned part"),
             state.draft.clone(),
-            state.snapshot(&job.id),
-            app.simulation_cache(&job.id, state.rev),
+            run,
+            cache,
         )
     };
-    let permit = app.simulation_permit().await;
+    if include_problems && app.start_verification(&job, rev) {
+        run.wait_for_report().await;
+    }
+    let still_current = || check_rev(&*job.lock()?, Some(rev));
+    still_current()?;
     let work_job = job.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        check_rev(&*work_job.lock()?, Some(rev))?;
-        let simulation = cache
-            .get(rev, &setup, &part, &planned, &draft, &snapshot)
-            .map_err(ApiError::invalid)?;
-        let problems = if include_problems {
-            let report = work_job.lock()?.verification.clone();
-            let mut report = report.unwrap_or_else(|| {
-                let evidence = output::simulation_evidence(
-                    &part,
-                    &planned,
-                    &draft,
-                    &snapshot,
-                    &cache,
-                    rev,
-                    |_| {},
-                );
-                output::format_verification(
-                    &part,
-                    &planned,
-                    &draft,
-                    rev,
-                    &work_job.deviation_url(rev),
-                    &evidence,
-                )
-            });
-            work_job.lock()?.apply_acceptances(&mut report);
-            let response = output::verification_response(&report);
-            let mut problems: Vec<_> = response["problems"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|problem| problem["setup"] == setup)
-                .cloned()
-                .collect();
-            geometry::reframe_problems(&planned, &setup, &mut problems)
+    let result = app
+        .run_simulation_work(&run, move || {
+            let (snapshot, report) = {
+                let state = work_job.lock()?;
+                check_rev(&state, Some(rev))?;
+                state.require_plan()?;
+                let report = if include_problems {
+                    Some(state.verification.clone().ok_or_else(|| {
+                        ApiError::internal(
+                            "Playback started without a completed verification report",
+                        )
+                    })?)
+                } else {
+                    None
+                };
+                (state.snapshot(&work_job.id), report)
+            };
+            let simulation = cache
+                .get(rev, &setup, &part, &planned, &draft, &snapshot)
                 .map_err(ApiError::invalid)?;
-            json!(problems)
-        } else {
-            Value::Null
-        };
-        response(rev, &setup, &simulation, &problems).map_err(ApiError::invalid)
-    })
-    .await
-    .map_err(ApiError::internal)??;
-    check_rev(&*job.lock()?, Some(rev))?;
-    Ok(result)
+            let review = if let Some(report) = report {
+                let response = output::verification_response(&report);
+                let mut problems: Vec<_> = response["problems"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|problem| problem["setup"] == setup)
+                    .cloned()
+                    .collect();
+                geometry::reframe_problems(&planned, &setup, &mut problems)
+                    .map_err(ApiError::invalid)?;
+                PlaybackReview {
+                    problems,
+                    leftover_in_scope: report["leftoverInScopeMaxBySetup"][setup.as_str()].as_f64(),
+                }
+            } else {
+                PlaybackReview::default()
+            };
+            response(rev, &setup, &simulation, &review, cache.canceled()).map_err(ApiError::invalid)
+        })
+        .await;
+    still_current()?;
+    result
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Simulation revision was superseded"))?
 }
 
 async fn simulation(
@@ -981,12 +998,19 @@ async fn simulation(
         &app,
         job,
         query,
-        move |rev, setup, simulation, problems| {
+        move |rev, setup, simulation, review, _| {
             let url = format!(
                 "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}"
             );
-            serde_json::to_vec(&simulation.manifest(rev, setup, url, resolution, problems))
-                .map_err(|error| error.to_string())
+            serde_json::to_vec(&simulation.manifest(
+                rev,
+                setup,
+                url,
+                resolution,
+                &review.problems,
+                review.leftover_in_scope,
+            ))
+            .map_err(|error| error.to_string())
         },
         true,
     )
@@ -1005,7 +1029,7 @@ async fn simulation_volume(
         &app,
         job,
         query,
-        move |rev, _, simulation, _| simulation.volume(rev, resolution),
+        move |rev, _, simulation, _, canceled| simulation.volume(rev, resolution, canceled),
         false,
     )
     .await?;
@@ -1022,7 +1046,7 @@ async fn deviation(
         &app,
         job,
         query,
-        |_, _, simulation, _| geometry::deviation(&simulation.stock),
+        |_, _, simulation, _, canceled| geometry::deviation(&simulation.stock, canceled),
         false,
     )
     .await?;

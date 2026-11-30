@@ -5,7 +5,10 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -14,7 +17,8 @@ use chipwise_cam::{Part, Planned, Planner, analyse_step};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Semaphore, broadcast, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, oneshot, watch};
+use tokio::task::JoinError;
 use uuid::Uuid;
 
 use crate::{
@@ -49,29 +53,118 @@ pub(crate) struct App {
     parts: Mutex<VecDeque<(String, Analyzed)>>,
     planners: Arc<Semaphore>,
     verifiers: Arc<Semaphore>,
-    simulations: Mutex<VecDeque<(String, u64, Arc<Simulations>)>>,
+    simulations: Mutex<SimulationCache>,
+}
+
+type SimulationKey = (String, u64);
+
+#[derive(Default)]
+struct SimulationCache {
+    // A request keeps its work reachable even if another job evicts the
+    // corresponding entry from the completed-results cache.
+    active: HashMap<SimulationKey, Weak<Simulations>>,
+    retained: VecDeque<(SimulationKey, Arc<Simulations>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VerificationStatus {
+    Pending,
+    Finished,
+    Superseded,
+}
+
+#[derive(Clone)]
+pub(crate) struct VerificationRun {
+    canceled: Arc<AtomicBool>,
+    status: watch::Sender<VerificationStatus>,
+}
+
+impl Default for VerificationRun {
+    fn default() -> Self {
+        Self {
+            canceled: Arc::default(),
+            status: watch::channel(VerificationStatus::Pending).0,
+        }
+    }
+}
+
+impl VerificationRun {
+    fn is_current(&self) -> bool {
+        !self.canceled.load(Ordering::Relaxed)
+    }
+
+    fn supersede(&self) {
+        self.canceled.store(true, Ordering::Relaxed);
+        self.status.send_replace(VerificationStatus::Superseded);
+    }
+
+    async fn superseded(&self) {
+        let mut status = self.status.subscribe();
+        let _ = status
+            .wait_for(|status| *status == VerificationStatus::Superseded)
+            .await;
+    }
+
+    pub(crate) async fn wait_for_report(&self) {
+        let mut status = self.status.subscribe();
+        let _ = status
+            .wait_for(|status| *status != VerificationStatus::Pending)
+            .await;
+    }
 }
 
 impl App {
-    pub(crate) async fn simulation_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
-        self.verifiers
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("verifier open")
+    async fn simulation_permit(&self, run: &VerificationRun) -> Option<OwnedSemaphorePermit> {
+        tokio::select! {
+            biased;
+            _ = run.superseded() => None,
+            permit = self.verifiers.clone().acquire_owned() => Some(permit.expect("verifier open")),
+        }
     }
 
-    pub(crate) fn simulation_cache(&self, id: &str, rev: u64) -> Arc<Simulations> {
+    /// Keep the permit through an HTTP disconnect and release it immediately
+    /// when a newer revision supersedes the blocking work.
+    pub(crate) async fn run_simulation_work<T: Send + 'static>(
+        &self,
+        run: &VerificationRun,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Option<T>, JoinError> {
+        let Some(permit) = self.simulation_permit(run).await else {
+            return Ok(None);
+        };
+        let run = run.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            if !run.is_current() {
+                return Ok(None);
+            }
+            tokio::select! {
+                biased;
+                _ = run.superseded() => Ok(None),
+                result = tokio::task::spawn_blocking(work) => result.map(Some),
+            }
+        })
+        .await?
+    }
+
+    pub(crate) fn simulation_cache(
+        &self,
+        id: &str,
+        rev: u64,
+        run: &VerificationRun,
+    ) -> Arc<Simulations> {
         let mut cache = self.simulations.lock().expect("simulation cache");
-        let entry = cache
-            .iter()
-            .position(|(cached_id, cached_rev, _)| cached_id == id && *cached_rev == rev)
-            .and_then(|index| cache.remove(index))
-            .unwrap_or_else(|| (id.into(), rev, Arc::default()));
-        let result = entry.2.clone();
-        cache.retain(|(cached_id, _, _)| cached_id != id);
-        cache.push_front(entry);
-        cache.truncate(RETAINED_SIMULATION_JOBS);
+        let key = (id.to_owned(), rev);
+        let result = cache
+            .active
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| Arc::new(Simulations::new(run.canceled.clone())));
+        cache.active.insert(key.clone(), Arc::downgrade(&result));
+        cache.retained.retain(|((cached_id, _), _)| cached_id != id);
+        cache.retained.push_front((key, result.clone()));
+        cache.retained.truncate(RETAINED_SIMULATION_JOBS);
+        cache.active.retain(|_, entry| entry.strong_count() != 0);
         result
     }
 
@@ -469,109 +562,126 @@ impl App {
         let (Some(plan), Some(part)) = (state.plan.clone(), state.part.clone()) else {
             return false;
         };
-        if state.verifying {
+        if state.verifying || state.verification.is_some() {
             return true;
         }
         state.verifying = true;
-        state.verification = None;
         state.verification_pct = 0;
         job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":0}));
         let draft = state.draft.clone();
-        let simulations = self.simulation_cache(&job.id, rev);
-        let snapshot = state.snapshot(&job.id);
+        let run = state.verification_run();
+        let simulations = self.simulation_cache(&job.id, rev, &run);
         let cache = self.plan_cache.clone();
         drop(state);
 
-        let permits = self.verifiers.clone();
         let app = self.clone();
         let job = job.clone();
         let queued_at = Instant::now();
         tokio::spawn(async move {
-            let mesh_url = job.deviation_url(rev);
-            let permit = permits.acquire_owned().await.expect("verifier open");
-            log_timing(rev, "verification queue", queued_at);
             let progress_job = job.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                // A newer edit can supersede a revision while this task waits.
-                // Skip its stock comparison and reference post entirely.
-                let cache_write = {
-                    let mut state = progress_job.lock().ok()?;
-                    if state.rev != rev || !state.verifying {
+            let worker_app = app.clone();
+            let worker_run = run.clone();
+            let result = app
+                .run_simulation_work(&run, move || {
+                    log_timing(rev, "verification queue", queued_at);
+                    let (snapshot, cache_write) = {
+                        let mut state = progress_job.lock().ok()?;
+                        if state.rev != rev || !state.verifying || !worker_run.is_current() {
+                            return None;
+                        }
+                        (
+                            state.snapshot(&progress_job.id),
+                            cache.zip(state.plan_cache_keys.take()),
+                        )
+                    };
+                    let started = Instant::now();
+                    let progress = |pct| progress_job.verify_progress(rev, pct);
+                    progress(5);
+                    let evidence = output::simulation_evidence(
+                        &part,
+                        &plan,
+                        &draft,
+                        &snapshot,
+                        &simulations,
+                        rev,
+                        progress,
+                    )?;
+                    if !worker_run.is_current() {
                         return None;
                     }
-                    cache.zip(state.plan_cache_keys.take())
-                };
-                let started = Instant::now();
-                let progress = |pct| progress_job.verify_progress(rev, pct);
-                progress(5);
-                let evidence = output::simulation_evidence(
-                    &part,
-                    &plan,
-                    &draft,
-                    &snapshot,
-                    &simulations,
-                    rev,
-                    progress,
-                );
-                let result =
-                    output::format_verification(&part, &plan, &draft, rev, &mesh_url, &evidence);
-                log_timing(rev, "verification", started);
-                if let Some((cache, keys)) = cache_write {
-                    let started = Instant::now();
-                    match cache.store(keys, &plan) {
-                        Ok(true) => log_timing(rev, "plan disk store", started),
-                        Ok(false) => {}
-                        Err(error) => {
-                            eprintln!("chipwise-cam: could not cache checked plan: {error}")
+                    let result = output::format_verification(
+                        &part,
+                        &plan,
+                        &draft,
+                        rev,
+                        &progress_job.deviation_url(rev),
+                        &evidence,
+                    );
+                    log_timing(rev, "verification", started);
+                    if let Some((cache, keys)) = cache_write
+                        && worker_run.is_current()
+                    {
+                        let started = Instant::now();
+                        match cache.store(keys, &plan) {
+                            Ok(true) => log_timing(rev, "plan disk store", started),
+                            Ok(false) => {}
+                            Err(error) => {
+                                eprintln!("chipwise-cam: could not cache checked plan: {error}")
+                            }
                         }
                     }
-                }
-                Some(result)
-            })
-            .await;
-            let Ok(mut state) = job.lock() else {
-                return;
-            };
-            if state.rev != rev {
-                return;
+                    worker_app.publish_verification(&progress_job, rev, Ok(result));
+                    Some(())
+                })
+                .await;
+            if let Err(error) = result {
+                app.publish_verification(
+                    &job,
+                    rev,
+                    Err(format!("Verification did not finish: {error}")),
+                );
             }
-            state.verifying = false;
-            match result {
-                Ok(Some(mut verification)) => {
-                    let persisted = if let Some(reviews) = state.retain_stock_reviews(&verification)
-                    {
-                        let previous = std::mem::replace(&mut state.draft.stock_reviews, reviews);
-                        app.persist(&job.id, rev, &state.draft).inspect_err(|_| {
-                            state.draft.stock_reviews = previous;
-                        })
-                    } else {
-                        Ok(())
-                    };
-                    if let Err(error) = persisted {
-                        state.error =
-                            Some(format!("Could not save stock reviews: {}", error.message));
-                    } else {
-                        state.apply_acceptances(&mut verification);
-                        state.verification = Some(verification);
-                        state.verification_pct = 100;
-                    }
-                }
-                Ok(None) => return,
-                Err(error) => {
-                    state.error = Some(format!("Verification did not finish: {error}"));
+        });
+        true
+    }
+
+    fn publish_verification(&self, job: &Session, rev: u64, result: Result<Value, String>) {
+        let Ok(mut state) = job.lock() else {
+            return;
+        };
+        if state.rev != rev || !state.verifying {
+            return;
+        }
+        state.verifying = false;
+        let result = result.and_then(|mut verification| {
+            if let Some(reviews) = state.retain_stock_reviews(&verification) {
+                let previous = std::mem::replace(&mut state.draft.stock_reviews, reviews);
+                if let Err(error) = self.persist(&job.id, rev, &state.draft) {
+                    state.draft.stock_reviews = previous;
+                    return Err(format!("Could not save stock reviews: {}", error.message));
                 }
             }
-            if state.verification.is_some() {
+            state.apply_acceptances(&mut verification);
+            Ok(verification)
+        });
+        match result {
+            Ok(verification) => {
+                state.verification = Some(verification);
+                state.verification_pct = 100;
                 job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":100}));
-            } else if let Some(message) = state.error.clone() {
+            }
+            Err(message) => {
+                state.error = Some(message.clone());
                 job.event(
                     &mut state,
                     json!({"type":"rev", "rev":rev, "state":"error", "message":message}),
                 );
             }
-        });
-        true
+        }
+        state
+            .verification_run
+            .status
+            .send_replace(VerificationStatus::Finished);
     }
 }
 
@@ -646,6 +756,7 @@ pub(crate) struct JobState {
     pub verification: Option<Value>,
     pub verification_pct: u8,
     verifying: bool,
+    verification_run: VerificationRun,
     pub undo: VecDeque<(String, Draft)>,
     pub redo: VecDeque<(String, Draft)>,
     pub posts: VecDeque<(String, Arc<output::Posted>)>,
@@ -654,6 +765,10 @@ pub(crate) struct JobState {
 }
 
 impl JobState {
+    pub(crate) fn verification_run(&self) -> VerificationRun {
+        self.verification_run.clone()
+    }
+
     pub fn snapshot(&self, id: &str) -> Value {
         let mut snapshot = presentation::snapshot(
             id,
@@ -840,6 +955,7 @@ impl Session {
                 events,
                 working: true,
                 verifying: false,
+                verification_run: VerificationRun::default(),
                 part: None,
                 analyzed: None,
                 plan: None,
@@ -863,6 +979,8 @@ impl Session {
     }
 
     pub fn begin_revision(&self, state: &mut JobState, draft: Draft, rev: u64) {
+        state.verification_run.supersede();
+        state.verification_run = VerificationRun::default();
         state.rev = rev;
         state.draft = draft;
         state.working = true;
@@ -932,6 +1050,71 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn superseded_revision_leaves_the_queue_and_releases_active_worker() {
+        let app = App::open(None).unwrap();
+        let job = Session::new("revision-test".into(), 1, Draft::new("test.step", ""));
+        let old = job.lock().unwrap().verification_run();
+        let (started, running) = oneshot::channel();
+        let (finished, mut worker_done) = oneshot::channel();
+        let (finish, teardown) = std::sync::mpsc::channel();
+        let wait = std::time::Duration::from_secs(5);
+        let worker_app = app.clone();
+        let worker_run = old.clone();
+        let worker = tokio::spawn(async move {
+            worker_app
+                .run_simulation_work(&worker_run, move || {
+                    started.send(()).unwrap();
+                    teardown.recv_timeout(wait).unwrap();
+                    finished.send(()).unwrap();
+                })
+                .await
+        });
+        running.await.unwrap();
+        let mut queued = std::pin::pin!(app.simulation_permit(&old));
+        std::future::poll_fn(|cx| {
+            assert!(queued.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let new = {
+            let mut state = job.lock().unwrap();
+            let draft = state.draft.clone();
+            job.begin_revision(&mut state, draft, 2);
+            state.verification_run()
+        };
+        assert!(tokio::time::timeout(wait, queued).await.unwrap().is_none());
+        assert!(!old.is_current());
+        assert!(new.is_current());
+        let current = tokio::time::timeout(wait, app.simulation_permit(&new))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(worker.await.unwrap().unwrap().is_none());
+        assert!(matches!(
+            worker_done.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        finish.send(()).unwrap();
+        worker_done.await.unwrap();
+        drop(current);
+    }
+
+    #[test]
+    fn in_flight_simulation_is_shared_after_results_cache_eviction() {
+        let app = App::open(None).unwrap();
+        let run = VerificationRun::default();
+        let first = app.simulation_cache("first", 1, &run);
+        for index in 0..RETAINED_SIMULATION_JOBS {
+            app.simulation_cache(&format!("other-{index}"), 1, &VerificationRun::default());
+        }
+        assert!(Arc::ptr_eq(&first, &app.simulation_cache("first", 1, &run)));
+        assert!(!Arc::ptr_eq(
+            &first,
+            &app.simulation_cache("first", 2, &VerificationRun::default())
+        ));
+    }
 
     #[test]
     fn existing_note_acceptances_survive_new_location_fields() {

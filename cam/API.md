@@ -128,9 +128,13 @@ The three setup sheet formats use the same [report model](report/README.md). Eac
 
 ## Posted simulation
 
-`GET /api/jobs/{id}/sim?rev=R&setup=S&resolution=N` replays an in-memory post using the current job and its saved post options. The default setup is the first setup. Resolution counts voxels along the longest side, defaults to 192, and is clamped to 32–384. It controls the output sampling grid. Stock removal uses its own dexel spacing, the coarser of 0.2 mm and the longest stock side divided by 256. The manifest and volume share the same replay. Per-request download overrides such as arc lowering are checked against the plan when posted. Playback represents the saved job options. A later setup inherits the previous setup’s final stock across supported cardinal remounts. The report records a stock-box fallback if the transfer is unavailable. A superseded revision returns **409** and a plan still in progress returns **425**.
+`GET /api/jobs/{id}/sim?rev=R&setup=S&resolution=N` replays an in-memory post using the current job and its saved post options. The default setup is the first setup. Resolution counts voxels along the longest side, defaults to 192, and is clamped to 32–384. It controls the output sampling grid. Stock removal uses its own dexel spacing, the coarser of 0.2 mm and the longest stock side divided by 256. The manifest and volume share the same replay. The manifest waits for the revision’s automatic verification report. Repeating POST /verify for that revision reuses the same report. Per-request download overrides such as arc lowering are checked against the plan when posted. Playback represents the saved job options. A later setup inherits the previous setup’s final stock across supported cardinal remounts. The report records a stock-box fallback if the transfer is unavailable. A superseded revision returns **409** and a plan still in progress returns **425**.
 
-Coordinates match `/mesh?what=part&setup=S`. The joint buffer uses work coordinates in mm and degrees. Use the names in `joints` to index it. An XYZ machine supplies `a = 0` and `kinematics.kind = "xyz"`. `kinematics.workFromPart` is the row-major 4×4 part-to-work matrix at rotary zero. Each rotary entry gives the name, axis, fixed centre, sign, wrap flag, and travel bounds. The rotary table maps a part point to work coordinates by rotating `workFromPart · p - center` around `axis` by `sign · a`, then adding `center`. The work-frame tip is `[x,y,z]` and the tool axis points along +Z toward the holder. Apply the inverse transform to both for part-frame playback.
+Coordinates match `/mesh?what=part&setup=S`. Index `from` and `to` by the names in `joints`. An XYZ machine supplies a legacy `a = 0` slot and `kinematics.kind = "xyz"`. Single-rotary kinds are `xyza`, `xyzb`, and `xyzc`. The two-rotary kinds describe the physical chain as `table_table`, `head_head`, or `head_table`. Coordinates are in mm and angles in degrees.
+
+`kinematics.workFromPart` is the row-major 4×4 part-to-work transform with every rotary at zero. `kinematics.rotary` lists the table rotaries first, innermost (nearest the part) first, then the head rotaries, innermost (nearest the tool) first. Each operation acts on the result of the previous one. Axes and centres are expressed with every rotary at zero. `moves` is `"table"` or `"head"` and defaults to `"table"` in older manifests. `parallelTo` gives the profile direction as `"x"`, `"y"`, or `"z"`. The numeric `axis` and `sign` determine the rotation.
+
+Apply `workFromPart` and then each table rotation to move a part point to work coordinates. For angle `a` and centre `c`, each rotation maps `p` to `c + R(axis, sign*a) · (p - c)`. The spindle axis starts at +Z and head rotations tilt it in head chain order. Head centres are pivots relative to the zero-angle spindle gauge point. In joint mode, XYZ locates the tip at zero head angles. Let `v0 = [0,0,-gaugeLength]`. Apply the head chain with its pivots to `v0` and add the displacement from `v0` to the programmed XYZ. Apply the inverse table-to-work transform to express the resulting tip and axis in the part frame. In TCP mode the part-frame tip is authoritative. For machine view, transform it to work coordinates using the table chain and tilt the tool using the head chain. TCP tip placement does not need the head pivot.
 
 The response has the following layout. The example abbreviates the parallel segment buffers.
 
@@ -142,16 +146,16 @@ The response has the following layout. The example abbreviates the parallel segm
     "kind": "xyza",
     "workFromPart": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
     "rotary": [
-      {"name":"A","axis":[1,0,0],"center":[0,0,0],"sign":1,"wrapped":false,"min":-999999,"max":999999}
+      {"name":"A","axis":[1,0,0],"center":[0,0,0],"sign":1,"wrapped":false,"min":-999999,"max":999999,"moves":"table","parallelTo":"x"}
     ]
   },
   "tools": [
     {"id":"T7","number":7,"kind":"flat","diameter":6,"cornerRadius":0,"fluteLength":18,
-     "stickout":26,"shankDiameter":6,"holder":[{"diameter":20,"length":30}]}
+     "stickout":26,"shankDiameter":6,"holder":[{"diameter":20,"length":30}],"gaugeLength":56}
   ],
   "ops": [{"id":"op-3","name":"Rough pocket","colorIndex":0,"t0":0.0,"t1":312.4,"tool":"T7"}],
   "segments": {
-    "count": 0, "t0": [], "t1": [], "kind": [], "op": [], "tool": [], "line": [],
+    "count": 0, "t0": [], "t1": [], "kind": [], "interp": [], "op": [], "tool": [], "line": [],
     "from": [], "to": [], "arc": {"index":[],"center":[],"normal":[],"sweep":[]}
   },
   "total": 4521.7, "timing": "trapezoid",
@@ -160,14 +164,22 @@ The response has the following layout. The example abbreviates the parallel segm
     "dims":[192,144,77],"min":[-20,-15,-8],"max":[20,15,8],"timeScale":0.069
   },
   "summary": {
-    "remainingMm3":0,"leftoverMaxMm":0.31,"gougeMaxMm":0.0,"collisions":0,
-    "maxTipFeedRatio":1.0,"windingTurns":2.0
+    "remainingMm3":0,"leftoverMaxMm":0.31,"leftoverInScopeMaxMm":0.16,"gougeMaxMm":0.0,"collisions":0,
+    "maxTipFeedRatio":1.0,"windingTurns":2.0,"windingTurnsByAxis":{"a":2.0}
   },
   "problems": []
 }
 ```
 
-Tool kinds are `flat`, `ball`, `bullnose`, `drill`, `chamfer`, and `tap`. Lengths are in mm. The holder cylinders begin at stickout and extend toward the spindle in array order. Each segment has a start and end time in seconds, numeric kind (0 rapid, 1 linear feed, 2 clockwise arc, 3 counterclockwise arc), zero-based indices into `ops` and `tools` (-1 for none), and a one-based physical G-code line (0 for none). `from` and `to` hold `count × joints.length` values. Arc metadata gives the segment index, XYZ centre and unit normal in work coordinates, and signed sweep in radians. XYZ follow the arc with helical rise along the normal while rotary joints interpolate linearly in segment fraction. Other motions interpolate all joints linearly. Treat successive `t0` and `t1` values as continuous except across dwell and tool-change gaps. The block time incorporates available axis limits under an exact-stop assumption. Clients can use a linear fraction across that time. `timing` is `"trapezoid"` when moved joints have acceleration limits or `"feed"` when the result uses a fallback. `windingTurns` is the greatest absolute unwrapped A position divided by 360. Verification findings have the existing problem shape with `t` in seconds and `line` where a source block is known. Structured locations and bounds use the selected setup frame. The review text retains coordinates from the verification display.
+Tool kinds are `flat`, `ball`, `bullnose`, `drill`, `chamfer`, and `tap`. Lengths are in mm. The holder cylinders begin at stickout and extend toward the spindle in array order. Optional `gaugeLength` is the gauge-point-to-tip distance. Its default is stickout plus the sum of holder lengths.
+
+Each segment has a start and end time in seconds, numeric kind (0 rapid, 1 linear feed, 2 clockwise arc, 3 counterclockwise arc), zero-based indices into `ops` and `tools` (-1 for none), and a one-based physical G-code line (0 for none). `from` and `to` hold `count × joints.length` values. `interp[i] = 0` denotes joint interpolation, with work-coordinate XYZ describing the zero-head-angle tip. `interp[i] = 1` denotes TCP interpolation, with XYZ describing the part-frame tip. A missing `interp` means all 0. In both modes rotaries interpolate linearly in segment fraction. Arc metadata gives the segment index, centre and unit normal in the same XYZ frame as the segment, and right-handed sweep in radians. A G17 counterclockwise arc around +Z has positive sweep and its clockwise counterpart has negative sweep. The tip follows the arc with helical rise along the normal.
+
+Treat successive `t0` and `t1` values as continuous except across dwell and tool-change gaps. The block time incorporates available axis limits under an exact-stop assumption. Clients can use a linear fraction across that time. `timing` is `"trapezoid"` when moved joints have acceleration limits or `"feed"` when the result uses a fallback. `windingTurns` is the greatest absolute unwrapped A position divided by 360. `windingTurnsByAxis` gives that value separately for each configured rotary. Verification findings have the existing problem shape with `t` in seconds and `line` where a source block is known. Structured locations and bounds use the selected setup frame. The review text retains coordinates from the verification display.
+
+A machine profile can declare a canonical joint list via `axes`, rotary geometry in `rotaries` in application order, and modal TCP commands in `tcp`. The simulator handles table and head chains with a fixed angle per commanded rotary and solves the XYZ joints that keep the TCP tip on its part-frame path. G43.4 and G43.5 enable the modeled TCP mode, and G49 is the default off command. M128 and TRAORI are dialect hooks. The interpreter requires explicit unwrapped rotary addressing for simulation. Wrapped axes remain visible in metadata.
+
+`leftoverMaxMm` and the binary class plane describe the entire stock. `leftoverInScopeMaxMm` measures excess in the machining-review scope. The scope excludes authorized tabs, protected and held stock, verified offcuts, and margins cleared by an opposing setup. Excess outside that scope stays visible in the volume. In-scope volumetric regions supplement the native heightfield review where its exact reviewed intervals do not cover the excess. Existing heightfield region IDs and acceptance keys are preserved. The CLI has no CAM machining exclusions, so its two leftover maxima use the same scope. Its JSON includes the same joints, kinematics, tools, and segment buffers.
 
 `GET /api/jobs/{id}/sim/volume` with the same query returns `application/octet-stream`. For `N = nx × ny × nz`, the file is exactly `4N` bytes. Voxel centres are at `min + (i + 0.5) × (max - min) / dims`, with X fastest, then Y, then Z. The planes are:
 
@@ -175,7 +187,7 @@ Tool kinds are `flat`, `ball`, `bullnose`, `drill`, `chamfer`, and `tap`. Length
 2. `Uint8[N]` operation index of the removal. 255 means no represented operation.
 3. `Uint8[N]` class. 0 is air or ordinary removed stock, 1 is excess remaining stock outside the part by more than the finish tolerance, 2 is retained stock within tolerance or inside the part, 3 is a gouge deeper than tolerance, and 4 is stock hit by the holder, shank, or a rapid.
 
-Draw a voxel while its time value is nonzero and `t < value × timeScale`, with 65535 retained throughout. The default finish tolerance is 0.02 mm. A STEP gouge that exceeds this tolerance by less than the nominal tessellation deflection is reported as unresolved. `GET /api/jobs/{id}/verify/stock?rev=R&setup=S` returns the final stock GLB in the same frame.
+Draw a voxel while its time value is nonzero and `t < value × timeScale`, with 65535 retained throughout. The finish tolerance is shared by native and posted stock verification. The job default is 0.10 mm and settings.simulation.tolerance overrides it. A STEP gouge that exceeds this tolerance by less than the nominal tessellation deflection is reported as unresolved. `GET /api/jobs/{id}/verify/stock?rev=R&setup=S` returns the final stock GLB in the same frame.
 
 ## Plan timing
 
@@ -187,7 +199,7 @@ The plan cache retains up to 16 entries and 256 MiB, with a 64 MiB limit per ent
 
 ## Edit-path profiling
 
-Set `CHIPWISE_CAM_TIMINGS=1` on the server to log the native operation timings and cache hits alongside the authoring, queue, prepare, native plan, motion summary, publish, response and verification stages. Plan times include any affected setup work and stock-dependent suffix. Verification progress reaches 100 after the current report is published. Superseded jobs waiting for the verifier release the slot without running their comparison or reference post.
+Set `CHIPWISE_CAM_TIMINGS=1` on the server to log the native operation timings and cache hits alongside the authoring, queue, prepare, native plan, motion summary, publish, response and verification stages. Plan times include any affected setup work and stock-dependent suffix. Verification progress reaches 100 after the current report is published. The manifest and verifier share revision-local background work. Superseded revisions drop queued work and cancel active stock passes.
 
 ## API integration tests
 

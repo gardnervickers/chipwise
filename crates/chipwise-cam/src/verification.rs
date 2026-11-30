@@ -21,7 +21,7 @@ use std::{
     f64::consts::TAU,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -375,6 +375,14 @@ pub fn leftover_count<'a>(problems: impl IntoIterator<Item = &'a Value>) -> usiz
 }
 
 pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> CheckedPlan {
+    check_plan_until(planned, progress, &AtomicBool::new(false)).expect("uncanceled verification")
+}
+
+pub(crate) fn check_plan_until(
+    planned: &Planned,
+    progress: &(impl Fn(u8) + Sync),
+    canceled: &AtomicBool,
+) -> Option<CheckedPlan> {
     let _timing = timing::stage("verification checks");
     let reports: Vec<_> = planned
         .simulations
@@ -391,7 +399,7 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
     let worker = || {
         loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
-            if index >= total {
+            if index >= total || canceled.load(Ordering::Relaxed) {
                 break;
             }
             if index < stock_count {
@@ -401,7 +409,11 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
                     .iter()
                     .filter_map(|other| simulation.opposite_stock(&other.simulation))
                     .collect();
-                let _ = reports[index].set(simulation.report(&opposite));
+                if let Some(report) =
+                    simulation.report(&opposite, planned.job.finish_tolerance_mm, canceled)
+                {
+                    let _ = reports[index].set(report);
+                }
             } else {
                 let index = index - stock_count;
                 let result = check_setup_post(
@@ -426,6 +438,9 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
         }
         worker();
     });
+    if canceled.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut reports: Vec<_> = reports
         .into_iter()
         .map(|report| report.into_inner().expect("checked stock report"))
@@ -496,11 +511,11 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
             }
         }
     }
-    CheckedPlan {
+    Some(CheckedPlan {
         reports,
         posts,
         blocking_reasons,
-    }
+    })
 }
 
 type CheckedPost = (PostedProgram, Option<Value>, Vec<Value>);
