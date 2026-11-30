@@ -1,6 +1,13 @@
 //! Tool-tip kinematics in the part frame, using unwrapped physical joint coordinates.
 
+#![forbid(unsafe_code)]
+
 use std::fmt;
+
+pub mod profile;
+pub mod profiles;
+
+pub use profile::{MachineModel, ProfileError, RotaryProfile, RotaryTravel, Setup};
 
 use chipwise_tools::{Machine, RotaryAxis, RotarySide};
 

@@ -1,0 +1,274 @@
+//! TCP machine data and per-job mounting, tool and carriage references.
+#![warn(missing_docs)]
+
+use std::{collections::BTreeMap, fmt};
+
+use chipwise_geom::{Unit3, Vec3};
+use chipwise_tools::{Machine, RotarySide, TcpCodes};
+
+use crate::{Error, IDENTITY, Joint, JointName, Joints, Kinematics, Transform, for_machine};
+
+/// Physical rotary travel, in unwrapped degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RotaryTravel {
+    /// No mechanical travel bounds, independently of controller address wrapping.
+    Continuous,
+    /// Inclusive physical limits.
+    Limited {
+        /// Low limit in degrees.
+        min: f64,
+        /// High limit in degrees.
+        max: f64,
+    },
+}
+
+impl RotaryTravel {
+    /// Whether a physical angle fits these bounds.
+    pub fn contains(self, degrees: f64) -> bool {
+        degrees.is_finite()
+            && match self {
+                Self::Continuous => true,
+                Self::Limited { min, max } => (min..=max).contains(&degrees),
+            }
+    }
+}
+
+/// One rotary stage in the validated chain, with its zero-angle geometry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RotaryProfile {
+    /// Joint address in the legacy XYZABC layout.
+    pub name: JointName,
+    /// Unit direction at zero angles in work space.
+    pub direction: Unit3,
+    /// Whether the stage moves the table or head.
+    pub side: RotarySide,
+    /// Multiplier from physical angle to right-handed rotation.
+    pub sign: f64,
+    /// Physical rotary travel.
+    pub travel: RotaryTravel,
+    /// Maximum rate in degrees per second, when supplied by the machine.
+    pub max_rate: Option<f64>,
+    /// Maximum acceleration in degrees per second squared.
+    pub max_acceleration: Option<f64>,
+    /// Table pivot in zero-angle work space, or head pivot relative to the gauge point.
+    pub pivot: [f64; 3],
+}
+
+/// Immutable machine profile backed by the same transforms as the simulator.
+#[derive(Debug, Clone)]
+pub struct MachineModel {
+    source: Machine,
+    physical: Machine,
+    one_turn: Machine,
+    linear: Vec<Joint>,
+    rotaries: Vec<RotaryProfile>,
+    tcp: TcpCodes,
+}
+
+/// Failed machine-profile construction or lookup.
+#[derive(Debug)]
+pub enum ProfileError {
+    /// The underlying machine or layout is invalid.
+    Kinematics(Error),
+    /// The profile requires explicit TCP on and off codes.
+    MissingTcp,
+    /// The currently supported inverse accepts at most two rotary stages.
+    TooManyRotaries,
+    /// A continuous rotary declaration is malformed or references an absent rotary.
+    ContinuousRotaries,
+    /// An unknown bundled machine name was requested.
+    UnknownMachine(String),
+    /// A JSON machine record failed to decode.
+    Json(String),
+}
+
+impl fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kinematics(error) => error.fmt(f),
+            Self::MissingTcp => f.write_str("A TCP machine profile must specify TCP modal codes."),
+            Self::TooManyRotaries => {
+                f.write_str("TCP lowering supports at most two rotary stages.")
+            }
+            Self::ContinuousRotaries => {
+                f.write_str("continuous_rotaries must list distinct installed rotary addresses.")
+            }
+            Self::UnknownMachine(name) => write!(f, "Unknown bundled machine profile {name:?}."),
+            Self::Json(error) => f.write_str(error),
+        }
+    }
+}
+
+impl std::error::Error for ProfileError {}
+
+impl MachineModel {
+    /// Read a machine JSON record and validate it for TCP lowering.
+    pub fn from_json(json: &str) -> Result<Self, ProfileError> {
+        let machine =
+            Machine::from_yaml(json).map_err(|error| ProfileError::Json(error.to_string()))?;
+        Self::from_machine(&machine)
+    }
+
+    /// Build from the shared machine model. The optional `continuous_rotaries`
+    /// extension lists unbounded addresses; omitted addresses use min/max.
+    pub fn from_machine(machine: &Machine) -> Result<Self, ProfileError> {
+        let tcp = machine.tcp.clone().ok_or(ProfileError::MissingTcp)?;
+        if machine.rotary_axes().len() > 2 {
+            return Err(ProfileError::TooManyRotaries);
+        }
+        let kin = for_machine(machine, IDENTITY).map_err(ProfileError::Kinematics)?;
+        let mut continuous = Vec::new();
+        if let Some(value) = machine.additional_fields.get("continuous_rotaries") {
+            for entry in value
+                .as_sequence()
+                .ok_or(ProfileError::ContinuousRotaries)?
+            {
+                let name = entry.as_str().ok_or(ProfileError::ContinuousRotaries)?;
+                if continuous.contains(&name) || !kin.rotary().iter().any(|axis| axis.name == name)
+                {
+                    return Err(ProfileError::ContinuousRotaries);
+                }
+                continuous.push(name);
+            }
+        }
+        let rotaries = kin
+            .rotary()
+            .iter()
+            .map(|axis| {
+                Ok(RotaryProfile {
+                    name: JointName::parse(&axis.name).ok_or(Error::InvalidRotary)?,
+                    direction: Unit3::new(Vec3::from_array(axis.axis))
+                        .ok_or(Error::InvalidRotary)?,
+                    side: axis.moves,
+                    sign: axis.sign,
+                    travel: if continuous.contains(&axis.name.as_str()) {
+                        RotaryTravel::Continuous
+                    } else {
+                        RotaryTravel::Limited {
+                            min: axis.min,
+                            max: axis.max,
+                        }
+                    },
+                    max_rate: axis.max_velocity,
+                    max_acceleration: axis.max_acceleration,
+                    pivot: axis.center,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(ProfileError::Kinematics)?;
+        let mut one_turn = machine.clone();
+        let mut physical = machine.clone();
+        for axis in one_turn
+            .rotaries
+            .iter_mut()
+            .chain(one_turn.rotary.iter_mut())
+        {
+            axis.min = -180.0;
+            axis.max = 180.0;
+        }
+        for axis in physical
+            .rotaries
+            .iter_mut()
+            .chain(physical.rotary.iter_mut())
+        {
+            if continuous.contains(&axis.name.as_str()) {
+                // The legacy kinematics accepts finite limits. Lowering applies real
+                // travel itself and uses this instance only for forward/explicit TCP.
+                axis.min = -1e15;
+                axis.max = 1e15;
+            }
+        }
+        Ok(Self {
+            source: machine.clone(),
+            physical,
+            one_turn,
+            linear: kin
+                .joints()
+                .iter()
+                .copied()
+                .filter(|joint| !joint.name.is_rotary())
+                .collect(),
+            rotaries,
+            tcp,
+        })
+    }
+
+    /// The original machine record, including its TCP controller configuration.
+    pub fn machine(&self) -> &Machine {
+        &self.source
+    }
+
+    /// Physical linear joints in address order. Velocity is in mm/s.
+    pub fn linear(&self) -> &[Joint] {
+        &self.linear
+    }
+
+    /// Stage order is table then head, innermost stage first on each side.
+    pub fn rotaries(&self) -> &[RotaryProfile] {
+        &self.rotaries
+    }
+
+    /// Controller TCP activation and cancellation codes.
+    pub fn tcp(&self) -> &TcpCodes {
+        &self.tcp
+    }
+
+    /// Build the existing kinematics for this mounting. Use the profile's
+    /// inverse enumeration for authoritative travel and winding.
+    pub fn kinematics(&self, setup: &Setup) -> Result<Box<dyn Kinematics>, Error> {
+        for_machine(&self.physical, setup.work_from_part)
+    }
+
+    pub(crate) fn principal_kinematics(&self, setup: &Setup) -> Result<Box<dyn Kinematics>, Error> {
+        for_machine(&self.one_turn, setup.work_from_part)
+    }
+
+    pub(crate) fn orientation_stages(&self) -> impl Iterator<Item = &RotaryProfile> {
+        let table_count = self
+            .rotaries
+            .iter()
+            .take_while(|axis| axis.side == RotarySide::Table)
+            .count();
+        let (table, head) = self.rotaries.split_at(table_count);
+        head.iter().chain(table.iter().rev())
+    }
+}
+
+/// Mounting and optional physical references for one lowered program.
+#[derive(Debug, Clone)]
+pub struct Setup {
+    /// Row-major legacy rigid transform from part to zero-angle work space.
+    pub work_from_part: Transform,
+    /// Linear machine-minus-work coordinates in mm, before tool length. Together with
+    /// gauge length this enables absolute linear travel checks.
+    pub work_offset: Option<[f64; 3]>,
+    /// Gauge point to zero-angle tip distance in mm, by canonical tool ID.
+    pub gauge_lengths: BTreeMap<String, f64>,
+    /// Initial physical rotary angles and TCP program tip coordinates.
+    pub start_joints: Option<Joints>,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            work_from_part: IDENTITY,
+            work_offset: None,
+            gauge_lengths: BTreeMap::new(),
+            start_joints: None,
+        }
+    }
+}
+
+pub(crate) fn zero_spindle() -> Unit3 {
+    Unit3::Z
+}
+
+pub(crate) fn part_direction(frame: Transform, direction: Unit3) -> Unit3 {
+    let d = direction.get();
+    let vector = Vec3::new(
+        Vec3::new(frame[0], frame[4], frame[8]).dot(d),
+        Vec3::new(frame[1], frame[5], frame[9]).dot(d),
+        Vec3::new(frame[2], frame[6], frame[10]).dot(d),
+    );
+    Unit3::new(vector).unwrap_or(direction)
+}
