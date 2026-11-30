@@ -5,10 +5,12 @@
 
 use super::constructed::orient;
 use super::contour::{circle_seam, contour_order, norm};
+use super::index::{BoundsIndex, ClearanceIndex, segment_bounds};
 use super::{Approximation, Contour2, Plane2dError, Result, Seg2, check_tolerance};
 use crate::{Aabb2, GeomError, Point2, Vec2};
 use cavalier_contours::polyline::{PlineSegIntr, PlineVertex, pline_seg_intr};
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, OnceLock};
 
 const MAX_COORD: f64 = 1e6;
 
@@ -35,11 +37,28 @@ pub struct Component2 {
 }
 
 /// Canonical filled planar components, including islands nested in holes.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(try_from = "RegionData")]
 pub struct Region2 {
     components: Vec<Component2>,
     pub(super) approximation: Approximation,
+    #[serde(skip)]
+    index: Arc<OnceLock<ClearanceIndex>>,
+}
+
+impl std::fmt::Debug for Region2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Region2")
+            .field("components", &self.components)
+            .field("approximation", &self.approximation)
+            .finish()
+    }
+}
+
+impl PartialEq for Region2 {
+    fn eq(&self, other: &Self) -> bool {
+        self.components == other.components && self.approximation == other.approximation
+    }
 }
 
 #[derive(Deserialize)]
@@ -107,26 +126,37 @@ impl Region2 {
         }
 
         let topology: Vec<_> = contours.iter().map(Ring::new).collect::<Result<_>>()?;
+        let ring_index = BoundsIndex::new(topology.iter().map(|ring| ring.bounds));
         let mut parents = vec![None; contours.len()];
         let mut contacts = Vec::new();
+        let mut overlaps = Vec::new();
         for (i, a) in topology.iter().enumerate() {
             a.check(a, true)?;
-            for (j, b) in topology.iter().enumerate().skip(i + 1) {
-                if !a.bounds.intersects(&b.bounds) {
-                    continue;
+            overlaps.clear();
+            ring_index.visit_overlaps(a.bounds, |j| {
+                if j > i {
+                    overlaps.push(j);
                 }
+                true
+            });
+            // Keep the same enclosing-ring tie order and error order.
+            overlaps.sort_unstable();
+            for &j in &overlaps {
+                let b = &topology[j];
                 let touches = a.check(b, false)?;
                 let test_inside = |inner: usize, outer: usize| {
                     let candidate = &contours[inner];
                     let container = &contours[outer];
                     let mut samples = candidate.segments().iter().map(|s| s.point_at(0.5));
                     if !touches {
-                        return Ok(container.winding_number(candidate.segments()[0].from()) != 0);
+                        return Ok(topology[outer]
+                            .winding(container, candidate.segments()[0].from())
+                            != 0);
                     }
                     let inside = samples
                         .next()
-                        .is_some_and(|p| container.winding_number(p) != 0);
-                    if samples.any(|p| (container.winding_number(p) != 0) != inside) {
+                        .is_some_and(|p| topology[outer].winding(container, p) != 0);
+                    if samples.any(|p| (topology[outer].winding(container, p) != 0) != inside) {
                         return Err(Plane2dError::Topology(
                             "boundaries cross at a shared vertex",
                         ));
@@ -194,6 +224,7 @@ impl Region2 {
         Ok(Self {
             components,
             approximation,
+            index: Arc::default(),
         })
     }
 
@@ -313,6 +344,17 @@ impl Region2 {
         if !p.is_finite() {
             return (f64::NEG_INFINITY, None);
         }
+        // Keep the original closest-point arithmetic at exponent extremes.
+        // The common path can safely evaluate distances at segment granularity.
+        if p.abs().max_element() > 1e100 {
+            return self.brute_clearance(p);
+        }
+        self.index
+            .get_or_init(|| ClearanceIndex::new(self))
+            .clearance_and_component(p)
+    }
+
+    fn brute_clearance(&self, p: Point2) -> (f64, Option<usize>) {
         let mut distance = f64::INFINITY;
         let mut label = None;
         for (i, component) in self.components.iter().enumerate() {
@@ -432,6 +474,8 @@ enum Contacts {
 
 struct Ring {
     edges: Vec<Edge>,
+    topology: BoundsIndex,
+    winding: OnceLock<BoundsIndex>,
     bounds: Aabb2,
     area: f64,
     epsilon: f64,
@@ -479,50 +523,118 @@ impl Ring {
                 .total_cmp(&b.bounds.min.x)
                 .then(a.index.cmp(&b.index))
         });
+        let topology = BoundsIndex::new(edges.iter().map(|edge| edge.bounds));
         Ok(Self {
             edges,
+            topology,
+            winding: OnceLock::new(),
             bounds,
             area: contour.signed_area().abs(),
             epsilon,
         })
     }
 
+    fn winding(&self, contour: &Contour2, p: Point2) -> i32 {
+        if !self.bounds.contains_point(p) {
+            return 0;
+        }
+        let segments = contour.segments();
+        let index = self
+            .winding
+            .get_or_init(|| BoundsIndex::new(segments.iter().copied().map(segment_bounds)));
+        let mut winding = 0;
+        index.visit_band(p.y, |i| {
+            winding += segments[i].winding(p);
+            true
+        });
+        winding
+    }
+
     fn check(&self, other: &Self, same_ring: bool) -> Result<bool> {
         let epsilon = self.epsilon.max(other.epsilon);
         let mut touching = false;
-        let mut start = 0;
         for (i, a) in self.edges.iter().enumerate() {
-            if same_ring {
-                start = i + 1;
-            } else {
-                while other
-                    .edges
-                    .get(start)
-                    .is_some_and(|b| b.bounds.max.x < a.bounds.min.x)
-                {
-                    start += 1;
+            let valid = other.topology.visit_overlaps(a.bounds, |j| {
+                if same_ring && j <= i {
+                    return true;
                 }
-            }
-            for b in other.edges[start..]
-                .iter()
-                .take_while(|b| b.bounds.min.x <= a.bounds.max.x)
-            {
-                if a.bounds.intersects(&b.bounds) {
-                    let d = a.index.abs_diff(b.index);
-                    let adjacent = d == 1 || d == self.edges.len() - 1;
-                    match a.contacts(*b, epsilon) {
-                        Contacts::None => {}
-                        Contacts::Vertex if !same_ring => touching = true,
-                        Contacts::Vertex if adjacent => {}
-                        _ => {
-                            return Err(Plane2dError::Topology(
-                                "boundaries intersect, overlap or backtrack",
-                            ));
-                        }
+                let b = other.edges[j];
+                let d = a.index.abs_diff(b.index);
+                let adjacent = d == 1 || d == self.edges.len() - 1;
+                match a.contacts(b, epsilon) {
+                    Contacts::None => true,
+                    Contacts::Vertex if !same_ring => {
+                        touching = true;
+                        true
                     }
+                    Contacts::Vertex if adjacent => true,
+                    _ => false,
                 }
+            });
+            if !valid {
+                return Err(Plane2dError::Topology(
+                    "boundaries intersect, overlap or backtrack",
+                ));
             }
         }
         Ok(touching)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    #[test]
+    fn indexed_clearance_and_labels_match_the_brute_scan_bit_for_bit() {
+        let mut contours = Vec::new();
+        let dense_outline: Vec<_> = (0..2048)
+            .map(|i| {
+                let angle = f64::from(i) * TAU / 2048.0;
+                [12.0 * angle.cos(), 12.0 * angle.sin(), 0.0]
+            })
+            .collect();
+        contours.push(Contour2::from_bulges(&dense_outline, true, 1e-8).unwrap());
+        for (x, y, radius) in [(-5.0, 0.0, 2.0), (2.0, 1.0, 4.0), (2.0, 1.0, 1.5)] {
+            let circle = Region2::circle(Point2::new(x, y), radius).unwrap();
+            contours.push(circle.components()[0].outer.clone());
+        }
+        let disjoint = Region2::rectangle(Point2::new(13.0, 0.0), Point2::new(16.0, 3.0)).unwrap();
+        contours.push(disjoint.components()[0].outer.clone());
+        let region = Region2::from_contours(contours, 1e-8).unwrap();
+        let before = serde_json::to_vec(&region).unwrap();
+
+        let check = |point| {
+            let (actual, label) = region.clearance_and_component(point);
+            let (expected, plain_label) = region.brute_clearance(point);
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "distance at {point:?}"
+            );
+            assert_eq!(label, plain_label, "component at {point:?}");
+        };
+        for contour in region.contours() {
+            // Hit boundaries, tangencies and bounding-box gates exactly.
+            for (i, seg) in contour.segments().iter().enumerate().step_by(17) {
+                check(seg.from());
+                check(seg.point_at(0.5));
+                check(seg.to() + Vec2::splat(f64::EPSILON * (i % 17) as f64));
+            }
+            check(contour.bounds().min);
+            check(contour.bounds().max);
+        }
+        let mut random = 0x7957_95c1_d58a_0b69_u64;
+        let mut scalar = || {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            f64::from((random >> 32) as u32) / f64::from(u32::MAX) * 40.0 - 20.0
+        };
+        for _ in 0..1024 {
+            check(Point2::new(scalar(), scalar()));
+        }
+        check(Point2::splat(f64::MAX));
+        assert_eq!(before, serde_json::to_vec(&region).unwrap());
+        assert_eq!(region, serde_json::from_slice(&before).unwrap());
     }
 }

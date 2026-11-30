@@ -20,11 +20,16 @@ pub struct Fit3 {
 /// directions. The closing vertex may be supplied explicitly or omitted.
 ///
 /// At each step the longest certifiable circular span is preferred, with
-/// observed straight runs retained as lines. At a join a center preserving the
+/// observed straight runs retained as lines. Circle and sweep bounds skip
+/// spans that cannot pass certification. At a join a center preserving the
 /// previous tangent is tried first. Adjacent lines are merged if their combined
 /// span still satisfies the bound. The result's approximation records the
 /// maximum certified deviation in `normalization_error_mm`.
 pub fn fit_arcs(points: &[Point2], closed: bool, tol: f64) -> Result<Contour2> {
+    fit_arcs_impl(points, closed, tol, true)
+}
+
+fn fit_arcs_impl(points: &[Point2], closed: bool, tol: f64, prune: bool) -> Result<Contour2> {
     check_tolerance(tol, "arc fitting tolerance")?;
     if points.iter().any(|p| !p.is_finite()) {
         return Err(GeomError::NonFinite {
@@ -45,6 +50,7 @@ pub fn fit_arcs(points: &[Point2], closed: bool, tol: f64) -> Result<Contour2> {
         points.push(points[0]);
     }
 
+    let bounds = (prune && tol > 0.0).then(|| ArcBounds::new(&points, tol));
     let mut pieces: Vec<Piece> = Vec::new();
     let mut start = 0;
     let last = points.len() - 1;
@@ -58,9 +64,10 @@ pub fn fit_arcs(points: &[Point2], closed: bool, tol: f64) -> Result<Contour2> {
         // A run of at least two exactly collinear source segments establishes
         // a straight feature, including the vertex where curvature resumes.
         let arc_end = if tol > 0.0 && straight_end == start + 1 {
-            (start + 2..last - 1)
+            let limit = bounds.as_ref().map_or(last, |b| b.end(&points, start));
+            (start + 2..(last - 1).min(limit))
                 .find(|&i| straight(points[i], points[i + 1], points[i + 2]))
-                .unwrap_or(last)
+                .unwrap_or(limit)
         } else {
             start + 1
         };
@@ -114,18 +121,33 @@ pub fn fit_arcs_3d(polyline: &Polyline3, plane_tol: f64, tol: f64) -> Result<Vec
 /// deviation (`tol`) keeps the fitted runs contiguous at exact input vertices.
 /// A run with no certifiable fit is emitted as source line segments.
 pub fn fit_arcs_3d_reported(polyline: &Polyline3, plane_tol: f64, tol: f64) -> Result<Fit3> {
+    fit_arcs_3d_impl(polyline, plane_tol, tol, true)
+}
+
+fn fit_arcs_3d_impl(polyline: &Polyline3, plane_tol: f64, tol: f64, prune: bool) -> Result<Fit3> {
     check_tolerance(plane_tol, "arc fitting plane tolerance")?;
     check_tolerance(tol, "arc fitting tolerance")?;
     let points = polyline.points();
+    let bounds = (prune && tol > 0.0).then(|| {
+        // A candidate plane origin can be far from its witness. Bound
+        // subtraction and dot-product roundoff at the scale of the full path.
+        let scale = points
+            .iter()
+            .map(|p| p.abs().max_element())
+            .fold(0.0, f64::max);
+        let height_tol = tol.min(plane_tol) + 128.0 * f64::EPSILON * scale;
+        end_bounds(points, |sample| outside_slab(sample, height_tol))
+    });
     let mut curves = Vec::new();
     let mut error: f64 = 0.0;
     let last = points.len() - 1;
     let mut start = 0;
     while start < last {
         let run = if tol > 0.0 {
-            (start + 2..=last)
-                .rev()
-                .find_map(|end| fit_run(&points[start..=end], plane_tol, tol).map(|fit| (end, fit)))
+            let limit = bounds.as_ref().map_or(last, |b| b[start]);
+            (start + 2..=limit).rev().find_map(|end| {
+                fit_run(&points[start..=end], plane_tol, tol, prune).map(|fit| (end, fit))
+            })
         } else {
             None
         };
@@ -145,6 +167,176 @@ pub fn fit_arcs_3d_reported(polyline: &Polyline3, plane_tol: f64, tol: f64) -> R
             ..Approximation::default()
         },
     })
+}
+
+// A witness rejects any span containing all four of its points, regardless of
+// the candidate's endpoints. Scan dyadic strides so longer-scale geometry can
+// witness smooth paths. Inherit the suffix bound and stop once no new witness
+// could shorten it. Missing a witness simply leaves more candidates to fit.
+fn end_bounds<P: Copy>(points: &[P], violates: impl Fn([P; 4]) -> bool) -> Vec<usize> {
+    let last = points.len() - 1;
+    let mut bounds = vec![last; points.len()];
+    let mut limit = last;
+    for start in (0..last).rev() {
+        let mut step = 1;
+        while step <= (limit - start) / 3 {
+            let end = start + 3 * step;
+            if violates([
+                points[start],
+                points[start + step],
+                points[start + 2 * step],
+                points[end],
+            ]) {
+                limit = end - 1;
+                break;
+            }
+            step *= 2;
+        }
+        bounds[start] = limit;
+    }
+    bounds
+}
+
+struct ArcBounds {
+    ends: Vec<usize>,
+    length: Vec<f64>,
+    tol: f64,
+}
+
+impl ArcBounds {
+    fn new(points: &[Point2], tol: f64) -> Self {
+        let ends = end_bounds(points, |[a, b, c, d]| {
+            circle_witness(a, b, c, tol).is_some_and(|w| w.excludes(d - a))
+        });
+        let mut length = Vec::with_capacity(points.len());
+        length.push(0.0);
+        let mut sum = 0.0;
+        for pair in points.windows(2) {
+            // A chord of the fitted circle is no longer than its subarc. Each
+            // input chord adds at most two radial deviations and floating-point
+            // error. The reserve in certify_arc gives R * 64 eps < tol and
+            // bounds the radius, point subtraction and angle roundoff. Eight
+            // tolerances per chord also cover the final sweep allowance.
+            sum += (norm(pair[1] - pair[0]) - 8.0 * tol).max(0.0);
+            length.push(sum);
+        }
+        Self { ends, length, tol }
+    }
+
+    fn end(&self, points: &[Point2], start: usize) -> usize {
+        let mut limit = self.ends[start];
+        let mut step = 1;
+        while step <= (limit - start) / 2 {
+            let witness_end = start + 2 * step;
+            if let Some(witness) = circle_witness(
+                points[start],
+                points[start + step],
+                points[witness_end],
+                self.tol,
+            ) {
+                // For a witness anchored at the start, the fitted circle has
+                // radius at most this bound. Its sweep is at most one turn.
+                // Reserve for rounding in the accumulated positive lengths
+                // and in the threshold addition. With an unrepresentable
+                // length or radius the comparison naturally does no pruning.
+                let sum_error = self.length[limit] * (8.0 * f64::EPSILON * points.len() as f64);
+                let threshold =
+                    self.length[start] + TAU * witness.radius * witness.scale + sum_error;
+                if threshold.is_finite() && self.length[limit] > threshold {
+                    limit = witness_end
+                        + self.length[witness_end..=limit].partition_point(|&s| s <= threshold)
+                        - 1;
+                }
+            }
+            step *= 2;
+        }
+        limit
+    }
+}
+
+// Bounds a possible circle's center and radius, using distances to three
+// vertices. All calculations are relative to a, scaled to unit-sized chords.
+struct CircleWitness {
+    center: Vec2,
+    radius: f64,
+    movement: f64,
+    tol: f64,
+    scale: f64,
+}
+
+impl CircleWitness {
+    fn excludes(&self, relative: Vec2) -> bool {
+        let d = relative / self.scale;
+        let margin = 256.0 * f64::EPSILON * (1.0 + norm(d) + self.radius);
+        let radial_difference = (norm(d - self.center) - norm(self.center)).abs();
+        radial_difference > 2.0 * (self.tol + self.movement) + margin
+    }
+}
+
+fn circle_witness(a: Point2, b: Point2, c: Point2, tol: f64) -> Option<CircleWitness> {
+    let u = b - a;
+    let v = c - a;
+    let scale = u.abs().max(v.abs()).max_element();
+    if !(1e-100..=1e100).contains(&scale) {
+        return None;
+    }
+    let coord = a.abs().max(b.abs()).max(c.abs()).max_element();
+    // A passing certificate has radial error at most tol. Widen the
+    // annulus for floating-point evaluation, including translated inputs.
+    let tol = (2.0 * tol + 256.0 * f64::EPSILON * coord) / scale;
+    let (u, v) = (u / scale, v / scale);
+    let det = u.perp_dot(v);
+    let det_lower = det.abs() - 64.0 * f64::EPSILON;
+    if det_lower <= 0.0 {
+        return None;
+    }
+    let inverse_bound = (norm(u) + norm(v) + 64.0 * f64::EPSILON) / det_lower;
+    let factor = 2.0 * tol * inverse_bound;
+    if !factor.is_finite() || factor >= 0.5 {
+        return None;
+    }
+
+    // Let C be any possible center and r = |C|. Vertices of the span
+    // are within tol of a common radius, so | |u-C| - r | <= 2*tol.
+    // Squaring gives |u² - 2*u·C| <= 4*tol*(r+tol), likewise for v.
+    // Inverting the rows u and v bounds the displacement from their exact
+    // circumcenter by 2*tol*(r+tol)*inverse_bound. Solve that inequality
+    // for r, including the observed residual of the computed circumcenter.
+    let u_sq = u.length_squared();
+    let v_sq = v.length_squared();
+    let center = (u.perp() * v_sq - v.perp() * u_sq) / (2.0 * det);
+    let roundoff = 256.0 * f64::EPSILON * (1.0 + norm(center));
+    let residual = (u_sq - 2.0 * u.dot(center))
+        .abs()
+        .max((v_sq - 2.0 * v.dot(center)).abs())
+        + roundoff;
+    let reserve = inverse_bound * residual * 0.5;
+    let radius = (norm(center) + factor * tol + reserve) / (1.0 - factor);
+    let movement = factor * (radius + tol) + reserve;
+    Some(CircleWitness {
+        center,
+        radius,
+        movement,
+        tol,
+        scale,
+    })
+}
+
+fn outside_slab([a, b, c, d]: [Point3; 4], tol: f64) -> bool {
+    let (u, v, w) = (b - a, c - a, d - a);
+    let scale = u.abs().max(v.abs()).max(w.abs()).max_element();
+    if !(1e-100..=1e100).contains(&scale) {
+        return false;
+    }
+    let (u, v, w) = (u / scale, v / scale, w / scale);
+    let (vw, wu, uv) = (v.cross(w), w.cross(u), u.cross(v));
+    // For any feasible unit normal, resolve the determinant along that
+    // normal. The three height differences are each bounded by 2*tol.
+    // The corresponding projected areas are bounded by these cross norms.
+    let thickness = (2.0 * tol) / scale;
+    let limit = thickness * (vw.length() + wu.length() + uv.length() + 64.0 * f64::EPSILON)
+        + 512.0 * f64::EPSILON;
+    u.dot(vw).abs() > limit
 }
 
 struct Piece {
@@ -458,7 +650,7 @@ fn least_eigenvector(mut a: [[f64; 3]; 3]) -> Option<Unit3> {
     Unit3::new(eigenvectors[i])
 }
 
-fn fit_run(points: &[Point3], plane_tol: f64, tol: f64) -> Option<(Vec<Curve3>, f64)> {
+fn fit_run(points: &[Point3], plane_tol: f64, tol: f64, prune: bool) -> Option<(Vec<Curve3>, f64)> {
     let plane = Plane::through_endpoints(points)?;
     let closed = points.first() == points.last();
     let mut projected = Vec::with_capacity(points.len());
@@ -479,7 +671,7 @@ fn fit_run(points: &[Point3], plane_tol: f64, tol: f64) -> Option<(Vec<Curve3>, 
         return None;
     }
     let planar_budget = ((1.0 - height / budget) * (1.0 + height / budget)).sqrt() * budget;
-    let fit = fit_arcs(&projected, closed, planar_budget).ok()?;
+    let fit = fit_arcs_impl(&projected, closed, planar_budget, prune).ok()?;
     if fit.segments().len() == points.len() - 1
         && fit
             .segments()
@@ -519,4 +711,59 @@ fn fit_run(points: &[Point3], plane_tol: f64, tol: f64) -> Option<(Vec<Curve3>, 
     }
     let error = fit.approximation().normalization_error_mm.hypot(height) + reserve;
     (error <= tol).then_some((curves, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            rng_seed: RngSeed::Fixed(0x6226_d79a),
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn witnesses_keep_the_same_longest_fit_as_exhaustive_search(
+            samples in prop::collection::vec((-1.0..1.0, -1.0..1.0, -1.0..1.0), 4..46),
+            scale in 0.25_f64..8.0,
+            tol in 0.0001..0.12,
+            plane_tol in 0.0001..0.12,
+            closed: bool,
+            reverse: bool,
+        ) {
+            for mode in 0..3 {
+                let mut points: Vec<Point3> = Vec::new();
+                for (i, &(u, v, w)) in samples.iter().enumerate() {
+                    let t = i as f64 * if closed { TAU / samples.len() as f64 } else { 0.3 };
+                    let p = match mode {
+                        0 => Point3::new(t, u, v * 0.01),
+                        1 => Point3::new(t.cos(), t.sin(), t * 0.13 + w * 0.007),
+                        _ => Point3::new(t.cos(), t.sin(), 0.0)
+                            * (1.0 + u * tol * 0.13),
+                    };
+                    points.push(Point3::new(11.0, -19.0, 3.5) + scale * p);
+                }
+                if reverse {
+                    points.reverse();
+                }
+                let points2: Vec<_> = points.iter().map(|p| p.truncate()).collect();
+                let pruned = fit_arcs_impl(&points2, closed, tol, true);
+                let all = fit_arcs_impl(&points2, closed, tol, false);
+                prop_assert_eq!(serde_json::to_vec(&pruned).unwrap(), serde_json::to_vec(&all).unwrap());
+
+                if closed {
+                    points.push(points[0]);
+                }
+                let points3 = Polyline3::new(points).unwrap();
+                let pruned = fit_arcs_3d_impl(&points3, plane_tol, tol, true);
+                let all = fit_arcs_3d_impl(&points3, plane_tol, tol, false);
+                prop_assert_eq!(serde_json::to_vec(&pruned).unwrap(), serde_json::to_vec(&all).unwrap());
+            }
+        }
+    }
 }

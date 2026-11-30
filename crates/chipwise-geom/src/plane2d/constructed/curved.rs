@@ -9,22 +9,56 @@
 //! bidirectionally within the short edge length of AC. Empty convex enclosures
 //! of the cap and triangle ABC protect
 //! the embedding. Other curved edges are enclosed, never treated as chords.
-use super::{Component, Point2, Result, intersects, orient, position};
+use super::{
+    Component, Point2, Result, RingLinks, apply_links, component_links, intersects, orient,
+    position,
+};
+use crate::Aabb2;
+use std::collections::BTreeSet;
 
 fn polygon_contains(p: Point2, polygon: &[Point2]) -> bool {
     if polygon.len() < 3 {
         return false;
     }
-    let sides: Vec<_> = (0..polygon.len())
-        .map(|i| orient(polygon[i], polygon[(i + 1) % polygon.len()], p))
-        .collect();
-    sides.iter().any(|x| *x != 0.)
-        && (sides.iter().all(|x| *x >= 0.) || sides.iter().all(|x| *x <= 0.))
+    let mut positive = false;
+    let mut negative = false;
+    for i in 0..polygon.len() {
+        let side = orient(polygon[i], polygon[(i + 1) % polygon.len()], p);
+        if side.is_nan() {
+            return false;
+        }
+        positive |= side > 0.;
+        negative |= side < 0.;
+    }
+    positive != negative
 }
-fn enclosure(a: [f64; 3], b: [f64; 3]) -> Option<Vec<Point2>> {
+
+struct Enclosure {
+    points: [Point2; 4],
+    count: usize,
+    bounds: Aabb2,
+}
+
+impl Enclosure {
+    fn new<const N: usize>(points: [Point2; N]) -> Self {
+        let mut packed = [Point2::ZERO; 4];
+        packed[..N].copy_from_slice(&points);
+        Self {
+            points: packed,
+            count: N,
+            bounds: Aabb2::from_points(points),
+        }
+    }
+
+    fn points(&self) -> &[Point2] {
+        &self.points[..self.count]
+    }
+}
+
+fn enclosure(a: [f64; 3], b: [f64; 3]) -> Option<Enclosure> {
     let (p, q) = (position(a), position(b));
     if a[2] == 0. {
-        return Some(vec![p, q]);
+        return Some(Enclosure::new([p, q]));
     }
     let d = q - p;
     let length = d.length();
@@ -40,7 +74,7 @@ fn enclosure(a: [f64; 3], b: [f64; 3]) -> Option<Vec<Point2>> {
         // intersection farther outward to cover floating-point construction.
         let factor = bulge.signum() * (2. * (bulge / (1. - bulge * bulge)).abs() + guard / length);
         let t = mid - d.perp() * factor;
-        Some(vec![p, t, q])
+        Some(Enclosure::new([p, t, q]))
     } else {
         // A full-circle box also encloses semicircles and major arcs. It may
         // refuse a valid cleanup; no unsupported curved edge disappears.
@@ -50,79 +84,114 @@ fn enclosure(a: [f64; 3], b: [f64; 3]) -> Option<Vec<Point2>> {
         if !r.is_finite() || !center.is_finite() {
             return None;
         }
-        Some(vec![
+        Some(Enclosure::new([
             center + Point2::new(-r, -r),
             center + Point2::new(r, -r),
             center + Point2::new(r, r),
             center + Point2::new(-r, r),
-        ])
+        ]))
     }
 }
-fn empty_patch(
-    components: &[Component],
-    owner: (usize, usize),
-    skip: &[usize],
-    patch: &[Point2],
-    fixed: &[Point2],
-) -> bool {
-    for (ci, c) in components.iter().enumerate() {
-        for (bi, b) in std::iter::once(&c.outer).chain(&c.holes).enumerate() {
-            let same = (ci, bi) == owner;
-            for i in 0..b.vertices.len() {
-                if same && skip.contains(&i) {
-                    continue;
-                }
-                let a = b.vertices[i];
-                let z = b.vertices[(i + 1) % b.vertices.len()];
-                let Some(poly) = enclosure(a, z) else {
-                    return false;
-                };
-                if (0..2).any(|axis| {
-                    let bounds = |points: &[Point2]| {
-                        points
-                            .iter()
-                            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-                                (lo.min(p[axis]), hi.max(p[axis]))
-                            })
+struct Patches {
+    links: Vec<Vec<RingLinks>>,
+    enclosures: Vec<Vec<Vec<Option<Enclosure>>>>,
+}
+
+impl Patches {
+    fn new(components: &[Component]) -> Self {
+        let enclosures = components
+            .iter()
+            .map(|component| {
+                std::iter::once(&component.outer)
+                    .chain(&component.holes)
+                    .map(|ring| {
+                        let v = &ring.vertices;
+                        (0..v.len())
+                            .map(|i| enclosure(v[i], v[(i + 1) % v.len()]))
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            links: component_links(components),
+            enclosures,
+        }
+    }
+
+    fn is_empty(
+        &self,
+        components: &[Component],
+        owner: (usize, usize),
+        skip: &[usize],
+        patch: &[Point2],
+        fixed: &[Point2; 2],
+    ) -> bool {
+        let bounds = Aabb2::from_points(patch);
+        for (ci, c) in components.iter().enumerate() {
+            for (bi, b) in std::iter::once(&c.outer).chain(&c.holes).enumerate() {
+                let same = (ci, bi) == owner;
+                let slots = &self.links[ci][bi];
+                for i in slots.slots() {
+                    if same && skip.contains(&i) {
+                        continue;
+                    }
+                    let Some(poly) = &self.enclosures[ci][bi][i] else {
+                        return false;
                     };
-                    let (a, b) = bounds(patch);
-                    let (c, d) = bounds(&poly);
-                    b < c || d < a
-                }) {
-                    continue;
-                }
-                let actual = [position(a), position(z)];
-                let allowed: Vec<_> = fixed
-                    .iter()
-                    .copied()
-                    .filter(|p| same && actual.contains(p))
-                    .collect();
-                if poly
-                    .iter()
-                    .any(|p| !allowed.contains(p) && polygon_contains(*p, patch))
-                    || patch
+                    if !bounds.intersects(&poly.bounds) {
+                        continue;
+                    }
+                    let actual = [position(b.vertices[i]), position(b.vertices[slots.next(i)])];
+                    let mut allowed = [Point2::ZERO; 2];
+                    let mut count = 0;
+                    for &p in fixed {
+                        if same && actual.contains(&p) {
+                            allowed[count] = p;
+                            count += 1;
+                        }
+                    }
+                    let allowed = &allowed[..count];
+                    let points = poly.points();
+                    if points
                         .iter()
-                        .any(|p| !allowed.contains(p) && polygon_contains(*p, &poly))
-                {
-                    return false;
-                }
-                for j in 0..poly.len() {
-                    for k in 0..patch.len() {
-                        if intersects(
-                            poly[j],
-                            poly[(j + 1) % poly.len()],
-                            patch[k],
-                            patch[(k + 1) % patch.len()],
-                            &allowed,
-                        ) {
-                            return false;
+                        .any(|p| !allowed.contains(p) && polygon_contains(*p, patch))
+                        || patch
+                            .iter()
+                            .any(|p| !allowed.contains(p) && polygon_contains(*p, points))
+                    {
+                        return false;
+                    }
+                    for j in 0..points.len() {
+                        for k in 0..patch.len() {
+                            if intersects(
+                                points[j],
+                                points[(j + 1) % points.len()],
+                                patch[k],
+                                patch[(k + 1) % patch.len()],
+                                allowed,
+                            ) {
+                                return false;
+                            }
                         }
                     }
                 }
             }
         }
+        true
     }
-    true
+}
+
+fn short_pair(a: [f64; 3], b: [f64; 3], c: [f64; 3], threshold: f64) -> Option<(f64, bool)> {
+    let ab = (a[0] - b[0]).hypot(a[1] - b[1]);
+    let bc = (b[0] - c[0]).hypot(b[1] - c[1]);
+    if ab > 0. && ab < threshold && a[2].abs() <= 1. && b[2] == 0. {
+        Some((ab, true))
+    } else if bc > 0. && bc < threshold && b[2].abs() <= 1. && a[2] == 0. {
+        Some((bc, false))
+    } else {
+        None
+    }
 }
 
 pub(in crate::plane2d) fn normalize(
@@ -130,6 +199,28 @@ pub(in crate::plane2d) fn normalize(
     tolerance: f64,
 ) -> Result<(f64, usize)> {
     let threshold = 1e-6_f64.max(tolerance / 4.) * 1.001;
+    let mut candidates = BTreeSet::new();
+    for (ci, component) in components.iter().enumerate() {
+        for (bi, ring) in std::iter::once(&component.outer)
+            .chain(&component.holes)
+            .enumerate()
+        {
+            let v = &ring.vertices;
+            let n = v.len();
+            if n > 3 {
+                for i in 0..n {
+                    if short_pair(v[i], v[(i + 1) % n], v[(i + 2) % n], threshold).is_some() {
+                        candidates.insert((ci, bi, i));
+                    }
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Ok((0.0, 0));
+    }
+
+    let mut patches = Patches::new(components);
     let mut errors: Vec<Vec<Vec<f64>>> = components
         .iter()
         .map(|c| {
@@ -141,65 +232,56 @@ pub(in crate::plane2d) fn normalize(
         .collect();
     let (mut removed, mut error) = (0, 0f64);
     loop {
-        let mut candidate = None;
-        'search: for (ci, c) in components.iter().enumerate() {
-            for (bi, b) in std::iter::once(&c.outer).chain(&c.holes).enumerate() {
-                let n = b.vertices.len();
-                if n <= 3 {
-                    continue;
-                }
-                for i in 0..n {
-                    let next = (i + 1) % n;
-                    let (a, b, c) = (b.vertices[i], b.vertices[next], b.vertices[(i + 2) % n]);
-                    let ab = (a[0] - b[0]).hypot(a[1] - b[1]);
-                    let bc = (b[0] - c[0]).hypot(b[1] - c[1]);
-                    let (d, arc_a, arc_b, edge) =
-                        if ab > 0. && ab < threshold && a[2].abs() <= 1. && b[2] == 0. {
-                            (ab, a, b, i)
-                        } else if bc > 0. && bc < threshold && b[2].abs() <= 1. && a[2] == 0. {
-                            (bc, b, c, next)
-                        } else {
-                            continue;
-                        };
-                    let points = [position(a), position(b), position(c)];
-                    let scale = points
-                        .iter()
-                        .map(|p| p.abs().max_element())
-                        .fold(1., f64::max);
-                    let bound = errors[ci][bi][i].max(errors[ci][bi][next])
-                        + d
-                        + arc_a[2].abs() * d / 2.
-                        + 512. * f64::EPSILON * scale;
-                    if bound > tolerance {
-                        continue;
-                    }
-                    if orient(points[0], points[1], points[2]) == 0.
-                        && (points[1] - points[0]).dot(points[2] - points[1]) < 0.
-                    {
-                        continue;
-                    }
-                    if arc_a[2] != 0. {
-                        let Some(cap) = enclosure(arc_a, arc_b) else {
-                            continue;
-                        };
-                        let fixed = [position(arc_a), position(arc_b)];
-                        if !empty_patch(components, (ci, bi), &[edge], &cap, &fixed) {
-                            continue;
-                        }
-                    }
-                    if empty_patch(
-                        components,
-                        (ci, bi),
-                        &[i, next],
-                        &points,
-                        &[points[0], points[2]],
-                    ) {
-                        candidate = Some((ci, bi, i, next, bound));
-                        break 'search;
-                    }
+        // Only the two changed starts need their length tests refreshed.
+        // Revisit guard failures after each edit because a removed obstacle
+        // can make an unmodified candidate valid, including in another ring.
+        let candidate = candidates.iter().find_map(|&(ci, bi, i)| {
+            let ring = if bi == 0 {
+                &components[ci].outer
+            } else {
+                &components[ci].holes[bi - 1]
+            };
+            let slots = &patches.links[ci][bi];
+            if slots.len() <= 3 {
+                return None;
+            }
+            let next = slots.next(i);
+            let after = slots.next(next);
+            let (a, b, c) = (ring.vertices[i], ring.vertices[next], ring.vertices[after]);
+            let (d, first_short) = short_pair(a, b, c, threshold)?;
+            let (arc_a, arc_b, edge) = if first_short { (a, b, i) } else { (b, c, next) };
+            let points = [position(a), position(b), position(c)];
+            let scale = points
+                .iter()
+                .map(|p| p.abs().max_element())
+                .fold(1., f64::max);
+            let bound = errors[ci][bi][i].max(errors[ci][bi][next])
+                + d
+                + arc_a[2].abs() * d / 2.
+                + 512. * f64::EPSILON * scale;
+            if bound > tolerance
+                || orient(points[0], points[1], points[2]) == 0.
+                    && (points[1] - points[0]).dot(points[2] - points[1]) < 0.
+            {
+                return None;
+            }
+            if arc_a[2] != 0. {
+                let cap = patches.enclosures[ci][bi][edge].as_ref()?;
+                let fixed = [position(arc_a), position(arc_b)];
+                if !patches.is_empty(components, (ci, bi), &[edge], cap.points(), &fixed) {
+                    return None;
                 }
             }
-        }
+            patches
+                .is_empty(
+                    components,
+                    (ci, bi),
+                    &[i, next],
+                    &points,
+                    &[points[0], points[2]],
+                )
+                .then_some((ci, bi, i, next, bound))
+        });
         let Some((ci, bi, i, next, bound)) = candidate else {
             break;
         };
@@ -208,13 +290,26 @@ pub(in crate::plane2d) fn normalize(
         } else {
             &mut components[ci].holes[bi - 1]
         };
+        let slots = &mut patches.links[ci][bi];
         b.vertices[i][2] = 0.;
-        b.vertices.remove(next);
         errors[ci][bi][i] = bound;
-        errors[ci][bi].remove(next);
+        slots.remove(next);
+        patches.enclosures[ci][bi][i] = enclosure(b.vertices[i], b.vertices[slots.next(i)]);
+        candidates.remove(&(ci, bi, next));
+        for k in [slots.prev(i), i] {
+            let next = slots.next(k);
+            let after = slots.next(next);
+            let v = &b.vertices;
+            if short_pair(v[k], v[next], v[after], threshold).is_some() {
+                candidates.insert((ci, bi, k));
+            } else {
+                candidates.remove(&(ci, bi, k));
+            }
+        }
         error = error.max(bound);
         removed += 1;
     }
+    apply_links(components, &patches.links);
     Ok((error, removed))
 }
 

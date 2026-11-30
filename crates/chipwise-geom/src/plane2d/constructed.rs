@@ -12,10 +12,13 @@
 //! closed spur may also be removed when independently retained straight segments
 //! enclose its entire line/arc path within a reported displacement budget.
 use super::{Boundary, Component, Plane2dError, Result, contour::line_closest};
-use crate::Point2;
+use crate::{Aabb2, Point2};
 use robust::{Coord, orient2d};
+use std::collections::BTreeSet;
 mod curved;
+mod ring;
 pub(super) use curved::normalize as normalize_short_curves;
+pub(super) use ring::RingLinks;
 
 pub(super) fn position(vertex: [f64; 3]) -> Point2 {
     Point2::new(vertex[0], vertex[1])
@@ -62,22 +65,27 @@ fn in_triangle(p: Point2, t: [Point2; 3]) -> bool {
     ];
     s.iter().all(|x| *x >= 0.) || s.iter().all(|x| *x <= 0.)
 }
-fn empty_ear(components: &[Component], owner: (usize, usize, usize)) -> bool {
+fn empty_ear(
+    components: &[Component],
+    links: &[Vec<RingLinks>],
+    owner: (usize, usize, usize),
+) -> bool {
     let (ci, bi, i) = owner;
     let ring = if bi == 0 {
         &components[ci].outer
     } else {
         &components[ci].holes[bi - 1]
     };
-    let n = ring.vertices.len();
-    let point = |k: usize| position(ring.vertices[k % n]);
-    let t = [point(i), point(i + 1), point(i + 2)];
+    let next = links[ci][bi].next(i);
+    let after = links[ci][bi].next(next);
+    let t = [i, next, after].map(|slot| position(ring.vertices[slot]));
     if t[0] == t[1] {
         return true;
     }
     if orient(t[0], t[1], t[2]) == 0. && (t[1] - t[0]).dot(t[2] - t[1]) < 0. {
         return false;
     }
+    let bounds = Aabb2::from_points(t);
     for (c, component) in components.iter().enumerate() {
         for (b, boundary) in std::iter::once(&component.outer)
             .chain(&component.holes)
@@ -87,13 +95,16 @@ fn empty_ear(components: &[Component], owner: (usize, usize, usize)) -> bool {
             // Both A and C are stationary endpoints of the replacement chord.
             let fixed_points = [t[0], t[2]];
             let fixed: &[Point2] = if same { &fixed_points } else { &[] };
-            for j in 0..boundary.vertices.len() {
-                if same && (j == i || j == (i + 1) % n) {
+            let slots = &links[c][b];
+            for j in slots.slots() {
+                if same && (j == i || j == next) {
                     continue;
                 }
-                let p = boundary.vertices[j];
-                let q = boundary.vertices[(j + 1) % boundary.vertices.len()];
-                let (p, q) = (position(p), position(q));
+                let p = position(boundary.vertices[j]);
+                let q = position(boundary.vertices[slots.next(j)]);
+                if p.min(q).cmpgt(bounds.max).any() || p.max(q).cmplt(bounds.min).any() {
+                    continue;
+                }
                 if [p, q]
                     .iter()
                     .any(|p| !fixed.contains(p) && in_triangle(*p, t))
@@ -139,15 +150,21 @@ fn shadow_bound(
     while let Some((a, b, depth)) = stack.pop() {
         let p = (a + b) / 2.;
         let mut best = f64::INFINITY;
+        let mut cover_a = false;
+        let mut cover_b = false;
         for &(x, y) in retained {
-            let d = a
-                .distance(line_closest(a, x, y))
-                .max(b.distance(line_closest(b, x, y)));
-            best = best.min(d + reserve);
+            let da = a.distance(line_closest(a, x, y));
+            let db = b.distance(line_closest(b, x, y));
+            cover_a |= da + reserve <= budget;
+            cover_b |= db + reserve <= budget;
+            best = best.min(da.max(db) + reserve);
         }
         if best <= budget {
             bound = bound.max(best);
-        } else if depth == 20 {
+        } else if depth == 20 || !cover_a || !cover_b {
+            // A descendant interval incident to an uncovered endpoint must
+            // fail as well. Successful subdivisions and their bounds stay
+            // identical; this avoids searching doomed subintervals.
             return None;
         } else {
             stack.push((a, p, depth + 1));
@@ -157,17 +174,19 @@ fn shadow_bound(
     Some(bound)
 }
 
-fn shadowed_spur(boundary: &Boundary, budget: f64) -> Option<(usize, usize, f64)> {
-    let v = &boundary.vertices;
-    let n = v.len();
+fn shadowed_spur(
+    n: usize,
+    vertex: impl Fn(usize) -> [f64; 3],
+    budget: f64,
+) -> Option<(usize, usize, f64)> {
     if n < 4 || budget <= 0. {
         return None;
     }
     let key = |p: [f64; 3]| [p[0], p[1]].map(|x| if x == 0. { 0 } else { x.to_bits() });
     let mut positions = std::collections::BTreeMap::new();
     let mut candidates = vec![];
-    for (j, &p) in v.iter().enumerate() {
-        if let Some(i) = positions.insert(key(p), j) {
+    for j in 0..n {
+        if let Some(i) = positions.insert(key(vertex(j)), j) {
             let span = j - i;
             if span >= 2 && n - span >= 2 {
                 candidates.push((span, i));
@@ -179,9 +198,9 @@ fn shadowed_spur(boundary: &Boundary, budget: f64) -> Option<(usize, usize, f64)
     for (span, i) in candidates {
         let mut retained = vec![];
         for k in 0..n {
-            if (k + n - i) % n >= span && v[k][2] == 0. {
-                let a = v[k];
-                let b = v[(k + 1) % n];
+            let a = vertex(k);
+            if (k + n - i) % n >= span && a[2] == 0. {
+                let b = vertex((k + 1) % n);
                 retained.push((position(a), position(b)));
             }
         }
@@ -191,8 +210,8 @@ fn shadowed_spur(boundary: &Boundary, budget: f64) -> Option<(usize, usize, f64)
         let mut bound = 0f64;
         let mut shadowed = true;
         for k in 0..span {
-            let a = v[(i + k) % n];
-            let b = v[(i + k + 1) % n];
+            let a = vertex((i + k) % n);
+            let b = vertex((i + k + 1) % n);
             if let Some(d) = shadow_bound(a, b, &retained, budget) {
                 bound = bound.max(d);
             } else {
@@ -207,6 +226,126 @@ fn shadowed_spur(boundary: &Boundary, budget: f64) -> Option<(usize, usize, f64)
     None
 }
 
+fn remove_retraces(boundary: &mut Boundary) -> usize {
+    let vertices = &mut boundary.vertices;
+    let n = vertices.len();
+    if n <= 3 {
+        return 0;
+    }
+    let cancels =
+        |a: [f64; 3], b: [f64; 3], c: [f64; 3]| a[2] == 0. && b[2] == 0. && a[..2] == c[..2];
+    let mut candidates: BTreeSet<_> = (0..n)
+        .filter(|&i| cancels(vertices[i], vertices[(i + 1) % n], vertices[(i + 2) % n]))
+        .collect();
+    if candidates.is_empty() {
+        return 0;
+    }
+    let mut links = RingLinks::new(n);
+    while links.len() > 3 {
+        let Some(i) = candidates
+            .range(links.first()..)
+            .next()
+            .or_else(|| candidates.first())
+            .copied()
+        else {
+            break;
+        };
+        let b = links.next(i);
+        let c = links.next(b);
+        let prev = links.prev(i);
+        let before_prev = links.prev(prev);
+        vertices[i][2] = vertices[c][2];
+        // The old loop restarted from the retained start of the retrace.
+        links.rotate(i);
+        links.remove(b);
+        links.remove(c);
+        if links.len() <= 3 {
+            break;
+        }
+        candidates.remove(&b);
+        candidates.remove(&c);
+        for k in [before_prev, prev, i] {
+            let b = links.next(k);
+            let c = links.next(b);
+            if cancels(vertices[k], vertices[b], vertices[c]) {
+                candidates.insert(k);
+            } else {
+                candidates.remove(&k);
+            }
+        }
+    }
+    let removed = n - links.len();
+    *vertices = links.slots().map(|i| vertices[i]).collect();
+    removed
+}
+
+fn remove_duplicates(boundary: &mut Boundary) -> Result<usize> {
+    let vertices = &boundary.vertices;
+    let n = vertices.len();
+    let duplicate = |a: [f64; 3], b: [f64; 3]| a[2] == 0. && a[..2] == b[..2];
+    if !(0..n).any(|i| duplicate(vertices[i], vertices[(i + 1) % n])) {
+        return Ok(0);
+    }
+    let mut links = RingLinks::new(n);
+    let mut i = links.first();
+    loop {
+        let next = links.next(i);
+        let last = next == links.first();
+        if duplicate(vertices[i], vertices[next]) {
+            if links.len() <= 2 {
+                boundary.vertices = links.slots().map(|i| vertices[i]).collect();
+                return Err(Plane2dError::Topology(
+                    "removing a duplicate would collapse a generated boundary",
+                ));
+            }
+            // Remove A, retaining B's outgoing arc. The predecessor still
+            // ends at the exact same point. Zero displacement.
+            links.remove(i);
+        }
+        if last {
+            break;
+        }
+        i = next;
+    }
+    let removed = n - links.len();
+    boundary.vertices = links.slots().map(|i| vertices[i]).collect();
+    Ok(removed)
+}
+
+fn remove_shadowed_spurs(boundary: &mut Boundary, tolerance: f64, error: &mut f64) -> usize {
+    let vertices = &mut boundary.vertices;
+    let n = vertices.len();
+    let Some((mut start, mut span, mut displacement)) =
+        shadowed_spur(n, |i| vertices[i], (tolerance - *error) / 8.)
+    else {
+        return 0;
+    };
+    let mut links = RingLinks::new(n);
+    loop {
+        links.rotate(start);
+        let keep = links.slots().nth(span).unwrap_or(start);
+        vertices[start][2] = vertices[keep][2];
+        for _ in 0..span {
+            links.remove(links.next(start));
+        }
+        *error += displacement;
+        let order: Vec<_> = links.slots().collect();
+        let Some((i, count, d)) = shadowed_spur(
+            order.len(),
+            |i| vertices[order[i]],
+            (tolerance - *error) / 8.,
+        ) else {
+            break;
+        };
+        start = order[i];
+        span = count;
+        displacement = d;
+    }
+    let removed = n - links.len();
+    *vertices = links.slots().map(|i| vertices[i]).collect();
+    removed
+}
+
 pub(super) fn normalize(components: &mut [Component], tolerance: f64) -> Result<(f64, usize)> {
     // Generated kernels can leave exact A->B->A straight retraces. Their two
     // oriented segments cancel identically (zero winding everywhere off the
@@ -214,24 +353,9 @@ pub(super) fn normalize(components: &mut [Component], tolerance: f64) -> Result<
     // edge exactly. This is not a near-point/arc approximation or deletion of a
     // whole boundary. Authored geometry never enters this cleanup.
     let mut identity_removed = 0;
-    for c in components.iter_mut() {
-        for boundary in std::iter::once(&mut c.outer).chain(&mut c.holes) {
-            let mut i = 0;
-            while boundary.vertices.len() > 3 && i < boundary.vertices.len() {
-                let n = boundary.vertices.len();
-                let a = boundary.vertices[i];
-                let b = boundary.vertices[(i + 1) % n];
-                let c = boundary.vertices[(i + 2) % n];
-                if a[2] == 0. && b[2] == 0. && a[..2] == c[..2] {
-                    boundary.vertices.rotate_left(i);
-                    boundary.vertices[0][2] = c[2];
-                    boundary.vertices.drain(1..=2);
-                    identity_removed += 2;
-                    i = 0;
-                } else {
-                    i += 1;
-                }
-            }
+    for component in components.iter_mut() {
+        for boundary in std::iter::once(&mut component.outer).chain(&mut component.holes) {
+            identity_removed += remove_retraces(boundary);
         }
     }
     if components
@@ -242,46 +366,35 @@ pub(super) fn normalize(components: &mut [Component], tolerance: f64) -> Result<
         let (mut error, mut removed) = (0., identity_removed);
         for c in components {
             for boundary in std::iter::once(&mut c.outer).chain(&mut c.holes) {
-                let mut i = 0;
-                while i < boundary.vertices.len() {
-                    let n = boundary.vertices.len();
-                    let a = boundary.vertices[i];
-                    let b = boundary.vertices[(i + 1) % n];
-                    if a[2] == 0. && a[0] == b[0] && a[1] == b[1] {
-                        if n <= 2 {
-                            return Err(Plane2dError::Topology(
-                                "removing a duplicate would collapse a generated boundary",
-                            ));
-                        }
-                        // Remove A, retaining B's outgoing arc. The predecessor
-                        // still ends at the exact same point. Zero displacement.
-                        boundary.vertices.remove(i);
-                        removed += 1;
-                    } else {
-                        i += 1;
-                    }
-                }
-                loop {
-                    let budget = (tolerance - error) / 8.;
-                    let Some((i, span, displacement)) = shadowed_spur(boundary, budget) else {
-                        break;
-                    };
-                    boundary.vertices.rotate_left(i);
-                    boundary.vertices[0][2] = boundary.vertices[span][2];
-                    boundary.vertices.drain(1..=span);
-                    removed += span;
-                    error += displacement;
-                }
+                removed += remove_duplicates(boundary)?;
+                removed += remove_shadowed_spurs(boundary, tolerance, &mut error);
             }
         }
         return Ok((error, removed));
     }
     let threshold = 1e-6_f64.max(tolerance / 4.) * 1.001;
+    let short = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut candidates = BTreeSet::new();
+    for (ci, component) in components.iter().enumerate() {
+        for (bi, ring) in std::iter::once(&component.outer)
+            .chain(&component.holes)
+            .enumerate()
+        {
+            let v = &ring.vertices;
+            for i in 0..v.len() {
+                if short(v[i], v[(i + 1) % v.len()]) < threshold {
+                    candidates.insert((ci, bi, i));
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Ok((0.0, identity_removed));
+    }
     // Each current edge represents a contiguous original boundary chain.
     // Its entry bounds their bidirectional Hausdorff distance. Replacing
-    // AB+BC by AC adds at most |AB| to the MAX of those two chain bounds;
-    // independent edits elsewhere do not add to that displacement. Keep
-    // accumulating when a previously edited chain participates again.
+    // AB+BC by AC adds at most |AB| to the MAX of those two chain bounds.
+    // Stable slots keep the original first-candidate order across deletions.
     let mut chain_errors: Vec<Vec<Vec<f64>>> = components
         .iter()
         .map(|c| {
@@ -291,59 +404,73 @@ pub(super) fn normalize(components: &mut [Component], tolerance: f64) -> Result<
                 .collect()
         })
         .collect();
+    let mut links = component_links(components);
     let (mut error, mut removed) = (0f64, identity_removed);
-    loop {
-        let mut candidate = None;
-        'search: for (ci, c) in components.iter().enumerate() {
-            for (bi, b) in std::iter::once(&c.outer).chain(&c.holes).enumerate() {
-                for i in 0..b.vertices.len() {
-                    let a = b.vertices[i];
-                    let next = b.vertices[(i + 1) % b.vertices.len()];
-                    let d = (a[0] - next[0]).hypot(a[1] - next[1]);
-                    if d < threshold {
-                        candidate = Some((ci, bi, i, d));
-                        break 'search;
-                    }
-                }
+    let result = (|| {
+        while let Some((ci, bi, i)) = candidates.pop_first() {
+            let ring = if bi == 0 {
+                &components[ci].outer
+            } else {
+                &components[ci].holes[bi - 1]
+            };
+            let next = links[ci][bi].next(i);
+            let after = links[ci][bi].next(next);
+            let d = short(ring.vertices[i], ring.vertices[next]);
+            let local_error = chain_errors[ci][bi][i].max(chain_errors[ci][bi][next]) + d;
+            if links[ci][bi].len() <= 3 {
+                return Err(Plane2dError::Topology(
+                    "removing a short edge would collapse a generated boundary",
+                ));
+            }
+            if local_error > tolerance {
+                return Err(Plane2dError::Resolution(
+                    "generated short edge cannot be removed within the error budget",
+                ));
+            }
+            if !empty_ear(components, &links, (ci, bi, i)) {
+                return Err(Plane2dError::Topology(
+                    "generated short-edge collapse would cross a boundary or backtrack",
+                ));
+            }
+            let slots = &mut links[ci][bi];
+            chain_errors[ci][bi][i] = local_error;
+            slots.remove(next);
+            candidates.remove(&(ci, bi, next));
+            if short(ring.vertices[i], ring.vertices[after]) < threshold {
+                candidates.insert((ci, bi, i));
+            }
+            error = error.max(local_error);
+            removed += 1;
+        }
+        Ok((error, removed))
+    })();
+    apply_links(components, &links);
+    result
+}
+
+fn component_links(components: &[Component]) -> Vec<Vec<RingLinks>> {
+    components
+        .iter()
+        .map(|c| {
+            std::iter::once(&c.outer)
+                .chain(&c.holes)
+                .map(|ring| RingLinks::new(ring.vertices.len()))
+                .collect()
+        })
+        .collect()
+}
+
+fn apply_links(components: &mut [Component], links: &[Vec<RingLinks>]) {
+    for (component, rings) in components.iter_mut().zip(links) {
+        for (boundary, slots) in std::iter::once(&mut component.outer)
+            .chain(&mut component.holes)
+            .zip(rings)
+        {
+            if slots.len() != boundary.vertices.len() {
+                boundary.vertices = slots.slots().map(|slot| boundary.vertices[slot]).collect();
             }
         }
-        let Some((ci, bi, i, d)) = candidate else {
-            break;
-        };
-        let ring = if bi == 0 {
-            &components[ci].outer
-        } else {
-            &components[ci].holes[bi - 1]
-        };
-        let next = (i + 1) % ring.vertices.len();
-        let local_error = chain_errors[ci][bi][i].max(chain_errors[ci][bi][next]) + d;
-        if ring.vertices.len() <= 3 {
-            return Err(Plane2dError::Topology(
-                "removing a short edge would collapse a generated boundary",
-            ));
-        }
-        if local_error > tolerance {
-            return Err(Plane2dError::Resolution(
-                "generated short edge cannot be removed within the error budget",
-            ));
-        }
-        if !empty_ear(components, (ci, bi, i)) {
-            return Err(Plane2dError::Topology(
-                "generated short-edge collapse would cross a boundary or backtrack",
-            ));
-        }
-        let ring = if bi == 0 {
-            &mut components[ci].outer
-        } else {
-            &mut components[ci].holes[bi - 1]
-        };
-        chain_errors[ci][bi][i] = local_error;
-        chain_errors[ci][bi].remove(next);
-        ring.vertices.remove((i + 1) % ring.vertices.len());
-        error = error.max(local_error);
-        removed += 1;
     }
-    Ok((error, removed))
 }
 
 #[cfg(test)]
@@ -357,6 +484,65 @@ mod tests {
             holes: vec![],
         }
     }
+    #[test]
+    fn stable_slots_match_original_rotation_and_duplicate_removal() {
+        let mut state = 11u64;
+        let mut random = |limit| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 32) % limit) as f64
+        };
+        for n in 1..40 {
+            for _ in 0..40 {
+                let vertices: Vec<_> = (0..n)
+                    .map(|_| [random(4), random(3), random(3) * 0.5])
+                    .collect();
+                let mut expected = vertices.clone();
+                let mut i = 0;
+                while expected.len() > 3 && i < expected.len() {
+                    let (a, b, c) = (
+                        expected[i],
+                        expected[(i + 1) % expected.len()],
+                        expected[(i + 2) % expected.len()],
+                    );
+                    if a[2] == 0. && b[2] == 0. && a[..2] == c[..2] {
+                        expected.rotate_left(i);
+                        expected[0][2] = c[2];
+                        expected.drain(1..=2);
+                        i = 0;
+                    } else {
+                        i += 1;
+                    }
+                }
+                let mut actual = Boundary { vertices };
+                assert_eq!(remove_retraces(&mut actual), n - expected.len());
+                assert_eq!(actual.vertices, expected);
+
+                let len = expected.len();
+                let mut i = 0;
+                let mut collapsed = false;
+                while i < expected.len() {
+                    let (a, b) = (expected[i], expected[(i + 1) % expected.len()]);
+                    if a[2] == 0. && a[..2] == b[..2] {
+                        if expected.len() <= 2 {
+                            collapsed = true;
+                            break;
+                        }
+                        expected.remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
+                let result = remove_duplicates(&mut actual);
+                if collapsed {
+                    assert!(result.is_err());
+                } else {
+                    assert_eq!(result.unwrap(), len - expected.len());
+                }
+                assert_eq!(actual.vertices, expected);
+            }
+        }
+    }
+
     #[test]
     fn generated_ear_displacement_is_reported_and_input_is_not_a_cleanup_api() {
         let mut c = vec![component(&[

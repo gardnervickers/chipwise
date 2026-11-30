@@ -3,10 +3,12 @@
 // Ported construction guards and integer conversion from camlib src/planar.rs
 // at d05c0df. See LICENSE.camlib.md.
 
+use super::index::BoundsIndex;
 use super::{
     Approximation, Boundary, Component, Contour2, Plane2dError, Region2, Result, constructed,
 };
 use crate::{Aabb2, Point2};
+use cavalier_contours::core::math::{Vector2, is_left};
 use cavalier_contours::polyline::*;
 use clipper2_rust::{Paths64, Point64};
 
@@ -128,6 +130,14 @@ pub(super) fn group_loops(
             holes: Vec::new(),
         })
         .collect();
+    let parents: Vec<_> = if negatives.is_empty() {
+        Vec::new()
+    } else {
+        positives
+            .iter()
+            .map(|p| (p.area().abs(), LinearWinding::new(p)))
+            .collect()
+    };
     for hole in negatives {
         if hole.vertex_count() < 2 {
             return Err(Plane2dError::Kernel("collapsed hole"));
@@ -136,13 +146,62 @@ pub(super) fn group_loops(
         let parent = positives
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.winding_number(point) != 0)
-            .min_by(|(_, a), (_, b)| a.area().abs().total_cmp(&b.area().abs()))
+            .filter(|(i, p)| {
+                if let Some(winding) = &parents[*i].1 {
+                    winding.at(point) != 0
+                } else {
+                    p.winding_number(point) != 0
+                }
+            })
+            .min_by(|(a, _), (b, _)| parents[*a].0.total_cmp(&parents[*b].0))
             .map(|(i, _)| i)
             .ok_or(Plane2dError::Kernel("hole has no enclosing outer loop"))?;
         components[parent].holes.push(boundary(&hole));
     }
     Ok(components)
+}
+
+// Preserve Cavalier's own half-open line winding and its boundary tie
+// convention. Curved rings use its original arc predicate.
+struct LinearWinding {
+    edges: Vec<(Vector2<f64>, Vector2<f64>)>,
+    index: BoundsIndex,
+}
+
+impl LinearWinding {
+    fn new(polyline: &Polyline<f64>) -> Option<Self> {
+        if polyline.vertex_count() <= 8
+            || polyline
+                .iter_vertexes()
+                .any(|v| v.bulge != 0.0 || !v.x.is_finite() || !v.y.is_finite())
+        {
+            return None;
+        }
+        let edges: Vec<_> = polyline
+            .iter_segments()
+            .map(|(a, b)| (a.pos(), b.pos()))
+            .collect();
+        let index = BoundsIndex::new(
+            edges
+                .iter()
+                .map(|&(a, b)| Aabb2::from_points([Point2::new(a.x, a.y), Point2::new(b.x, b.y)])),
+        );
+        Some(Self { edges, index })
+    }
+
+    fn at(&self, point: Vector2<f64>) -> i32 {
+        let mut winding = 0;
+        self.index.visit_band(point.y, |i| {
+            let (a, b) = self.edges[i];
+            if a.y <= point.y && b.y > point.y && is_left(a, b, point) {
+                winding += 1;
+            } else if b.y <= point.y && a.y > point.y && !is_left(a, b, point) {
+                winding -= 1;
+            }
+            true
+        });
+        winding
+    }
 }
 
 pub(super) fn finish(
@@ -262,7 +321,42 @@ pub(super) fn integer_result(
 
 // The analytic backend uses assertions when an internal slice invariant fails.
 // Treat such a failure like a rejected construction so the caller can fall back.
+// This requires panic = "unwind". The workspace profiles currently use unwind;
+// a consumer built with panic = "abort" would terminate on a backend assertion.
 pub(super) fn analytic<T>(f: impl FnOnce() -> Result<T> + std::panic::UnwindSafe) -> Result<T> {
     std::panic::catch_unwind(f)
         .map_err(|_| Plane2dError::Kernel("analytic construction rejected a slice"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_kernel_winding_preserves_cavalier_boundary_ties() {
+        let mut polyline = Polyline::new_closed();
+        for i in 0..64 {
+            let angle = f64::from(i) * std::f64::consts::TAU / 64.0;
+            polyline.add(angle.cos(), angle.sin(), 0.0);
+        }
+        for _ in 0..2 {
+            let indexed = LinearWinding::new(&polyline).unwrap();
+            for (a, b) in polyline.iter_segments() {
+                let mid = (a.pos() + b.pos()).scale(0.5);
+                for point in [
+                    a.pos(),
+                    mid,
+                    Vector2::new(-2.0, mid.y),
+                    Vector2::new(0.0, mid.y),
+                ] {
+                    assert_eq!(
+                        indexed.at(point),
+                        polyline.winding_number(point),
+                        "{point:?}"
+                    );
+                }
+            }
+            polyline.invert_direction_mut();
+        }
+    }
 }
