@@ -8,8 +8,8 @@ use super::{
     extended,
     pose_query::{Contact, Query, query, validate_pose},
     scene::ClearanceScene,
-    support::{ContactError, ToolPose, invalid},
     solid::{Exclusion, prepare_assembly},
+    support::{ContactError, ToolPose, invalid},
 };
 
 /// Tip placement and query accuracy for accessibility.

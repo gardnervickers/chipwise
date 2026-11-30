@@ -5,4 +5,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod axis;
+pub mod chart;
 pub mod feeds;
+pub mod pattern;
+pub mod pipeline;

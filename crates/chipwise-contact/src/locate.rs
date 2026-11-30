@@ -765,3 +765,6 @@ fn interior_seam(
         && (triangle.max_z - tip_z - seam).abs() <= eps
         && triangle.min_radius() < radius - roundoff(radius)
 }
+
+// WP-11 reuses the directional feature equations without changing locate.
+pub(crate) use directional::PushNarrow;

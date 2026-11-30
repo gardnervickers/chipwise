@@ -7,11 +7,11 @@ use super::{
     extended,
     narrow::{self, OpenProbe, Precision, Witness},
     scene::{ClearanceScene, Obstacle, ObstacleKind},
-    support::{ContactError, ToolPose, invalid},
     solid::{
         Exclusion, Feature, MAX_COORDINATE, PlacedTool, Prepared, Solid, prepare_assembly,
         prepare_cutting,
     },
+    support::{ContactError, ToolPose, invalid},
 };
 
 /// Tool geometry with surfaces usable by the gouge query.
