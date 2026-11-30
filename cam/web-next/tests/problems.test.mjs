@@ -1,7 +1,57 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { acceptanceScope, blocksPosting, hasProblemMove, problemList } from '../ui.js';
+import { acceptanceScope, blocksPosting, hasProblemMove, problemList, simulationProblems } from '../ui.js';
+
+test('simulation findings keep anonymous and untimed locations and preserve acceptance', () => {
+  const s = {
+    simSetup:'setup-1', verified:true, step:'sim',
+    timeline:{problems:[
+      {kind:'gouge',t:4,title:'Timed anonymous gouge'},
+      {kind:'gouge',title:'Untimed anonymous gouge'},
+      {kind:'left',id:16,t:5,line:20,severity:'error'},
+      {kind:'left',id:17,title:'Untimed stock finding'},
+    ]},
+    verification:{problems:[
+      {kind:'left',id:16,accepted:true,severity:'error'},
+      {kind:'left',id:18,t:8,title:'Verification time'},
+      {kind:'holder',title:'Anonymous holder finding'},
+    ]},
+  };
+  const findings = simulationProblems(s);
+  assert.equal(findings.length,6);
+  assert.equal(new Set(findings.map(({id}) => String(id))).size,6);
+  assert.deepEqual(simulationProblems(s),findings);
+  assert.deepEqual(findings.filter(({anonymous}) => anonymous).map(({t}) => t),[4,undefined,undefined]);
+  assert.deepEqual(findings.filter(({t}) => Number.isFinite(t)).map(({t}) => t),[4,5,8]);
+  const accepted = findings.find(({id}) => id === 16);
+  assert.equal(accepted.line,20);
+  assert.equal(accepted.simOnly,false);
+  assert.equal(blocksPosting(accepted),false);
+  assert.match(problemList(s,'inspector',findings),/Accepted/);
+});
+
+test('simulation findings use posted setup coordinates and transform verification-only witnesses', () => {
+  const setup = 'bottom';
+  const state = {
+    step:'sim', simSetup:setup,
+    job:{setups:[
+      {id:'top',ops:[],frame:{originModel:[0,0,0],rotation:[[1,0,0],[0,1,0],[0,0,1]]}},
+      {id:setup,ops:[],frame:{originModel:[-10,0,0],rotation:[[1,0,0],[0,-1,0],[0,0,-1]]}},
+    ]},
+    timeline:{problems:[{id:1,setup,t:1,xyz:[11,-2,-3]}]},
+    verification:{problems:[
+      {id:1,setup,xyz:[1,2,3],accepted:true},
+      {id:2,setup,xyz:[4,5,6],bounds:{min:[2,4,6],max:[4,5,8]},regionSize:[2,1,2]},
+    ]},
+  };
+  const [posted,verification] = simulationProblems(state);
+  assert.deepEqual(posted.xyz,[11,-2,-3]);
+  assert.equal(posted.accepted,true);
+  assert.deepEqual(verification.xyz,[14,-5,-6]);
+  assert.deepEqual(verification.bounds,{min:[12,-5,-8],max:[14,-4,-6]});
+  assert.deepEqual(verification.regionSize,[2,1,2]);
+});
 
 test('matching findings share one summary and keep individually actionable locations', () => {
   const summary = {id:1, kind:'left', severity:'note', text:'Stock remains above the target', count:2, accepted:false};

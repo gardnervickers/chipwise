@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
-import { cutterProfile, Heightfield, positionAt, StockPlayback, stockResolutions } from './simulation.js';
+import { cutterProfile, jointsAt, poseAt, sweepAt, volumeBrickSize } from './simulation.js';
 
 const axes = {
   Iso: [1, -1.35, 1.05], Top: [0, 0, 1], Front: [0, -1, 0], Right: [1, 0, 0],
@@ -9,14 +9,11 @@ const colors = [0x5aa9ff, 0x4ade80, 0xffb020, 0xc792ff, 0x6dd9db];
 export const pathColor = (index) => '#' + colors[index % colors.length].toString(16).padStart(6, '0');
 const vector = (xyz) => new THREE.Vector3(...xyz);
 const zAxis = vector([0,0,1]);
-const tileSize = 12;
-const stockColor = 0x8995a5;
-const stockShades = [0.83, 0.67, 0.86, 0.73, 0.5, 1];
-const stockCorners = [
-  [0,4,7,3], [0,1,5,4], [1,2,6,5], [3,7,6,2], [0,3,2,1], [4,5,6,7],
-];
-const stockPoints = [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]];
-
+const fixedLayers = new Set(['Origin','Tool']);
+const colourModes = { Plain:0, Operation:1, Deviation:2 };
+const trailLength = 100;
+// Allow for the projected depth of a voxel on angled cut surfaces.
+const partDepthTolerance = 2.5;
 
 function clear(group) {
   const geometries = new Set();
@@ -30,11 +27,60 @@ function clear(group) {
   for (const material of materials) material.dispose();
 }
 
-function box(size, position, color, opacity = 1) {
-  const material = new THREE.MeshStandardMaterial({ color, transparent:opacity < 1, opacity, depthWrite:opacity === 1 });
-  const shape = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
-  shape.position.set(...position);
-  return shape;
+function offsetPartDepth(material, bias) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.partDepthBias = bias;
+    // The workbench camera is orthographic. Push only nominal part geometry
+    // back in depth, keeping its silhouette and every other layer in place.
+    shader.vertexShader = 'uniform float partDepthBias;\n' + shader.vertexShader.replace(
+      '#include <project_vertex>',
+      '#include <project_vertex>\n gl_Position.z -= projectionMatrix[2][2] * partDepthBias;',
+    );
+  };
+}
+
+function toolModel(tool) {
+  const { radius, corner } = cutterProfile(tool);
+  const length = tool.fluteLength;
+  const points = [new THREE.Vector2(0,0)];
+  if (corner) {
+    for (let i = 0; i <= 8; i++) {
+      const angle = i*Math.PI/16;
+      const rise = corner*(1-Math.cos(angle));
+      if (rise >= length) break;
+      points.push(new THREE.Vector2(radius-corner+corner*Math.sin(angle),rise));
+    }
+  } else {
+    const tipLength = tool.kind === 'drill' ? radius/Math.tan(59*Math.PI/180)
+      : tool.kind === 'chamfer' ? radius : 0;
+    points.push(new THREE.Vector2(radius,Math.min(length,tipLength)));
+  }
+  points.push(new THREE.Vector2(radius,length),new THREE.Vector2(0,length));
+  const cutter = new THREE.Mesh(
+    new THREE.LatheGeometry(points,24),new THREE.MeshStandardMaterial({color:0xc8d9eb,metalness:.24,roughness:.43}),
+  );
+  cutter.rotation.x = Math.PI/2;
+  const model = new THREE.Group();
+  model.add(cutter);
+  const cylinder = (diameter, bottom, height, color) => {
+    if (diameter <= 0 || height <= 0) return;
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(diameter/2,diameter/2,height,24),
+      new THREE.MeshStandardMaterial({color,metalness:.2,roughness:.5}),
+    );
+    mesh.position.z = bottom+height/2;
+    mesh.rotation.x = Math.PI/2;
+    model.add(mesh);
+  };
+  cylinder(tool.shankDiameter,length,tool.stickout-length,0xacbaca);
+  let bottom = tool.stickout;
+  for (const { diameter, length:height } of tool.holder) {
+    cylinder(diameter,bottom,height,0x78899c);
+    bottom += height;
+  }
+  model.userData.length = bottom;
+  model.userData.radius = Math.max(radius,tool.shankDiameter/2,...tool.holder.map(({diameter}) => diameter/2));
+  return model;
 }
 
 export class Viewport {
@@ -47,10 +93,13 @@ export class Viewport {
     const light = new THREE.DirectionalLight(0xffffff, 2.1);
     light.position.set(1, -3, 5);
     this.scene.add(light);
+    this.partFrame = new THREE.Group();
+    this.partFrame.matrixAutoUpdate = false;
+    this.scene.add(this.partFrame);
     this.layers = {};
-    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Deviation','Playback','Selection','Hover']) {
+    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Deviation','Volume','Selection','Hover']) {
       this.layers[name] = new THREE.Group();
-      this.scene.add(this.layers[name]);
+      (fixedLayers.has(name) ? this.scene : this.partFrame).add(this.layers[name]);
     }
     this.finding = new THREE.Mesh(
       new THREE.SphereGeometry(1,12,8),
@@ -58,7 +107,7 @@ export class Viewport {
     );
     this.finding.visible = false;
     this.finding.renderOrder = 10;
-    this.scene.add(this.finding);
+    this.partFrame.add(this.finding);
     this.camera = new THREE.OrthographicCamera();
     this.center = new THREE.Vector3();
     this.span = 180;
@@ -67,16 +116,23 @@ export class Viewport {
     this.marker = document.createElement('div');
     this.marker.className = 'draw-box';
     this.marker.hidden = true;
+    this.canRenderVolume = false;
+    this.volumeCache = new Map();
+    this.partDepthBias = {value:0};
+    this.volumeCacheController = new AbortController();
+    this.volumeUploads = new VolumeUploadQueue();
     try {
       this.renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
     } catch {
       host.innerHTML = '<p class="scene-status note warn">WebGL unavailable. Use the geometry checklist and job settings.</p>';
       return;
     }
+    this.canRenderVolume = this.supportsVolume();
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     host.append(this.renderer.domElement, this.marker);
     new ResizeObserver(() => this.render()).observe(host);
     const canvas = this.renderer.domElement;
+    canvas.addEventListener('webglcontextlost',() => this.disposeVolumeCache());
     canvas.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return;
       this.host.closest('main').focus();
@@ -123,19 +179,16 @@ export class Viewport {
   }
 
   reset() {
+    this.setSimulation(undefined);
+    this.disposeVolumeCache();
+    this.resetPartFrame();
     for (const group of Object.values(this.layers)) clear(group);
     this.bounds = undefined;
-    this.stock = undefined;
-    this.playback = undefined;
     this.pathMaterials = [];
-    this.atEnd = false;
     this.hoverKey = undefined;
     this.setPicking(null);
     this.fitted = false;
-    this.cutter = undefined;
     this.trail = undefined;
-    this.deviationRevision = undefined;
-    this.displayedHead = undefined;
     this.finding.visible = false;
     this.render();
   }
@@ -169,33 +222,36 @@ export class Viewport {
         new THREE.EdgesGeometry(object.geometry, 24), new THREE.LineBasicMaterial({ color:0x333e4b })
       ));
     });
-    group.add(scene);
     if (layer === 'Part') {
-      this.bounds = new THREE.Box3().setFromObject(group);
+      scene.traverse((object) => {
+        for (const material of [object.material].flat().filter(Boolean)) offsetPartDepth(material,this.partDepthBias);
+      });
+      this.bounds = new THREE.Box3().setFromObject(scene);
       this.partOutline = undefined;
       this.mappedFinding = undefined;
     }
-    if (layer === 'Stock') {
-      const bounds = new THREE.Box3().setFromObject(group);
-      if (!this.stock?.equals(bounds)) this.resetStock();
-      this.stock = bounds;
-    }
+    group.add(scene);
+    if (layer === 'Deviation') this.stockVisibility();
     this.render();
   }
 
   fit() {
     if (!this.bounds || this.bounds.isEmpty()) return;
     this.fitted = true;
+    this.regionZoom = false;
     this.cameraDirty = true;
-    this.bounds.getCenter(this.center);
+    this.bounds.getCenter(this.center).applyMatrix4(this.partFrame.matrix);
     this.span = this.bounds.getSize(new THREE.Vector3()).length() * 1.25;
+    this.fitRotaryTool();
     this.render();
   }
 
   zoomToRegion(center, size) {
-    this.center.set(...center);
+    this.center.set(...center).applyMatrix4(this.partFrame.matrix);
     const partSpan = this.bounds?.getSize(new THREE.Vector3()).length() || 20;
     this.span = Math.max(2,partSpan*.18,Math.hypot(...size)*3);
+    this.regionZoom = true;
+    this.toolFitSpan = 0;
     this.cameraDirty = true;
     if (this.finding.visible) this.finding.scale.setScalar(this.span*.007);
     this.render();
@@ -205,7 +261,33 @@ export class Viewport {
     this.cameraMode = name;
     this.cameraDirty = true;
     this.direction = vector(axes[name]).normalize();
+    this.fitRotaryTool();
     this.render();
+  }
+
+  fitRotaryTool() {
+    this.toolFitSpan = 0;
+    if (!this.simulationView || this.regionZoom ||
+        (!this.tcpPose && !this.simulationManifest?.kinematics.rotary.length)) return;
+    const model = this.toolModels?.[this.activeTool];
+    if (!model) return;
+    const { length, radius } = model.userData;
+    const up = this.cameraMode === 'Top' ? vector([0,1,0]) : zAxis;
+    const horizontal = new THREE.Vector3().crossVectors(up,this.direction).normalize();
+    const vertical = new THREE.Vector3().crossVectors(this.direction,horizontal);
+    const tip = this.layers.Tool.position.clone().sub(this.center);
+    const poseAxis = this.toolAxis;
+    const reach = (axis) => {
+      const projection = tip.dot(axis);
+      const direction = poseAxis.dot(axis);
+      const rim = radius*Math.sqrt(Math.max(0,1-direction*direction));
+      return Math.max(Math.abs(projection),Math.abs(projection+length*direction))+rim;
+    };
+    const aspect = this.host.clientWidth / (this.host.clientHeight || 1) || 1;
+    this.toolFitSpan = 2.25*Math.max(
+      reach(horizontal)/Math.max(1,aspect),
+      reach(vertical)/Math.max(1,1/aspect),
+    );
   }
 
   ray([x,y]) {
@@ -284,9 +366,11 @@ export class Viewport {
       this.render();
       return;
     }
+    this.layers.Part.updateWorldMatrix(true,true);
+    const local = this.partFrame.matrix.clone().invert();
     this.layers.Part.traverse((object) => {
       if (object.isLine && selectedEdges.has(object.userData.edgeId)) {
-        const geometry = object.geometry.clone().applyMatrix4(object.matrixWorld);
+        const geometry = object.geometry.clone().applyMatrix4(object.matrixWorld).applyMatrix4(local);
         const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color,depthTest:hover }));
         line.renderOrder = hover ? 2 : 1;
         layer.add(line);
@@ -309,7 +393,7 @@ export class Viewport {
       }
       if (!vertices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-      geometry.applyMatrix4(object.matrixWorld);
+      geometry.applyMatrix4(object.matrixWorld).applyMatrix4(local);
       layer.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
         color, opacity:hover ? 0.27 : 0.45, transparent:true, depthWrite:false, side:THREE.DoubleSide,
         polygonOffset:true, polygonOffsetFactor:hover ? -3 : -2, polygonOffsetUnits:-2,
@@ -318,15 +402,20 @@ export class Viewport {
     this.render();
   }
 
+  clearDisplayGeometry() {
+    for (const name of ['Part','Stock','Fixtures','Origin','Selection','Hover']) clear(this.layers[name]);
+    this.bounds = undefined;
+    this.partOutline = undefined;
+    this.hoverKey = undefined;
+    this.mappedFinding = undefined;
+    this.fitted = false;
+    this.showFinding();
+    this.toolpaths([]);
+  }
+
   toolpaths(paths) {
     clear(this.layers.Toolpaths);
     clear(this.layers.Rapids);
-    this.resetStock();
-    if (!paths.some(({moves}) => moves.length)) {
-      this.cutter = undefined;
-      clear(this.layers.Tool);
-      this.trail?.geometry.setDrawRange(0,0);
-    }
     this.pathMaterials = [];
     for (const [index, op] of paths.entries()) {
       for (const rapid of [false,true]) {
@@ -408,11 +497,13 @@ export class Viewport {
     const outline = new Path2D();
     const point = new THREE.Vector3();
     let hasEdges = false;
+    this.layers.Part.updateWorldMatrix(true,true);
+    const local = this.partFrame.matrix.clone().invert();
     this.layers.Part.traverse((edge) => {
       if (!edge.isLine) return;
       const position = edge.geometry.attributes.position;
       for (let i = 0; i < position.count; i++) {
-        point.fromBufferAttribute(position,i).applyMatrix4(edge.matrixWorld);
+        point.fromBufferAttribute(position,i).applyMatrix4(edge.matrixWorld).applyMatrix4(local);
         if (i === 0 || (edge.isLineSegments && i % 2 === 0)) outline.moveTo(point.x,point.y);
         else outline.lineTo(point.x,point.y);
       }
@@ -425,12 +516,12 @@ export class Viewport {
     return outline;
   }
 
-  visibility(layers, selected, { sim, simulation, colour, drawing, verifiedRevision }) {
+  visibility(layers, selected, { sim, simulation, colour, drawing }) {
     this.drawing = drawing;
     for (const [name, visible] of Object.entries(layers)) this.layers[name].visible = visible;
-    this.stockLayers = { sim, simulation, colour, verifiedRevision, part:layers.Part };
+    if (!sim) this.resetPartFrame();
+    this.stockLayers = { sim, simulation, colour, part:layers.Part };
     this.stockVisibility();
-    this.layers.Stock.visible = layers.Stock && !sim;
     this.layers.Tool.visible = sim && simulation.tool;
     this.layers.Trail.visible = sim && simulation.trail;
     this.layers.Selection.visible = !sim && layers.Part;
@@ -440,99 +531,191 @@ export class Viewport {
     this.render();
   }
 
-  canShowDeviation() {
-    const { sim, simulation, colour, verifiedRevision } = this.stockLayers;
-    return sim && simulation.stock && !simulation.finishDetail && colour === 'Deviation' &&
-      verifiedRevision != null && this.deviationRevision === verifiedRevision && this.layers.Deviation.children.length > 0;
-  }
-
   stockVisibility() {
     if (!this.stockLayers) return;
-    const { sim, simulation, part } = this.stockLayers;
-    const deviation = this.canShowDeviation() && this.atEnd;
-    this.layers.Part.visible = part && !deviation;
-    this.layers.Deviation.visible = Boolean(simulation.stock && deviation);
-    this.layers.Playback.visible = sim && simulation.stock && !deviation;
+    const { sim, simulation, colour, part } = this.stockLayers;
+    const stock = sim && simulation.stock;
+    const volume = stock && Boolean(this.volumeMesh);
+    const fallback = stock && !volume && this.layers.Deviation.children.length > 0;
+    this.layers.Part.visible = part && !(colour === 'Deviation' && fallback);
+    this.layers.Deviation.visible = fallback;
+    this.layers.Volume.visible = volume;
+    this.partDepthBias.value = volume ? this.volumeMesh.userData.voxelPitch * partDepthTolerance : 0;
+    if (volume) this.volumeMesh.material.uniforms.colourMode.value = colourModes[colour] ?? 0;
   }
 
-  move(timeline, head, xyz) {
-    const move = timeline.moves[head.index];
-    if (!move) return;
-    const profile = cutterProfile(move.tool);
-    const key = `${profile.radius}:${profile.corner}`;
-    if (this.cutter !== key) {
-      this.cutter = key;
-      clear(this.layers.Tool);
-      const { radius, corner } = profile;
-      const points = [new THREE.Vector2(0,0)];
-      for (let i = 0; i <= (corner ? 8 : 0); i++) {
-        const angle = i*Math.PI/16;
-        points.push(new THREE.Vector2(radius - corner + corner*Math.sin(angle), corner*(1-Math.cos(angle))));
-      }
-      points.push(new THREE.Vector2(radius,16), new THREE.Vector2(0,16));
-      const geometry = new THREE.LatheGeometry(points,20);
-      const cutter = new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({ color:0xc8d9eb }));
-      cutter.rotation.x = Math.PI/2;
-      this.layers.Tool.add(cutter, box([radius*2+8,radius*2+8,14],[0,0,23],0x78899c));
+  setSimulation(manifest, key) {
+    if (manifest && manifest === this.simulationManifest && key === this.simulationKey) return;
+    // The final-stock request can finish before the first manifest arrives.
+    if (!manifest || this.simulationManifest) clear(this.layers.Deviation);
+    this.simulationManifest = manifest;
+    this.simulationKey = key;
+    this.displayedHead = undefined;
+    this.activeTool = undefined;
+    this.layers.Tool.clear();
+    for (const model of this.toolModels ?? []) clear(model);
+    this.toolModels = manifest?.tools.map(toolModel) ?? [];
+    this.trail?.geometry.setDrawRange(0,0);
+    this.resetPartFrame();
+    this.detachVolume();
+    this.stockVisibility();
+    this.render();
+  }
+
+  detachVolume() {
+    if (this.volumeMesh) this.layers.Volume.remove(this.volumeMesh);
+    this.volumeMesh = undefined;
+    this.volumeResolution = undefined;
+  }
+
+  disposeVolumeCache() {
+    this.volumeCacheController.abort();
+    this.volumeCacheController = new AbortController();
+    this.detachVolume();
+    for (const resolutions of this.volumeCache.values()) {
+      for (const mesh of resolutions.values()) disposeVolumeMesh(mesh);
     }
-    this.layers.Tool.position.set(...xyz);
-    this.toolAxis ||= new THREE.Vector3();
-    this.layers.Tool.quaternion.setFromUnitVectors(zAxis,this.toolAxis.set(...move.toolAxis));
-    if (this.layers.Trail.visible) this.updateTrail(timeline.moves,head,xyz);
-    this.displayedHead = head;
-    this.atEnd = head.index === timeline.moves.length-1 && head.fraction === 1;
+    this.volumeCache.clear();
     this.stockVisibility();
   }
 
-  updateTrail(moves, { index, fraction }, xyz) {
+  supportsVolume(dims) {
+    return supportsVolume(this.renderer,dims);
+  }
+
+  useVolume(resolution) {
+    const mesh = this.volumeCache.get(this.simulationKey)?.get(resolution);
+    if (!mesh) return false;
+    if (mesh === this.volumeMesh) return true;
+    this.detachVolume();
+    this.volumeMesh = mesh;
+    this.volumeResolution = resolution;
+    mesh.material.uniforms.playhead.value = this.displayedHead?.time ?? 0;
+    this.layers.Volume.add(mesh);
+    this.stockVisibility();
+    this.render();
+    return true;
+  }
+
+  async uploadVolume(key, resolution, metadata, decoded, signal, ops = this.simulationManifest?.ops) {
+    if (!ops || !this.supportsVolume(metadata.dims)) return false;
+    if (this.volumeCache.get(key)?.has(resolution)) return true;
+    const cacheSignal = this.volumeCacheController.signal;
+    const uploadSignal = signal ? AbortSignal.any([signal,cacheSignal]) : cacheSignal;
+    const textures = await uploadVolumeTextures(this.renderer,this.volumeUploads,metadata.dims,decoded,uploadSignal);
+    try {
+      uploadSignal.throwIfAborted();
+      let resolutions = this.volumeCache.get(key);
+      if (!resolutions) this.volumeCache.set(key,resolutions = new Map());
+      if (resolutions.has(resolution)) disposeTextures(textures);
+      else resolutions.set(resolution,createVolumeMesh(metadata,textures,ops,colors));
+      return true;
+    } catch (error) {
+      disposeTextures(textures);
+      throw error;
+    }
+  }
+
+  resetPartFrame() {
+    if (!this.simulationView) return;
+    this.center.applyMatrix4(this.partFrame.matrix.clone().invert());
+    this.partFrame.matrix.identity();
+    this.partFrame.matrixWorldNeedsUpdate = true;
+    this.layers.Origin.matrixAutoUpdate = true;
+    this.cameraDirty = true;
+    this.toolFitSpan = 0;
+    this.tcpPose = false;
+    this.simulationView = undefined;
+  }
+
+  move(timeline, head, joints, view, fitTool = false) {
+    const pose = poseAt(timeline,joints,view,head.index);
+    const changeView = view !== this.simulationView;
+    if (changeView) this.center.applyMatrix4(this.partFrame.matrix.clone().invert());
+    this.partFrame.matrix.set(...pose.partMatrix);
+    this.partFrame.matrixWorldNeedsUpdate = true;
+    if (changeView) {
+      this.center.applyMatrix4(this.partFrame.matrix);
+      this.cameraDirty = true;
+      this.simulationView = view;
+    }
+    const origin = this.layers.Origin;
+    origin.matrixAutoUpdate = false;
+    origin.matrix.set(...pose.originMatrix);
+    origin.matrixWorldNeedsUpdate = true;
+    const tool = timeline.tool[head.index];
+    const changeTool = this.activeTool !== tool;
+    if (changeTool) {
+      this.activeTool = tool;
+      this.layers.Tool.clear();
+      const model = this.toolModels?.[tool];
+      if (model) this.layers.Tool.add(model);
+    }
+    this.layers.Tool.position.set(...pose.tip);
+    this.toolAxis ||= new THREE.Vector3();
+    this.layers.Tool.quaternion.setFromUnitVectors(zAxis,this.toolAxis.set(...pose.axis));
+    const wasTcp = this.tcpPose;
+    this.tcpPose = timeline.interp[head.index] === 1;
+    const inspectPose = fitTool && (this.tcpPose || wasTcp || timeline.rotary.some(({moves}) => moves === 'head'));
+    if (changeView || changeTool || inspectPose) {
+      const previous = this.toolFitSpan;
+      this.fitRotaryTool();
+      if (previous !== this.toolFitSpan) this.cameraDirty = true;
+    }
+    this.displayedHead = head;
+    if (this.volumeMesh) this.volumeMesh.material.uniforms.playhead.value = head.time;
+    if (this.layers.Trail.visible) this.updateTrail(timeline,head);
+    this.render();
+    return pose.tip;
+  }
+
+  updateTrail(timeline, { index, fraction }) {
     if (!this.trail) {
-      const trail = new THREE.BufferGeometry();
-      const positions = new THREE.BufferAttribute(new Float32Array(101*6),3).setUsage(THREE.DynamicDrawUsage);
-      trail.setAttribute('position',positions);
-      this.trail = new THREE.LineSegments(trail,new THREE.LineBasicMaterial({color:0x5aa9ff}));
+      const geometry = new THREE.BufferGeometry();
+      const positions = new THREE.BufferAttribute(new Float32Array(trailLength*6),3).setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute('position',positions);
+      this.trail = new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:0x5aa9ff}));
       this.trail.frustumCulled = false;
       this.layers.Trail.add(this.trail);
     }
-    // Walk back through the tessellated trail and stop at the displayed tool tip.
     const { geometry } = this.trail;
     const positions = geometry.attributes.position;
+    const sample = { index, fraction };
+    const joints = new Float64Array(timeline.joints.length);
+    const tip = (f) => {
+      sample.fraction = f;
+      return poseAt(timeline,jointsAt(timeline,sample,joints),'part',sample.index).tip;
+    };
     let count = 0;
-    for (let i = index; i >= 0 && count < 101; i--) {
-      const move = moves[i];
+    for (let i = index; i >= 0 && count < trailLength; i--) {
+      sample.index = i;
       const end = i === index ? fraction : 1;
-      const parts = move.segments ?? 1;
-      let b = i === index ? xyz : move.xyz;
-      for (let part = Math.ceil(end*parts)-1; part >= 0 && count < 101; part--) {
-        const a = positionAt(move,part/parts);
-        positions.array.set(a,6*count);
-        positions.array.set(b,6*count+3);
-        b = a;
+      const sweep = sweepAt(timeline,i);
+      const offset = i*timeline.joints.length;
+      let steps = Math.max(1,Math.ceil(Math.abs(sweep)*12/Math.PI));
+      // In TCP the trail is already in the part frame. Rotary motion only
+      // changes the tool axis there, so the tip needs arc tessellation alone.
+      if (timeline.interp[i] !== 1) {
+        for (const { index:axis } of timeline.rotary) {
+          const change = timeline.to[offset+axis] - timeline.from[offset+axis];
+          steps = Math.max(steps,Math.ceil(Math.abs(change)/15));
+        }
+      }
+      let next = tip(end);
+      for (let part = Math.ceil(end*steps)-1; part >= 0 && count < trailLength; part--) {
+        const point = tip(part/steps);
+        positions.array.set(point,6*count);
+        positions.array.set(next,6*count+3);
+        next = point;
         count++;
       }
     }
     if (count) {
+      positions.clearUpdateRanges();
       positions.addUpdateRange(0,count*6);
       positions.needsUpdate = true;
     }
     geometry.setDrawRange(0,count*2);
-  }
-
-  resetStock() {
-    this.playback = undefined;
-    this.atEnd = false;
-    this.displayedHead = undefined;
-    clear(this.layers.Playback);
-  }
-
-  advanceStock(timeline, target, seeking = false) {
-    if (!this.stock || this.stock.isEmpty() || !timeline.moves.length) return target;
-    if (this.canShowDeviation() && target.index === timeline.moves.length-1 && target.fraction === 1) return target;
-    if (!this.playback) {
-      const resolution = this.stockLayers.simulation.finishDetail ? stockResolutions.finish : stockResolutions.playback;
-      const field = new Heightfield(this.stock.min.toArray(),this.stock.max.toArray(),resolution);
-      this.playback = new StockMesh(field,timeline.moves,this.layers.Playback);
-    }
-    return this.playback.stock.advance(target,seeking ? 1024 : 256,performance.now()+(seeking ? 8 : 3));
   }
 
   render() {
@@ -549,24 +732,25 @@ export class Viewport {
     if (!this.renderer) return;
     const { clientWidth:width, clientHeight:height } = this.host;
     if (!width || !height) return;
-    if (this.playback && this.layers.Playback.visible) this.playback.upload(this.stockLayers.colour);
     const resized = this.width !== width || this.height !== height;
     if (resized) {
       this.renderer.setSize(width,height,false);
       this.width = width;
       this.height = height;
+      this.fitRotaryTool();
     }
     if (resized || this.cameraDirty) {
       this.cameraDirty = false;
-      const fitted = this.span * Math.max(1, height/width) / 2;
+      const span = Math.max(this.span,this.toolFitSpan || 0);
+      const fitted = span * Math.max(1, height/width) / 2;
       this.camera.left = -fitted*width/height;
       this.camera.right = fitted*width/height;
       this.camera.top = fitted;
       this.camera.bottom = -fitted;
       this.camera.near = .01;
-      this.camera.far = this.span*8;
+      this.camera.far = span*8;
       this.camera.up.set(0, this.cameraMode === 'Top' ? 1 : 0, this.cameraMode === 'Top' ? 0 : 1);
-      this.camera.position.copy(this.center).addScaledVector(this.direction, this.span*3);
+      this.camera.position.copy(this.center).addScaledVector(this.direction, span*3);
       this.camera.lookAt(this.center);
       this.camera.updateProjectionMatrix();
     }
@@ -574,110 +758,391 @@ export class Viewport {
   }
 }
 
+// Limit WebGL transfer work even when both stock resolutions are loading.
+const volumeUploadBytes = 2 * 1024 * 1024;
 
-// Tile buffers are allocated once. Only exposed faces are drawn, so adjacent
-// columns with equal heights never send buried walls through the GPU.
-class StockMesh {
-  constructor(field, moves, group) {
-    this.stock = new StockPlayback(field,moves);
-    this.tiles = [];
-    this.tileColumns = Math.ceil(field.columns/tileSize);
-    const material = new THREE.MeshBasicMaterial({vertexColors:true});
-    for (let y = 0; y < field.rows; y += tileSize) {
-      for (let x = 0; x < field.columns; x += tileSize) {
-        const x1 = Math.min(x+tileSize,field.columns);
-        const y1 = Math.min(y+tileSize,field.rows);
-        const maxFaces = (x1-x)*(y1-y)*10;
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(maxFaces*12),3).setUsage(THREE.DynamicDrawUsage));
-        geometry.setAttribute('color',new THREE.BufferAttribute(new Uint8Array(maxFaces*12),3,true).setUsage(THREE.DynamicDrawUsage));
-        const indices = new Uint16Array(maxFaces*6);
-        for (let i = 0; i < maxFaces; i++) indices.set([0,1,2,0,2,3].map((index) => index+i*4),i*6);
-        geometry.setIndex(new THREE.BufferAttribute(indices,1));
-        const mesh = new THREE.Mesh(geometry,material);
-        mesh.frustumCulled = false;
-        group.add(mesh);
-        this.tiles.push({x,y,x1,y1,geometry});
-      }
-    }
+class VolumeUploadQueue {
+  pending = [];
+  frame = 0;
+
+  run(action, signal) {
+    signal.throwIfAborted();
+    return new Promise((resolve,reject) => {
+      const task = () => {
+        signal.removeEventListener('abort',abort);
+        try { resolve(action()); }
+        catch (error) { reject(error); }
+      };
+      const abort = () => {
+        this.pending.splice(this.pending.indexOf(task),1);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort',abort,{once:true});
+      this.pending.push(task);
+      this.schedule();
+    });
   }
 
-  upload(colour) {
-    const { columns, rows, dirty } = this.stock.field;
-    if (!dirty.size && colour === this.colour) return;
-    const affected = new Set();
-    const tile = (x,y) => Math.floor(y/tileSize)*this.tileColumns + Math.floor(x/tileSize);
-    if (colour !== this.colour) {
-      this.colour = colour;
-      for (const buffer of this.tiles) affected.add(buffer);
-    } else {
-      for (const cell of dirty) {
-        const x = cell%columns, y = Math.floor(cell/columns);
-        affected.add(this.tiles[tile(x,y)]);
-        if (x > 0 && x%tileSize === 0) affected.add(this.tiles[tile(x-1,y)]);
-        if (x+1 < columns && (x+1)%tileSize === 0) affected.add(this.tiles[tile(x+1,y)]);
-        if (y > 0 && y%tileSize === 0) affected.add(this.tiles[tile(x,y-1)]);
-        if (y+1 < rows && (y+1)%tileSize === 0) affected.add(this.tiles[tile(x,y+1)]);
-      }
-    }
-    for (const buffer of affected) this.update(buffer);
-    dirty.clear();
-  }
-
-  update({x,y,x1,y1,geometry}) {
-    const { min, dx, dy, heights, underside, operations, columns, rows } = this.stock.field;
-    const { position, color } = geometry.attributes;
-    const ink = new THREE.Color();
-    const useOperation = this.colour === 'Operation';
-    let vertices = 0;
-    const face = (side, x0, y0, xEnd, yEnd, low, high) => {
-      const shade = stockShades[side];
-      for (const point of stockCorners[side]) {
-        const [u,v,w] = stockPoints[point];
-        position.setXYZ(vertices,u ? xEnd : x0,v ? yEnd : y0,w ? high : low);
-        color.setXYZ(vertices,ink.r*shade,ink.g*shade,ink.b*shade);
-        vertices++;
-      }
-    };
-    for (let row = y; row < y1; row++) {
-      const y0 = min[1]+dy*row, yEnd = y0+dy;
-      for (let col = x; col < x1; col++) {
-        const i = row*columns+col;
-        const low = -underside[i], high = heights[i];
-        if (low >= high) continue;
-        const x0 = min[0]+dx*col, xEnd = x0+dx;
-        const op = operations[i];
-        ink.set(useOperation && op >= 0 ? colors[op%colors.length] : stockColor);
-        // Merge horizontal runs within a tile so flat stock stays inexpensive to draw.
-        for (const side of [4,5]) {
-          const surface = side === 4 ? underside : heights;
-          const same = (j) => heights[j] > -underside[j] && surface[j] === surface[i] &&
-            (!useOperation || operations[j] === op);
-          if (col === x || !same(i-1)) {
-            let end = col+1;
-            while (end < x1 && same(row*columns+end)) end++;
-            face(side,x0,y0,min[0]+dx*end,yEnd,low,high);
-          }
-        }
-        const neighbours = [col > 0 ? i-1 : -1, row > 0 ? i-columns : -1,
-          col+1 < columns ? i+1 : -1, row+1 < rows ? i+columns : -1];
-        for (const [side, next] of neighbours.entries()) {
-          const nextLow = -underside[next], nextHigh = heights[next];
-          if (next < 0 || nextLow >= nextHigh) {
-            face(side,x0,y0,xEnd,yEnd,low,high);
-          } else {
-            if (low < nextLow) face(side,x0,y0,xEnd,yEnd,low,Math.min(high,nextLow));
-            if (high > nextHigh) face(side,x0,y0,xEnd,yEnd,Math.max(low,nextHigh),high);
-          }
-        }
-      }
-    }
-    if (vertices) {
-      for (const attribute of [position,color]) {
-        attribute.addUpdateRange(0,vertices*3);
-        attribute.needsUpdate = true;
-      }
-    }
-    geometry.setDrawRange(0,vertices/4*6);
+  schedule() {
+    if (this.frame || !this.pending.length) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      this.pending.shift()?.();
+      this.schedule();
+    });
   }
 }
+
+export function supportsVolume(renderer, dims = []) {
+  const gl = renderer?.getContext();
+  if (!renderer?.capabilities.isWebGL2 || gl.isContextLost()) return false;
+  const limit = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+  return dims.length <= 3 && dims.every((size) => size <= limit);
+}
+
+function allocateVolumeTexture(renderer, dims, internalFormat) {
+  const gl = renderer.getContext();
+  const texture = new THREE.Data3DTexture(null,...dims);
+  const handle = gl.createTexture();
+  if (!handle) throw new Error('Could not allocate a stock texture');
+
+  // Three r160's stock Data3DTexture upload always submits the full image.
+  // Supply its sampler binding while keeping allocation and uploads explicit.
+  renderer.properties.get(texture).__webglTexture = handle;
+  const dispose = () => {
+    texture.removeEventListener('dispose',dispose);
+    renderer.properties.remove(texture);
+    gl.deleteTexture(handle);
+  };
+  texture.addEventListener('dispose',dispose);
+  try {
+    renderer.state.bindTexture(gl.TEXTURE_3D,handle,gl.TEXTURE0);
+    gl.texStorage3D(gl.TEXTURE_3D,1,internalFormat,...dims);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_WRAP_R,gl.CLAMP_TO_EDGE);
+    return texture;
+  } catch (error) {
+    texture.dispose();
+    throw error;
+  } finally {
+    renderer.state.unbindTexture();
+  }
+}
+
+function disposeTextures(textures) {
+  for (const texture of Object.values(textures)) texture.dispose();
+}
+
+async function uploadVolumeTextures(renderer, queue, dims, decoded, signal) {
+  const gl = renderer.getContext();
+  // Integer planes preserve the posted time codes, including permanent stock,
+  // and make class and operation lookups exact.
+  const planes = [
+    ['removal',dims,gl.R16UI,gl.RED_INTEGER,gl.UNSIGNED_SHORT,1],
+    ['operation',dims,gl.R8UI,gl.RED_INTEGER,gl.UNSIGNED_BYTE,1],
+    ['classification',dims,gl.R8UI,gl.RED_INTEGER,gl.UNSIGNED_BYTE,1],
+    ['bricks',decoded.brickDims,gl.RG16UI,gl.RG_INTEGER,gl.UNSIGNED_SHORT,2],
+  ];
+  const textures = {};
+  try {
+    for (const [name,shape,internalFormat,format,type,channels] of planes) {
+      const [width,height,depth] = shape;
+      const data = decoded[name];
+      const slice = width * height * channels;
+      const slab = Math.max(1,Math.floor(volumeUploadBytes / (slice * data.BYTES_PER_ELEMENT)));
+      const texture = await queue.run(() => allocateVolumeTexture(renderer,shape,internalFormat),signal);
+      textures[name] = texture;
+      const handle = renderer.properties.get(texture).__webglTexture;
+      for (let z = 0; z < depth; z += slab) {
+        const count = Math.min(slab,depth-z);
+        const pixels = data.subarray(z*slice,(z+count)*slice);
+        await queue.run(() => {
+          renderer.state.bindTexture(gl.TEXTURE_3D,handle,gl.TEXTURE0);
+          try {
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+            gl.texSubImage3D(gl.TEXTURE_3D,0,0,0,z,width,height,count,format,type,pixels);
+          } finally {
+            renderer.state.unbindTexture();
+          }
+        },signal);
+      }
+    }
+    if (gl.getError() !== gl.NO_ERROR) throw new Error('The GPU could not upload the stock volume');
+    return textures;
+  } catch (error) {
+    disposeTextures(textures);
+    throw error;
+  }
+}
+
+function createVolumeMesh({ dims, min, max, timeScale }, { removal, operation, classification, bricks }, ops, palette) {
+  const stock = new THREE.Color(0x8995a5);
+  const colours = new Uint8Array(256*4);
+  for (let i = 0; i < Math.min(ops.length,255); i++) {
+    const color = new THREE.Color(palette[ops[i].colorIndex % palette.length] ?? stock);
+    colours.set([Math.round(255*color.r),Math.round(255*color.g),Math.round(255*color.b),255],4*i);
+  }
+  const opPalette = new THREE.DataTexture(colours,256,1);
+  opPalette.needsUpdate = true;
+
+  const extent = new THREE.Vector3(...max).sub(new THREE.Vector3(...min));
+  const pitch = extent.clone().divide(new THREE.Vector3(...dims));
+  const material = new THREE.ShaderMaterial({
+    name:'Simulation volume',
+    glslVersion:THREE.GLSL3,
+    side:THREE.BackSide,
+    depthWrite:true,
+    uniforms:{
+      removal:{value:removal},
+      operation:{value:operation},
+      classification:{value:classification},
+      bricks:{value:bricks},
+      opPalette:{value:opPalette},
+      stockColor:{value:stock},
+      deviationColors:{value:[stock,0x599fff,0x4be37d,0xff6565,0xebac51].map((color) => new THREE.Color(color))},
+      dims:{value:new THREE.Vector3(...dims)},
+      boundsMin:{value:new THREE.Vector3(...min)},
+      pitch:{value:pitch},
+      timeScale:{value:timeScale},
+      playhead:{value:0},
+      colourMode:{value:0},
+      eyeVoxel:{value:new THREE.Vector3()},
+      directionVoxel:{value:new THREE.Vector3()},
+      clipFromLocal:{value:new THREE.Matrix4()},
+      normalFromLocal:{value:new THREE.Matrix3()},
+    },
+    vertexShader:volumeVertexShader,
+    fragmentShader:volumeFragmentShader,
+  });
+  const geometry = new THREE.BoxGeometry(...extent.toArray());
+  geometry.translate(min[0]+extent.x/2,min[1]+extent.y/2,min[2]+extent.z/2);
+  const mesh = new THREE.Mesh(geometry,material);
+  mesh.userData.voxelPitch = Math.max(pitch.x,pitch.y,pitch.z);
+  const localFromWorld = new THREE.Matrix4();
+  mesh.onBeforeRender = (_renderer,_scene,camera) => {
+    const u = material.uniforms;
+    localFromWorld.copy(mesh.matrixWorld).invert();
+    u.eyeVoxel.value.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(localFromWorld).sub(u.boundsMin.value).divide(pitch);
+    u.directionVoxel.value.set(0,0,-1).transformDirection(camera.matrixWorld)
+      .transformDirection(localFromWorld).divide(pitch).normalize();
+    u.clipFromLocal.value.multiplyMatrices(camera.matrixWorldInverse,mesh.matrixWorld).premultiply(camera.projectionMatrix);
+    u.normalFromLocal.value.getNormalMatrix(mesh.matrixWorld);
+  };
+  return mesh;
+}
+
+export function disposeVolumeMesh(mesh) {
+  const { material, geometry } = mesh;
+  for (const plane of ['removal','operation','classification','bricks','opPalette']) material.uniforms[plane].value.dispose();
+  geometry.dispose();
+  material.dispose();
+}
+
+const volumeVertexShader = `
+  uniform vec3 boundsMin;
+  uniform vec3 pitch;
+  out vec3 boxVoxel;
+
+  void main() {
+    boxVoxel = (position - boundsMin) / pitch;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const volumeFragmentShader = `
+  precision highp usampler3D;
+  uniform usampler3D removal;
+  uniform usampler3D operation;
+  uniform usampler3D classification;
+  uniform usampler3D bricks;
+  uniform sampler2D opPalette;
+  uniform vec3 stockColor;
+  uniform vec3 deviationColors[5];
+  uniform vec3 dims;
+  uniform vec3 boundsMin;
+  uniform vec3 pitch;
+  uniform float timeScale;
+  uniform float playhead;
+  uniform int colourMode;
+  uniform vec3 eyeVoxel;
+  uniform vec3 directionVoxel;
+  uniform mat4 clipFromLocal;
+  uniform mat3 normalFromLocal;
+  in vec3 boxVoxel;
+  out vec4 fragColor;
+
+  bool inGrid(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, ivec3(dims)));
+  }
+
+  bool hasStock(uint code) {
+    return code == 65535u || (code != 0u && playhead < float(code) * timeScale);
+  }
+
+  float activeCell(ivec3 cell) {
+    if (!inGrid(cell)) return 0.0;
+    uint code = texelFetch(removal, cell, 0).r;
+    if (hasStock(code)) return 1.0;
+    // In deviation mode, expose reached gouges and collisions as diagnostics
+    // in the cavity, with the stock predicate unchanged.
+    if (colourMode == 2 && code != 0u && texelFetch(classification, cell, 0).r >= 3u) return 1.0;
+    return 0.0;
+  }
+
+  struct Cube {
+    vec4 bottom;
+    vec4 top;
+  };
+
+  Cube corners(ivec3 cell) {
+    return Cube(
+      vec4(activeCell(cell), activeCell(cell + ivec3(1,0,0)),
+           activeCell(cell + ivec3(0,1,0)), activeCell(cell + ivec3(1,1,0))),
+      vec4(activeCell(cell + ivec3(0,0,1)), activeCell(cell + ivec3(1,0,1)),
+           activeCell(cell + ivec3(0,1,1)), activeCell(cell + ivec3(1,1,1))));
+  }
+
+  float trilinear(Cube cube, vec3 f) {
+    vec4 plane = mix(cube.bottom, cube.top, f.z);
+    vec2 row = mix(plane.xy, plane.zw, f.y);
+    return mix(row.x, row.y, f.x);
+  }
+
+  float field(vec3 point) {
+    // Voxel centres sit half a voxel in from the volume bounds.
+    point -= 0.5;
+    return trilinear(corners(ivec3(floor(point))), fract(point));
+  }
+
+  float emptyBrickExit(vec3 point, vec3 direction, vec3 inverseSpeed) {
+    const float brickSize = ${volumeBrickSize.toFixed(1)};
+    vec3 brick = floor((point - 0.5) / brickSize);
+    vec3 firstCenter = brick * brickSize + 0.5;
+    vec3 lastCenter = firstCenter + (brickSize - 1.0);
+    // A brick bound applies only where all eight interpolation samples are in it.
+    if (any(lessThan(brick, vec3(0.0))) || any(greaterThanEqual(brick, ceil(dims / brickSize))) ||
+        any(greaterThan(point, lastCenter))) return 0.0;
+    uvec2 bounds = texelFetch(bricks, ivec3(brick), 0).rg;
+    if (hasStock(bounds.r) || (colourMode == 2 && bounds.g != 0u)) return 0.0;
+    vec3 remaining = mix(lastCenter - point, point - firstCenter, lessThan(direction, vec3(0.0)));
+    vec3 distance = mix(vec3(1e12), remaining * inverseSpeed, greaterThan(abs(direction), vec3(1e-8)));
+    return max(0.0, min(distance.x, min(distance.y, distance.z)));
+  }
+
+  vec3 gradient(Cube cube, vec3 f) {
+    vec4 plane = mix(cube.bottom, cube.top, f.z);
+    vec2 row = mix(plane.xy, plane.zw, f.y);
+    vec4 dz = cube.top - cube.bottom;
+    vec2 dzRow = mix(dz.xy, dz.zw, f.y);
+    return vec3(row.y - row.x,
+                mix(plane.z - plane.x, plane.w - plane.y, f.x),
+                mix(dzRow.x, dzRow.y, f.x));
+  }
+
+  vec3 smoothGradient(ivec3 cell, vec3 f) {
+    // Use a wider stencil for shading so curved surfaces do not show the
+    // change in slope at each voxel boundary. The hit itself stays sub-voxel.
+    ivec3 dx = ivec3(2,0,0);
+    ivec3 dy = ivec3(0,2,0);
+    ivec3 dz = ivec3(0,0,2);
+    vec3 result = vec3(trilinear(corners(cell + dx), f) - trilinear(corners(cell - dx), f),
+                       trilinear(corners(cell + dy), f) - trilinear(corners(cell - dy), f),
+                       trilinear(corners(cell + dz), f) - trilinear(corners(cell - dz), f));
+    // Thin features can be narrower than the stencil.
+    return dot(result, result) > 1e-7 ? result : gradient(corners(cell), f);
+  }
+
+  vec3 colourAt(ivec3 cell, vec3 f) {
+    if (colourMode == 0) return stockColor;
+    float bestWeight = -1.0;
+    uint label = 0u;
+    for (int n = 0; n < 8; n++) {
+      ivec3 offset = ivec3(n & 1, (n >> 1) & 1, (n >> 2) & 1);
+      ivec3 neighbor = cell + offset;
+      if (!inGrid(neighbor)) continue;
+      uint code = texelFetch(removal, neighbor, 0).r;
+      if (code == 0u) continue;
+      bool stock = hasStock(code);
+      if (colourMode == 1 && stock) continue;
+      vec3 weight = mix(1.0 - f, f, bvec3(offset));
+      float w = weight.x * weight.y * weight.z;
+      if (colourMode == 1) {
+        // Keep cell order for near ties, below the resolution of the hit
+        // refinement. Removal time only determines whether a cut has reached
+        // this voxel. Weight determines which cut owns the visible surface.
+        if (w <= 0.0 || w <= bestWeight + 1.0 / 64.0) continue;
+        uint op = texelFetch(operation, neighbor, 0).r;
+        if (op < 255u) {
+          bestWeight = w;
+          label = op;
+        }
+      } else {
+        uint cls = texelFetch(classification, neighbor, 0).r;
+        if (!stock && cls < 3u) continue;
+        if (w > bestWeight) {
+          bestWeight = w;
+          label = stock && cls >= 3u ? 0u : min(cls, 4u);
+        }
+      }
+    }
+    if (colourMode == 2) return deviationColors[int(label)];
+    return bestWeight > 0.0 ? texelFetch(opPalette, ivec2(int(label),0), 0).rgb : stockColor;
+  }
+
+  void main() {
+    // Rasterize the exit faces of the proxy box. Work backwards from each
+    // exit to get the entry interval for orthographic as well as perspective rays.
+    vec3 exit = clamp(boxVoxel, vec3(0.0), dims);
+    vec3 direction = isOrthographic ? directionVoxel : normalize(exit - eyeVoxel);
+    vec3 speed = abs(direction);
+    vec3 inverseSpeed = 1.0 / max(speed, vec3(1e-8));
+    vec3 chord = mix(exit, dims - exit, lessThan(direction, vec3(0.0)));
+    chord = mix(vec3(1e12), chord * inverseSpeed, greaterThan(speed, vec3(1e-8)));
+    float distance = min(chord.x, min(chord.y, chord.z));
+    if (!isOrthographic) distance = min(distance, length(exit - eyeVoxel));
+    float stride = 0.5 / max(speed.x, max(speed.y, speed.z));
+    float high = -distance;
+    float low = high - stride;
+    bool hit = false;
+    // The longest dimension is at most 384, and each ordinary step advances
+    // half a voxel in the dominant direction.
+    for (int sampleIndex = 0; sampleIndex <= 769; sampleIndex++) {
+      vec3 point = exit + direction * high;
+      if (field(point) >= 0.5) {
+        hit = true;
+        break;
+      }
+      if (high >= 0.0) break;
+      low = min(high + emptyBrickExit(point, direction, inverseSpeed), 0.0);
+      high = min(low + stride, 0.0);
+    }
+    if (!hit) discard;
+
+    if (low >= -distance) {
+      for (int n = 0; n < 5; n++) {
+        float middle = (high + low) * 0.5;
+        if (field(exit + direction * middle) >= 0.5) high = middle;
+        else low = middle;
+      }
+    }
+    vec3 hitVoxel = exit + direction * high;
+    vec3 centerOffset = hitVoxel - 0.5;
+    ivec3 cell = ivec3(floor(centerOffset));
+    vec3 f = fract(centerOffset);
+    vec3 surfaceGradient = smoothGradient(cell, f);
+    vec3 localNormal = dot(surfaceGradient, surfaceGradient) > 1e-7 ? -surfaceGradient : -direction;
+    vec3 normal = normalize(normalFromLocal * (localNormal / pitch));
+    vec3 lit = vec3(0.55,0.58,0.64) +
+      vec3(0.22,0.25,0.27) * (0.5 + 0.5 * normal.z) +
+      0.42 * max(0.0, dot(normal, normalize(vec3(1.0,-3.0,5.0))));
+    fragColor = linearToOutputTexel(vec4(colourAt(cell, f) * lit, 1.0));
+
+    vec4 clip = clipFromLocal * vec4(boundsMin + hitVoxel * pitch, 1.0);
+    gl_FragDepth = 0.5 * (clip.z / clip.w) + 0.5;
+  }
+`;

@@ -54,14 +54,14 @@ export async function checkRestoredFindingJump(page) {
   await page.waitForFunction(() => Number(document.querySelector('#program-position').value) > 0);
   const expected = await page.locator('#program-position').inputValue();
 
-  // Restore the job's verification before its motions, then click its finding.
-  const paths = '**/toolpaths?*';
+  // Restore the job's verification before the manifest has arrived, then click its finding.
+  const manifest = (url) => url.pathname.endsWith('/sim');
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   const hold = async (route) => { await gate; await route.continue(); };
-  await page.route(paths,hold);
+  await page.route(manifest,hold);
   try {
-    await page.reload();
+    await page.reload({waitUntil:'commit'});
     await page.locator('#readiness[data-state=ready]').waitFor();
     await page.locator('#move-number:disabled').waitFor();
     await jump.click();
@@ -69,6 +69,6 @@ export async function checkRestoredFindingJump(page) {
     await page.waitForFunction((value) => document.querySelector('#program-position').value === value,expected);
   } finally {
     release();
-    await page.unroute(paths,hold);
+    await page.unroute(manifest,hold);
   }
 }

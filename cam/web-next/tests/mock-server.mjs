@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { features, machines, makeOp, materials, mockMesh, param, posts, sampleSizes, tools } from './fixtures.mjs';
-import { positionAt, prepareMove } from '../simulation.js';
+import { features, machines, makeOp, materials, mockMesh, param, posts, sampleSizes, simFixtureMesh, tools } from './fixtures.mjs';
+import { headTableJointTipInPart, makeSimFixture, simFixtureNames, tcpFixtureNames } from './fixtures/make-sim-fixture.mjs';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const contentTypes = {
@@ -18,6 +18,48 @@ const send = (res, value, status = 200, type = 'application/json') => {
 const fail = (res,status,message) => send(res,{message},status);
 const ops = (job) => job.setups.flatMap((setup) => setup.ops);
 const copy = structuredClone;
+const bottomOffset = [120,18,4];
+const multiSetupFixture = 'two-setup';
+
+function fixtureOffset(name, setup) {
+  return name === multiSetupFixture && setup === 'setup-2' ? bottomOffset : [0,0,0];
+}
+
+function fixtureFor(name, options = {}) {
+  const multi = name === multiSetupFixture;
+  const fixture = makeSimFixture(multi ? 'pocket' : name || 'pocket',options);
+  if (!multi) return fixture;
+  const {manifest} = fixture;
+  const {setup, segments} = manifest;
+  const bottom = setup === 'setup-2';
+  const offset = fixtureOffset(name,setup);
+  const placed = (xyz) => xyz.map((value,axis) => value+offset[axis]);
+  const opIds = new Map();
+  for (const [index,op] of manifest.ops.entries()) {
+    const id = `op-${(bottom ? 3 : 1)+index}`;
+    opIds.set(op.id,id);
+    op.id = id;
+    op.name += bottom ? ' · bottom' : ' · top';
+  }
+  for (const joints of [segments.from,segments.to]) {
+    for (let i = 0; i < joints.length; i += 4) {
+      for (let axis = 0; axis < 3; axis++) joints[i+axis] += offset[axis];
+    }
+  }
+  segments.arc.center = segments.arc.center.map((value,index) => value+offset[index%3]);
+  manifest.volume.min = placed(manifest.volume.min);
+  manifest.volume.max = placed(manifest.volume.max);
+  manifest.problems = manifest.problems.map((problem) => ({
+    ...problem, setup, op:opIds.get(problem.op), id:problem.id+(bottom ? 10 : 0), xyz:placed(problem.xyz),
+    title:`${bottom ? 'Bottom' : 'Top'} ${problem.kind === 'left' ? 'pocket stock' : 'pocket gouge'}`,
+  }));
+  return fixture;
+}
+
+function fixtureMesh(name, what, setup) {
+  const shape = name === multiSetupFixture || tcpFixtureNames.includes(name) ? 'pocket' : name;
+  return simFixtureMesh(shape,what,fixtureOffset(name,setup));
+}
 
 async function body(req) {
   const buffers = [];
@@ -43,6 +85,7 @@ async function makeJob(id, data) {
   const upload = data?.arrayBuffer ? data : null;
   const saved = data?.saved;
   const sample = data?.sample || saved?.sample;
+  const simFixture = [...simFixtureNames,multiSetupFixture].includes(data?.simFixture) ? data.simFixture : null;
   if (!upload && !sampleSizes[sample]) throw new Error('Unknown sample. Choose bracket, manifold, or mold.');
   const filename = upload?.name || sample + '.step';
   const bytes = upload ? Buffer.from(await upload.arrayBuffer()) :
@@ -63,9 +106,25 @@ async function makeJob(id, data) {
   ];
   const record = {
     job:{jobId:id,rev:1,file,settings,fixtures:{vise:{gripDepth:6,jawWidth:150,axis:'X'},items:[]},setups,readiness:{state:'working',blockers:[],notes:[]}},
-    clients:new Set(),undo:[],redo:[],programs:new Map(),postSerial:0,phases:[],accepted:new Set(),sample,
+    clients:new Set(),undo:[],redo:[],programs:new Map(),postSerial:0,phases:[],accepted:new Set(),sample,simFixture,
     verification:{rev:1,current:false,problems:[]}, serial:10,
   };
+  if (simFixture) {
+    const {volume:{min,max},kinematics} = fixtureFor(simFixture).manifest;
+    file.name = simFixture + '.step';
+    file.size = max.map((value,axis) => value-min[axis]);
+    settings.stock = {mode:'offset',sides:0,top:0,bottom:0};
+    if (kinematics.rotary.length) settings.machine.rotary = kinematics.rotary;
+    if (simFixture !== multiSetupFixture) setups.splice(1);
+    for (const setup of setups) {
+      const {ops} = fixtureFor(simFixture,{setup:setup.id}).manifest;
+      setup.ops = ops.map(({id,name,tool}) => ({...makeOp(Number(id.slice(3)),'pocket'),name,toolId:tool}));
+      if (simFixture === multiSetupFixture) {
+        setup.frame = {originModel:fixtureOffset(simFixture,setup.id).map((value) => -value),
+          rotation:[[1,0,0],[0,1,0],[0,0,1]]};
+      }
+    }
+  }
   if (saved) {
     if (saved.file.sha256 !== file.sha256) throw new Error('STEP hash differs from saved job.');
     Object.assign(record.job,{settings:saved.settings,fixtures:saved.fixtures,setups:saved.setups});
@@ -199,6 +258,51 @@ function samplesFor(job, active = ops(job)) {
   return rows;
 }
 
+function recordsFor(record, active = ops(record.job), setupFrame) {
+  if (!record.simFixture) return samplesFor(record.job,active);
+  const byOp = new Map();
+  for (const {id:setup,ops:setupOps} of record.job.setups) {
+    if (!setupOps.some((op) => active.includes(op))) continue;
+    const {manifest} = fixtureFor(record.simFixture,{setup});
+    for (const op of setupOps) byOp.set(op.id,manifest);
+  }
+  return active.map((op) => {
+    const {setup,segments,joints,kinematics,tools,ops:simOps} = byOp.get(op.id);
+    const index = simOps.findIndex(({id}) => id === op.id);
+    const offset = fixtureOffset(record.simFixture,setupFrame == null ? setup : null);
+    const local = (xyz) => xyz.slice(0,3).map((value,axis) => value-offset[axis]);
+    // The stress manifest exercises playback, while the static backplot
+    // only needs a short representative path in this fixture.
+    const segmentOps = record.simFixture === 'stress' ? segments.op.slice(0,1024) : segments.op;
+    const moves = segmentOps.flatMap((value,i) => {
+      if (value !== index) return [];
+      const width = joints.length;
+      const start = segments.from.slice(width*i,width*(i+1)), end = segments.to.slice(width*i,width*(i+1));
+      const interp = segments.interp?.[i];
+      const programmed = {from:local(start),xyz:local(end)};
+      const partPoint = record.simFixture === 'head-table' && interp === 0 ?
+        (point) => local(headTableJointTipInPart(point,kinematics.rotary,tools[segments.tool[i]].gaugeLength)) : local;
+      const arcIndex = segments.arc.index.indexOf(i);
+      const arc = arcIndex < 0 ? undefined : {center:local(segments.arc.center.slice(3*arcIndex,3*arcIndex+3)),
+        normal:segments.arc.normal.slice(3*arcIndex,3*arcIndex+3),sweep:segments.arc.sweep[arcIndex]};
+      const rotary = kinematics.rotary.map(({name}) => [name,end[joints.indexOf(name.toLowerCase())]]);
+      return [{from:partPoint(start),xyz:partPoint(end),programmed,rotary,interp,kind:segments.kind[i] === 0 ? 'rapid' : 'cut',
+        line:segments.line[i],feed:segments.kind[i] === 0 ? null : op.params.feed.value,arc}];
+    });
+    return {op,moves};
+  });
+}
+
+function pathPoint({from,xyz,arc}, fraction) {
+  if (!arc) return from.map((value,i) => value+(xyz[i]-value)*fraction);
+  // The mock arcs are all in XY. Keep the same helix coordinates in the backplot and manifest.
+  const [x,y] = arc.center;
+  const theta = fraction*arc.sweep;
+  const dx = from[0]-x, dy = from[1]-y;
+  return [x+dx*Math.cos(theta)-dy*Math.sin(theta),y+dx*Math.sin(theta)+dy*Math.cos(theta),
+    from[2]+(xyz[2]-from[2])*fraction];
+}
+
 function recalculate(record, delay = 150) {
   const {job} = record;
   const rev = job.rev;
@@ -215,7 +319,7 @@ function recalculate(record, delay = 150) {
     const blockers = [], problems = [];
     const problemGroups = [];
     const notes = [];
-    const rows = samplesFor(job);
+    const rows = recordsFor(record);
     const timeline = rows.flatMap(({op,moves}) => moves.map((move) => ({...move,op:op.id})));
     function problem(recordInput) {
       const moveIndex = Math.max(0,timeline.findIndex((move) => move.op === recordInput.op));
@@ -251,6 +355,25 @@ function recalculate(record, delay = 150) {
         nearestFeature:{id:'F7',name:'Slot'},nearestOp:{id:slot.id,name:slot.name}});
       group('note',[2,3]);
       if (!record.accepted.has(2)) notes.push({kind:'note',text:'Material left at slot corner.',target:{problem:2}});
+    }
+    if (record.simFixture) {
+      const findings = job.setups.flatMap(({id:setup}) => fixtureFor(record.simFixture,{setup}).manifest.problems);
+      for (const finding of findings) {
+        // Job verification describes witnesses in setup 1's display frame.
+        // The simulation manifest describes them in the request's setup.
+        const offset = fixtureOffset(record.simFixture,finding.setup);
+        problem(finding.xyz ? {...finding,xyz:finding.xyz.map((value,axis) => value-offset[axis])} : finding);
+        group(finding.severity,[finding.id]);
+        const issue = {kind:finding.kind,text:finding.detail,target:{problem:finding.id}};
+        if (finding.severity === 'error') blockers.push(issue);
+        else if (!record.accepted.has(finding.id)) notes.push(issue);
+      }
+      if (record.simFixture === multiSetupFixture) {
+        const title = 'Bottom clamp note';
+        problem({id:13,kind:'fixture',severity:'note',title,setup:'setup-2',op:'op-3',xyz:[3,7,-2],moveIndex:null,line:null});
+        group('note',[13]);
+        if (!record.accepted.has(13)) notes.push({kind:'fixture',text:title,target:{problem:13}});
+      }
     }
     job.readiness = {state:blockers.length ? 'blocked' : 'ready',blockers,notes};
     record.verification = {rev,current:true,problems,problemGroups,deviationMesh:`/api/jobs/${job.jobId}/verify/stock`};
@@ -314,16 +437,27 @@ function postJob(record, input) {
     const program = `O${firstNumber+i}`;
     const coolant = {flood:'M8',mist:'M7',air:'M7',off:'M9'}[job.settings.coolantStatus.value];
     const lines = ['%',`(Program ${program})`,'(Chipwise canned UI fixture; not for machining)','G21 G17 G90 G94','G40 G49 G80',job.settings.wcs,coolant];
-    for (const {op,moves} of samplesFor(job,setup.ops)) {
+    let interpolation = 0;
+    for (const {op,moves} of recordsFor(record,setup.ops)) {
       const startLine = lines.length + 1;
-      if (options.comments) lines.push(`(OP ${op.n} ${op.name} — ${op.toolId})`);
-      if (options.g28) lines.push('G28 G91 Z0','G90');
-      lines.push(`${op.toolId} M6`,`S${op.params.rpm.value} M3`);
+      if (!record.simFixture) {
+        if (options.comments) lines.push(`(OP ${op.n} ${op.name} — ${op.toolId})`);
+        if (options.g28) lines.push('G28 G91 Z0','G90');
+        lines.push(`${op.toolId} M6`,`S${op.params.rpm.value} M3`);
+      }
       const number = Number(op.toolId?.match(/^T(\d+)$/)?.[1]);
       if (Number.isInteger(number)) toolNumbers.add(number);
-      for (const {xyz,kind} of moves) {
-        const [x,y,z] = xyz.map(formatted);
-        lines.push(`${kind === 'rapid' ? 'G0' : 'G1'} X${x} Y${y} Z${z}${kind === 'rapid' ? '' : ' F'+op.params.feed.value}`);
+      for (const move of moves) {
+        const {kind,arc,interp,rotary = [],programmed = move} = move;
+        if (interp != null && interp !== interpolation) {
+          lines.push(interp === 1 ? 'G43.4' : 'G43.5');
+          interpolation = interp;
+        }
+        const [x,y,z] = programmed.xyz.map(formatted);
+        const g = arc ? arc.sweep < 0 ? 'G2' : 'G3' : kind === 'rapid' ? 'G0' : 'G1';
+        const axes = rotary.map(([name,value]) => ` ${name}${formatted(value)}`).join('');
+        const center = arc ? ` I${formatted(arc.center[0]-programmed.from[0])} J${formatted(arc.center[1]-programmed.from[1])}` : '';
+        lines.push(`${g} X${x} Y${y} Z${z}${axes}${center}${kind === 'rapid' ? '' : ' F'+op.params.feed.value}`);
       }
       sections.push({op:op.id,file:name,startLine,endLine:lines.length});
     }
@@ -348,6 +482,7 @@ function postJob(record, input) {
 
 export function mockServer() {
   const jobs = new Map();
+  const volumes = new Map();
   let serial = 0;
   return createServer(async (req,res) => {
     try {
@@ -394,6 +529,11 @@ export function mockServer() {
       const record = jobs.get(id);
       if (!record) return fail(res,404,'Unknown job.');
       const {job} = record;
+      const setupId = location.searchParams.get('setup');
+      const selectedSetup = setupId && job.setups.find(({id}) => id === setupId);
+      if (setupId && !selectedSetup && ['features','mesh','sim','toolpaths','verify'].includes(resource)) {
+        return fail(res,404,'Unknown display setup.');
+      }
       if (!resource && method === 'GET') return send(res,job);
       if (resource === 'events') {
         res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
@@ -404,17 +544,28 @@ export function mockServer() {
         res.on('close',() => record.clients.delete(res));
         return;
       }
-      if (resource === 'mesh') return send(res,mockMesh(job,location.searchParams.get('what')),200,'model/gltf-binary');
-      if (resource === 'features') return send(res,features);
+      if (resource === 'mesh') {
+        const what = location.searchParams.get('what');
+        const mesh = record.simFixture ? fixtureMesh(record.simFixture,what,setupId) : mockMesh(job,what);
+        return send(res,mesh,200,'model/gltf-binary');
+      }
+      if (resource === 'features') {
+        const offset = fixtureOffset(record.simFixture,setupId);
+        return send(res,features.map((feature) => ({
+          ...feature,
+          z:Number.isFinite(feature.z) ? feature.z+offset[2] : feature.z,
+          center:feature.center?.map((value,axis) => value+offset[axis]),
+        })));
+      }
       if (resource === 'toolpaths') {
         const selected = (location.searchParams.get('ops') || '').split(',');
-        const toolpaths = samplesFor(job).filter(({op}) => !selected[0] || selected.includes(String(op.n))).map(({op,moves}) => {
+        const active = (selectedSetup?.ops || ops(job)).filter((op) => !selected[0] || selected.includes(String(op.n)));
+        const toolpaths = recordsFor(record,active,setupId).map(({op,moves}) => {
           const coordinates = [], kinds = [], lineMap = [], motions = [];
           for (const move of moves) {
             const segments = move.arc ? 8 : 1;
-            const curve = prepareMove(move,move.feed || job.settings.machine.rapid);
             for (let i = 0; i < segments; i++) {
-              coordinates.push(...positionAt(curve,i/segments),...positionAt(curve,(i+1)/segments));
+              coordinates.push(...pathPoint(move,i/segments),...pathPoint(move,(i+1)/segments));
               kinds.push(move.kind);
               lineMap.push(move.line);
             }
@@ -531,7 +682,10 @@ export function mockServer() {
         }
       }
       if (resource === 'verify') {
-        if (key === 'stock') return send(res,mockMesh(job,'deviation',record.verification.problems),200,'model/gltf-binary');
+        if (key === 'stock') {
+          const mesh = record.simFixture ? fixtureMesh(record.simFixture,'deviation',setupId) : mockMesh(job,'deviation',record.verification.problems);
+          return send(res,mesh,200,'model/gltf-binary');
+        }
         if (key === 'problems' && route[6] === 'accept' && method === 'POST') {
           const problem = record.verification.problems.find(({id}) => String(id) === action);
           if (!problem || problem.severity === 'error') return fail(res,400,'Only verification notes may be accepted.');
@@ -549,7 +703,29 @@ export function mockServer() {
         }
         return send(res,{...record.verification,problems:[...summaries.values()]});
       }
-      if (resource === 'sim' && key === 'frames') return send(res,{rev:job.rev,frames:[]});
+      if (resource === 'sim' && method === 'GET') {
+        const rev = Number(location.searchParams.get('rev') ?? job.rev);
+        const setup = setupId ?? job.setups[0].id;
+        const resolution = Number(location.searchParams.get('resolution') ?? 192);
+        if (rev !== job.rev) return fail(res,409,'Simulation revision is stale.');
+        if (!job.setups.some(({id}) => id === setup)) return fail(res,404,'Unknown simulation setup.');
+        const name = record.simFixture || 'pocket';
+        const {manifest,volume} = fixtureFor(name,{rev,setup,resolution,jobId:id});
+        if (key === 'volume') {
+          const cacheKey = [name,...manifest.volume.dims].join(':');
+          if (!volumes.has(cacheKey)) volumes.set(cacheKey,volume());
+          return send(res,volumes.get(cacheKey),200,'application/octet-stream');
+        }
+        if (key) return fail(res,404,'Unknown simulation route.');
+        if (!record.simFixture) {
+          const timeline = manifest.segments;
+          manifest.problems = record.verification.problems.filter((finding) => finding.line).map((finding) => {
+            const i = finding.kind === 'left' ? 4 : 0;
+            return {...finding,t:timeline.t1[i],line:timeline.line[i]};
+          });
+        }
+        return send(res,manifest);
+      }
       if (resource === 'post' && method === 'POST') return send(res,postJob(record,await body(req)));
       if (resource === 'programs' && record.programs.has(path)) return send(res,record.programs.get(path),200,'text/plain; charset=utf-8');
       return fail(res,404,'Unknown API route.');

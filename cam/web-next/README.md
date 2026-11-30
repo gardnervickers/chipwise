@@ -14,7 +14,9 @@ The local Rust server serves this workbench at `http://127.0.0.1:8737/`. The [wo
 - Existing targets are edited by passing `targets` to the operation PATCH. Chamfer checkboxes combine edge filters as an array when both are checked. The operation-kind library at `/api/operation-kinds` advertises editable fields for IDs such as `flatFinish`, `rough3d`, `threadMill` and `chamfer`. Strategy parameters use camelCase keys and the same value/source objects as feed. Containment uses `{minX,maxX,minY,maxY}` and explicit tab positions are XY pairs in setup coordinates. A verification fix carries either `{op,params}` for an op edit or an add-operation body. [Operation inspector](operations.js)
 - Posts supply extensions with a leading dot and optional JSON Schema `properties` for boolean, numeric, string and enum options. File URLs return the generated G-code as text. Multi-file sections may include `file` as a filename or zero-based file index. Sections without it belong to the first file. Posted URLs should identify immutable outputs. Post checks can be acknowledged locally. When `export.canPostAnyway` is true, the dialog resubmits the same post options with `confirmPost:{key,text}` using the server’s confirmation key and the operator’s typed phrase. Download uses the confirmed response’s `export.eligible`. The verification findings remain open for review.
 - `GET /file` returns an opaque job JSON payload. The browser saves it with STEP identity and post options in a small envelope. Reopen creates a job from the original STEP or sample, then sends exactly the saved server payload to `PUT /file`. No second STEP upload is needed when the original file is still in the open workbench. Machine profiles can be downloaded as JSON. The sketch has no endpoint for registering a profile or acknowledging a post check.
-- Playback uses programmed feed and machine rapid times. The slider measures seconds of program time, and the step buttons move between programmed move boundaries. The live 2.5D heightfield shows cuts from either side of the display Z axis. Tool-change pose resets and setup changes have no programmed connecting trajectory. The server deviation mesh and problem results are used for final verification and export.
+- Simulate uses the selected setup's posted joint-space segments, operation intervals and timed findings from `GET /api/jobs/{id}/sim`. Its part, stock box, fixtures, features and toolpaths share that setup's frame. Jumping to a finding or operation selects its setup. Job Setup and Toolpaths use the first setup's display frame.
+- Playback runs on the segment times in seconds and holds the preceding pose across gaps. The joint readout follows the manifest’s axis names. On TCP segments, the XYZ values are the programmed tool tip in the part frame. Table rotaries move the part, stock and fixtures, while head rotaries tilt the tool. Joint-mode head motion uses the spindle gauge point and the configured pivots. In Part view the work origin and the tool are expressed in the fixed part frame.
+- A worker fetches and parses the manifest, prepares the timeline, and decodes the removal-time, operation and final-class planes. The renderer uploads the planes to WebGL2 in slabs across animation frames. Playback uses a 192-voxel longest side, and pause and deviation review use 384. The timeline and both completed volumes are cached for each setup until the revision changes. When 3D textures are unavailable, the final-stock GLB is displayed with the animated tool.
 
 ## Run locally
 
@@ -24,21 +26,20 @@ The UI has no build step. The repository Nix shell supplies Node. Playwright is 
 cd cam/web-next
 npm ci
 npx playwright install chromium
-npm run mock
+npm run smoke
 ```
 
-Open `http://127.0.0.1:8737/`, or set `PORT` to serve the mock on another port. Run the Chromium smoke from a second shell.
+From the repository root, run `node cam/web-next/tests/smoke.mjs`. Smoke starts a loopback fixture stub automatically and saves the 3-axis and rotary views at the start, midpoint and end under `cam/web-next/tests/screens/`. Run `npm run mock` from this directory to inspect the stub manually at `http://127.0.0.1:8737/`. Set `PORT` to use another port.
 
 ```sh
 cd cam/web-next
-npm run smoke
 CHIPWISE_MOCK_EXTENDED=1 CHIPWISE_SCREENSHOTS=test-results npm run smoke
 ```
 
-Set `CHIPWISE_WEB_URL` to use the Rust server or an alternative workbench URL. `CHROMIUM_PATH` accepts an installed Chromium binary. `CHROMIUM_SINGLE_PROCESS=1` is available for restricted macOS shells where Chromium cannot start its helper processes. `CHIPWISE_CHROMIUM_CDP` can connect to an existing Chromium endpoint.
+Set `CHIPWISE_WEB_URL` to use a Rust server implementing the simulation API. `CHROMIUM_PATH` accepts an installed Chromium binary. `CHROMIUM_SINGLE_PROCESS=1` is available for restricted macOS shells where Chromium cannot start its helper processes. `CHIPWISE_CHROMIUM_CDP` can connect to an existing Chromium endpoint.
 
 The extended mock run covers the save/reopen flow, plugin options, geometry selection, invalid values, undo and redo, and verification notes in addition to the bracket → titanium → keep-out → simulation → LinuxCNC smoke.
 
-Run `npm run perf` against the mock server to check frame pacing at 100× on its 15,000-move manifold program and tool continuity within a line and an arc. For the native manifold, set `CHIPWISE_WEB_URL` to a release server and `CHIPWISE_REAL_MANIFOLD=1`. The benchmark prints the WebGL renderer and frame intervals. Run `node --test tests/*.test.mjs` for the playback and problems unit tests.
+Run `npm run perf` for the fixture playback check. It measures frame gaps and tool displacements from the first Play through the coarse upload and the cached Pause and Play transitions, then records three seconds of resumed playback. On hardware both dense fixture runs, 25× and 500×, start with cold coarse volumes. Chromium defaults to Metal on macOS. Set `CHIPWISE_PLAYBACK_GPU=0` to exercise the software renderer. It checks a cold upload at 25× and a cached start at 500×, with a 250 ms gap limit and the same motion bound. Run `node --test tests/*.test.mjs` for the workbench unit tests.
 
 [chipwise.css](chipwise.css) supplies base controls. [workbench.css](workbench.css) defines the frame, shared tokens and viewport chrome. Inspector, setup, simulation and post each load a scoped stylesheet. Three.js r160 and its GLTFLoader and BufferGeometryUtils are vendored under [vendor/](vendor/) with their MIT license.

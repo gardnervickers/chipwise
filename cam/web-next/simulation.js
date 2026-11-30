@@ -1,264 +1,349 @@
+import { Matrix4, Vector3 } from './vendor/three.module.min.js';
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-const subtract = (a, b) => a.map((value, i) => value - b[i]);
-const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
-const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
-const lerp = (a, b, t) => a.map((value, i) => value + (b[i] - value)*t);
-const positive = (...rates) => rates.find((rate) => Number.isFinite(rate) && rate > 0);
+const radians = Math.PI / 180;
+const identity = Object.freeze([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+const linearAxes = {x:[1,0,0],y:[0,1,0],z:[0,0,1]};
+const arcStride = 13;
+const sweepColumn = 12;
+export const volumeBrickSize = 8;
+const littleEndianHost = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
-export const stockResolutions = { playback:48, finish:256 };
-const checkpointBytes = 16*1024*1024;
+function segmentPoint(column, offset, { x, y, z }) {
+  return new Vector3(column[offset+x], column[offset+y], column[offset+z]);
+}
 
-export function prepareMove(move, rate) {
-  const delta = subtract(move.xyz, move.from);
-  let length = Math.hypot(...delta);
-  let curve;
-  if (move.arc) {
-    const { center, normal, sweep } = move.arc;
-    const offset = subtract(move.from, center);
-    const startHeight = dot(offset, normal);
-    const origin = center.map((value, i) => value + startHeight*normal[i]);
-    const radial = subtract(move.from, origin);
-    const tangent = cross(normal, radial);
-    const rise = dot(delta, normal);
-    length = Math.hypot(Math.hypot(...radial)*sweep, rise);
-    curve = { origin, radial, tangent, normal, rise, sweep };
+function prepareTimeline(manifest) {
+  const { joints, kinematics, segments, total, ops, tools, problems } = manifest;
+  const jointIndex = Object.fromEntries(joints.map((name, index) => [name.toLowerCase(), index]));
+  const { count, arc } = segments;
+  const from = Float64Array.from(segments.from);
+  const to = Float64Array.from(segments.to);
+  // The worker transfers the lookup and all curve coefficients as two buffers.
+  // Slots are one-based so zero marks a segment without an arc.
+  const arcSlots = new Uint32Array(count);
+  const curves = new Float64Array(arc.index.length * arcStride);
+  const point = new Vector3(), end = new Vector3(), origin = new Vector3();
+  const normal = new Vector3(), radial = new Vector3(), tangent = new Vector3();
+  // Arc data and XYZ endpoints share their segment's frame. The frame is
+  // applied only after interpolation, when computing the rendered pose.
+  for (const [slot, index] of arc.index.entries()) {
+    const offset = index * joints.length;
+    const {x,y,z} = jointIndex;
+    point.set(from[offset+x],from[offset+y],from[offset+z]);
+    end.set(to[offset+x],to[offset+y],to[offset+z]);
+    normal.fromArray(arc.normal,slot*3).normalize();
+    origin.fromArray(arc.center,slot*3);
+    origin.addScaledVector(normal,radial.copy(point).sub(origin).dot(normal));
+    radial.copy(point).sub(origin);
+    tangent.crossVectors(normal,radial);
+    const rise = end.sub(origin).dot(normal);
+    const base = slot * arcStride;
+    origin.toArray(curves,base);
+    radial.toArray(curves,base+3);
+    tangent.toArray(curves,base+6);
+    normal.multiplyScalar(rise).toArray(curves,base+9);
+    curves[base+sweepColumn] = arc.sweep[slot];
+    arcSlots[index] = slot+1;
   }
-  return { ...move, curve, rate, length, duration:length*60/rate };
+  return {
+    joints, jointIndex, kinematics, ops, tools, problems, count, total,
+    t0:Float64Array.from(segments.t0),
+    t1:Float64Array.from(segments.t1),
+    kind:Uint8Array.from(segments.kind),
+    interp:segments.interp ? Uint8Array.from(segments.interp) : new Uint8Array(count),
+    op:Int32Array.from(segments.op),
+    tool:Int32Array.from(segments.tool),
+    line:Uint32Array.from(segments.line),
+    from, to, arcSlots, curves,
+  };
 }
 
-export function positionAt(move, fraction) {
-  if (fraction <= 0) return move.from;
-  if (fraction >= 1) return move.xyz;
-  if (!move.curve) return lerp(move.from, move.xyz, fraction);
-  const { origin, radial, tangent, normal, rise, sweep } = move.curve;
-  const cos = Math.cos(sweep*fraction), sin = Math.sin(sweep*fraction);
-  return origin.map((value, i) => value + radial[i]*cos + tangent[i]*sin + normal[i]*rise*fraction);
+function hydrateTimeline(timeline) {
+  const {kinematics,jointIndex} = timeline;
+  const workFromPart = new Matrix4().set(...kinematics.workFromPart);
+  const rotary = kinematics.rotary.map(({ name, axis, center, sign, moves = 'table', parallelTo }) => ({
+    index:jointIndex[name.toLowerCase()],
+    axis:new Vector3(...(axis ?? linearAxes[parallelTo])).normalize(),
+    center:new Vector3(...center),
+    sign,
+    moves,
+  }));
+  const gaugeLengths = timeline.tools.map((tool) => tool.gaugeLength ??
+    ((tool.stickout ?? 0) + (tool.holder ?? []).reduce((length,section) => length + section.length,0)));
+  return {...timeline,workFromPart,rotary,gaugeLengths};
 }
 
-export function buildTimeline(paths, ops, tools, machine, profile) {
-  const rapid = positive(profile?.rapid, machine?.rapid, profile?.maxFeed, machine?.maxFeed, 5000);
-  const opsById = new Map(ops.map((op) => [op.id,op]));
-  const toolsById = new Map(tools.map((tool) => [tool.id,tool]));
-  const moves = [], displayToMotion = [], opTimes = new Map();
-  let time = 0;
-  for (const [colorIndex, path] of paths.entries()) {
-    const op = opsById.get(path.id);
-    const feed = positive(op?.params?.feed?.value, 600);
-    const plunge = positive(op?.params?.plunge?.value, feed);
-    const toolAxis = path.toolAxis || [0,0,1];
-    const start = time;
-    for (const motion of path.motions || path.moves) {
-      // Native null means rapid travel, including un-fed links and retracts.
-      // Preview paths that omit the field inherit the operation's rates.
-      const rate = positive(motion.feed,
-        motion.feed === null || motion.kind === 'rapid' ? rapid : motion.kind === 'plunge' ? plunge : feed);
-      const tool = toolsById.get(motion.tool) || toolsById.get(op?.toolId);
-      const move = prepareMove({ ...motion, tool, toolAxis, colorIndex, displayStart:displayToMotion.length }, rate);
-      move.start = time;
-      move.end = time += move.duration;
-      for (let i = 0; i < (move.segments ?? 1); i++) displayToMotion.push(moves.length);
-      moves.push(move);
-    }
-    opTimes.set(path.id, time - start);
-  }
-  return { moves, total:time, displayToMotion, opTimes };
+export function buildTimeline(manifest) {
+  return hydrateTimeline(prepareTimeline(manifest));
 }
 
-export function atTime({ moves, total }, time) {
-  if (!moves.length) return { index:0, fraction:0, time:0 };
-  time = clamp(time, 0, total);
-  if (time === 0) return { index:0, fraction:0, time };
-  if (time === total) return { index:moves.length-1, fraction:1, time };
-  let lo = 0, hi = moves.length-1;
+export function sweepAt({arcSlots,curves}, index) {
+  const slot = arcSlots[index];
+  return slot ? curves[(slot-1)*arcStride+sweepColumn] : 0;
+}
+
+export function atTime({ count, t0, t1, total }, value) {
+  const time = clamp(value, 0, total);
+  if (!count) return { index:-1, fraction:0, time };
+
+  // Select the most recent start. During a dwell or tool change we keep the
+  // previous segment's endpoint until the next segment begins.
+  let lo = 0, hi = count;
   while (lo < hi) {
-    const middle = (lo + hi) >>> 1;
-    if (moves[middle].end < time) lo = middle + 1;
-    else hi = middle;
+    const mid = lo + ((hi-lo) >>> 1);
+    if (t0[mid] <= time) lo = mid+1;
+    else hi = mid;
   }
-  const move = moves[lo];
-  const fraction = time === move.end ? 1 : clamp((time - move.start)/move.duration, 0, 1);
-  return { index:lo, fraction, time };
+  const index = Math.max(0, lo-1);
+  const start = t0[index], end = t1[index];
+  const fraction = time >= end ? 1 : clamp((time-start)/(end-start), 0, 1);
+  return { index, fraction, time };
+}
+
+export function jointsAt(timeline, { index, fraction }, result = new Float64Array(timeline.joints.length)) {
+  if (index < 0) return result.fill(0);
+  const { length } = timeline.joints;
+  const { from, to, jointIndex, arcSlots, curves } = timeline;
+  const offset = index * length;
+  if (fraction === 0 || fraction === 1) {
+    const column = fraction === 0 ? from : to;
+    for (let i = 0; i < length; i++) result[i] = column[offset+i];
+    return result;
+  }
+  for (let i = 0; i < length; i++) {
+    const start = from[offset+i];
+    result[i] = start + (to[offset+i]-start)*fraction;
+  }
+  const slot = arcSlots[index];
+  if (slot) {
+    const base = (slot-1)*arcStride;
+    const angle = curves[base+sweepColumn]*fraction;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const coordinate = (i) => curves[base+i] + cos*curves[base+i+3] + sin*curves[base+i+6] + fraction*curves[base+i+9];
+    result[jointIndex.x] = coordinate(0);
+    result[jointIndex.y] = coordinate(1);
+    result[jointIndex.z] = coordinate(2);
+  }
+  return result;
+}
+
+export function poseAt({ jointIndex, workFromPart, rotary, interp, tool, gaugeLengths }, joints, view = 'machine', index = -1) {
+  const tcp = interp[index] === 1;
+  const tip = segmentPoint(joints, 0, jointIndex);
+  const axis = new Vector3(0, 0, 1);
+  const part = workFromPart.clone();
+  const rotation = new Matrix4();
+  const translation = new Vector3();
+  const gaugeLength = gaugeLengths[tool[index]] ?? 0;
+  let headTip;
+  // Table pivots are in work coordinates. Head pivots are relative to the
+  // zero-angle gauge point and affect the tool only.
+  for (const joint of rotary) {
+    const angle = (joints[joint.index] ?? 0) * joint.sign * radians;
+    if (angle === 0) continue;
+    rotation.makeRotationAxis(joint.axis, angle);
+    if (joint.moves === 'head') {
+      axis.transformDirection(rotation);
+      if (!tcp) {
+        headTip ??= new Vector3(0,0,-gaugeLength);
+        headTip.sub(joint.center).applyMatrix4(rotation).add(joint.center);
+      }
+    } else {
+      translation.copy(joint.center).applyMatrix4(rotation).negate().add(joint.center);
+      part.premultiply(rotation.setPosition(translation));
+    }
+  }
+  if (headTip) {
+    headTip.z += gaugeLength;
+    tip.add(headTip);
+  }
+  if (view === 'part') {
+    const inverse = part.invert();
+    if (!tcp) tip.applyMatrix4(inverse);
+    axis.transformDirection(inverse);
+    return { tip:tip.toArray(), axis:axis.toArray(), partMatrix:identity, originMatrix:inverse.transpose().toArray() };
+  }
+  if (tcp) tip.applyMatrix4(part);
+  return { tip:tip.toArray(), axis:axis.toArray(), partMatrix:part.transpose().toArray(), originMatrix:identity };
 }
 
 export function cutterProfile(tool) {
-  const radius = positive(tool?.diameter, 6)/2;
+  const radius = (tool?.diameter > 0 ? tool.diameter : 6)/2;
   const corner = tool?.kind === 'ball' ? radius :
-    tool?.kind === 'bullnose' ? Math.min(radius, positive(tool.cornerRadius, tool.corner_radius) ?? 0) : 0;
+    tool?.kind === 'bullnose' ? clamp(tool.cornerRadius ?? tool.corner_radius ?? 0, 0, radius) : 0;
   return { radius, corner };
 }
 
-function cutterHeight(distance, flat, corner) {
-  const offset = Math.max(0, distance - flat);
-  return offset ? corner - Math.sqrt(Math.max(0, corner*corner - offset*offset)) : 0;
-}
-
-export class Heightfield {
-  constructor(min, max, resolution = stockResolutions.playback) {
-    this.min = min;
-    this.max = max;
-    const width = max[0]-min[0], height = max[1]-min[1];
-    this.columns = Math.max(1, Math.ceil(width/Math.max(width,height)*resolution));
-    this.rows = Math.max(1, Math.ceil(height/Math.max(width,height)*resolution));
-    this.dx = width/this.columns;
-    this.dy = height/this.rows;
-    this.x = Float64Array.from({ length:this.columns }, (_, i) => min[0] + (i+.5)*this.dx);
-    this.y = Float64Array.from({ length:this.rows }, (_, i) => min[1] + (i+.5)*this.dy);
-    this.heights = new Float64Array(this.rows*this.columns).fill(max[2]);
-    // Store the lower surface as a height measured from the opposite side.
-    this.underside = new Float64Array(this.heights.length).fill(-min[2]);
-    this.operations = new Int32Array(this.heights.length).fill(-1);
-    this.dirty = new Set();
-  }
-
-  restore(checkpoint) {
-    for (let i = 0; i < this.heights.length; i++) {
-      const z = checkpoint?.heights[i] ?? this.max[2];
-      const lower = checkpoint?.underside[i] ?? -this.min[2];
-      const op = checkpoint?.operations[i] ?? -1;
-      if (z === this.heights[i] && lower === this.underside[i] && op === this.operations[i]) continue;
-      this.heights[i] = z;
-      this.underside[i] = lower;
-      this.operations[i] = op;
-      this.dirty.add(i);
-    }
-  }
-
-  sweep(a, b, { radius, corner }, op, axis = 1) {
-    const [ax,ay] = a, [bx,by] = b;
-    const az = a[2]*axis, bz = b[2]*axis;
-    const surface = axis > 0 ? this.heights : this.underside;
-    const opposite = axis > 0 ? this.underside : this.heights;
-    const low = Math.min(az,bz);
-    if (low >= (axis > 0 ? this.max[2] : -this.min[2])) return;
-    const col0 = Math.max(0, Math.ceil((Math.min(ax,bx)-radius-this.x[0])/this.dx));
-    const col1 = Math.min(this.columns-1, Math.floor((Math.max(ax,bx)+radius-this.x[0])/this.dx));
-    const row0 = Math.max(0, Math.ceil((Math.min(ay,by)-radius-this.y[0])/this.dy));
-    const row1 = Math.min(this.rows-1, Math.floor((Math.max(ay,by)+radius-this.y[0])/this.dy));
-    const dx = bx-ax, dy = by-ay, dz = bz-az;
-    const length = Math.hypot(dx,dy), ux = length ? dx/length : 0, uy = length ? dy/length : 0;
-    const radiusSq = radius*radius, flat = radius-corner;
-
-    for (let row = row0; row <= row1; row++) {
-      for (let col = col0; col <= col1; col++) {
-        const i = row*this.columns+col;
-        const old = surface[i];
-        if (old <= -opposite[i] || low >= old) continue;
-        const x = this.x[col]-ax, y = this.y[row]-ay;
-        let z;
-        if (!length) {
-          const distanceSq = x*x + y*y;
-          if (distanceSq > radiusSq) continue;
-          z = low + cutterHeight(Math.sqrt(distanceSq),flat,corner);
-        } else {
-          const projection = x*ux + y*uy;
-          const perpendicular = x*uy - y*ux;
-          const acrossSq = perpendicular*perpendicular;
-          if (acrossSq > radiusSq) continue;
-          const reach = Math.sqrt(radiusSq - acrossSq);
-          const lo = Math.max(-projection, -reach);
-          const hi = Math.min(length-projection, reach);
-          if (lo > hi) continue;
-
-          const grade = dz/length;
-          const heightAt = (u) => az + (projection+u)*grade +
-            cutterHeight(Math.sqrt(acrossSq+u*u),flat,corner);
-          if (!corner) {
-            z = heightAt(dz >= 0 ? lo : hi);
-          } else if (!dz) {
-            z = heightAt(clamp(0,lo,hi));
-          } else if (!flat) {
-            // The ball's lower surface and linear Z give a closed-form minimum.
-            z = heightAt(clamp(-reach*(dz/Math.hypot(length,dz)),lo,hi));
-          } else {
-            // The height is convex along the sweep, including the flat centre.
-            let left = lo, right = hi;
-            for (let pass = 0; pass < 24; pass++) {
-              const third = (right-left)/3;
-              if (heightAt(left+third) < heightAt(right-third)) right -= third;
-              else left += third;
+function volumeBricks(removal, classification, [nx,ny,nz]) {
+  const side = volumeBrickSize;
+  const brickDims = [nx,ny,nz].map((size) => Math.ceil(size/side));
+  const bricks = new Uint16Array(2*brickDims[0]*brickDims[1]*brickDims[2]);
+  let dest = 0;
+  for (let z = 0; z < nz; z += side) {
+    for (let y = 0; y < ny; y += side) {
+      for (let x = 0; x < nx; x += side) {
+        let latest = 0, diagnostic = 0;
+        brickCells: for (let k = z; k < Math.min(z+side,nz); k++) {
+          for (let j = y; j < Math.min(y+side,ny); j++) {
+            const start = (k*ny+j)*nx+x;
+            const end = start+Math.min(side,nx-x);
+            for (let i = start; i < end; i++) {
+              const code = removal[i];
+              if (code === 65535) {
+                // This brick can never be skipped, so its class flag no longer matters.
+                latest = code;
+                break brickCells;
+              }
+              latest = Math.max(latest,code);
+              if (code && classification[i] >= 3) diagnostic = 1;
             }
-            z = Math.min(heightAt(lo), heightAt(hi), heightAt((left+right)/2));
           }
         }
-        z = Math.max(-opposite[i], z);
-        if (z >= old) continue;
-        surface[i] = z;
-        this.operations[i] = op;
-        this.dirty.add(i);
+        bricks[dest++] = latest;
+        bricks[dest++] = diagnostic;
       }
     }
   }
+  return {bricks,brickDims};
 }
 
-export class StockPlayback {
-  constructor(field, moves, checkpointInterval = 128) {
-    this.field = field;
-    this.moves = moves;
-    this.profiles = moves.map(({tool}) => cutterProfile(tool));
-    const bytes = field.heights.byteLength + field.underside.byteLength + field.operations.byteLength;
-    const checkpointLimit = Math.max(1,Math.floor(checkpointBytes/bytes));
-    this.interval = Math.max(checkpointInterval,Math.ceil(moves.length/checkpointLimit));
-    const chordTolerance = .1*Math.min(field.dx,field.dy);
-    this.chords = moves.map(({curve,segments}) => {
-      if (!curve) return 1;
-      const radius = Math.hypot(...curve.radial);
-      if (radius <= chordTolerance) return segments ?? 1;
-      const angle = 2*Math.acos(1-chordTolerance/radius);
-      return Math.max(segments ?? 1,Math.ceil(Math.abs(curve.sweep)/angle));
-    });
-    this.checkpoints = new Map();
-    this.index = 0;
-    this.fraction = 0;
+export function decodeVolume({ dims, min, max, timeScale }, buffer) {
+  if (dims.length !== 3 || dims.some((n) => !Number.isInteger(n) || n < 1 || n > 384) ||
+      min.length !== 3 || max.length !== 3 || max.some((v,i) => !Number.isFinite(v-min[i]) || v <= min[i]) ||
+      !Number.isFinite(timeScale) || timeScale <= 0) throw new Error('Invalid simulation volume bounds');
+  const count = dims[0]*dims[1]*dims[2];
+  if (buffer.byteLength !== 4*count) throw new Error('Incomplete simulation volume');
+  const removal = new Uint16Array(buffer,0,count);
+  if (!littleEndianHost) {
+    const wire = new DataView(buffer,0,2*count);
+    for (let i = 0; i < count; i++) removal[i] = wire.getUint16(2*i,true);
   }
-
-  advance(target, budget = 256, deadline = Infinity) {
-    const completed = target.index + Number(target.fraction === 1);
-    const remaining = target.fraction === 1 ? 0 : target.fraction;
-    const backwards = completed < this.index || (completed === this.index && remaining < this.fraction);
-    let boundary = backwards ? 0 : this.index;
-    for (const index of this.checkpoints.keys()) {
-      if (index > boundary && index <= completed) boundary = index;
-    }
-    if (backwards || boundary > this.index) {
-      this.field.restore(this.checkpoints.get(boundary));
-      this.index = boundary;
-      this.fraction = 0;
-    }
-
-    // The stock follows fixed arc chords so pausing or changing the playback rate
-    // does not change which material is removed at the same program position.
-    for (let i = 0; i < budget && (i === 0 || performance.now() < deadline); i++) {
-      if (this.index > target.index) return target;
-      const end = this.index === target.index ? target.fraction : 1;
-      if (this.fraction >= end) return target;
-      const move = this.moves[this.index];
-      let next = end;
-      if (move.kind !== 'rapid' && Math.abs(move.toolAxis[2]) > .9999) {
-        const parts = this.chords[this.index];
-        // Round only the chord lookup so a completed chord cannot repeat
-        // due to division followed by multiplication.
-        const part = Math.floor(this.fraction*parts + 1e-9);
-        next = Math.min(end, (part+1)/parts);
-        const a = positionAt(move,part/parts), b = positionAt(move,(part+1)/parts);
-        const from = this.fraction*parts-part, to = next*parts-part;
-        this.field.sweep(from > 0 ? lerp(a,b,from) : a,to < 1 ? lerp(a,b,to) : b,
-          this.profiles[this.index],move.colorIndex,Math.sign(move.toolAxis[2]));
-      }
-      this.fraction = next;
-      if (next === 1) {
-        this.index++;
-        this.fraction = 0;
-        if (this.index % this.interval === 0 && !this.checkpoints.has(this.index)) {
-          this.checkpoints.set(this.index, {
-            heights:this.field.heights.slice(), underside:this.field.underside.slice(),
-            operations:this.field.operations.slice(),
-          });
-        }
-      }
-    }
-
-    if (this.index > target.index || (this.index === target.index && this.fraction === target.fraction)) return target;
-    const move = this.moves[this.index];
-    return { index:this.index, fraction:this.fraction, time:move.start + move.duration*this.fraction };
-  }
+  const operation = new Uint8Array(buffer,2*count,count);
+  const classification = new Uint8Array(buffer,3*count,count);
+  return {removal,operation,classification,...volumeBricks(removal,classification,dims)};
 }
+
+let worker;
+let nextRequest = 0;
+const pendingRequests = new Map();
+
+function simulationWorker() {
+  if (worker) return worker;
+  const instance = new Worker(new URL('./simulation.js',import.meta.url),{type:'module',name:'Chipwise simulation'});
+  instance.addEventListener('message',({data:{id,value,error}}) => {
+    pendingRequests.get(id)?.(value,error && Object.assign(new Error(error.message),{status:error.status}));
+  });
+  const failed = (event) => {
+    if (worker !== instance) return;
+    worker = undefined;
+    instance.terminate();
+    for (const finish of pendingRequests.values()) finish(undefined,new Error(event.message || 'Simulation worker failed.'));
+  };
+  instance.addEventListener('error',failed);
+  instance.addEventListener('messageerror',failed);
+  worker = instance;
+  return instance;
+}
+
+function requestWorker(kind, parameters, signal) {
+  return new Promise((resolve,reject) => {
+    signal?.throwIfAborted();
+    const instance = simulationWorker();
+    const id = ++nextRequest;
+    const finish = (value,error) => {
+      pendingRequests.delete(id);
+      signal?.removeEventListener('abort',abort);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const abort = () => {
+      instance.postMessage({id,kind:'abort'});
+      finish(undefined,signal.reason);
+    };
+    pendingRequests.set(id,finish);
+    signal?.addEventListener('abort',abort,{once:true});
+    instance.postMessage({id,kind,...parameters});
+  });
+}
+
+export async function loadSimulationManifest(url, expected, signal) {
+  const result = await requestWorker('manifest',{url,expected},signal);
+  if (result.timeline) result.timeline = hydrateTimeline(result.timeline);
+  return result;
+}
+
+export function loadSimulationVolume(url, metadata, signal) {
+  return requestWorker('volume',{url,metadata},signal);
+}
+
+async function fetchSimulation(url, format, signal) {
+  let response;
+  try {
+    response = await fetch(url,{signal,cache:'no-store'});
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error(`Server not reachable at ${new URL(url).host}`);
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let message = text || response.statusText;
+    try {
+      const payload = JSON.parse(text);
+      message = payload.message || payload.error?.message || payload.error || message;
+    } catch { /* Keep a plain-text server error. */ }
+    throw Object.assign(new Error(message),{status:response.status});
+  }
+  if (response.status === 204) return undefined;
+  if (format === 'json' && response.status === 202) {
+    const text = await response.text();
+    return text ? JSON.parse(text) : undefined;
+  }
+  return response[format]();
+}
+
+async function fetchManifest(url, expected, signal) {
+  let manifest;
+  while (!manifest) {
+    signal.throwIfAborted();
+    try {
+      manifest = await fetchSimulation(url,'json',signal);
+    } catch (error) {
+      if (error.status !== 425) throw error;
+    }
+    if (!manifest) await new Promise((resolve) => setTimeout(resolve,400));
+  }
+  if (manifest.rev !== expected.rev || manifest.setup !== expected.setup) {
+    throw new Error('The simulation refers to a different revision or setup.');
+  }
+  return {volume:manifest.volume,timeline:expected.timeline ? prepareTimeline(manifest) : undefined};
+}
+
+function listenForSimulationRequests(scope) {
+  const requests = new Map();
+  scope.addEventListener('message',async ({data:{id,kind,url,expected,metadata}}) => {
+    if (kind === 'abort') {
+      requests.get(id)?.abort();
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    requests.set(id,controller);
+    try {
+      const value = kind === 'manifest' ? await fetchManifest(url,expected,signal) :
+        decodeVolume(metadata,await fetchSimulation(url,'arrayBuffer',signal));
+      if (signal.aborted) return;
+      const arrays = kind === 'volume' ? Object.values(value) : Object.values(value.timeline || {});
+      // Each of the three decoded wire planes can reference the same buffer.
+      const transfer = [...new Set(arrays.filter(ArrayBuffer.isView).map((array) => array.buffer))];
+      scope.postMessage({id,value},transfer);
+    } catch (error) {
+      if (!signal.aborted) scope.postMessage({id,error:{message:error.message,status:error.status}});
+    } finally {
+      requests.delete(id);
+    }
+  });
+}
+
+// The same static asset can be imported by the workbench and launched as the worker entry.
+if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) listenForSimulationRequests(self);

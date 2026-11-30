@@ -1,11 +1,11 @@
 import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
-import { atTime, positionAt } from './simulation.js';
-import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, problemLocations, targetFilters, time, titleCase } from './ui.js';
+import { atTime, jointsAt, loadSimulationManifest, loadSimulationVolume } from './simulation.js';
+import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
 import { bulkFeedsDialog, featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
-import { canDownload, defaultPostOptions, dock, moveOp, nowAt, postPanel, readiness, readinessDetails, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
+import { canDownload, defaultPostOptions, dock, postPanel, readiness, readinessDetails, simPanel, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
 const model = new Workbench();
@@ -19,8 +19,13 @@ const viewport = new Viewport(byId('scene'), pick, (center,size) => {
 let modal;
 let restorePending;
 let lastPlaybackFrame;
-let seekTarget;
-let pendingJumpRevision;
+let pendingJump;
+let simulationKey;
+let simulationRevision;
+let activeSimulation;
+const simulations = new Map();
+let fallbackRequest;
+let codeTarget;
 viewport.onFrame = playbackFrame;
 let closingImport = false;
 let currentSelection;
@@ -83,6 +88,12 @@ function drawProgress() {
 }
 
 function render(reason) {
+  if (!s.job?.setups.some(({id}) => id === s.simSetup)) s.simSetup = s.job?.setups[0]?.id;
+  if (model.useDisplaySetup(s.step === 'sim' ? s.simSetup : undefined)) {
+    viewport.clearDisplayGeometry();
+    currentSelection = undefined;
+  }
+  syncSimulation();
   if (!s.pending && submittedFields.size) {
     submittedFields.clear();
     priorMarkup.delete(byId('inspector'));
@@ -103,7 +114,13 @@ function render(reason) {
   view.setAttribute('aria-busy',String(Boolean(s.pending || s.planning)));
   byId('scene').hidden = !s.job || s.step === 'post';
   patch(byId('view-controls'),viewMarkup());
-  const panel = !s.job ? '' : s.step === 'setup' ? setupPanel(s,model.stockPreview()) : s.step === 'paths' ? opPanel(s) : s.step === 'sim' ? simPanel(s) : postPanel(s,byId('post-preview')?.open);
+  if (codeTarget && s.step === 'post' && s.postFiles.length) {
+    const section = s.postResult?.sections?.find(({op}) => op != null && op === codeTarget.op);
+    const index = s.postFiles.findIndex(({name},i) => name === section?.file || i === section?.file);
+    if (index >= 0) s.fileIndex = index;
+  }
+  const panel = !s.job ? '' : s.step === 'setup' ? setupPanel(s,model.stockPreview()) : s.step === 'paths' ? opPanel(s) : s.step === 'sim' ? simPanel(s) :
+    postPanel(s,Boolean(codeTarget || byId('post-preview')?.open));
   patch(byId('inspector'),panel + (s.step === 'post' && s.message ? workbenchMessage() : ''));
   patch(byId('dock'),dock(s));
   updatePlayButton();
@@ -113,6 +130,7 @@ function render(reason) {
   if (modal?.kind === 'summary') byId('job-summary').textContent = s.summary || 'Loading job summary…';
   if (modal?.kind === 'log') byId('job-log').textContent = s.log.join('\n');
   updatePlaybackText();
+  focusCodeTarget();
   reflectScene(reason);
   model.maybePost();
 }
@@ -132,22 +150,8 @@ function viewMarkup() {
 }
 
 function reflectScene(reason) {
-  if (reason === 'new-job') { viewport.reset(); drafts.clear(); pendingJumpRevision = undefined; }
-  if (reason === 'new-job' || reason === 'paths') {
-    seekTarget = undefined;
-    lastPlaybackFrame = undefined;
-  }
-  if (reason === 'paths') {
-    viewport.toolpaths(s.paths);
-    if (pendingJumpRevision != null) {
-      const finding = pendingJumpRevision === s.job.rev && s.verified && problemById(s.problem);
-      pendingJumpRevision = undefined;
-      if (finding) {
-        frameFinding(finding);
-        seekFinding(finding);
-      }
-    }
-  }
+  if (reason === 'new-job') { viewport.reset(); drafts.clear(); pendingJump = undefined; codeTarget = undefined; }
+  if (reason === 'paths') viewport.toolpaths(s.paths);
   if (!s.job || s.step === 'post') return;
   if (viewport.cameraMode !== s.camera) viewport.cameraView(s.camera);
   if (currentSelection !== s.selected) {
@@ -157,35 +161,30 @@ function reflectScene(reason) {
   const sim = s.step === 'sim';
   const picking = !sim && !s.drawing && s.layers.Part && (s.geometryPick || s.selectionActive);
   viewport.setPicking(picking ? s.selectionMode : null,hoverGeometry);
-  if (sim && !s.playing && !seekTarget && (viewport.displayedHead !== s.playhead ||
-    (viewport.playback && viewport.playback.colour !== s.colour) ||
-    viewport.layers.Trail.visible !== s.simulation.trail)) seekTarget = s.playhead;
-  const finding = sim && s.verified && problemById(s.problem);
+  const finding = sim && currentFinding();
   viewport.showFinding(finding && findingLocation(finding)?.center,Boolean(finding && blocksPosting(finding)));
   viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{
-    sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing,verifiedRevision:s.verified ? s.job.rev : undefined,
+    sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing,
   });
-  showDeviationLegend();
+  if (sim && s.timeline?.count) viewport.move(s.timeline,s.playhead,s.jointValues,s.simulation.view,!s.playing);
 }
 
 model.addEventListener('change', (event) => render(event.detail));
-model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied,settled}}) => {
+model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
   try {
     const data = await bytes;
     if (!guard()) return;
     const options = layer === 'Part' ? [0x8d9aad,1] : layer === 'Stock' ? [0xffb020,.19] : [undefined,undefined];
     if (!await viewport.mesh(layer,data,...options,guard)) return;
     applied?.();
-    if (layer === 'Deviation') viewport.deviationRevision = s.job.rev;
     if (layer === 'Part') {
       if (!viewport.fitted) viewport.fit();
-      const finding = s.step === 'sim' && s.verified && problemById(s.problem);
+      const finding = s.step === 'sim' && currentFinding();
       if (finding) frameFinding(finding);
       viewport.origin(s.job.settings.wcs || 'G54');
       viewport.highlight(geometryHighlights(s.selected));
       s.meshError = null;
     }
-    if (layer === 'Stock' && !viewport.playback && s.step === 'sim') seekTarget ||= s.playhead;
     patch(byId('view-controls'),viewMarkup());
     reflectScene();
   } catch (error) {
@@ -195,8 +194,6 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied,settled}
       s.meshError = 'Part geometry unavailable. The geometry checklist and job settings remain available.';
       render();
     }
-  } finally {
-    settled?.();
   }
 });
 render();
@@ -248,10 +245,10 @@ function setStep(step) {
   s.step = step;
   if (step !== 'sim') {
     s.playing = false;
-    pendingJumpRevision = undefined;
-    seekTarget = undefined;
+    pendingJump = undefined;
     lastPlaybackFrame = undefined;
   }
+  if (step !== 'post') { codeTarget = undefined; s.codeLine = null; }
   if (step !== 'setup') s.drawing = false;
   render();
 }
@@ -715,94 +712,197 @@ function tabPosition(update,id = s.op) {
   });
 }
 
-function programLine() {
-  const move = s.timeline.moves[s.cursor];
-  if (!move) return '';
-  const section = s.postResult?.sections?.find(({op}) => op === move.op);
-  const file = s.postFiles.find(({name},index) => section?.file === name || section?.file === index) || s.postFiles[0];
-  return file?.textLines[move.line-1] || '';
+function syncSimulation() {
+  const rev = s.job?.rev;
+  const setup = s.simSetup;
+  const revision = setup && rev >= model.revFloor ? JSON.stringify([model.epoch,rev]) : undefined;
+  const key = revision && s.step === 'sim' ? JSON.stringify([model.epoch,rev,setup]) : undefined;
+  if (key !== simulationKey) {
+    for (const request of activeSimulation?.requests.values() || []) request.abort();
+    activeSimulation?.requests.clear();
+    activeSimulation = undefined;
+    fallbackRequest?.abort();
+    fallbackRequest = undefined;
+    simulationKey = key;
+    lastPlaybackFrame = undefined;
+    Object.assign(s,{
+      timeline:null, simResolution:null, simResolutionLimit:null, simPending:null, simError:null, simFallback:null,
+      simFallbackError:null, simFallbackReady:false, playing:false, jointValues:null,
+      playhead:{index:-1,fraction:0,time:0},
+    });
+    viewport.setSimulation(null);
+  }
+  if (revision !== simulationRevision) {
+    simulationRevision = revision;
+    simulations.clear();
+    viewport.disposeVolumeCache();
+    if (pendingJump?.rev !== rev) pendingJump = undefined;
+  }
+  if (!key || s.pending || s.planning) return;
+  if (!simulations.has(key)) simulations.set(key,{timeline:null, specs:new Map(), requests:new Map(), errors:new Map()});
+  const entry = activeSimulation = simulations.get(key);
+  if (entry.timeline && !s.timeline) activateTimeline(entry.timeline,key);
+
+  if (!viewport.canRenderVolume && !s.simFallback) {
+    s.simFallback = viewport.renderer ? 'Volumetric stock is unavailable. Showing final stock while the tool animates.' :
+      'WebGL is unavailable. Timeline playback is available.';
+  }
+  if (s.simFallback && viewport.renderer && !fallbackRequest && !s.simFallbackReady && !s.simFallbackError) {
+    void loadFinalStock(key,rev,setup);
+  }
+  const resolution = s.simResolutionLimit || (s.playing && s.colour !== 'Deviation' ? 192 : 384);
+  if (!s.simFallback && s.timeline && !viewport.useVolume(resolution) && !viewport.volumeResolution) {
+    viewport.useVolume(resolution === 192 ? 384 : 192);
+  }
+  s.simResolution = viewport.volumeResolution ?? null;
+  s.simError = entry.errors.get(resolution);
+  if (s.simFallback ? s.timeline : s.simResolution === resolution) {
+    s.simPending = null;
+    return;
+  }
+  if (s.simError) {
+    s.simPending = null;
+    return;
+  }
+  s.simPending = resolution;
+  if ((!entry.timeline && entry.requests.size) || entry.requests.has(resolution)) return;
+  void loadSimulation(entry,key,rev,setup,resolution);
 }
 
-function updatePlaybackText(moveChanged = true) {
-  s.programLine = programLine();
-  const move = s.timeline.moves[s.cursor];
-  const shownHead = seekTarget || s.playhead;
-  const shownMove = s.timeline.moves[shownHead.index];
-  const op = shownHead.index === s.cursor ? moveOp(s) : allOps(s.job).find(({id}) => id === shownMove?.op);
-  if (byId('move-status')) byId('move-status').textContent = timelineStatus(s);
-  patch(byId('now-at'),nowAt(s));
-  if (byId('timeline-position')) byId('timeline-position').textContent = shownMove ?
-    `${op ? `Op ${op.n} · ` : ''}${time(shownHead.time)} / ${time(s.timeline.total)}` : 'No moves';
-  if (byId('program-position')) byId('program-position').value = shownHead.time;
-  if (byId('move-number') && document.activeElement !== byId('move-number')) byId('move-number').value = shownHead.index+1;
-  if (byId('stock-seek-state')) byId('stock-seek-state').hidden = !seekTarget || !s.simulation.stock;
-  if (moveChanged) {
-    document.querySelectorAll('.jump-operations button').forEach((node) => node.setAttribute('aria-current',String(node.dataset.value === move?.op)));
-    document.querySelectorAll('.code [data-line]').forEach((node) => node.classList.toggle('hi',Number(node.dataset.line) === move?.line));
+function activateTimeline(timeline, key) {
+  s.timeline = timeline;
+  s.jointValues = new Float64Array(timeline.joints.length);
+  const {kinematics,ops,tools} = timeline;
+  viewport.setSimulation({kinematics,ops,tools},key);
+  showHead(atTime(timeline,0));
+  if (pendingJump?.rev !== s.job.rev || pendingJump.setup !== s.simSetup) return;
+  const {kind,id} = pendingJump;
+  pendingJump = undefined;
+  if (kind === 'op') return seekOperation(id);
+  const problem = currentFinding();
+  if (problem) {
+    seekFinding(problem);
+    if (viewport.fitted) frameFinding(problem);
   }
 }
 
-function showDeviationLegend() {
-  const legend = byId('deviation-legend');
-  if (legend) legend.hidden = !viewport.layers.Deviation.visible;
+async function loadFinalStock(key, rev, setup) {
+  const controller = new AbortController();
+  fallbackRequest = controller;
+  const current = () => simulationKey === key && !controller.signal.aborted && rev >= model.revFloor;
+  try {
+    const bytes = await api.finalStock(model.jobId,rev,setup,controller.signal);
+    if (!current()) return;
+    s.simFallbackReady = await viewport.mesh('Deviation',bytes,undefined,undefined,current);
+    if (current() && !s.simFallbackReady) s.simFallbackError = 'Final stock geometry could not be displayed.';
+  } catch (error) {
+    if (current()) s.simFallbackError = error.message;
+  } finally {
+    if (current()) {
+      fallbackRequest = undefined;
+      render();
+    }
+  }
+}
+
+async function loadSimulation(entry, key, rev, setup, resolution) {
+  const controller = new AbortController();
+  const {signal} = controller;
+  entry.requests.set(resolution,controller);
+  const current = () => simulationKey === key && !signal.aborted && rev >= model.revFloor;
+  try {
+    const manifestUrl = api.simulationUrl(model.jobId,rev,setup,resolution);
+    let volume = entry.specs.get(resolution);
+    if (!volume) {
+      const result = await loadSimulationManifest(manifestUrl,{rev,setup,timeline:!entry.timeline},signal);
+      if (!current()) return;
+      volume = result.volume;
+      entry.specs.set(resolution,volume);
+      if (!entry.timeline) {
+        entry.timeline = result.timeline;
+        activateTimeline(entry.timeline,key);
+        render();
+      }
+    }
+    if (s.simFallback || !current()) return;
+    if (!viewport.supportsVolume(volume.dims)) {
+      if (resolution > 192 && viewport.supportsVolume([192,192,192])) s.simResolutionLimit = 192;
+      else s.simFallback = 'Volumetric stock is unavailable. Showing final stock while the tool animates.';
+      return;
+    }
+    const decoded = await loadSimulationVolume(new URL(volume.url,manifestUrl).href,volume,signal);
+    if (!current()) return;
+    if (!await viewport.uploadVolume(key,resolution,volume,decoded,signal) && current()) {
+      s.simFallback = 'Volumetric stock is unavailable. Showing final stock while the tool animates.';
+    }
+  } catch (error) {
+    if (current()) entry.errors.set(resolution,{resolution,message:error.status === 404 ?
+      'Simulation is unavailable on this server.' : error.message});
+  } finally {
+    if (entry.requests.get(resolution) === controller) entry.requests.delete(resolution);
+    if (current()) render();
+  }
+}
+
+function writeText(id, value) {
+  const element = byId(id);
+  if (element && element.textContent !== value) element.textContent = value;
+}
+
+function updatePlaybackText() {
+  const timeline = s.timeline;
+  const {index,fraction,time:elapsed} = s.playhead;
+  writeText('timeline-position',timeline?.count ? `${time(elapsed)} / ${time(timeline.total)}` : '—');
+  const range = byId('program-position');
+  if (range && Number(range.value) !== elapsed) range.value = elapsed;
+  const number = byId('move-number');
+  const moveNumber = index > 0 && fraction === 0 && elapsed === timeline.t1[index-1] ? index : Math.max(1,index+1);
+  if (number && document.activeElement !== number && Number(number.value) !== moveNumber) number.value = moveNumber;
+  const tcp = byId('sim-interp');
+  const tcpMode = timeline?.interp[index] === 1;
+  if (tcp && tcp.hidden === tcpMode) tcp.hidden = !tcpMode;
+  if (!timeline?.count) return;
+  const line = timeline.line[index];
+  const op = timeline.ops[timeline.op[index]];
+  const tool = timeline.tools[timeline.tool[index]];
+  writeText('sim-line',line ? `Line ${line}` : 'Line —');
+  writeText('sim-op',op?.name || 'Operation —');
+  writeText('sim-tool',tool ? tool.id : 'Tool —');
+  writeText('sim-joints',timeline.joints.map((name,i) => `${name.toUpperCase()} ${displayNumber(s.jointValues[i],2)}`).join('   '));
 }
 
 function showHead(head) {
-  const move = s.timeline.moves[head.index];
-  if (!move) return;
-  const changed = s.cursor !== head.index;
   s.playhead = head;
-  s.cursor = head.index;
-  s.toolPosition = positionAt(move,head.fraction);
-  if (s.step === 'sim') {
-    viewport.move(s.timeline,head,s.toolPosition);
-    showDeviationLegend();
-  }
-  updatePlaybackText(changed);
+  jointsAt(s.timeline,head,s.jointValues);
+  if (s.step === 'sim') viewport.move(s.timeline,head,s.jointValues,s.simulation.view,!s.playing);
+  updatePlaybackText();
 }
 
 function seek(head) {
+  if (!s.timeline) return;
+  const wasPlaying = s.playing;
   s.playing = false;
   lastPlaybackFrame = undefined;
-  if (s.step === 'sim') {
-    seekTarget = head;
-    updatePlaybackText(false);
-    viewport.render();
-  } else showHead(head);
-  updatePlayButton();
+  showHead(head);
+  if (wasPlaying) render();
 }
 
-function cursor(index, fraction = 1) {
-  if (!s.timeline.moves.length) return;
-  index = Math.max(0,Math.min(s.timeline.moves.length-1,index));
-  const move = s.timeline.moves[index];
-  seek({index,fraction,time:fraction === 1 ? move.end : move.start + move.duration*fraction});
+function cursor(index) {
+  if (!s.timeline?.count) return;
+  const end = s.timeline.t1[Math.max(0,Math.min(s.timeline.count-1,Math.trunc(index)))];
+  seek(atTime(s.timeline,end));
 }
 
 function playbackFrame(now) {
-  if (s.step !== 'sim' || !s.timeline.moves.length) return false;
-  if (seekTarget) {
-    const head = viewport.advanceStock(s.timeline,seekTarget,true);
-    if (head !== seekTarget) return true;
-    seekTarget = undefined;
-    lastPlaybackFrame = undefined;
-    showHead(head);
-  }
-  if (!s.playing) {
-    lastPlaybackFrame = undefined;
-    return false;
-  }
-
+  if (s.step !== 'sim' || !s.playing || !s.timeline?.count) return false;
   const elapsed = lastPlaybackFrame == null ? 0 : now-lastPlaybackFrame;
   lastPlaybackFrame = now;
-  // If a dense frame exhausts the stock budget, resume from the last swept point.
-  const target = elapsed ? atTime(s.timeline,s.playhead.time + elapsed*s.speed/1000) : s.playhead;
-  const head = viewport.advanceStock(s.timeline,target);
-  showHead(head);
-  if (head.index === s.timeline.moves.length-1 && head.fraction === 1) {
+  const rate = s.speed === 'fit' ? s.timeline.total/60 : s.speed;
+  showHead(atTime(s.timeline,s.playhead.time + elapsed*rate/1000));
+  if (s.playhead.time >= s.timeline.total) {
     s.playing = false;
     lastPlaybackFrame = undefined;
-    updatePlayButton();
+    render();
   }
   return s.playing;
 }
@@ -817,25 +917,50 @@ function updatePlayButton() {
 }
 
 function togglePlayback() {
-  if (!s.timeline.moves.length) return;
-  if (s.step !== 'sim') setStep('sim');
+  if (!s.timeline?.count) return;
   s.playing = !s.playing;
   lastPlaybackFrame = undefined;
-  if (s.playing && s.playhead.index === s.timeline.moves.length-1 && s.playhead.fraction === 1 &&
-    (!seekTarget || seekTarget === s.playhead)) {
-    seekTarget = atTime(s.timeline,0);
-  }
-  updatePlayButton();
+  if (s.playing && s.playhead.time >= s.timeline.total) showHead(atTime(s.timeline,0));
+  render();
   viewport.render();
 }
 
+function selectSimulationSetup(setup) {
+  if (!s.job.setups.some(({id}) => id === setup)) return;
+  s.simSetup = setup;
+  s.problem = null;
+  pendingJump = undefined;
+  render();
+  model.rememberSession();
+}
+
 function lane(id) {
-  const first = s.timeline.moves.findIndex(({op}) => op === id);
-  if (first >= 0) cursor(first);
+  const setup = setupForOp(s.job,id)?.id;
+  if (!setup) return;
+  s.op = id;
+  s.problem = null;
+  if (s.step === 'sim' && s.simSetup === setup && s.timeline) {
+    seekOperation(id);
+    render();
+    return;
+  }
+  s.simSetup = setup;
+  pendingJump = {kind:'op',id,setup,rev:s.job.rev};
+  setStep('sim');
+}
+
+function seekOperation(id) {
+  const op = s.timeline?.ops.find((entry) => entry.id === id);
+  if (op) seek(atTime(s.timeline,op.t0));
 }
 
 function problemById(id) {
-  if (id != null) return problemLocations(s.verification).find((problem) => String(problem.id) === String(id));
+  if (id != null) return simulationProblems(s).find((problem) => String(problem.id) === String(id));
+}
+
+function currentFinding() {
+  const problem = problemById(s.problem);
+  if (problem && simulationProblemSetup(s,problem) === s.simSetup) return problem;
 }
 
 function findingLocation(problem) {
@@ -864,47 +989,59 @@ function frameFinding(problem) {
 function jumpProblem(id) {
   const problem = problemById(id);
   if (!problem) return;
+  const setup = simulationProblemSetup(s,problem);
+  const seekNow = s.step === 'sim' && s.simSetup === setup && s.timeline;
   s.problem = problem.id;
   s.playing = false;
+  lastPlaybackFrame = undefined;
   if (problem.op || problem.nearestOp?.id) s.op = problem.op || problem.nearestOp.id;
+  s.simSetup = setup;
+  pendingJump = seekNow ? undefined : {kind:'problem',id:problem.id,setup,rev:s.job.rev};
+  if (seekNow) {
+    seekFinding(problem);
+    if (viewport.fitted) frameFinding(problem);
+  }
   setStep('sim');
-  frameFinding(problem);
-  // Verification and toolpaths can arrive in either order when a job reopens.
-  pendingJumpRevision = s.verified && !s.timeline.moves.length ? s.job.rev : undefined;
-  if (pendingJumpRevision == null) seekFinding(problem);
   byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
 }
 
 function seekFinding(problem) {
-  if (hasProblemMove(s,problem)) {
-    const index = s.timeline.displayToMotion[problem.moveIndex];
-    const move = s.timeline.moves[index];
-    cursor(index,(problem.moveIndex-move.displayStart+1)/(move.segments ?? 1));
-  } else if (s.verified && problem.moveIndex == null && problem.attemptedMoveIndex == null) {
-    if (problem.kind === 'left' || (!problem.op && problem.kind === 'gouge')) cursor(s.timeline.moves.length-1);
-    else if (problem.op) lane(problem.op);
-  }
+  if (Number.isFinite(problem.t)) seek(atTime(s.timeline,problem.t));
+  else if (problem.attemptedMoveIndex != null) return;
+  else if (problem.kind === 'left') seek(atTime(s.timeline,s.timeline.total));
+  else if (problem.op) seekOperation(problem.op);
 }
 
 function nextProblem(delta) {
-  const problems = problemLocations(s.verification).filter((problem) => !problem.accepted).sort((a,b) => a.moveIndex - b.moveIndex);
+  if (!s.timeline) return;
+  const problems = simulationProblems(s).filter((problem) => simulationProblemSetup(s,problem) === s.simSetup &&
+    Number.isFinite(problem.t) && !problem.accepted).sort((a,b) => a.t-b.t);
   if (!problems.length) return;
-  const index = problems.findIndex(({id}) => id === s.problem);
-  const next = index < 0 ? (delta > 0 ? 0 : problems.length-1) : (index+delta+problems.length)%problems.length;
-  jumpProblem(problems[next].id);
+  const {time} = s.playhead;
+  const next = delta > 0 ? problems.find(({t}) => t > time) : problems.findLast(({t}) => t < time);
+  jumpProblem((next || problems[delta > 0 ? 0 : problems.length-1]).id);
 }
 
 function nextMove(delta,byOp = false) {
-  const { index, fraction } = seekTarget || s.playhead;
+  const timeline = s.timeline;
+  if (!timeline?.count) return;
+  const {time} = s.playhead;
   if (!byOp) {
-    if (delta > 0) cursor(index + Number(fraction === 1));
-    else if (index > 0) cursor(index-1);
-    else cursor(0,0);
+    // Find the nearest strictly earlier or later endpoint, including coincident
+    // endpoints of zero-duration segments.
+    let lo = 0, hi = timeline.count;
+    while (lo < hi) {
+      const mid = lo + ((hi-lo) >>> 1);
+      const end = timeline.t1[mid];
+      if (end < time || (delta > 0 && end === time)) lo = mid+1;
+      else hi = mid;
+    }
+    const boundary = delta > 0 ? timeline.t1[lo] ?? timeline.total : timeline.t1[lo-1] ?? 0;
+    seek(atTime(timeline,boundary));
     return;
   }
-  const starts = s.timeline.moves.flatMap((move,i,items) => i === 0 || items[i-1].op !== move.op ? [i] : []);
-  const op = delta > 0 ? starts.find((i) => i > index) : starts.findLast((i) => i < index);
-  cursor(op ?? (delta > 0 ? s.timeline.moves.length-1 : 0));
+  const op = delta > 0 ? timeline.ops.find(({t0}) => t0 > time) : timeline.ops.findLast(({t0}) => t0 < time);
+  seek(atTime(timeline,op?.t0 ?? (delta > 0 ? timeline.total : 0)));
 }
 
 function focusIssue(issue) {
@@ -1073,6 +1210,26 @@ function showCodeLine(line) {
   node?.scrollIntoView({block:'start'});
 }
 
+function openProblemCode(id) {
+  const problem = problemById(id);
+  if (!(problem?.line > 0)) return;
+  codeTarget = {line:problem.line,op:problem.op || problem.nearestOp?.id};
+  s.codeLine = problem.line;
+  s.codeQuery = '';
+  openPost();
+}
+
+function focusCodeTarget() {
+  if (!codeTarget || s.step !== 'post') return;
+  const preview = byId('post-preview');
+  if (!preview) return;
+  preview.open = true;
+  if (!s.postFiles.length) return;
+  const line = codeTarget.line;
+  codeTarget = undefined;
+  showCodeLine(line);
+}
+
 const actions = {
   open:() => byId('open-file').click(),
   sample:openInput,
@@ -1231,6 +1388,7 @@ const actions = {
     render();
   },
   'sim-layer':(name) => { s.simulation[name] = !s.simulation[name]; render(); },
+  'sim-view':(view) => { s.simulation.view = view; render(); },
   camera:(name) => { s.camera = name; if (name !== 'Top') s.drawing = false; render(); },
   fit:() => { viewport.fit(); viewport.origin(s.job?.settings.wcs || 'G54'); },
   clamp:() => addFixture('clamp'),
@@ -1257,26 +1415,24 @@ const actions = {
   'duplicate-tool':(id) => openToolEditor('duplicate',id),
   colour:(value) => {
     s.colour = value;
-    if (!s.playing && viewport.atEnd) seek(seekTarget || s.playhead);
     render();
   },
-  'finish-stock-detail':() => {
-    s.simulation.finishDetail = !s.simulation.finishDetail;
-    s.simulation.stock = true;
-    viewport.resetStock();
-    seek(seekTarget || s.playhead);
+  'retry-sim':() => {
+    if (s.simError) activeSimulation?.errors.delete(s.simError.resolution);
+    s.simFallbackError = null;
     render();
   },
   verify:() => model.verify(),
   'verified-stock':() => {
-    if (s.simulation.finishDetail) viewport.resetStock();
-    s.simulation.finishDetail = false;
     s.simulation.stock = true;
     s.colour = 'Deviation';
-    cursor(s.timeline.moves.length-1);
+    if (s.timeline) seek(atTime(s.timeline,s.timeline.total));
     render();
   },
   play:togglePlayback, lane, move:(value) => nextMove(Number(value)), problem:jumpProblem,
+  'op-step':(value) => nextMove(Number(value),true),
+  'problem-step':(value) => nextProblem(Number(value)),
+  'problem-code':openProblemCode,
   fix:(value) => {
     const problem = problemById(value);
     const {op,params,...patch} = problem?.fix?.patch || {};
@@ -1287,7 +1443,7 @@ const actions = {
   },
   accept:(value) => {
     const problem = problemById(value);
-    if (!problem || problem.accepted || !s.verified || s.pending) return;
+    if (!problem || problem.simOnly || problem.accepted || !s.verified || s.pending) return;
     const {jobId,rev} = s.job;
     const scope = acceptanceScope(s,problem);
     openDialog(scope.title,`<p>${h(scope.description)}</p>`,{
@@ -1479,8 +1635,9 @@ function handleBinding(el, typing = false) {
     options[first] = schema && ['number','integer'].includes(schema.type) ? Number(value) : value;
     model.invalidatePost();
     render();
-  } else if (type === 'speed') { s.speed = Number(value); }
-  else if (type === 'scrub') seek(atTime(s.timeline,value >= Number(el.max) ? s.timeline.total : value));
+  } else if (type === 'simulation-setup') selectSimulationSetup(value);
+  else if (type === 'speed') { s.speed = value === 'fit' ? value : Number(value); }
+  else if (type === 'scrub' && s.timeline) seek(atTime(s.timeline,value >= Number(el.max) ? s.timeline.total : value));
   else if (type === 'move-number') cursor(value-1);
   else if (type === 'preview-file') { s.fileIndex = Number(value); render(); }
   else if (type === 'preview-jump' && value) showCodeLine(value);
@@ -1541,6 +1698,10 @@ document.addEventListener('keydown',(event) => {
   if (key === 'Enter' && command) return handled(next);
   if (key.toLowerCase() === 'o' && command) return handled(actions.open);
   if (key.toLowerCase() === 's' && command) return handled(saveJob);
+  if (s.step === 'sim' && !command && !altKey && (target.id === 'program-position' || target.id === 'step-sim')) {
+    if (key === ' ') return handled(togglePlayback);
+    if (key === 'ArrowLeft' || key === 'ArrowRight') return handled(() => nextMove(key === 'ArrowLeft' ? -1 : 1,shiftKey));
+  }
   if (editable) {
     if (key === 'Enter' && target.matches('input[type=text],input[type=number]')) return handled(() => {
       if (drafts.delete(target.dataset.bind)) commitBinding(target);

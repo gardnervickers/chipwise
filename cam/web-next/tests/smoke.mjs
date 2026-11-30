@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { chromium } from 'playwright';
+import { openWorkbench } from './browser.mjs';
+import { checkSimulationFixtures } from './playback-perf.mjs';
+import { checkSimulationSetups } from './simulation-setups.mjs';
 import { checkReload, checkRestoredFindingJump } from './session.mjs';
 import { checkFeeds } from './g2-feeds.mjs';
 import { checkPlaybackEnd, checkSetupSheetHtml, checkVerifiedStockLegend } from './g2-playback.mjs';
@@ -10,17 +12,9 @@ import { checkCycleTime } from './g2-timing.mjs';
 import { checkReadinessDrawer, checkSetupWorkflow } from './g2-workflow.mjs';
 import { checkH2Authoring } from './h2-authoring.mjs';
 
-const url = process.env.CHIPWISE_WEB_URL || 'http://127.0.0.1:8737/';
-const executablePath = process.env.CHROMIUM_PATH;
 const output = process.env.CHIPWISE_SCREENSHOTS;
 const extended = process.env.CHIPWISE_MOCK_EXTENDED === '1';
-const singleProcess = process.env.CHROMIUM_SINGLE_PROCESS === '1';
-const cdp = process.env.CHIPWISE_CHROMIUM_CDP;
-const browser = cdp ? await chromium.connectOverCDP(cdp) : await chromium.launch({
-  headless:true, executablePath,
-  args:['--disable-crashpad-for-testing','--enable-unsafe-swiftshader',
-    ...(singleProcess ? ['--single-process','--use-gl=angle','--use-angle=swiftshader-webgl','--disable-gpu-sandbox'] : ['--use-angle=swiftshader'])],
-});
+const {browser,url,native,close} = await openWorkbench();
 const context = await browser.newContext({ viewport:{width:1600,height:1000}, acceptDownloads:true });
 const page = await context.newPage();
 page.setDefaultTimeout(20_000);
@@ -173,11 +167,6 @@ try {
   await control('Try a sample: Bracket').click();
   await page.locator('#step-paths[aria-current="step"]').waitFor();
   await ready();
-  const native = await page.evaluate(async () => {
-    const {jobId} = JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1'));
-    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
-    return Number.isInteger((await response.json()).planRevision);
-  });
   assert.equal(await page.locator('#readiness button:visible').count(),1);
   await checkReadinessDrawer(page);
   assert.equal(await page.locator('#dock').isVisible(),false);
@@ -403,8 +392,9 @@ try {
   await page.waitForFunction(() => document.querySelector('#move-number').value === '3');
   assert.equal(Number(await playhead.inputValue()),thirdMoveEnd);
   const speeds = page.getByRole('combobox',{name:'Speed'});
-  assert.deepEqual(await speeds.locator('option').evaluateAll((options) => options.map((item) => Number(item.value))),[1,2,5,10,25,50,100]);
-  await speeds.selectOption('2');
+  const rates = await speeds.locator('option').allTextContents();
+  assert.deepEqual(rates.map((rate) => rate.trim().toLowerCase()),['1×','5×','25×','100×','500×','fit to 60 s']);
+  await speeds.selectOption('5');
   await control('Play').click();
   await control('Pause').click();
   await checkPlaybackEnd(page);
@@ -450,7 +440,7 @@ try {
     }
   }
   await control('Show verified stock').click();
-  if (native) await checkVerifiedStockLegend(page);
+  await checkVerifiedStockLegend(page);
   await screenshot('04-simulate');
   await ready();
   await page.locator('#step-post').click();
@@ -547,12 +537,16 @@ try {
     await checkSetupWorkflow(context,url);
   }
   assert.deepEqual(errors,[]);
+  if (!native) {
+    await page.close();
+    await checkSimulationSetups(browser,url);
+    await checkSimulationFixtures(browser,url);
+  }
   console.log(`Chipwise CAM smoke passed · ${filename}${extended ? ' · extended mock scenarios' : ''}`);
 } catch (error) {
   await screenshot('failure').catch(() => {});
   if (errors.length) console.error('Browser errors:',errors);
   throw error;
 } finally {
-  await context.close();
-  await browser.close();
+  try { await context.close(); } finally { await close(); }
 }
