@@ -165,6 +165,10 @@ struct MutantLevels<'a> {
 }
 
 impl LevelFamily for MutantLevels<'_> {
+    fn uses_chart_lift(&self) -> bool {
+        self.source.uses_chart_lift()
+    }
+
     fn levels(
         &self,
         ctx: &PatternCtx<'_>,

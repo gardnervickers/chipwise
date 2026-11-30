@@ -1,9 +1,11 @@
 use chipwise_camcore::{
+    chart::OffsetModel,
+    link::ClearedPlane,
     pattern::{Pass, PassInfo, PatternCtx},
-    pipeline::{PlanError, PlanErrorKind, Stage},
+    pipeline::{PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_geom::{
-    Point2, Region2,
+    Chart, Part, Point2, PointIn, Region2, Rigid, StandardChart, Unit3, UnitIn,
     plane2d::{EdgeKind, OffsetOptions},
     tolerance::ToleranceStage,
 };
@@ -32,6 +34,8 @@ pub(super) fn clear_level(
     passes: &mut Vec<Pass>,
 ) -> Result<(), PlanError> {
     let timings = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+    let analytic_entry = strategy.levels.uses_chart_lift()
+        && matches!(ctx.chart.offset_model(), Some(OffsetModel::Plane));
     let started = std::time::Instant::now();
     let radius = ctx.cutter.profile().max_radius();
     let tolerance = ctx.tolerance.total();
@@ -77,6 +81,13 @@ pub(super) fn clear_level(
 
     let walls = wall_paths(&wall_offset, climb, wall_tolerance, radius)
         .map_err(|err| geometry(err.to_string()))?;
+    let shortcut_frame = match ctx.chart.standard() {
+        Some(StandardChart::Plane(frame)) if strategy.levels.uses_chart_lift() => {
+            let axis = frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner();
+            (axis == Unit3::Z || axis == -Unit3::Z).then_some(frame)
+        }
+        _ => None,
+    };
     for (index, boundary) in section.centre_domain.components().iter().enumerate() {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         let component = Region2::from_contours(
@@ -96,7 +107,9 @@ pub(super) fn clear_level(
             trail: Trail::default(),
             cut_count: 0,
             depth: level.depth,
+            shortcut: shortcut_frame.map(|frame| (frame, ClearedPlane::new(radius))),
         };
+        let mut helical_chart = None;
         let first_air = starts.next();
         let open = first_air.is_some()
             || section.edges.iter().any(|edge| {
@@ -205,13 +218,25 @@ pub(super) fn clear_level(
                         level.depth, helix.center, helix.radius
                     );
                 }
-                branch.helix(&mut stock, &helix, entry_height);
+                if analytic_entry {
+                    helical_chart = Some(helix.chart_path(
+                        entry_height,
+                        level.depth,
+                        strategy.entry_feed_mm_min,
+                    ));
+                    branch.start(helix.point(0), MoveKind::Ramp);
+                    branch.helix_lap(&mut stock, &helix);
+                } else {
+                    branch.helix(&mut stock, &helix, entry_height);
+                }
             }
         }
 
+        let helix_moves = helical_chart.as_ref().map_or(0, |path| path.segments.len());
+        let remaining = MAX_MOVES_PER_LEVEL.saturating_sub(level_moves + helix_moves);
         let needs_clearing = stock.has_reachable_residue(&section.removable, &component, tolerance);
         if needs_clearing {
-            branch.steer(ctx, &mut stock, false, MAX_MOVES_PER_LEVEL - level_moves)?;
+            branch.steer(ctx, &mut stock, false, remaining)?;
         }
         if needs_clearing || !full_open_wall {
             branch.finish_walls(
@@ -221,10 +246,10 @@ pub(super) fn clear_level(
                 &component,
                 wall_tolerance,
                 radius,
-                MAX_MOVES_PER_LEVEL - level_moves,
+                remaining,
             )?;
             if stock.has_reachable_residue(&section.removable, &component, tolerance) {
-                branch.steer(ctx, &mut stock, true, MAX_MOVES_PER_LEVEL - level_moves)?;
+                branch.steer(ctx, &mut stock, true, remaining)?;
                 branch.finish_walls(
                     ctx,
                     &mut stock,
@@ -232,11 +257,11 @@ pub(super) fn clear_level(
                     &component,
                     wall_tolerance,
                     radius,
-                    MAX_MOVES_PER_LEVEL - level_moves,
+                    remaining,
                 )?;
             }
         }
-        branch.budget(ctx, MAX_MOVES_PER_LEVEL - level_moves)?;
+        branch.budget(ctx, remaining)?;
         if timings {
             let residue = stock.has_reachable_residue(&section.removable, &component, tolerance);
             eprintln!(
@@ -249,7 +274,18 @@ pub(super) fn clear_level(
         if branch.cut_count == 0 && stock.residue_area() == component_before {
             continue;
         }
-        level_moves += branch.points.len();
+        level_moves += branch.points.len() + helix_moves;
+        if let Some(path) = helical_chart {
+            let id = u32::try_from(passes.len()).map_err(|err| geometry(err.to_string()))?;
+            passes.push(Pass::Chart {
+                info: PassInfo {
+                    kind: MoveKind::Ramp,
+                    ..PassInfo::cut(id, level.depth)
+                },
+                path,
+                projection: Some(Projection::CheckOnly),
+            });
+        }
         let id = u32::try_from(passes.len()).map_err(|err| geometry(err.to_string()))?;
         let samples = branch
             .points
@@ -310,6 +346,7 @@ struct ComponentPass {
     trail: Trail,
     cut_count: usize,
     depth: f64,
+    shortcut: Option<(Rigid<Chart, Part>, ClearedPlane)>,
 }
 
 impl ComponentPass {
@@ -332,13 +369,17 @@ impl ComponentPass {
             };
             self.append(entry.point(i), depth, MoveKind::Ramp);
         }
+        self.trail.add(entry.point(0));
+        self.helix_lap(stock, entry);
+    }
+
+    fn helix_lap(&mut self, stock: &mut Raster<'_>, entry: &Helix) {
         // The first flat lap establishes a completely cleared footprint at
         // this depth. It is part of the enclosed entry exception. The
         // descending chords alone do not clear this floor projection.
-        self.trail.add(entry.point(0));
         for i in 1..=entry.segments_per_turn {
             let next = entry.point(i);
-            stock.stamp(self.trail.point(), next);
+            self.commit_chord(stock, next);
             self.append(next, self.depth, MoveKind::Ramp);
             self.trail.add(next);
         }
@@ -362,25 +403,48 @@ impl ComponentPass {
         }
         self.trail.add(ramp.points[0]);
         for &to in &ramp.points[1..] {
-            stock.stamp(self.trail.point(), to);
+            self.commit_chord(stock, to);
             self.append(to, self.depth, MoveKind::Ramp);
             self.trail.add(to);
         }
     }
 
     fn cut(&mut self, stock: &mut Raster<'_>, to: Point2) -> usize {
-        let removed = stock.stamp(self.trail.point(), to);
+        let removed = self.commit_chord(stock, to);
         self.append(to, self.depth, MoveKind::Cut);
         self.cut_count += 1;
         self.trail.add(to);
         removed
     }
 
-    fn follow_track(&mut self, to: usize) {
-        for node in self.trail.route(to) {
+    fn commit_chord(&mut self, stock: &mut Raster<'_>, to: Point2) -> usize {
+        let from = self.trail.point();
+        if let Some((frame, swept)) = &mut self.shortcut {
+            let project = |at: Point2| frame.apply_point(PointIn::new(at.extend(self.depth))).into_inner().truncate();
+            swept.cut(project(from), project(to));
+        }
+        stock.stamp(from, to)
+    }
+
+    fn follow_track(&mut self, stock: &Raster<'_>, target: usize) {
+        let route = self.trail.route(target);
+        let from = self.trail.point();
+        let to = self.trail.nodes[target].at;
+        if route.len() >= 8
+            && let Some((frame, swept)) = &self.shortcut
+            && stock.legal(from, to)
+        {
+            let project = |at: Point2| frame.apply_point(PointIn::new(at.extend(self.depth))).into_inner().truncate();
+            if swept.contains(project(from), project(to)) {
+                self.append(to, self.depth, MoveKind::Link);
+                self.trail.current = target;
+                return;
+            }
+        }
+        for node in route {
             self.append(self.trail.nodes[node].at, self.depth, MoveKind::Link);
         }
-        self.trail.current = to;
+        self.trail.current = target;
     }
 
     fn budget(&self, ctx: &PatternCtx<'_>, max: usize) -> Result<(), PlanError> {
@@ -462,7 +526,7 @@ impl ComponentPass {
             })() else {
                 return Ok(());
             };
-            self.follow_track(source);
+            self.follow_track(stock, source);
             self.cut(stock, next);
             stalled = 0;
         }
@@ -629,7 +693,7 @@ impl ComponentPass {
         radius: f64,
     ) {
         if source != self.trail.current {
-            self.follow_track(source);
+            self.follow_track(stock, source);
         }
         for i in 0..=span {
             let to = vertices[(seam + i) % vertices.len()];
@@ -644,8 +708,8 @@ impl ComponentPass {
                 ) {
                     // Stop at the corner. The previously cut chord supplies
                     // an exact fed withdrawal and approach for the next wall.
-                    self.follow_track(previous);
-                    self.follow_track(current);
+                    self.follow_track(stock, previous);
+                    self.follow_track(stock, current);
                 }
             }
             self.cut(stock, to);
@@ -683,7 +747,7 @@ fn wall_paths(
 fn admissible(stock: &Raster<'_>, from: Point2, to: Point2) -> bool {
     stock.legal(from, to)
         && stock
-            .engagement(from, to)
+            .engagement_with_early_exit(from, to, stock.limit())
             .is_some_and(|angle| angle <= stock.limit())
 }
 

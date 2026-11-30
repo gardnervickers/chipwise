@@ -57,6 +57,12 @@ pub trait LevelFamily: Sync {
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError>;
 
+    /// Whether lifting is identical to the supplied chart, so the planner
+    /// can also emit analytic curves directly in that chart.
+    fn uses_chart_lift(&self) -> bool {
+        false
+    }
+
     /// Lift an unwrapped chart coordinate to a part-frame position and tool axis.
     fn lift(&self, ctx: &PatternCtx<'_>, at: Point2, depth: f64) -> Result<ChartPoint, PlanError> {
         ctx.chart.lift(at, depth).map_err(|err| {
@@ -82,6 +88,10 @@ pub struct PlanarLevels<'a> {
 const MAX_LEVELS: f64 = 10_000.0;
 
 impl LevelFamily for PlanarLevels<'_> {
+    fn uses_chart_lift(&self) -> bool {
+        true
+    }
+
     fn levels(
         &self,
         ctx: &PatternCtx<'_>,

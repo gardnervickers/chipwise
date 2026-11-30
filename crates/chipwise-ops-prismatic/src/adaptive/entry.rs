@@ -5,10 +5,12 @@
 
 use std::f64::consts::{PI, TAU};
 
+use chipwise_camcore::pattern::{ChartPath, SegmentIntent};
 use chipwise_geom::{
     Point2, Region2, Vec2,
-    plane2d::{ClassifiedEdge2, EdgeKind},
+    plane2d::{ClassifiedEdge2, EdgeKind, Seg2},
 };
+use chipwise_toolpath::{Feed, MoveKind};
 
 const RAMP_ANGLE: f64 = PI / 60.0;
 const MAX_TURNS: usize = 1_000;
@@ -118,6 +120,37 @@ impl Helix {
         let (sin, cos) = angle.sin_cos();
         self.center + Vec2::new(cos, sin) * self.radius
     }
+
+    pub(super) fn chart_path(&self, top: f64, floor: f64, feed: f64) -> ChartPath {
+        let start = self.point(0);
+        let opposite = self.center - Vec2::X * self.radius;
+        let count = self.turns * 2;
+        let segments = (0..self.turns)
+            .flat_map(|_| {
+                [(start, opposite), (opposite, start)].map(|(from, to)| Seg2::Arc {
+                    from,
+                    to,
+                    center: self.center,
+                    ccw: !self.clockwise,
+                })
+            })
+            .collect();
+        let depths = (0..count)
+            .map(|i| top + (floor - top) * (i as f64 / count as f64))
+            .chain(std::iter::once(floor))
+            .collect();
+        ChartPath {
+            segments,
+            depths: Some(depths),
+            intent: Some(vec![
+                SegmentIntent {
+                    kind: Some(MoveKind::Ramp),
+                    feed: Some(Feed::PerMinute(feed)),
+                };
+                count
+            ]),
+        }
+    }
 }
 
 pub(super) struct ContourRamp {
@@ -212,5 +245,31 @@ mod tests {
         assert!(ramp.points.iter().any(|p| p.x <= -7.0));
         assert!(descent / ramp.distance <= RAMP_ANGLE.tan());
         assert!(ramp.turns < helix.turns / 10);
+    }
+
+    #[test]
+    fn helical_chart_entry_ends_at_the_flat_lap_station() {
+        let centre = Region2::rectangle(Point2::splat(-4.0), Point2::splat(4.0)).unwrap();
+        let top = 3.0;
+        let floor = -2.0;
+        let tool_radius = 4.0;
+        let helix = Helix::fit(&centre, tool_radius, top - floor, 0.005, true).unwrap();
+        let path = helix.chart_path(top, floor, 500.0);
+        assert_eq!(path.segments.len(), helix.turns * 2);
+        assert_eq!(path.segments[0].from(), helix.point(0));
+        assert_eq!(path.segments.last().unwrap().to(), helix.point(0));
+        let depths = path.depths.as_ref().unwrap();
+        assert_eq!(depths[0], top);
+        assert_eq!(depths[depths.len() - 1], floor);
+        assert!(
+            path.segments
+                .iter()
+                .zip(depths.windows(2))
+                .all(|(arc, heights)| {
+                    matches!(arc, Seg2::Arc { ccw: false, .. })
+                        && heights[0] > heights[1]
+                        && (heights[0] - heights[1]) / arc.length() <= RAMP_ANGLE.tan()
+                })
+        );
     }
 }
