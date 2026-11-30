@@ -1,0 +1,280 @@
+use std::{collections::BTreeSet, f64::consts::TAU};
+
+use chipwise_kinematics::{IDENTITY, Xyz};
+
+use super::*;
+use crate::tool::ToolKind;
+
+const SHAPE: StockShape = StockShape::Box {
+    min: [0.0; 3],
+    max: [6.0, 4.0, 4.0],
+};
+
+fn cut(tool_axis: Point, from: Point, to: Point, op: usize, t0: f64) -> PoseMove {
+    PoseMove {
+        from: Pose {
+            axis: tool_axis,
+            tip: from,
+        },
+        to: Pose {
+            axis: tool_axis,
+            tip: to,
+        },
+        t0,
+        t1: t0 + 2.0,
+        line: 7 + op,
+        tool: Some(1),
+        op: Some(op),
+        rapid: false,
+    }
+}
+
+fn tools() -> BTreeMap<u32, Tool> {
+    BTreeMap::from([(
+        1,
+        Tool {
+            id: "T1".into(),
+            number: 1,
+            kind: ToolKind::Flat,
+            diameter: 1.0,
+            corner_radius: 0.0,
+            flute_length: 6.0,
+            stickout: 6.0,
+            gauge_length: None,
+            shank_diameter: 1.0,
+            holder: vec![],
+            tip_angle: 118.0,
+            tip_diameter: 0.0,
+            neck_diameter: None,
+            neck_length: None,
+        },
+    )])
+}
+
+fn target_with_internal_cavity() -> PartMesh {
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    let mut faces = Vec::new();
+    for (shell, (lo, hi)) in [
+        ([0.0; 3], [6.0, 4.0, 4.0]),
+        ([2.0, 1.0, 1.0], [4.0, 3.0, 3.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        positions.extend((0..8).map(|bits| {
+            std::array::from_fn(|axis| {
+                if bits & (1 << axis) == 0 {
+                    lo[axis]
+                } else {
+                    hi[axis]
+                }
+            })
+        }));
+        for (index, mut triangle) in [
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 7],
+            [4, 7, 6],
+            [0, 4, 6],
+            [0, 6, 2],
+            [1, 3, 7],
+            [1, 7, 5],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 6, 7],
+            [2, 7, 3],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if shell == 1 {
+                triangle.swap(1, 2);
+            }
+            triangles.push(triangle.map(|vertex| vertex + 8 * shell as u32));
+            faces.push(6 * shell + index / 2);
+        }
+    }
+    PartMesh::with_face_ids(positions, triangles, faces).unwrap()
+}
+
+#[test]
+fn scoped_volumetric_excess_finds_hidden_material_and_subtracts_represented_cells() {
+    let part = target_with_internal_cavity();
+    let sim = simulate_poses(
+        &[],
+        SHAPE,
+        &BTreeMap::new(),
+        Some(&part),
+        Settings {
+            finish_tolerance: 0.01,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    // The highest dexel agrees with the top of the target although the cavity
+    // beneath that surface is still completely filled.
+    assert_eq!(sim.top_z([3.0, 2.0]), Some(4.0));
+    let all = sim.leftover_where(|_, hit| hit.face >= 6);
+    assert_eq!(all.len(), 1);
+    assert!((all[0].volume_mm3 - 8.0).abs() < 1e-9);
+    let review = sim
+        .leftover_review_where(
+            |_, hit| hit.face >= 6,
+            |point, _| point[0] >= 2.6 && point[0] < 3.4,
+            &NEVER_CANCELED,
+        )
+        .unwrap();
+    assert_eq!(review.regions.len(), 2);
+    assert!((review.max_mm - all[0].max_mm).abs() < 1e-6);
+    assert!(
+        review
+            .regions
+            .iter()
+            .all(|region| region.fingerprint != all[0].fingerprint)
+    );
+    assert!(
+        (review
+            .regions
+            .iter()
+            .map(|region| region.volume_mm3)
+            .sum::<f64>()
+            - 4.8)
+            .abs()
+            < 1e-9
+    );
+}
+
+#[test]
+fn caller_supplied_poses_cut_sideways_and_restrict_metrics_by_op_and_face() {
+    let part = target_with_internal_cavity();
+    let moves = [
+        cut([1.0, 0.0, 0.0], [7.0, 2.0, 2.0], [3.0, 2.0, 2.0], 1, 0.0),
+        cut([-1.0, 0.0, 0.0], [-1.0, 2.0, 2.0], [3.0, 2.0, 2.0], 2, 2.0),
+    ];
+    let geometry = tools();
+    let sim = simulate_poses(&moves, SHAPE, &geometry, Some(&part), Settings::default()).unwrap();
+    assert_eq!(sim.top_z([3.0, 2.0]), Some(4.0));
+    assert!(sim.contains([3.4, 2.0, 2.0], 0.0));
+    assert!(!sim.contains([3.4, 2.0, 2.0], f64::INFINITY));
+    assert!(sim.collisions.is_empty());
+    let first_op = sim
+        .deviation_metrics(DeviationScope {
+            operation: Some(1),
+            faces: None,
+        })
+        .unwrap();
+    let second_op = sim
+        .deviation_metrics(DeviationScope {
+            operation: Some(2),
+            faces: None,
+        })
+        .unwrap();
+    let final_state = sim.deviation_metrics(DeviationScope::default()).unwrap();
+    assert!(first_op.leftover_volume_mm3 > second_op.leftover_volume_mm3);
+    assert!(first_op.gouge_volume_mm3 > 0.0 && second_op.gouge_volume_mm3 > 0.0);
+    assert!(
+        (final_state.gouge_volume_mm3 - first_op.gouge_volume_mm3 - second_op.gouge_volume_mm3)
+            .abs()
+            < 1e-9
+    );
+    let top_face = BTreeSet::from([1]);
+    let top = sim
+        .deviation_metrics(DeviationScope {
+            operation: Some(1),
+            faces: Some(&top_face),
+        })
+        .unwrap();
+    assert_eq!(top, DeviationMetrics::default());
+
+    let transfer = StockTransfer::new(&sim, IDENTITY).unwrap();
+    let continued = simulate_poses_with_transfer(
+        &[],
+        SHAPE,
+        &geometry,
+        None,
+        Settings::default(),
+        Some(transfer),
+    )
+    .unwrap();
+    assert!(!continued.contains([3.4, 2.0, 2.0], 0.0));
+    assert!((continued.summary.remaining_mm3 - sim.summary.remaining_mm3).abs() < 1e-9);
+}
+
+#[test]
+fn plane_cylinder_and_arbitrary_axis_queries_follow_side_cut() {
+    let motion = cut([1.0, 0.0, 0.0], [7.0, 2.0, 2.0], [2.0, 2.0, 2.0], 0, 0.0);
+    let sim = simulate_poses(&[motion], SHAPE, &tools(), None, Settings::default()).unwrap();
+    let grid = sim.sampling_grid();
+    assert_eq!(grid.pitch, [0.2; 3]);
+    let ray = sim
+        .dexel_intervals(0, [10, 10])
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(ray, vec![[0.0, 2.0]]);
+    let intervals = sim.ray_intervals([0.0, 2.0, 2.0], [2.0, 0.0, 0.0]).unwrap();
+    assert_eq!(intervals, vec![[0.0, 2.0]]);
+    let oblique = sim.ray_intervals([0.0, 2.0, 2.0], [1.0, 0.1, 0.0]).unwrap();
+    assert_eq!(oblique.len(), 2);
+    assert!(oblique[0][1] > 2.0 && oblique[1][0] > 4.0);
+
+    let plane = PlaneGrid {
+        origin: [0.0, 1.9, 1.9],
+        u: [0.0, 0.2, 0.0],
+        v: [0.0, 0.0, 0.2],
+        dims: [1, 1],
+    };
+    assert_eq!(sim.heightfield(plane).unwrap(), vec![Some(2.0)]);
+    let slice = PlaneGrid {
+        origin: [4.0, 1.9, 1.9],
+        ..plane
+    };
+    assert_eq!(sim.plane_section(slice, 0.0).unwrap(), vec![true]);
+    assert_eq!(
+        sim.plane_section(slice, f64::INFINITY).unwrap(),
+        vec![false]
+    );
+
+    let cylinder = CylinderGrid {
+        center: [0.0, 2.0, 2.0],
+        axis: [1.0, 0.0, 0.0],
+        reference: [0.0, 1.0, 0.0],
+        radius: 0.25,
+        angle: [0.0, TAU],
+        axial: [3.0, 5.0],
+        dims: [8, 2],
+    };
+    assert!(
+        sim.cylinder_section(cylinder, 0.0)
+            .unwrap()
+            .into_iter()
+            .all(|occupied| occupied)
+    );
+    assert!(
+        sim.cylinder_section(cylinder, f64::INFINITY)
+            .unwrap()
+            .into_iter()
+            .all(|occupied| !occupied)
+    );
+}
+
+#[test]
+fn stale_stock_work_observes_cancellation_without_returning_partial_artifacts() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let settings = Settings::default();
+    let stopped = AtomicBool::new(true);
+    let canceled = simulate_with_transfer_until(
+        &machine,
+        &[],
+        SHAPE,
+        &BTreeMap::new(),
+        None,
+        settings,
+        None,
+        &stopped,
+    );
+    assert!(matches!(canceled, Err(message) if message.contains("canceled")));
+    let sim = simulate_poses(&[], SHAPE, &BTreeMap::new(), None, settings).unwrap();
+    assert!(sim.volume_until(64, 0.0, &stopped).is_none());
+    assert!(sim.mesh_until(&stopped).is_none());
+}

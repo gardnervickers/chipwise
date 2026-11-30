@@ -1,0 +1,310 @@
+//! Native dexel and resampled section queries for stock consumers.
+
+use chipwise_kinematics::{Point, add, cross, dot, norm, normalize, rotate, scale, sub};
+use rayon::prelude::*;
+
+use super::{MAX_VOXELS, Simulation, UNCUT, axes};
+use crate::sweep::Range;
+
+/// Coordinates of the three native dexel grids. Transverse coordinates are
+/// `min + (i + 0.5) * pitch` on the corresponding axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SamplingGrid {
+    pub min: Point,
+    pub max: Point,
+    pub dims: [usize; 3],
+    pub pitch: Point,
+}
+
+/// A raster over `origin + u*s + v*t`, with both fractions sampled at pixel
+/// centres in [0, 1]. Pixels are laid out with u varying fastest.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaneGrid {
+    pub origin: Point,
+    pub u: Point,
+    pub v: Point,
+    pub dims: [usize; 2],
+}
+
+/// A raster on a part-frame cylinder, with angle varying fastest.
+#[derive(Clone, Copy, Debug)]
+pub struct CylinderGrid {
+    /// Point on the cylinder axis at axial coordinate zero.
+    pub center: Point,
+    pub axis: Point,
+    /// Radial direction at angle zero, projected perpendicular to the axis.
+    pub reference: Point,
+    pub radius: f64,
+    /// Angular range in radians, right-handed about the axis.
+    pub angle: [f64; 2],
+    /// Axial range in millimeters.
+    pub axial: [f64; 2],
+    pub dims: [usize; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Event {
+    s: f64,
+    stock: i32,
+    removed: i32,
+}
+
+impl Simulation {
+    pub fn sampling_grid(&self) -> SamplingGrid {
+        let grid = self.grid;
+        SamplingGrid {
+            min: grid.min,
+            max: grid.max,
+            dims: grid.dims,
+            pitch: grid.pitch,
+        }
+    }
+
+    /// Exact final intervals on a native dexel. Axis 0, 1, or 2 denotes
+    /// X, Y, or Z. Its two indices refer to the next two axes in cyclic order.
+    /// An empty result means no remaining stock. Invalid indices return None.
+    pub fn dexel_intervals(
+        &self,
+        axis: usize,
+        transverse: [usize; 2],
+    ) -> Option<impl Iterator<Item = [f64; 2]> + '_> {
+        if axis >= 3 {
+            return None;
+        }
+        let (u, v) = axes(axis);
+        let [a, b] = transverse;
+        if a >= self.grid.dims[u] || b >= self.grid.dims[v] {
+            return None;
+        }
+        Some(
+            self.rays[axis][a + b * self.grid.dims[u]]
+                .intervals
+                .iter()
+                .filter(|interval| interval.source == UNCUT)
+                .map(|interval| [interval.range.low, interval.range.high]),
+        )
+    }
+
+    /// Sample point occupancy on an arbitrary plane at `time` seconds.
+    /// Use positive infinity to sample final stock.
+    pub fn plane_section(&self, plane: PlaneGrid, time: f64) -> Result<Vec<bool>, String> {
+        plane.normal()?;
+        validate_time(time)?;
+        Ok((0..raster_len(plane.dims)?)
+            .into_par_iter()
+            .map(|index| self.contains(plane.point(index), time))
+            .collect())
+    }
+
+    /// Sample point occupancy on a cylindrical surface at `time` seconds.
+    pub fn cylinder_section(&self, cylinder: CylinderGrid, time: f64) -> Result<Vec<bool>, String> {
+        validate_time(time)?;
+        let axis = normalize(cylinder.axis).ok_or("Invalid section cylinder axis")?;
+        let reference = normalize(cylinder.reference)
+            .map(|direction| sub(direction, scale(axis, dot(direction, axis))))
+            .filter(|radial| norm(*radial) > 1e-12)
+            .and_then(normalize)
+            .ok_or("Invalid section cylinder radial reference")?;
+        if !cylinder.center.into_iter().all(f64::is_finite)
+            || !cylinder.radius.is_finite()
+            || cylinder.radius <= 0.0
+            || [cylinder.angle, cylinder.axial].into_iter().any(|limits| {
+                !limits.into_iter().all(f64::is_finite)
+                    || limits[0] >= limits[1]
+                    || !(limits[1] - limits[0]).is_finite()
+            })
+        {
+            return Err("Invalid section cylinder bounds".into());
+        }
+        Ok((0..raster_len(cylinder.dims)?)
+            .into_par_iter()
+            .map(|index| {
+                let [u, v] = raster_fraction(cylinder.dims, index);
+                let angle = cylinder.angle[0] + (cylinder.angle[1] - cylinder.angle[0]) * u;
+                let height = cylinder.axial[0] + (cylinder.axial[1] - cylinder.axial[0]) * v;
+                let radial = scale(rotate(reference, axis, angle), cylinder.radius);
+                let point = add(add(cylinder.center, scale(axis, height)), radial);
+                self.contains(point, time)
+            })
+            .collect())
+    }
+
+    /// Top of final stock along the right-hand normal of a plane. Heights are
+    /// signed millimeters from each plane sample. Empty rays return None.
+    pub fn heightfield(&self, plane: PlaneGrid) -> Result<Vec<Option<f64>>, String> {
+        let direction = plane.normal()?;
+        (0..raster_len(plane.dims)?)
+            .into_par_iter()
+            .map(|index| {
+                self.ray_intervals(plane.point(index), direction)
+                    .map(|intervals| intervals.last().map(|interval| interval[1]))
+            })
+            .collect()
+    }
+
+    /// Connected intervals along an oriented line in the final, reconstructed
+    /// stock. Returned coordinates are signed millimeters from `origin` along
+    /// the normalized `direction`. For an individual native dexel's exact
+    /// intervals use [Self::dexel_intervals].
+    pub fn ray_intervals(&self, origin: Point, direction: Point) -> Result<Vec<[f64; 2]>, String> {
+        let direction = normalize(direction).ok_or("Invalid stock query direction")?;
+        if !origin.into_iter().all(f64::is_finite) {
+            return Err("Invalid stock query origin".into());
+        }
+        let grid = self.grid;
+        let mut domain = Range::new(f64::NEG_INFINITY, f64::INFINITY);
+        for axis in 0..3 {
+            if direction[axis] == 0.0 && origin[axis] >= grid.max[axis] {
+                return Ok(Vec::new());
+            }
+            let bounds = Range::new(grid.min[axis], grid.max[axis]);
+            let Some(clipped) = clip_axis(domain, bounds, origin[axis], direction[axis]) else {
+                return Ok(Vec::new());
+            };
+            domain = clipped;
+        }
+        if !domain.low.is_finite() || !domain.high.is_finite() {
+            return Err("Stock query interval is outside the finite coordinate range".into());
+        }
+
+        // Between adjacent transverse grid boundaries, the three dexel IDs
+        // are fixed. Each dexel's material and removal ranges then intersect
+        // the line as ordinary intervals in one dimension.
+        let mut boundaries = vec![domain.low, domain.high];
+        for axis in 0..3 {
+            if direction[axis] == 0.0 {
+                continue;
+            }
+            for index in 1..grid.dims[axis] {
+                let coordinate = grid.min[axis] + grid.pitch[axis] * index as f64;
+                let s = (coordinate - origin[axis]) / direction[axis];
+                if s > domain.low && s < domain.high {
+                    boundaries.push(s);
+                }
+            }
+        }
+        boundaries.sort_unstable_by(f64::total_cmp);
+        boundaries.dedup();
+        let mut events = Vec::new();
+        let mut result = Vec::new();
+        for pair in boundaries.windows(2) {
+            let limits = Range::new(pair[0], pair[1]);
+            let index = grid.coord_index(add(
+                origin,
+                scale(direction, limits.low.midpoint(limits.high)),
+            ));
+            events.clear();
+            for axis in 0..3 {
+                let (u, v) = axes(axis);
+                let ray = &self.rays[axis][index[u] + index[v] * grid.dims[u]];
+                let p0 = origin[axis] + direction[axis] * limits.low;
+                let p1 = origin[axis] + direction[axis] * limits.high;
+                let start = ray
+                    .intervals
+                    .partition_point(|interval| interval.range.high < p0.min(p1));
+                for interval in &ray.intervals[start..] {
+                    if interval.range.low > p0.max(p1) {
+                        break;
+                    }
+                    if let Some(hit) =
+                        clip_axis(limits, interval.range, origin[axis], direction[axis])
+                    {
+                        let removed = i32::from(interval.source != UNCUT);
+                        events.push(Event {
+                            s: hit.low,
+                            stock: 1,
+                            removed,
+                        });
+                        events.push(Event {
+                            s: hit.high,
+                            stock: -1,
+                            removed: -removed,
+                        });
+                    }
+                    // Parallel lines on a shared interval boundary must use
+                    // the same boundary owner as Simulation::contains.
+                    if direction[axis] == 0.0 {
+                        break;
+                    }
+                }
+            }
+            events.sort_unstable_by(|a, b| a.s.total_cmp(&b.s));
+            let mut stock = 0;
+            let mut removed = 0;
+            let mut start = limits.low;
+            for event in &events {
+                if event.s > start && stock >= 2 && removed < 2 {
+                    append_interval(&mut result, start, event.s);
+                }
+                stock += event.stock;
+                removed += event.removed;
+                start = event.s;
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn clip_axis(domain: Range, limits: Range, origin: f64, direction: f64) -> Option<Range> {
+    if direction == 0.0 {
+        return (origin >= limits.low && origin <= limits.high).then_some(domain);
+    }
+    let a = (limits.low - origin) / direction;
+    let b = (limits.high - origin) / direction;
+    let clipped = Range::new(domain.low.max(a.min(b)), domain.high.min(a.max(b)));
+    (clipped.high > clipped.low).then_some(clipped)
+}
+
+fn append_interval(result: &mut Vec<[f64; 2]>, a: f64, b: f64) {
+    if let Some(last) = result.last_mut()
+        && last[1] == a
+    {
+        last[1] = b;
+    } else {
+        result.push([a, b]);
+    }
+}
+
+impl PlaneGrid {
+    fn normal(self) -> Result<Point, String> {
+        if !self.origin.into_iter().all(f64::is_finite)
+            || [self.u, self.v, add(self.u, self.v)]
+                .into_iter()
+                .any(|span| !add(self.origin, span).into_iter().all(f64::is_finite))
+        {
+            return Err("Invalid stock section coordinates".into());
+        }
+        normalize(self.u)
+            .zip(normalize(self.v))
+            .map(|(u, v)| cross(u, v))
+            .filter(|normal| norm(*normal) > 1e-12)
+            .and_then(normalize)
+            .ok_or_else(|| "Invalid stock section plane basis".into())
+    }
+
+    fn point(self, index: usize) -> Point {
+        let [u, v] = raster_fraction(self.dims, index);
+        add(self.origin, add(scale(self.u, u), scale(self.v, v)))
+    }
+}
+
+fn raster_fraction([nu, nv]: [usize; 2], index: usize) -> [f64; 2] {
+    [
+        ((index % nu) as f64 + 0.5) / nu as f64,
+        ((index / nu) as f64 + 0.5) / nv as f64,
+    ]
+}
+
+fn raster_len([u, v]: [usize; 2]) -> Result<usize, String> {
+    u.checked_mul(v)
+        .filter(|&count| count > 0 && count <= MAX_VOXELS)
+        .ok_or_else(|| "Stock section dimensions exceed the raster budget".into())
+}
+
+fn validate_time(time: f64) -> Result<(), String> {
+    if time.is_nan() {
+        Err("Invalid stock section time".into())
+    } else {
+        Ok(())
+    }
+}

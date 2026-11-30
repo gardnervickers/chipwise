@@ -23,6 +23,8 @@ pub struct Tool {
     pub corner_radius: f64,
     pub flute_length: f64,
     pub stickout: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gauge_length: Option<f64>,
     pub shank_diameter: f64,
     pub holder: Vec<HolderSegment>,
     #[serde(default = "point_angle", skip_serializing)]
@@ -120,8 +122,11 @@ impl Tool {
         };
         let flute_length = geometry.flute_length?;
         let stickout = tool.stickout?;
-        let holder = holder
-            .or_else(|| tool.inline_holder())
+        let holder = holder.or_else(|| tool.inline_holder());
+        let gauge_length = tool
+            .assembly_gauge_length(holder)
+            .filter(|length| length.is_finite() && *length >= stickout);
+        let holder: Vec<_> = holder
             .into_iter()
             .flat_map(|holder| &holder.segments)
             .map(|segment| HolderSegment {
@@ -137,6 +142,9 @@ impl Tool {
             corner_radius: geometry.corner_radius.unwrap_or_default(),
             flute_length,
             stickout,
+            gauge_length: Some(gauge_length.unwrap_or_else(|| {
+                stickout + holder.iter().map(|segment| segment.length).sum::<f64>()
+            })),
             shank_diameter: geometry.shank_diameter.unwrap_or(nominal_diameter),
             holder,
             tip_angle: geometry
@@ -153,6 +161,21 @@ impl Tool {
             neck_diameter: geometry.neck_diameter,
             neck_length: geometry.neck_length,
         })
+    }
+
+    /// Tip-to-gauge distance. When it has not been measured, use the total
+    /// modeled length of the exposed cutter and its holder.
+    pub fn effective_gauge_length(&self) -> f64 {
+        self.gauge_length
+            .filter(|length| length.is_finite() && *length >= self.stickout)
+            .unwrap_or_else(|| {
+                self.stickout
+                    + self
+                        .holder
+                        .iter()
+                        .map(|segment| segment.length)
+                        .sum::<f64>()
+            })
     }
 
     pub(crate) fn layers(&self) -> Result<Vec<Layer>, String> {

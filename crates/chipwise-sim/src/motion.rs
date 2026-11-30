@@ -1,16 +1,38 @@
-//! Replay LinuxCNC readback as timed joint-space moves.
+//! Replay and construct timed joint-space or part-attached TCP moves.
 
-use std::{collections::BTreeSet, f64::consts::TAU, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    f64::consts::TAU,
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
-use chipwise_gcode::contract::{EventKind, InterpretedProgram, MachineConfig, Plane, Severity};
+use chipwise_gcode::contract::{
+    EventKind, Interpolation as ReadbackInterpolation, InterpretedProgram, MachineConfig, Plane,
+    Severity,
+};
 pub use chipwise_kinematics::Joints;
-use chipwise_kinematics::{Kinematics, Point, Pose, add, cross, dot, norm, scale, sub};
+use chipwise_kinematics::{JointName, Kinematics, Point, Pose, add, cross, dot, norm, scale, sub};
+use chipwise_tools::RotarySide;
 use serde::Serialize;
 
 const MAX_SAMPLES: usize = 1_048_576;
 const CHORD_TOLERANCE: f64 = 0.01;
 const ANGLE_TOLERANCE: f64 = 0.5_f64.to_radians();
 const EPSILON: f64 = 1e-9;
+const TCP_POSITION_RESOLUTION: f64 = 0.0001;
+const MAX_TCP_SPANS: usize = 65_536;
+static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
+
+/// Workspace of the commanded XYZ coordinates. Rotaries are linear in
+/// unwrapped work angles in either mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Interpolation {
+    #[default]
+    Joint = 0,
+    Tcp = 1,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MoveKind {
@@ -41,8 +63,11 @@ pub enum Timing {
 #[derive(Clone, Copy, Debug)]
 pub struct JointMove {
     pub kind: MoveKind,
+    pub interp: Interpolation,
     pub from: Joints,
     pub to: Joints,
+    /// Gauge point to tip at zero head angles, in millimeters.
+    pub gauge_length: f64,
     /// Rapids have no programmed feed.
     pub feed: Option<Feed>,
     pub tool: Option<u32>,
@@ -88,6 +113,8 @@ pub struct MotionProgram {
     pub max_tip_feed_ratio: f64,
     /// Largest absolute unwrapped A coordinate, in revolutions.
     pub winding_turns: f64,
+    /// Largest absolute unwrapped machine angle for each rotary, in revolutions.
+    pub winding_turns_by_axis: BTreeMap<&'static str, f64>,
 }
 
 impl MotionProgram {
@@ -104,14 +131,80 @@ pub fn decode(
     lines: &[OperationLines],
     tool_change_seconds: Option<f64>,
 ) -> MotionProgram {
-    let program = chipwise_gcode::linuxcnc::interpret(source, config);
+    decode_with_tools(
+        source,
+        config,
+        machine,
+        lines,
+        tool_change_seconds,
+        &BTreeMap::new(),
+    )
+}
+
+pub fn decode_with_tools(
+    source: &str,
+    config: &MachineConfig,
+    machine: &dyn Kinematics,
+    lines: &[OperationLines],
+    tool_change_seconds: Option<f64>,
+    gauge_lengths: &BTreeMap<u32, f64>,
+) -> MotionProgram {
+    let program = interpret_with_kinematics(source, config, machine, gauge_lengths);
     if lines.is_empty() {
         let comment_lines = comment_operations(source);
         let lines: Vec<_> = comment_lines.into_iter().map(|(_, range)| range).collect();
-        from_interpreted(&program, config, machine, &lines, tool_change_seconds)
+        from_interpreted_with_tools(
+            &program,
+            config,
+            machine,
+            &lines,
+            tool_change_seconds,
+            gauge_lengths,
+        )
     } else {
-        from_interpreted(&program, config, machine, lines, tool_change_seconds)
+        from_interpreted_with_tools(
+            &program,
+            config,
+            machine,
+            lines,
+            tool_change_seconds,
+            gauge_lengths,
+        )
     }
+}
+
+/// Preserve the physical tool pose when a modal TCP change switches frames.
+pub fn interpret_with_kinematics(
+    source: &str,
+    config: &MachineConfig,
+    machine: &dyn Kinematics,
+    gauge_lengths: &BTreeMap<u32, f64>,
+) -> InterpretedProgram {
+    chipwise_gcode::linuxcnc::interpret_with_tcp_frames(
+        source,
+        config,
+        |point, angles, entering, tool| {
+            let commanded = joints(point, angles);
+            let gauge = gauge_length(gauge_lengths, tool);
+            let transformed = if entering {
+                machine.forward_with_gauge(commanded, gauge).tip
+            } else {
+                xyz(machine.joints_for_tip(point, commanded, gauge))
+            };
+            if transformed.into_iter().all(f64::is_finite) {
+                Ok(transformed)
+            } else {
+                Err("TCP transition produced an invalid tip position".into())
+            }
+        },
+    )
+}
+
+fn gauge_length(gauge_lengths: &BTreeMap<u32, f64>, number: Option<u32>) -> f64 {
+    number
+        .and_then(|number| gauge_lengths.get(&number).copied())
+        .filter(|length| length.is_finite() && *length >= 0.0)
+        .unwrap_or_default()
 }
 
 /// Recognize LinuxCNC post operation comments `(OP 1: Name)` or `(OP 1)`.
@@ -161,6 +254,46 @@ pub fn from_interpreted(
     lines: &[OperationLines],
     tool_change_seconds: Option<f64>,
 ) -> MotionProgram {
+    from_interpreted_with_tools(
+        program,
+        config,
+        machine,
+        lines,
+        tool_change_seconds,
+        &BTreeMap::new(),
+    )
+}
+
+pub fn from_interpreted_with_tools(
+    program: &InterpretedProgram,
+    config: &MachineConfig,
+    machine: &dyn Kinematics,
+    lines: &[OperationLines],
+    tool_change_seconds: Option<f64>,
+    gauge_lengths: &BTreeMap<u32, f64>,
+) -> MotionProgram {
+    from_interpreted_with_tools_until(
+        program,
+        config,
+        machine,
+        lines,
+        tool_change_seconds,
+        gauge_lengths,
+        &NEVER_CANCELED,
+    )
+    .expect("uncanceled motion decoding")
+}
+
+/// Build the trajectory, returning `None` if the current simulation is superseded.
+pub fn from_interpreted_with_tools_until(
+    program: &InterpretedProgram,
+    config: &MachineConfig,
+    machine: &dyn Kinematics,
+    lines: &[OperationLines],
+    tool_change_seconds: Option<f64>,
+    gauge_lengths: &BTreeMap<u32, f64>,
+    canceled: &AtomicBool,
+) -> Option<MotionProgram> {
     let mut output = MotionProgram {
         moves: Vec::with_capacity(program.segments.len()),
         findings: Vec::new(),
@@ -168,6 +301,12 @@ pub fn from_interpreted(
         timing: Timing::Trapezoid,
         max_tip_feed_ratio: 0.0,
         winding_turns: 0.0,
+        winding_turns_by_axis: machine
+            .joints()
+            .iter()
+            .filter(|joint| joint.name.is_rotary())
+            .map(|joint| (joint.name.as_str(), 0.0))
+            .collect(),
     };
     let mut lines = lines.to_vec();
     // Some controller cycles lower multiple CAM moves into the same source block.
@@ -178,7 +317,11 @@ pub fn from_interpreted(
     let mut found_motion = false;
     let mut exceeded_feed_by_op = BTreeSet::new();
     let mut tripped_limits = BTreeSet::new();
+    let mut singular = false;
     for (index, segment) in program.segments.iter().enumerate() {
+        if canceled.load(Ordering::Relaxed) {
+            return None;
+        }
         while let Some(event) = events.next_if(|event| event.before_segment <= index) {
             if event.kind == EventKind::ToolChange {
                 output.total += tool_change_seconds.unwrap_or(0.0);
@@ -207,8 +350,13 @@ pub fn from_interpreted(
         let operation = operation_at(&lines, line);
         let mut motion = JointMove {
             kind,
-            from: joints(segment.start_work, segment.start_a),
-            to: joints(segment.end_work, segment.end_a),
+            interp: match segment.interpolation {
+                ReadbackInterpolation::Joint => Interpolation::Joint,
+                ReadbackInterpolation::Tcp => Interpolation::Tcp,
+            },
+            from: joints(segment.start_work, segment.start_rotary()),
+            to: joints(segment.end_work, segment.end_rotary()),
+            gauge_length: gauge_length(gauge_lengths, segment.tool),
             feed: segment.inverse_time.map(Feed::InverseTime).or_else(|| {
                 segment
                     .feed_deg_min
@@ -222,31 +370,39 @@ pub fn from_interpreted(
             t1: output.total,
             profile: Profile::Linear { duration: 0.0 },
         };
-        if motion.has_rotary_motion() {
-            match machine
-                .joints()
-                .iter()
-                .find(|joint| joint.name.index() == 3)
-            {
-                Some(joint) if !joint.wrapped => {}
-                axis => {
-                    let message = if axis.is_some() {
-                        "Rotary readback requires unwrapped A coordinates."
-                    } else {
-                        "The posted A move requires A-axis machine kinematics."
-                    };
-                    output.findings.push(motion.finding(
-                        machine,
-                        0.0,
-                        "unsupported_rotary",
-                        message.into(),
-                        Severity::Error,
-                    ));
+        if let Some(message) = motion.unsupported_rotary(machine) {
+            output.findings.push(motion.finding(
+                machine,
+                0.0,
+                "unsupported_rotary",
+                message,
+                Severity::Error,
+            ));
+            break;
+        }
+        let mut machine_from = joints(segment.start_machine, segment.start_machine_rotary());
+        let mut machine_to = joints(segment.end_machine, segment.end_machine_rotary());
+        let trace = if motion.interp == Interpolation::Tcp {
+            // The TCP readback retains commanded XYZ plus the work offset.
+            // Restore the gauge/length offset when verifying physical travel.
+            if let Some(length) = &segment.tool_length_offset {
+                machine_from[2] += length.length_mm;
+                machine_to[2] += length.length_mm;
+            }
+            match motion.tcp_trace(machine, machine_from, machine_to, canceled) {
+                Some(trace) => Some(trace),
+                None if canceled.load(Ordering::Relaxed) => return None,
+                None => {
+                    output.findings.push(motion.finding(machine, 0.0, "tcp_ik_budget",
+                        "The TCP block exceeds the joint-path verification budget or has an invalid IK solution.".into(),
+                        Severity::Error));
                     break;
                 }
             }
-        }
-        let rates = motion.rates(config, machine);
+        } else {
+            None
+        };
+        let rates = motion.rates(config, machine, trace.as_ref());
         let (profile, implausible) = motion.timed_profile(&rates);
         if !profile.duration().is_finite() || !(output.total + profile.duration()).is_finite() {
             output.findings.push(motion.finding(
@@ -272,21 +428,31 @@ pub fn from_interpreted(
                 Severity::Error,
             ));
         }
-        output.winding_turns = output.winding_turns.max(
-            segment
-                .start_machine_a
-                .abs()
-                .max(segment.end_machine_a.abs())
-                / 360.0,
-        );
-        let machine_from = joints(segment.start_machine, segment.start_machine_a);
-        let machine_to = joints(segment.end_machine, segment.end_machine_a);
+        if let Some(trace) = &trace {
+            motion.check_tcp(machine, trace, &mut singular, &mut output.findings);
+        } else {
+            singular = false;
+        }
         for joint in machine.joints() {
+            let i = joint.name.index();
+            if joint.name.is_rotary() {
+                let turns = machine_from[i].abs().max(machine_to[i].abs()) / 360.0;
+                let maximum = output
+                    .winding_turns_by_axis
+                    .entry(joint.name.as_str())
+                    .or_default();
+                *maximum = maximum.max(turns);
+                if joint.name == JointName::A {
+                    output.winding_turns = *maximum;
+                }
+            }
             if joint.min.is_none() && joint.max.is_none() {
                 continue;
             }
-            let i = joint.name.index();
-            let (low, high) = motion.joint_range(i, machine_from, machine_to);
+            let (low, high) = trace.as_ref().map_or_else(
+                || motion.joint_range(i, machine_from, machine_to),
+                |trace| trace.ranges[i],
+            );
             let low_f = joint
                 .min
                 .filter(|limit| low.0 < limit - EPSILON)
@@ -360,7 +526,7 @@ pub fn from_interpreted(
             severity: finding.severity,
         });
     }
-    output
+    (!canceled.load(Ordering::Relaxed)).then_some(output)
 }
 
 fn operation_at(lines: &[OperationLines], line: usize) -> Option<OperationLines> {
@@ -373,8 +539,8 @@ fn operation_at(lines: &[OperationLines], line: usize) -> Option<OperationLines>
         .find(|range| range.last >= line)
 }
 
-fn joints(xyz: Point, a: f64) -> Joints {
-    [xyz[0], xyz[1], xyz[2], a, 0.0, 0.0]
+fn joints([x, y, z]: Point, [a, b, c]: Point) -> Joints {
+    [x, y, z, a, b, c]
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -395,11 +561,14 @@ impl fmt::Display for MotionError {
 impl std::error::Error for MotionError {}
 
 impl JointMove {
+    /// Construct a joint-interpolated move for planning without a G-code program.
     pub fn new(kind: MoveKind, from: Joints, to: Joints, t0: f64, t1: f64) -> Self {
         Self {
             kind,
+            interp: Interpolation::Joint,
             from,
             to,
+            gauge_length: 0.0,
             feed: None,
             tool: None,
             op: None,
@@ -410,6 +579,16 @@ impl JointMove {
         }
     }
 
+    /// Construct a move with part-frame tip endpoints and rotary commands.
+    /// Arc centers and normals are expressed in the same part frame.
+    pub fn new_tcp(kind: MoveKind, from: Joints, to: Joints, t0: f64, t1: f64) -> Self {
+        Self {
+            interp: Interpolation::Tcp,
+            ..Self::new(kind, from, to, t0, t1)
+        }
+    }
+
+    /// Interpolate the command vector. TCP XYZ are part-frame tip coordinates.
     pub fn joints_at(&self, f: f64) -> Joints {
         self.joints_at_with_arc(f, self.arc())
     }
@@ -429,7 +608,31 @@ impl JointMove {
     }
 
     pub fn pose(&self, machine: &dyn Kinematics, f: f64) -> Pose {
-        machine.forward(self.joints_at(f))
+        self.pose_at_with_arc(machine, f, self.arc())
+    }
+
+    /// Solve work-coordinate joints at the specified path fraction.
+    pub fn physical_joints(&self, machine: &dyn Kinematics, f: f64) -> Joints {
+        self.solve_joints(machine, self.joints_at(f))
+    }
+
+    fn solve_joints(&self, machine: &dyn Kinematics, programmed: Joints) -> Joints {
+        match self.interp {
+            Interpolation::Joint => programmed,
+            Interpolation::Tcp => {
+                machine.joints_for_tip(xyz(programmed), programmed, self.gauge_length)
+            }
+        }
+    }
+
+    fn pose_at_with_arc(&self, machine: &dyn Kinematics, f: f64, arc: Option<ArcGeometry>) -> Pose {
+        let programmed = self.joints_at_with_arc(f, arc);
+        let mut pose =
+            machine.forward_with_gauge(self.solve_joints(machine, programmed), self.gauge_length);
+        if self.interp == Interpolation::Tcp {
+            pose.tip = xyz(programmed);
+        }
+        pose
     }
 
     /// Convert path progress to elapsed time through the joint-rate profile.
@@ -445,6 +648,22 @@ impl JointMove {
 
     pub fn has_rotary_motion(&self) -> bool {
         self.from[3..] != self.to[3..]
+    }
+
+    fn unsupported_rotary(&self, machine: &dyn Kinematics) -> Option<String> {
+        for axis in [JointName::A, JointName::B, JointName::C] {
+            let i = axis.index();
+            if self.from[i] == self.to[i] && self.from[i] == 0.0 {
+                continue;
+            }
+            let name = axis.as_str().to_ascii_uppercase();
+            if !machine.joints().iter().any(|joint| joint.name == axis) {
+                return Some(format!(
+                    "The posted {name} move requires {name}-axis machine kinematics."
+                ));
+            }
+        }
+        None
     }
 
     /// Such a piece is a translation of the same tool solid in the part frame.
@@ -468,15 +687,31 @@ impl JointMove {
         spacing: f64,
         extent: f64,
     ) -> Result<Vec<Sample>, MotionError> {
+        self.samples_with_extent_until(machine, spacing, extent, &NEVER_CANCELED)
+    }
+
+    /// Subdivide the sweep with the given error bounds and cancellation flag.
+    pub fn samples_with_extent_until(
+        &self,
+        machine: &dyn Kinematics,
+        spacing: f64,
+        extent: f64,
+        canceled: &AtomicBool,
+    ) -> Result<Vec<Sample>, MotionError> {
         let error = MotionError { line: self.line };
-        if !spacing.is_finite() || spacing <= 0.0 || !extent.is_finite() || extent < 0.0 {
+        if !spacing.is_finite()
+            || spacing <= 0.0
+            || !extent.is_finite()
+            || extent < 0.0
+            || canceled.load(Ordering::Relaxed)
+        {
             return Err(error);
         }
         let arc = self.arc();
         let rotation = self.table_rotation(machine);
         let mut output = Vec::new();
         let save = |output: &mut Vec<Sample>, f| {
-            let pose = machine.forward(self.joints_at_with_arc(f, arc));
+            let pose = self.pose_at_with_arc(machine, f, arc);
             if !pose.tip.into_iter().chain(pose.axis).all(f64::is_finite) {
                 return Err(error);
             }
@@ -490,7 +725,11 @@ impl JointMove {
         save(&mut output, 0.0)?;
         let mut intervals = vec![(0.0, 1.0)];
         while let Some((start, end)) = intervals.pop() {
-            let (speed, curvature, angular_speed) = self.motion_bounds(arc, rotation, start, end);
+            if canceled.load(Ordering::Relaxed) {
+                return Err(error);
+            }
+            let (speed, curvature, angular_speed) =
+                self.motion_bounds(machine, arc, rotation, start, end);
             if !speed.is_finite()
                 || !curvature.is_finite()
                 || !angular_speed.is_finite()
@@ -537,25 +776,224 @@ impl JointMove {
         ))
     }
 
-    fn rates(&self, config: &MachineConfig, machine: &dyn Kinematics) -> Rates {
+    fn axis_span(&self, axis: &chipwise_tools::RotaryAxis) -> f64 {
+        let Some(name) = JointName::parse(&axis.name) else {
+            return 0.0;
+        };
+        let i = name.index();
+        ((self.to[i] - self.from[i]) * axis.sign).to_radians().abs()
+    }
+
+    fn angular_span(&self, machine: &dyn Kinematics) -> f64 {
+        machine
+            .rotary()
+            .iter()
+            .map(|axis| self.axis_span(axis))
+            .sum()
+    }
+
+    fn program_bounds(&self, arc: Option<ArcGeometry>, first: f64, last: f64) -> PathBounds {
+        if let Some(arc) = arc {
+            PathBounds {
+                radius: norm(arc.center) + arc.radius_between(first, last) + arc.rise.abs() * last,
+                speed: arc.speed_at(first).max(arc.speed_at(last)),
+                curvature: arc.curvature_between(first, last),
+            }
+        } else {
+            let from = xyz(self.from);
+            let delta = sub(xyz(self.to), from);
+            PathBounds {
+                radius: norm(add(from, scale(delta, first)))
+                    .max(norm(add(from, scale(delta, last)))),
+                speed: norm(delta),
+                curvature: 0.0,
+            }
+        }
+    }
+
+    fn head_bounds(&self, machine: &dyn Kinematics) -> PathBounds {
+        let mut head = PathBounds::default();
+        for axis in machine
+            .rotary()
+            .iter()
+            .filter(|axis| axis.moves == RotarySide::Head)
+        {
+            if head.radius == 0.0 {
+                head.radius = self.gauge_length;
+            }
+            head.rotate_about(axis.center, self.axis_span(axis));
+        }
+        if head.radius > 0.0 {
+            head.radius += self.gauge_length;
+        }
+        head
+    }
+
+    fn tcp_trace(
+        &self,
+        machine: &dyn Kinematics,
+        machine_from: Joints,
+        machine_to: Joints,
+        canceled: &AtomicBool,
+    ) -> Option<TcpTrace> {
+        let arc = self.arc();
+        let mut bounds = self.program_bounds(arc, 0.0, 1.0);
+        let frame = machine.work_from_part();
+        bounds.radius += norm([frame[3], frame[7], frame[11]]);
+        for axis in machine
+            .rotary()
+            .iter()
+            .filter(|axis| axis.moves == RotarySide::Table)
+        {
+            bounds.rotate_about(axis.center, self.axis_span(axis));
+        }
+        bounds.add_offset(self.head_bounds(machine));
+        if !bounds.curvature.is_finite() || !bounds.speed.is_finite() {
+            return None;
+        }
+        let angle = self.angular_span(machine) + arc.map_or(0.0, |arc| arc.sweep.abs());
+        let spans = (angle / ANGLE_TOLERANCE)
+            .max((bounds.curvature / (8.0 * TCP_POSITION_RESOLUTION)).sqrt())
+            .ceil() as usize;
+        if spans > MAX_TCP_SPANS {
+            return None;
+        }
+        let spans = spans.max(1);
+        let step = (spans as f64).recip();
+        let offset_from = sub(xyz(machine_from), xyz(self.from));
+        let offset_to = sub(xyz(machine_to), xyz(self.to));
+        let at = |f| {
+            let commanded = self.joints_at_with_arc(f, arc);
+            let inverse = self.solve_joints(machine, commanded);
+            let position: Joints = std::array::from_fn(|i| {
+                if i < 3 {
+                    inverse[i] + lerp(offset_from[i], offset_to[i], f)
+                } else {
+                    lerp(machine_from[i], machine_to[i], f)
+                }
+            });
+            position
+                .into_iter()
+                .all(f64::is_finite)
+                .then(|| (position, machine.rotary_singular(commanded)))
+        };
+        let (mut previous, initial_singular) = at(0.0)?;
+        let mut trace = TcpTrace {
+            ranges: previous.map(|position| ((position, 0.0), (position, 0.0))),
+            velocity: [(0.0, 0.0); 6],
+            speed: [0.0; 6],
+            curvature: [0.0; 6],
+            first_singular: initial_singular.then_some(0.0),
+            ends_singular: initial_singular,
+        };
+        for i in 1..=spans {
+            if i % 256 == 0 && canceled.load(Ordering::Relaxed) {
+                return None;
+            }
+            let f = i as f64 / spans as f64;
+            let (joints, singular) = at(f)?;
+            if singular {
+                trace.first_singular.get_or_insert(f);
+            }
+            trace.ends_singular = singular;
+            for axis in 0..6 {
+                let value = joints[axis];
+                let (lo, hi) = &mut trace.ranges[axis];
+                if value < lo.0 {
+                    *lo = (value, f);
+                }
+                if value > hi.0 {
+                    *hi = (value, f);
+                }
+                let speed = (value - previous[axis]).abs() / step;
+                if speed > trace.velocity[axis].0 {
+                    trace.velocity[axis] = (speed, f - step * 0.5);
+                }
+            }
+            previous = joints;
+        }
+        for axis in 0..6 {
+            let (lo, hi) = trace.ranges[axis];
+            if hi.0 - lo.0 <= EPSILON {
+                continue;
+            }
+            // The derivative of a chord is the mean derivative over the span.
+            // A Lipschitz derivative differs from that mean by at most M h/2.
+            let curvature = if axis < 3 { bounds.curvature } else { 0.0 };
+            trace.curvature[axis] = curvature;
+            trace.speed[axis] = trace.velocity[axis].0 + curvature * step * 0.5;
+        }
+        Some(trace)
+    }
+
+    fn check_tcp(
+        &self,
+        machine: &dyn Kinematics,
+        trace: &TcpTrace,
+        singular: &mut bool,
+        findings: &mut Vec<MotionFinding>,
+    ) {
+        if let Some(f) = trace.first_singular
+            && !*singular
+        {
+            findings.push(self.finding(machine, f, "tcp_singularity",
+                "The tool axis approaches a rotary axis in TCP mode. Orientation loses an independent degree of freedom.".into(),
+                Severity::Warning));
+        }
+        *singular = trace.ends_singular;
+        let (fraction_rate, severity) = match self.feed {
+            Some(Feed::PerMin(feed)) => {
+                (feed / (60.0 * self.commanded_distance()), Severity::Warning)
+            }
+            Some(Feed::InverseTime(feed)) => (feed / 60.0, Severity::Error),
+            None => return,
+        };
+        for joint in machine.joints() {
+            let Some(limit) = joint.max_velocity else {
+                continue;
+            };
+            let (derivative, f) = trace.velocity[joint.name.index()];
+            let requested = derivative * fraction_rate;
+            if requested > limit + EPSILON {
+                findings.push(self.finding(machine, f, "tcp_joint_velocity",
+                    format!("TCP commands at least {requested:.4} {} on {}, above its {limit:.4} limit.",
+                        if joint.name.is_rotary() { "deg/s" } else { "mm/s" }, joint.name.as_str().to_ascii_uppercase()),
+                    severity));
+            }
+        }
+    }
+
+    fn rates(
+        &self,
+        config: &MachineConfig,
+        machine: &dyn Kinematics,
+        tcp: Option<&TcpTrace>,
+    ) -> Rates {
         let mut rates = Rates {
             max_fraction_velocity: f64::INFINITY,
             max_fraction_acceleration: f64::INFINITY,
             accel_known: true,
         };
         let delta = std::array::from_fn::<_, 6, _>(|i| (self.to[i] - self.from[i]).abs());
-        let linear_span = norm([delta[0], delta[1], delta[2]]);
+        let linear_span = tcp.map_or_else(
+            || norm([delta[0], delta[1], delta[2]]),
+            |trace| norm(std::array::from_fn(|i| trace.speed[i])),
+        );
         let arc = self.arc();
         let mut fallback_xyz = false;
         for joint in machine.joints() {
             let i = joint.name.index();
-            let (speed, curvature) = arc.filter(|_| i < 3).map_or((delta[i], 0.0), |arc| {
-                if arc.normal[i].abs() > 0.5 {
-                    (delta[i], 0.0)
-                } else {
-                    (arc.radial_speed(), arc.curvature())
-                }
-            });
+            let (speed, curvature) = if let Some(trace) = tcp {
+                (trace.speed[i], trace.curvature[i])
+            } else {
+                arc.filter(|_| i < 3).map_or((delta[i], 0.0), |arc| {
+                    if arc.normal[i].abs() > 0.5 {
+                        (delta[i], 0.0)
+                    } else {
+                        (arc.radial_speed(), arc.curvature())
+                    }
+                })
+            };
             if speed == 0.0 {
                 continue;
             }
@@ -563,11 +1001,14 @@ impl JointMove {
                 rates.max_fraction_velocity = rates.max_fraction_velocity.min(velocity / speed);
             } else if self.kind == MoveKind::Rapid {
                 fallback_xyz |= i < 3;
-                if i == 3 {
-                    let rapid = config
-                        .rotary_a
-                        .as_ref()
-                        .map_or(360.0, |a| a.rapid_rate_deg_min);
+                if joint.name.is_rotary() {
+                    let rapid = match joint.name {
+                        JointName::A => config.rotary_a.as_ref(),
+                        JointName::B => config.rotary_b.as_ref(),
+                        JointName::C => config.rotary_c.as_ref(),
+                        _ => None,
+                    }
+                    .map_or(360.0, |axis| axis.rapid_rate_deg_min);
                     rates.max_fraction_velocity =
                         rates.max_fraction_velocity.min(rapid / (60.0 * speed));
                 }
@@ -599,15 +1040,7 @@ impl JointMove {
     }
 
     fn timed_profile(&self, rates: &Rates) -> (Profile, bool) {
-        let length = self.arc().map_or_else(
-            || norm(sub(xyz(self.to), xyz(self.from))),
-            ArcGeometry::length,
-        );
-        let distance = if length == 0.0 {
-            (self.to[3] - self.from[3]).abs()
-        } else {
-            length
-        };
+        let distance = self.commanded_distance();
         let max_velocity = match self.feed {
             Some(Feed::PerMin(feed)) => rates.max_fraction_velocity.min(feed / (60.0 * distance)),
             _ => rates.max_fraction_velocity,
@@ -630,8 +1063,21 @@ impl JointMove {
         (profile, false)
     }
 
+    fn commanded_distance(&self) -> f64 {
+        let length = self.arc().map_or_else(
+            || norm(sub(xyz(self.to), xyz(self.from))),
+            ArcGeometry::length,
+        );
+        if length == 0.0 {
+            norm(std::array::from_fn(|i| self.to[i + 3] - self.from[i + 3]))
+        } else {
+            length
+        }
+    }
+
     fn motion_bounds(
         &self,
+        machine: &dyn Kinematics,
         arc: Option<ArcGeometry>,
         rotation: Option<(Point, Point)>,
         first: f64,
@@ -650,7 +1096,22 @@ impl JointMove {
             },
         );
         let Some((omega, center)) = rotation else {
-            return (work_speed, work_curvature, 0.0);
+            let angular_speed = self.angular_span(machine);
+            if self.interp == Interpolation::Tcp || angular_speed == 0.0 {
+                return (work_speed, work_curvature, angular_speed);
+            }
+            let mut path = self.program_bounds(arc, first, last);
+            let head = self.head_bounds(machine);
+            path.add_offset(head);
+            for axis in machine
+                .rotary()
+                .iter()
+                .rev()
+                .filter(|axis| axis.moves == RotarySide::Table)
+            {
+                path.rotate_about(axis.center, self.axis_span(axis));
+            }
+            return (path.speed, path.curvature, angular_speed);
         };
         let angular_speed = norm(omega);
         if let Some(arc) = arc {
@@ -684,8 +1145,14 @@ impl JointMove {
     }
 
     fn table_rotation(&self, machine: &dyn Kinematics) -> Option<(Point, Point)> {
-        let angle = (self.to[3] - self.from[3]).to_radians();
-        let axis = machine.rotary().first()?;
+        let [axis] = machine.rotary() else {
+            return None;
+        };
+        if axis.moves != RotarySide::Table || self.interp == Interpolation::Tcp {
+            return None;
+        }
+        let i = JointName::parse(&axis.name)?.index();
+        let angle = (self.to[i] - self.from[i]).to_radians();
         let unit = scale(axis.axis, norm(axis.axis).recip());
         (angle != 0.0).then(|| (scale(unit, axis.sign * angle), axis.center))
     }
@@ -693,14 +1160,26 @@ impl JointMove {
     fn peak_tip_speed(&self, machine: &dyn Kinematics) -> f64 {
         let arc = self.arc();
         let rotation = self.table_rotation(machine);
-        if rotation.is_none() && arc.is_none_or(|arc| arc.radius0 == arc.radius1) {
+        let generic_rotary =
+            self.interp == Interpolation::Joint && self.has_rotary_motion() && rotation.is_none();
+        if !generic_rotary && rotation.is_none() && arc.is_none_or(|arc| arc.radius0 == arc.radius1)
+        {
             let speed = arc.map_or_else(
                 || norm(sub(xyz(self.to), xyz(self.from))),
                 |arc| arc.speed_at(0.0),
             );
             return speed * self.profile.peak_speed();
         }
-        let at = |f| {
+        let at = |f: f64| {
+            if generic_rotary {
+                let from = (f - 1e-5).max(0.0);
+                let to = (f + 1e-5).min(1.0);
+                let distance = norm(sub(
+                    self.pose_at_with_arc(machine, to, arc).tip,
+                    self.pose_at_with_arc(machine, from, arc).tip,
+                ));
+                return distance / (to - from) * self.profile.speed_at(f);
+            }
             let delta = sub(xyz(self.to), xyz(self.from));
             let mut velocity = arc.map_or(delta, |arc| arc.velocity(f));
             if let Some((omega, center)) = rotation {
@@ -712,6 +1191,11 @@ impl JointMove {
         };
         let count = arc
             .map_or(16, |arc| (64.0 * arc.sweep.abs() / TAU).ceil() as usize)
+            .max(if generic_rotary {
+                (self.angular_span(machine) * 64.0 / TAU).ceil() as usize
+            } else {
+                0
+            })
             .clamp(16, 4096);
         let ramp = self.profile.ramp_fraction();
         let mut peak = at(ramp).max(at(1.0 - ramp));
@@ -768,6 +1252,41 @@ struct Rates {
     max_fraction_velocity: f64,
     max_fraction_acceleration: f64,
     accel_known: bool,
+}
+
+#[derive(Default)]
+struct PathBounds {
+    radius: f64,
+    speed: f64,
+    curvature: f64,
+}
+
+impl PathBounds {
+    fn add_offset(&mut self, offset: Self) {
+        self.radius += offset.radius;
+        self.speed += offset.speed;
+        self.curvature += offset.curvature;
+    }
+
+    fn rotate_about(&mut self, center: Point, omega: f64) {
+        // Norm bounds hold for either sign, with a fixed pivot and a constant
+        // rate in path fraction. A transformed point has acceleration terms
+        // from its input, Coriolis motion, and its own centripetal motion.
+        let center = norm(center);
+        let lever = self.radius + center;
+        self.curvature += 2.0 * omega * self.speed + omega * omega * lever;
+        self.speed += omega * lever;
+        self.radius += 2.0 * center;
+    }
+}
+
+struct TcpTrace {
+    ranges: [((f64, f64), (f64, f64)); 6],
+    velocity: [(f64, f64); 6],
+    speed: [f64; 6],
+    curvature: [f64; 6],
+    first_singular: Option<f64>,
+    ends_singular: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

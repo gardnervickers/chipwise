@@ -1,3 +1,6 @@
+use chipwise_gcode::contract::MachineConfig;
+use chipwise_kinematics::{IDENTITY, for_machine};
+use chipwise_sim::{motion::decode_with_tools, playback::configure_controller};
 use serde_json::Value;
 use std::{
     f64::consts::{PI, TAU},
@@ -5,7 +8,7 @@ use std::{
     io::{BufWriter, Write},
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 const CYLINDER_RADIUS: f64 = 15.;
@@ -213,6 +216,140 @@ fn posted_three_axis_facing_still_verifies_without_stock_problems() {
     );
     assert_eq!(summary(&report, "windingTurns"), 0.);
     assert_eq!(report["problems"], serde_json::json!([]));
+}
+
+#[test]
+fn tcp_head_and_table_preserve_programmed_side_cuts() {
+    for (profile, joints, kind) in [
+        ("head-b", &["x", "y", "z", "b"][..], "xyzb"),
+        ("table-ac", &["x", "y", "z", "a", "c"][..], "table_table"),
+    ] {
+        let program = fixture(&format!("tcp/{profile}.ngc"));
+        let profile_path = fixture(&format!("tcp/{profile}.yaml"));
+        let start = Instant::now();
+        let report = simulate_with_profile(
+            &program,
+            &fixture("tcp/side-slot-stock.json"),
+            None,
+            profile_path.to_str().unwrap(),
+        );
+        let elapsed = start.elapsed();
+        let removed = 20. * 12. * 12. - summary(&report, "remainingMm3");
+        assert_volume(removed, 4. * 6. + 4. * PI);
+        let problems = report["problems"].as_array().unwrap();
+        if kind == "table_table" {
+            // C and the spindle coincide in the parked A0 pose. Moving out of
+            // that singularity in clearance should report a single warning.
+            assert_eq!(problems.len(), 1, "{report}");
+            assert_eq!(problems[0]["code"], "tcp_singularity", "{report}");
+            assert_eq!(problems[0]["severity"], "warning", "{report}");
+            assert_eq!(problems[0]["line"], marker(&program, "Z19 A0 C0"));
+        } else {
+            assert!(problems.is_empty(), "{report}");
+        }
+        assert_eq!(report["joints"], serde_json::json!(joints), "{profile}");
+        assert_eq!(report["kinematics"]["kind"], kind, "{profile}");
+        assert_eq!(report["timing"], "trapezoid", "{profile}");
+
+        let segments = &report["segments"];
+        let by_marker = |phrase: &str| {
+            let line = marker(&program, phrase);
+            segments["line"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|actual| *actual == line)
+                .unwrap_or_else(|| panic!("{profile}: missing move at line {line}"))
+        };
+        for (phrase, duration) in [
+            ("synchronized TCP tilt", 4.),
+            ("three-second TCP plunge", 3.),
+            ("six-second TCP side cut", 6.),
+        ] {
+            let index = by_marker(phrase);
+            assert_eq!(segments["interp"][index], 1, "{profile}: {phrase}");
+            let actual =
+                segments["t1"][index].as_f64().unwrap() - segments["t0"][index].as_f64().unwrap();
+            assert!((actual - duration).abs() < 1e-8, "{profile}: {actual} s");
+        }
+
+        let tilt = by_marker("synchronized TCP tilt");
+        assert_eq!(segments["interp"][tilt], 1, "{profile}");
+        let endpoint = |key: &str| {
+            let index = tilt * joints.len();
+            segments[key].as_array().unwrap()[index..index + joints.len()]
+                .iter()
+                .map(|word| word.as_f64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let before = endpoint("from");
+        let after = endpoint("to");
+        assert_eq!(&before[..3], &[28., -4., 19.]);
+        assert_eq!(&after[..3], &[26., -3., 18.]);
+        assert!(after[3..].iter().all(|angle| (*angle - 90.).abs() < 1e-8));
+        check_compensated_trajectory(&program, &profile_path, kind);
+        eprintln!(
+            "{profile}: sim CLI {elapsed:.3?}, program {:.6} s, side slot removed {removed:.3} mm³",
+            report["total"].as_f64().unwrap(),
+        );
+    }
+}
+
+fn check_compensated_trajectory(program: &Path, profile_path: &Path, kind: &str) {
+    let profile = chipwise_tools::load_machine(profile_path).unwrap();
+    let machine = for_machine(&profile, IDENTITY).unwrap();
+    let initial = [30., 0., 30., 0., 0., 0.];
+    let mut config = MachineConfig {
+        initial_machine_xyz: [initial[0], initial[1], initial[2]],
+        ..MachineConfig::default()
+    };
+    configure_controller(&mut config, &profile, initial).unwrap();
+    let source = fs::read_to_string(program).unwrap();
+    let readback = decode_with_tools(
+        &source,
+        &config,
+        machine.as_ref(),
+        &[],
+        None,
+        &[(3, 26.)].into(),
+    );
+    let tilt_line = marker(program, "synchronized TCP tilt") as usize;
+    let tilt = readback.moves.iter().find(|m| m.line == tilt_line).unwrap();
+    let midpoint = tilt.physical_joints(machine.as_ref(), 0.5);
+    let endpoint = tilt.physical_joints(machine.as_ref(), 1.);
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    let (expected_midpoint, expected_endpoint, expected_axis) = if kind == "table_table" {
+        // At C90 the endpoint maps to (6,27,18) around (1,2,0), then
+        // to (6,-16,31) at A90 about (0,-1,3). Applying both 45° pivot
+        // transforms to the interpolated tip gives the midpoint below.
+        (
+            [1. + 31.5 * q, 9.25 - 12.5 * q, 13.25 + 18.5 * q],
+            [6., -16., 31.],
+            [0.5, 0.5, q],
+        )
+    } else {
+        // The 26 mm gauge length and 12 mm head pivot offset rotate
+        // together. The carriage solves the opposite displacement.
+        (
+            [27. + 38. * q, -3.5, 18.5 - 38. * (1. - q)],
+            [64., -3., -20.],
+            [q, 0., q],
+        )
+    };
+    let assert_point = |actual: &[f64], expected: [f64; 3]| {
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-8),
+            "{kind}: {actual:?} differs from {expected:?}"
+        );
+    };
+    assert_point(&midpoint[..3], expected_midpoint);
+    assert_point(&endpoint[..3], expected_endpoint);
+    let pose = tilt.pose(machine.as_ref(), 0.5);
+    assert_point(&pose.tip, [27., -3.5, 18.5]);
+    assert_point(&pose.axis, expected_axis);
 }
 
 /// Integrate the ball's tube in the Frenet frame along the helical centerline.

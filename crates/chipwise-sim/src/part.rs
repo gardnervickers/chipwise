@@ -1,6 +1,16 @@
 //! Spatial queries against the tessellated finished part.
 
-use chipwise_kinematics::{Point, add, cross, dot, scale, sub};
+use chipwise_kinematics::{Point, add, cross, dot, norm, scale, sub};
+
+/// The closest point on the tessellation with its caller-supplied face ID.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceHit {
+    pub face: usize,
+    pub point: Point,
+    /// Unit normal oriented by the triangle winding.
+    pub normal: Point,
+    pub distance: f64,
+}
 
 #[derive(Clone, Debug)]
 pub struct PartMesh {
@@ -13,6 +23,7 @@ struct Triangle {
     vertices: [Point; 3],
     bounds: Bounds,
     center: Point,
+    face: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,12 +46,26 @@ enum Contents {
 
 impl PartMesh {
     /// Build the BVH from a closed part tessellation in the part frame.
+    /// The input triangle indices are used as face IDs.
     pub fn new(positions: Vec<Point>, triangles: Vec<[u32; 3]>) -> Result<Self, String> {
+        let face_ids = (0..triangles.len()).collect();
+        Self::with_face_ids(positions, triangles, face_ids)
+    }
+
+    /// Supply one face ID per triangle, for example to group STEP face tessellation.
+    pub fn with_face_ids(
+        positions: Vec<Point>,
+        triangles: Vec<[u32; 3]>,
+        face_ids: Vec<usize>,
+    ) -> Result<Self, String> {
+        if triangles.len() != face_ids.len() {
+            return Err("Part mesh needs a face ID for each triangle".into());
+        }
         if positions.iter().flatten().any(|value| !value.is_finite()) {
             return Err("Part mesh coordinates must be finite".into());
         }
         let mut faces = Vec::with_capacity(triangles.len());
-        for indices in triangles {
+        for (indices, face) in triangles.into_iter().zip(face_ids) {
             let points = indices.map(|index| positions.get(index as usize));
             let [Some(&a), Some(&b), Some(&c)] = points else {
                 return Err("Part mesh index is out of bounds".into());
@@ -56,6 +81,7 @@ impl PartMesh {
                     max: std::array::from_fn(|i| a[i].max(b[i]).max(c[i])),
                 },
                 center: scale(add(add(a, b), c), 1.0 / 3.0),
+                face,
             });
         }
         if faces.is_empty() {
@@ -80,9 +106,27 @@ impl PartMesh {
     }
 
     pub(crate) fn distance(&self, point: Point) -> f64 {
-        let mut best = f64::INFINITY;
+        let mut best = (f64::INFINITY, 0);
         self.nearest(0, point, &mut best);
-        best.sqrt()
+        best.0.sqrt()
+    }
+
+    /// Distance and face provenance on the nearest triangle.
+    pub fn nearest_surface(&self, point: Point) -> Option<SurfaceHit> {
+        if !point.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let mut best = (f64::INFINITY, 0);
+        self.nearest(0, point, &mut best);
+        let triangle = &self.triangles[best.1];
+        let [a, b, c] = triangle.vertices;
+        let normal = cross(sub(b, a), sub(c, a));
+        Some(SurfaceHit {
+            face: triangle.face,
+            point: triangle.closest_point(point),
+            normal: scale(normal, norm(normal).recip()),
+            distance: best.0.sqrt(),
+        })
     }
 
     pub(crate) fn beyond_tolerance(&self, point: Point, tolerance: f64) -> bool {
@@ -119,16 +163,22 @@ impl PartMesh {
         (crossings.len() - crossings.partition_point(|height| *height <= z)) % 2 == 1
     }
 
-    fn nearest(&self, index: usize, point: Point, best: &mut f64) {
+    fn nearest(&self, index: usize, point: Point, best: &mut (f64, usize)) {
         let node = &self.nodes[index];
-        if node.bounds.distance_squared(point) >= *best {
+        if node.bounds.distance_squared(point) > best.0 {
             return;
         }
         match &node.contents {
             Contents::Triangles(range) => {
-                for triangle in &self.triangles[range.clone()] {
-                    if triangle.bounds.distance_squared(point) < *best {
-                        *best = best.min(triangle.distance_squared(point));
+                for i in range.clone() {
+                    let triangle = &self.triangles[i];
+                    if triangle.bounds.distance_squared(point) <= best.0 {
+                        let distance = triangle.distance_squared(point);
+                        if distance < best.0
+                            || distance == best.0 && triangle.face < self.triangles[best.1].face
+                        {
+                            *best = (distance, i);
+                        }
                     }
                 }
             }
@@ -224,6 +274,34 @@ impl Triangle {
         segment_distance(ap, ab)
             .min(segment_distance(bp, bc))
             .min(segment_distance(cp, scale(ac, -1.0)))
+    }
+
+    fn closest_point(&self, p: Point) -> Point {
+        let [a, b, c] = self.vertices;
+        let ab = sub(b, a);
+        let ac = sub(c, a);
+        let bc = sub(c, b);
+        let ap = sub(p, a);
+        let bp = sub(p, b);
+        let cp = sub(p, c);
+        let n = cross(ab, ac);
+        if dot(cross(ab, ap), n) >= 0.0
+            && dot(cross(bc, bp), n) >= 0.0
+            && dot(cross(cp, ac), n) >= 0.0
+        {
+            return sub(p, scale(n, dot(ap, n) / dot(n, n)));
+        }
+        [(a, ap, ab), (b, bp, bc), (c, cp, scale(ac, -1.0))]
+            .iter()
+            .map(|&(origin, relative, edge)| {
+                let f = (dot(relative, edge) / dot(edge, edge)).clamp(0.0, 1.0);
+                let displacement = scale(edge, f);
+                let delta = sub(relative, displacement);
+                (dot(delta, delta), add(origin, displacement))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+            .1
     }
 }
 

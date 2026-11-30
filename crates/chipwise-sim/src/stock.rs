@@ -4,16 +4,28 @@
 
 use crate::{
     motion::{JointMove, MoveKind},
-    part::PartMesh,
+    part::{PartMesh, SurfaceHit},
     sweep::{Range, Sweep},
     tool::{Component, Layer, Radius, Tool},
 };
 use chipwise_kinematics::{Kinematics, Point, Pose, Transform, add, dot, norm, scale, sub};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 const TILE: usize = 16;
+static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
+
+fn check_canceled(canceled: &AtomicBool) -> Result<(), String> {
+    if canceled.load(Ordering::Relaxed) {
+        Err("Stock simulation canceled".into())
+    } else {
+        Ok(())
+    }
+}
 const MAX_VOXELS: usize = 64_000_000;
 const MAX_SWEEPS: usize = 2_000_000;
 const UNCUT: u32 = u32::MAX;
@@ -161,10 +173,57 @@ pub struct Simulation {
     grid: Grid,
     rays: [Vec<Ray>; 3],
     sweeps: Vec<RecordedSweep>,
-    moves: Vec<JointMove>,
+    moves: Vec<RecordedMove>,
     classes: Vec<u8>,
     part: Option<PartMesh>,
     finish_tolerance: f64,
+}
+
+#[derive(Clone, Copy)]
+struct RecordedMove {
+    op: Option<usize>,
+    line: usize,
+    timing: RecordedTiming,
+}
+
+#[derive(Clone, Copy)]
+enum RecordedTiming {
+    Joint(JointMove),
+    Linear { start: f64, end: f64 },
+}
+
+impl RecordedMove {
+    fn time_at(&self, fraction: f64) -> f64 {
+        match self.timing {
+            RecordedTiming::Joint(movement) => movement.time_at(fraction),
+            RecordedTiming::Linear { start, end } => start + (end - start) * fraction,
+        }
+    }
+
+    fn end_time(&self) -> f64 {
+        self.time_at(1.0)
+    }
+}
+
+enum ReplayInput<'a> {
+    Joints(&'a dyn Kinematics, &'a [JointMove]),
+    Poses(&'a [PoseMove]),
+}
+
+/// A move between two part-frame tool poses, without any controller state.
+/// Tip interpolation is linear and the tool axis follows the shortest arc.
+#[derive(Clone, Copy, Debug)]
+pub struct PoseMove {
+    pub from: Pose,
+    pub to: Pose,
+    pub rapid: bool,
+    pub tool: Option<u32>,
+    pub op: Option<usize>,
+    /// Callers without a source line may use zero.
+    pub line: usize,
+    /// Start and end time in seconds.
+    pub t0: f64,
+    pub t1: f64,
 }
 
 /// Final stock from a previous setup, remounted by a rigid axis permutation.
@@ -488,6 +547,84 @@ pub fn simulate_with_transfer(
     settings: Settings,
     transfer: Option<StockTransfer<'_>>,
 ) -> Result<Simulation, String> {
+    simulate_with_transfer_until(
+        machine,
+        moves,
+        shape,
+        tools,
+        part,
+        settings,
+        transfer,
+        &NEVER_CANCELED,
+    )
+}
+
+/// As [simulate_with_transfer], stopping cooperatively when `canceled` is set.
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_with_transfer_until(
+    machine: &dyn Kinematics,
+    moves: &[JointMove],
+    shape: StockShape,
+    tools: &BTreeMap<u32, Tool>,
+    part: Option<&PartMesh>,
+    settings: Settings,
+    transfer: Option<StockTransfer<'_>>,
+    canceled: &AtomicBool,
+) -> Result<Simulation, String> {
+    simulate_input(
+        ReplayInput::Joints(machine, moves),
+        shape,
+        tools,
+        part,
+        settings,
+        transfer,
+        canceled,
+    )
+}
+
+/// Sweep explicitly timed part-frame tool poses into an initial stock shape.
+/// A move may have a time gap from its predecessor to represent a dwell or
+/// tool change. Supply intermediate poses for rotation beyond a half turn.
+pub fn simulate_poses(
+    moves: &[PoseMove],
+    shape: StockShape,
+    tools: &BTreeMap<u32, Tool>,
+    part: Option<&PartMesh>,
+    settings: Settings,
+) -> Result<Simulation, String> {
+    simulate_poses_with_transfer(moves, shape, tools, part, settings, None)
+}
+
+/// Sweep poses into final stock from a previous simulation, when supplied.
+pub fn simulate_poses_with_transfer(
+    moves: &[PoseMove],
+    shape: StockShape,
+    tools: &BTreeMap<u32, Tool>,
+    part: Option<&PartMesh>,
+    settings: Settings,
+    transfer: Option<StockTransfer<'_>>,
+) -> Result<Simulation, String> {
+    simulate_input(
+        ReplayInput::Poses(moves),
+        shape,
+        tools,
+        part,
+        settings,
+        transfer,
+        &NEVER_CANCELED,
+    )
+}
+
+fn simulate_input(
+    input: ReplayInput<'_>,
+    shape: StockShape,
+    tools: &BTreeMap<u32, Tool>,
+    part: Option<&PartMesh>,
+    settings: Settings,
+    transfer: Option<StockTransfer<'_>>,
+    canceled: &AtomicBool,
+) -> Result<Simulation, String> {
+    check_canceled(canceled)?;
     let (min, max) = match &transfer {
         Some(transfer) => transfer.bounds(),
         None => shape.bounds()?,
@@ -504,7 +641,35 @@ pub fn simulate_with_transfer(
         .iter()
         .map(|(&number, tool)| Ok((number, tool.layers()?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let sweeps = compile_sweeps(machine, moves, &layers, grid)?;
+    let (sweeps, moves) = match input {
+        ReplayInput::Joints(machine, moves) => {
+            let sweeps = compile_sweeps(machine, moves, &layers, grid, canceled)?;
+            let moves = moves
+                .iter()
+                .map(|&movement| RecordedMove {
+                    op: movement.op,
+                    line: movement.line,
+                    timing: RecordedTiming::Joint(movement),
+                })
+                .collect::<Vec<_>>();
+            (sweeps, moves)
+        }
+        ReplayInput::Poses(moves) => {
+            let sweeps = pose::compile(moves, &layers, grid, canceled)?;
+            let moves = moves
+                .iter()
+                .map(|movement| RecordedMove {
+                    op: movement.op,
+                    line: movement.line,
+                    timing: RecordedTiming::Linear {
+                        start: movement.t0,
+                        end: movement.t1,
+                    },
+                })
+                .collect::<Vec<_>>();
+            (sweeps, moves)
+        }
+    };
     let initial = match &transfer {
         Some(transfer) => InitialStock::Transferred(transfer),
         None => shape
@@ -517,9 +682,12 @@ pub fn simulate_with_transfer(
     for axis in 0..3 {
         let (u, v) = axes(axis);
         let limits = Range::new(min[axis], max[axis]);
-        let mut grid_rays = sweep_grid(grid, axis, limits, initial, &sweeps)?;
+        let mut grid_rays = sweep_grid(grid, axis, limits, initial, &sweeps, canceled)?;
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
         for (index, ray) in grid_rays.iter().enumerate() {
+            if index % 1024 == 0 {
+                check_canceled(canceled)?;
+            }
             for interval in &ray.intervals {
                 let volume = (interval.range.high - interval.range.low) * ray_area;
                 if interval.source == UNCUT {
@@ -568,12 +736,12 @@ pub fn simulate_with_transfer(
         grid,
         rays,
         sweeps,
-        moves: moves.to_vec(),
+        moves,
         classes: Vec::new(),
         part: part.cloned(),
         finish_tolerance: settings.finish_tolerance,
     };
-    result.classify(part, settings.finish_tolerance);
+    result.classify(part, settings.finish_tolerance, canceled)?;
     Ok(result)
 }
 
@@ -582,10 +750,12 @@ fn compile_sweeps(
     moves: &[JointMove],
     tools: &BTreeMap<u32, Vec<Layer>>,
     grid: Grid,
+    canceled: &AtomicBool,
 ) -> Result<Vec<RecordedSweep>, String> {
     let mut sweeps = Vec::new();
     let spacing = grid.pitch.into_iter().reduce(f64::min).unwrap();
     for (index, movement) in moves.iter().enumerate() {
+        check_canceled(canceled)?;
         let rapid = matches!(movement.kind, MoveKind::Rapid);
         let Some(number) = movement.tool else {
             if rapid {
@@ -602,42 +772,14 @@ fn compile_sweeps(
                 movement.line
             ));
         };
-        let rotary = movement.has_rotary_motion();
-        let mut append = |f0, f1, from: Pose, to: Pose| -> Result<(), String> {
-            let orientation = add(from.axis, to.axis);
-            let length = norm(orientation);
-            if !length.is_finite()
-                || length <= 0.0
-                || !from.tip.into_iter().chain(to.tip).all(f64::is_finite)
-            {
-                return Err(format!("Invalid tool pose on line {}", movement.line));
-            }
-            let axis = scale(orientation, length.recip());
-            // A point crosses the disjoint axial slabs in order of relative
-            // translation. On an upward move the holder can arrive before the
-            // cutter, even when both sweep the same stock during the block.
-            let upward = dot(sub(to.tip, from.tip), axis) > 0.0;
-            for i in 0..layers.len() {
-                let layer = layers[if upward { layers.len() - 1 - i } else { i }];
-                let sweep = Sweep::new(from, to, axis, layer);
-                if (0..3).any(|i| sweep.min[i] > grid.max[i] || sweep.max[i] < grid.min[i]) {
-                    continue;
-                }
-                if sweeps.len() == MAX_SWEEPS {
-                    return Err("Program exceeds the simulator sweep budget".into());
-                }
-                sweeps.push(RecordedSweep {
-                    sweep,
-                    motion: index,
-                    f0,
-                    f1,
-                    component: layer.component,
-                    rotary,
-                    collision: rapid || layer.component != Component::Cutter,
-                });
-            }
-            Ok(())
+        let meta = SweepMeta {
+            motion: index,
+            rapid,
+            rotary: movement.has_rotary_motion(),
+            line: movement.line,
         };
+        let mut append =
+            |f0, f1, from, to| append_span(&mut sweeps, layers, grid, meta, [f0, f1], from, to);
         if movement.is_constant_axis_linear() {
             append(
                 0.0,
@@ -652,14 +794,68 @@ fn compile_sweeps(
                 .reduce(f64::max)
                 .unwrap_or(0.0);
             let samples = movement
-                .samples_with_extent(machine, spacing, reach)
+                .samples_with_extent_until(machine, spacing, reach, canceled)
                 .map_err(|error| error.to_string())?;
             for pair in samples.windows(2) {
+                check_canceled(canceled)?;
                 append(pair[0].f, pair[1].f, pair[0].pose, pair[1].pose)?;
             }
         }
     }
     Ok(sweeps)
+}
+
+#[derive(Clone, Copy)]
+struct SweepMeta {
+    motion: usize,
+    line: usize,
+    rapid: bool,
+    rotary: bool,
+}
+
+fn append_span(
+    sweeps: &mut Vec<RecordedSweep>,
+    layers: &[Layer],
+    grid: Grid,
+    meta: SweepMeta,
+    [f0, f1]: [f64; 2],
+    from: Pose,
+    to: Pose,
+) -> Result<(), String> {
+    let orientation = add(from.axis, to.axis);
+    let length = norm(orientation);
+    let translation = sub(to.tip, from.tip);
+    if !length.is_finite()
+        || length <= 0.0
+        || !from.tip.into_iter().chain(to.tip).all(f64::is_finite)
+        || !translation.into_iter().all(f64::is_finite)
+    {
+        return Err(format!("Invalid tool pose on line {}", meta.line));
+    }
+    let axis = scale(orientation, length.recip());
+    // A point crosses disjoint axial slabs in translation order. On an upward
+    // move the holder can reach stock before the cutter reaches the same point.
+    let upward = dot(translation, axis) > 0.0;
+    for i in 0..layers.len() {
+        let layer = layers[if upward { layers.len() - 1 - i } else { i }];
+        let sweep = Sweep::new(from, to, axis, layer);
+        if (0..3).any(|i| sweep.min[i] > grid.max[i] || sweep.max[i] < grid.min[i]) {
+            continue;
+        }
+        if sweeps.len() == MAX_SWEEPS {
+            return Err("Program exceeds the simulator sweep budget".into());
+        }
+        sweeps.push(RecordedSweep {
+            sweep,
+            motion: meta.motion,
+            f0,
+            f1,
+            component: layer.component,
+            rotary: meta.rotary,
+            collision: meta.rapid || layer.component != Component::Cutter,
+        });
+    }
+    Ok(())
 }
 
 fn sweep_grid(
@@ -668,6 +864,7 @@ fn sweep_grid(
     limits: Range,
     initial: InitialStock<'_>,
     sweeps: &[RecordedSweep],
+    canceled: &AtomicBool,
 ) -> Result<Vec<Ray>, String> {
     let (u, v) = axes(axis);
     let ntu = grid.dims[u].div_ceil(TILE);
@@ -689,6 +886,9 @@ fn sweep_grid(
         .collect();
     let mut references = 0usize;
     for (index, record) in sweeps.iter().enumerate() {
+        if index % 128 == 0 {
+            check_canceled(canceled)?;
+        }
         let min = grid.coord_index(record.sweep.min);
         let max = grid.coord_index(record.sweep.max);
         for b in min[v] / TILE..=max[v] / TILE {
@@ -701,7 +901,8 @@ fn sweep_grid(
             }
         }
     }
-    tiles.par_iter_mut().for_each(|tile| {
+    tiles.par_iter_mut().try_for_each(|tile| {
+        check_canceled(canceled)?;
         let [a0, b0] = tile.begin;
         let [a1, b1] = tile.end;
         let width = a1 - a0;
@@ -716,7 +917,10 @@ fn sweep_grid(
                 tile.rays.push(ray);
             }
         }
-        for &source in &tile.sweeps {
+        for (i, &source) in tile.sweeps.iter().enumerate() {
+            if i % 32 == 0 {
+                check_canceled(canceled)?;
+            }
             let swept = sweeps[source as usize].sweep;
             let min = grid.coord_index(swept.min);
             let max = grid.coord_index(swept.max);
@@ -741,7 +945,8 @@ fn sweep_grid(
                 }
             }
         }
-    });
+        Ok::<(), String>(())
+    })?;
     let mut rays = vec![Ray::default(); grid.dims[u] * grid.dims[v]];
     for mut tile in tiles {
         let width = tile.end[0] - tile.begin[0];
@@ -758,7 +963,7 @@ fn sweep_grid(
     Ok(rays)
 }
 
-fn contact_time(sweep: &RecordedSweep, movement: &JointMove, point: Point) -> f64 {
+fn contact_time(sweep: &RecordedSweep, movement: &RecordedMove, point: Point) -> f64 {
     let fraction = sweep.sweep.first_contact(point).unwrap_or(0.5);
     movement.time_at(sweep.f0 + fraction * (sweep.f1 - sweep.f0))
 }
@@ -808,9 +1013,11 @@ impl Simulation {
     }
 
     pub fn contains(&self, point: Point, time: f64) -> bool {
-        if (0..3)
-            .any(|axis| point[axis] < self.grid.min[axis] || point[axis] >= self.grid.max[axis])
-        {
+        if (0..3).any(|axis| {
+            !point[axis].is_finite()
+                || point[axis] < self.grid.min[axis]
+                || point[axis] >= self.grid.max[axis]
+        }) {
             return false;
         }
         match self.material(point, self.grid.coord_index(point)) {
@@ -846,6 +1053,65 @@ impl Simulation {
         })
     }
 
+    /// Regroup final excess voxels selected by their part-frame positions and
+    /// nearest part faces. Excluded cells cannot connect separate regions.
+    pub fn leftover_where(&self, keep: impl Fn(Point, &SurfaceHit) -> bool + Sync) -> Vec<Region> {
+        self.leftover_review_where(keep, |_, _| false, &NEVER_CANCELED)
+            .expect("uncancelled leftover review")
+            .regions
+    }
+
+    /// Measure all excess in scope and group the portion not yet represented
+    /// by another verifier. The represented mask applies per native voxel.
+    pub fn leftover_review_where(
+        &self,
+        in_scope: impl Fn(Point, &SurfaceHit) -> bool + Sync,
+        represented: impl Fn(Point, &SurfaceHit) -> bool + Sync,
+        canceled: &AtomicBool,
+    ) -> Result<LeftoverReview, String> {
+        check_canceled(canceled)?;
+        let Some(part) = &self.part else {
+            return Ok(LeftoverReview::default());
+        };
+        let grid = self.grid;
+        let mut cells = vec![Cell::default(); grid.count()];
+        let xy = grid.dims[0] * grid.dims[1];
+        let max_mm = cells
+            .par_chunks_mut(xy)
+            .zip(self.classes.par_chunks(xy))
+            .enumerate()
+            .map(|(z, (cells, classes))| {
+                let mut maximum = 0.0f64;
+                for (index, (&class, cell)) in classes.iter().zip(cells).enumerate() {
+                    if index % 1024 == 0 {
+                        check_canceled(canceled)?;
+                    }
+                    if class != LEFTOVER {
+                        continue;
+                    }
+                    let point = grid.point([index % grid.dims[0], index / grid.dims[0], z]);
+                    let Some(hit) = part
+                        .nearest_surface(point)
+                        .filter(|hit| in_scope(point, hit))
+                    else {
+                        continue;
+                    };
+                    maximum = maximum.max(hit.distance);
+                    if !represented(point, &hit) {
+                        *cell = Cell {
+                            class: LEFTOVER,
+                            distance: hit.distance as f32,
+                        };
+                    }
+                }
+                Ok::<f64, String>(maximum)
+            })
+            .try_reduce(|| 0.0, |a, b| Ok(f64::max(a, b)))?;
+        let final_time = self.moves.last().map_or(0.0, RecordedMove::end_time);
+        let regions = self.group_cells(&cells, final_time, canceled)?;
+        Ok(LeftoverReview { max_mm, regions })
+    }
+
     /// Topmost remaining material on the nearest vertical dexel.
     pub fn top_z(&self, [x, y]: [f64; 2]) -> Option<f64> {
         if x < self.grid.min[0]
@@ -872,13 +1138,28 @@ impl Simulation {
     }
 
     pub fn volume(&self, resolution: usize, total: f64) -> Volume {
+        self.volume_until(resolution, total, &NEVER_CANCELED)
+            .expect("uncancelled volume")
+    }
+
+    /// Encode a playback volume, returning `None` if canceled.
+    pub fn volume_until(
+        &self,
+        resolution: usize,
+        total: f64,
+        canceled: &AtomicBool,
+    ) -> Option<Volume> {
+        check_canceled(canceled).ok()?;
         let grid = self.volume_grid(resolution);
         let spec = self.volume_spec(resolution, total);
         let count = grid.count();
         // Native classes came from these exact points when the grids coincide.
         // Otherwise use the requested voxel centers and a BVH tolerance query.
         let exact = self.part.as_ref().filter(|_| grid.dims != self.grid.dims);
-        let crossings = exact.map(|part| part_crossings(grid, part));
+        let crossings = exact
+            .map(|part| part_crossings(grid, part, canceled))
+            .transpose()
+            .ok()?;
         let mut bytes = vec![0; count * 4];
         let (times, tail) = bytes.split_at_mut(count * 2);
         let (ops, classes) = tail.split_at_mut(count);
@@ -887,7 +1168,8 @@ impl Simulation {
             .zip(ops.par_chunks_mut(grid.dims[0]))
             .zip(classes.par_chunks_mut(grid.dims[0]))
             .enumerate()
-            .for_each(|(row, ((times, ops), classes))| {
+            .try_for_each(|(row, ((times, ops), classes))| {
+                check_canceled(canceled).ok()?;
                 let y = row % grid.dims[1];
                 let z = row / grid.dims[1];
                 let y_coord = grid.coordinate(1, y);
@@ -936,8 +1218,9 @@ impl Simulation {
                     ops[x] = op;
                     classes[x] = class;
                 }
-            });
-        Volume { spec, bytes }
+                Some(())
+            })?;
+        Some(Volume { spec, bytes })
     }
 
     fn volume_grid(&self, resolution: usize) -> Grid {
@@ -950,55 +1233,96 @@ impl Simulation {
             .expect("API resolution stays within grid budget")
     }
 
-    fn classify(&mut self, part: Option<&PartMesh>, tolerance: f64) {
+    fn classify(
+        &mut self,
+        part: Option<&PartMesh>,
+        tolerance: f64,
+        canceled: &AtomicBool,
+    ) -> Result<(), String> {
         let grid = self.grid;
         let xy = grid.dims[0] * grid.dims[1];
-        let crossings = part.map_or_else(Vec::new, |part| part_crossings(grid, part));
+        let crossings = part
+            .map(|part| part_crossings(grid, part, canceled))
+            .transpose()?
+            .unwrap_or_default();
         let mut cells = vec![Cell::default(); grid.count()];
-        cells.par_chunks_mut(xy).enumerate().for_each(|(z, layer)| {
-            for (index, cell) in layer.iter_mut().enumerate() {
-                let indices = [index % grid.dims[0], index / grid.dims[0], z];
-                let point = grid.point(indices);
-                match self.material(point, indices) {
-                    Material::Air => {}
-                    Material::Stock => {
-                        cell.class = STOCK;
-                        if let Some(part) = part
-                            && !PartMesh::inside(&crossings[index], point[2])
-                        {
-                            let distance = part.distance(point);
-                            if distance > tolerance {
-                                *cell = Cell {
-                                    class: LEFTOVER,
-                                    distance: distance as f32,
-                                };
+        cells
+            .par_chunks_mut(xy)
+            .enumerate()
+            .try_for_each(|(z, layer)| {
+                for (index, cell) in layer.iter_mut().enumerate() {
+                    if index % 1024 == 0 {
+                        check_canceled(canceled)?;
+                    }
+                    let indices = [index % grid.dims[0], index / grid.dims[0], z];
+                    let point = grid.point(indices);
+                    match self.material(point, indices) {
+                        Material::Air => {}
+                        Material::Stock => {
+                            cell.class = STOCK;
+                            if let Some(part) = part
+                                && !PartMesh::inside(&crossings[index], point[2])
+                            {
+                                let distance = part.distance(point);
+                                if distance > tolerance {
+                                    *cell = Cell {
+                                        class: LEFTOVER,
+                                        distance: distance as f32,
+                                    };
+                                }
                             }
                         }
-                    }
-                    Material::Removed { source, .. } => {
-                        let sweep = self.sweeps[source as usize];
-                        if sweep.collision {
-                            cell.class = COLLISION;
-                        }
-                        if let Some(part) = part
-                            && PartMesh::inside(&crossings[index], point[2])
-                        {
-                            let distance = part.distance(point);
-                            if distance > tolerance {
-                                if !sweep.collision {
-                                    cell.class = GOUGE;
+                        Material::Removed { source, .. } => {
+                            let sweep = self.sweeps[source as usize];
+                            if sweep.collision {
+                                cell.class = COLLISION;
+                            }
+                            if let Some(part) = part
+                                && PartMesh::inside(&crossings[index], point[2])
+                            {
+                                let distance = part.distance(point);
+                                if distance > tolerance {
+                                    if !sweep.collision {
+                                        cell.class = GOUGE;
+                                    }
+                                    cell.distance = distance as f32;
                                 }
-                                cell.distance = distance as f32;
                             }
                         }
                     }
                 }
-            }
-        });
+                Ok::<(), String>(())
+            })?;
         self.classes = cells.iter().map(|cell| cell.class).collect();
+        self.regions = self.group_cells(
+            &cells,
+            self.moves.last().map_or(0.0, RecordedMove::end_time),
+            canceled,
+        )?;
+        for region in &self.regions {
+            let maximum = match region.kind {
+                RegionKind::Leftover => &mut self.summary.leftover_max_mm,
+                RegionKind::Gouge => &mut self.summary.gouge_max_mm,
+            };
+            *maximum = maximum.max(region.max_mm);
+        }
+        Ok(())
+    }
+
+    fn group_cells(
+        &self,
+        cells: &[Cell],
+        leftover_time: f64,
+        canceled: &AtomicBool,
+    ) -> Result<Vec<Region>, String> {
+        let grid = self.grid;
+        let mut regions = Vec::new();
         let mut visited = vec![false; cells.len()];
         let mut queue = Vec::new();
         for index in 0..cells.len() {
+            if index % 2048 == 0 {
+                check_canceled(canceled)?;
+            }
             let Some(kind) = cells[index].region() else {
                 continue;
             };
@@ -1013,6 +1337,9 @@ impl Simulation {
             let mut max = [f64::NEG_INFINITY; 3];
             let mut deepest = index;
             while let Some(&current) = queue.get(next) {
+                if next % 2048 == 0 {
+                    check_canceled(canceled)?;
+                }
                 next += 1;
                 let indices = grid.xyz(current);
                 let point = grid.point(indices);
@@ -1044,12 +1371,8 @@ impl Simulation {
             let max_mm = f64::from(cells[deepest].distance);
             let indices = grid.xyz(deepest);
             let (t, line, op) = match kind {
-                RegionKind::Leftover => {
-                    self.summary.leftover_max_mm = max_mm.max(self.summary.leftover_max_mm);
-                    (self.moves.last().map_or(0.0, |m| m.t1), 0, None)
-                }
+                RegionKind::Leftover => (leftover_time, 0, None),
                 RegionKind::Gouge => {
-                    self.summary.gouge_max_mm = max_mm.max(self.summary.gouge_max_mm);
                     if let Material::Removed { source, point } =
                         self.material(grid.point(indices), indices)
                     {
@@ -1061,7 +1384,7 @@ impl Simulation {
                     }
                 }
             };
-            self.regions.push(Region {
+            regions.push(Region {
                 kind,
                 min,
                 max,
@@ -1074,19 +1397,39 @@ impl Simulation {
                 fingerprint,
             });
         }
+        Ok(regions)
     }
 
-    pub fn mesh(&self) -> (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u8>) {
-        mesh::contour(self.grid, &self.classes)
+    pub fn mesh(&self) -> StockMesh {
+        self.mesh_until(&NEVER_CANCELED)
+            .expect("uncancelled stock mesh")
+    }
+
+    /// Contour final stock, returning `None` if canceled.
+    pub fn mesh_until(&self, canceled: &AtomicBool) -> Option<StockMesh> {
+        mesh::contour(self.grid, &self.classes, canceled)
     }
 }
 
-fn part_crossings(grid: Grid, part: &PartMesh) -> Vec<Vec<f64>> {
+pub type StockMesh = (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u8>);
+
+#[derive(Debug, Default)]
+pub struct LeftoverReview {
+    pub max_mm: f64,
+    pub regions: Vec<Region>,
+}
+
+fn part_crossings(
+    grid: Grid,
+    part: &PartMesh,
+    canceled: &AtomicBool,
+) -> Result<Vec<Vec<f64>>, String> {
     (0..grid.dims[0] * grid.dims[1])
         .into_par_iter()
         .map(|index| {
+            check_canceled(canceled)?;
             let [x, y, _] = grid.xyz(index);
-            part.crossings([grid.coordinate(0, x), grid.coordinate(1, y)])
+            Ok(part.crossings([grid.coordinate(0, x), grid.coordinate(1, y)]))
         })
         .collect()
 }
@@ -1155,6 +1498,14 @@ fn fingerprint(
 }
 
 mod mesh;
+mod metrics;
+mod pose;
+mod query;
+pub use metrics::{DeviationMetrics, DeviationScope};
+pub use query::{CylinderGrid, PlaneGrid, SamplingGrid};
+
+#[cfg(test)]
+mod library_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1188,6 +1539,7 @@ mod tests {
                 corner_radius: 0.0,
                 flute_length: 3.0,
                 stickout: 4.0,
+                gauge_length: None,
                 shank_diameter: 2.0,
                 holder: vec![],
                 tip_angle: 118.,
@@ -1250,6 +1602,7 @@ mod tests {
                 corner_radius: 0.0,
                 flute_length: 1.0,
                 stickout: 3.0,
+                gauge_length: None,
                 shank_diameter: 2.0,
                 holder: vec![crate::tool::HolderSegment {
                     diameter: 2.0,

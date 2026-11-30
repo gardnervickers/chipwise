@@ -1,0 +1,20 @@
+{
+  "kind": "box",
+  "min": [0, -6, -6],
+  "max": [20, 6, 6],
+  "initial": [30, 0, 30, 0, 0, 0],
+  "spacing": 0.1,
+  "tools": [
+    {
+      "id": "T3",
+      "number": 3,
+      "kind": "flat",
+      "diameter": 4,
+      "cornerRadius": 0,
+      "fluteLength": 10,
+      "stickout": 16,
+      "shankDiameter": 4,
+      "holder": [{ "diameter": 12, "length": 10 }]
+    }
+  ]
+}

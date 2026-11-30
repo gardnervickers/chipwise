@@ -2,6 +2,7 @@
 
 pub mod motion;
 pub mod part;
+pub mod playback;
 pub mod stock;
 pub mod sweep;
 pub mod tool;

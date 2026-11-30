@@ -1,0 +1,17 @@
+(TCP side slot with an AC table)
+G21 G90 G17 G54 G80 G94 G61.1
+T3 M6
+S3500 M3
+G43.5 H3
+(OP 1: TCP side slot with AC table)
+G0 X28 Y-4 Z19 A0 C0
+G93
+G1 X26 Y-3 Z18 A90 C90 F15 (synchronized TCP tilt)
+G0 Z0
+G1 X19 F20 (three-second TCP plunge)
+G1 Y3 F10 (six-second TCP side cut)
+G94
+G1 X26 F180
+G49
+M5
+M30

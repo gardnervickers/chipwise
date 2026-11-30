@@ -1,10 +1,15 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
-use chipwise_gcode::contract::{MachineConfig, RotaryAxis, Severity};
+use chipwise_gcode::contract::{MachineConfig, Severity};
 use chipwise_kinematics::{IDENTITY, for_machine};
 use chipwise_sim::{
-    motion::{comment_operations, decode},
+    motion::{comment_operations, decode_with_tools},
     part::PartMesh,
+    playback,
     stock::{RegionKind, Settings, StockShape, simulate},
     tool::{Component, Tool},
 };
@@ -23,7 +28,7 @@ struct Input {
     finish_tolerance: Option<f64>,
     #[serde(default)]
     tools: Vec<Tool>,
-    initial: Option<[f64; 4]>,
+    initial: Option<Vec<f64>>,
     initial_tool: Option<u32>,
 }
 
@@ -76,28 +81,56 @@ pub(super) fn run(
     };
     let input = read_stock(stock)?;
     let stock_shape = input.shape()?;
-    let stock_top = input.max[2];
-    let [x, y, z, a] = input.initial.unwrap_or([0., 0., stock_top + 10., 0.]);
-    let config = MachineConfig {
+    let machine = for_machine(&profile, IDENTITY).map_err(|err| err.to_string())?;
+    let joints = playback::joint_names(machine.as_ref());
+    let mut initial = [0., 0., input.max[2] + 10., 0., 0., 0.];
+    if let Some(values) = input.initial.as_deref() {
+        match values.len() {
+            6 => initial.copy_from_slice(values),
+            3 => initial[..3].copy_from_slice(values),
+            length if length == joints.len() => {
+                for (&joint, &value) in joints.iter().zip(values) {
+                    initial[joint.index()] = value;
+                }
+            }
+            _ => return Err("initial must contain XYZ, the configured joints, or XYZABC".into()),
+        }
+    }
+    let [x, y, z, ..] = initial;
+    let mut config = MachineConfig {
         initial_machine_xyz: [x, y, z],
         initial_tool: input.initial_tool,
-        rapid_rate_mm_min: profile
-            .max_rapid_mm_min
-            .unwrap_or_else(|| MachineConfig::default().rapid_rate_mm_min),
-        rotary_a: profile.rotary.as_ref().map(|axis| RotaryAxis {
-            initial_deg: a,
-            rapid_rate_deg_min: axis.max_velocity.map_or_else(
-                || RotaryAxis::default().rapid_rate_deg_min,
-                |speed| speed * 60.,
-            ),
-            ..RotaryAxis::default()
-        }),
         ..MachineConfig::default()
     };
-    let machine = for_machine(&profile, IDENTITY).map_err(|err| err.to_string())?;
+    playback::configure_controller(&mut config, &profile, initial)?;
     let op_comments = comment_operations(&source);
     let lines: Vec<_> = op_comments.iter().map(|(_, lines)| *lines).collect();
-    let motion = decode(
+    let mut tools = BTreeMap::new();
+    for tool in input.tools {
+        let number = tool.number;
+        if tools.insert(number, tool).is_some() {
+            return Err(format!("Duplicate tool T{number}"));
+        }
+    }
+    let explicit: BTreeSet<_> = tools.keys().copied().collect();
+    let default_library = chipwise_cam::effective_tool_library(&chipwise_cam::Job::default())?;
+    let default_library = chipwise_tools::import_default(&default_library.to_string(), None)
+        .map_err(|err| err.to_string())?
+        .library;
+    for definition in &default_library.tools {
+        if let Some(number) = definition.number
+            && let std::collections::btree_map::Entry::Vacant(entry) = tools.entry(number)
+            && let Some(tool) =
+                Tool::from_definition(number, definition, default_library.holder_for(definition))
+        {
+            entry.insert(tool);
+        }
+    }
+    let gauge_lengths = tools
+        .iter()
+        .map(|(&number, tool)| (number, tool.effective_gauge_length()))
+        .collect();
+    let motion = decode_with_tools(
         &source,
         &config,
         machine.as_ref(),
@@ -106,35 +139,19 @@ pub(super) fn run(
             .tool_changer
             .as_ref()
             .and_then(|changer| changer.tool_change_time_s),
+        &gauge_lengths,
     );
-    let mut tools = BTreeMap::new();
-    for tool in input.tools {
-        let number = tool.number;
-        if tools.insert(number, tool).is_some() {
-            return Err(format!("Duplicate tool T{number}"));
-        }
-    }
-    let default_library = chipwise_cam::effective_tool_library(&chipwise_cam::Job::default())?;
-    let default_library = chipwise_tools::import_default(&default_library.to_string(), None)
-        .map_err(|err| err.to_string())?
-        .library;
-    for number in motion.moves.iter().filter_map(|movement| movement.tool) {
-        if let std::collections::btree_map::Entry::Vacant(entry) = tools.entry(number)
-            && let Some(definition) = default_library
-                .tools
-                .iter()
-                .find(|tool| tool.number == Some(number))
-            && let Some(tool) =
-                Tool::from_definition(number, definition, default_library.holder_for(definition))
-        {
-            entry.insert(tool);
-        }
-    }
+    let used: BTreeSet<_> = motion
+        .moves
+        .iter()
+        .filter_map(|movement| movement.tool)
+        .collect();
+    tools.retain(|number, _| explicit.contains(number) || used.contains(number));
     let part = part.map(read_part).transpose()?;
     let settings = Settings {
         finish_tolerance: input
             .finish_tolerance
-            .unwrap_or(Settings::default().finish_tolerance),
+            .unwrap_or(chipwise_cam::DEFAULT_FINISH_TOLERANCE_MM),
         spacing: input.spacing,
         ..Settings::default()
     };
@@ -186,12 +203,33 @@ pub(super) fn run(
         }));
     }
     let summary = stock.summary;
+    let ops: Vec<_> = op_comments
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            let mut moves = motion
+                .moves
+                .iter()
+                .filter(|movement| movement.op == Some(i));
+            let first = moves.next();
+            let last = moves.next_back().or(first);
+            json!({"id":name,"name":name,"colorIndex":i,
+            "t0":first.map_or(0., |m| m.t0), "t1":last.map_or(0., |m| m.t1),
+            "tool":first.and_then(|m| m.tool).map(|number| format!("T{number}"))})
+        })
+        .collect();
     Ok((
         json!({
             "source":"posted","total":motion.total,"timing":motion.timing,
+            "kinematics":playback::kinematics(machine.as_ref()),
+            "joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
+            "segments":playback::segments(&motion.moves, &joints, &tools),
+            "tools":tools.values().collect::<Vec<_>>(), "ops":ops,
             "summary":{"remainingMm3":summary.remaining_mm3, "leftoverMaxMm":summary.leftover_max_mm,
+                "leftoverInScopeMaxMm":summary.leftover_max_mm,
                 "gougeMaxMm":summary.gouge_max_mm, "collisions":summary.collisions,
-                "maxTipFeedRatio":motion.max_tip_feed_ratio,"windingTurns":motion.winding_turns},
+                "maxTipFeedRatio":motion.max_tip_feed_ratio,"windingTurns":motion.winding_turns,
+                "windingTurnsByAxis":motion.winding_turns_by_axis},
             "problems":problems,
         }),
         errors,

@@ -1,9 +1,9 @@
 //! March through tetrahedra sharing one consistent division of each voxel cube.
 //! The exterior layer of empty samples closes contours that meet the stock box.
 
-use super::{AIR, COLLISION, GOUGE, Grid, LEFTOVER, STOCK};
+use super::{AIR, COLLISION, GOUGE, Grid, LEFTOVER, STOCK, StockMesh, check_canceled};
 use chipwise_kinematics::{Point, add, cross, dot, scale, sub};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::atomic::AtomicBool};
 
 const CUBES: [[usize; 4]; 6] = [
     [0, 5, 1, 7],
@@ -14,11 +14,12 @@ const CUBES: [[usize; 4]; 6] = [
     [0, 4, 5, 7],
 ];
 
-pub(super) fn contour(grid: Grid, classes: &[u8]) -> (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u8>) {
+pub(super) fn contour(grid: Grid, classes: &[u8], canceled: &AtomicBool) -> Option<StockMesh> {
     let mut mesh = Mesh::default();
     let dims = grid.dims.map(|dimension| dimension + 2);
     let id = |[x, y, z]: [usize; 3]| x + dims[0] * (y + dims[1] * z);
     for z in 0..=grid.dims[2] {
+        check_canceled(canceled).ok()?;
         for y in 0..=grid.dims[1] {
             for x in 0..=grid.dims[0] {
                 let points: [[usize; 3]; 8] = std::array::from_fn(|corner| {
@@ -95,7 +96,7 @@ pub(super) fn contour(grid: Grid, classes: &[u8]) -> (Vec<[f32; 3]>, Vec<[u32; 3
             }
         }
     }
-    (mesh.positions, mesh.triangles, mesh.colors)
+    Some((mesh.positions, mesh.triangles, mesh.colors))
 }
 
 #[derive(Default)]
@@ -141,7 +142,7 @@ mod tests {
             cells[grid.index([x, 1, 1])] = AIR;
         }
         cells[grid.index([1, 2, 2])] = AIR;
-        let (vertices, triangles, _) = contour(grid, &cells);
+        let (vertices, triangles, _) = contour(grid, &cells, &AtomicBool::new(false)).unwrap();
         assert!(!vertices.is_empty() && !triangles.is_empty());
         let mut uses = HashMap::new();
         for [a, b, c] in triangles {
