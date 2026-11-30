@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "samples": [
+    {
+      "case_id": "contour/bracket/top",
+      "setup": "top",
+      "plan_time_ms": 1251.773,
+      "plan_target_ms": 1000.0,
+      "spacing_mm": 0.5,
+      "tolerance_mm": 0.1,
+      "deviation_limit_mm": 1.1,
+      "point_count": 32,
+      "cut_move_count": 16,
+      "sweep_move_count": 1039,
+      "posted_arcs": 8,
+      "posted_bytes": 1013,
+      "cycle_time_s": 17.693450611921566,
+      "gouge_max_mm": 0.0,
+      "gouge_volume_mm3": 0.0,
+      "removed_volume_mm3": 17401.40950165788,
+      "collision_count": 0,
+      "wall_max_abs_mm": 0.13444420421327952,
+      "floor_max_abs_mm": 0.0,
+      "wall_and_floor_probes": 8,
+      "gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 1.1,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        }
+      ]
+    },
+    {
+      "case_id": "contour/manifold/top",
+      "setup": "top",
+      "plan_time_ms": 998.367,
+      "plan_target_ms": 1000.0,
+      "spacing_mm": 0.5,
+      "tolerance_mm": 0.1,
+      "deviation_limit_mm": 1.1,
+      "point_count": 32,
+      "cut_move_count": 16,
+      "sweep_move_count": 527,
+      "posted_arcs": 8,
+      "posted_bytes": 1046,
+      "cycle_time_s": 18.404624720481586,
+      "gouge_max_mm": 0.0,
+      "gouge_volume_mm3": 0.0,
+      "removed_volume_mm3": 24058.399999946065,
+      "collision_count": 0,
+      "wall_max_abs_mm": 0.0,
+      "floor_max_abs_mm": 0.20000000000000284,
+      "wall_and_floor_probes": 4,
+      "gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 1.1,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        }
+      ]
+    },
+    {
+      "case_id": "contour/mold/top",
+      "setup": "top",
+      "plan_time_ms": 1305.27,
+      "plan_target_ms": 1000.0,
+      "spacing_mm": 0.5,
+      "tolerance_mm": 0.1,
+      "deviation_limit_mm": 1.1,
+      "point_count": 32,
+      "cut_move_count": 16,
+      "sweep_move_count": 527,
+      "posted_arcs": 8,
+      "posted_bytes": 996,
+      "cycle_time_s": 18.933201558732968,
+      "gouge_max_mm": 0.0,
+      "gouge_volume_mm3": 0.0,
+      "removed_volume_mm3": 23280.00000039517,
+      "collision_count": 0,
+      "wall_max_abs_mm": 0.0,
+      "floor_max_abs_mm": 0.0,
+      "wall_and_floor_probes": 4,
+      "gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 1.1,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        }
+      ]
+    }
+  ]
+}

@@ -37,7 +37,17 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
         ..Default::default()
     });
     let selected = planner.plan_preview(&part, job).unwrap();
-    assert!(!selected.has_toolpaths());
+    assert_eq!(
+        selected
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap()
+            .status
+            .as_deref(),
+        Some("unavailable"),
+    );
     let mut job = selected.job;
     job.operations
         .iter_mut()
@@ -68,6 +78,5 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
             .find(|op| op["id"] == id)
             .unwrap();
         assert_eq!(geometry["edge_ids"], json!(edges));
-        assert!(!planned.has_toolpaths());
     }
 }

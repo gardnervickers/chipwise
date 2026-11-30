@@ -3,7 +3,7 @@ use chipwise_camcore::{
     chart::PlaneChart,
     link::EntryStyle,
     pattern::TraceCurve,
-    pipeline::{CollisionResponse, MoveFeeds},
+    pipeline::{CollisionResponse, MoveFeeds, Projection},
 };
 use chipwise_geom::{
     Point2, Point3, Polyline2, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget,
@@ -20,14 +20,17 @@ const SAMPLE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-m
 fn saved_engine_fields_are_ignored_in_an_empty_program() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
-    let baseline = planner.plan_preview(&part, Job::default()).unwrap();
+    let registry = NextRegistry::default();
+    let baseline = planner
+        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .unwrap();
     let mut old = serde_json::to_value(&baseline.job).unwrap();
     old["engine"] = json!("next");
     // Both camlib and next used to be persisted as strings.
     old["operations"][0]["engine"] = json!("next");
 
     let planned = planner
-        .plan_preview(&part, serde_json::from_value(old).unwrap())
+        .plan_preview_with_registry(&part, serde_json::from_value(old).unwrap(), &registry)
         .unwrap();
     let saved = serde_json::to_value(&planned.job).unwrap();
     assert!(saved.get("engine").is_none());
@@ -108,7 +111,9 @@ impl NextPlanner for TestPlanner {
 fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
-    let mut baseline = planner.plan_preview(&part, Job::default()).unwrap();
+    let mut baseline = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap();
     let facing = baseline
         .job
         .operations

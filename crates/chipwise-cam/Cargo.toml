@@ -14,6 +14,7 @@ chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-ops-prismatic = { path = "../chipwise-ops-prismatic" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
@@ -23,3 +24,8 @@ serde_json.workspace = true
 sha2.workspace = true
 specify-core = { path = "../../cam/vendor/specify-core", default-features = false }
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+chipwise-camcheck = { path = "../chipwise-camcheck" }
+chipwise-report = { path = "../chipwise-report" }
+chipwise-sim = { path = "../chipwise-sim" }
