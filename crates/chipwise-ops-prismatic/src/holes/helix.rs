@@ -1,0 +1,164 @@
+//! Full-interior helical milling with the final radius compensated for the tool.
+
+use std::f64::consts::TAU;
+
+use chipwise_camcore::{
+    pattern::{ChartPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent},
+    pipeline::{OpInput, PlanError, Stage},
+};
+use chipwise_geom::{Point2, Vec2, plane2d::Seg2};
+use chipwise_toolpath::MoveKind;
+
+use super::{Cut, CutMode, invalid};
+
+const MAX_SEGMENTS: usize = 100_000;
+
+pub(super) struct Bores(Vec<Pass>);
+
+impl Bores {
+    pub(super) fn new(
+        job: &OpInput<'_>,
+        cuts: &[Cut],
+        tool_radius: f64,
+    ) -> Result<Self, PlanError> {
+        let mut passes = Vec::new();
+        let mut segment_count = 0;
+        for cut in cuts {
+            let CutMode::Interpolate { orbit, pitch } = cut.mode else {
+                continue;
+            };
+            let path = pocket(job, cut, tool_radius, orbit, pitch, &mut segment_count)?;
+            let id = u32::try_from(passes.len())
+                .map_err(|_| invalid(job, Some(cut.mouth), "There are too many bore passes."))?;
+            passes.push(Pass::Chart {
+                info: PassInfo::cut(id, cut.tip_level),
+                path,
+                projection: None,
+            });
+        }
+        Ok(Self(passes))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Pattern for Bores {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        Ok(self.0.clone())
+    }
+}
+
+fn pocket(
+    job: &OpInput<'_>,
+    cut: &Cut,
+    tool_radius: f64,
+    orbit: f64,
+    pitch: f64,
+    segment_count: &mut usize,
+) -> Result<ChartPath, PlanError> {
+    let layers = ((cut.r_level - cut.tip_level) / pitch).ceil();
+    let rings = (orbit / tool_radius).ceil();
+    let segments = layers * (2.0 * rings + 2.0);
+    if !segments.is_finite() || segments > (MAX_SEGMENTS - *segment_count) as f64 {
+        return Err(invalid(
+            job,
+            Some(cut.mouth),
+            "The bore needs too many helical turns or radial steps.",
+        ));
+    }
+    *segment_count += segments as usize;
+    let rings = rings as usize;
+    let layers = layers as usize;
+    let seed = orbit / rings as f64;
+    let center = cut.center;
+    let mut level = cut.r_level;
+    let mut paths = Chain {
+        segments: Vec::new(),
+        depths: vec![level],
+        intents: Vec::new(),
+    };
+    for layer in 1..=layers {
+        let next = if layer == layers {
+            cut.tip_level
+        } else {
+            cut.r_level - layer as f64 * pitch
+        };
+        if next >= level {
+            return Err(invalid(
+                job,
+                Some(cut.mouth),
+                "The bore pitch cannot be represented at this depth.",
+            ));
+        }
+        let from = center + Vec2::X * seed;
+        let fraction = (level - next) / pitch;
+        let azimuth = if (1.0 - fraction).abs() <= 1e-10 {
+            Vec2::X
+        } else {
+            let (sin, cos) = (TAU * fraction).sin_cos();
+            Vec2::new(cos, sin)
+        };
+        let mut at = center + azimuth * seed;
+        // Each layer begins with a seed orbit whose footprint overlaps the
+        // centre. Overlapping floor circles leave no unmachined core.
+        paths.line(center, from, level, MoveKind::Cut);
+        paths.arc(center, from, at, next, MoveKind::Ramp);
+        paths.arc(center, at, at, next, MoveKind::Cut);
+        for ring in 2..=rings {
+            let radius = if ring == rings {
+                orbit
+            } else {
+                ring as f64 * seed
+            };
+            let out = center + azimuth * radius;
+            paths.line(at, out, next, MoveKind::Cut);
+            paths.arc(center, out, out, next, MoveKind::Cut);
+            at = out;
+        }
+        // Centre the tool before the linker withdraws it along the hole axis.
+        paths.line(at, center, next, MoveKind::Cut);
+        level = next;
+    }
+    Ok(ChartPath {
+        segments: paths.segments,
+        depths: Some(paths.depths),
+        intent: Some(paths.intents),
+    })
+}
+
+struct Chain {
+    segments: Vec<Seg2>,
+    depths: Vec<f64>,
+    intents: Vec<SegmentIntent>,
+}
+
+impl Chain {
+    fn push(&mut self, segment: Seg2, depth: f64, kind: MoveKind) {
+        self.segments.push(segment);
+        self.depths.push(depth);
+        self.intents.push(SegmentIntent {
+            kind: Some(kind),
+            feed: None,
+        });
+    }
+
+    fn line(&mut self, from: Point2, to: Point2, depth: f64, kind: MoveKind) {
+        self.push(Seg2::Line { from, to }, depth, kind);
+    }
+
+    fn arc(&mut self, center: Point2, from: Point2, to: Point2, depth: f64, kind: MoveKind) {
+        self.push(
+            Seg2::Arc {
+                from,
+                to,
+                center,
+                ccw: true,
+            },
+            depth,
+            kind,
+        );
+    }
+}

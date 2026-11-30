@@ -1,0 +1,177 @@
+{
+  "cycle_words": {
+    "G33.1": 1,
+    "G73": 1,
+    "G81": 4,
+    "G82": 1,
+    "G83": 1,
+    "G85": 1
+  },
+  "expanded_replay_moves": 825,
+  "gouge_volume_mm3": 0.0,
+  "planning_ms": {
+    "blind": 18.744388,
+    "chip-break": 20.768457,
+    "counterbore": 2.1297989999999998,
+    "large-bore": 48.171355999999996,
+    "pocket-hole": 1626.9308819999999,
+    "ream": 4.9128169999999995,
+    "spot": 5.621972,
+    "tap": 1677.898345,
+    "through-peck": 37.58543
+  },
+  "planning_stock_spacing_mm": 0.045,
+  "removed_volume_mm3": 12.929785,
+  "replay_spacing_mm": 0.08,
+  "tolerance_mm": 0.02,
+  "verified_gates": {
+    "blind/axis": {
+      "limit": 0.18,
+      "measured": 0.013183
+    },
+    "blind/depth": {
+      "limit": 0.144,
+      "measured": 0.028571
+    },
+    "blind/diameter": {
+      "limit": 0.18,
+      "measured": 0.005085
+    },
+    "chip-break/axis": {
+      "limit": 0.18,
+      "measured": 0.013183
+    },
+    "chip-break/depth": {
+      "limit": 0.144,
+      "measured": 0.007143
+    },
+    "chip-break/diameter": {
+      "limit": 0.18,
+      "measured": 0.005085
+    },
+    "collisions": {
+      "limit": 0.0,
+      "measured": 0.0
+    },
+    "counterbore/axis": {
+      "limit": 0.18,
+      "measured": 0.009322
+    },
+    "counterbore/depth": {
+      "limit": 0.144,
+      "measured": 0.007143
+    },
+    "counterbore/diameter": {
+      "limit": 0.18,
+      "measured": 0.035593
+    },
+    "gouge": {
+      "limit": 0.18,
+      "measured": 0.0
+    },
+    "l5/axis": {
+      "limit": 0.002,
+      "measured": 0.0
+    },
+    "l5/axis_angle": {
+      "limit": 0.000286,
+      "measured": 0.0
+    },
+    "l5/leftover_max_mm": {
+      "limit": 0.162,
+      "measured": 0.0
+    },
+    "l5/leftover_volume_mm3": {
+      "limit": 34.226833,
+      "measured": 0.031911
+    },
+    "l5/removed_volume_mm3": {
+      "limit": 34.226833,
+      "measured": 0.021039
+    },
+    "l5/tip": {
+      "limit": 0.002,
+      "measured": 0.000022
+    },
+    "large-bore/axis": {
+      "limit": 0.18,
+      "measured": 0.009322
+    },
+    "large-bore/depth": {
+      "limit": 0.144,
+      "measured": 0.007143
+    },
+    "large-bore/diameter": {
+      "limit": 0.18,
+      "measured": 0.016949
+    },
+    "pocket-hole/axis": {
+      "limit": 0.18,
+      "measured": 0.043145
+    },
+    "pocket-hole/depth": {
+      "limit": 0.144,
+      "measured": 0.021429
+    },
+    "pocket-hole/diameter": {
+      "limit": 0.18,
+      "measured": 0.00339
+    },
+    "rapid_through_stock": {
+      "limit": 0.0,
+      "measured": 0.0
+    },
+    "ream/axis": {
+      "limit": 0.18,
+      "measured": 0.043145
+    },
+    "ream/depth": {
+      "limit": 0.144,
+      "measured": 0.021429
+    },
+    "ream/diameter": {
+      "limit": 0.18,
+      "measured": 0.015932
+    },
+    "spot/axis": {
+      "limit": 0.18,
+      "measured": 0.009322
+    },
+    "spot/depth": {
+      "limit": 0.144,
+      "measured": 0.007143
+    },
+    "spot/diameter": {
+      "limit": 0.18,
+      "measured": 0.002542
+    },
+    "tap/axis": {
+      "limit": 0.18,
+      "measured": 0.0
+    },
+    "tap/depth": {
+      "limit": 0.144,
+      "measured": 0.0
+    },
+    "tap/diameter": {
+      "limit": 0.18,
+      "measured": 0.044068
+    },
+    "through-peck/axis": {
+      "limit": 0.18,
+      "measured": 0.009322
+    },
+    "through-peck/depth": {
+      "limit": 0.144,
+      "measured": 0.0
+    },
+    "through-peck/diameter": {
+      "limit": 0.18,
+      "measured": 0.034746
+    },
+    "validation": {
+      "limit": 0.0,
+      "measured": 0.0
+    }
+  }
+}

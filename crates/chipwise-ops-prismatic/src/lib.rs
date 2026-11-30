@@ -7,4 +7,5 @@
 
 pub mod contour;
 pub mod facing;
+pub mod holes;
 pub mod trace;

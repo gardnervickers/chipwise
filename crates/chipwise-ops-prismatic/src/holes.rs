@@ -1,0 +1,565 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 camlib contributors
+// Adapts drill-depth and full-interior bore behavior from camlib src/holes.rs
+// at d05c0df8d74d6b766e1460da4c70010005e676f8. See chipwise-geom's LICENSE.camlib.md.
+
+//! Hole making at a fixed tool axis, in the part frame.
+//!
+//! Drill depth locates the cylindrical shoulder at the feature floor, then
+//! adds the drill point height `radius / tan(included_angle / 2)` to reach the
+//! tip. Through drilling adds breakthrough below the full-diameter exit.
+//! Spotting puts the requested spot diameter at the mouth using the same
+//! cone rule. Tapping ends one pitch short of the specified thread length
+//! by default. A supplied lead allowance replaces that default. An explicit
+//! tip depth bypasses these conversions. Axial stock allowance shortens the
+//! resulting depth.
+//!
+//! The R plane follows the highest incoming material under the local tool
+//! footprint. The linker certifies the whole approach and each rapid.
+//! A bore larger than the tool enters on an overlapping inner helix and
+//! widens with radial cuts at each level, then returns to the centre.
+
+mod helix;
+mod parameters;
+mod stock;
+
+use chipwise_camcore::{
+    axis::Fixed,
+    chart::StandardChart,
+    link::StandardLinker,
+    pattern::{Pass, Pattern, PatternCtx},
+    pipeline::{self, OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, Stage},
+    select::{AvoidGeometry, Selection},
+};
+use chipwise_cutter::CutterShape;
+use chipwise_geom::{Aabb3, Point2, Point3, Unit3, tolerance::ToleranceStage};
+use chipwise_toolpath::{HoleCycle, HoleTarget, Toolpath, ValidateOptions};
+
+use self::{helix::Bores, stock::StockLevels};
+
+/// Detected hole dimensions measured from the mouth along the inward axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hole {
+    /// Centre of the hole opening in part-frame millimetres.
+    pub mouth: Point3,
+    /// Outward unit vector from the hole into the spindle.
+    pub axis: Unit3,
+    /// Cylindrical feature or authored thread length in millimetres.
+    pub depth_mm: f64,
+    /// Nominal diameter in millimetres.
+    pub diameter_mm: f64,
+    /// Whether the cylindrical feature exits into free space.
+    pub through: bool,
+    /// Thread pitch from the hole feature in millimetres per revolution.
+    pub thread_pitch_mm: Option<f64>,
+    /// An explicit final programmed tip depth from the mouth in millimetres.
+    pub tip_depth_mm: Option<f64>,
+}
+
+/// The intended hole operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoleKind {
+    /// Machine a location for a later drill without opening the entire hole.
+    SpotDrill,
+    /// Make a hole with a drill, optionally pecking or dwelling.
+    Drilling,
+    /// Finish an existing hole with fed withdrawal.
+    Reaming,
+    /// Rigid synchronous tapping.
+    Tapping,
+    /// A counterbore with optional bottom dwell at tool diameter.
+    Counterbore,
+    /// Finish at tool diameter or interpolate a larger hole.
+    Bore,
+}
+
+/// Operation settings and already selected part-frame holes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Holes {
+    /// The operation's selected hole features.
+    pub holes: Vec<Hole>,
+    /// Setup tool axis, directed out toward the spindle.
+    pub axis: Unit3,
+    /// Requested operation kind.
+    pub kind: HoleKind,
+    /// Nominal cutter diameter in millimetres.
+    pub tool_diameter_mm: f64,
+    /// Included drill or spot point angle in radians. Falls back to the tool.
+    pub point_angle_rad: Option<f64>,
+    /// Diameter to spot at the mouth. Defaults to the smaller nominal diameter.
+    pub spot_diameter_mm: Option<f64>,
+    /// Positive distance between pecks in millimetres.
+    pub peck_mm: Option<f64>,
+    /// Short axial retraction per peck, or absent for full retraction.
+    pub chip_break_mm: Option<f64>,
+    /// Dwell at the bottom, in seconds.
+    pub dwell_s: Option<f64>,
+    /// Stop the spindle before withdrawing from a same-diameter bore (G86).
+    pub bore_stop: bool,
+    /// Tool or operation pitch, in millimetres per revolution.
+    pub tap_pitch_mm: Option<f64>,
+    /// Portion of the thread length reserved for the lead, in millimetres.
+    pub tap_lead_mm: Option<f64>,
+    /// Required open pilot diameter for tapping. When absent, verifying the
+    /// pilot is the library caller's responsibility.
+    pub tap_pilot_diameter_mm: Option<f64>,
+    /// Maximum axial descent per revolution when interpolating a larger hole.
+    pub helix_pitch_mm: Option<f64>,
+    /// Extra full-diameter depth for through drilling, in millimetres.
+    pub breakthrough_mm: f64,
+    /// Material to leave axially at the final depth, in millimetres.
+    pub axial_stock_mm: f64,
+    /// Material to leave on each sidewall, in millimetres.
+    pub radial_stock_mm: f64,
+    /// Distance above local stock for the R plane, in millimetres.
+    pub retract_mm: f64,
+    /// Optional initial plane as an absolute signed level in the operation chart.
+    /// When absent, the stock and part envelope plus clearance margin is used.
+    pub initial_clearance_mm: Option<f64>,
+}
+
+/// A hole excluded from the planned toolpath and its part-frame location.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HoleNote {
+    /// The feature axis does not match this setup.
+    AxisMismatch {
+        /// Part-frame centre of the excluded hole mouth.
+        mouth: Point3,
+    },
+    /// The current stock is already open over the cutter footprint at depth.
+    AlreadyCleared {
+        /// Part-frame centre of the excluded hole mouth.
+        mouth: Point3,
+    },
+}
+
+/// Planned motion and the reasons individual holes were skipped.
+#[derive(Debug)]
+pub struct HolePlan {
+    /// Valid canonical path, when material remains in at least one hole.
+    pub path: Option<Toolpath>,
+    /// Hole notes in input order.
+    pub notes: Vec<HoleNote>,
+}
+
+struct Cut {
+    mouth: Point3,
+    center: Point2,
+    mouth_level: f64,
+    r_level: f64,
+    tip_level: f64,
+    mode: CutMode,
+}
+
+enum CutMode {
+    Cycle(HoleCycle),
+    Interpolate { orbit: f64, pitch: f64 },
+}
+
+impl Holes {
+    /// Plan hole cycles and interpolated bores using the caller's shared scene.
+    ///
+    /// The caller supplies an axis-aligned plane chart. It resolves selection
+    /// membership before passing the holes here. Physical avoid zones in the
+    /// operation are still checked when cutting and linking.
+    pub fn plan(
+        &self,
+        job: &OpInput<'_>,
+        env: &mut PlanEnv<'_>,
+        linker: &StandardLinker<'_>,
+    ) -> Result<HolePlan, PlanError> {
+        env.cancellation.check(&job.op, Stage::Pattern)?;
+        let mut result = HolePlan {
+            path: None,
+            notes: Vec::new(),
+        };
+        if self.holes.is_empty() {
+            return Ok(result);
+        }
+        self.validate(job, env)?;
+        let Some(StandardChart::Plane(frame)) = job.chart.standard() else {
+            return Err(invalid(job, None, "Hole planning needs a plane chart."));
+        };
+        let zero = job
+            .chart
+            .lift(Point2::ZERO, 0.0)
+            .map_err(|error| invalid(job, None, error.to_string()))?;
+        if zero.normal.angle_to(&self.axis) > 1e-9 {
+            return Err(invalid(
+                job,
+                None,
+                "The hole chart and setup axis disagree.",
+            ));
+        }
+        let projected = env.admissible.project(self.axis);
+        let reach = env.assembly.reach();
+        let angular_mm = 2.0 * reach * (projected.error_rad / 2.0).sin();
+        let orientation_budget = env.tolerance.share(ToleranceStage::Orientation);
+        if !angular_mm.is_finite() || angular_mm > orientation_budget {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Admissibility,
+                self.holes.first().map(|hole| hole.mouth),
+                PlanErrorKind::UnreachableOrientation {
+                    error_rad: projected.error_rad,
+                },
+                "The machine cannot reach the selected hole axis.",
+            ));
+        }
+        let point_angle = self
+            .point_angle_rad
+            .or(match env.assembly.cutter().shape() {
+                CutterShape::Drill { point_angle, .. } => Some(*point_angle),
+                CutterShape::Chamfer { half_angle, .. } => Some(2.0 * half_angle),
+                _ => None,
+            });
+        let tol = env.tolerance.total();
+        let axis = self.axis.get();
+        let mut orientation_mm = angular_mm;
+        let mut cuts = Vec::new();
+        for hole in &self.holes {
+            env.cancellation.check(&job.op, Stage::Pattern)?;
+            self.validate_hole(job, hole)?;
+            let axis_error = (hole.axis.get() - axis).length() * hole.depth_mm + angular_mm;
+            if hole.axis.angle_to(&self.axis) > 1e-4 || axis_error > orientation_budget {
+                result
+                    .notes
+                    .push(HoleNote::AxisMismatch { mouth: hole.mouth });
+                continue;
+            }
+            let center = job
+                .chart
+                .to_chart(hole.mouth)
+                .map_err(|error| invalid(job, Some(hole.mouth), error.to_string()))?;
+            let mouth_level = (hole.mouth - zero.point).dot(axis);
+            let (mode, radius) = self.mode(job, hole, env)?;
+            let tip_depth = self.tip_depth(job, hole, point_angle)?;
+            let levels = match env.stock {
+                Some(stock) => stock::levels(
+                    stock,
+                    &frame,
+                    center,
+                    radius,
+                    point_angle
+                        .filter(|_| matches!(self.kind, HoleKind::SpotDrill | HoleKind::Drilling)),
+                    tol.min(radius / 8.0),
+                )
+                .map_err(|error| stock_error(job, hole.mouth, error))?,
+                None => StockLevels {
+                    surface: Some(mouth_level),
+                    tip_at_contact: Some(mouth_level),
+                },
+            };
+            let tip_level = mouth_level - tip_depth;
+
+            if levels
+                .tip_at_contact
+                .is_none_or(|level| level <= tip_level + tol)
+            {
+                result
+                    .notes
+                    .push(HoleNote::AlreadyCleared { mouth: hole.mouth });
+                continue;
+            }
+            if self.kind == HoleKind::Tapping
+                && let Some(pilot) = self.tap_pilot_diameter_mm
+            {
+                let stock = env.stock.ok_or_else(|| {
+                    invalid(
+                        job,
+                        Some(hole.mouth),
+                        "Tapping needs incoming stock to verify the pilot.",
+                    )
+                })?;
+                // Allow the transverse uncertainty of the in-process stock
+                // reconstruction at the edge of a nominally sized pilot.
+                let radius = pilot / 2.0 - 2.0 * tol;
+                if radius <= 0.0 {
+                    return Err(invalid(
+                        job,
+                        Some(hole.mouth),
+                        "The pilot diameter cannot be resolved within tolerance.",
+                    ));
+                }
+                let pilot_levels = stock::levels(stock, &frame, center, radius, None, 0.0)
+                    .map_err(|error| stock_error(job, hole.mouth, error))?;
+
+                if pilot_levels
+                    .surface
+                    .is_some_and(|level| level > tip_level + tol)
+                {
+                    return Err(invalid(
+                        job,
+                        Some(hole.mouth),
+                        "Drill a pilot to the required diameter and depth before rigid tapping.",
+                    ));
+                }
+            }
+            let Some(surface) = levels.surface else {
+                return Err(invalid(
+                    job,
+                    Some(hole.mouth),
+                    "The hole has no stock surface.",
+                ));
+            };
+            if surface - tip_level > env.assembly.cutter().flute_length() + tol {
+                return Err(invalid(
+                    job,
+                    Some(hole.mouth),
+                    "The remaining stock needs more axial cutting reach than this tool provides.",
+                ));
+            }
+            let r_level = surface + self.retract_mm;
+            if !r_level.is_finite() || !tip_level.is_finite() || r_level - surface <= 1e-6 {
+                return Err(invalid(
+                    job,
+                    Some(hole.mouth),
+                    "Unrepresentable hole levels.",
+                ));
+            }
+            orientation_mm = orientation_mm.max(axis_error);
+            cuts.push(Cut {
+                mouth: hole.mouth,
+                center,
+                mouth_level,
+                r_level,
+                tip_level,
+                mode,
+            });
+        }
+        if cuts.is_empty() {
+            return Ok(result);
+        }
+        let cuts = ordered(cuts);
+        let bores = Bores::new(job, &cuts, self.tool_diameter_mm / 2.0)?;
+        let mut bore_path = if bores.is_empty() {
+            None
+        } else {
+            let selection = Selection {
+                avoid: job
+                    .selection()
+                    .avoid
+                    .iter()
+                    .filter(|zone| !matches!(zone.geometry, AvoidGeometry::Boundary { .. }))
+                    .cloned()
+                    .collect(),
+                ..Selection::default()
+            };
+            let bore = OpInput {
+                pattern: &bores,
+                region: None,
+                policy: &Fixed(self.axis),
+                projection: Projection::CheckOnly,
+                ..job.clone()
+            };
+            let selected = bore.with_selection(&selection);
+            Some(pipeline::plan(&selected.as_input(), env, linker)?)
+        };
+        let mut cycles = Vec::new();
+        for cut in &cuts {
+            if let CutMode::Cycle(cycle) = cut.mode {
+                cycles.push((cut, cycle));
+            }
+        }
+        let mut path = if cycles.is_empty() {
+            bore_path
+                .take()
+                .ok_or_else(|| invalid(job, None, "No hole motion was planned."))?
+        } else {
+            let initial = self.initial_plane(job, env, zero.point, &cuts)?;
+            let targets = cycles
+                .into_iter()
+                .map(|(cut, cycle)| {
+                    let top = cut.mouth + axis * (cut.r_level - cut.mouth_level);
+                    (
+                        cycle,
+                        HoleTarget {
+                            top,
+                            depth: cut.r_level - cut.tip_level,
+                            retract: initial - cut.r_level,
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            let finish_at = bore_path.as_ref().and_then(Toolpath::start_pose);
+            Toolpath {
+                op: job.op.clone(),
+                tool: job.tool.clone(),
+                spans: linker.link_cycles(
+                    self.axis,
+                    &targets,
+                    finish_at.map(|p| p.tip),
+                    job,
+                    env,
+                )?,
+                tolerance: Default::default(),
+            }
+        };
+        if let Some(bore) = bore_path {
+            path.spans.extend(bore.spans);
+            path.tolerance = bore.tolerance;
+        }
+        path.tolerance
+            .record(ToleranceStage::Orientation, orientation_mm)
+            .map_err(|error| invalid(job, Some(cuts[0].mouth), error.to_string()))?;
+        path.validate(&ValidateOptions {
+            budget: env.tolerance,
+            axis_lever: reach,
+            ..ValidateOptions::default()
+        })
+        .map_err(|errors| {
+            let first = errors.first();
+            PlanError::new(
+                &job.op,
+                Stage::Validation,
+                first.and_then(|error| error.location),
+                PlanErrorKind::Validation,
+                first.map_or_else(|| "Invalid hole toolpath.".into(), ToString::to_string),
+            )
+        })?;
+        result.path = Some(path);
+        Ok(result)
+    }
+
+    fn initial_plane(
+        &self,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+        origin: Point3,
+        cuts: &[Cut],
+    ) -> Result<f64, PlanError> {
+        let axis = self.axis.get();
+        let r_max = cuts
+            .iter()
+            .map(|cut| cut.r_level)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if let Some(level) = self.initial_clearance_mm {
+            if level < r_max {
+                return Err(invalid(
+                    job,
+                    Some(cuts[0].mouth),
+                    "The initial plane is below a hole R plane.",
+                ));
+            }
+            return Ok(level);
+        }
+        let upper = |bounds: Aabb3| {
+            let point = Point3::new(
+                if axis.x >= 0.0 {
+                    bounds.max.x
+                } else {
+                    bounds.min.x
+                },
+                if axis.y >= 0.0 {
+                    bounds.max.y
+                } else {
+                    bounds.min.y
+                },
+                if axis.z >= 0.0 {
+                    bounds.max.z
+                } else {
+                    bounds.min.z
+                },
+            );
+            (point - origin).dot(axis)
+        };
+        let stock = env
+            .stock
+            .map(|stock| stock.distance_source())
+            .transpose()
+            .map_err(|error| {
+                PlanError::new(
+                    &job.op,
+                    Stage::Linking,
+                    Some(cuts[0].mouth),
+                    PlanErrorKind::CollisionUnresolved,
+                    format!("Could not bound the stock for initial clearance. {error}"),
+                )
+            })?;
+        use chipwise_contact::DistanceSource;
+        let stock_height = stock.as_ref().and_then(DistanceSource::bounds).map(upper);
+        let part_height = env.part.vertices().iter().map(|p| (*p - origin).dot(axis));
+        let obstacle_heights = env.scene.obstacles().filter_map(|obstacle| {
+            obstacle
+                .source
+                .bounds()
+                .map(|bounds| upper(bounds) + obstacle.required_clearance)
+        });
+        let envelope = part_height
+            .chain(stock_height)
+            .chain(obstacle_heights)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let initial = r_max.max(envelope + job.clearance_margin.max(self.retract_mm));
+        if !initial.is_finite() {
+            return Err(invalid(
+                job,
+                Some(cuts[0].mouth),
+                "Unrepresentable initial hole plane.",
+            ));
+        }
+        Ok(initial)
+    }
+}
+
+impl Pattern for Holes {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Err(PlanError::new(
+            ctx.op,
+            Stage::Pattern,
+            self.holes.first().map(|hole| hole.mouth),
+            PlanErrorKind::InvalidInput,
+            "Use the hole strategy entry point to plan cycles and bore passes.",
+        ))
+    }
+}
+
+fn ordered(mut cuts: Vec<Cut>) -> Vec<Cut> {
+    cuts.sort_by(|a, b| {
+        a.center
+            .x
+            .total_cmp(&b.center.x)
+            .then_with(|| a.center.y.total_cmp(&b.center.y))
+            .then_with(|| a.mouth_level.total_cmp(&b.mouth_level))
+    });
+    let mut from = cuts.first().map_or(Point2::ZERO, |cut| cut.center);
+    let mut result = Vec::with_capacity(cuts.len());
+    while !cuts.is_empty() {
+        let next = cuts
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                a.center
+                    .distance_squared(from)
+                    .total_cmp(&b.center.distance_squared(from))
+            })
+            .map_or(0, |(index, _)| index);
+        let cut = cuts.remove(next);
+        from = cut.center;
+        result.push(cut);
+    }
+    result
+}
+
+fn stock_error(
+    job: &OpInput<'_>,
+    mouth: Point3,
+    error: chipwise_stockview::StockError,
+) -> PlanError {
+    PlanError::new(
+        &job.op,
+        Stage::Pattern,
+        Some(mouth),
+        PlanErrorKind::CollisionUnresolved,
+        format!("Could not measure remaining stock at the hole. {error}"),
+    )
+}
+
+fn invalid(job: &OpInput<'_>, at: Option<Point3>, message: impl Into<String>) -> PlanError {
+    PlanError::new(
+        &job.op,
+        Stage::Pattern,
+        at,
+        PlanErrorKind::InvalidInput,
+        message,
+    )
+}

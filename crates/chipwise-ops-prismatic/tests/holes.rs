@@ -1,0 +1,596 @@
+#[path = "holes/coupon.rs"]
+mod coupon;
+
+use std::collections::BTreeMap;
+
+use chipwise_camcheck::{
+    CaseReport, Fixture, L4Options, NamedTransform, RunOptions, Tier, posted::post_case, run_case,
+    run_case_with_l4,
+};
+use chipwise_camcore::pipeline::PlanErrorKind;
+use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3, glam::DQuat};
+use chipwise_ops_prismatic::holes::{HoleKind, HoleNote};
+use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockView, ToolTable};
+use chipwise_toolpath::{CycleKind, Feed, HoleTarget, Span, Toolpath};
+
+use coupon::{BOTTOM, Cut, PITCH, POCKET, TOL, analytic, build, map_axis, map_point, plan};
+
+const LINUXCNC: L4Options<'_> = L4Options {
+    machine: "xyz-rigid-tap",
+    dialect: "linuxcnc-tcp",
+    setup: None,
+};
+
+#[test]
+fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
+    let (mut case, specs) = build();
+    let blank = analytic(&case);
+    let missing_pilot = plan(&case, &specs[4], &blank, Rigid::identity(), true).unwrap_err();
+    assert_eq!(missing_pilot.kind, PlanErrorKind::InvalidInput);
+    assert!(missing_pilot.message.contains("Drill a pilot"));
+    let floor = coupon::pocket_floor();
+    let dexels = DexelStock::from_analytic(
+        &blank,
+        DexelSettings {
+            spacing: Some(0.045),
+            finish_tolerance: TOL,
+        },
+    )
+    .unwrap();
+    let pocket_tool = case.tools.last().unwrap().assembly().unwrap();
+    let mut tools = ToolTable::new();
+    tools.insert(floor.path.tool.clone(), pocket_tool);
+    let recessed = dexels
+        .commit(&floor.path, &tools, CommitOptions::default())
+        .unwrap();
+    assert!(recessed.last_commit().unwrap().collisions.is_empty());
+    case.operations.push(floor);
+
+    let mut pilot = Cut {
+        id: "tap-pilot",
+        tool: "spot",
+        holes: coupon::settings(Point3::ZERO, HoleKind::Drilling, 0.8, -BOTTOM),
+        word: Some("G81"),
+    };
+    pilot.holes.holes[0].through = true;
+    let pilot_path = plan(&case, &pilot, &blank, Rigid::identity(), true)
+        .unwrap()
+        .0
+        .path
+        .unwrap();
+    let pilot = pilot.operation(pilot_path);
+    tools.insert(pilot.path.tool.clone(), case.tools[1].assembly().unwrap());
+    let tapped_stock = dexels
+        .commit(&pilot.path, &tools, CommitOptions::default())
+        .unwrap();
+    assert!(tapped_stock.last_commit().unwrap().collisions.is_empty());
+    case.operations.push(pilot);
+
+    let mut plan_ms = BTreeMap::new();
+    let mut words = BTreeMap::from([("G81", 1)]);
+    for spec in &specs {
+        let stock: &dyn StockView = match spec.id {
+            POCKET => &recessed,
+            "tap" => &tapped_stock,
+            _ => &blank,
+        };
+        let (planned, elapsed) = plan(&case, spec, stock, Rigid::identity(), true)
+            .unwrap_or_else(|error| panic!("{}: {error}", spec.id));
+        assert!(planned.notes.is_empty(), "{} {:?}", spec.id, planned.notes);
+        let path = planned.path.unwrap();
+        if let Some(word) = spec.word {
+            let target = cycle_target(&path).1;
+            let surface = if spec.id == POCKET { -0.5 } else { 0.0 };
+            assert!((target.top.z - surface - spec.holes.retract_mm).abs() <= PITCH);
+            assert!(target.top.z > surface);
+            *words.entry(word).or_insert(0) += 1;
+            if spec.id == "through-peck" {
+                assert!((target.top.z - target.depth - (BOTTOM - 0.6 - 0.12)).abs() < 1e-9);
+            }
+        } else {
+            assert!(
+                path.spans
+                    .iter()
+                    .any(|span| matches!(span, Span::ConstantAxis { moves, .. }
+                if moves.iter().any(|movement| matches!(movement.curve, Curve3::Helix { .. }))))
+            );
+        }
+        plan_ms.insert(spec.id, elapsed);
+        case.operations.push(spec.operation(path));
+    }
+    let case_report = run_case_with_l4(&case, &run_options(), LINUXCNC).unwrap();
+    assert_report(&case_report);
+    let posted = post_case(&case, LINUXCNC).unwrap();
+    assert_program(&posted.program.text, &words).unwrap();
+    let replay = posted.replay(&case, PITCH).unwrap();
+    assert!(replay.sweep.simulation.collisions.is_empty());
+
+    let metrics = case_report.metrics.as_ref().unwrap();
+    let gates: BTreeMap<_, _> = case_report
+        .gates
+        .iter()
+        .map(|gate| {
+            (
+                gate.name.as_str(),
+                serde_json::json!({
+                    "measured": gate.value,
+                    "limit": gate.limit,
+                }),
+            )
+        })
+        .collect();
+    let report = serde_json::json!({
+        "replay_spacing_mm": PITCH,
+        "planning_stock_spacing_mm": 0.045,
+        "tolerance_mm": TOL,
+        "planning_ms": plan_ms,
+        "cycle_words": words,
+        "verified_gates": gates,
+        "gouge_volume_mm3": metrics.gouge_volume_mm3,
+        "removed_volume_mm3": metrics.removed_volume_mm3,
+        "expanded_replay_moves": metrics.sweep_move_count,
+    });
+    eprintln!("{report}");
+    if let Ok(file) = std::env::var("CHIPWISE_HOLE_COUPON_BASELINE") {
+        std::fs::write(file, serde_json::to_string_pretty(&report).unwrap() + "\n").unwrap();
+    }
+}
+
+#[test]
+fn repeated_drill_uses_committed_stock_and_cross_axis_is_reported() {
+    let (case, specs) = build();
+    let spec = &specs[0];
+    let blank = analytic(&case);
+    let (cold, warm) = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap()
+        .install(|| {
+            let run = || plan(&case, spec, &blank, Rigid::identity(), true).unwrap();
+            (run(), run())
+        });
+    eprintln!("blind drill, cold {:.3} ms, warm {:.3} ms", cold.1, warm.1);
+    assert!(warm.1 < 50.0, "coupon warm planning: {:.3} ms", warm.1);
+    assert_eq!(cold.0.path, warm.0.path);
+    let path = spec.operation(cold.0.path.unwrap()).path;
+    let dexels = DexelStock::from_analytic(
+        &blank,
+        DexelSettings {
+            spacing: Some(TOL * 2.0_f64.sqrt()),
+            finish_tolerance: TOL,
+        },
+    )
+    .unwrap();
+    let mut tools = ToolTable::new();
+    tools.insert(path.tool.clone(), case.tools[0].assembly().unwrap());
+    let next = dexels
+        .commit(&path, &tools, CommitOptions::default())
+        .unwrap();
+    let mouth = spec.holes.holes[0].mouth;
+    let (planned, _) = plan(&case, spec, &next, Rigid::identity(), true).unwrap();
+    assert_eq!(planned.notes, [HoleNote::AlreadyCleared { mouth }]);
+    assert!(planned.path.is_none());
+
+    let mut wrong = Cut {
+        holes: spec.holes.clone(),
+        ..*spec
+    };
+    wrong.holes.holes[0].axis = Unit3::X;
+    let (planned, _) = plan(&case, &wrong, &blank, Rigid::identity(), true).unwrap();
+    assert_eq!(planned.notes, [HoleNote::AxisMismatch { mouth }]);
+    assert!(planned.path.is_none());
+
+    wrong.holes.holes[0].depth_mm = f64::NAN;
+    let error = plan(&case, &wrong, &blank, Rigid::identity(), true).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::InvalidInput);
+    assert_eq!(error.location, Some(mouth));
+}
+
+#[test]
+fn compound_tilt_agrees_in_the_part_frame() {
+    let (mut normal, specs) = build();
+    let spec = &specs[0];
+    normal
+        .expectations
+        .retain(|gate| gate.name.starts_with(spec.id));
+    let (baseline, _) = plan(&normal, spec, &analytic(&normal), Rigid::identity(), true).unwrap();
+    let z_up = baseline.path.unwrap();
+    let rotation = Rigid::from_rotation_translation(
+        DQuat::from_rotation_z(40_f64.to_radians()) * DQuat::from_rotation_x(25_f64.to_radians()),
+        Vec3::ZERO,
+    )
+    .unwrap();
+    let mut tilted = normal.transformed(&rotation).unwrap();
+    let mut tilted_spec = Cut {
+        holes: spec.holes.clone(),
+        ..*spec
+    };
+    tilted_spec.holes.axis = map_axis(&rotation, spec.holes.axis);
+    for hole in &mut tilted_spec.holes.holes {
+        hole.mouth = map_point(&rotation, hole.mouth);
+        hole.axis = map_axis(&rotation, hole.axis);
+    }
+    let (planned, _) = plan(&tilted, &tilted_spec, &analytic(&tilted), rotation, true).unwrap();
+    let tilted_path = planned.path.unwrap();
+    let (tilted_axis, tilted_target) = cycle_target(&tilted_path);
+    let (axis, target) = cycle_target(&z_up);
+    assert!(tilted_target.top.distance(map_point(&rotation, target.top)) < 1e-9);
+    assert!(tilted_axis.angle_to(&map_axis(&rotation, axis)) < 1e-9);
+    assert!((target.depth - tilted_target.depth).abs() < 1e-9);
+    assert!((target.retract - tilted_target.retract).abs() < 1e-9);
+    tilted.operations.push(tilted_spec.operation(tilted_path));
+    tilted.transforms.push(NamedTransform {
+        name: "tilted".into(),
+        rigid: rotation.inverse(),
+    });
+    let report = run_case_with_l4(
+        &tilted,
+        &run_options(),
+        L4Options {
+            setup: Some("tilted"),
+            ..LINUXCNC
+        },
+    )
+    .unwrap();
+    assert_report(&report);
+}
+
+#[test]
+fn cycle_order_and_canonical_and_posted_bytes_are_deterministic() {
+    let (case, specs) = build();
+    let mut spec = Cut {
+        holes: specs[0].holes.clone(),
+        ..specs[0]
+    };
+    spec.holes.holes.clear();
+    for other in &specs[..3] {
+        spec.holes.holes.push(other.holes.holes[0]);
+    }
+    spec.holes.holes.reverse();
+    let blank = analytic(&case);
+    let replay = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let path = plan(&case, &spec, &blank, Rigid::identity(), true)
+                    .unwrap()
+                    .0
+                    .path
+                    .unwrap();
+                let mut posted_case = case.clone();
+                posted_case.operations.push(spec.operation(path.clone()));
+                (
+                    path,
+                    post_case(&posted_case, LINUXCNC).unwrap().program.text,
+                )
+            })
+    };
+    let (path, program) = replay(1);
+    let (four_threads, four_threads_program) = replay(4);
+    assert_eq!(
+        serde_json::to_vec(&path).unwrap(),
+        serde_json::to_vec(&four_threads).unwrap()
+    );
+    assert_eq!(program.as_bytes(), four_threads_program.as_bytes());
+    let holes = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::Cycle { holes, .. } => Some(holes.as_slice()),
+            _ => None,
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    assert_eq!(holes.len(), 3);
+    assert!(holes.windows(2).all(|pair| pair[0].top.x < pair[1].top.x));
+    assert_eq!(holes[0].retract, 0.0);
+    assert_eq!(holes[1].retract, 0.0);
+    assert_eq!(holes[2].retract, 0.0);
+    assert_program(&program, &[("G81", 3)].into()).unwrap();
+}
+
+#[test]
+fn obstructed_r_plane_uses_initial_clearance() {
+    let (mut case, specs) = build();
+    let mut spec = Cut {
+        holes: specs[0].holes.clone(),
+        ..specs[0]
+    };
+    spec.holes.holes.push(specs[1].holes.holes[0]);
+    case.fixtures.push(
+        Fixture::box_from_bounds(
+            "raised obstruction",
+            Point3::new(-1.4, -2.7, 0.2),
+            Point3::new(-1.1, -2.3, 0.7),
+        )
+        .unwrap(),
+    );
+    let blank = analytic(&case);
+    let path = plan(&case, &spec, &blank, Rigid::identity(), true)
+        .unwrap()
+        .0
+        .path
+        .unwrap();
+    let mut count = 0;
+    for span in &path.spans {
+        if let Span::Cycle { holes, .. } = span {
+            for hole in holes {
+                assert!((hole.top.z + hole.retract - coupon::INITIAL).abs() <= 1e-9);
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 2);
+    case.operations.push(spec.operation(path));
+    let report = run_case_with_l4(&case, &run_options(), LINUXCNC).unwrap();
+    for name in ["collisions", "rapid_through_stock"] {
+        assert!(
+            report
+                .gates
+                .iter()
+                .find(|gate| gate.name == name)
+                .unwrap()
+                .pass
+        );
+    }
+}
+
+#[test]
+fn a_bore_can_mix_same_size_cycles_and_interpolation() {
+    let (mut case, specs) = build();
+    let mut spec = Cut {
+        holes: specs[7].holes.clone(),
+        ..specs[7]
+    };
+    let mut same_size = specs[6].holes.holes[0];
+    same_size.diameter_mm = spec.holes.tool_diameter_mm;
+    spec.holes.holes.push(same_size);
+    let blank = analytic(&case);
+    let path = plan(&case, &spec, &blank, Rigid::identity(), true)
+        .unwrap()
+        .0
+        .path
+        .unwrap();
+    assert!(
+        path.spans
+            .iter()
+            .any(|span| matches!(span, Span::Cycle { cycle, .. }
+        if cycle.kind == CycleKind::Bore))
+    );
+    assert!(
+        path.spans
+            .iter()
+            .any(|span| matches!(span, Span::ConstantAxis { moves, .. }
+        if moves.iter().any(|movement| matches!(movement.curve, Curve3::Helix { .. }))))
+    );
+    case.operations.push(spec.operation(path));
+    let report = run_case_with_l4(&case, &run_options(), LINUXCNC).unwrap();
+    for name in ["collisions", "rapid_through_stock"] {
+        assert!(
+            report
+                .gates
+                .iter()
+                .find(|gate| gate.name == name)
+                .unwrap()
+                .pass
+        );
+    }
+}
+
+#[test]
+fn depth_retract_peck_radius_and_axis_mutations_fail_the_expected_gates() {
+    let (case, specs) = build();
+    let blind = &specs[0];
+    let blank = analytic(&case);
+    let blind_path = |spec: &Cut, protect| {
+        plan(&case, spec, &blank, Rigid::identity(), protect)
+            .unwrap()
+            .0
+            .path
+            .unwrap()
+    };
+    let mut flat = Cut {
+        holes: blind.holes.clone(),
+        ..*blind
+    };
+    flat.holes.point_angle_rad = Some(std::f64::consts::PI);
+    let mut changed = case.clone();
+    changed.operations = vec![flat.operation(blind_path(&flat, true))];
+    failed_gate(
+        &run_case_with_l4(&changed, &run_options(), LINUXCNC).unwrap(),
+        "blind/depth",
+        blind.id,
+    );
+
+    let mut too_low = blind_path(blind, true);
+    let new_r = -0.2;
+    let old_r = cycle_target(&too_low).1.top.z;
+    for span in &mut too_low.spans {
+        match span {
+            Span::ConstantAxis { moves, .. } => {
+                for movement in moves {
+                    let end = movement.curve.end();
+                    if (end.z - old_r).abs() < 1e-9 {
+                        movement.curve =
+                            Curve3::line(movement.curve.start(), Point3::new(end.x, end.y, new_r))
+                                .unwrap();
+                    }
+                }
+            }
+            Span::Cycle { holes, .. } => {
+                holes[0].top.z = new_r;
+                holes[0].depth += new_r - old_r;
+                holes[0].retract += old_r - new_r;
+            }
+            _ => {}
+        }
+    }
+    changed.operations = vec![blind.operation(too_low)];
+    failed_gate(
+        &run_case(&changed, &run_options()).unwrap(),
+        "rapid_through_stock",
+        blind.id,
+    );
+
+    let peck = &specs[1];
+    let mut no_peck = Cut {
+        holes: peck.holes.clone(),
+        ..*peck
+    };
+    no_peck.holes.peck_mm = None;
+    changed.operations = vec![no_peck.operation(blind_path(&no_peck, true))];
+    let program = post_case(&changed, LINUXCNC).unwrap();
+    assert!(assert_program(&program.program.text, &[("G83", 1)].into()).is_err());
+
+    let bore = &specs[7];
+    let mut uncompensated = Cut {
+        holes: bore.holes.clone(),
+        ..*bore
+    };
+    uncompensated.holes.holes[0].diameter_mm += uncompensated.holes.tool_diameter_mm;
+    changed.operations = vec![uncompensated.operation(blind_path(&uncompensated, false))];
+    failed_gate(
+        &run_case_with_l4(&changed, &run_options(), LINUXCNC).unwrap(),
+        "large-bore/diameter",
+        bore.id,
+    );
+
+    let point = blind.holes.holes[0].mouth;
+    let top = Point3::new(point.x, point.y, BOTTOM - 0.4);
+    let mut reversed = blind_path(blind, true);
+    let mut cycle = cycle_target(&reversed).1;
+    cycle.top = top;
+    cycle.depth = 1.8;
+    cycle.retract = 0.0;
+    reversed.spans = vec![Span::Cycle {
+        axis: Unit3::new(-Vec3::Z).unwrap(),
+        cycle: match &reversed
+            .spans
+            .iter()
+            .find(|span| matches!(span, Span::Cycle { .. }))
+            .unwrap()
+        {
+            Span::Cycle { cycle, .. } => *cycle,
+            _ => unreachable!(),
+        },
+        holes: vec![cycle],
+    }];
+    changed.operations = vec![blind.operation(reversed)];
+    failed_gate(
+        &run_case(&changed, &run_options()).unwrap(),
+        "gouge",
+        blind.id,
+    );
+}
+
+#[test]
+fn feed_out_and_spindle_stop_map_to_the_requested_cycle() {
+    let (case, specs) = build();
+    let mut spec = Cut {
+        holes: specs[6].holes.clone(),
+        ..specs[6]
+    };
+    let stock = analytic(&case);
+    spec.holes.dwell_s = Some(0.1);
+    let path = plan(&case, &spec, &stock, Rigid::identity(), true)
+        .unwrap()
+        .0
+        .path
+        .unwrap();
+    assert!(
+        path.spans
+            .iter()
+            .any(|span| matches!(span, Span::Cycle { cycle, .. }
+        if cycle.kind == CycleKind::BoreDwell))
+    );
+    spec.holes.kind = HoleKind::Bore;
+    spec.holes.dwell_s = None;
+    spec.holes.bore_stop = true;
+    let path = plan(&case, &spec, &stock, Rigid::identity(), true)
+        .unwrap()
+        .0
+        .path
+        .unwrap();
+    assert!(
+        path.spans
+            .iter()
+            .any(|span| matches!(span, Span::Cycle { cycle, .. }
+        if cycle.kind == CycleKind::BoreStop && cycle.feed == Feed::PerMinute(120.0)))
+    );
+}
+
+fn run_options() -> RunOptions {
+    RunOptions {
+        tier: Tier::Fast,
+        spacing_mm: Some(PITCH),
+        ..RunOptions::default()
+    }
+}
+
+fn cycle_target(path: &Toolpath) -> (Unit3, HoleTarget) {
+    path.spans
+        .iter()
+        .find_map(|span| match span {
+            Span::Cycle { axis, holes, .. } => Some((*axis, holes[0])),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn assert_report(report: &CaseReport) {
+    let gates = report
+        .gates
+        .iter()
+        .filter(|gate| !gate.pass)
+        .collect::<Vec<_>>();
+    assert!(report.passed, "{} {:?}", report.case_id, gates);
+}
+
+fn failed_gate(report: &CaseReport, name: &str, operation: &str) {
+    let gate = report
+        .gates
+        .iter()
+        .find(|gate| gate.name == name && !gate.pass)
+        .unwrap_or_else(|| panic!("{name} did not fail: {:?}", report.gates));
+    assert_eq!(
+        gate.location.as_ref().unwrap().op_id.as_deref(),
+        Some(operation),
+        "{gate:?}"
+    );
+}
+
+fn assert_program(text: &str, expected: &BTreeMap<&str, usize>) -> Result<(), String> {
+    const WORDS: &[&str] = &[
+        "G81", "G82", "G83", "G73", "G84", "G85", "G86", "G89", "G33.1",
+    ];
+    let mut actual = BTreeMap::new();
+    let mut active = false;
+    let mut cancelled = 0;
+    for block in text.lines() {
+        let words = block
+            .split(['(', ';'])
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        if words.contains(&"G80") && active {
+            active = false;
+            cancelled += 1;
+        }
+        if let Some(word) = words.iter().find(|word| WORDS.contains(word)) {
+            if active || words.iter().any(|word| word.starts_with(['A', 'B', 'C'])) {
+                return Err(format!("Uncancelled cycle or moving rotary: {block}"));
+            }
+            *actual.entry(*word).or_insert(0) += 1;
+            active = true;
+        }
+    }
+    if active || &actual != expected || cancelled != actual.values().sum::<usize>() {
+        return Err(format!(
+            "Expected {expected:?} and one G80 per cycle block, found {actual:?} and {cancelled} cancels.\n{text}"
+        ));
+    }
+    Ok(())
+}
