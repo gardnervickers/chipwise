@@ -39,7 +39,8 @@ def plan_for(path, metadata):
 
 def test_sim_change_selects_transitive_reverse_dependents_and_camcheck(metadata):
     plan = plan_for("crates/chipwise-sim/src/lib.rs", metadata)
-    assert plan["Rust formatting"] == ("cargo", "fmt", "--check", "-p", "chipwise-sim")
+    assert plan["Rust formatting"] == ("python", "scripts/fmt_changed.py", "-p", "chipwise-sim",
+                                       "--", "crates/chipwise-sim/src/lib.rs")
     assert plan["Rust tests"] == (
         "cargo", "test", "--locked", "--profile", "ci", "-p", "chipwise-camcheck",
         "-p", "chipwise-ops-test", "-p", "chipwise-sim",

@@ -6,7 +6,8 @@ Run `nix develop -c scripts/check.sh --fast` from the repository root. It
 uses the merge base with `origin/main` and includes staged, unstaged and
 untracked files. Use `--since REF` to choose the comparison ref, `--all` to
 select every check or `--dry-run` to inspect the plan. The planner always
-checks crate layers. Cargo metadata selects affected crates and their workspace
+checks crate layers. `cargo fmt --check` runs on changed crates but fails only
+for changed `.rs` files, since several crates on main are not yet formatted. Cargo metadata selects affected crates and their workspace
 reverse dependents for tests. Rust tests and the camcheck CLI build with the
 `ci` profile in the workspace `Cargo.toml`: release optimization without LTO
 and with 16 codegen units, shared with the full suite. Cargo defaults

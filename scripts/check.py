@@ -256,8 +256,10 @@ def fast_plan(changes, metadata, all_checks=False):
     if all_checks or files.intersection({".rustfmt.toml", "rustfmt.toml"}):
         plan.append(Step("Rust formatting", ("cargo", "fmt", "--all", "--check"), "workspace-wide"))
     elif changed:
-        plan.append(Step("Rust formatting", ("cargo", "fmt", "--check", *rust_packages(changed)),
-                         "changed workspace crates"))
+        plan.append(Step("Rust formatting",
+                         ("python", "scripts/fmt_changed.py", *rust_packages(changed), "--",
+                          *sorted(path for path in files if path.endswith(".rs"))),
+                         "changed Rust files; other diffs in changed crates are advisory"))
     if pytest:
         plan.append(Step("Build native feeds executable", FEEDS_BIN, "required by Python tests"))
     if all_checks:
