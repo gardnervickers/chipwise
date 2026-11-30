@@ -886,9 +886,12 @@ mod stock_scope_tests {
             },
         )
         .unwrap();
+        let residual: BTreeMap<_, _> = (0..16)
+            .flat_map(|y| (0..8).map(move |x| (x + y * 16, [3., 4.])))
+            .collect();
         let scope = StockReviewScope::from_evidence(&json!({
-            "grid":{"origin":[0.,0.],"dimensions":[2,1],"pitch":[2.,4.],
-                "residual":{"0":[3.,4.]},"opposing":{},"upper_mm":[4.,4.]},
+            "grid":{"origin":[0.,0.],"dimensions":[16,16],"pitch":[0.25,0.25],
+                "residual":residual,"opposing":{},"upper_mm":vec![4.; 256]},
         }))
         .unwrap();
         let axial = Some(AxialReview {
@@ -898,8 +901,9 @@ mod stock_scope_tests {
         });
         let review = review_leftover(&stock, &scope, axial, &AtomicBool::new(false)).unwrap();
         assert_eq!(review.regions.len(), 1);
+        assert_eq!(review.regions[0].min, [2.25, 0., 3.]);
         assert_eq!(review.regions[0].max, [4., 4., 4.]);
-        assert!(review.regions[0].volume_mm3 > 6.);
+        assert_eq!(review.regions[0].volume_mm3, 7.);
         assert_eq!(review.max_mm, 0.875);
     }
 }
