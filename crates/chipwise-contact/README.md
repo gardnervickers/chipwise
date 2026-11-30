@@ -350,11 +350,13 @@ surface remain outside the numerical travel bound.
 - `PlanarLevel` uses the chart's X and Y directions and a signed position
   along its +Z. The axis is the part-frame image of +Z. Arbitrary tilted
   frames use the same solver in both directions.
-- `CylinderLevel` uses axial millimetres `x` and arc length `s` at the level
-  radius `R`. Its period is `2πR`. The seam radial and right-hand rotation
-  about the supplied rotary axis define the lift. The tool points radially
-  outward. Fixed-`s` fibres translate along the rotary axis and use the
-  planar narrow phase. Fixed-`x` fibres rotate the tool.
+- `CylinderLevel` uses axial millimetres `x` and arc length `s` at the
+  reference radius `R`. Its period is `2πR`. The seam radial and right-hand
+  rotation about the supplied rotary axis define the lift. The tool points
+  radially outward. Fixed-`s` fibres translate along the rotary axis and use
+  the planar narrow phase. Fixed-`x` fibres rotate the tool. `new` uses the
+  level radius as its reference. `from_chart` keeps the shared geometric
+  chart's reference radius when applying a depth offset.
 
 The rotary chart caches triangles projected into an axial, tangent and
 radial frame. A fibre reuses only triangles within the cutter's
@@ -377,13 +379,41 @@ probe cannot cross a triangle. On an open shell the burial certificate
 also uses winding slack from the swept boundary edges.
 
 The WP-12 fallback uses signed distance with the motion bound
-`ρ |Δs|/R`, where `ρ = hypot(max(|R + z_low|, |R + z_high|), r_max)`.
+`ρ |Δs|/R`, where `ρ = hypot(max(|r + z_low|, |r + z_high|), r_max)`
+and `r` is the physical level radius.
 A ball nose with a cylindrical shank can use the existing sphere and
 cylinder distance certificates. The solver bisects inconclusive spans
 and accepts a bracket between opposite certified phases once it fits the
 travel tolerance. It keeps the free-side endpoint. Separate work limits for
 pieces of the turn keep an inconclusive span from consuming the rest of a
 fibre's refinement budget. Uncertified spans retain their own ranges.
+
+### Generic curved fibres
+
+`ChartLevel` lifts any `chipwise_geom::ChartGeometry` at a specified depth
+and evaluates an `AxisField` at the lifted pose. For a single fibre,
+`LevelContact::chart_fibre` returns the same `Fibre` without building a
+level. The range is continuous in either coordinate, including across a
+periodic seam. `LevelChart::periods` uses the geometric chart's vector
+periods and its principal branches start at zero. `LevelChart::period`
+remains the Y-period accessor.
+
+The chart supplies a bound on tip speed over the interval. A varying axis
+field supplies a certified angular rate in radians per unit of the
+varying coordinate. Every cutter point moves from its midpoint pose by at
+most the tip travel plus the angular travel times the cutter's maximum
+distance from the tip. This matches points under the minimum rotation of
+the axisymmetric cutter. Roundoff is included in the displacement bound.
+The signed-distance clearance and penetration radii certify the full
+interval when they cover that displacement. Open shells also require the
+existing winding certificate. Inconclusive intervals are bisected.
+Missing motion bounds, near-grazing spans and spans that exhaust
+refinement remain in `Fibre::unresolved`, including any boundary where
+neither phase covers the full interval. The endpoint guard extends
+uncertainty onto the free side of a boundary by the corresponding
+translating or rotary endpoint tolerance. This covers the conservative
+boundary brackets used by the analytic solvers. A planner must account
+for both `blocked` and `unresolved` before using the complement.
 
 ### Loop extraction and certification
 
@@ -426,10 +456,15 @@ period from its start for a simple winding boundary. Oppositely directed
 winding boundaries enclose a band. A contractible loop inside such a band
 can reference the lower-X winding boundary. Periodic regions are represented
 by the loops and their phases, since `Region2` represents planar topology.
+Loop extraction supports Y-periodic charts. A generic chart can supply a
+metric stretch bound with `ChartLevel::with_metric_stretch` to convert the
+cell bound into part-frame distances. A uniform metric supplies it
+automatically.
 
 The part-frame `Polyline3` and its matching tool axes close exactly.
-The cylinder's tip lift adds at most `(Δs)²/(8R)` to a developed chord's
-bound, from the second derivative of the circle. The reported maximum
+The cylinder's tip lift adds at most `r (Δs/R)² / 8` to a chord's bound,
+from the second derivative of the circle. Here `r` is the level radius
+and `R` is the reference radius. The reported maximum
 includes this lift and endpoint error against the supplied mesh. Record it
 in the Contact share of the `ToleranceBudget`. Tessellation and downstream
 tool-axis interpolation use their own shares. A chord bound permits small
@@ -443,8 +478,9 @@ any further fitting or interpolation before emitting machining moves.
 | `LevelContact::new` / `LevelContact::from_profile` | Prepare the retained part and the allowance-expanded cutter. |
 | `LevelContact::blocked_fibres` | Batch complete translating intervals in guide order. Inspect `unresolved` as well as `blocked`. |
 | `LevelContact::blocked_at` | Classify one full-envelope pose. |
-| `PlanarLevel::new` / `CylinderLevel::new` | Prepare chart lift and fibre queries for one level. |
-| `LevelChart` | Provide two orthogonal chart fibre directions, point occupancy and the tool pose. Supply period and lift bound for a periodic chart. |
+| `PlanarLevel` / `CylinderLevel` | Prepare the analytic fast paths. Use `from_chart` for the standard chart metadata and a depth. |
+| `ChartLevel::new` / `LevelContact::chart_fibre` | Adapt a chart geometry and axis field or query one certified fibre directly. |
+| `LevelChart` | Provide both coordinate fibre directions, point occupancy, pose, periods and lift bounds for loop extraction. |
 | `build_level` | Extract chart and part-frame loops, explicit nesting, planar regions and diagnostics. A periodic domain spans one complete period in Y. |
 | `build_level_stack` / `build_level_stack_with_domains` | Build charts in parallel in input order. The latter accepts each cylinder's own period and domain. |
 

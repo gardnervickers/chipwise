@@ -1,7 +1,10 @@
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
-use chipwise_geom::{Chart, Part, Point2, Point3, PointIn, Rigid, Unit3, UnitIn, Vec3};
+use chipwise_geom::{
+    Aabb2, Chart, ChartGeometry, Part, Point2, Point3, PointIn, Rigid, StandardChart, Unit3,
+    UnitIn, Vec3,
+};
 use rayon::prelude::*;
 
 use super::fibres::{LevelContact, insert, intersect};
@@ -39,6 +42,18 @@ impl<'c, 'm> PlanarLevel<'c, 'm> {
         };
         level.pose(Point2::ZERO)?;
         Ok(level)
+    }
+
+    /// Use the frame of a standard plane. The tool axis follows its normal.
+    pub fn from_chart(
+        contact: &'c LevelContact<'m>,
+        chart: &dyn ChartGeometry,
+        depth: f64,
+    ) -> Result<Option<Self>, ContactError> {
+        match chart.standard() {
+            Some(StandardChart::Plane(frame)) => Self::new(contact, frame, depth).map(Some),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -104,7 +119,8 @@ impl LevelChart for PlanarLevel<'_, '_> {
 /// A radial chart on a cylinder around a fixed axis line.
 ///
 /// Coordinates are `(x, s)`, in axial millimetres and arc length at the
-/// level radius. The second coordinate wraps at `2πR`. At `s=0` the tip
+/// reference radius. The direct constructor uses the level radius as its
+/// reference. The second coordinate wraps at `2πR`. At `s=0` the tip
 /// lies along the seam radial and positive `s` turns around the rotary
 /// axis by the right-hand rule. The tool axis always points radially out.
 pub struct CylinderLevel<'c, 'm> {
@@ -114,6 +130,8 @@ pub struct CylinderLevel<'c, 'm> {
     seam: Unit3,
     tangent: Vec3,
     radius: f64,
+    reference_radius: f64,
+    arc_stretch: f64,
     period: f64,
     motion_per_arc: f64,
     axial_extent: [f64; 2],
@@ -129,18 +147,64 @@ impl<'c, 'm> CylinderLevel<'c, 'm> {
         seam_radial: Vec3,
         radius: f64,
     ) -> Result<Self, ContactError> {
+        Self::with_reference_radius(contact, origin, rotary_axis, seam_radial, radius, radius)
+    }
+
+    /// Use a standard cylinder's origin, axis, seam and reference period.
+    /// The depth changes the physical radius while the chart coordinates
+    /// remain in arc length at the standard cylinder's reference radius.
+    pub fn from_chart(
+        contact: &'c LevelContact<'m>,
+        chart: &dyn ChartGeometry,
+        depth: f64,
+    ) -> Result<Option<Self>, ContactError> {
+        match chart.standard() {
+            Some(StandardChart::Cylinder {
+                origin,
+                axis,
+                radius,
+                radial,
+                ..
+            }) => Self::with_reference_radius(
+                contact,
+                origin,
+                axis.get(),
+                radial.get(),
+                radius + depth,
+                radius,
+            )
+            .map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    fn with_reference_radius(
+        contact: &'c LevelContact<'m>,
+        origin: Point3,
+        rotary_axis: Vec3,
+        seam_radial: Vec3,
+        radius: f64,
+        reference_radius: f64,
+    ) -> Result<Self, ContactError> {
         if !origin.is_finite() || !radius.is_finite() {
             return Err(finite_error(
                 "Cylinder level origin or radius",
                 origin.is_finite().then_some(origin),
             ));
         }
-        let period = TAU * radius;
+        let period = TAU * reference_radius;
+        let arc_stretch = radius / reference_radius;
         // A tool point has radial coordinate at most R + z in magnitude
         // along the cylinder normal, with a tangential offset at most r.
         let [a, b] = contact.z.map(|z| (radius + z).abs());
-        let motion_per_arc = a.max(b).hypot(contact.radius) / radius;
-        if radius <= 0.0 || !period.is_finite() || !motion_per_arc.is_finite() {
+        let motion_per_arc = a.max(b).hypot(contact.radius) / reference_radius;
+        if radius <= 0.0
+            || period <= 0.0
+            || !period.is_finite()
+            || arc_stretch <= 0.0
+            || !arc_stretch.is_finite()
+            || !motion_per_arc.is_finite()
+        {
             return Err(ContactError::InvalidGrid {
                 location: origin,
                 what: "Supply a positive, representable cylinder radius",
@@ -162,6 +226,8 @@ impl<'c, 'm> CylinderLevel<'c, 'm> {
             seam,
             tangent,
             radius,
+            reference_radius,
+            arc_stretch,
             period,
             motion_per_arc,
             axial_extent: contact.projection_range(origin, rotary.get()),
@@ -229,7 +295,7 @@ impl<'c, 'm> CylinderLevel<'c, 'm> {
         let classify = |s: f64, half: f64| -> Result<Option<bool>, ContactError> {
             let state = if let Some(fibre) = &fibre {
                 let angle = TAU * (s.rem_euclid(self.period) / self.period);
-                match fibre.surface(angle, half / self.radius) {
+                match fibre.surface(angle, half / self.reference_radius) {
                     Some(false) if fibre.is_closed() && !fibre.probe_reaches_part() => Some(false),
                     Some(false) => {
                         let pose = self.pose(Point2::new(x, s))?;
@@ -240,7 +306,8 @@ impl<'c, 'm> CylinderLevel<'c, 'm> {
                         } else {
                             let reach = 2.0
                                 * (self.radius + z).abs()
-                                * ((half / self.radius).min(std::f64::consts::PI) * 0.5).sin();
+                                * ((half / self.reference_radius).min(std::f64::consts::PI) * 0.5)
+                                    .sin();
                             level_probe_span(self.contact.rotary_mesh_source(), probe, reach)
                         }
                     }
@@ -391,6 +458,10 @@ impl LevelChart for CylinderLevel<'_, '_> {
         Some(self.period)
     }
 
+    fn metric_stretch(&self, _cell: Aabb2) -> Option<f64> {
+        Some(self.arc_stretch.max(1.0))
+    }
+
     fn numerical_tolerance(&self) -> f64 {
         (self.contact.contact_share * 0.01).max(self.contact.numerical_tolerance())
     }
@@ -415,7 +486,7 @@ impl LevelChart for CylinderLevel<'_, '_> {
 
     fn lift_chord_deviation(&self, from: Point2, to: Point2) -> f64 {
         let arc = (to.y - from.y).abs();
-        arc * (arc / self.radius) * 0.125
+        arc * (arc / self.reference_radius) * 0.125 * self.arc_stretch
     }
 
     fn fibres(
