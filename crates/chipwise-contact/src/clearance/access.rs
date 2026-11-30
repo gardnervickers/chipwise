@@ -1,0 +1,140 @@
+use chipwise_cutter::Assembly;
+use chipwise_geom::{Point3, Unit3, Vec3};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::f64::consts::{FRAC_PI_2, PI};
+
+use super::{
+    extended,
+    pose_query::{Contact, Query, query, validate_pose},
+    scene::ClearanceScene,
+    shim::{ContactError, ToolPose, invalid},
+    solid::{Exclusion, prepare_assembly},
+};
+
+/// Tip placement and query accuracy for accessibility.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccessibilityOptions {
+    /// Part-frame displacement from the contact point to the programmed tip.
+    pub offset: Vec3,
+    /// Distance accuracy and allowed cutting penetration, in millimetres.
+    pub tolerance: f64,
+}
+
+impl Default for AccessibilityOptions {
+    fn default() -> Self {
+        Self {
+            offset: Vec3::ZERO,
+            tolerance: 0.003,
+        }
+    }
+}
+
+/// Clearance along one sampled approach direction at the requested point.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DirectionAccess {
+    /// Direction from the tip toward the spindle.
+    pub dir: Unit3,
+    /// Whether the posed tool is certified clear.
+    pub ok: bool,
+    /// Conservative clearance margin including cutting outside the contact ball.
+    #[serde(with = "extended")]
+    pub min_margin: f64,
+    /// Witness from the check that prevented certification, when present.
+    pub blocker: Option<Contact>,
+}
+
+/// Tests the given directions in parallel and returns them in input order.
+///
+/// Cutting may touch the part within a ball of radius equal to the cutter
+/// radius plus tolerance around the contact point.
+pub fn accessibility(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    point: Point3,
+    directions: &[Unit3],
+    options: AccessibilityOptions,
+) -> Result<Vec<DirectionAccess>, ContactError> {
+    let tip = point + options.offset;
+    if !point.is_finite() || !options.offset.is_finite() {
+        return Err(invalid(
+            point,
+            "Supply a finite accessibility point and tip offset",
+        ));
+    }
+    validate_pose(
+        ToolPose {
+            tip,
+            axis: Unit3::Z,
+        },
+        options.tolerance,
+    )?;
+    let solids = prepare_assembly(assembly)?;
+    let radius = assembly.cutter().profile().max_radius() + options.tolerance;
+    if !radius.is_finite() {
+        return Err(invalid(
+            point,
+            "The intended contact ball exceeds the supported coordinate range",
+        ));
+    }
+    let ball = Exclusion {
+        center: point,
+        radius,
+    };
+    let results: Vec<_> = directions
+        .par_iter()
+        .map(|&dir| {
+            let evaluated = query(
+                scene,
+                &solids,
+                ToolPose { tip, axis: dir },
+                options.tolerance,
+                Query::Access(ball),
+            )?;
+            let min_margin = evaluated
+                .clearance
+                .lower_bound
+                .min(evaluated.gouge.lower_bound + options.tolerance);
+            Ok(DirectionAccess {
+                dir,
+                ok: min_margin >= 0.0,
+                min_margin,
+                blocker: if min_margin < 0.0 {
+                    evaluated.blocker
+                } else {
+                    None
+                },
+            })
+        })
+        .collect();
+    results.into_iter().collect()
+}
+
+/// Generates `count` deterministic, equal-area Fibonacci cap directions.
+///
+/// The axis is first. Tilt is in radians, between zero and π/2 inclusive.
+/// A zero tilt yields the axis for every sample.
+pub fn hemisphere(axis: Unit3, max_tilt: f64, count: usize) -> Result<Vec<Unit3>, ContactError> {
+    if count == 0 || !(0.0..=FRAC_PI_2).contains(&max_tilt) {
+        return Err(invalid(
+            Point3::ZERO,
+            "Supply at least one direction and a tilt from zero through π/2",
+        ));
+    }
+    let mut directions = Vec::new();
+    directions
+        .try_reserve_exact(count)
+        .map_err(|_| invalid(Point3::ZERO, "The requested direction set is too large"))?;
+    directions.push(axis);
+    let (x, y) = axis.any_orthonormal_pair();
+    let opening = 2.0 * (max_tilt / 2.0).sin().powi(2);
+    let turn = PI * (3.0 - 5.0_f64.sqrt());
+    for i in 1..count {
+        let height = opening * i as f64 / (count - 1) as f64;
+        let sine = (height * (2.0 - height)).sqrt();
+        let (b, a) = (turn * i as f64).sin_cos();
+        let direction = axis.get() * (1.0 - height) + (x.get() * a + y.get() * b) * sine;
+        directions.push(Unit3::new(direction).unwrap_or(axis));
+    }
+    Ok(directions)
+}

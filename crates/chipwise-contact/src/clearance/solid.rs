@@ -1,0 +1,623 @@
+use chipwise_cutter::{
+    Assembly, BoundingCylinder, ComponentKind, Profile, ProfilePoint, ProfileSegment, SegmentRole,
+};
+use chipwise_geom::{Aabb3, Part, Point3, Rigid, Tool, Vec3, VecIn, glam::DVec2};
+use std::f64::consts::TAU;
+
+use super::shim::{ContactError, ToolPose, invalid};
+
+// Keep the products used by triangle projections well inside the f64 range.
+pub(super) const MAX_COORDINATE: f64 = 1e100;
+
+pub(super) struct PlacedTool {
+    pose: ToolPose,
+    frame: Rigid<Part, Tool>,
+}
+
+impl PlacedTool {
+    pub fn new(pose: ToolPose) -> Self {
+        let frame = ToolPose {
+            tip: Point3::ZERO,
+            ..pose
+        }
+        .to_tool_frame();
+        Self { pose, frame }
+    }
+
+    pub fn local(&self, point: Point3) -> Point3 {
+        self.local_vector(point - self.pose.tip)
+    }
+
+    pub fn local_vector(&self, vector: Vec3) -> Vec3 {
+        self.frame.apply_vec(VecIn::new(vector)).into_inner()
+    }
+
+    pub fn part(&self, point: Point3) -> Point3 {
+        self.frame
+            .inverse()
+            .apply_vec(VecIn::new(point))
+            .into_inner()
+            + self.pose.tip
+    }
+
+    pub fn bounds(&self, solid: &Solid) -> Aabb3 {
+        let axis = self.pose.axis.get().normalize();
+        // Each component is the norm of the projection of a coordinate axis
+        // into the radial plane. Cross products avoid cancellation near ±1.
+        let radial = Vec3::new(
+            axis.y.hypot(axis.z),
+            axis.x.hypot(axis.z),
+            axis.x.hypot(axis.y),
+        );
+        let mut min = Vec3::splat(f64::INFINITY);
+        let mut max = Vec3::splat(f64::NEG_INFINITY);
+        for band in &solid.cylinders {
+            let a = self.pose.tip + axis * band.z_low;
+            let b = self.pose.tip + axis * band.z_high;
+            let radial = radial * band.r_max;
+            min = min.min(a.min(b) - radial);
+            max = max.max(a.max(b) + radial);
+        }
+        let pad = Vec3::splat(solid.roundoff(min.abs().max(max.abs()).max_element()));
+        Aabb3 {
+            min: min - pad,
+            max: max + pad,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Exclusion {
+    pub center: Point3,
+    pub radius: f64,
+}
+
+impl Exclusion {
+    pub fn retains(self, point: Point3) -> bool {
+        (point - self.center).length() >= self.radius
+    }
+}
+
+pub(super) type Feature = (ComponentKind, SegmentRole);
+
+#[derive(Clone, Copy)]
+struct Tagged {
+    segment: ProfileSegment,
+    kind: ComponentKind,
+}
+
+impl Tagged {
+    fn feature(self) -> Feature {
+        (self.kind, self.segment.role())
+    }
+}
+
+pub(super) struct Solid {
+    profile: Option<Profile>,
+    edges: Vec<Edge>,
+    pub cylinders: Vec<BoundingCylinder>,
+    meridian_scale: f64,
+    arc_mismatch: f64,
+    pub z_low: f64,
+    pub z_high: f64,
+    pub r_max: f64,
+    pub probe: Point3,
+    pub fast: Option<Fast>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Fast {
+    Cylinder,
+    Disc { inner: f64 },
+}
+
+#[derive(Clone, Copy)]
+struct Edge {
+    feature: Feature,
+    start: DVec2,
+    end: DVec2,
+    arc: Option<Arc>,
+}
+
+#[derive(Clone, Copy)]
+struct Arc {
+    center: DVec2,
+    radius: f64,
+    sweep: f64,
+}
+
+impl Edge {
+    fn radial(z: f64, inner: f64, outer: f64, feature: Feature) -> Self {
+        Self {
+            feature,
+            start: DVec2::new(inner, z),
+            end: DVec2::new(outer, z),
+            arc: None,
+        }
+    }
+
+    fn axial(segment: ProfileSegment, feature: Feature) -> Self {
+        let start = meridian(segment.start());
+        let end = meridian(segment.end());
+        let arc = match segment {
+            ProfileSegment::Arc { center, ccw, .. } => {
+                let center = meridian(center);
+                let direction = if ccw { 1.0 } else { -1.0 };
+                let sweep = direction * delta(start - center, end - center, direction);
+                Some(Arc {
+                    center,
+                    radius: norm2(start - center).max(norm2(end - center)),
+                    sweep,
+                })
+            }
+            ProfileSegment::Line { .. } => None,
+        };
+        Self {
+            feature,
+            start,
+            end,
+            arc,
+        }
+    }
+
+    fn arc_extreme(self, direction: DVec2) -> Option<DVec2> {
+        let arc = self.arc?;
+        let length = norm2(direction);
+        if length == 0.0 {
+            return None;
+        }
+        let direction = direction / length;
+        let from_start = delta(self.start - arc.center, direction, arc.sweep.signum());
+        (from_start <= arc.sweep.abs()).then_some(arc.center + direction * arc.radius)
+    }
+
+    fn closest(self, point: DVec2) -> DVec2 {
+        if let Some(arc) = self.arc {
+            return self.arc_extreme(point - arc.center).unwrap_or_else(|| {
+                if norm2(self.start - point) <= norm2(self.end - point) {
+                    self.start
+                } else {
+                    self.end
+                }
+            });
+        }
+        let edge = self.end - self.start;
+        let length = norm2(edge);
+        if length == 0.0 {
+            return self.start;
+        }
+        let unit = edge / length;
+        self.start + unit * (point - self.start).dot(unit).clamp(0.0, length)
+    }
+}
+
+fn meridian(point: ProfilePoint) -> DVec2 {
+    DVec2::new(point.r, point.z)
+}
+
+fn norm2(point: DVec2) -> f64 {
+    point.x.hypot(point.y)
+}
+
+fn delta(from: DVec2, to: DVec2, direction: f64) -> f64 {
+    ((to.y.atan2(to.x) - from.y.atan2(from.x)) * direction).rem_euclid(TAU)
+}
+
+impl Solid {
+    #[cfg(test)]
+    pub(super) fn new(
+        segments: &[ProfileSegment],
+        kind: ComponentKind,
+    ) -> Result<Self, ContactError> {
+        let tagged: Vec<_> = segments
+            .iter()
+            .map(|&segment| Tagged { segment, kind })
+            .collect();
+        Self::from_chain(&tagged)
+    }
+
+    fn from_chain(chain: &[Tagged]) -> Result<Self, ContactError> {
+        let first_tag = chain[0];
+        let last_tag = chain[chain.len() - 1];
+        let first = first_tag.segment.start();
+        let last = last_tag.segment.end();
+        let z_low = first.z;
+        let z_high = last.z;
+        if z_low.abs().max(z_high.abs()) > MAX_COORDINATE {
+            return Err(invalid(
+                Point3::ZERO,
+                "Clearance profile exceeds the supported axial range",
+            ));
+        }
+        if z_low == z_high {
+            let edges: Vec<_> = chain
+                .iter()
+                .map(|tag| {
+                    let a = tag.segment.start().r;
+                    let b = tag.segment.end().r;
+                    Edge::radial(z_low, a.min(b), a.max(b), tag.feature())
+                })
+                .collect();
+            let inner = edges
+                .iter()
+                .map(|edge| edge.start.x)
+                .fold(f64::INFINITY, f64::min);
+            let outer = edges.iter().map(|edge| edge.end.x).fold(0.0, f64::max);
+            if outer > MAX_COORDINATE {
+                return Err(invalid(
+                    Point3::ZERO,
+                    "Clearance disc exceeds the supported radial range",
+                ));
+            }
+            return Ok(Self {
+                profile: None,
+                edges,
+                cylinders: vec![BoundingCylinder {
+                    z_low,
+                    z_high,
+                    r_max: outer,
+                    role: first_tag.segment.role(),
+                }],
+                meridian_scale: z_low.abs().max(outer),
+                arc_mismatch: 0.0,
+                z_low,
+                z_high,
+                r_max: outer,
+                probe: Point3::new(inner.midpoint(outer), 0.0, z_low),
+                fast: Some(Fast::Disc { inner }),
+            });
+        }
+
+        // A run starts at an exposed shoulder or a cut through the solid.
+        // Close it on the axis; Profile supplies the corresponding upper cap.
+        let mut closed = Vec::with_capacity(chain.len() + 1);
+        let mut features = Vec::with_capacity(chain.len() + 1);
+        if first.r > 0.0 {
+            closed.push(ProfileSegment::Line {
+                start: ProfilePoint::new(0.0, z_low),
+                end: first,
+                role: first_tag.segment.role(),
+            });
+            features.push(first_tag.feature());
+        }
+        closed.extend(chain.iter().map(|tag| tag.segment));
+        features.extend(chain.iter().map(|tag| tag.feature()));
+        let profile = Profile::new(closed).map_err(|error| {
+            invalid(
+                Point3::ZERO,
+                format!("Cannot close the clearance profile: {error}"),
+            )
+        })?;
+        let mut edges = Vec::new();
+        let segments = profile.segments();
+        let mut i = 0;
+        while i < segments.len() {
+            let segment = segments[i];
+            let start = segment.start();
+            let mut end = segment.end();
+            if start.z != end.z {
+                edges.push(Edge::axial(segment, features[i]));
+                i += 1;
+                continue;
+            }
+
+            // Keep only the exposed radial interval at a shoulder. Several
+            // original surfaces can meet there, so keep their attribution.
+            let first = i;
+            i += 1;
+            while i < segments.len() && segments[i].end().z == start.z {
+                end = segments[i].end();
+                i += 1;
+            }
+            let inner = if start.z == z_low || start.z == z_high {
+                0.0
+            } else {
+                start.r.min(end.r)
+            };
+            for j in first..i {
+                let a = segments[j].start().r;
+                let b = segments[j].end().r;
+                let low = a.min(b).max(inner);
+                let high = a.max(b);
+                if high > low {
+                    edges.push(Edge::radial(start.z, low, high, features[j]));
+                }
+            }
+        }
+        if last.r > 0.0 {
+            edges.push(Edge::radial(z_high, 0.0, last.r, last_tag.feature()));
+        }
+        let r_max = profile.max_radius();
+        if !r_max.is_finite() || r_max > MAX_COORDINATE {
+            return Err(invalid(
+                Point3::ZERO,
+                "Clearance profile exceeds the supported radial range",
+            ));
+        }
+        let (meridian_scale, arc_mismatch) = edges
+            .iter()
+            .filter_map(|edge| {
+                edge.arc.map(|arc| {
+                    let scale = arc.radius.max(arc.center.abs().max_element());
+                    let mismatch =
+                        (norm2(edge.start - arc.center) - norm2(edge.end - arc.center)).abs();
+                    (scale, mismatch)
+                })
+            })
+            .fold(
+                (r_max.max(z_low.abs()).max(z_high.abs()), 0.0_f64),
+                |(scale, mismatch), (a, b)| (scale.max(a), mismatch.max(b)),
+            );
+        if meridian_scale > MAX_COORDINATE {
+            return Err(invalid(
+                Point3::ZERO,
+                "Clearance profile exceeds the supported arc range",
+            ));
+        }
+        let cylinder = segments
+            .iter()
+            .filter(|segment| segment.start().z != segment.end().z)
+            .all(|segment| {
+                matches!(segment, ProfileSegment::Line { start, end, .. }
+                if start.r == r_max && end.r == r_max)
+            });
+        let fast = cylinder.then_some(Fast::Cylinder);
+        Ok(Self {
+            cylinders: profile.bounding_cylinders(),
+            profile: Some(profile),
+            edges,
+            meridian_scale,
+            arc_mismatch,
+            z_low,
+            z_high,
+            r_max,
+            probe: Point3::Z * z_low.midpoint(z_high),
+            fast,
+        })
+    }
+
+    pub fn feature_at(&self, point: Point3) -> Feature {
+        let query = DVec2::new(point.x.hypot(point.y), point.z);
+        let mut result = self.edges[0].feature;
+        let mut nearest = f64::INFINITY;
+        for edge in &self.edges {
+            let distance = norm2(edge.closest(query) - query);
+            if distance < nearest {
+                result = edge.feature;
+                nearest = distance;
+            }
+        }
+        result
+    }
+
+    pub fn roundoff(&self, point_scale: f64) -> f64 {
+        // The profile validator allows roundoff between the two computed radii
+        // of an arc. Include that and the scale of off-axis arc centers.
+        128.0 * f64::EPSILON * (1.0 + point_scale + self.meridian_scale) + 2.0 * self.arc_mismatch
+    }
+
+    pub fn support(&self, direction: Vec3) -> (f64, Point3) {
+        let radial = direction.x.hypot(direction.y);
+        let meridian_direction = DVec2::new(radial, direction.z);
+        let mut score = f64::NEG_INFINITY;
+        let mut point = DVec2::ZERO;
+        for edge in &self.edges {
+            for p in [
+                Some(edge.start),
+                Some(edge.end),
+                edge.arc_extreme(meridian_direction),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let projection = meridian_direction.dot(p);
+                if projection > score {
+                    score = projection;
+                    point = p;
+                }
+            }
+        }
+        (score, lift(direction, radial, point.x, point.y))
+    }
+
+    pub fn distance(&self, point: Point3, fast: bool) -> (f64, Point3) {
+        let r = point.x.hypot(point.y);
+        let z = point.z;
+        if fast {
+            match self.fast {
+                Some(Fast::Disc { inner }) => {
+                    let radial = r.clamp(inner, self.r_max);
+                    return (
+                        (r - radial).hypot(z - self.z_low),
+                        lift(point, r, radial, self.z_low),
+                    );
+                }
+                Some(Fast::Cylinder) => {
+                    let (distance, witness) = self.cylinder_distance(r, z);
+                    return (distance, lift(point, r, witness.x, witness.y));
+                }
+                None => {}
+            }
+        }
+        let query = DVec2::new(r, z);
+        let mut witness = DVec2::ZERO;
+        let mut nearest = f64::INFINITY;
+        for edge in &self.edges {
+            let candidate = edge.closest(query);
+            let distance = norm2(candidate - query);
+            if distance < nearest {
+                nearest = distance;
+                witness = candidate;
+            }
+        }
+        if self
+            .profile
+            .as_ref()
+            .is_some_and(|profile| profile.contains(r, z))
+        {
+            nearest = -nearest;
+        }
+        (nearest, lift(point, r, witness.x, witness.y))
+    }
+
+    fn cylinder_distance(&self, r: f64, z: f64) -> (f64, DVec2) {
+        let radius = self.r_max;
+        let radial = r - radius;
+        let below = self.z_low - z;
+        let above = z - self.z_high;
+        let axial = below.max(above);
+        if radial > 0.0 || axial > 0.0 {
+            let witness = DVec2::new(r.min(radius), z.clamp(self.z_low, self.z_high));
+            (radial.max(0.0).hypot(axial.max(0.0)), witness)
+        } else if radial >= axial {
+            (radial, DVec2::new(radius, z))
+        } else {
+            (
+                axial,
+                DVec2::new(
+                    r,
+                    if below >= above {
+                        self.z_low
+                    } else {
+                        self.z_high
+                    },
+                ),
+            )
+        }
+    }
+
+    pub fn probes(&self, exclusion: Option<Exclusion>) -> Vec<Point3> {
+        let Some(exclusion) = exclusion else {
+            return vec![self.probe];
+        };
+        let center = exclusion.center;
+        let radial = center.x.hypot(center.y);
+        // At every height the retained part of a filled disc is connected.
+        // Its farthest meridian is opposite the exclusion center. Every
+        // retained axial interval contains a maximum of distance on that
+        // meridian, including endpoints and arc extrema.
+        let origin = DVec2::new(-radial, center.z);
+        let direction = if radial > 0.0 {
+            Vec3::new(-center.x / radial, -center.y / radial, 0.0)
+        } else {
+            Vec3::X
+        };
+        let mut probes = Vec::new();
+        if exclusion.retains(self.probe) {
+            probes.push(self.probe);
+        }
+        for edge in &self.edges {
+            let extremum = edge
+                .arc
+                .and_then(|arc| edge.arc_extreme(arc.center - origin));
+            for meridian in [Some(edge.start), Some(edge.end), extremum]
+                .into_iter()
+                .flatten()
+            {
+                let point = direction * meridian.x + Vec3::Z * meridian.y;
+                if exclusion.retains(point) && !probes.contains(&point) {
+                    probes.push(point);
+                }
+            }
+        }
+        probes
+    }
+}
+
+fn lift(point: Point3, old_radial: f64, radial: f64, z: f64) -> Point3 {
+    if old_radial == 0.0 {
+        Point3::new(radial, 0.0, z)
+    } else {
+        Point3::new(
+            point.x / old_radial * radial,
+            point.y / old_radial * radial,
+            z,
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Prepared {
+    pub cutting: Vec<Solid>,
+    pub non_cutting: Vec<Solid>,
+    pub full: Vec<Solid>,
+}
+
+pub(super) fn prepare_cutting(profile: &Profile) -> Result<Prepared, ContactError> {
+    let chain: Vec<_> = profile
+        .segments()
+        .iter()
+        .map(|&segment| Tagged {
+            segment,
+            kind: ComponentKind::Cutter,
+        })
+        .collect();
+    let mut result = Prepared::default();
+    push_roles(&mut result, &chain, true)?;
+    Ok(result)
+}
+
+pub(super) fn prepare_assembly(assembly: &Assembly) -> Result<Prepared, ContactError> {
+    let chain: Vec<_> = assembly
+        .components()
+        .iter()
+        .flat_map(|component| {
+            component.segments.iter().map(|&segment| Tagged {
+                segment,
+                kind: component.kind,
+            })
+        })
+        .collect();
+    let mut result = Prepared::default();
+    push_roles(&mut result, &chain, false)?;
+    push_run(&mut result.full, &chain)?;
+    Ok(result)
+}
+
+fn push_roles(
+    result: &mut Prepared,
+    mut rest: &[Tagged],
+    cutting_only: bool,
+) -> Result<(), ContactError> {
+    while let Some(first) = rest.first() {
+        let role = first.segment.role();
+        let end = rest
+            .iter()
+            .take_while(|tag| tag.segment.role() == role)
+            .count();
+        if role == SegmentRole::Cutting {
+            push_run(&mut result.cutting, &rest[..end])?;
+        } else if !cutting_only {
+            push_run(&mut result.non_cutting, &rest[..end])?;
+        }
+        rest = &rest[end..];
+    }
+    Ok(())
+}
+
+fn push_run(solids: &mut Vec<Solid>, chain: &[Tagged]) -> Result<(), ContactError> {
+    let mut start = 0;
+    for (i, tag) in chain.iter().enumerate() {
+        let segment = tag.segment;
+        let a = segment.start();
+        let b = segment.end();
+        // A gap along the axis has no material. It must not connect two
+        // independently buried solids or add a fictitious collision surface.
+        if matches!(segment, ProfileSegment::Line { .. }) && a.r == 0.0 && b.r == 0.0 {
+            if start < i {
+                solids.push(Solid::from_chain(&chain[start..i])?);
+            }
+            start = i + 1;
+        } else if b.r == 0.0
+            && i + 1 < chain.len()
+            && (a.z < b.z || chain[i + 1].segment.end().z > b.z)
+        {
+            solids.push(Solid::from_chain(&chain[start..=i])?);
+            start = i + 1;
+        }
+    }
+    if start < chain.len() {
+        solids.push(Solid::from_chain(&chain[start..])?);
+    }
+    Ok(())
+}
