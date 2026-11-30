@@ -1,6 +1,9 @@
 //! Cutter-to-mesh contact, gouge, and clearance queries.
 //!
 //! Owned by WP-10, WP-11, and WP-12.
+//!
+//! WP-10 provides axial cutter locate at arbitrary orientations, including
+//! contact attribution on cutting and non-cutting profile bands.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -9,9 +12,22 @@
 pub mod clearance;
 pub use clearance::{
     AccessibilityOptions, BoundaryPoint, BoundaryTriangle, ClearanceChecker, ClearanceOptions,
-    ClearanceReport, ClearanceScene, Contact, ContactError, DirectionAccess, DistanceSource,
+    ClearanceReport, ClearanceScene, Contact, DirectionAccess, DistanceSource,
     GougeReport, GougeTool, LinearMove, MeshSource, ObstacleClearance, ObstacleKind, PolylineMove,
     PoseCurve, PoseReport, SweepOptions, SweepStatus, SweptClearance, SweptGouge, SweptReport,
-    ToolPose, accessibility, clearance, clearance_batch, clearance_with_options, gouge,
+    accessibility, clearance, clearance_batch, clearance_with_options, gouge,
     gouge_batch, hemisphere, swept_clearance, swept_clearance_batch, swept_gouge,
+};
+
+// WP-10
+pub mod error;
+pub mod locate;
+pub mod pose;
+
+pub use {
+    error::ContactError,
+    // `Contact` at the crate root is the clearance witness (WP-12); the
+    // locate result is `locate::Contact`, also exported as `LocateContact`.
+    locate::{Contact as LocateContact, ContactFeature, LocateGrid, LocateQuery, Locator},
+    pose::ToolPose,
 };

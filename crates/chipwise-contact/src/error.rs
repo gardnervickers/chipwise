@@ -1,0 +1,116 @@
+//! Errors reported by cutter-to-mesh queries.
+
+use std::fmt;
+
+use chipwise_geom::Point3;
+use serde::Serialize;
+
+/// A failed contact query or invalid contact configuration.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum ContactError {
+    /// A coordinate, length, or search limit is not finite.
+    NonFinite {
+        /// Input or intermediate value that could not be represented.
+        what: &'static str,
+        /// Part-frame location, when known and finite.
+        location: Option<Point3>,
+    },
+    /// A direction is too short to normalize.
+    ZeroDirection {
+        /// Name of the direction.
+        what: &'static str,
+        /// Part-frame reference point.
+        location: Point3,
+    },
+    /// Allowance must be nonnegative.
+    InvalidAllowance(f64),
+    /// The cutter envelope could not be prepared.
+    InvalidCutter(String),
+    /// The search limits are reversed or have an unrepresentable span.
+    InvalidInterval {
+        /// Part-frame guide point.
+        location: Point3,
+        /// End parameter of the descent.
+        t_min: f64,
+        /// Start parameter of the descent.
+        t_max: f64,
+    },
+    /// Grid dimensions, spacing or orientation are invalid.
+    InvalidGrid {
+        /// Part-frame grid origin.
+        location: Point3,
+        /// Description of the invalid grid argument.
+        what: &'static str,
+    },
+    /// The requested contact mode has no implementation in this increment.
+    Unsupported {
+        /// Part-frame location.
+        location: Point3,
+        /// Description of the requested mode.
+        what: &'static str,
+    },
+    /// The tool already intersects the mesh at the start of the descent.
+    StartInCollision {
+        /// Part-frame tool tip at the start limit.
+        location: Point3,
+        /// Index of a triangle intersecting the tool.
+        triangle: u32,
+    },
+    /// The requested numerical bound cannot be resolved at this scale.
+    Precision {
+        /// Part-frame guide point.
+        location: Point3,
+    },
+}
+
+impl fmt::Display for ContactError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NonFinite { what, location } => {
+                write!(f, "{what} must be finite")?;
+                if let Some(p) = location {
+                    write!(f, " at {p}")?;
+                }
+                Ok(())
+            }
+            Self::ZeroDirection { what, location } => {
+                write!(f, "Give {what} a nonzero direction at {location}")
+            }
+            Self::InvalidAllowance(s) => {
+                write!(f, "Machining allowance must be nonnegative, got {s} mm")
+            }
+            Self::InvalidCutter(message) => {
+                write!(f, "Cannot prepare the cutter profile. {message}")
+            }
+            Self::InvalidInterval {
+                location,
+                t_min,
+                t_max,
+            } => {
+                write!(
+                    f,
+                    "Invalid locate range [{t_min}, {t_max}] mm at {location}"
+                )
+            }
+            Self::InvalidGrid { location, what } => {
+                write!(f, "Invalid locate grid at {location}. {what}")
+            }
+            Self::Unsupported { location, what } => write!(f, "{what} at {location}"),
+            Self::StartInCollision { location, triangle } => {
+                write!(
+                    f,
+                    "The tool already intersects triangle {triangle} at the start of the descent, tip {location}"
+                )
+            }
+            Self::Precision { location } => {
+                write!(
+                    f,
+                    "Cannot resolve contact within the requested tolerance at {location}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ContactError {}

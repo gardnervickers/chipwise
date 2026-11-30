@@ -1,0 +1,524 @@
+//! Locate the programmed tool tip by descending toward a triangle mesh.
+
+mod edge;
+mod surface;
+mod triangle;
+
+use chipwise_cutter::{BoundingCylinder, Cutter, Profile, SegmentRole};
+use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
+use chipwise_geom::{Bvh, Point3, Unit3, Vec3, VecIn};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use self::surface::{Hit, Piece, roundoff};
+use self::triangle::Triangle;
+use crate::pose::{CandidateScratch, checked_direction};
+use crate::{ContactError, ToolPose};
+
+/// A locate line in the part frame, searched from `t_max` toward `t_min`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LocateQuery {
+    /// Point at parameter zero.
+    pub guide: Point3,
+    /// Tool axis from the tip toward the spindle.
+    pub axis: Unit3,
+    /// Projection direction. This increment accepts the tool axis.
+    pub direction: Unit3,
+    /// Lower search limit, inclusive, in millimetres.
+    pub t_min: f64,
+    /// Upper search limit, inclusive, in millimetres.
+    pub t_max: f64,
+}
+
+impl LocateQuery {
+    /// Creates an axial query with a validated unit axis.
+    pub const fn axial(guide: Point3, axis: Unit3, t_min: f64, t_max: f64) -> Self {
+        Self {
+            guide,
+            axis,
+            direction: axis,
+            t_min,
+            t_max,
+        }
+    }
+
+    /// Normalizes raw directions and validates the line and search limits.
+    pub fn new(
+        guide: Point3,
+        axis: Vec3,
+        direction: Vec3,
+        t_min: f64,
+        t_max: f64,
+    ) -> Result<Self, ContactError> {
+        if !guide.is_finite() {
+            return Err(ContactError::NonFinite {
+                what: "Guide point",
+                location: None,
+            });
+        }
+        let query = Self {
+            guide,
+            axis: checked_direction(axis, "Tool axis", guide)?,
+            direction: checked_direction(direction, "Projection direction", guide)?,
+            t_min,
+            t_max,
+        };
+        query.validate()?;
+        Ok(query)
+    }
+
+    fn validate(&self) -> Result<(), ContactError> {
+        if !self.guide.is_finite() || !self.t_min.is_finite() || !self.t_max.is_finite() {
+            return Err(ContactError::NonFinite {
+                what: "Guide point and search limits",
+                location: self.guide.is_finite().then_some(self.guide),
+            });
+        }
+        if self.t_min > self.t_max || !(self.t_max - self.t_min).is_finite() {
+            return Err(ContactError::InvalidInterval {
+                location: self.guide,
+                t_min: self.t_min,
+                t_max: self.t_max,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Source mesh feature. Vertex indices are global, and edge indices are ascending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactFeature {
+    /// A mesh vertex.
+    Vertex(u32),
+    /// A mesh edge.
+    Edge([u32; 2]),
+    /// The interior of a mesh triangle.
+    Facet,
+}
+
+/// First contact, or the end of the interval if contact did not occur.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Contact {
+    /// Parameter in millimetres along the locate line.
+    pub t: f64,
+    /// Programmed tip in the part frame.
+    pub tip: Point3,
+    /// Whether the tool touched the mesh.
+    pub touched: bool,
+    /// Source triangle, if touched.
+    pub triangle: Option<u32>,
+    /// Source feature. A miss uses `Facet` as a placeholder.
+    pub feature: ContactFeature,
+    /// Contact witness on the mesh in the part frame. A miss uses `tip`.
+    pub cc_point: Point3,
+    /// Winding normal or feature pseudonormal, where defined.
+    pub cc_normal: Option<Unit3>,
+    /// Index in the offset profile's `bands()`, when a band is hit.
+    /// An implicit top cap has no band index.
+    pub band_index: Option<usize>,
+    /// Role of the contacted profile band. A miss uses `Cutting`.
+    pub role: SegmentRole,
+}
+
+/// A regular axial locate grid, with X advancing fastest in the output.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LocateGrid {
+    /// The part-frame guide point at grid index (0, 0).
+    pub origin: Point3,
+    /// The tool and projection direction.
+    pub axis: Unit3,
+    /// Grid X direction, perpendicular to the tool axis. Grid Y is axis cross X.
+    pub x_dir: Unit3,
+    /// Number of columns.
+    pub nx: usize,
+    /// Number of rows.
+    pub ny: usize,
+    /// Distance between adjacent columns and rows, in millimetres.
+    pub step: f64,
+    /// Lower search limit for every guide point.
+    pub t_min: f64,
+    /// Upper search limit for every guide point.
+    pub t_max: f64,
+}
+
+/// An immutable cutter envelope prepared for repeated queries on one BVH.
+pub struct Locator<'m> {
+    bvh: &'m Bvh<'m>,
+    swept_bound: BoundingCylinder,
+    offset: Profile,
+    pieces: Vec<Piece>,
+    implicit_top_radius: Option<f64>,
+    tolerance: f64,
+}
+
+impl<'m> Locator<'m> {
+    /// Prepares a cutter for axial locate using the contact share of the budget.
+    pub fn new(
+        bvh: &'m Bvh<'m>,
+        cutter: &Cutter,
+        allowance: f64,
+        budget: &ToleranceBudget,
+    ) -> Result<Self, ContactError> {
+        Self::from_profile(bvh, cutter.profile(), allowance, budget)
+    }
+
+    /// Prepares an arbitrary profile (including an assembly profile).
+    ///
+    /// Applies a Euclidean offset to the cutter in its original frame.
+    /// For a profile starting at Z = 0, the enlarged envelope starts at
+    /// Z = -allowance. The programmed tip therefore stops allowance mm
+    /// above a flat floor perpendicular to the tool axis.
+    pub fn from_profile(
+        bvh: &'m Bvh<'m>,
+        profile: &Profile,
+        allowance: f64,
+        budget: &ToleranceBudget,
+    ) -> Result<Self, ContactError> {
+        if !allowance.is_finite() {
+            return Err(ContactError::NonFinite {
+                what: "Machining allowance",
+                location: None,
+            });
+        }
+        if allowance < 0.0 {
+            return Err(ContactError::InvalidAllowance(allowance));
+        }
+        let (bottom, top) = profile.z_range();
+        let offset_span = (top + allowance) - (bottom - allowance);
+        if !offset_span.is_finite() || !(profile.max_radius() + allowance).is_finite() {
+            return Err(ContactError::InvalidCutter(
+                "The allowance would make the profile bounds non-finite.".into(),
+            ));
+        }
+        let offset = profile
+            .offset(allowance)
+            .map_err(|e| ContactError::InvalidCutter(e.to_string()))?;
+        let (z_low, z_high) = offset.z_range();
+        let mut swept_bound = BoundingCylinder {
+            z_low,
+            z_high,
+            r_max: 0.0,
+            role: SegmentRole::NonCutting,
+        };
+        for band in offset.bounding_cylinders() {
+            swept_bound.r_max = swept_bound.r_max.max(band.r_max);
+        }
+        if !swept_bound.r_max.is_finite() || !(z_high - z_low).is_finite() {
+            return Err(ContactError::InvalidCutter(
+                "The profile bounds must be finite.".into(),
+            ));
+        }
+        let mut pieces = Vec::new();
+        let mut previous_radius = 0.0;
+        for (i, (band, segment)) in offset
+            .bands()
+            .into_iter()
+            .zip(offset.segments())
+            .enumerate()
+        {
+            Piece::append(&mut pieces, i, band, *segment, &mut previous_radius);
+        }
+        let implicit_top_radius = offset
+            .segments()
+            .last()
+            .map(|s| s.end().r)
+            .filter(|&r| r > 0.0);
+        Ok(Self {
+            bvh,
+            swept_bound,
+            offset,
+            pieces,
+            implicit_top_radius,
+            tolerance: budget.share(ToleranceStage::Contact).min(1e-6),
+        })
+    }
+
+    /// Upper bound in millimetres on numerical refinement error in contact
+    /// height, excluding floating-point roundoff and mesh tessellation.
+    pub const fn numerical_tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    /// Descends from the upper limit to the first axial contact.
+    ///
+    /// A miss returns `t_min`. An already penetrating start pose is an
+    /// error. Winding affects the reported normal, while contact itself
+    /// uses the two-sided mesh.
+    pub fn locate(&self, query: &LocateQuery) -> Result<Contact, ContactError> {
+        self.locate_with(query, &mut CandidateScratch::default())
+    }
+
+    /// Locates each query in order, in the active Rayon pool.
+    pub fn locate_batch(&self, queries: &[LocateQuery]) -> Vec<Result<Contact, ContactError>> {
+        queries
+            .par_iter()
+            .map_init(CandidateScratch::default, |scratch, query| {
+                self.locate_with(query, scratch)
+            })
+            .collect()
+    }
+
+    /// Locates a perpendicular grid in row-major order.
+    ///
+    /// Grid-wide validation errors are returned before the per-point results.
+    /// A zero-size dimension produces an empty result.
+    pub fn locate_grid(
+        &self,
+        grid: &LocateGrid,
+    ) -> Result<Vec<Result<Contact, ContactError>>, ContactError> {
+        let base = LocateQuery::axial(grid.origin, grid.axis, grid.t_min, grid.t_max);
+        base.validate()?;
+        let invalid = |what| ContactError::InvalidGrid {
+            location: grid.origin,
+            what,
+        };
+        if !grid.step.is_finite() || grid.step <= 0.0 {
+            return Err(invalid("Grid spacing must be finite and positive."));
+        }
+        let axis = grid.axis.get().normalize();
+        let x = grid.x_dir.get().normalize();
+        let dot = x.dot(axis);
+        if dot.abs() > 1e-9 {
+            return Err(invalid("Grid X must be perpendicular to the tool axis."));
+        }
+        let x = (x - axis * dot).normalize();
+        let y = axis.cross(x);
+        let count = grid
+            .nx
+            .checked_mul(grid.ny)
+            .ok_or_else(|| invalid("Grid size overflow."))?;
+        let mut results = Vec::new();
+        results
+            .try_reserve_exact(count)
+            .map_err(|_| invalid("Grid is too large."))?;
+        (0..count)
+            .into_par_iter()
+            .map_init(CandidateScratch::default, |scratch, i| {
+                let xx = (i % grid.nx) as f64 * grid.step;
+                let yy = (i / grid.nx) as f64 * grid.step;
+                let query = LocateQuery {
+                    guide: grid.origin + x * xx + y * yy,
+                    ..base
+                };
+                self.locate_with(&query, scratch)
+            })
+            .collect_into_vec(&mut results);
+        Ok(results)
+    }
+
+    fn locate_with(
+        &self,
+        query: &LocateQuery,
+        scratch: &mut CandidateScratch,
+    ) -> Result<Contact, ContactError> {
+        query.validate()?;
+        let axis = query.axis.get().normalize();
+        let direction = query.direction.get().normalize();
+        if (axis - direction).abs().max_element() > 4.0 * f64::EPSILON {
+            return Err(ContactError::Unsupported {
+                location: query.guide,
+                what: "This locator requires the projection direction to match the tool axis",
+            });
+        }
+        let tip_at = |t| query.guide + axis * t;
+        let start_tip = tip_at(query.t_max);
+        let end_tip = tip_at(query.t_min);
+        if !start_tip.is_finite() || !end_tip.is_finite() {
+            return Err(ContactError::NonFinite {
+                what: "Locate endpoint",
+                location: Some(query.guide),
+            });
+        }
+        let pose = ToolPose {
+            tip: query.guide,
+            axis: query.axis,
+        };
+        let bound = self.swept_bound;
+        // Cover roundoff in the part-frame BVH query. All geometric
+        // inclusion decisions then use the local coordinates.
+        let padding = roundoff(
+            query
+                .guide
+                .abs()
+                .max_element()
+                .max(query.t_min.abs())
+                .max(query.t_max.abs())
+                .max(bound.r_max)
+                .max(bound.z_low.abs())
+                .max(bound.z_high.abs()),
+        );
+        let frame = scratch.gather(
+            self.bvh,
+            pose,
+            &[bound],
+            [query.t_min, query.t_max],
+            padding,
+        )?;
+        let mut best: Option<(Hit, u32, &Piece)> = None;
+        let precision = || ContactError::Precision {
+            location: query.guide,
+        };
+        for candidate in &scratch.triangles {
+            if !Triangle::bounds_reach(candidate.points, bound.r_max) {
+                continue;
+            }
+            let triangle = Triangle::new(candidate.points, candidate.vertices);
+            let upper = triangle.max_z - bound.z_low;
+            let below_start = upper < query.t_max - roundoff(upper.abs().max(query.t_max.abs()));
+            let minimum = best.map_or(query.t_min, |(hit, _, _)| hit.t);
+            if below_start && upper + roundoff(upper.abs().max(minimum.abs())) < minimum {
+                continue;
+            }
+            let mut previous_slab: Option<&Piece> = None;
+            for piece in &self.pieces {
+                let has_interior = piece.low.lowest_z() < -piece.high.lowest_z();
+                let previous_piece = if has_interior {
+                    previous_slab.replace(piece)
+                } else {
+                    None
+                };
+                if below_start && !piece.visible_from_above {
+                    continue;
+                }
+                let upper = triangle.max_z - piece.low.lowest_z();
+                let lower = triangle.min_z + piece.high.lowest_z();
+                let eps = roundoff(upper.abs().max(lower.abs()).max(query.t_max.abs()));
+                if lower > query.t_max + eps || (below_start && upper + eps < minimum) {
+                    continue;
+                }
+                let Some(mut hit) = piece
+                    .low
+                    .solve(&triangle, &self.offset, false, self.tolerance)
+                    .map_err(|()| precision())?
+                else {
+                    continue;
+                };
+                if hit.t > query.t_max + eps {
+                    let Some(exit) = piece
+                        .high
+                        .solve(&triangle.reflected(), &self.offset, true, self.tolerance)
+                        .map_err(|()| precision())?
+                    else {
+                        continue;
+                    };
+                    let exit_t = -exit.t;
+                    if exit_t > query.t_max + eps {
+                        continue;
+                    }
+                    let radius = piece.low.radius();
+                    if exit_t < query.t_max - eps
+                        && has_interior
+                        && triangle.min_radius() < radius - roundoff(radius)
+                    {
+                        return Err(ContactError::StartInCollision {
+                            location: start_tip,
+                            triangle: candidate.index,
+                        });
+                    }
+                    // At an exit or during radial grazing the translation
+                    // starts in contact. Interpolate the two witnesses at
+                    // the requested parameter within this filled slab.
+                    let blend = ((query.t_max - exit_t) / (hit.t - exit_t)).clamp(0.0, 1.0);
+                    let exit_point = Point3::new(exit.point.x, exit.point.y, -exit.point.z);
+                    hit.point = exit_point.lerp(hit.point, blend);
+                    hit.feature = triangle.feature_at(hit.point);
+                    hit.t = query.t_max;
+                } else if (hit.t - query.t_max).abs() <= eps
+                    && let Some(previous_piece) = previous_piece
+                    && interior_seam(previous_piece, piece, &triangle, query.t_max, eps)
+                {
+                    return Err(ContactError::StartInCollision {
+                        location: start_tip,
+                        triangle: candidate.index,
+                    });
+                }
+                if hit.t < query.t_min - roundoff(hit.t.abs().max(query.t_min.abs())) {
+                    continue;
+                }
+                hit.t = hit.t.clamp(query.t_min, query.t_max);
+                // The BVH indices are sorted. An exact cross-triangle tie
+                // therefore keeps the first triangle.
+                if best.is_none_or(|(other, index, _)| {
+                    hit.t > other.t
+                        || (hit.t == other.t
+                            && candidate.index == index
+                            && hit.feature < other.feature)
+                }) {
+                    best = Some((hit, candidate.index, piece));
+                }
+            }
+        }
+        let Some((hit, index, piece)) = best else {
+            return Ok(Contact {
+                t: query.t_min,
+                tip: end_tip,
+                touched: false,
+                triangle: None,
+                feature: ContactFeature::Facet,
+                cc_point: end_tip,
+                cc_normal: None,
+                band_index: None,
+                role: SegmentRole::Cutting,
+            });
+        };
+        let mesh = self.bvh.mesh();
+        let cc_normal = match hit.feature {
+            ContactFeature::Vertex(vertex) => mesh.vertex_pseudo_normal(vertex),
+            ContactFeature::Edge(edge) => mesh.edge_pseudo_normal(edge),
+            ContactFeature::Facet => mesh.triangle_normal(index),
+        };
+        let cc_point = pose.tip
+            + frame
+                .inverse()
+                .apply_vec(VecIn::new(hit.point))
+                .into_inner();
+        if !cc_point.is_finite() {
+            return Err(ContactError::NonFinite {
+                what: "Cutter contact point",
+                location: Some(query.guide),
+            });
+        }
+        let implicit_cap = self.implicit_top_radius.is_some_and(|r| {
+            let tool_z = hit.point.z - hit.t;
+            let z_top = bound.z_high;
+            (tool_z - z_top).abs() <= roundoff(hit.point.z.abs().max(hit.t.abs()).max(z_top.abs()))
+                && {
+                    let radial = surface::length(surface::radial(hit.point));
+                    radial < r - roundoff(r) || (hit.t == query.t_max && radial <= r + roundoff(r))
+                }
+        });
+        Ok(Contact {
+            t: hit.t,
+            tip: tip_at(hit.t),
+            touched: true,
+            triangle: Some(index),
+            feature: hit.feature,
+            cc_point,
+            cc_normal,
+            band_index: (!implicit_cap).then_some(piece.band_index),
+            role: if implicit_cap {
+                SegmentRole::NonCutting
+            } else {
+                piece.role
+            },
+        })
+    }
+}
+
+fn interior_seam(
+    previous: &Piece,
+    next: &Piece,
+    triangle: &Triangle,
+    tip_z: f64,
+    eps: f64,
+) -> bool {
+    let seam = next.low.lowest_z();
+    let radius = previous.high.cap_radius().min(next.low.cap_radius());
+    previous.low.lowest_z() < seam
+        && seam < -next.high.lowest_z()
+        && seam == -previous.high.lowest_z()
+        && (triangle.min_z - tip_z - seam).abs() <= eps
+        && (triangle.max_z - tip_z - seam).abs() <= eps
+        && triangle.min_radius() < radius - roundoff(radius)
+}
