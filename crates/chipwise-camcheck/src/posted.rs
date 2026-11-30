@@ -1,0 +1,224 @@
+//! Lowering, post configuration and downloadable program evidence for L4.
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use std::collections::BTreeMap;
+
+use chipwise_geom::{Part, Rigid, Vec3, tolerance::ToleranceBudget};
+use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, Setup, lower, profiles};
+use chipwise_post::{
+    WorkOffset,
+    tcp::{self, Posted, Request, ToolAssignment},
+};
+use chipwise_sim::stock::StockShape;
+
+use crate::{Case, Error, gate::Gate, sweep::Sweep};
+
+/// Lowered input and checked program for a coupon or registered case.
+#[derive(Debug)]
+pub struct PostedCase {
+    /// Profile used for lowering and decoding.
+    pub machine: MachineModel,
+    /// Mounting and physical reference used for the post.
+    pub setup: Setup,
+    /// Exact lowering input to the post.
+    pub lowered: Lowered,
+    /// Checked controller program and line map.
+    pub program: Posted,
+    pub(crate) rigid: Rigid<Part, Part>,
+    pub(crate) levers: BTreeMap<String, f64>,
+}
+
+/// L4 replay for Lab consumers, with a physical line per indexed sweep move.
+pub struct PostedReplay {
+    /// Shared stock and fixture sweep of the decoded program.
+    pub sweep: Sweep,
+    /// Physical NC lines in the order of the sweep's indexed move origins.
+    pub physical_lines: Vec<usize>,
+    /// L5 comparisons of the decoded tip and axis with pre-post replay.
+    pub fidelity_gates: Vec<Gate>,
+}
+
+impl PostedCase {
+    /// Decode and sweep this program. Supply the same case used to post it.
+    pub fn replay(&self, case: &Case, spacing_mm: f64) -> Result<PostedReplay, Error> {
+        if !spacing_mm.is_finite() || spacing_mm <= 0.0 {
+            return Err(Error::Invalid("Sweep needs a positive finite pitch".into()));
+        }
+        crate::sweep::posted::replay(case, self, spacing_mm)
+    }
+}
+
+/// Borrowed selections for a posted replay or export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct L4Options<'a> {
+    /// Bundled machine profile name.
+    pub machine: &'a str,
+    /// TCP post dialect identifier.
+    pub dialect: &'a str,
+    /// Named case transform to use as the initial part-to-work mounting.
+    pub setup: Option<&'a str>,
+}
+
+impl<'a> L4Options<'a> {
+    /// Use the selected machine with the default ISO TCP dialect and identity mounting.
+    pub const fn new(machine: &'a str) -> Self {
+        Self {
+            machine,
+            dialect: "iso-tcp",
+            setup: None,
+        }
+    }
+}
+
+/// Lower and post a case with the selected profile, dialect and optional mounting.
+pub fn post_case(case: &Case, options: L4Options<'_>) -> Result<PostedCase, Error> {
+    let rigid = options
+        .setup
+        .map(|name| {
+            case.transforms
+                .iter()
+                .find(|setup| setup.name == name)
+                .map(|setup| setup.rigid)
+                .ok_or_else(|| Error::Invalid(format!("Unknown case setup {name}")))
+        })
+        .transpose()?
+        .unwrap_or_else(Rigid::identity);
+    post_with_setup(case, options, rigid)
+}
+
+pub(crate) fn post_with_setup(
+    case: &Case,
+    options: L4Options<'_>,
+    rigid: Rigid<Part, Part>,
+) -> Result<PostedCase, Error> {
+    case.check_inputs()?;
+    let profile = options.machine;
+    let machine = profiles::named(profile).map_err(|e| Error::Invalid(e.to_string()))?;
+    let dialect = tcp::lookup(options.dialect)
+        .ok_or_else(|| Error::Invalid(format!("Unknown TCP dialect {}", options.dialect)))?;
+    let mut setup = Setup {
+        work_from_part: transpose_array(rigid),
+        work_offset: Some([0.0; 3]),
+        ..Setup::default()
+    };
+    let mut assignments = BTreeMap::new();
+    let mut levers = BTreeMap::new();
+    for tool in &case.tools {
+        let reach = tool.assembly()?.reach();
+        let length = tool
+            .definition
+            .assembly_gauge_length(tool.holder.as_ref())
+            .unwrap_or(reach);
+        setup.gauge_lengths.insert(tool.id().into(), length);
+        levers.insert(tool.id().into(), reach);
+        assignments.insert(
+            tool.id().into(),
+            ToolAssignment {
+                number: tool.number(),
+                length_register: tool.number(),
+                comment: Some(tool.id().into()),
+            },
+        );
+    }
+    let entry = case.operations.iter().find_map(|op| {
+        op.path
+            .spans
+            .iter()
+            .find_map(|span| span.start_pose().map(|pose| (span, pose)))
+            .map(|(span, pose)| {
+                (
+                    span,
+                    pose,
+                    levers.get(&op.path.tool.0).copied().unwrap_or_default(),
+                )
+            })
+    });
+    use chipwise_toolpath::Span;
+    let initial = entry.filter(|(span, _, _)| match span {
+        Span::ConstantAxis { moves, .. } => {
+            matches!(moves[0].kind, chipwise_toolpath::MoveKind::Lead)
+                || !moves[0].kind.is_cutting()
+        }
+        Span::Simultaneous { samples, .. } => !samples[0].kind.is_cutting(),
+        Span::Cycle { .. } | Span::Reposition { .. } => true,
+        Span::Event(_) => false,
+    });
+    if let Some((_, pose, reach)) = initial {
+        let kin = machine
+            .kinematics(&setup)
+            .map_err(|e| Error::Oracle(e.to_string()))?;
+        let neutral = chipwise_geom::Vec3::from_array(kin.forward([0.0; 6]).axis);
+        let axis = pose.axis.get();
+        // Start on the clearance side of the authored entry pose when a
+        // rotary alignment is needed. The entire approach is still swept.
+        let tip = if axis.distance(neutral) > 1e-8 {
+            let [min, max] = stock_bounds(case.stock);
+            let outward = (pose.tip - pose.tip.clamp(min, max)).normalize_or_zero();
+            let approach = (axis + 2.0 * outward).normalize();
+            pose.tip + approach * (reach + 10.0)
+        } else {
+            pose.tip
+        };
+        setup.start_joints = Some([tip.x, tip.y, tip.z, 0.0, 0.0, 0.0]);
+    }
+    let tolerance = case.validation_budget.map_or_else(
+        || {
+            ToleranceBudget::finishing()
+                .scaled_to(case.tolerance_mm)
+                .map_err(|err| Error::Invalid(err.to_string()))
+        },
+        Ok,
+    )?;
+    let lower_options = LowerOptions {
+        tolerance,
+        tool_axis_levers: levers.clone(),
+        ..LowerOptions::default()
+    };
+    let paths: Vec<_> = case.operations.iter().map(|op| op.path.clone()).collect();
+    let lowered = lower(&paths, &machine, &setup, &lower_options, None)
+        .map_err(|e| Error::Lowering(e.to_string()))?;
+    let names = BTreeMap::new();
+    let request = Request {
+        lowered: &lowered,
+        machine: &machine,
+        setup: &setup,
+        tools: &assignments,
+        operation_names: &names,
+        work_offset: WorkOffset::G54,
+        header_comments: std::slice::from_ref(&case.title),
+        lowering_options: Some(&lower_options),
+    };
+    let program = tcp::post(&request, dialect.as_ref(), &tcp::Options::default())
+        .map_err(|e| Error::Oracle(e.to_string()))?;
+    Ok(PostedCase {
+        machine,
+        setup,
+        lowered,
+        program,
+        rigid,
+        levers,
+    })
+}
+
+fn stock_bounds(stock: StockShape) -> [Vec3; 2] {
+    match stock {
+        StockShape::Box { min, max } => [min.into(), max.into()],
+        StockShape::Cylinder { start, end, radius } => {
+            let start: Vec3 = start.into();
+            let end: Vec3 = end.into();
+            let axis = (end - start).normalize_or_zero();
+            let spread = (Vec3::ONE - axis * axis).max(Vec3::ZERO).sqrt() * radius;
+            [start.min(end) - spread, start.max(end) + spread]
+        }
+    }
+}
+
+fn transpose_array(rigid: Rigid<Part, Part>) -> [f64; 16] {
+    let matrix = rigid.to_matrix().to_cols_array();
+    std::array::from_fn(|i| matrix[(i % 4) * 4 + i / 4])
+}
+
+#[cfg(test)]
+#[path = "posted_tests.rs"]
+mod tests;

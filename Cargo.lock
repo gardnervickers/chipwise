@@ -309,8 +309,10 @@ version = "0.1.0"
 dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
+ "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
+ "chipwise-post",
  "chipwise-sim",
  "chipwise-toolpath",
  "chipwise-tools",

@@ -9,7 +9,10 @@ use std::{
     time::Instant,
 };
 
-use chipwise_camcheck::{Case, RunOptions, Tier, cases, run_case};
+use chipwise_camcheck::{
+    Case, Error, L4Options, RunOptions, Tier, cases, posted::post_case, run_case, run_case_with_l4,
+    sweep::Level,
+};
 use serde::Serialize;
 
 type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -27,29 +30,50 @@ fn main() -> ExitCode {
 
 fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
     let cmd = args.next().ok_or_else(usage)?;
-    let mut tier = Tier::Fast;
+    let mut options = RunOptions {
+        include_timing: true,
+        ..RunOptions::default()
+    };
+    let mut machine = None;
+    let mut dialect = None;
+    let mut setup = None;
     let mut selected = BTreeSet::new();
     let mut out = None;
     while let Some(flag) = args.next() {
         match (cmd.as_str(), flag.as_str()) {
             ("run", "--tier") => {
-                tier = match args.next().as_deref() {
+                options.tier = match args.next().as_deref() {
                     Some("fast") => Tier::Fast,
                     Some("full") => Tier::Full,
                     _ => return Err(usage()),
                 };
             }
-            ("run" | "export", "--case") => {
+            ("run", "--level") => {
+                options.level = match args.next().as_deref() {
+                    Some("l3") => Level::L3,
+                    Some("l4") => Level::L4,
+                    _ => return Err(usage()),
+                };
+            }
+            ("run" | "post", "--machine") => machine = Some(args.next().ok_or_else(usage)?),
+            ("run" | "post", "--dialect") => dialect = Some(args.next().ok_or_else(usage)?),
+            ("run" | "post", "--setup") => setup = Some(args.next().ok_or_else(usage)?),
+            ("run" | "export" | "post", "--case") => {
                 if !selected.insert(args.next().ok_or_else(usage)?) {
                     return Err(usage());
                 }
             }
-            ("run" | "export", "--out") if out.is_none() => {
+            ("run" | "export" | "post", "--out") if out.is_none() => {
                 out = Some(PathBuf::from(args.next().ok_or_else(usage)?));
             }
             _ => return Err(usage()),
         }
     }
+    let l4 = machine.as_deref().map(|machine| L4Options {
+        machine,
+        dialect: dialect.as_deref().unwrap_or("iso-tcp"),
+        setup: setup.as_deref(),
+    });
     let mut cases = cases();
     match cmd.as_str() {
         "list" => {
@@ -68,9 +92,9 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
                 }
                 cases.retain(|case| selected.contains(&case.id));
             }
-            run(&cases, tier, out.as_deref())
+            run(&cases, &options, l4, out.as_deref())
         }
-        "export" if selected.len() == 1 => {
+        "export" | "post" if selected.len() == 1 => {
             let out = out.ok_or_else(usage)?;
             let case = cases
                 .iter()
@@ -81,8 +105,16 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
                         selected.first().map_or("", String::as_str)
                     )
                 })?;
-            let bundle = case.display_bundle()?;
-            write_json(&out.join("display.json"), &bundle)?;
+            if cmd == "post" {
+                let posted = post_case(case, l4.ok_or(Error::LevelUnavailable)?)?;
+                if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(out, posted.program.text)?;
+            } else {
+                let bundle = case.display_bundle()?;
+                write_json(&out.join("display.json"), &bundle)?;
+            }
             Ok(true)
         }
         _ => Err(usage()),
@@ -90,7 +122,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
 }
 
 fn usage() -> Box<dyn std::error::Error> {
-    "usage: chipwise-camcheck list | run [--tier fast|full] [--case ID]... [--out DIR] | export --case ID --out DIR".into()
+    "usage: chipwise-camcheck list | run [--tier fast|full] [--level l3|l4] [--machine PROFILE] [--dialect ID] [--setup NAME] [--case ID]... [--out DIR] | export --case ID --out DIR | post --case ID --machine PROFILE [--dialect ID] [--setup NAME] --out FILE".into()
 }
 
 #[derive(Serialize)]
@@ -118,14 +150,14 @@ struct Entry {
     error: Option<String>,
 }
 
-fn run(cases: &[Case], tier: Tier, out: Option<&Path>) -> CliResult<bool> {
+fn run(
+    cases: &[Case],
+    options: &RunOptions,
+    l4: Option<L4Options<'_>>,
+    out: Option<&Path>,
+) -> CliResult<bool> {
     let start = Instant::now();
     let mut entries = Vec::new();
-    let options = RunOptions {
-        tier,
-        include_timing: true,
-        ..RunOptions::default()
-    };
     for case in cases {
         let mut entry = Entry {
             case_id: case.id.clone(),
@@ -136,7 +168,11 @@ fn run(cases: &[Case], tier: Tier, out: Option<&Path>) -> CliResult<bool> {
             failed_transforms: Vec::new(),
             error: None,
         };
-        match run_case(case, &options) {
+        let report = match (options.level, l4) {
+            (Level::L4, Some(l4)) => run_case_with_l4(case, options, l4),
+            _ => run_case(case, options),
+        };
+        match report {
             Ok(report) => {
                 entry.passed = report.passed;
                 entry.failed_gates = report
@@ -169,7 +205,7 @@ fn run(cases: &[Case], tier: Tier, out: Option<&Path>) -> CliResult<bool> {
     }
     let summary = Summary {
         schema_version: chipwise_camcheck::report::REPORT_VERSION,
-        tier,
+        tier: options.tier,
         passed: entries.iter().all(|e| e.passed),
         cases: entries,
         timing: SummaryTiming {

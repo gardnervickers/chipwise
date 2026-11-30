@@ -1,0 +1,349 @@
+//! Map independently decoded TCP motion to shared sweep and L5 evidence.
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use chipwise_gcode::contract::Severity;
+use chipwise_geom::{Point3, PointIn, Unit3, VecIn};
+use chipwise_kinematics::{IDENTITY, Joint, Pose, Setup, cross, dot, norm, sub};
+use chipwise_sim::{
+    lowered::joint_moves,
+    motion::{JointMove, OperationLines, decode_with_tools},
+    stock::PoseMove,
+};
+
+use crate::{
+    Case, Error,
+    gate::{DEFAULT_SPACING_FACTOR, Gate, Location, Threshold},
+    metrics::{self, Metrics},
+    posted::{PostedCase, PostedReplay},
+    sweep::{Level, Motion, MoveOrigin, sweep, sweep_motion},
+};
+
+pub(crate) fn replay(
+    case: &Case,
+    posted: &PostedCase,
+    spacing: f64,
+) -> Result<PostedReplay, Error> {
+    let post = &posted.program;
+    let work = posted
+        .machine
+        .kinematics(&Setup {
+            work_from_part: IDENTITY,
+            ..posted.setup.clone()
+        })
+        .map_err(|e| Error::Oracle(e.to_string()))?;
+    let part = posted
+        .machine
+        .kinematics(&posted.setup)
+        .map_err(|e| Error::Oracle(e.to_string()))?;
+    let op_lines: Vec<_> = post
+        .move_lines
+        .iter()
+        .filter_map(|entry| {
+            let lines = entry.lines?;
+            Some(OperationLines {
+                first: lines.first,
+                last: lines.last,
+                op: entry.operation,
+                planned_feed: None,
+            })
+        })
+        .collect();
+    let decoded = decode_with_tools(
+        &post.text,
+        &post.machine_config,
+        work.as_ref(),
+        &op_lines,
+        None,
+        &post.gauge_lengths,
+    );
+    let inputs: Vec<_> = posted.lowered.moves().collect();
+    let planned = joint_moves(&posted.lowered);
+    if let Some(finding) = decoded.findings.iter().find(|f| {
+        // The trace's independent travel checks use the supplied physical
+        // offsets. Configuration-less warnings are retained by the post.
+        f.severity == Severity::Error
+    }) {
+        let operation = finding
+            .op
+            .and_then(|i| posted.lowered.ops.get(i))
+            .map_or("unknown", |op| &op.0);
+        return Err(Error::Oracle(format!(
+            "Operation {operation}, line {:?}: {}",
+            finding.line, finding.message
+        )));
+    }
+    if decoded.moves.len() != post.decoded_moves.len() {
+        return Err(Error::Oracle(format!(
+            "Simulator decoded {} moves; post readback decoded {}",
+            decoded.moves.len(),
+            post.decoded_moves.len()
+        )));
+    }
+    let mut motion = Motion {
+        cycle_time_s: decoded.total,
+        ..Motion::default()
+    };
+    let mut physical_lines = Vec::new();
+    let mut tip_max: (f64, Option<Location>) = (0.0, None);
+    let mut axis_max: (f64, Option<Location>) = (0.0, None);
+    let mut axis_rad_max: (f64, Option<Location>) = (0.0, None);
+    for (actual, map) in decoded.moves.iter().zip(&post.decoded_moves) {
+        let canonical = inputs[map.move_index];
+        let reference = planned[map.move_index];
+        let operation = &posted.lowered.ops[canonical.op].0;
+        let tool = actual
+            .tool
+            .and_then(|i| decoded.tools.get(i).copied())
+            .ok_or_else(|| {
+                Error::Oracle(format!(
+                    "Operation {operation}, line {} has no decoded tool",
+                    map.line
+                ))
+            })?;
+        let fail = |message: String| {
+            Error::Oracle(format!(
+                "Operation {operation}, line {}: {message}",
+                map.line
+            ))
+        };
+        if actual.line != map.line {
+            return Err(fail(format!(
+                "Simulator reported line {} for this motion",
+                actual.line
+            )));
+        }
+        let part_pose = |pose: Pose| to_part(posted, pose);
+        let sample_pose = |f| part_pose(actual.pose(work.as_ref(), f));
+        let make_origin = |from, to| origin(operation, canonical, from, to);
+        let samples = if actual.is_constant_axis_linear() {
+            vec![
+                (0.0, actual.t0, sample_pose(0.0)),
+                (1.0, actual.t1, sample_pose(1.0)),
+            ]
+        } else {
+            actual
+                .samples(work.as_ref(), spacing)
+                .map_err(|e| fail(e.to_string()))?
+                .into_iter()
+                .map(|sample| (sample.f, sample.time, part_pose(sample.pose)))
+                .collect()
+        };
+        for (f, p) in samples
+            .iter()
+            .map(|&(f, _, pose)| (f, pose))
+            .chain([0.25, 0.5, 0.75].into_iter().map(|f| (f, sample_pose(f))))
+        {
+            let expected_f = map.start_fraction + (map.end_fraction - map.start_fraction) * f;
+            let expected = reference.pose(part.as_ref(), expected_f);
+            let tip_error = norm(sub(p.tip, expected.tip));
+            let axis_error = norm(cross(p.axis, expected.axis)).atan2(dot(p.axis, expected.axis));
+            let lever = posted.levers[&posted.lowered.tools[canonical.tool].id.0];
+            let witness = || Location::from_origin(&make_origin(p, p), p.tip.into());
+            if tip_error > tip_max.0 {
+                tip_max = (tip_error, Some(witness()));
+            }
+            if axis_error > axis_rad_max.0 {
+                axis_rad_max = (axis_error, Some(witness()));
+            }
+            if axis_error * lever > axis_max.0 {
+                axis_max = (axis_error * lever, Some(witness()));
+            }
+            let physical = actual.physical_joints(work.as_ref(), f);
+            for joint in work.joints() {
+                let margin = limit_margin(posted, actual, *joint, physical[joint.name.index()]);
+                if let Some(margin) = margin {
+                    motion.joint_limit_margin =
+                        Some(motion.joint_limit_margin.map_or(margin, |m| m.min(margin)));
+                }
+            }
+        }
+        if actual.has_rotary_motion() {
+            // The midpoint has peak progress velocity on the simulator's
+            // symmetric trapezoid (or its triangular limiting case).
+            let half_width = 1e-6;
+            let rate = 2.0 * half_width
+                / (actual.time_at(0.5 + half_width) - actual.time_at(0.5 - half_width));
+            for joint in work.joints().iter().filter(|joint| joint.name.is_rotary()) {
+                let i = joint.name.index();
+                let peak = rate * (actual.to[i] - actual.from[i]).abs();
+                if !peak.is_finite()
+                    || joint
+                        .max_velocity
+                        .is_some_and(|limit| peak > limit * 1.000_01)
+                {
+                    return Err(fail(format!(
+                        "{} peak velocity {peak:.6} degrees/s exceeds the profile",
+                        joint.name.as_str()
+                    )));
+                }
+                motion.rotary_rate_max = motion.rotary_rate_max.max(peak);
+            }
+        }
+        for pair in samples.windows(2) {
+            let [(_, t0, from), (_, t1, to)] = [pair[0], pair[1]];
+            motion.moves.push(PoseMove {
+                from,
+                to,
+                rapid: !canonical.semantic.is_cutting(),
+                tool: Some(tool),
+                op: Some(canonical.op),
+                line: motion.origins.len() + 1,
+                t0,
+                t1,
+            });
+            motion.origins.push(make_origin(from, to));
+            physical_lines.push(actual.line);
+        }
+    }
+    let fidelity_limit = post.checks.rounding_mm + post.checks.linearization_mm + 1e-8;
+    let min_lever = posted
+        .levers
+        .values()
+        .copied()
+        .filter(|l| *l > 0.0)
+        .reduce(f64::min)
+        .unwrap_or(1.0);
+    let fidelity_gates = [
+        ("l5/tip", "tip_deviation_mm", tip_max, fidelity_limit),
+        (
+            "l5/axis",
+            "axis_lever_deviation_mm",
+            axis_max,
+            fidelity_limit,
+        ),
+        (
+            "l5/axis_angle",
+            "axis_deviation_rad",
+            axis_rad_max,
+            fidelity_limit / min_lever,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, metric, (value, location), limit)| {
+        Gate::at_most(name, metric, Some(value), limit, location)
+    })
+    .collect();
+    Ok(PostedReplay {
+        sweep: sweep_motion(case, motion, spacing)?,
+        physical_lines,
+        fidelity_gates,
+    })
+}
+
+pub(crate) fn measure(
+    case: &Case,
+    replay: &PostedReplay,
+    spacing: f64,
+    point_count: Option<usize>,
+) -> Result<Metrics, Error> {
+    let mut metrics = metrics::measure(case, &replay.sweep, spacing, point_count)?;
+    let physical = |line: usize| {
+        line.checked_sub(1)
+            .and_then(|i| replay.physical_lines.get(i).copied())
+    };
+    for collision in &mut metrics.collisions {
+        collision.line = physical(collision.line).unwrap_or(collision.line);
+    }
+    for region in &mut metrics.regions {
+        region.line = region.line.and_then(physical);
+    }
+    Ok(metrics)
+}
+
+pub(crate) fn compare_stock(
+    case: &Case,
+    posted: &PostedCase,
+    after: &Metrics,
+    spacing: f64,
+) -> Result<Vec<Gate>, Error> {
+    let baseline = sweep(case, Level::L3, spacing)?;
+    let before = metrics::measure(case, &baseline, spacing, None)?;
+    let post = &posted.program.checks;
+    let distance = Threshold::with_spacing(
+        post.rounding_mm + post.linearization_mm,
+        DEFAULT_SPACING_FACTOR,
+    )
+    .limit(spacing);
+    let area: f64 = (0..case.part.triangles().len())
+        .filter_map(|i| case.part.triangle_area(i as u32))
+        .sum();
+    Ok([
+        (
+            "removed_volume_mm3",
+            before.removed_volume_mm3,
+            after.removed_volume_mm3,
+            distance * area,
+        ),
+        (
+            "leftover_volume_mm3",
+            before.leftover_volume_mm3,
+            after.leftover_volume_mm3,
+            distance * area,
+        ),
+        (
+            "leftover_max_mm",
+            before.leftover_max_mm,
+            after.leftover_max_mm,
+            distance,
+        ),
+    ]
+    .into_iter()
+    .map(|(metric, a, b, limit)| {
+        Gate::at_most(
+            format!("l5/{metric}"),
+            metric,
+            Some((a - b).abs()),
+            limit,
+            None,
+        )
+    })
+    .collect())
+}
+
+fn to_part(posted: &PostedCase, pose: Pose) -> Pose {
+    let inverse = posted.rigid.inverse();
+    Pose {
+        tip: inverse
+            .apply_point(PointIn::new(pose.tip.into()))
+            .into_inner()
+            .to_array(),
+        axis: inverse
+            .apply_vec(VecIn::new(pose.axis.into()))
+            .into_inner()
+            .to_array(),
+    }
+}
+
+fn origin(op: &str, canonical: &chipwise_kinematics::TcpMove, from: Pose, to: Pose) -> MoveOrigin {
+    let pose = |p: Pose| chipwise_toolpath::Pose {
+        tip: Point3::from_array(p.tip),
+        axis: Unit3::new(p.axis.into()).unwrap_or(Unit3::Z),
+    };
+    MoveOrigin {
+        op_id: op.to_owned(),
+        span: canonical.source.span as usize,
+        item: canonical.source.index as usize,
+        kind: canonical.semantic,
+        from: pose(from),
+        to: pose(to),
+        tag: canonical.tag.clone().unwrap_or_default(),
+    }
+}
+
+fn limit_margin(posted: &PostedCase, motion: &JointMove, joint: Joint, value: f64) -> Option<f64> {
+    let i = joint.name.index();
+    let value = if joint.name.is_rotary() {
+        value
+    } else {
+        value
+            + posted.setup.work_offset.unwrap_or_default()[i]
+            + if i == 2 { motion.gauge_length } else { 0.0 }
+    };
+    joint
+        .min
+        .map(|min| value - min)
+        .into_iter()
+        .chain(joint.max.map(|max| max - value))
+        .reduce(f64::min)
+}

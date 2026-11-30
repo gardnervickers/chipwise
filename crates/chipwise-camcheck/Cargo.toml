@@ -6,10 +6,12 @@ publish = false
 description = "Oracle harness for coupons, metrics, thresholds, and mutation tests"
 
 [dependencies]
+chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath", default-features = false }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-post = { path = "../chipwise-post" }
 chipwise-sim = { path = "../chipwise-sim" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-tools = { path = "../chipwise-tools" }

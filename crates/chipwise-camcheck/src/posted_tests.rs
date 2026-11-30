@@ -1,0 +1,270 @@
+//! Coupon and determinism coverage for the posted replay adapter.
+
+use chipwise_geom::{Point3, Unit3, Vec3};
+use chipwise_kinematics::{LoweredItem, Setup, profiles};
+use chipwise_toolpath::{
+    Feed, InterpRule, MoveKind, OpId, PoseSample, RepositionReason, Span, Toolpath,
+};
+
+use super::post_case;
+use crate::{Case, L4Options, Operation, RunOptions, cases, run_case_with_l4};
+
+fn selected_machine<'a>(machine: &'a str, setup: Option<&'a str>) -> L4Options<'a> {
+    L4Options {
+        setup,
+        ..L4Options::new(machine)
+    }
+}
+
+#[test]
+fn l4_coupons_pass_existing_gates_mutations_and_l5_on_each_machine_family() {
+    let all = cases();
+    let get = |name: &str| all.iter().find(|case| case.id.contains(name)).unwrap();
+    let pocket = get("pocket");
+    let sphere = get("sphere");
+    let groove = get("groove");
+    let tight = pocket_with_rewind(pocket);
+    for (case, profile, mounting, dialect) in [
+        (pocket, "xyz", None, "iso-tcp"),
+        (sphere, "xyz", None, "iso-tcp"),
+        (pocket, "xyzac-table-table", Some("side-90-x"), "iso-tcp"),
+        (sphere, "xyzac-table-table", Some("oblique-30"), "iso-tcp"),
+        (groove, "xyza-table", None, "iso-tcp"),
+        (
+            pocket,
+            "xyzbc-head-table",
+            Some("side-90-x"),
+            "linuxcnc-tcp",
+        ),
+        (sphere, "xyzbc-head-head", Some("oblique-30"), "iso-tcp"),
+        (&tight, "xyzac-tight", None, "iso-tcp"),
+    ] {
+        let mut options = selected_machine(profile, mounting);
+        options.dialect = dialect;
+        let posted =
+            post_case(case, options).unwrap_or_else(|err| panic!("{profile}/{}: {err}", case.id));
+        let checks = &posted.program.checks;
+        assert!(checks.max_tip_error_mm <= checks.rounding_mm + checks.linearization_mm);
+        assert!(checks.max_rotary_error_deg <= 0.000_051);
+        if mounting.is_some() {
+            assert!(posted.lowered.items.iter().any(
+                |item| matches!(item, LoweredItem::Reposition(reposition)
+                if reposition.reason == RepositionReason::Start
+                    && reposition.expanded.iter().any(|m| m.from[3..] != m.to[3..]))
+            ));
+        }
+        let report = run_case_with_l4(case, &RunOptions::default(), options)
+            .unwrap_or_else(|err| panic!("{profile}/{}: {err}", case.id));
+        assert!(
+            report.passed,
+            "{profile}/{}: {:#?} {:#?}",
+            case.id,
+            report.gates.iter().filter(|g| !g.pass).collect::<Vec<_>>(),
+            report
+                .mutations
+                .iter()
+                .filter(|m| !m.passed)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(report.mutations.len(), case.mutations.len());
+        assert_eq!(
+            report
+                .gates
+                .iter()
+                .filter(|g| g.name.starts_with("l5/") && g.pass)
+                .count(),
+            6
+        );
+        assert!(report.metrics.unwrap().joint_limit_margin.is_some());
+        if profile == "xyza-table" {
+            let extrema = posted
+                .lowered
+                .moves()
+                .map(|m| m.to[3])
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+                    (a.min(x), b.max(x))
+                });
+            assert!(extrema.1 - extrema.0 > 400.0);
+            assert!(posted.program.text.lines().any(|line| {
+                line.split_ascii_whitespace()
+                    .filter_map(|w| w.strip_prefix('A').and_then(|v| v.parse::<f64>().ok()))
+                    .any(|a| a.abs() > 360.0)
+            }));
+        }
+        if profile == "xyzac-tight" {
+            let (item, rewind) = posted
+                .lowered
+                .items
+                .iter()
+                .enumerate()
+                .find_map(|(i, item)| match item {
+                    LoweredItem::Reposition(rewind)
+                        if rewind.reason == RepositionReason::Rewind =>
+                    {
+                        Some((i, rewind))
+                    }
+                    _ => None,
+                })
+                .expect("tight profile must rewind on precession");
+            let [retract, unwind, .., approach] = rewind.expanded.as_slice() else {
+                panic!("missing rewind legs")
+            };
+            assert_eq!(retract.semantic, MoveKind::Retract);
+            assert_eq!(unwind.from[..3], unwind.to[..3]);
+            assert!((unwind.from[5] - unwind.to[5]).abs() > 180.0);
+            assert_eq!(approach.from[3..], approach.to[3..]);
+            let ranges: Vec<_> = posted
+                .program
+                .move_lines
+                .iter()
+                .filter(|map| map.item == item)
+                .map(|map| map.lines.unwrap())
+                .collect();
+            assert_eq!(ranges.len(), rewind.expanded.len());
+            assert!(ranges.windows(2).all(|p| p[0].last < p[1].first));
+            let unwind_block = posted
+                .program
+                .text
+                .lines()
+                .nth(ranges[1].first - 1)
+                .unwrap();
+            assert!(unwind_block.starts_with("G0 C"), "{unwind_block}");
+        }
+    }
+}
+
+fn pocket_with_rewind(base: &Case) -> Case {
+    let mut case = base.clone();
+    let machine = profiles::named("xyzac-tight").unwrap();
+    let kin = machine.kinematics(&Setup::default()).unwrap();
+    let samples = (0..=90)
+        .map(|i| PoseSample {
+            tip: Point3::new(f64::from(i) / 5.0, 0.0, 35.0),
+            axis: Unit3::new(Vec3::from_array(
+                kin.forward([0., 0., 0., 20., 0., f64::from(i) * 5.]).axis,
+            ))
+            .unwrap(),
+            kind: MoveKind::Rapid,
+            feed: Feed::Rapid,
+            contact: None,
+            tag: Default::default(),
+        })
+        .collect();
+    case.operations.push(Operation {
+        path: Toolpath {
+            op: OpId("clearance-precession".into()),
+            tool: case.operations[0].path.tool.clone(),
+            spans: vec![Span::Simultaneous {
+                samples,
+                rule: InterpRule::TipLinearAxisSlerp,
+            }],
+            tolerance: Default::default(),
+        },
+        allowance_mm: 0.0,
+        target_faces: Vec::new(),
+    });
+    case
+}
+
+#[test]
+fn posted_program_bytes_are_repeatable_with_one_or_default_rayon_threads() {
+    let case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("groove"))
+        .unwrap();
+    let options = selected_machine("xyza-table", None);
+    let post = || post_case(&case, options).unwrap().program.text;
+    let serial_pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let serial = serial_pool.install(post);
+    assert_eq!(serial, post());
+    assert_eq!(serial, post());
+}
+
+#[test]
+fn l4_collision_witness_maps_to_its_physical_nc_line_and_canonical_sample() {
+    let groove = cases()
+        .into_iter()
+        .find(|case| case.id.contains("groove"))
+        .unwrap();
+    let mutation = groove
+        .mutations
+        .iter()
+        .find(|m| m.name == "reverse-radial-tool-axis")
+        .unwrap();
+    let edited = mutation.apply(&groove).unwrap();
+    let options = selected_machine("xyza-table", None);
+    let report = run_case_with_l4(&edited, &RunOptions::default(), options).unwrap();
+    assert!(!report.passed);
+    let posted = post_case(&edited, options).unwrap();
+    let metrics = report.metrics.unwrap();
+    let witness = &metrics.collisions[0];
+    assert_eq!(witness.location.op_id.as_deref(), Some("mill-helix"));
+    assert!(posted.program.move_lines.iter().any(|entry| {
+        entry
+            .lines
+            .is_some_and(|lines| lines.contains(witness.line))
+            && posted.lowered.ops[entry.operation].0 == "mill-helix"
+            && Some(entry.source.span as usize) == witness.location.span
+            && Some(entry.source.index as usize) == witness.location.item
+    }));
+}
+
+#[test]
+fn run_options_remain_copy_and_l4_accepts_borrowed_cli_strings() {
+    let options = RunOptions::default();
+    let copy = |options: &RunOptions| *options;
+    assert_eq!(copy(&options), options);
+
+    let machine = String::from("xyz");
+    let dialect = String::from("iso-tcp");
+    let case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("pocket"))
+        .unwrap();
+    let options = L4Options {
+        dialect: &dialect,
+        ..L4Options::new(&machine)
+    };
+    assert!(post_case(&case, options).is_ok());
+}
+
+#[test]
+fn full_l4_reports_an_unreachable_mounting_and_keeps_following_mountings() {
+    let mut case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("pocket"))
+        .unwrap();
+    assert_eq!(case.transforms[0].name, "side-90-x");
+    case.transforms.push(crate::NamedTransform {
+        name: "reachable-after-failure".to_owned(),
+        rigid: chipwise_geom::Rigid::identity(),
+    });
+    let options = RunOptions {
+        tier: crate::Tier::Full,
+        spacing_mm: Some(0.18),
+        run_mutations: false,
+        ..RunOptions::default()
+    };
+    let report = run_case_with_l4(&case, &options, L4Options::new("xyz")).unwrap();
+    assert!(report.gates.iter().all(|g| g.pass));
+    assert!(!report.passed);
+    let [failed, passed] = report.transforms.as_slice() else {
+        panic!("expected both mounting reports");
+    };
+    assert_eq!(failed.name, "side-90-x");
+    assert!(!failed.passed);
+    assert!(failed.metrics.is_none());
+    assert_eq!(failed.gates[0].name, "rigid/lowering");
+    assert!(
+        failed.gates[0]
+            .metric
+            .contains("Unreachable tool direction"),
+        "{:?}",
+        failed.gates
+    );
+    assert_eq!(passed.name, "reachable-after-failure");
+    assert!(passed.passed, "{:?}", passed.gates);
+}
