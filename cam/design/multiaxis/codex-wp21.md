@@ -285,3 +285,31 @@ The crate-layer and formatting checks passed. The project `--fast` run
 passed its Rust tests. After the baseline suffix change, the incremental
 fast run passed the built-in acceptance diff with zero failing changes and
 all 2,072 Python tests. The frozen feeds fixture check passed.
+
+## Pass 2: plan speed
+
+Gardner's standing rule: toolpath generation must be extremely fast. The
+samples currently take 1.0 to 1.3 s to plan one contour, while the coupons
+take 20 to 70 ms, so most of the time is probably outside the strategy.
+
+1. Profile the sample contour plan (bracket, manifold, mold) with the
+   ignored app sample test or a small bench, `--profile ci`. Break the time
+   down by stage: target recognition and boundary resolution, offsets and
+   pattern, contact and clearance scene build, pipeline checks, linking,
+   stock view, validation. Use `perf` (available through `nix shell
+   nixpkgs#perf`) or timing spans; report the table.
+2. Fix it. Budget: at most 250 ms per sample contour plan warm, aiming for
+   under 100 ms. Fix freely in your own files. For shared crates (camcore,
+   contact, gate, stockview, geom), behaviour-preserving changes are allowed
+   when they are local (caching a scene or BVH that is rebuilt per call,
+   avoiding redundant tessellation or resampling, parallelism with
+   deterministic output) and canonical and posted bytes stay identical; list
+   every shared-crate change in the status. WP-14d is editing camcore's
+   pipeline and select modules now, so keep camcore edits small.
+3. Gate: record warm and cold plan time per sample in
+   `cam/acceptance/metrics/contour/workbench-samples.json` and assert the
+   250 ms warm budget in the sample test. Also add the coupon plan times to
+   the coupon metrics if not already there.
+4. Rerun focused tests and `scripts/check.sh --fast`. Replace the Status
+   section's timing tables with the new numbers and add the profile
+   breakdown before and after. Commit; do not push.
