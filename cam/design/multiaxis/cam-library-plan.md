@@ -39,16 +39,16 @@ Swarf (flank) milling is the one first-target strategy that does not fit stages 
 |---|---|---|
 | D1 | New crates in this repo, not a camlib fork. | Confirmed by the fork assessment: camlib's motion, stock, contact and verification are all Z-up. |
 | D2 | Canonical toolpath is machine-independent: spans of (tip, axis) in the part frame. A separate lowering step produces joint-space motion. | The 1960s APT cutter-location convention, still what every commercial kernel passes to its post. ModuleWorks describes its toolpath structure as "X,Y,Z,I,J,K". |
-| D3 | The joint-space form is exactly the `JointMove` list the simulator thread is building (`chipwise-sim::motion`), and kinematics is its `chipwise-kinematics` crate, extended. | One definition of machine motion shared by post, simulator and verifier. No second kinematics. |
+| D3 | The lowered form is the simulator thread's motion list (`chipwise-sim::motion`) in its TCP mode, and kinematics is its `chipwise-kinematics` crate, extended. | One definition of machine motion shared by post, simulator and verifier. No second kinematics. |
 | D4 | The planner reads in-process stock from the simulator's tri-dexel model through a narrow query trait. The verifier stays independent by running only on decoded G-code. | Stock-aware planning (rest machining, engagement, safe links) needs a volumetric stock. Independence of the check matters more than independence of the data structure. |
 | D5 | Planning geometry is triangle meshes plus analytic B-rep hints from specify-core. No NURBS kernel. | Meshes are the only representation that every strategy, the simulator and the collision checker can share. Analytic hints (planes, cylinders, hole axes, ruled faces) are used where they give exactness: holes, flats, swarf. |
 | D6 | Constant-axis spans keep true arcs and helices. Simultaneous spans are pose polylines with a stated interpolation rule. | Arcs matter for 2.5D quality and file size. Nothing interpolates arcs with a moving tool axis on LinuxCNC. |
 | D7 | 2D algorithms that are already axis-agnostic are ported from camlib (MIT) onto the new types where that is faster than rewriting, with attribution. OpenCAMLib (LGPL) is a source of ideas only. | camlib's planar offset, pocket, hole-cycle and entry code is tested against Chipwise's samples. The new library should not regress them. |
-| D8 | 5-axis strategies are built and verified against a virtual table-table machine (LinuxCNC's `xyzac-trt-kins` geometry) in the simulator. Nothing 5-axis is claimed for real hardware. | Gardner's PM728 is XYZA. The simulator makes 5-axis a checkable software problem without a machine. |
+| D8 | No specific machine. The library targets a configurable machine profile (which linear and rotary axes exist, where each rotary sits in the chain, limits and rates) and assumes a modern controller with tool-centre-point control (TCP). 5-axis strategies are first-class and are verified in the simulator on generic profiles. Decided by Gardner on 2026-11-30. | Modern machines only. With TCP the controller does the pivot arithmetic, so the program is tool tip plus rotary angles in the workpiece frame and is independent of the machine's offsets. |
 | D9 | Every strategy ships with oracle tests: analytic coupons, simulator metrics with thresholds, and mutation tests that must fail. A package is not done until its oracle tests pass. | This is what turns "looks right" into a verifiable problem, per Gardner's direction. |
 | D10 | camlib stays in place and is retired one operation at a time, each behind a differential test against the new implementation. | No flag day, no loss of the persona-trial results. |
 
-**Size.** 38 work packages and 4 one-week spikes in six waves (section 8), roughly 70 to 130 engineer-weeks of nominal effort depending on how the large packages land. Waves are parallel inside, so the calendar length is set by the longest chain: contracts, contact engine, 3D finishing, tilted multi-axis finishing. The first useful milestone (3-axis parity for 2.5D on the new engine, plus indexed 3+1 on the PM728) is waves 0 to 2 and part of 3.
+**Size.** 38 work packages and 4 one-week spikes in six waves (section 8), roughly 70 to 130 engineer-weeks of nominal effort depending on how the large packages land. Waves are parallel inside, so the calendar length is set by the longest chain: contracts, contact engine, 3D finishing, tilted multi-axis finishing. The first useful milestone (generalized 2D profiling and adaptive clearing on the new engine, at any fixed orientation and on a rotary) is waves 0 and 1, the generality gate, and the first two strategy packages.
 
 **Three things I need from Gardner** are listed in section 9.3. None blocks wave 0.
 
@@ -72,7 +72,7 @@ Swarf (flank) milling is the one first-target strategy that does not fit stages 
 
 ### 2.3 Constraints
 
-- **Machine.** PM728, LinuxCNC `trivkins` XYZA, rotary A parallel to X, continuous servo with harmonic drive, 180 deg/s and 600 deg/s² limits, A to run unwrapped. A vise is mounted on the rotary. No tilting axis.
+- **Machine.** None in particular (decided 2026-11-30). A machine is a profile: 3 linear axes plus zero, one or two rotary axes, each rotary with a direction, a place in the chain (carries the part or carries the tool), limits, continuous or limited travel, and maximum rates. The controller is assumed to have TCP. Machines without TCP, where the post must do the full inverse kinematics, linearize the tip path and write inverse-time feed, are out of scope and listed as T3. Gardner's PM728 is no longer a design input. The 4th-axis study remains useful for conventions but its PM728 specifics do not bind this plan.
 - **Process.** Implementation by Codex `gpt-6.2-sol` in separate threads. Each run is reviewed by its dispatching thread before main. `scripts/check.sh` is the full suite.
 - **Repo rules.** Workspace members match `crates/chipwise-*`. LinuxCNC runtime files are never edited.
 
@@ -82,11 +82,11 @@ Swarf (flank) milling is the one first-target strategy that does not fit stages 
 |---|---|---|
 | camlib (vendored, MIT, about 47k lines of Rust, 24 Chipwise patches) | 3-axis engine. `Curve` is XYZ lines, arcs, helices. Stock is an XY height field. Surface contact is a Z-up drop-cutter. | Stays until each operation is replaced. Source for ported 2D code. Differential oracle for 3-axis results. |
 | `chipwise-cam` (25k lines) | Job model, planning policy, feature targeting, execution against camlib, verification glue. | Becomes the client of the new library through an adapter (WP-50). |
-| `chipwise-post`, `chipwise-gcode` | LinuxCNC post and an independent interpreter and checker. XYZ only today. | Extended for A, G93 and joint-space programs (WP-15). |
+| `chipwise-post`, `chipwise-gcode` | LinuxCNC post and an independent interpreter and checker. XYZ only today. | Extended for rotary words and TCP programs (WP-16). |
 | `chipwise-feeds`, `chipwise-tools` | Feeds calculator, tool and machine library. | Consumed unchanged. Feeds gets engagement inputs from the new stock (WP-16). |
 | `chipwise-part-insight`, specify-core | STEP analysis: faces, hole axes, analytic surfaces, tessellation with face ids. | Supplies meshes and analytic hints. |
 | Simulator thread (in progress) | `chipwise-kinematics` (FK, IK, `Xyz`, `XyzA`), `chipwise-sim` (joint-space `JointMove`, sweep sampler, time-stamped tri-dexel stock, leftover, gouge and collision classification), `chipwise-gcode sim` CLI, `/sim` API. | The oracle. This plan depends on it and asks for a few additions (section 7.6). |
-| 4th-axis study (`cam/design/rotary/4th-axis-study.md`) | Frames, registration, winding, G93, index transitions, acceptance coupons for the PM728. | Still authoritative for rotary conventions. This plan references it instead of restating it. |
+| 4th-axis study (`cam/design/rotary/4th-axis-study.md`) | Frames, registration, winding, index transitions, acceptance coupons, written for one non-TCP XYZA machine. | A source of conventions and coupons. Its non-TCP posting, G93 and machine-specific parts are superseded by D8. |
 
 ---
 
@@ -183,7 +183,7 @@ The simulator thread chose time-stamped tri-dexel. That agrees with the evidence
 
 - **Machine families.** Table-table (both rotaries carry the part), head-head (both tilt the spindle) and head-table. The post-processor framework paper read for this plan writes the three as RRTTT, TTTRR and RTTTR and gives closed-form inverse kinematics for each: rotary angles from `atan2` and `acos` on (i, j, k), then linear axes from the pivot offsets. Lee and She (1997) is the classic derivation *(from memory)*.
 - **What a closed-form solution leaves out.** The same paper explicitly does not handle multiple solutions, singularities, rotary limits, winding, linearization or feed conversion, and defers to Sørby (2007) and later work. Those five items are the real content of a production multi-axis post: choose between the two solutions by continuity and limits, detect the pole (tool axis parallel to the rotary axis, where one rotary becomes undetermined and can spin 180 degrees for a small change of direction), wind and rewind limited axes with a retract, subdivide moves so that joint-linear interpolation stays within tolerance of the intended tip path, and convert tip feed into inverse-time feed.
-- **LinuxCNC.** Ships `trivkins` (identity, used on the PM728 with XYZA), `xyzac-trt-kins` and `xyzbc-trt-kins` (table rotary-tilting, with pivot offsets on HAL pins and the tool length fed from `motion.tooloffset.z`), `5axiskins` (bridge mill), and general serial and hexapod modules. With the trt modules the controller does tool-centre-point kinematics, and `switchkins` toggles between that and identity kinematics from G-code (`M428`, `M429`, `M430` by convention). Its documentation warns that axis limits and offsets behave differently between kinematics types.
+- **LinuxCNC.** Ships `trivkins` (identity), `xyzac-trt-kins` and `xyzbc-trt-kins` (table rotary-tilting, with pivot offsets on HAL pins and the tool length fed from `motion.tooloffset.z`), `5axiskins` (bridge mill), and general serial and hexapod modules. With the trt modules the controller does tool-centre-point kinematics, and `switchkins` toggles between that and identity kinematics from G-code (`M428`, `M429`, `M430` by convention). Its documentation warns that axis limits and offsets behave differently between kinematics types.
 - **Other controllers.** Tool-centre-point control (`G43.4` on Fanuc-style controls, `TRAORI` on Siemens, `M128` and `FUNCTION TCPM` on Heidenhain) and tilted work planes (`G68.2`, `CYCLE800`, `PLANE SPATIAL`) move the inverse kinematics into the controller *(from memory)*. A post dialect therefore needs to say which of three output modes it wants: joint coordinates, tip plus rotary angles under TCP, or tip plus tool vector.
 - **Controller-side smoothing.** Corner blending, spline fitting and jerk-limited feed profiles (Erkorkmaz and Altintas 2001, Beudaert et al. 2013, Tajima and Sencer 2019) live in the controller. The CAM library's share is to emit well-conditioned geometry: arcs where possible, evenly spaced points, no micro-segments, and a tolerance it can state.
 
@@ -270,16 +270,18 @@ This is the full inventory. Each line has a tier:
 |---|---|
 | Kinematic chain model: linear and rotary joints, limits, velocity, acceleration | T1 (simulator thread, extended) |
 | XYZ and XYZA with table rotary | T1 |
-| Table-table AC and BC (virtual, for verification) | T1 |
+| Any profile with up to two rotaries: table-table, head-table, head-head, single rotary on any axis | T1 |
 | Head-table and head-head, nutating (45 degree) heads | T2 |
 | Inverse kinematics with solution enumeration and selection | T1 |
 | Singularity (pole) detection and avoidance | T1 for detection and refusal, T2 for automatic re-routing |
 | Rotary winding, limits and rewind moves | T1 |
-| Linearization of joint-interpolated moves to tolerance | T1 |
-| Inverse-time feed, rotary rate caps | T1 |
+| Subdivision so interpolated tool orientation stays within tolerance | T1 |
+| Rotary rate caps and time estimate under TCP feed | T1 |
+| Tool-centre-point output: tip plus rotary angles (and tip plus tool vector) | T1 |
 | Travel and reach checks at planning time | T1 |
 | Machine component collision (head, table, column) | T2 |
-| Tool-centre-point output, tilted work plane output | T2 |
+| Tilted work plane output for indexed work (G68.2 style) | T2 |
+| Non-TCP machines: post-side inverse kinematics with pivot offsets, tip-path linearization, inverse-time feed | T3 |
 | Robots, 6-axis, redundant axes | T3 |
 
 ### 4.5 Toolpath strategies
@@ -372,7 +374,7 @@ This is the full inventory. Each line has a tier:
 
 | Feature | Tier |
 |---|---|
-| LinuxCNC post: XYZ, XYZA, arcs, canned cycles, G93 | T1 |
+| TCP post: generic ISO dialect (G43.4 tip plus angles, G43.5 tip plus vector) and LinuxCNC with TCP kinematics, arcs, canned cycles | T1 |
 | Post readback and comparison against the plan | T1 (exists for XYZ) |
 | Material-removal simulation on posted code, in joint space | T1 (simulator thread) |
 | Leftover, gouge and collision reports with line and operation | T1 (simulator thread) |
@@ -414,7 +416,7 @@ chipwise-ops-rotary    indexed orchestration, wrapped operations, rotary finishi
 chipwise-ops-multiaxis axis-policy driven finishing, swarf, multi-axis deburr
 chipwise-camcheck      oracle harness: coupons, metrics, thresholds, mutation tests
 chipwise-post          existing, extended to joint-space programs
-chipwise-gcode         existing, extended by the simulator thread for A and G93
+chipwise-gcode         existing, extended by the simulator thread for rotary words and TCP
 ```
 
 Dependency direction is strictly downward in that list. Strategy crates depend on `chipwise-camcore` and never on each other. `chipwise-camcheck` is a dev-dependency of the strategy crates. Splitting strategies across four crates is deliberate: it gives four Codex sessions four disjoint directories.
@@ -470,7 +472,7 @@ pub enum InterpRule {
 
 Points that are easy to get wrong, fixed here:
 
-- **Feed** is always the speed of the tool tip relative to the part. Conversion to inverse time or to joint rates happens in lowering.
+- **Feed** is always the speed of the tool tip relative to the part. Under TCP that is what the controller's F word means, so it is posted as is. Lowering only lengthens a move's time where a rotary rate limit would be exceeded.
 - **`Simultaneous` states intent.** Lowering must keep the machine's actual joint-interpolated motion within tolerance of the interpolation rule, in both tip position and axis angle, by subdividing.
 - **Arcs in `ConstantAxis`** may lie in any plane in the part frame. The post emits G2 or G3 when the lowered arc lies in a controller plane and linearizes otherwise.
 - **`Reposition` is a request.** It exists because a safe transition depends on the machine: on a table-rotary machine, changing orientation swings the part and fixture through space. Lowering expands it into checked joint moves.
@@ -479,18 +481,22 @@ Points that are easy to get wrong, fixed here:
 
 ### 5.4 Lowering to the machine
 
-`chipwise-kinematics::lower(toolpaths, machine, setup) -> Result<Vec<JointMove>, LoweringError>`
+`chipwise-kinematics::lower(toolpaths, profile, setup) -> Result<Vec<TcpMove>, LoweringError>`
 
-1. **Admissibility.** Every axis direction is tested against the machine's reachable set for this setup: a single direction for XYZ, the great circle normal to the rotary axis for XYZA, a band of tilt for a trunnion. Planning already projected onto this set, so a failure here is a bug or an edit, reported with the operation and sample.
-2. **Inverse kinematics** per pose, enumerating solutions.
+The machine profile is data: the linear axes, and for each rotary its letter, direction, whether it carries the part or the tool, its order in the chain, travel (continuous or limited), and maximum rate and acceleration. Offsets and pivot distances are in the profile for simulation and collision checking, but they never enter the posted coordinates, because TCP is assumed (D8).
+
+Under TCP the program states the tool tip in the workpiece frame plus the rotary angles, and the controller keeps the tip on the straight line between programmed points while the rotaries turn. That removes three jobs a non-TCP post would have (pivot compensation, tip-path linearization, inverse-time feed) and leaves these:
+
+1. **Admissibility.** Every axis direction is tested against the profile's reachable set for this setup: a single direction with no rotary, a great circle with one, a band or cone with two. Planning already projected onto this set, so a failure here is a bug or an edit, reported with the operation and sample.
+2. **Rotary angles** from the axis direction, enumerating solutions (two for a two-rotary machine away from the pole).
 3. **Solution and winding selection** over each continuous span by dynamic programming on the graph of (sample, solution, winding): minimise rotary travel, forbid limit violations, forbid solution flips inside a cutting move. A span with no feasible assignment is split at a retract (a `Reposition`), which is a visible event and can be disallowed per operation.
-4. **Singularity handling.** Samples within a configurable cone of the pole are flagged. T1 behaviour: hold the undetermined rotary at its previous value inside the cone if the resulting tip and axis error is within tolerance, otherwise fail with a location.
-5. **Linearization.** Each pair of consecutive joint vectors is compared against the intended part-frame motion at interior points, and subdivided until tip deviation and axis deviation are inside the budget. The 4th-axis study's bound for pure rotation, `2 r sin(h/2)`, gives the starting step.
-6. **Reposition expansion.** Retract along the tool axis to the clearance geometry, move rotaries with the tool parked, approach. The moving bodies are swept against the fixed ones (`chipwise-contact`) and the retract height is raised until the sweep is clear.
-7. **Feed conversion.** For each joint move: time = path length in the part frame divided by tip feed, then lengthened until every joint is inside its velocity limit. The result is carried as `Feed::InverseTime` when any rotary moves and as `Feed::PerMin` otherwise.
-8. **Arc preservation.** A `ConstantAxis` arc whose lowered image is a circular arc in XY, XZ or YZ of the machine stays an arc.
+4. **Singularity handling.** Samples within a configurable cone of the pole are flagged. T1 behaviour: hold the undetermined rotary at its previous value inside the cone if the resulting axis error is within tolerance, otherwise fail with a location.
+5. **Orientation subdivision.** The controller interpolates rotary angles linearly, so between two samples the tool axis does not follow the intended great-circle turn exactly. Moves are subdivided until the axis deviation, and the gouge it could cause at the cutter's contact radius, are inside the budget. The tip path needs no subdivision.
+6. **Reposition expansion.** Retract along the tool axis to the clearance geometry, turn the rotaries with the tool parked, approach. Using the profile's full chain, the moving bodies are swept against the fixed ones (`chipwise-contact`) and the retract is raised until the sweep is clear.
+7. **Rates and travel.** Tip feed is posted as is. Each move's time is lengthened where a rotary or linear axis would exceed its rate, and that time feeds the cycle-time estimate. Linear axis travel is checked through the profile's forward kinematics.
+8. **Arcs.** A `ConstantAxis` arc stays an arc when it lies in a plane the controller can interpolate at that orientation, and is otherwise split into lines.
 
-The output is the simulator's `JointMove` list (kind, from, to, feed, tool, op, line). The post serializes it. The simulator can also consume it directly, which gives a pre-post check for free (section 7.2).
+The output is a list of TCP moves (kind, tip, rotary angles, feed, tool, op), which is the simulator's motion list with its TCP interpolation flag set. The post serializes it. The simulator can also consume it directly, which gives a pre-post check for free (section 7.2).
 
 ### 5.5 Geometry services (`chipwise-geom`)
 
@@ -606,11 +612,11 @@ toolpath = linker.link(passes, leads, links, clearance geometry)   // stage 6
 
 ### 5.11 Post
 
-`chipwise-post` gains an entry point that takes `JointMove`s plus events and cycles. Dialect descriptors say which joints exist, the output mode (joint coordinates now, tip plus rotary under TCP and tip plus vector later), arc and cycle support, and inverse-time rules. The LinuxCNC dialect follows the 4th-axis study: unwrapped absolute A, G93 on every block that moves A with G94 restored after, G80 before any rotary motion, cycles only with A stationary.
+`chipwise-post` gains an entry point that takes lowered TCP moves plus events and cycles. A dialect descriptor says how TCP is switched on and off, whether orientation is written as rotary angles or as a tool vector, which rotary letters exist, and arc and cycle support. First dialects: a generic ISO one (`G43.4` with angles, `G43.5` with vector, matching what the simulator decodes) and LinuxCNC with a TCP kinematics module active. Canned cycles are emitted only with rotaries stationary. 3-axis output is unchanged.
 
 ### 5.12 Tolerance budget
 
-Default total 0.010 mm for finishing, split as: tessellation 0.003, contact sampling 0.003, linearization 0.002, arc fitting and smoothing 0.001, post rounding 0.001. Roughing uses a 0.05 total with the same proportions. Each stage records what it used in `ToleranceUse`, and the oracle checks the sum.
+Default total 0.010 mm for finishing, split as: tessellation 0.003, contact sampling 0.003, orientation interpolation 0.002, arc fitting and smoothing 0.001, post rounding 0.001. Roughing uses a 0.05 total with the same proportions. Each stage records what it used in `ToleranceUse`, and the oracle checks the sum.
 
 ### 5.13 Errors, progress, cancellation, caching
 
@@ -659,10 +665,10 @@ For each: the algorithm chosen, what is reused, and what its oracle test must sh
 | Toolpath | Approach | Oracle additions |
 |---|---|---|
 | **Indexed 3+1** | Not a strategy. Any strategy above with `Fixed(u)` where `u` is on the machine's great circle. The framework inserts `Reposition` between orientations. Stock is shared through the stock view. | The study's four-flat block: features on each face at analytic positions, returning to A0 preserves earlier cuts, a 45 degree orientation works, a jaw placed in the sweep makes lowering fail at the reposition. Metamorphic: the same operation at A=37 degrees and as plain 3-axis on a pre-rotated part give the same part-frame removal. |
-| **Wrapped trace, pocket, contour** | The prismatic strategies on a `CylinderChart`. The chart's metric corrects stepover with depth (arc length scales with radius). Tool axis is radial (`NormalToAxis` on a cylinder). Chord error from A interpolation is handled in lowering. Periodic regions cross the seam by construction because A is unwrapped. | The study's helical mark: one turn starting at 350 degrees, analytic length 63.339 mm, signed 360 degrees of travel, correct handedness. A wrapped pocket's floor radius and wall positions within the bound the chart metric predicts. Mutations (dropped turn, reversed seam) fail. |
+| **Wrapped trace, pocket, contour** | The prismatic strategies on a `CylinderChart`. The chart's metric corrects stepover with depth (arc length scales with radius). Tool axis is radial (`NormalToAxis` on a cylinder). Chord error on the cylinder is handled when the chart lifts the pattern, by sampling to tolerance. Periodic regions cross the seam by construction because A is unwrapped. | The study's helical mark: one turn starting at 350 degrees, analytic length 63.339 mm, signed 360 degrees of travel, correct handedness. A wrapped pocket's floor radius and wall positions within the bound the chart metric predicts. Mutations (dropped turn, reversed seam) fail. |
 | **Rotary finishing** | Patterns on the cylinder chart (rings at axial steps, a helix with pitch from the cusp request, or axial lines at angular steps). At each guide point the axis policy is `NormalToAxis` or `LeadLean` projected onto the great circle, and the contact engine drops the cutter along that axis. | The study's lobe coupon: radius function `r(θ) = 2 cos θ + sqrt(81 − 4 sin² θ)`, verified surface within tolerance at all angles including flanks. The raw-radial mutation (no cutter offset) must gouge. |
 
-### 6.4 Five axis (virtual machine)
+### 6.4 Five axis
 
 | Toolpath | Approach | Oracle additions |
 |---|---|---|
@@ -687,11 +693,11 @@ A toolpath is correct when the machine motion it produces, cutting the real stoc
 | **L1 Structural validation** | `Toolpath::validate`, lowering succeeded, joint limits, feed present, cycles legal. | Every plan call, in tests and in production. |
 | **L2 Analytic oracles** | Quantities with closed forms: helix length, lobe radius, cone waterline radii, sphere cusp height, removed volume of simple pockets. | `chipwise-camcheck` coupons. |
 | **L3 Simulator on the part-frame toolpath** | Sweep the canonical toolpath directly. Fast, no post. Leftover, gouge, collision, engagement. | Strategy crate tests. |
-| **L4 Simulator on posted G-code** | Post, decode with the independent interpreter, lower through kinematics, sweep in joint space. Same metrics, plus travel, rates, winding, G93 checks. | Integration tests. This is the authority. |
+| **L4 Simulator on posted G-code** | Post, decode with the independent interpreter (TCP semantics: tip linear in the workpiece frame, rotaries linear), sweep. Same metrics, plus travel, rotary rates, winding and limit checks. | Integration tests. This is the authority. |
 | **L5 Cross-checks** | L3 and L4 agree (post and lowering fidelity). New engine and camlib agree on 3-axis operations. Height-field and tri-dexel agree where both are valid. | Integration tests. |
 | **L6 Mutation tests** | Deliberately broken toolpaths must be rejected: cutter radius ignored, sign of A flipped, pivot shifted, one turn dropped, allowance negated, holder shortened, feed missing. | `chipwise-camcheck`. |
 | **L7 Metamorphic tests** | Rigidly move part and setup together and the result is unchanged. An indexed operation equals the 3-axis operation on the rotated part. Halving the tolerance does not increase the error. A 5-axis machine with a `Fixed` policy equals the 3-axis result. Thread count does not change bytes. | `chipwise-camcheck`. |
-| **L8 Controller and machine** | LinuxCNC's own interpreter accepts the file. Air cut and a measured coupon on the PM728. | Manual, by Gardner, outside CI. |
+| **L8 Controller and machine** | A real controller's interpreter accepts the file. Air cut and a measured coupon on whatever machine is available. | Manual, outside CI, not a gate for any milestone. |
 
 L6 matters most. A gate that has never failed proves nothing. Each coupon ships with at least two mutations that its gates must catch, and the test asserts the failure and that it is reported at the right operation and line.
 
@@ -723,7 +729,7 @@ Small parts with known answers, generated in code (no CAD files needed), each wi
 | Cone and a 45 degree ramp | waterline radii, scallop on slope, flats |
 | Filleted inside corner with radius below the tool radius | pencil, rest finishing |
 | Four-flat block on the rotary, with cross-holes and a vise model | indexed, reposition sweeps |
-| Cylinder with a helical groove and a wrapped pocket | wrapped operations, winding, G93 |
+| Cylinder with a helical groove and a wrapped pocket | wrapped operations, winding |
 | Eccentric lobe between journals | rotary finishing |
 | Developable walls (cylinder, cone, plane) and a twisted ruled wall | swarf |
 | Deep cavity with a tall boss beside it | collision avoidance by tilt |
@@ -733,9 +739,11 @@ Small parts with known answers, generated in code (no CAD files needed), each wi
 ### 7.5 Machines used in tests
 
 - `xyz`: plain 3-axis.
-- `pm728-xyza`: Gardner's machine profile from the simulator thread.
-- `virtual-xyzac-trt`: a table-table AC trunnion with LinuxCNC's `xyzac-trt-kins` geometry, invented offsets and generous limits. Used for all 5-axis oracle tests.
-- `virtual-xyzac-tight`: the same with a tilt limit of 30 degrees and slow rotaries, to exercise projection, limits, rewinds and rate caps.
+- `xyza-table`: one rotary about X carrying the part, continuous.
+- `xyzac-table-table`: a trunnion, generous limits. Also `xyzbc-head-table` and `xyzbc-head-head`, so every strategy is checked on all three families.
+- `xyzac-tight`: the trunnion with a tilt limit of 30 degrees, a limited C and slow rotaries, to exercise projection, limits, rewinds and rate caps.
+
+All are generic profiles with TCP. None models a particular product.
 
 ### 7.6 What this plan needs from the simulator thread
 
@@ -773,7 +781,7 @@ Each package is one Codex session's worth of work or a short chain of them, with
 | WP-01 | `chipwise-geom` | `crates/chipwise-geom` | WP-00 | L | Property tests for transforms, offsets, booleans, mesh queries against analytic shapes. BVH query timing on the mold mesh. |
 | WP-02 | `chipwise-toolpath` | `crates/chipwise-toolpath` | WP-00 | M | Round-trip serialization. Validator rejects each malformed fixture. Conversion from camlib events (for the differential tests). |
 | WP-03 | `chipwise-cutter` | `crates/chipwise-cutter` | WP-00 | M | Profile queries against closed forms for every named shape. Mapping from chipwise-tools definitions. |
-| WP-04 | Kinematics extension: admissible sets and projection, solution and winding selection, singularity flags, linearization, feed conversion, reposition expansion, `virtual-xyzac-trt` | `crates/chipwise-kinematics` (shared with the simulator thread: coordinate first) | simulator S1 on main, WP-02 | L | IK inverts FK on random poses for each machine. Linearization bound holds on dense resampling. The study's worked G93 examples reproduce. A forced 400 degree span winds, and a limited axis rewinds with a retract. |
+| WP-04 | Kinematics extension: configurable machine profile (any chain with up to two rotaries), admissible sets and projection, solution and winding selection, singularity flags, orientation-deviation subdivision, rotary rate caps, reposition expansion, the test profiles of section 7.5 | `crates/chipwise-kinematics` (shared with the simulator thread: coordinate first) | simulator S1 on main, WP-02 | L | FK and IK round-trip on random poses for each profile. Orientation deviation bound holds on dense resampling. A forced 400 degree span winds on a continuous axis, and a limited axis rewinds with a retract. The same toolpath lowers on all three 5-axis families. |
 | WP-05 | `chipwise-camcheck` harness: coupon generators, metric extraction, threshold helpers, mutation runner | `crates/chipwise-camcheck` | simulator S1 on main, WP-02 | M | Hand-written toolpaths for three coupons pass. Their mutations fail with the right location. |
 
 ### Wave 1: engines (parallel)
@@ -786,7 +794,7 @@ Each package is one Codex session's worth of work or a short chain of them, with
 | WP-13 | `chipwise-stockview` over the tri-dexel stock, plus the trivial implementation | `crates/chipwise-stockview` | simulator S1 on main, WP-01 | M | Sections and height fields of a partly machined coupon match analytic shapes within spacing. `commit` then `rest_regions` finds what a known toolpath left. |
 | WP-14 | Framework: charts, pattern and policy traits, the standard pipeline, T1 axis policies, admissible projection, axis smoothing | `crates/chipwise-camcore/src/{chart,pattern,axis,pipeline}*` | WP-02, WP-10, WP-12 | L | A toy strategy (lines on a plane, ball cutter) passes standard gates at three orientations. Policy precedence tests. Smoothing respects rate limits and never increases gouge. |
 | WP-15 | Framework: linker, leads, entries, ordering, clearance geometry | `crates/chipwise-camcore/src/link*` | WP-12, WP-13, WP-14 | L | Every emitted link passes the clearance query. Stay-down is chosen only through cleared stock. Lead fallbacks are exercised. |
-| WP-16 | Post and readback for joint-space programs: A words, G93, cycles with stationary rotary, arcs after lowering | `crates/chipwise-post`, coordination with `chipwise-gcode` | WP-04 | M | The study's two worked programs reproduce. Readback comparison passes on the coupons and fails on the mutations. Existing XYZ output is byte-identical. |
+| WP-16 | TCP post and readback: rotary words, TCP on and off, angle and vector output, cycles with stationary rotaries, arcs | `crates/chipwise-post`, coordination with `chipwise-gcode` | WP-04 | M | Readback comparison passes on the coupons and fails on the mutations. The posted tip path equals the canonical toolpath to rounding. Existing XYZ output is byte-identical. |
 | WP-17 | Feeds bridge: per-kind feeds from chipwise-feeds, rotary caps, hooks for engagement | `crates/chipwise-camcore/src/feeds*` | WP-13 | S | Feeds on the samples match today's values for the same engagement inputs. |
 
 ### Spikes (parallel with wave 1, one week each, each ends with a written recommendation)
@@ -805,10 +813,10 @@ The risk with building 2.5D first is that the interfaces get shaped by the easy 
 | Slice | What it forces the framework to get right |
 |---|---|
 | Lines on a plane with a ball cutter, at Z-up and at a tilted fixed axis | chart, contact at arbitrary orientation, linking |
-| The same lines at two A angles on the PM728 profile | shared stock, `Reposition`, lowering, A words |
-| A trace on the cylinder chart crossing the seam | chart metric, winding, linearization, G93 |
+| The same lines at two A angles on the `xyza-table` profile | shared stock, `Reposition`, lowering, rotary words |
+| A trace on the cylinder chart crossing the seam | chart metric, winding, TCP output |
 | Rings on the lobe coupon with the projected-normal axis policy (spike S3) | axis policy on the great circle, contact with a moving axis |
-| Multi-axis contour on the sphere coupon, virtual trunnion (WP-40, pulled forward) | free axis policy, smoothing, two-solution IK, pole handling |
+| Multi-axis contour on the sphere coupon, on all three 5-axis profiles (WP-40, pulled forward) | free axis policy, smoothing, two-solution IK, pole handling, machine independence |
 | One ruled-wall pass with the tool along the rulings (start of spike S4) | a pose source that bypasses pattern and contact |
 
 All six must pass the standard gates with no slice-specific code outside its own pattern or policy. Any interface change they force is made here, while only the toy strategies depend on it. Ported camlib 2D code enters only as patterns in chart space, so it cannot shape the stages below it. This gate is owned by WP-14 and WP-15 and adds roughly two to three weeks before wave 2.
@@ -824,12 +832,12 @@ Gardner chose 2D profiling and 3D adaptive clearing as the first strategies on t
 
 Both are built in their generalized form from the start, not as 3-axis strategies to be extended later:
 
-- **Profiling** is "follow a boundary on a chart with a tool-axis policy". The same strategy code must produce a planar contour at any fixed orientation, a wrapped contour on the cylinder chart, and a contour with the tool tilted by an axis policy on the virtual trunnion.
+- **Profiling** is "follow a boundary on a chart with a tool-axis policy". The same strategy code must produce a planar contour at any fixed orientation, a wrapped contour on the cylinder chart, and a contour with the tool tilted by an axis policy on the 5-axis test profiles.
 - **Adaptive clearing** is "constant-engagement clearing of a stock section on a chart, repeated over a family of levels". The same code must run on planar levels along any fixed axis and on radial levels of the cylinder chart (which brings rotary roughing into the first target). Levels offset from a floor surface with a tilted tool stay T2, but the level family is a trait so that case is an addition, not a rewrite.
 
-Their acceptance therefore includes one rotary coupon each on the PM728 profile, and for profiling one 5-axis coupon, in addition to the fixed-axis gates.
+Their acceptance therefore includes one rotary coupon each on the `xyza-table` profile, and for profiling one 5-axis coupon, in addition to the fixed-axis gates.
 
-Suggested sequencing: profiling first because its path is shorter and it shakes out linking and post, with S2 and the adaptive kernel running in parallel so adaptive 3D follows directly. Both must pass their section 6 gates at Z-up and at one tilted fixed axis, so the first indexed cuts on the PM728 need only WP-30 on top. Pocketing, facing, holes and chamfer (the rest of prismatic parity) move behind these two.
+Suggested sequencing: profiling first because its path is shorter and it shakes out linking and post, with S2 and the adaptive kernel running in parallel so adaptive 3D follows directly. Both must pass their section 6 gates at Z-up and at one tilted fixed axis, so the first indexed work needs only WP-30 on top. Pocketing, facing, holes and chamfer (the rest of prismatic parity) move behind these two.
 
 ### Wave 2: fixed-axis strategies (parallel)
 
@@ -855,7 +863,7 @@ Acceptance for each is its row in section 6 plus the standard gates, on its coup
 | WP-31 | Wrapped trace, pocket and contour on the cylinder chart | `.../wrapped*` | WP-14, WP-20 to WP-22 | M |
 | WP-32 | Rotary finishing: rings, helix, axial | `.../finish*` | S3, WP-10, WP-14, WP-15 | L |
 
-### Wave 4: five axis on the virtual machine (parallel)
+### Wave 4: five axis (parallel)
 
 | ID | Package | Owns | Depends on | Size |
 |---|---|---|---|---|
@@ -894,12 +902,12 @@ simulator S1 ────┴─ WP-13 ───────┘                 �
 | M1 Foundations | Waves 0 and 1, spikes | Nothing new in the app. The oracle harness runs and catches mutations. |
 | M2 First strategies | WP-21, WP-25 with the adaptive kernel, WP-50 for those kinds | Profile and adaptively rough the samples on the new engine, verified in the simulator, at any fixed orientation. |
 | M2b Prismatic parity | WP-20, WP-22 pocket, WP-23, WP-24 | Plan the bracket's remaining 2.5D operations on the new engine, with identical verified results. |
-| M3 Indexed on the PM728 | WP-30, WP-16, part of WP-52 | Cut the four-flat block: 2.5D operations and holes at any A angle in one setup, verified in joint space. |
+| M3 Indexed | WP-30, WP-16, part of WP-52 | Plan the four-flat block on a 4-axis profile and a 3+2 part on a 5-axis profile: any fixed-axis operation at any orientation in one setup, verified from the posted program. |
 | M4 3D parity | WP-25 to WP-28, WP-51 | All three samples on the new engine. camlib removed. |
-| M5 Continuous rotary | WP-31, WP-32, WP-53 | Wrapped engraving and pockets, rotary finishing of a lobe, on the PM728. |
-| M6 Five axis, simulated | Wave 4 | Swarf, tilted finishing and deburr verified on the virtual trunnion. Ready for a real machine profile when one exists. |
+| M5 Continuous rotary | WP-31, WP-32, WP-53 | Wrapped engraving and pockets, rotary roughing and finishing of a lobe, on any profile with a rotary. |
+| M6 Five axis | Wave 4 | Swarf, tilted finishing and deburr verified in the simulator on all three machine families. |
 
-M3 can be reached before M4. If the rotary matters more to Gardner than retiring camlib, waves 2 and 3 can be ordered that way without changing any package.
+M3 can be reached before M4. Waves 2 and 3 can be reordered without changing any package.
 
 ---
 
@@ -922,7 +930,7 @@ Section 7 says how a toolpath is proven correct. This section says how work reac
 | **A1 Package gates** | Does the toolpath meet its section 6 gates on coupons and samples, and do its mutations fail? | `chipwise-camcheck`, automatically | Every landing |
 | **A2 Main integration** | Does the whole repo still pass, and did any tracked metric regress? | `scripts/check.sh` plus the metrics baseline, run by the reviewing thread on the frozen candidate | Every landing |
 | **A3 Product acceptance** | Can someone who did not write it use it in the workbench to get a correct program? | Fresh persona agents on the samples and shop challenges, checked by `cam/acceptance/check_ngc.py` and the simulator | Every milestone |
-| **A4 Gardner's look, then the machine** | Does it look right and behave sensibly? Does it cut? | Gardner in the workbench. For rotary and anything new on the PM728: air cut, then a measured coupon. | Every strategy for the look. Every milestone for the machine. |
+| **A4 Gardner's look, then the machine** | Does it look right and behave sensibly? Does it cut? | Gardner in the workbench. A real machine cut is optional and not a gate. | Every strategy for the look. Every milestone for the machine. |
 
 A1 and A2 gate main. A3 and A4 gate flipping a default from camlib to the new engine, and gate a milestone being called done. A failed A3 or A4 never blocks main. It opens a fix package.
 
@@ -958,10 +966,10 @@ The Lab is how the generality gate's toy slices, the spikes and half-finished st
 
 The project's existing success criterion carries over: fresh persona agents, given only the workbench, get through the sample parts and a random shop challenge with only minor struggles.
 
-- **Per milestone.** M2: profile and adaptively rough the three samples with `next` selected, each with one random challenge, and the downloaded program passes `check_ngc.py` and the simulator with no new problems compared with camlib. M3 and M5: the rotary samples from the 4th-axis study (four-flat block, helical mark, lobe), which requires extending `check_ngc.py` for A words, G93 and winding, or replacing its geometry checks with the simulator CLI. M4: all three samples end to end on `next` only. M6: the swarf, tilted finishing and deburr coupons as jobs on the virtual machine.
+- **Per milestone.** M2: profile and adaptively rough the three samples with `next` selected, each with one random challenge, and the downloaded program passes `check_ngc.py` and the simulator with no new problems compared with camlib. M3 and M5: the rotary samples from the 4th-axis study (four-flat block, helical mark, lobe), which requires extending `check_ngc.py` for rotary words, TCP and winding, or replacing its geometry checks with the simulator CLI. M4: all three samples end to end on `next` only. M6: the swarf, tilted finishing and deburr coupons as jobs on the 5-axis test profiles.
 - **Trial rules.** Unchanged from earlier rounds: fresh agents, the real server, the real downloaded file, logs and a short report per trial kept in the project files, struggles classified as minor or blocking, and blocking ones turned into fix packages before the milestone closes.
 - **Visual regression.** Playwright captures the Lab view of each case at start, middle and end of playback. Images are compared against the last accepted set with a tolerance, so a toolpath that still passes its numbers but looks different is flagged for a human look.
-- **Machine acceptance.** Stays with Gardner and outside automation: LinuxCNC accepts the file, an air cut above the part, then a measured coupon. The plan asks for it at M3 (four-flat block) and M5 (helical mark, then the lobe). Results are recorded next to the metrics baseline as a dated note.
+- **Machine acceptance.** Not a gate, since the plan no longer targets a particular machine. When a TCP machine is available, the natural first cuts are the four-flat block, the helical mark and the lobe, and results would be recorded next to the metrics baseline as a dated note.
 
 ### 8A.6 Definition of done for a landing
 
@@ -1000,23 +1008,23 @@ WP-06 to WP-08 join wave 0 and wave 1 so that the generality gate's six slices a
 | Tool-axis smoothing reintroduces collisions or gouges | medium | Unsafe paths. | Contact and clearance are re-solved after smoothing, always. L3 gate on every test. |
 | Interface churn after wave 0 | medium | Parallel sessions conflict. | Freeze rule, toy strategy in WP-14 exercising every interface before wave 2 starts. |
 | Two threads editing `chipwise-kinematics` | high | Merge conflicts. | WP-04 starts only after the simulator thread's S1 is on main, and adds new modules. |
-| 5-axis code never meets a real machine | certain for now | Unknown unknowns in posting and real kinematics. | Stated as simulated only. Virtual machine follows LinuxCNC's own kinematics module so a LinuxCNC simulator run is possible later. |
+| No real machine in the loop | certain for now | Controller-specific behaviour (TCP smoothing, look-ahead, dialect quirks) is untested. | Verification is entirely in simulation and stated as such. Dialects are small and isolated. A real-controller dry run is the first thing to do when a machine is chosen. |
 | Patents on specific roughing or simulation methods | low to medium | Legal exposure if a patented method is copied. | Build from published academic methods and existing open-source implementations. I have not done a patent search, and this is not legal advice. |
 
 ### 9.2 Open technical questions (answered by spikes or early packages)
 
 - Scallop distance solver (S1) and adaptive kernel (S2).
 - Whether the planner's stock should run at the verifier's spacing or coarser with a safety margin (WP-13 measures).
-- Whether `Reposition` on the PM728 should prefer retracting in Z only or also moving in Y to shorten the retract for a tall vise (WP-30, with Gardner's vise dimensions).
-- Arc fitting of lowered rotary moves is not possible on LinuxCNC. Point density and the path-blending mode (`G64 P`) for G93 segments need a controller test (L8).
+- Default `Reposition` policy per machine family: how far to retract and whether to move linear axes aside before turning a table that carries a tall fixture (WP-30).
+- Point density and tolerance settings for simultaneous TCP moves differ by controller (smoothing modes, look-ahead). The post dialect carries them as options. Defaults need a real controller eventually.
 
 ### 9.3 Decisions for Gardner
 
 1. **Order after the foundations.** Decided by Gardner on 2026-11-30: the first two real strategies are 2D profiling (WP-21) and adaptive clearing in 3D (WP-25, with the adaptive kernel from WP-22 and spike S2), in either order. See "First strategies" in section 8. The generality gate still comes before them. The order of everything after is open.
 2. **Port or rewrite the 2D code.** Decided by Gardner on 2026-11-30: port camlib's planar offset, pocket, contour, hole and entry code onto the new types, with MIT attribution. No clean-room rewrite.
-3. **How far to take five axis without a machine.** Recommended: build wave 4 as planned, verified in simulation only, after M5. The alternative is to stop at contracts (the types allow 5-axis, nothing produces it) and save roughly 8 to 14 weeks until a tilting axis exists.
+3. **How far to take five axis without a machine.** Resolved by Gardner's direction on 2026-11-30 to forget the specific machine and assume a configurable profile with TCP: five axis is first-class and is built and verified in simulation on generic profiles.
 
-Hardware facts still open from the 4th-axis study, needed by WP-30: which way the part turns for positive A, how the centreline is located after remounting, the rotary's swing and rated torque, and the vise dimensions.
+No hardware facts are needed from Gardner any more.
 
 ---
 
