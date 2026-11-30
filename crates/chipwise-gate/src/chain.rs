@@ -64,9 +64,32 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, Failure> {
+    let (path, scene) = with_plan_env(operation.allowance, input, |env, linker| {
+        pipeline::plan(operation, env, linker)
+    })?;
+    let path = path.map_err(|e| {
+        let stage = match e.stage {
+            PlanStage::Linking => Stage::Link,
+            PlanStage::Validation => Stage::Validate,
+            _ => Stage::Plan,
+        };
+        failure(stage, e)
+    })?;
+    Ok(Planned { path, scene })
+}
+
+/// Borrow the standard planning environment for a strategy with its own pipeline.
+///
+/// The callback can carry typed planning errors and strategy diagnostics in its
+/// result. The outer result reports failures to configure the shared scene.
+pub fn with_plan_env<'scene, T>(
+    allowance: f64,
+    input: PlanInput<'_, 'scene>,
+    plan: impl FnOnce(&mut PlanEnv<'_>, &StandardLinker<'_>) -> T,
+) -> Result<(T, ClearanceScene<'scene>), Failure> {
     let mut scene = ClearanceScene::new();
     scene
-        .add_part("target", input.part, 0.0, operation.allowance)
+        .add_part("target", input.part, 0.0, allowance)
         .map_err(|e| failure(Stage::Configure, e))?;
     for fixture in input.fixtures {
         scene
@@ -94,15 +117,8 @@ pub fn plan_and_link<'scene>(
         progress: None,
     };
     let linker = StandardLinker::new(input.link_options, Some(input.stock));
-    let path = pipeline::plan(operation, &mut env, &linker).map_err(|e| {
-        let stage = match e.stage {
-            PlanStage::Linking => Stage::Link,
-            PlanStage::Validation => Stage::Validate,
-            _ => Stage::Plan,
-        };
-        failure(stage, e)
-    })?;
-    Ok(Planned { path, scene })
+    let result = plan(&mut env, &linker);
+    Ok((result, scene))
 }
 
 /// A canonical tool's geometry and orientation-error lever.

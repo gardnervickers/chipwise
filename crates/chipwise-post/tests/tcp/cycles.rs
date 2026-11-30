@@ -16,7 +16,18 @@ use super::{
 const DIALECTS: [&str; 2] = ["iso-tcp", "linuxcnc-tcp"];
 
 fn program(kind: CycleKind, angle: f64, retract: f64, depth: f64, peck: f64) -> Job {
-    let mut job = Job::new("xyzac-table-table", vec![]);
+    program_for_machine("xyzac-table-table", kind, angle, retract, depth, peck)
+}
+
+fn program_for_machine(
+    profile: &str,
+    kind: CycleKind,
+    angle: f64,
+    retract: f64,
+    depth: f64,
+    peck: f64,
+) -> Job {
+    let mut job = Job::new(profile, vec![]);
     let mut machine = job.machine.machine().clone();
     machine.rigid_tapping = true;
     job.machine = chipwise_kinematics::MachineModel::from_machine(&machine).unwrap();
@@ -30,7 +41,11 @@ fn program(kind: CycleKind, angle: f64, retract: f64, depth: f64, peck: f64) -> 
     job.setup.start_joints = Some([entry.x, entry.y, entry.z, angle, 0.0, 0.0]);
     let intent = HoleCycle {
         kind,
-        feed: Feed::PerMinute(120.0),
+        feed: if profile == "xyz" && kind == CycleKind::RigidTap {
+            Feed::PerRevolution(1.0)
+        } else {
+            Feed::PerMinute(120.0)
+        },
         dwell_s: matches!(kind, CycleKind::Dwell | CycleKind::BoreDwell).then_some(0.3123456),
         peck: matches!(kind, CycleKind::Peck | CycleKind::ChipBreak).then_some(peck),
         reentry: (kind == CycleKind::Peck).then_some(PECK_BACKOFF_MM),
@@ -79,7 +94,14 @@ fn check_decode(job: &Job, post: &Posted, canned: Option<&str>) {
         kin.as_ref(),
         &post.gauge_lengths,
     );
-    assert!(decoded.diagnostics.is_empty(), "{:?}", decoded.diagnostics);
+    if canned == Some("G33.1") {
+        assert_eq!(decoded.diagnostics.len(), 2);
+        assert!(decoded.diagnostics.iter().all(|d| {
+            d.severity == Severity::Warning && d.code == "tapping_reversal_overtravel"
+        }));
+    } else {
+        assert!(decoded.diagnostics.is_empty(), "{:?}", decoded.diagnostics);
+    }
     let cycle = job
         .lowered
         .items
@@ -95,21 +117,33 @@ fn check_decode(job: &Job, post: &Posted, canned: Option<&str>) {
         job.setup.work_from_part[4 * (i % 4) + i / 4]
     }));
     for (i, (step, reference)) in moving.iter().zip(&cycle.expanded).enumerate() {
-        assert_eq!(step.interpolation, Interpolation::Tcp);
+        assert_eq!(
+            step.interpolation == Interpolation::Tcp,
+            !job.machine.rotaries().is_empty()
+        );
         let last_leg = cycle
             .expanded
             .get(i + 1)
             .is_none_or(|m| m.source.index != reference.source.index);
-        let separate_tap_return = canned == Some("G84")
-            && last_leg
-            && cycle.holes[reference.source.index as usize].retract > 0.0;
+        let explicit_rapid = match canned {
+            Some("G84") => last_leg && cycle.holes[reference.source.index as usize].retract > 0.0,
+            Some("G33.1") => reference.feed == Feed::Rapid,
+            _ => false,
+        };
         assert_eq!(
             step.cycle.as_deref(),
-            if separate_tap_return { None } else { canned }
+            if explicit_rapid { None } else { canned }
         );
         assert_eq!(step.is_rapid(), reference.feed == Feed::Rapid);
-        if let Feed::PerMinute(feed) = reference.feed {
-            assert_eq!(step.feed_mm_min, Some(feed));
+        match reference.feed {
+            Feed::PerMinute(feed) => assert_eq!(step.feed_mm_min, Some(feed)),
+            Feed::PerRevolution(pitch) => {
+                assert_eq!(step.feed_mm_min, Some(pitch * step.spindle_rpm));
+                if canned == Some("G84") {
+                    assert_eq!(step.feed_per_rev, Some(pitch));
+                }
+            }
+            Feed::Rapid => {}
         }
         assert_eq!(step.start_rotary(), step.end_rotary());
         for (part, work) in [
@@ -256,6 +290,33 @@ fn negative_plane_and_peck_count_rounding_expand() {
             check_decode(&job, &post, None);
         }
     }
+}
+
+#[test]
+fn linuxcnc_vertical_rigid_tap_replays_both_synchronized_legs() {
+    let job = program_for_machine("xyz", CycleKind::RigidTap, 0.0, 1.0, 3.5, 1.25);
+    let options = Options::default();
+    let post = job.post("linuxcnc-tcp", &options);
+    assert_eq!(post.checks.cycles, 1);
+    assert_eq!(post.checks.expanded_cycles, 0);
+    assert_eq!(post.text.matches("G94 G33.1 Z").count(), 2);
+    assert_eq!(post.text.matches(" K1\nG80\n").count(), 2);
+    assert_eq!(
+        post.warnings
+            .iter()
+            .filter(|warning| warning.contains("reversal overtravel"))
+            .count(),
+        2
+    );
+    check_decode(&job, &post, Some("G33.1"));
+    let altered = post.text.replacen(" K1\nG80", " K0.9\nG80", 1);
+    let error = job.verify("linuxcnc-tcp", &options, &altered);
+    assert_eq!(error.kind, ErrorKind::Readback);
+    assert!(error.message.contains("feed mode, rate"), "{error}");
+
+    let iso = job.post("iso-tcp", &options);
+    assert_eq!(iso.text.matches("G95 F1").count(), 2);
+    check_decode(&job, &iso, Some("G84"));
 }
 
 #[test]

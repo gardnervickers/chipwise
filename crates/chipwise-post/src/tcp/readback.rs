@@ -11,7 +11,7 @@ use chipwise_kinematics::{Pose, add, cross, dot, norm, rotate, scale, sub};
 use super::{
     Checks, DecodedMove, Error, ErrorKind, Request, TcpMove, abc,
     curve::{Curve, arc_error_bound, plane_axes},
-    emit::{Piece, Plan, Rate, error},
+    emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, error},
     joints, xyz,
 };
 
@@ -340,6 +340,11 @@ fn check_piece(
         Rate::Rapid => true,
         Rate::Linear(feed) => {
             valid_feed(segment.feed_mm_min, feed, e) && segment.feed_per_rev.is_none()
+        }
+        Rate::PerRev { feed, .. } if piece.cycle_code == Some("G33.1") => {
+            let pitch = segment.feed_mm_min.map(|rate| rate / segment.spindle_rpm);
+            valid_feed(pitch, feed, SYNC_PITCH_FORMAT.quantum() * 0.5001)
+                && segment.feed_per_rev.is_none()
         }
         Rate::PerRev { feed, rpm } => {
             valid_feed(segment.feed_per_rev, feed, e)

@@ -23,6 +23,8 @@ use super::{
 };
 use crate::numbers::NumberFormat;
 
+pub(super) const SYNC_PITCH_FORMAT: NumberFormat = NumberFormat { decimals: 9 };
+
 #[derive(Clone, Copy)]
 pub(super) enum Rate {
     Rapid,

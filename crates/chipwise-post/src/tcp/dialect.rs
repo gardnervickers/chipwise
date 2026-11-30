@@ -91,6 +91,8 @@ pub struct Descriptor {
     pub tcp_cycle_planes: &'static [Plane],
     /// Canned-cycle support, including for XYZ programs.
     pub cycles: &'static [CycleKind],
+    /// Support for vertical G33.1 tapping with TCP inactive.
+    pub synchronized_z_tap: bool,
     /// Maximum printed bytes per physical line.
     pub max_line_bytes: usize,
     /// Blocks after the program comments and before the work offset.
@@ -120,6 +122,7 @@ const ISO: Descriptor = Descriptor {
     tcp_arc_planes: PLANES,
     tcp_cycle_planes: PLANES,
     cycles: CYCLES,
+    synchronized_z_tap: false,
     max_line_bytes: 240,
     start: &["G21 G90 G94 G17 G91.1 G40 G80 G61 G97"],
     end: &["M2"],
@@ -223,6 +226,7 @@ impl Dialect for LinuxCnc {
     fn descriptor(&self) -> Descriptor {
         Descriptor {
             cycles: &CYCLES[..6],
+            synchronized_z_tap: true,
             ..ISO
         }
     }
