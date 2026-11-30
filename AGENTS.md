@@ -6,6 +6,7 @@ Chipwise provides a native Rust feeds-and-speeds backend, Fusion CAM add-ins and
 
 - Use the project Nix flake/development shell for dependencies. Run the complete source suite with `nix develop -c scripts/check.sh`; individual Python checks use `nix develop -c python -m pytest -q`.
 - The designated reviewer runs the full suite once per frozen candidate. Workers use `nix develop -c scripts/check.sh --fast` and focused tests. See [CAM acceptance metrics](cam/acceptance/metrics/README.md).
+- Work lands on `main` through the [integration lane](docs/integration.md): push a side branch and report it ready; the integrator merges ready branches with `scripts/integrate.sh`.
 - The native calculator lives in `crates/chipwise-feeds/`. Python profile/catalog interfaces and compatible calculation APIs live in `mymill_feeds/`; Fusion adapters live in `fusion_addins/`. Keep calculation code free of Fusion APIs.
 - Python import names, public command aliases and Fusion add-in IDs remain stable for compatibility. Configured Fusion calculations must fail visibly if the selected native backend is missing or incompatible.
 - For gardnervickers repositories use `robo-git` for commits/network operations and `robo-gh` for GitHub APIs. If provisioning is unavailable, report `robo-github-setup` / `sync-robo-github-token`; do not use human credentials, read credential files or change managed authentication.
