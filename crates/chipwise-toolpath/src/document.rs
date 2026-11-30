@@ -86,6 +86,7 @@ impl ToolpathDocument {
     }
 
     /// Reads part-frame toolpaths and checks the format and schema version.
+    /// Call [`Self::validate`] for geometric and machining diagnostics.
     pub fn from_json_str(json: &str) -> Result<Self, DocumentError> {
         match serde_json::from_str::<Self>(json) {
             Ok(document) => {

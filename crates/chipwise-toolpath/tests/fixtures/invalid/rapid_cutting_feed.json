@@ -1,0 +1,6 @@
+{"format":"chipwise-toolpath","version":1,"toolpaths":[{"op":"op-1",
+    "tool":"tool-1",
+    "spans":[
+      {"constant_axis":{"axis":[0.0,0.0,1.0],"moves":[{"curve":{"line":{"from":[0.0,0.0,0.0],"to":[1.0,0.0,0.0]}},"kind":"cut","feed":"rapid","tag":{}}]}}
+    ],
+    "tolerance":{"used":{"tessellation":0.0,"contact":0.0,"orientation":0.0,"fitting":0.0,"post":0.0}}}]}

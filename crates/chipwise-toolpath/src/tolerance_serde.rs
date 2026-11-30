@@ -1,5 +1,5 @@
 // TODO(WP-01): delete these adapters when chipwise-geom owns named stage keys.
-use chipwise_geom::tolerance::{ToleranceStage, ToleranceUse};
+use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 #[derive(Serialize, Deserialize)]
@@ -22,6 +22,23 @@ impl<T> Stages<T> {
             post,
         }
     }
+
+    fn into_array(self) -> [T; 5] {
+        [
+            self.tessellation,
+            self.contact,
+            self.orientation,
+            self.fitting,
+            self.post,
+        ]
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Budget {
+    total: f64,
+    shares: Stages<f64>,
 }
 
 #[derive(Serialize)]
@@ -43,6 +60,28 @@ struct PartialStages {
     orientation: f64,
     fitting: f64,
     post: f64,
+}
+
+pub(crate) mod budget_serde {
+    use super::*;
+
+    pub(crate) fn serialize<S: Serializer>(
+        budget: &ToleranceBudget,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Budget {
+            total: budget.total(),
+            shares: Stages::from_array(ToleranceStage::ALL.map(|stage| budget.share(stage))),
+        }
+        .serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ToleranceBudget, D::Error> {
+        let Budget { total, shares } = Budget::deserialize(deserializer)?;
+        ToleranceBudget::new(total, shares.into_array()).map_err(de::Error::custom)
+    }
 }
 
 pub(crate) mod usage_serde {
