@@ -275,7 +275,7 @@ async fn bracket() -> (Job, Value) {
 }
 
 #[tokio::test]
-async fn finishing_options_and_selected_faces_survive_without_strategies() {
+async fn finishing_options_survive_when_selected_faces_cannot_be_planned() {
     let catalog = get("/api/operation-kinds").await;
     let parallel = catalog
         .as_array()
@@ -327,7 +327,13 @@ async fn finishing_options_and_selected_faces_survive_without_strategies() {
     assert!(uuid::Uuid::parse_str(finish_id).is_ok());
     let planned = job.plan(rev(&added)).await;
     let finish = op_by_id(&planned, finish_id);
-    assert_eq!(finish["status"], "unavailable", "{finish}");
+    assert_eq!(finish["status"], "refused", "{finish}");
+    assert!(
+        finish["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("whole setup surface")),
+        "{finish}"
+    );
     assert_eq!(finish["toolId"], "em6");
     assert_eq!(finish["params"]["floorZ"]["value"], -1.07);
     assert_eq!(finish["params"]["floorZ"]["source"], "override");

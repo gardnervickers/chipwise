@@ -107,7 +107,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
     let app = super::super::router(None).unwrap();
     assert_eq!(
         call(&app, "GET", "/api/next/kinds", Value::Null, StatusCode::OK).await,
-        json!(["facing"])
+        json!(["facing", "parallel_finish", "waterline_finish"])
     );
     let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
     let operation = snapshot["setups"][0]["ops"]

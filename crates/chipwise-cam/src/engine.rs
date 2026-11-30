@@ -13,6 +13,7 @@ use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
 pub mod environment;
 mod facing;
+mod next_surface;
 
 use environment::{
     ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
@@ -119,6 +120,14 @@ impl NextRegistry {
                 (
                     "facing".into(),
                     Box::new(facing::Planner) as Box<dyn NextPlanner>,
+                ),
+                (
+                    "parallel_finish".into(),
+                    Box::new(next_surface::FinishingPlanner) as Box<dyn NextPlanner>,
+                ),
+                (
+                    "waterline_finish".into(),
+                    Box::new(next_surface::FinishingPlanner) as Box<dyn NextPlanner>,
                 ),
             ]),
         })
