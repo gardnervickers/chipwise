@@ -9,5 +9,28 @@
     "exact": {},
     "growth": {"factor": 2}
   },
-  "case_overrides": {}
+  "case_overrides": {
+    "coupon/sphere-cap/ball6": {
+      "/metrics/faces/plate-edge/leftover_volume_mm3": {
+        "tier": "full",
+        "absolute": 0.000512,
+        "reason": "One fine-pitch cell moves between plate-edge and side across macOS arm64 and Linux x86_64."
+      },
+      "/metrics/faces/side/leftover_volume_mm3": {
+        "tier": "full",
+        "absolute": 0.000512,
+        "reason": "One fine-pitch cell moves between plate-edge and side across macOS arm64 and Linux x86_64."
+      },
+      "/metrics/faces/side/leftover_location/point_mm/0": {
+        "tier": "full",
+        "absolute": 16.40002,
+        "reason": "The equal-height cylindrical side witness moves to the antipodal XY position across platforms."
+      },
+      "/metrics/faces/side/leftover_location/point_mm/1": {
+        "tier": "full",
+        "absolute": 17.52002,
+        "reason": "The equal-height cylindrical side witness moves to the antipodal XY position across platforms."
+      }
+    }
+  }
 }

@@ -343,6 +343,10 @@ def report(out, tier, changes):
 def diff(tier, selected, out, registry, update, reference_path):
     old, new, passed = load_reports(registry, tier, out, selected)
     bands = read_json(METRICS / "bands.json")
+    bands["case_overrides"] = {
+        case_id: {path: rule for path, rule in rules.items() if rule.get("tier", tier) == tier}
+        for case_id, rules in bands["case_overrides"].items()
+    }
     changes = []
     for case_id in sorted(old.keys() | new.keys()):
         if case_id not in old or case_id not in new:

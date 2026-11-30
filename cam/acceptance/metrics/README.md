@@ -41,6 +41,11 @@ decisions are exact. The performance counters `point_count`,
 to at least twice the baseline. A new nonzero counter from zero also fails.
 Update [bands.json](bands.json) with a case ID and a JSON pointer to override a
 single field. Include the reason and keep the default for other fields.
+Set `tier` on an override that applies to just one tier. For the sphere-cap full
+coupon, the Mac and Linux classified one fine-pitch cell on opposite sides of
+the plate-edge and side boundary. They also chose diametrically opposite XY
+witnesses for the same maximum on the cylindrical side. The overrides cover
+the two scoped volumes and the two diagnostic coordinates.
 
 Wall-clock time and peak process RSS are in the untracked `timings.json`
 sidecar. Scheduling, system load and memory pressure vary across machines.
