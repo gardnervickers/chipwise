@@ -647,6 +647,7 @@ impl<'a> Raster<'a> {
 
     /// Peak sampled forward-arc engagement along the proposed chord in
     /// radians, before entering its sweep into the stock state.
+    #[cfg(test)]
     pub(super) fn engagement(&self, from: Point2, to: Point2) -> Option<f64> {
         self.engagement_with_early_exit(from, to, f64::INFINITY)
     }

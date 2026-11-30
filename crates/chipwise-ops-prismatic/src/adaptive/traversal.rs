@@ -10,6 +10,7 @@ use chipwise_geom::{
     tolerance::ToleranceStage,
 };
 use chipwise_toolpath::{Feed, MoveKind, PoseSample};
+use std::collections::HashSet;
 
 use crate::facing::CutDirection;
 
@@ -108,6 +109,7 @@ pub(super) fn clear_level(
             cut_count: 0,
             depth: level.depth,
             shortcut: shortcut_frame.map(|frame| (frame, ClearedPlane::new(radius))),
+            used_shortcuts: false,
         };
         let mut helical_chart = None;
         let first_air = starts.next();
@@ -274,6 +276,14 @@ pub(super) fn clear_level(
         if branch.cut_count == 0 && stock.residue_area() == component_before {
             continue;
         }
+        if analytic_entry && !branch.used_shortcuts {
+            branch.points = compact_straights(
+                branch.points,
+                &stock,
+                ctx.tolerance.share(ToleranceStage::Fitting),
+                if open { 2.0 * radius } else { radius },
+            );
+        }
         level_moves += branch.points.len() + helix_moves;
         if let Some(path) = helical_chart {
             let id = u32::try_from(passes.len()).map_err(|err| geometry(err.to_string()))?;
@@ -335,6 +345,7 @@ pub(super) fn clear_level(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 struct ChartMove {
     at: Point2,
     depth: f64,
@@ -347,6 +358,7 @@ struct ComponentPass {
     cut_count: usize,
     depth: f64,
     shortcut: Option<(Rigid<Chart, Part>, ClearedPlane)>,
+    used_shortcuts: bool,
 }
 
 impl ComponentPass {
@@ -420,7 +432,12 @@ impl ComponentPass {
     fn commit_chord(&mut self, stock: &mut Raster<'_>, to: Point2) -> usize {
         let from = self.trail.point();
         if let Some((frame, swept)) = &mut self.shortcut {
-            let project = |at: Point2| frame.apply_point(PointIn::new(at.extend(self.depth))).into_inner().truncate();
+            let project = |at: Point2| {
+                frame
+                    .apply_point(PointIn::new(at.extend(self.depth)))
+                    .into_inner()
+                    .truncate()
+            };
             swept.cut(project(from), project(to));
         }
         stock.stamp(from, to)
@@ -434,10 +451,16 @@ impl ComponentPass {
             && let Some((frame, swept)) = &self.shortcut
             && stock.legal(from, to)
         {
-            let project = |at: Point2| frame.apply_point(PointIn::new(at.extend(self.depth))).into_inner().truncate();
+            let project = |at: Point2| {
+                frame
+                    .apply_point(PointIn::new(at.extend(self.depth)))
+                    .into_inner()
+                    .truncate()
+            };
             if swept.contains(project(from), project(to)) {
                 self.append(to, self.depth, MoveKind::Link);
                 self.trail.current = target;
+                self.used_shortcuts = true;
                 return;
             }
         }
@@ -692,6 +715,20 @@ impl ComponentPass {
         span: usize,
         radius: f64,
     ) {
+        self.trace_wall_with(stock, vertices, source, seam, span, |a, b, c| {
+            turn_fits(a, b, c, radius)
+        });
+    }
+
+    fn trace_wall_with(
+        &mut self,
+        stock: &mut Raster<'_>,
+        vertices: &[Point2],
+        source: usize,
+        seam: usize,
+        span: usize,
+        join_allowed: impl Fn(Point2, Point2, Point2) -> bool,
+    ) {
         if source != self.trail.current {
             self.follow_track(stock, source);
         }
@@ -700,12 +737,7 @@ impl ComponentPass {
             if i > 0 {
                 let current = self.trail.current;
                 let previous = self.trail.nodes[current].parent;
-                if !turn_fits(
-                    self.trail.nodes[previous].at,
-                    self.trail.point(),
-                    to,
-                    radius,
-                ) {
+                if !join_allowed(self.trail.nodes[previous].at, self.trail.point(), to) {
                     // Stop at the corner. The previously cut chord supplies
                     // an exact fed withdrawal and approach for the next wall.
                     self.follow_track(stock, previous);
@@ -715,6 +747,76 @@ impl ComponentPass {
             self.cut(stock, to);
         }
     }
+}
+
+fn compact_straights(
+    points: Vec<ChartMove>,
+    stock: &Raster<'_>,
+    tolerance: f64,
+    turn_diameter: f64,
+) -> Vec<ChartMove> {
+    if points.len() < 3 || tolerance <= 0.0 {
+        return points;
+    }
+    let key = |point: Point2| {
+        point
+            .to_array()
+            .map(|x| if x == 0.0 { 0 } else { x.to_bits() })
+    };
+    // The linker must still find each historical cutting chord that a fed
+    // retrace references. Keep both stations of every such link.
+    let linked: HashSet<_> = points
+        .windows(2)
+        .filter(|pair| pair[1].kind == MoveKind::Link)
+        .flat_map(|pair| [key(pair[0].at), key(pair[1].at)])
+        .collect();
+    let mut compact = Vec::with_capacity(points.len());
+    compact.push(points[0]);
+    let mut start = 0;
+    while start + 1 < points.len() {
+        let origin = points[start];
+        let first = points[start + 1];
+        let delta = first.at - origin.at;
+        let axis = delta.normalize_or_zero();
+        let mut end = start + 1;
+        if first.kind == MoveKind::Cut && axis != Point2::ZERO {
+            // Preserve the ordered sweep and its engagement. Only discard
+            // stations on the same directed line to floating-point precision.
+            // An offset chord within the fitting budget could change the
+            // stock seen by an arbitrary suffix, so it remains subdivided.
+            for next in end + 1..points.len().min(start + 65) {
+                let at = points[next];
+                let previous = points[next - 1];
+                if at.kind != MoveKind::Cut
+                    || at.depth != origin.depth
+                    || first.depth != origin.depth
+                    || linked.contains(&key(previous.at))
+                    || (at.at - previous.at).dot(axis) <= 0.0
+                {
+                    break;
+                }
+                let roundoff =
+                    32.0 * f64::EPSILON * origin.at.abs().max(at.at.abs()).max_element().max(1.0);
+                if (at.at - origin.at).perp_dot(axis).abs() > tolerance.min(roundoff) {
+                    break;
+                }
+                end = next;
+            }
+        }
+        if end > start + 1 && !stock.legal(origin.at, points[end].at) {
+            end = start + 1;
+        }
+        compact.push(points[end]);
+        start = end;
+    }
+    if compact.windows(3).any(|pair| {
+        pair[1].kind == MoveKind::Cut
+            && pair[2].kind == MoveKind::Cut
+            && !turn_fits(pair[0].at, pair[1].at, pair[2].at, turn_diameter)
+    }) {
+        return points;
+    }
+    compact
 }
 
 fn wall_paths(

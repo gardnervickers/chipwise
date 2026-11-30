@@ -51,6 +51,8 @@ fn recovery_without_load_steering_fails_the_independent_engagement_gate() {
             trail: Trail::default(),
             cut_count: 0,
             depth,
+            shortcut: None,
+            used_shortcuts: false,
         };
         // A previous entry cleared one tool footprint in the narrow corridor.
         raster.stamp(Point2::ZERO, Point2::ZERO);
@@ -135,5 +137,88 @@ fn recovery_without_load_steering_fails_the_independent_engagement_gate() {
             None
         )
         .pass
+    );
+}
+
+#[test]
+fn skipping_wall_join_handling_fails_the_cut_radius_gate() {
+    let region = Region2::rectangle(Point2::splat(-4.0), Point2::splat(4.0)).unwrap();
+    let radius = 1.5;
+    let wall = [Point2::ZERO, Point2::new(0.0, 0.25), Point2::new(2.0, 0.25)];
+    let plan = |bypass| {
+        let mut stock = Raster::new(&region, &region, radius, 0.30, PI / 4.0, true, 0.05).unwrap();
+        let mut branch = ComponentPass {
+            points: Vec::new(),
+            trail: Trail::default(),
+            cut_count: 0,
+            depth: 0.5,
+            shortcut: None,
+            used_shortcuts: false,
+        };
+        branch.start(Point2::new(-0.25, 0.0), MoveKind::Cut);
+        if bypass {
+            branch.trace_wall_with(&mut stock, &wall, 0, 0, 1, |_, _, _| true);
+        } else {
+            branch.trace_wall(&mut stock, &wall, 0, 0, 1, radius);
+        }
+        branch.points
+    };
+    let minimum = |moves: &[ChartMove]| {
+        moves
+            .windows(3)
+            .filter(|pair| pair[1].kind == MoveKind::Cut && pair[2].kind == MoveKind::Cut)
+            .filter_map(|pair| {
+                let [a, b, c] = [pair[0].at, pair[1].at, pair[2].at];
+                let area = 0.5 * (b - a).perp_dot(c - a).abs();
+                (area > 0.0).then(|| a.distance(b) * b.distance(c) * c.distance(a) / (4.0 * area))
+            })
+            .reduce(f64::min)
+    };
+    let normal = plan(false);
+    assert!(normal.iter().any(|point| point.kind == MoveKind::Link));
+    assert!(minimum(&normal).is_none_or(|minimum| minimum >= radius / 2.0));
+    let faulty = plan(true);
+    assert_eq!(faulty.len(), 3);
+    let measured = minimum(&faulty).unwrap();
+    assert!((measured - 0.25 / 2.0_f64.sqrt()).abs() < 1e-12);
+    assert!(
+        !Gate::at_most(
+            "minimum-cut-radius",
+            "radius_deficit_mm",
+            Some(radius / 2.0 - measured),
+            0.0,
+            None
+        )
+        .pass
+    );
+}
+
+#[test]
+fn compaction_keeps_the_link_stations_and_the_cut_sweep() {
+    let region = Region2::rectangle(Point2::splat(-4.0), Point2::splat(6.0)).unwrap();
+    let stock = Raster::new(&region, &region, 1.5, 0.30, PI / 4.0, true, 0.05).unwrap();
+    let points = |bend| {
+        [(0.0, 0.0), (1.0, bend), (2.0, 0.0), (3.0, 0.0), (2.0, 0.0)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (x, y))| ChartMove {
+                at: Point2::new(x, y),
+                depth: 0.0,
+                kind: if i == 4 {
+                    MoveKind::Link
+                } else {
+                    MoveKind::Cut
+                },
+            })
+            .collect()
+    };
+    let compact = compact_straights(points(0.0), &stock, 0.005, 1.5);
+    assert_eq!(
+        compact.iter().map(|point| point.at.x).collect::<Vec<_>>(),
+        [0.0, 2.0, 3.0, 2.0]
+    );
+    assert_eq!(
+        compact_straights(points(0.001), &stock, 0.005, 1.5).len(),
+        5
     );
 }
