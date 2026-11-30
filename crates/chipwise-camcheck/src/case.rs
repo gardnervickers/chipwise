@@ -16,7 +16,7 @@ use chipwise_tools::{Holder, HolderSegment};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, cusp::CuspSpec, gate::Expected, mutation::Mutation};
+use crate::{Error, benchmark::Limits, cusp::CuspSpec, gate::Expected, mutation::Mutation};
 
 /// Mesh, setup, reference motion and gates for one reproducible run.
 #[derive(Clone)]
@@ -41,6 +41,9 @@ pub struct Case {
     pub operations: Vec<Operation>,
     /// Nominal deviation tolerance in mm before grid error.
     pub tolerance_mm: f64,
+    /// Case-specific Full replay pitch in mm. Defaults to the standard Full
+    /// pitch. An explicit `RunOptions::spacing_mm` takes precedence.
+    pub full_replay_spacing_mm: Option<f64>,
     /// Optional override for canonical L1 stage shares. Defaults to the
     /// standard proportions scaled to the case tolerance.
     pub validation_budget: Option<ToleranceBudget>,
@@ -48,6 +51,8 @@ pub struct Case {
     pub expectations: Vec<Expected>,
     /// Optional inter-pass crest measurements.
     pub cusp: Vec<CuspSpec>,
+    /// Optional tighter deviation, assembly-clearance and posted-motion gates.
+    pub benchmark: Option<Limits>,
     /// Breaks and expected findings.
     pub mutations: Vec<Mutation>,
     /// Additional setups checked by the full tier.
@@ -281,9 +286,11 @@ impl Case {
             tools: Vec::new(),
             operations: Vec::new(),
             tolerance_mm: 0.05,
+            full_replay_spacing_mm: None,
             validation_budget: None,
             expectations: Vec::new(),
             cusp: Vec::new(),
+            benchmark: None,
             mutations: Vec::new(),
             transforms: Vec::new(),
         }
@@ -380,6 +387,15 @@ impl Case {
         }
         if !self.tolerance_mm.is_finite() || self.tolerance_mm <= 0.0 {
             return Err(invalid("tolerance must be finite and positive"));
+        }
+        if self
+            .full_replay_spacing_mm
+            .is_some_and(|spacing| !spacing.is_finite() || spacing <= 0.0)
+        {
+            return Err(invalid("Full replay spacing must be finite and positive"));
+        }
+        if self.benchmark.is_some_and(|limits| !limits.valid()) {
+            return Err(invalid("benchmark limits must be finite and nonnegative"));
         }
         if !stock_volume(self.stock).is_finite() || stock_volume(self.stock) <= 0.0 {
             return Err(invalid("stock volume must be finite and positive"));

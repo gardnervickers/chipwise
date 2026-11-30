@@ -4,15 +4,17 @@
 
 use chipwise_gcode::contract::Severity;
 use chipwise_geom::{Point3, PointIn, Unit3, VecIn};
-use chipwise_kinematics::{IDENTITY, Joint, Pose, Setup, cross, dot, norm, sub};
+use chipwise_kinematics::{IDENTITY, Joint, LoweredItem, Pose, Setup, cross, dot, norm, sub};
 use chipwise_sim::{
     lowered::joint_moves,
     motion::{JointMove, OperationLines, decode_with_tools},
     stock::PoseMove,
 };
+use chipwise_toolpath::{MoveKind, RepositionReason};
 
 use crate::{
     Case, Error,
+    benchmark::{CutBlock, MotionProbe},
     gate::{DEFAULT_SPACING_FACTOR, Gate, Location, Threshold},
     metrics::{self, Metrics},
     posted::{DecodedProgram, PostedCase, PostedReplay},
@@ -81,6 +83,20 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         ..Motion::default()
     };
     let mut physical_lines = Vec::new();
+    let mut motion_probe = MotionProbe::default();
+    motion_probe.result.rewind_count = posted
+        .lowered
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(item, LoweredItem::Reposition(reposition) if reposition.reason == RepositionReason::Rewind)
+        })
+        .count();
+    let rotary_slots: Vec<_> = work
+        .joints()
+        .iter()
+        .filter_map(|joint| joint.name.is_rotary().then_some(joint.name.index()))
+        .collect();
     let mut tip_max: (f64, Option<Location>) = (0.0, None);
     let mut axis_max: (f64, Option<Location>) = (0.0, None);
     let mut axis_rad_max: (f64, Option<Location>) = (0.0, None);
@@ -176,6 +192,33 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 motion.rotary_rate_max = motion.rotary_rate_max.max(peak);
             }
         }
+        let (_, _, first) = samples[0];
+        let (_, _, last) = samples[samples.len() - 1];
+        if canonical.semantic == MoveKind::Cut {
+            let source = make_origin(first, last);
+            let mut travel = [0.0; 3];
+            for &i in &rotary_slots {
+                travel[i - 3] = actual.to[i] - actual.from[i];
+            }
+            motion_probe.observe_cut(CutBlock {
+                location: Location::from_origin(&source, source.to.tip),
+                t0: actual.t0,
+                t1: actual.t1,
+                axes: [source.from.axis, source.to.axis],
+                travel,
+            });
+        } else {
+            motion_probe.end_cut();
+            if canonical.flags.rewind
+                && actual.has_rotary_motion()
+                && motion_probe.result.rewind_location.is_none()
+            {
+                motion_probe.result.rewind_location = Some(Location::from_origin(
+                    &make_origin(first, last),
+                    last.tip.into(),
+                ));
+            }
+        }
         for pair in samples.windows(2) {
             let [(_, t0, from), (_, t1, to)] = [pair[0], pair[1]];
             motion.moves.push(PoseMove {
@@ -192,6 +235,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             physical_lines.push(actual.line);
         }
     }
+    motion.posted_motion = Some(motion_probe.result);
     let fidelity_limit = post.checks.rounding_mm + post.checks.linearization_mm + 1e-8;
     let min_lever = posted
         .levers

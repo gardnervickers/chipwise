@@ -399,19 +399,6 @@ struct Ray {
 }
 
 impl Ray {
-    fn new(range: Option<Range>) -> Self {
-        Self {
-            intervals: range
-                .into_iter()
-                .map(|range| Interval {
-                    range,
-                    source: UNCUT,
-                })
-                .collect(),
-            material: range,
-        }
-    }
-
     fn at(&self, coordinate: f64) -> Option<u32> {
         self.interval_at(coordinate).map(|interval| interval.source)
     }
@@ -434,69 +421,116 @@ impl Ray {
             .take_while(|interval| interval.range.low < range.high)
             .any(|interval| interval.source == UNCUT)
     }
+}
+
+/// Temporary sweep state. Only live material participates in clipping.
+/// Archived intervals keep their first-removal source through finalization.
+struct RaySweep {
+    live: Vec<Range>,
+    removed: Vec<Interval>,
+    material: Option<Range>,
+}
+
+impl RaySweep {
+    fn new(material: Option<Range>) -> Self {
+        Self {
+            live: material.into_iter().collect(),
+            removed: Vec::new(),
+            material,
+        }
+    }
+
+    fn from_ray(ray: Ray) -> Self {
+        let mut live = Vec::new();
+        let mut removed = ray.intervals;
+        removed.retain(|interval| {
+            if interval.source == UNCUT {
+                live.push(interval.range);
+                false
+            } else {
+                true
+            }
+        });
+        Self {
+            live,
+            removed,
+            material: ray.material,
+        }
+    }
+
+    fn has_material(&self, range: Range) -> bool {
+        let first = self.live.partition_point(|live| live.high <= range.low);
+        self.live
+            .get(first)
+            .is_some_and(|live| live.low < range.high)
+    }
 
     fn remove(&mut self, range: Range, source: u32) {
-        let mut i = self
-            .intervals
-            .partition_point(|interval| interval.range.high <= range.low);
+        let mut i = self.live.partition_point(|live| live.high <= range.low);
         let mut changed = false;
-        while let Some(&interval) = self.intervals.get(i) {
-            if interval.range.low >= range.high {
+        while let Some(&live) = self.live.get(i) {
+            if live.low >= range.high {
                 break;
             }
-            if interval.source == UNCUT
-                && let Some(mut removed) = interval.range.intersect(range)
-            {
-                if removed.low - interval.range.low < 1e-9 {
-                    removed.low = interval.range.low;
-                }
-                if interval.range.high - removed.high < 1e-9 {
-                    removed.high = interval.range.high;
-                }
-                changed = true;
-                self.intervals[i] = Interval {
-                    range: removed,
-                    source,
-                };
-                if removed.low > interval.range.low + 1e-9 {
-                    self.intervals.insert(
-                        i,
-                        Interval {
-                            range: Range::new(interval.range.low, removed.low),
-                            source: UNCUT,
-                        },
-                    );
-                    i += 1;
-                }
-                if removed.high < interval.range.high - 1e-9 {
-                    self.intervals.insert(
-                        i + 1,
-                        Interval {
-                            range: Range::new(removed.high, interval.range.high),
-                            source: UNCUT,
-                        },
-                    );
+            let Some(mut removed) = live.intersect(range) else {
+                i += 1;
+                continue;
+            };
+            if removed.low - live.low < 1e-9 {
+                removed.low = live.low;
+            }
+            if live.high - removed.high < 1e-9 {
+                removed.high = live.high;
+            }
+            changed = true;
+            self.removed.push(Interval {
+                range: removed,
+                source,
+            });
+            if removed.low > live.low + 1e-9 {
+                self.live[i].high = removed.low;
+                i += 1;
+                if removed.high < live.high - 1e-9 {
+                    self.live.insert(i, Range::new(removed.high, live.high));
                     break;
                 }
+            } else if removed.high < live.high - 1e-9 {
+                self.live[i].low = removed.high;
+                break;
+            } else {
+                self.live.remove(i);
             }
-            i += 1;
         }
+        // Use the raw cut range for cache refresh. Snapping may leave a
+        // conservative cached edge that later sweeps still clip against.
         if changed
             && self
                 .material
                 .is_some_and(|material| range.low <= material.low || range.high >= material.high)
         {
-            let low = self
-                .intervals
-                .iter()
-                .find(|interval| interval.source == UNCUT);
-            let high = self
-                .intervals
-                .iter()
-                .rfind(|interval| interval.source == UNCUT);
-            self.material = low
-                .zip(high)
-                .map(|(a, b)| Range::new(a.range.low, b.range.high));
+            self.material = self
+                .live
+                .first()
+                .zip(self.live.last())
+                .map(|(a, b)| Range::new(a.low, b.high));
+        }
+    }
+
+    fn finish(mut self) -> Ray {
+        self.removed
+            .extend(self.live.into_iter().map(|range| Interval {
+                range,
+                source: UNCUT,
+            }));
+        self.removed.sort_by(|a, b| {
+            // Signed zeros compare as equal coordinates. The upper endpoint
+            // orders any zero-length transferred slots before a longer slot.
+            let compare = |a: f64, b: f64| (a + 0.0).total_cmp(&(b + 0.0));
+            compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
+        });
+        Ray {
+            intervals: self.removed,
+            material: self.material,
         }
     }
 }
@@ -920,16 +954,23 @@ fn sweep_grid(
         let [a0, b0] = tile.begin;
         let [a1, b1] = tile.end;
         let width = a1 - a0;
+        let mut rays = Vec::with_capacity(width * (b1 - b0));
         for b in b0..b1 {
             for a in a0..a1 {
                 let point = ray_point(grid, axis, a, b);
                 let ray = match initial {
-                    InitialStock::Box => Ray::new(Some(limits)),
-                    InitialStock::Cylinder(cylinder) => Ray::new(cylinder.ray(point, axis, limits)),
-                    InitialStock::Transferred(transfer) => transfer.ray(axis, point),
-                    InitialStock::Continued(rays) => rays[a + b * grid.dims[u]].clone(),
+                    InitialStock::Box => RaySweep::new(Some(limits)),
+                    InitialStock::Cylinder(cylinder) => {
+                        RaySweep::new(cylinder.ray(point, axis, limits))
+                    }
+                    InitialStock::Transferred(transfer) => {
+                        RaySweep::from_ray(transfer.ray(axis, point))
+                    }
+                    InitialStock::Continued(rays) => {
+                        RaySweep::from_ray(rays[a + b * grid.dims[u]].clone())
+                    }
                 };
-                tile.rays.push(ray);
+                rays.push(ray);
             }
         }
         for (i, &source) in tile.sweeps.iter().enumerate() {
@@ -941,7 +982,7 @@ fn sweep_grid(
             let max = grid.coord_index(swept.max);
             for b in b0.max(min[v])..b1.min(max[v] + 1) {
                 for a in a0.max(min[u])..a1.min(max[u] + 1) {
-                    let ray = &mut tile.rays[(a - a0) + (b - b0) * width];
+                    let ray = &mut rays[(a - a0) + (b - b0) * width];
                     let Some(limits) = ray.material.and_then(|range| {
                         range.intersect(Range::new(swept.min[axis], swept.max[axis]))
                     }) else {
@@ -960,6 +1001,8 @@ fn sweep_grid(
                 }
             }
         }
+        check_canceled(canceled)?;
+        tile.rays = rays.into_iter().map(RaySweep::finish).collect();
         Ok::<(), String>(())
     })?;
     let mut rays = vec![Ray::default(); grid.dims[u] * grid.dims[v]];
@@ -1587,6 +1630,54 @@ mod tests {
     use crate::{motion::decode, tool::ToolKind};
     use chipwise_gcode::contract::MachineConfig;
     use chipwise_kinematics::{IDENTITY, Xyz};
+
+    #[test]
+    fn segmented_ray_keeps_first_removal_sources_and_left_boundary_ownership() {
+        let mut first = RaySweep::new(Some(Range::new(-2.0, 2.0)));
+        first.remove(Range::new(-0.5, 0.5), 7);
+        let mut continued = RaySweep::from_ray(first.finish());
+        continued.remove(Range::new(-1.0, 1.0), 11);
+        let ray = continued.finish();
+        let intervals: Vec<_> = ray
+            .intervals
+            .iter()
+            .map(|interval| (interval.range.low, interval.range.high, interval.source))
+            .collect();
+        assert_eq!(
+            intervals,
+            [
+                (-2.0, -1.0, UNCUT),
+                (-1.0, -0.5, 11),
+                (-0.5, 0.5, 7),
+                (0.5, 1.0, 11),
+                (1.0, 2.0, UNCUT),
+            ]
+        );
+        assert_eq!(ray.at(-0.5), Some(11));
+        assert_eq!(ray.at(0.5), Some(7));
+        assert_eq!(ray.at(0.5_f64.next_up()), Some(11));
+        assert_eq!(ray.at(2.0_f64.next_up()), None);
+    }
+
+    #[test]
+    fn snapped_ray_edges_keep_the_original_clipping_cache() {
+        let mut sweep = RaySweep::new(Some(Range::new(0.0, 1.0)));
+        sweep.remove(Range::new(5e-10, 0.5), 7);
+        let ray = sweep.finish();
+        assert_eq!(ray.material.unwrap().low, 0.0);
+        assert_eq!(ray.at(0.0), Some(7));
+        assert_eq!(ray.at(0.5), Some(7));
+
+        let mut continued = RaySweep::from_ray(ray);
+        continued.remove(Range::new(-0.1, 0.75), 11);
+        continued.remove(Range::new(0.8, 1.0 - 5e-10), 13);
+        let ray = continued.finish();
+        let material = ray.material.unwrap();
+        assert_eq!((material.low, material.high), (0.75, 1.0));
+        assert_eq!(ray.at(0.75), Some(11));
+        assert_eq!(ray.at(0.8), Some(UNCUT));
+        assert_eq!(ray.at(1.0), Some(13));
+    }
 
     #[test]
     fn analytic_slot_is_continuous_and_inherits_across_a_flip() {

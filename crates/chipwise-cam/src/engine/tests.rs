@@ -14,20 +14,59 @@ use serde_json::json;
 use super::*;
 use crate::{NO_TOOLPATHS, OperationTargets, Planner, analyse_step};
 
+mod surface;
+
 const SAMPLE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
+const MOLD: &[u8] = include_bytes!("../../../../cam/samples/mold.step");
+
+#[test]
+fn production_registry_plans_the_mold_waterline_finish() {
+    let part = analyse_step(MOLD).unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    let finish = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == "waterline_finish")
+        .unwrap();
+    // Give the finishing regression the shallow band just below the part top.
+    finish.overrides.insert("floor_z_mm".into(), json!(-1.25));
+    let id = finish.id.clone();
+    for operation in &mut job.operations {
+        operation.enabled = operation.id == id;
+    }
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let registry = NextRegistry::production();
+    assert!(registry.supports("parallel_finish"));
+    let path = registry.plan_operation(&planned, &id).unwrap();
+    assert!(path.cutting_length() > 0.0);
+    path.validate(&ValidateOptions {
+        budget: ToleranceBudget::finishing()
+            .scaled_to(planned.job.finish_tolerance_mm)
+            .unwrap(),
+        ..ValidateOptions::default()
+    })
+    .unwrap();
+}
 
 #[test]
 fn saved_engine_fields_are_ignored_in_an_empty_program() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
-    let baseline = planner.plan_preview(&part, Job::default()).unwrap();
+    let registry = NextRegistry::default();
+    let baseline = planner
+        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .unwrap();
     let mut old = serde_json::to_value(&baseline.job).unwrap();
     old["engine"] = json!("next");
     // Both camlib and next used to be persisted as strings.
     old["operations"][0]["engine"] = json!("next");
 
     let planned = planner
-        .plan_preview(&part, serde_json::from_value(old).unwrap())
+        .plan_preview_with_registry(&part, serde_json::from_value(old).unwrap(), &registry)
         .unwrap();
     let saved = serde_json::to_value(&planned.job).unwrap();
     assert!(saved.get("engine").is_none());
@@ -108,7 +147,9 @@ impl NextPlanner for TestPlanner {
 fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
-    let mut baseline = planner.plan_preview(&part, Job::default()).unwrap();
+    let mut baseline = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap();
     let facing = baseline
         .job
         .operations

@@ -115,11 +115,13 @@ pub(super) fn build() -> Result<Case, Error> {
             target_faces: vec!["groove".into()],
         }],
         tolerance_mm: 0.05,
+        full_replay_spacing_mm: None,
         validation_budget: None,
         expectations: expectations(),
         mutations: mutations(),
         transforms: vec![],
         cusp: vec![],
+        benchmark: None,
     })
 }
 

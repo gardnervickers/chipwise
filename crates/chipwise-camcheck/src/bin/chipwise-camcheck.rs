@@ -3,7 +3,8 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, io,
+    env, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     time::Instant,
@@ -60,12 +61,12 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
             ("run" | "post", "--machine") => machine = Some(args.next().ok_or_else(usage)?),
             ("run" | "post", "--dialect") => dialect = Some(args.next().ok_or_else(usage)?),
             ("run" | "post", "--setup") => setup = Some(args.next().ok_or_else(usage)?),
-            ("run" | "export" | "post" | "lab", "--case") => {
+            ("run" | "export" | "post" | "lab" | "stl", "--case") => {
                 if !selected.insert(args.next().ok_or_else(usage)?) {
                     return Err(usage());
                 }
             }
-            ("run" | "export" | "post" | "lab", "--out") if out.is_none() => {
+            ("run" | "export" | "post" | "lab" | "stl", "--out") if out.is_none() => {
                 out = Some(PathBuf::from(args.next().ok_or_else(usage)?));
             }
             _ => return Err(usage()),
@@ -106,7 +107,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
                 run(&cases, &options, l4, out.as_deref(), baseline)
             }
         }
-        "export" | "post" if selected.len() == 1 => {
+        "export" | "post" | "stl" if selected.len() == 1 => {
             let out = out.ok_or_else(usage)?;
             let case = cases
                 .iter()
@@ -117,15 +118,23 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
                         selected.first().map_or("", String::as_str)
                     )
                 })?;
-            if cmd == "post" {
-                let posted = post_case(case, l4.ok_or(Error::LevelUnavailable)?)?;
-                if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    fs::create_dir_all(parent)?;
+            match cmd.as_str() {
+                "post" => {
+                    let posted = post_case(case, l4.ok_or(Error::LevelUnavailable)?)?;
+                    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::write(out, posted.program.text)?;
                 }
-                fs::write(out, posted.program.text)?;
-            } else {
-                let bundle = case.display_bundle()?;
-                write_json(&out.join("display.json"), &bundle)?;
+                "stl" => {
+                    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        fs::create_dir_all(parent)?;
+                    }
+                    let mut output = io::BufWriter::new(fs::File::create(out)?);
+                    chipwise_geom::mesh::io::write_binary_stl(&case.part, &mut output)?;
+                    output.flush()?;
+                }
+                _ => write_json(&out.join("display.json"), &case.display_bundle()?)?,
             }
             Ok(true)
         }
@@ -134,7 +143,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
 }
 
 fn usage() -> Box<dyn std::error::Error> {
-    "usage: chipwise-camcheck list | run [--tier fast|full] [--level l3|l4] [--machine PROFILE] [--dialect ID] [--setup NAME] [--case ID]... [--out DIR] [--baseline] | export --case ID --out DIR | post --case ID --machine PROFILE [--dialect ID] [--setup NAME] --out FILE | lab --out DIR [--case ID]... [--tier fast|full]".into()
+    "usage: chipwise-camcheck list | run [--tier fast|full] [--level l3|l4] [--machine PROFILE] [--dialect ID] [--setup NAME] [--case ID]... [--out DIR] [--baseline] | export --case ID --out DIR | post --case ID --machine PROFILE [--dialect ID] [--setup NAME] --out FILE | lab --out DIR [--case ID]... [--tier fast|full] | stl --case ID --out FILE".into()
 }
 
 #[derive(Serialize)]

@@ -20,6 +20,11 @@ use crate::{Case, Error};
 pub enum CuspTarget {
     /// Report measured crests without an analytic height requirement.
     Unspecified,
+    /// Upper bound for measured crests on a non-analytic surface.
+    AtMost {
+        /// Maximum signed crest height in mm, before the grid allowance.
+        max_height_mm: f64,
+    },
     /// Closed-form crest for parallel ball-finishing passes on a plane.
     FlatBall {
         /// Ball nose radius in mm.
@@ -48,7 +53,7 @@ impl CuspTarget {
 
     fn height(&self, point: Point3, chart_axis: Unit3) -> Option<f64> {
         match self {
-            Self::Unspecified => None,
+            Self::Unspecified | Self::AtMost { .. } => None,
             Self::FlatBall {
                 radius_mm,
                 stepover_mm,
@@ -498,6 +503,7 @@ fn check_spec(spec: &CuspSpec, spacing: f64) -> Result<(), Error> {
     let positive = |x: f64| x.is_finite() && x > 0.0;
     let good_target = match &spec.target {
         CuspTarget::Unspecified => true,
+        CuspTarget::AtMost { max_height_mm } => max_height_mm.is_finite() && *max_height_mm >= 0.0,
         CuspTarget::FlatBall {
             radius_mm,
             stepover_mm,

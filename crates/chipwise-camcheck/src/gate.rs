@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Case, Error,
-    metrics::{CollisionKind, Metrics, ValidationFinding},
+    cusp::{Crest, CuspTarget},
+    metrics::{Collision, CollisionKind, Metrics, ValidationFinding},
     sweep::{MoveOrigin, Sweep},
 };
 
@@ -472,11 +473,14 @@ pub fn validation_gate(findings: &[ValidationFinding]) -> Gate {
     )
 }
 
-/// Evaluate the shared L1, L2, L3 gates in deterministic display order.
+/// Evaluate the case's shared gates in deterministic display order.
 pub fn standard_gates(case: &Case, metrics: &Metrics) -> Vec<Gate> {
     let spacing = metrics.sim_spacing_mm;
     let deviation_limit =
         Threshold::with_spacing(case.tolerance_mm, DEFAULT_SPACING_FACTOR).limit(spacing);
+    let rapid_stock = |collision: &&Collision| {
+        collision.rapid && !matches!(collision.kind, CollisionKind::Fixture | CollisionKind::Part)
+    };
     let mut gates = vec![
         validation_gate(&metrics.validation),
         Gate::at_most(
@@ -499,18 +503,12 @@ pub fn standard_gates(case: &Case, metrics: &Metrics) -> Vec<Gate> {
         Gate::at_most(
             "rapid_through_stock",
             "rapid_through_stock_count",
-            Some(
-                metrics
-                    .collisions
-                    .iter()
-                    .filter(|c| c.rapid && c.kind != CollisionKind::Fixture)
-                    .count() as f64,
-            ),
+            Some(metrics.collisions.iter().filter(rapid_stock).count() as f64),
             0.0,
             metrics
                 .collisions
                 .iter()
-                .find(|c| c.rapid && c.kind != CollisionKind::Fixture)
+                .find(rapid_stock)
                 .map(|event| event.location.clone()),
         ),
     ];
@@ -540,6 +538,9 @@ pub fn standard_gates(case: &Case, metrics: &Metrics) -> Vec<Gate> {
         ));
     }
     gates.extend(cusp_gates(case, metrics));
+    if let Some(limits) = case.benchmark {
+        gates.extend(crate::benchmark::gates(case, metrics, limits));
+    }
     gates
 }
 
@@ -595,10 +596,31 @@ fn cusp_gates(case: &Case, metrics: &Metrics) -> Vec<Gate> {
         let location = |point: Option<Point3>| {
             point.map(|point| Location::at(point).with_operation(&spec.operation))
         };
-        if spec.target.requires_height_check() {
+        let crest_location = |crest: &Crest| Location {
+            op_id: Some(spec.operation.clone()),
+            span: Some(crest.span),
+            item: Some(crest.item),
+            point_mm: Some(crest.point_mm),
+        };
+        if let CuspTarget::AtMost { max_height_mm } = spec.target {
+            let worst = measured.and_then(|stats| {
+                stats
+                    .crests
+                    .iter()
+                    .max_by(|a, b| a.height_mm.total_cmp(&b.height_mm))
+            });
+            gates.push(Gate::at_most(
+                format!("{prefix}/height"),
+                "crest_height_mm",
+                worst.map(|crest| crest.height_mm),
+                Threshold::with_spacing(max_height_mm, spec.spacing_factor)
+                    .limit(metrics.sim_spacing_mm),
+                worst.map(crest_location),
+            ));
+        } else if spec.target.requires_height_check() {
             let worst = measured.and_then(|stats| {
                 stats.crests.iter().max_by(|a, b| {
-                    let excess = |crest: &crate::cusp::Crest| {
+                    let excess = |crest: &Crest| {
                         crest
                             .height_error_and_band(metrics.sim_spacing_mm, spec.spacing_factor)
                             .map_or(f64::INFINITY, |(error, limit)| {
@@ -620,12 +642,7 @@ fn cusp_gates(case: &Case, metrics: &Metrics) -> Vec<Gate> {
                 "crest_absolute_error_mm",
                 error_band.map(|(error, _)| error),
                 error_band.map_or(0.0, |(_, limit)| limit),
-                worst.map(|crest| Location {
-                    op_id: Some(spec.operation.clone()),
-                    span: Some(crest.span),
-                    item: Some(crest.item),
-                    point_mm: Some(crest.point_mm),
-                }),
+                worst.map(crest_location),
             ));
         }
         gates.extend([

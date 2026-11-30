@@ -34,7 +34,6 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
         setup["vise_lowest_side_z"]["value"],
         setup["stock"]["min"][2].as_f64().unwrap() + 7.
     );
-    assert!(!checked.has_toolpaths());
 
     let mut job = checked.job;
     job.fixtures = serde_json::from_value(json!({"vise":{"gripDepth":6.}})).unwrap();

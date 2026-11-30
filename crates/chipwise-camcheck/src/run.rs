@@ -42,7 +42,7 @@ pub struct RunOptions {
     pub tier: Tier,
     /// Verification level.
     pub level: Level,
-    /// Optional positive pitch in mm, overriding the tier.
+    /// Optional positive pitch in mm, overriding the tier and case default.
     pub spacing_mm: Option<f64>,
     /// Prove each declared mutation in the reference setup.
     pub run_mutations: bool,
@@ -100,9 +100,11 @@ pub fn run_case_with_l4(
 }
 
 fn run(case: &Case, options: &RunOptions, l4: Option<L4Options<'_>>) -> Result<CaseReport, Error> {
-    let spacing = options
-        .spacing_mm
-        .unwrap_or_else(|| options.tier.spacing_mm());
+    let default_spacing = options.tier.spacing_mm();
+    let spacing = options.spacing_mm.unwrap_or(match options.tier {
+        Tier::Fast => default_spacing,
+        Tier::Full => case.full_replay_spacing_mm.unwrap_or(default_spacing),
+    });
     if !spacing.is_finite()
         || spacing <= 0.0
         || options

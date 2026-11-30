@@ -3,10 +3,12 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use chipwise_contact::{ClearanceScene, ObstacleKind, SweepOptions};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
+use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Clearance, CycleKind, Feed, HoleCycle, HoleTarget, MoveKind};
+use chipwise_tools::ToolKind;
 
-use super::{CHORD_FRACTION, Intent, Motion, SpanReplay, fixture::collect_collisions, pose};
-use crate::Fixture;
+use super::{CHORD_FRACTION, Intent, Motion, SpanReplay, fixture, pose};
+use crate::{Case, Fixture};
 
 fn span<'a>(motion: &'a mut Motion, rpm: &'a mut Option<f64>, index: usize) -> SpanReplay<'a> {
     SpanReplay {
@@ -212,12 +214,13 @@ fn fixture_sweep_resolves_the_link_to_its_canonical_span_and_item() {
         .add_mesh(fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
         .unwrap();
     let mut collisions = Vec::new();
-    collect_collisions(
+    fixture::collect_collisions(
         &scene,
         &assembly,
         &motion,
         7,
         SweepOptions::default(),
+        None,
         &mut collisions,
     )
     .unwrap();
@@ -233,4 +236,110 @@ fn fixture_sweep_resolves_the_link_to_its_canonical_span_and_item() {
     assert_eq!(collision.component, "cutter");
     assert!(collision.time_s > motion.moves[0].t0 && collision.time_s < motion.moves[0].t1);
     assert!(collision.point_mm.abs().max_element() <= 0.5 + 1e-7);
+}
+
+#[test]
+fn finished_part_clearance_checks_the_shank_independently_of_the_cutter() {
+    let min = Point3::new(-0.25, -0.25, 1.4);
+    let max = Point3::new(0.25, 0.25, 1.6);
+    let part = Fixture::box_from_bounds("part", min, max).unwrap().mesh;
+    let mut case = Case::from_mesh(
+        "test/part-clearance",
+        "Part clearance",
+        part,
+        StockShape::Box {
+            min: min.to_array(),
+            max: max.to_array(),
+        },
+    );
+    case.tools.push(crate::coupon::tool(
+        "clearance-tool",
+        7,
+        ToolKind::FlatEndmill,
+        0.5,
+        1.0,
+        2.0,
+        None,
+    ));
+    let run = |tip_z| {
+        let mut motion = Motion::default();
+        span(&mut motion, &mut None, 0)
+            .interpolate(
+                0,
+                pose(Point3::new(-2.0, 0.0, tip_z), Unit3::Z),
+                pose(Point3::new(2.0, 0.0, tip_z), Unit3::Z),
+                Intent::untagged(MoveKind::Cut, Feed::PerMinute(60.0)),
+                None,
+            )
+            .unwrap();
+        fixture::part_collisions(&case, &motion).unwrap()
+    };
+    let shank_hits = run(0.0);
+    assert_eq!(shank_hits.len(), 1);
+    assert_eq!(shank_hits[0].component, "shank");
+    assert!(run(1.3).is_empty());
+}
+
+#[test]
+fn swept_boxes_keep_a_collision_between_clear_rotary_endpoints() {
+    use chipwise_contact::{ToolPose, clearance};
+
+    let centre = Vec3::new(3.0, 3.0, 0.0) / 2.0_f64.sqrt();
+    let min = centre - Vec3::splat(0.15);
+    let max = centre + Vec3::splat(0.15);
+    let obstacle = Fixture::box_from_bounds("jaw", min, max).unwrap();
+    let bounds = [obstacle.mesh.bounds()];
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_mesh(obstacle.name, ObstacleKind::Fixture, &obstacle.mesh, 0.0)
+        .unwrap();
+    let assembly =
+        crate::coupon::tool("rotary-tool", 7, ToolKind::FlatEndmill, 0.2, 1.0, 4.0, None)
+            .assembly()
+            .unwrap();
+    let options = SweepOptions::default();
+    for axis in [Unit3::X, Unit3::Y] {
+        assert!(
+            clearance(
+                &scene,
+                &assembly,
+                ToolPose {
+                    tip: Point3::ZERO,
+                    axis,
+                },
+                options.tolerance
+            )
+            .unwrap()
+            .ok
+        );
+    }
+    let mut motion = Motion::default();
+    span(&mut motion, &mut None, 5)
+        .interpolate(
+            11,
+            pose(Point3::ZERO, Unit3::X),
+            pose(Point3::ZERO, Unit3::Y),
+            Intent::untagged(MoveKind::Link, Feed::Rapid),
+            None,
+        )
+        .unwrap();
+    let bands = assembly.bounding_cylinders();
+    let run = |separation| {
+        let mut collisions = Vec::new();
+        fixture::collect_collisions(
+            &scene,
+            &assembly,
+            &motion,
+            7,
+            options,
+            separation,
+            &mut collisions,
+        )
+        .unwrap();
+        collisions
+    };
+    let exact = run(None);
+    assert_eq!(exact.len(), 1);
+    assert_eq!(exact[0].component, "shank");
+    assert_eq!(run(Some((&bounds, &bands))), exact);
 }

@@ -20,9 +20,9 @@ use chipwise_sim::{
 use chipwise_toolpath::{Feed, InterpRule, MachineEvent, MoveKind, MoveTag, Pose, Span};
 use serde::{Deserialize, Serialize};
 
-use crate::{Case, Error};
+use crate::{Case, Error, benchmark::PostedMotion};
 
-pub use fixture::FixtureCollision;
+pub use fixture::{FixtureCollision, PartCollision};
 
 /// Verification layer for canonical and posted motion.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +80,8 @@ pub struct Motion {
     pub rotary_rate_max: f64,
     /// Posted replay's minimum joint limit margin. L3 has no machine joints.
     pub joint_limit_margin: Option<f64>,
+    /// Smoothness and rewind observations from the posted program.
+    pub posted_motion: Option<PostedMotion>,
 }
 
 impl Motion {
@@ -98,6 +100,9 @@ pub struct Sweep {
     pub simulation: Simulation,
     /// Fixture findings in replay order.
     pub fixture_collisions: Vec<FixtureCollision>,
+    /// Non-cutting assembly intersections with the finished part, or
+    /// uncertified part clearance, when the case enables benchmark checks.
+    pub part_collisions: Vec<PartCollision>,
 }
 
 /// Compiles case operations into replay motion. Every operation has its own
@@ -187,10 +192,16 @@ pub(crate) fn sweep_motion(case: &Case, motion: Motion, spacing_mm: f64) -> Resu
     // after querying the measured results.
     let simulation = simulate(case, &motion, spacing_mm, 0.0)?;
     let fixture_collisions = fixture::collisions(case, &motion)?;
+    let part_collisions = if case.benchmark.is_some() {
+        fixture::part_collisions(case, &motion)?
+    } else {
+        Vec::new()
+    };
     Ok(Sweep {
         motion,
         simulation,
         fixture_collisions,
+        part_collisions,
     })
 }
 

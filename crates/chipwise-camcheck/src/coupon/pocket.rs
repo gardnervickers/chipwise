@@ -107,9 +107,11 @@ pub(super) fn build() -> Result<Case, Error> {
             operation(round, &["round-floor", "round-wall"]),
         ],
         tolerance_mm: TOLERANCE,
+        full_replay_spacing_mm: None,
         validation_budget: None,
         expectations: expectations(),
         cusp: Vec::new(),
+        benchmark: None,
         mutations: mutations(),
         transforms: vec![NamedTransform {
             name: "side-90-x".into(),

@@ -1,8 +1,11 @@
 //! Deterministic analytic coupons and their handwritten reference paths.
 
+pub mod blade;
+mod cone;
 mod groove;
 mod pocket;
 mod sphere;
+mod stepped;
 
 use std::collections::BTreeSet;
 
@@ -16,9 +19,12 @@ use crate::{Case, Error, ToolDefinition, case::geom_error};
 pub fn cases() -> Vec<Case> {
     // Generators use authored constants and accept no external parameters.
     vec![
+        cone::build().expect("built-in cone frustum geometry is valid"),
         groove::build().expect("built-in helical groove geometry is valid"),
         pocket::build().expect("built-in pocket geometry is valid"),
         sphere::build().expect("built-in sphere cap geometry is valid"),
+        stepped::build().expect("built-in stepped block geometry is valid"),
+        blade::build().expect("built-in turbine blade geometry is valid"),
     ]
 }
 

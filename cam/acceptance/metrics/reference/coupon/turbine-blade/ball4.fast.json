@@ -1,0 +1,5678 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/turbine-blade/ball4",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.146324,
+    "leftover_p95_mm": 0.144631,
+    "leftover_volume_mm3": 294.931442,
+    "faces": {
+      "airfoil-pressure": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.143706,
+        "leftover_p95_mm": 0.159571,
+        "leftover_mean_mm": 0.070407,
+        "leftover_volume_mm3": 134.84114,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -14.783941,
+            -3.77247,
+            20.05
+          ]
+        }
+      },
+      "airfoil-suction": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.146324,
+        "leftover_p95_mm": 0.163601,
+        "leftover_mean_mm": 0.073283,
+        "leftover_volume_mm3": 140.988913,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -14.246343,
+            -2.698702,
+            31.75
+          ]
+        }
+      },
+      "leading-edge": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.144549,
+        "leftover_p95_mm": 0.165021,
+        "leftover_mean_mm": 0.078286,
+        "leftover_volume_mm3": 10.944767,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -15.679937,
+            -1.803895,
+            18.79
+          ]
+        }
+      },
+      "platform": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_mean_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "root": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_mean_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "root-blend": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_mean_mm": 0.000118,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "tip": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_mean_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "trailing-edge": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.141785,
+        "leftover_p95_mm": 0.16565,
+        "leftover_mean_mm": 0.07519,
+        "leftover_volume_mm3": 8.156622,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            15.321539,
+            3.385986,
+            25.27
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "blade-finish": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.146324,
+          "leftover_p95_mm": 0.144631,
+          "leftover_volume_mm3": 294.931442,
+          "leftover_location": {
+            "op_id": "blade-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -14.246343,
+              -2.698702,
+              31.75
+            ]
+          }
+        },
+        "faces": {
+          "airfoil-pressure": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.143706,
+            "leftover_p95_mm": 0.159571,
+            "leftover_mean_mm": 0.070407,
+            "leftover_volume_mm3": 134.84114,
+            "leftover_location": {
+              "op_id": "blade-finish",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -14.783941,
+                -3.77247,
+                20.05
+              ]
+            }
+          },
+          "airfoil-suction": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.146324,
+            "leftover_p95_mm": 0.163601,
+            "leftover_mean_mm": 0.073283,
+            "leftover_volume_mm3": 140.988913,
+            "leftover_location": {
+              "op_id": "blade-finish",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -14.246343,
+                -2.698702,
+                31.75
+              ]
+            }
+          },
+          "leading-edge": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.144549,
+            "leftover_p95_mm": 0.165021,
+            "leftover_mean_mm": 0.078286,
+            "leftover_volume_mm3": 10.944767,
+            "leftover_location": {
+              "op_id": "blade-finish",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -15.679937,
+                -1.803895,
+                18.79
+              ]
+            }
+          },
+          "trailing-edge": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.141785,
+            "leftover_p95_mm": 0.16565,
+            "leftover_mean_mm": 0.07519,
+            "leftover_volume_mm3": 8.156622,
+            "leftover_location": {
+              "op_id": "blade-finish",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                15.321539,
+                3.385986,
+                25.27
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 460.925384
+      }
+    },
+    "cusp_height_mm": {
+      "airfoil-pressure": {
+        "crests": [
+          {
+            "transect": 0,
+            "interval_mm": [
+              2.55,
+              3.847115
+            ],
+            "height_mm": 0.204591,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -2.762801,
+              3.15383
+            ],
+            "span": 209,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              3.847115,
+              5.144231
+            ],
+            "height_mm": 0.153802,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -2.813529,
+              4.182576
+            ],
+            "span": 205,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              5.144231,
+              6.441346
+            ],
+            "height_mm": 0.098255,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -2.869085,
+              5.166595
+            ],
+            "span": 201,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              6.441346,
+              7.738462
+            ],
+            "height_mm": 0.181837,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -2.964798,
+              7.045176
+            ],
+            "span": 197,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              7.738462,
+              9.035577
+            ],
+            "height_mm": 0.130836,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.015651,
+              7.939738
+            ],
+            "span": 193,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              9.035577,
+              10.332692
+            ],
+            "height_mm": 0.127196,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.103804,
+              9.639406
+            ],
+            "span": 189,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              10.332692,
+              11.629808
+            ],
+            "height_mm": 0.156485,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.169275,
+              10.802338
+            ],
+            "span": 185,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              11.629808,
+              12.926923
+            ],
+            "height_mm": 0.113083,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.212724,
+              11.652172
+            ],
+            "span": 181,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              12.926923,
+              14.224038
+            ],
+            "height_mm": 0.187742,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.317516,
+              13.530753
+            ],
+            "span": 177,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              14.224038,
+              15.521154
+            ],
+            "height_mm": 0.134087,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.370645,
+              14.514771
+            ],
+            "span": 173,
+            "item": 180
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              15.521154,
+              16.818269
+            ],
+            "height_mm": 0.108162,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.459165,
+              16.169712
+            ],
+            "span": 169,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              16.818269,
+              18.115385
+            ],
+            "height_mm": 0.162767,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.521471,
+              17.287914
+            ],
+            "span": 165,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              18.115385,
+              19.4125
+            ],
+            "height_mm": 0.115195,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.568678,
+              18.182477
+            ],
+            "span": 161,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              19.4125,
+              20.709615
+            ],
+            "height_mm": 0.191501,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.672496,
+              20.01633
+            ],
+            "span": 157,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              20.709615,
+              22.006731
+            ],
+            "height_mm": 0.13344,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.728651,
+              21.045076
+            ],
+            "span": 153,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              22.006731,
+              23.303846
+            ],
+            "height_mm": 0.075199,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.787861,
+              22.029095
+            ],
+            "span": 149,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              23.303846,
+              24.600962
+            ],
+            "height_mm": 0.158453,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.88546,
+              23.773491
+            ],
+            "span": 145,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              24.600962,
+              25.898077
+            ],
+            "height_mm": 0.103997,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -3.938885,
+              24.668054
+            ],
+            "span": 141,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              25.898077,
+              27.195192
+            ],
+            "height_mm": 0.181432,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.042746,
+              26.457178
+            ],
+            "span": 137,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              27.195192,
+              28.492308
+            ],
+            "height_mm": 0.120416,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.101427,
+              27.485925
+            ],
+            "span": 133,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              28.492308,
+              29.789423
+            ],
+            "height_mm": 0.197578,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.199498,
+              29.185594
+            ],
+            "span": 125,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              29.789423,
+              31.086538
+            ],
+            "height_mm": 0.141705,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.26086,
+              30.21434
+            ],
+            "span": 125,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              31.086538,
+              32.383654
+            ],
+            "height_mm": 0.086747,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.314332,
+              31.108903
+            ],
+            "span": 121,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              32.383654,
+              33.680769
+            ],
+            "height_mm": 0.161448,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.421507,
+              32.898027
+            ],
+            "span": 117,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              33.680769,
+              34.977885
+            ],
+            "height_mm": 0.105443,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.475676,
+              33.79259
+            ],
+            "span": 113,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              34.977885,
+              36.275
+            ],
+            "height_mm": 0.180519,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.583127,
+              35.536986
+            ],
+            "span": 109,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              36.275,
+              37.572115
+            ],
+            "height_mm": 0.11759,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.644454,
+              36.521005
+            ],
+            "span": 105,
+            "item": 179
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              37.572115,
+              38.869231
+            ],
+            "height_mm": 0.197621,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.744831,
+              38.175945
+            ],
+            "span": 101,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              38.869231,
+              40.166346
+            ],
+            "height_mm": 0.130259,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.810737,
+              39.204692
+            ],
+            "span": 97,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              40.166346,
+              41.463462
+            ],
+            "height_mm": 0.132696,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.90816,
+              40.814904
+            ],
+            "span": 93,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              41.463462,
+              42.760577
+            ],
+            "height_mm": 0.140896,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -4.980481,
+              41.888379
+            ],
+            "span": 89,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              42.760577,
+              44.057692
+            ],
+            "height_mm": 0.085763,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.033682,
+              42.782941
+            ],
+            "span": 85,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              44.057692,
+              45.354808
+            ],
+            "height_mm": 0.151212,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.150829,
+              44.527338
+            ],
+            "span": 81,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              45.354808,
+              46.651923
+            ],
+            "height_mm": 0.093312,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.206274,
+              45.377172
+            ],
+            "span": 77,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              46.651923,
+              47.949038
+            ],
+            "height_mm": 0.16034,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.321612,
+              47.166296
+            ],
+            "span": 73,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              47.949038,
+              49.246154
+            ],
+            "height_mm": 0.097497,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.380748,
+              48.060859
+            ],
+            "span": 69,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              49.246154,
+              50.543269
+            ],
+            "height_mm": 0.16885,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.493964,
+              49.760527
+            ],
+            "span": 65,
+            "item": 178
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              50.543269,
+              51.840385
+            ],
+            "height_mm": 0.100866,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.557376,
+              50.699818
+            ],
+            "span": 61,
+            "item": 177
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              51.840385,
+              53.1375
+            ],
+            "height_mm": 0.168402,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.67484,
+              52.399486
+            ],
+            "span": 57,
+            "item": 177
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              53.1375,
+              54.434615
+            ],
+            "height_mm": 0.097711,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.739506,
+              53.338777
+            ],
+            "span": 53,
+            "item": 177
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              54.434615,
+              55.731731
+            ],
+            "height_mm": 0.173639,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.84938,
+              54.993717
+            ],
+            "span": 49,
+            "item": 177
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              55.731731,
+              57.028846
+            ],
+            "height_mm": 0.098415,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -5.918743,
+              55.933007
+            ],
+            "span": 45,
+            "item": 177
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              57.028846,
+              58.325962
+            ],
+            "height_mm": 0.166652,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.03638,
+              57.632676
+            ],
+            "span": 41,
+            "item": 177
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              58.325962,
+              59.623077
+            ],
+            "height_mm": 0.098087,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.098945,
+              58.48251
+            ],
+            "span": 37,
+            "item": 177
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              59.623077,
+              60.920192
+            ],
+            "height_mm": 0.165616,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.214894,
+              60.13745
+            ],
+            "span": 33,
+            "item": 176
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              60.920192,
+              62.217308
+            ],
+            "height_mm": 0.093656,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.282106,
+              61.076741
+            ],
+            "span": 29,
+            "item": 176
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              62.217308,
+              63.514423
+            ],
+            "height_mm": 0.1621,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.400381,
+              62.731681
+            ],
+            "span": 25,
+            "item": 176
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              63.514423,
+              64.811538
+            ],
+            "height_mm": 0.127847,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.502538,
+              64.073525
+            ],
+            "span": 21,
+            "item": 176
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              64.811538,
+              66.108654
+            ],
+            "height_mm": 0.148406,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.590193,
+              65.281184
+            ],
+            "span": 17,
+            "item": 176
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              66.108654,
+              67.405769
+            ],
+            "height_mm": 0.082283,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.650406,
+              66.131018
+            ],
+            "span": 13,
+            "item": 175
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              67.405769,
+              68.702885
+            ],
+            "height_mm": 0.140874,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.777455,
+              67.830686
+            ],
+            "span": 9,
+            "item": 175
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              68.702885,
+              70.0
+            ],
+            "height_mm": 0.212285,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -6.894492,
+              69.351442
+            ],
+            "span": 5,
+            "item": 175
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              2.55,
+              3.847115
+            ],
+            "height_mm": 0.185054,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.424616,
+              3.288014
+            ],
+            "span": 205,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              3.847115,
+              5.144231
+            ],
+            "height_mm": 0.194805,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.414889,
+              4.585129
+            ],
+            "span": 201,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              5.144231,
+              6.441346
+            ],
+            "height_mm": 0.201876,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.408239,
+              5.837517
+            ],
+            "span": 197,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              6.441346,
+              7.738462
+            ],
+            "height_mm": 0.211337,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.398819,
+              7.089904
+            ],
+            "span": 197,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              7.738462,
+              9.035577
+            ],
+            "height_mm": 0.117811,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.393244,
+              8.387019
+            ],
+            "span": 193,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              9.035577,
+              10.332692
+            ],
+            "height_mm": 0.051576,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.379209,
+              10.2656
+            ],
+            "span": 185,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              10.332692,
+              11.629808
+            ],
+            "height_mm": 0.05631,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.374526,
+              11.607444
+            ],
+            "span": 181,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              11.629808,
+              12.926923
+            ],
+            "height_mm": 0.066298,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.364889,
+              12.904559
+            ],
+            "span": 177,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              12.926923,
+              14.224038
+            ],
+            "height_mm": 0.069358,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.361874,
+              14.201674
+            ],
+            "span": 173,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              14.224038,
+              15.521154
+            ],
+            "height_mm": 0.079377,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.351995,
+              15.49879
+            ],
+            "span": 169,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              15.521154,
+              16.818269
+            ],
+            "height_mm": 0.081205,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.350549,
+              16.795905
+            ],
+            "span": 165,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              16.818269,
+              18.115385
+            ],
+            "height_mm": 0.091324,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.340617,
+              18.093021
+            ],
+            "span": 161,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              18.115385,
+              19.4125
+            ],
+            "height_mm": 0.09215,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.340262,
+              18.182477
+            ],
+            "span": 161,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              19.4125,
+              20.709615
+            ],
+            "height_mm": 0.102098,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.330549,
+              20.687251
+            ],
+            "span": 153,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              20.709615,
+              22.006731
+            ],
+            "height_mm": 0.103324,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.329924,
+              20.776708
+            ],
+            "span": 153,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              22.006731,
+              23.303846
+            ],
+            "height_mm": 0.110277,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.323175,
+              23.10257
+            ],
+            "span": 145,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              23.303846,
+              24.600962
+            ],
+            "height_mm": 0.1133,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.320933,
+              23.505123
+            ],
+            "span": 145,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              24.600962,
+              25.898077
+            ],
+            "height_mm": 0.117974,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.316427,
+              25.607344
+            ],
+            "span": 137,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              25.898077,
+              27.195192
+            ],
+            "height_mm": 0.122124,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.313241,
+              26.18881
+            ],
+            "span": 137,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              27.195192,
+              28.492308
+            ],
+            "height_mm": 0.124837,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.310645,
+              28.156847
+            ],
+            "span": 129,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              28.492308,
+              29.789423
+            ],
+            "height_mm": 0.129781,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.306853,
+              29.409234
+            ],
+            "span": 125,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              29.789423,
+              31.086538
+            ],
+            "height_mm": 0.130488,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.306185,
+              30.706349
+            ],
+            "span": 121,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              31.086538,
+              32.383654
+            ],
+            "height_mm": 0.13627,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.301758,
+              32.003465
+            ],
+            "span": 117,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              32.383654,
+              33.680769
+            ],
+            "height_mm": 0.136415,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.301621,
+              33.255852
+            ],
+            "span": 113,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              33.680769,
+              34.977885
+            ],
+            "height_mm": 0.1415,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.298021,
+              34.552968
+            ],
+            "span": 109,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              34.977885,
+              36.275
+            ],
+            "height_mm": 0.14178,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.297759,
+              35.850083
+            ],
+            "span": 105,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              36.275,
+              37.572115
+            ],
+            "height_mm": 0.145429,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.29566,
+              37.10247
+            ],
+            "span": 101,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              37.572115,
+              38.869231
+            ],
+            "height_mm": 0.145844,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.295276,
+              38.399586
+            ],
+            "span": 97,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              38.869231,
+              40.166346
+            ],
+            "height_mm": 0.146414,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.294414,
+              39.696701
+            ],
+            "span": 93,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              40.166346,
+              41.463462
+            ],
+            "height_mm": 0.147963,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.292976,
+              40.993816
+            ],
+            "span": 89,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              41.463462,
+              42.760577
+            ],
+            "height_mm": 0.149445,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.293011,
+              42.246204
+            ],
+            "span": 85,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              42.760577,
+              44.057692
+            ],
+            "height_mm": 0.151207,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.291392,
+              43.588047
+            ],
+            "span": 81,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              44.057692,
+              45.354808
+            ],
+            "height_mm": 0.152105,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.292089,
+              44.527338
+            ],
+            "span": 81,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              45.354808,
+              46.651923
+            ],
+            "height_mm": 0.153072,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.291208,
+              46.182278
+            ],
+            "span": 73,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              46.651923,
+              47.949038
+            ],
+            "height_mm": 0.15393,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.292053,
+              47.166296
+            ],
+            "span": 73,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              47.949038,
+              49.246154
+            ],
+            "height_mm": 0.15341,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.292518,
+              48.731781
+            ],
+            "span": 65,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              49.246154,
+              50.543269
+            ],
+            "height_mm": 0.154903,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.292895,
+              49.715799
+            ],
+            "span": 65,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              50.543269,
+              51.840385
+            ],
+            "height_mm": 0.152336,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.295169,
+              51.370739
+            ],
+            "span": 57,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              51.840385,
+              53.1375
+            ],
+            "height_mm": 0.153936,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.295539,
+              52.31003
+            ],
+            "span": 57,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              53.1375,
+              54.434615
+            ],
+            "height_mm": 0.149529,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.299394,
+              53.96497
+            ],
+            "span": 49,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              54.434615,
+              55.731731
+            ],
+            "height_mm": 0.151236,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.299738,
+              54.904261
+            ],
+            "span": 49,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              55.731731,
+              57.028846
+            ],
+            "height_mm": 0.144928,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.30518,
+              56.559201
+            ],
+            "span": 41,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              57.028846,
+              58.325962
+            ],
+            "height_mm": 0.146657,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.305546,
+              57.498491
+            ],
+            "span": 41,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              58.325962,
+              59.623077
+            ],
+            "height_mm": 0.138476,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.312501,
+              59.19816
+            ],
+            "span": 33,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              59.623077,
+              60.920192
+            ],
+            "height_mm": 0.140357,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.312751,
+              60.047994
+            ],
+            "span": 33,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              60.920192,
+              62.217308
+            ],
+            "height_mm": 0.130853,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.320708,
+              61.345109
+            ],
+            "span": 29,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              62.217308,
+              63.514423
+            ],
+            "height_mm": 0.131482,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.321979,
+              62.642225
+            ],
+            "span": 25,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              63.514423,
+              64.811538
+            ],
+            "height_mm": 0.12229,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.329549,
+              63.894612
+            ],
+            "span": 21,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              64.811538,
+              66.108654
+            ],
+            "height_mm": 0.120457,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.332765,
+              65.191727
+            ],
+            "span": 17,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              66.108654,
+              67.405769
+            ],
+            "height_mm": 0.111241,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.340224,
+              66.444115
+            ],
+            "span": 13,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              67.405769,
+              68.702885
+            ],
+            "height_mm": 0.106681,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.345479,
+              67.74123
+            ],
+            "span": 9,
+            "item": 182
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              68.702885,
+              70.0
+            ],
+            "height_mm": 0.097434,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              -2.352827,
+              68.993617
+            ],
+            "span": 5,
+            "item": 182
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              2.55,
+              3.847115
+            ],
+            "height_mm": 0.165413,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -1.729853,
+              3.332742
+            ],
+            "span": 205,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              3.847115,
+              5.144231
+            ],
+            "height_mm": 0.099705,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -1.615849,
+              5.03241
+            ],
+            "span": 201,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              5.144231,
+              6.441346
+            ],
+            "height_mm": 0.160988,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -1.555843,
+              5.882245
+            ],
+            "span": 197,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              6.441346,
+              7.738462
+            ],
+            "height_mm": 0.100567,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -1.436396,
+              7.671369
+            ],
+            "span": 193,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              7.738462,
+              9.035577
+            ],
+            "height_mm": 0.160768,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -1.377166,
+              8.521204
+            ],
+            "span": 189,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              9.035577,
+              10.332692
+            ],
+            "height_mm": 0.098538,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -1.259844,
+              10.2656
+            ],
+            "span": 185,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              10.332692,
+              11.629808
+            ],
+            "height_mm": 0.157347,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -1.202229,
+              11.115434
+            ],
+            "span": 181,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              11.629808,
+              12.926923
+            ],
+            "height_mm": 0.096879,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -1.082972,
+              12.859831
+            ],
+            "span": 177,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              12.926923,
+              14.224038
+            ],
+            "height_mm": 0.154566,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -1.026668,
+              13.709665
+            ],
+            "span": 173,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              14.224038,
+              15.521154
+            ],
+            "height_mm": 0.095826,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.905553,
+              15.454062
+            ],
+            "span": 169,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              15.521154,
+              16.818269
+            ],
+            "height_mm": 0.153657,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.849417,
+              16.303896
+            ],
+            "span": 165,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              16.818269,
+              18.115385
+            ],
+            "height_mm": 0.095625,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.727355,
+              18.048292
+            ],
+            "span": 161,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              18.115385,
+              19.4125
+            ],
+            "height_mm": 0.153671,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.671355,
+              18.898127
+            ],
+            "span": 157,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              19.4125,
+              20.709615
+            ],
+            "height_mm": 0.095402,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.548644,
+              20.642523
+            ],
+            "span": 153,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              20.709615,
+              22.006731
+            ],
+            "height_mm": 0.154874,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.492244,
+              21.492357
+            ],
+            "span": 149,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              22.006731,
+              23.303846
+            ],
+            "height_mm": 0.094552,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.371119,
+              23.236754
+            ],
+            "span": 145,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              23.303846,
+              24.600962
+            ],
+            "height_mm": 0.15755,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.311838,
+              24.086588
+            ],
+            "span": 141,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              24.600962,
+              25.898077
+            ],
+            "height_mm": 0.091822,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.195424,
+              25.786257
+            ],
+            "span": 137,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              25.898077,
+              27.195192
+            ],
+            "height_mm": 0.159333,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.131238,
+              26.680819
+            ],
+            "span": 133,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              27.195192,
+              28.492308
+            ],
+            "height_mm": 0.090845,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              -0.018088,
+              28.335759
+            ],
+            "span": 129,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              28.492308,
+              29.789423
+            ],
+            "height_mm": 0.162235,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.049239,
+              29.27505
+            ],
+            "span": 125,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              29.789423,
+              31.086538
+            ],
+            "height_mm": 0.095369,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.164355,
+              30.92999
+            ],
+            "span": 121,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              31.086538,
+              32.383654
+            ],
+            "height_mm": 0.16393,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.228449,
+              31.824552
+            ],
+            "span": 117,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              32.383654,
+              33.680769
+            ],
+            "height_mm": 0.098924,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.345769,
+              33.479493
+            ],
+            "span": 113,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              33.680769,
+              34.977885
+            ],
+            "height_mm": 0.171611,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.41308,
+              34.418783
+            ],
+            "span": 109,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              34.977885,
+              36.275
+            ],
+            "height_mm": 0.101968,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.526405,
+              35.984267
+            ],
+            "span": 105,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              36.275,
+              37.572115
+            ],
+            "height_mm": 0.183621,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.599265,
+              36.968286
+            ],
+            "span": 101,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              37.572115,
+              38.869231
+            ],
+            "height_mm": 0.111848,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.713285,
+              38.53377
+            ],
+            "span": 97,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              38.869231,
+              40.166346
+            ],
+            "height_mm": 0.19786,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.791046,
+              39.562517
+            ],
+            "span": 93,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              40.166346,
+              41.463462
+            ],
+            "height_mm": 0.125522,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.903293,
+              41.083273
+            ],
+            "span": 89,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              41.463462,
+              42.760577
+            ],
+            "height_mm": 0.087737,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              0.979742,
+              42.112019
+            ],
+            "span": 85,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              42.760577,
+              44.057692
+            ],
+            "height_mm": 0.143548,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              1.096781,
+              43.632775
+            ],
+            "span": 81,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              44.057692,
+              45.354808
+            ],
+            "height_mm": 0.124368,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              1.179029,
+              44.750978
+            ],
+            "span": 77,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              45.354808,
+              46.651923
+            ],
+            "height_mm": 0.157937,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              1.288403,
+              46.13755
+            ],
+            "span": 73,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              46.651923,
+              47.949038
+            ],
+            "height_mm": 0.094887,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              1.410598,
+              47.747762
+            ],
+            "span": 69,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              47.949038,
+              49.246154
+            ],
+            "height_mm": 0.180222,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              1.484944,
+              48.687052
+            ],
+            "span": 65,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              49.246154,
+              50.543269
+            ],
+            "height_mm": 0.113831,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              1.604712,
+              50.207808
+            ],
+            "span": 61,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              50.543269,
+              51.840385
+            ],
+            "height_mm": 0.206123,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              1.682434,
+              51.191827
+            ],
+            "span": 61,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              51.840385,
+              53.1375
+            ],
+            "height_mm": 0.138036,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              1.802324,
+              52.667855
+            ],
+            "span": 53,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              53.1375,
+              54.434615
+            ],
+            "height_mm": 0.090936,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              1.940336,
+              54.322795
+            ],
+            "span": 49,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              54.434615,
+              55.731731
+            ],
+            "height_mm": 0.17895,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              2.013431,
+              55.217357
+            ],
+            "span": 45,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              55.731731,
+              57.028846
+            ],
+            "height_mm": 0.113571,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              2.138066,
+              56.693385
+            ],
+            "span": 41,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              57.028846,
+              58.325962
+            ],
+            "height_mm": 0.189394,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              2.22669,
+              57.722132
+            ],
+            "span": 37,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              58.325962,
+              59.623077
+            ],
+            "height_mm": 0.151686,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              2.346584,
+              59.153432
+            ],
+            "span": 33,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              59.623077,
+              60.920192
+            ],
+            "height_mm": 0.100455,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              2.483717,
+              60.718916
+            ],
+            "span": 29,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              60.920192,
+              62.217308
+            ],
+            "height_mm": 0.184241,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              2.565441,
+              61.658206
+            ],
+            "span": 25,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              62.217308,
+              63.514423
+            ],
+            "height_mm": 0.145476,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              2.694735,
+              63.089506
+            ],
+            "span": 21,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              63.514423,
+              64.811538
+            ],
+            "height_mm": 0.102469,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              2.796169,
+              64.207709
+            ],
+            "span": 17,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              64.811538,
+              66.108654
+            ],
+            "height_mm": 0.198487,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              2.915221,
+              65.460096
+            ],
+            "span": 17,
+            "item": 184
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              66.108654,
+              67.405769
+            ],
+            "height_mm": 0.141115,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.047076,
+              66.891396
+            ],
+            "span": 9,
+            "item": 185
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              67.405769,
+              68.702885
+            ],
+            "height_mm": 0.10312,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.196804,
+              68.45688
+            ],
+            "span": 5,
+            "item": 185
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              68.702885,
+              70.0
+            ],
+            "height_mm": 0.19258,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.287535,
+              69.39617
+            ],
+            "span": 1,
+            "item": 185
+          }
+        ],
+        "max_mm": 0.212285,
+        "mean_mm": 0.135096,
+        "coverage": 1.0,
+        "coverage_point_mm": null,
+        "penetration_mm": -0.058538,
+        "penetration_point_mm": [
+          7.0,
+          -1.774113,
+          2.691766
+        ],
+        "max_gap_mm": 1.297115,
+        "gap_point_mm": [
+          -7.0,
+          -2.813529,
+          4.182576
+        ]
+      },
+      "airfoil-suction": {
+        "crests": [
+          {
+            "transect": 0,
+            "interval_mm": [
+              -70.0,
+              -68.702885
+            ],
+            "height_mm": 0.150154,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -1.646943,
+              69.619811
+            ],
+            "span": 1,
+            "item": 65
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -68.702885,
+              -67.405769
+            ],
+            "height_mm": 0.188105,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -1.497981,
+              68.009599
+            ],
+            "span": 9,
+            "item": 65
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -67.405769,
+              -66.108654
+            ],
+            "height_mm": 0.100101,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -1.38138,
+              66.757212
+            ],
+            "span": 9,
+            "item": 65
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -66.108654,
+              -64.811538
+            ],
+            "height_mm": 0.132668,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -1.281897,
+              65.639009
+            ],
+            "span": 13,
+            "item": 65
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -64.811538,
+              -63.514423
+            ],
+            "height_mm": 0.200737,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -1.156535,
+              64.207709
+            ],
+            "span": 17,
+            "item": 65
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -63.514423,
+              -62.217308
+            ],
+            "height_mm": 0.102649,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -1.080838,
+              63.313147
+            ],
+            "span": 21,
+            "item": 65
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -62.217308,
+              -60.920192
+            ],
+            "height_mm": 0.150133,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.939933,
+              61.702934
+            ],
+            "span": 25,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -60.920192,
+              -59.623077
+            ],
+            "height_mm": 0.142277,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.815275,
+              60.182178
+            ],
+            "span": 33,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -59.623077,
+              -58.325962
+            ],
+            "height_mm": 0.123875,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.741697,
+              59.332344
+            ],
+            "span": 33,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -58.325962,
+              -57.028846
+            ],
+            "height_mm": 0.17954,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.608195,
+              57.722132
+            ],
+            "span": 37,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -57.028846,
+              -55.731731
+            ],
+            "height_mm": 0.09991,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.543214,
+              56.917026
+            ],
+            "span": 41,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -55.731731,
+              -54.434615
+            ],
+            "height_mm": 0.144355,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.402516,
+              55.217357
+            ],
+            "span": 45,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -54.434615,
+              -53.1375
+            ],
+            "height_mm": 0.136736,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.284308,
+              53.74133
+            ],
+            "span": 53,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -53.1375,
+              -51.840385
+            ],
+            "height_mm": 0.124208,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.208489,
+              52.802039
+            ],
+            "span": 53,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -51.840385,
+              -50.543269
+            ],
+            "height_mm": 0.186243,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.086004,
+              51.236555
+            ],
+            "span": 57,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -50.543269,
+              -49.246154
+            ],
+            "height_mm": 0.105875,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              -0.016441,
+              50.341993
+            ],
+            "span": 61,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -49.246154,
+              -47.949038
+            ],
+            "height_mm": 0.168592,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.106232,
+              48.731781
+            ],
+            "span": 65,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -47.949038,
+              -46.651923
+            ],
+            "height_mm": 0.093622,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.172013,
+              47.881946
+            ],
+            "span": 69,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -46.651923,
+              -45.354808
+            ],
+            "height_mm": 0.155046,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.295319,
+              46.227006
+            ],
+            "span": 73,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -45.354808,
+              -44.057692
+            ],
+            "height_mm": 0.20636,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.412574,
+              44.70625
+            ],
+            "span": 81,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -44.057692,
+              -42.760577
+            ],
+            "height_mm": 0.142298,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.485565,
+              43.677503
+            ],
+            "span": 81,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -42.760577,
+              -41.463462
+            ],
+            "height_mm": 0.160013,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.612238,
+              42.022563
+            ],
+            "span": 89,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -41.463462,
+              -40.166346
+            ],
+            "height_mm": 0.1275,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.676303,
+              41.128001
+            ],
+            "span": 89,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -40.166346,
+              -38.869231
+            ],
+            "height_mm": 0.195305,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.792303,
+              39.562517
+            ],
+            "span": 93,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -38.869231,
+              -37.572115
+            ],
+            "height_mm": 0.119157,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.861547,
+              38.623226
+            ],
+            "span": 97,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -37.572115,
+              -36.275
+            ],
+            "height_mm": 0.186829,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              0.97716,
+              37.013014
+            ],
+            "span": 101,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -36.275,
+              -34.977885
+            ],
+            "height_mm": 0.109845,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.047916,
+              36.073723
+            ],
+            "span": 105,
+            "item": 64
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -34.977885,
+              -33.680769
+            ],
+            "height_mm": 0.181483,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.160973,
+              34.463511
+            ],
+            "span": 109,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -33.680769,
+              -32.383654
+            ],
+            "height_mm": 0.106962,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.228587,
+              33.568949
+            ],
+            "span": 113,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -32.383654,
+              -31.086538
+            ],
+            "height_mm": 0.170409,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.348558,
+              31.869281
+            ],
+            "span": 117,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -31.086538,
+              -29.789423
+            ],
+            "height_mm": 0.10689,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.406695,
+              31.064174
+            ],
+            "span": 121,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -29.789423,
+              -28.492308
+            ],
+            "height_mm": 0.161121,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.53476,
+              29.27505
+            ],
+            "span": 125,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -28.492308,
+              -27.195192
+            ],
+            "height_mm": 0.101002,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.591137,
+              28.469944
+            ],
+            "span": 129,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -27.195192,
+              -25.898077
+            ],
+            "height_mm": 0.156574,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.716725,
+              26.725547
+            ],
+            "span": 133,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -25.898077,
+              -24.600962
+            ],
+            "height_mm": 0.133477,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.814265,
+              25.338975
+            ],
+            "span": 137,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -24.600962,
+              -23.303846
+            ],
+            "height_mm": 0.153079,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.897846,
+              24.176044
+            ],
+            "span": 141,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -23.303846,
+              -22.006731
+            ],
+            "height_mm": 0.087384,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              1.960473,
+              23.281482
+            ],
+            "span": 145,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -22.006731,
+              -20.709615
+            ],
+            "height_mm": 0.14382,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.084641,
+              21.537086
+            ],
+            "span": 149,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -20.709615,
+              -19.4125
+            ],
+            "height_mm": 0.222497,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.188056,
+              20.061058
+            ],
+            "span": 153,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -19.4125,
+              -18.115385
+            ],
+            "height_mm": 0.14486,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.261687,
+              19.032311
+            ],
+            "span": 157,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -18.115385,
+              -16.818269
+            ],
+            "height_mm": 0.10948,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.37152,
+              17.466827
+            ],
+            "span": 161,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -16.818269,
+              -15.521154
+            ],
+            "height_mm": 0.139635,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.444896,
+              16.43808
+            ],
+            "span": 165,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -15.521154,
+              -14.224038
+            ],
+            "height_mm": 0.210514,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.554943,
+              14.872596
+            ],
+            "span": 169,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -14.224038,
+              -12.926923
+            ],
+            "height_mm": 0.138633,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.624179,
+              13.888578
+            ],
+            "span": 173,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -12.926923,
+              -11.629808
+            ],
+            "height_mm": 0.204638,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.738562,
+              12.278365
+            ],
+            "span": 177,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -11.629808,
+              -10.332692
+            ],
+            "height_mm": 0.13369,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.80791,
+              11.294347
+            ],
+            "span": 181,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -10.332692,
+              -9.035577
+            ],
+            "height_mm": 0.198508,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.922608,
+              9.684135
+            ],
+            "span": 185,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -9.035577,
+              -7.738462
+            ],
+            "height_mm": 0.130891,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              2.989008,
+              8.744844
+            ],
+            "span": 189,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -7.738462,
+              -6.441346
+            ],
+            "height_mm": 0.195102,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              3.104138,
+              7.134632
+            ],
+            "span": 193,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -6.441346,
+              -5.144231
+            ],
+            "height_mm": 0.127512,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              3.170781,
+              6.195342
+            ],
+            "span": 197,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -5.144231,
+              -3.847115
+            ],
+            "height_mm": 0.190972,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              3.286526,
+              4.585129
+            ],
+            "span": 201,
+            "item": 63
+          },
+          {
+            "transect": 0,
+            "interval_mm": [
+              -3.847115,
+              -2.55
+            ],
+            "height_mm": 0.123329,
+            "target_mm": null,
+            "point_mm": [
+              -7.0,
+              3.353449,
+              3.645839
+            ],
+            "span": 205,
+            "item": 63
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -70.0,
+              -68.702885
+            ],
+            "height_mm": 0.121199,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.267893,
+              69.306714
+            ],
+            "span": 5,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -68.702885,
+              -67.405769
+            ],
+            "height_mm": 0.077392,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.26277,
+              68.054327
+            ],
+            "span": 5,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -67.405769,
+              -66.108654
+            ],
+            "height_mm": 0.040922,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.260679,
+              66.131018
+            ],
+            "span": 13,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -66.108654,
+              -64.811538
+            ],
+            "height_mm": 0.076771,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.259337,
+              65.325912
+            ],
+            "span": 17,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -64.811538,
+              -63.514423
+            ],
+            "height_mm": 0.1243,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.260809,
+              64.073525
+            ],
+            "span": 21,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -63.514423,
+              -62.217308
+            ],
+            "height_mm": 0.112748,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.257303,
+              62.821137
+            ],
+            "span": 25,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -62.217308,
+              -60.920192
+            ],
+            "height_mm": 0.050332,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.260938,
+              61.56875
+            ],
+            "span": 29,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -60.920192,
+              -59.623077
+            ],
+            "height_mm": 0.044496,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.256541,
+              60.674188
+            ],
+            "span": 29,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -59.623077,
+              -58.325962
+            ],
+            "height_mm": 0.090483,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.261379,
+              58.840335
+            ],
+            "span": 37,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -58.325962,
+              -57.028846
+            ],
+            "height_mm": 0.126161,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.25962,
+              57.722132
+            ],
+            "span": 37,
+            "item": 57
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -57.028846,
+              -55.731731
+            ],
+            "height_mm": 0.11583,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.262852,
+              56.469745
+            ],
+            "span": 41,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -55.731731,
+              -54.434615
+            ],
+            "height_mm": 0.069551,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.263963,
+              55.083173
+            ],
+            "span": 45,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -54.434615,
+              -53.1375
+            ],
+            "height_mm": 0.053285,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.267437,
+              53.651873
+            ],
+            "span": 53,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -53.1375,
+              -51.840385
+            ],
+            "height_mm": 0.110053,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.269362,
+              52.53367
+            ],
+            "span": 53,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -51.840385,
+              -50.543269
+            ],
+            "height_mm": 0.221683,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.270768,
+              51.191827
+            ],
+            "span": 61,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -50.543269,
+              -49.246154
+            ],
+            "height_mm": 0.196267,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.274322,
+              49.894712
+            ],
+            "span": 61,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -49.246154,
+              -47.949038
+            ],
+            "height_mm": 0.128444,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.275487,
+              48.597596
+            ],
+            "span": 65,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -47.949038,
+              -46.651923
+            ],
+            "height_mm": 0.168068,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.281157,
+              47.300481
+            ],
+            "span": 69,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -46.651923,
+              -45.354808
+            ],
+            "height_mm": 0.205467,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.2821,
+              46.048094
+            ],
+            "span": 73,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -45.354808,
+              -44.057692
+            ],
+            "height_mm": 0.196082,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.289367,
+              44.750978
+            ],
+            "span": 77,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -44.057692,
+              -42.760577
+            ],
+            "height_mm": 0.194718,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.290655,
+              43.453863
+            ],
+            "span": 81,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -42.760577,
+              -41.463462
+            ],
+            "height_mm": 0.185634,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.297901,
+              42.201475
+            ],
+            "span": 85,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -41.463462,
+              -40.166346
+            ],
+            "height_mm": 0.182307,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.301078,
+              40.90436
+            ],
+            "span": 89,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -40.166346,
+              -38.869231
+            ],
+            "height_mm": 0.173509,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.308308,
+              39.651973
+            ],
+            "span": 93,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -38.869231,
+              -37.572115
+            ],
+            "height_mm": 0.168228,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.313391,
+              38.354857
+            ],
+            "span": 97,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -37.572115,
+              -36.275
+            ],
+            "height_mm": 0.159729,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.32058,
+              37.10247
+            ],
+            "span": 101,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -36.275,
+              -34.977885
+            ],
+            "height_mm": 0.152504,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.327581,
+              35.850083
+            ],
+            "span": 105,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -34.977885,
+              -33.680769
+            ],
+            "height_mm": 0.144303,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.334715,
+              34.552968
+            ],
+            "span": 109,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -33.680769,
+              -32.383654
+            ],
+            "height_mm": 0.135114,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.343674,
+              33.30058
+            ],
+            "span": 113,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -32.383654,
+              -31.086538
+            ],
+            "height_mm": 0.127589,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.350365,
+              32.048193
+            ],
+            "span": 117,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -31.086538,
+              -29.789423
+            ],
+            "height_mm": 0.11782,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.359944,
+              30.840534
+            ],
+            "span": 121,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -29.789423,
+              -28.492308
+            ],
+            "height_mm": 0.109914,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.367199,
+              29.632875
+            ],
+            "span": 125,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -28.492308,
+              -27.195192
+            ],
+            "height_mm": 0.100651,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.376323,
+              28.469944
+            ],
+            "span": 129,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -27.195192,
+              -25.898077
+            ],
+            "height_mm": 0.091242,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.385797,
+              27.172828
+            ],
+            "span": 133,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -25.898077,
+              -24.600962
+            ],
+            "height_mm": 0.082501,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.394388,
+              25.875713
+            ],
+            "span": 137,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -24.600962,
+              -23.303846
+            ],
+            "height_mm": 0.07149,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.404907,
+              24.578597
+            ],
+            "span": 141,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -23.303846,
+              -22.006731
+            ],
+            "height_mm": 0.062903,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.413381,
+              23.281482
+            ],
+            "span": 145,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -22.006731,
+              -20.709615
+            ],
+            "height_mm": 0.050001,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.425934,
+              21.984367
+            ],
+            "span": 149,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -20.709615,
+              -19.4125
+            ],
+            "height_mm": 0.216736,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.439077,
+              20.061058
+            ],
+            "span": 153,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -19.4125,
+              -18.115385
+            ],
+            "height_mm": 0.203104,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.452606,
+              18.80867
+            ],
+            "span": 157,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -18.115385,
+              -16.818269
+            ],
+            "height_mm": 0.19424,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.460955,
+              17.556283
+            ],
+            "span": 161,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -16.818269,
+              -15.521154
+            ],
+            "height_mm": 0.178176,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.47694,
+              16.303896
+            ],
+            "span": 165,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -15.521154,
+              -14.224038
+            ],
+            "height_mm": 0.170264,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.484821,
+              15.051509
+            ],
+            "span": 169,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -14.224038,
+              -12.926923
+            ],
+            "height_mm": 0.151853,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.502893,
+              13.799121
+            ],
+            "span": 173,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -12.926923,
+              -11.629808
+            ],
+            "height_mm": 0.143629,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.511088,
+              12.546734
+            ],
+            "span": 177,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -11.629808,
+              -10.332692
+            ],
+            "height_mm": 0.127717,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.526819,
+              11.428531
+            ],
+            "span": 181,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -10.332692,
+              -9.035577
+            ],
+            "height_mm": 0.116746,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.537771,
+              10.310328
+            ],
+            "span": 185,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -9.035577,
+              -7.738462
+            ],
+            "height_mm": 0.100997,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.553451,
+              9.013213
+            ],
+            "span": 189,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -7.738462,
+              -6.441346
+            ],
+            "height_mm": 0.085656,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.568782,
+              7.716097
+            ],
+            "span": 193,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -6.441346,
+              -5.144231
+            ],
+            "height_mm": 0.06966,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.584779,
+              6.418982
+            ],
+            "span": 197,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -5.144231,
+              -3.847115
+            ],
+            "height_mm": 0.119313,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.608542,
+              4.495673
+            ],
+            "span": 201,
+            "item": 58
+          },
+          {
+            "transect": 1,
+            "interval_mm": [
+              -3.847115,
+              -2.55
+            ],
+            "height_mm": 0.20618,
+            "target_mm": null,
+            "point_mm": [
+              0.0,
+              3.627358,
+              3.198558
+            ],
+            "span": 205,
+            "item": 59
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -70.0,
+              -68.702885
+            ],
+            "height_mm": 0.096029,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              6.607678,
+              68.725249
+            ],
+            "span": 5,
+            "item": 52
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -68.702885,
+              -67.405769
+            ],
+            "height_mm": 0.153037,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              6.553396,
+              67.875414
+            ],
+            "span": 9,
+            "item": 52
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -67.405769,
+              -66.108654
+            ],
+            "height_mm": 0.081386,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              6.440901,
+              66.131018
+            ],
+            "span": 13,
+            "item": 52
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -66.108654,
+              -64.811538
+            ],
+            "height_mm": 0.144817,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              6.382843,
+              65.236456
+            ],
+            "span": 17,
+            "item": 52
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -64.811538,
+              -63.514423
+            ],
+            "height_mm": 0.154557,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              6.314809,
+              64.162981
+            ],
+            "span": 17,
+            "item": 52
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -63.514423,
+              -62.217308
+            ],
+            "height_mm": 0.132896,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              6.212772,
+              62.597497
+            ],
+            "span": 25,
+            "item": 52
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -62.217308,
+              -60.920192
+            ],
+            "height_mm": 0.197621,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              6.151368,
+              61.56875
+            ],
+            "span": 29,
+            "item": 52
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -60.920192,
+              -59.623077
+            ],
+            "height_mm": 0.116876,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              6.048156,
+              59.91381
+            ],
+            "span": 33,
+            "item": 52
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -59.623077,
+              -58.325962
+            ],
+            "height_mm": 0.184173,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.984461,
+              58.885063
+            ],
+            "span": 37,
+            "item": 52
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -58.325962,
+              -57.028846
+            ],
+            "height_mm": 0.109316,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.876845,
+              57.185395
+            ],
+            "span": 41,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -57.028846,
+              -55.731731
+            ],
+            "height_mm": 0.164301,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.823274,
+              56.246104
+            ],
+            "span": 45,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -55.731731,
+              -54.434615
+            ],
+            "height_mm": 0.089515,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.715495,
+              54.456979
+            ],
+            "span": 49,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -54.434615,
+              -53.1375
+            ],
+            "height_mm": 0.142446,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.664364,
+              53.562417
+            ],
+            "span": 53,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -53.1375,
+              -51.840385
+            ],
+            "height_mm": 0.209053,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.600707,
+              52.488942
+            ],
+            "span": 53,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -51.840385,
+              -50.543269
+            ],
+            "height_mm": 0.122046,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.504709,
+              50.87873
+            ],
+            "span": 61,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -50.543269,
+              -49.246154
+            ],
+            "height_mm": 0.179624,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.448973,
+              49.894712
+            ],
+            "span": 61,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -49.246154,
+              -47.949038
+            ],
+            "height_mm": 0.102478,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.344143,
+              48.060859
+            ],
+            "span": 69,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -47.949038,
+              -46.651923
+            ],
+            "height_mm": 0.157426,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.290643,
+              47.121568
+            ],
+            "span": 73,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -46.651923,
+              -45.354808
+            ],
+            "height_mm": 0.120101,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.224012,
+              45.913909
+            ],
+            "span": 77,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -45.354808,
+              -44.057692
+            ],
+            "height_mm": 0.12818,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.139801,
+              44.393153
+            ],
+            "span": 81,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -44.057692,
+              -42.760577
+            ],
+            "height_mm": 0.186123,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              5.08317,
+              43.409135
+            ],
+            "span": 81,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -42.760577,
+              -41.463462
+            ],
+            "height_mm": 0.10915,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.978931,
+              41.485826
+            ],
+            "span": 89,
+            "item": 53
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -41.463462,
+              -40.166346
+            ],
+            "height_mm": 0.159399,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.929584,
+              40.635991
+            ],
+            "span": 93,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -40.166346,
+              -38.869231
+            ],
+            "height_mm": 0.216066,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.872964,
+              39.517788
+            ],
+            "span": 93,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -38.869231,
+              -37.572115
+            ],
+            "height_mm": 0.124199,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.784198,
+              37.862848
+            ],
+            "span": 101,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -37.572115,
+              -36.275
+            ],
+            "height_mm": 0.177311,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.731616,
+              36.834101
+            ],
+            "span": 105,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -36.275,
+              -34.977885
+            ],
+            "height_mm": 0.09538,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.63393,
+              35.000249
+            ],
+            "span": 109,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -34.977885,
+              -33.680769
+            ],
+            "height_mm": 0.145921,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.583458,
+              34.060958
+            ],
+            "span": 113,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -33.680769,
+              -32.383654
+            ],
+            "height_mm": 0.20004,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.529859,
+              32.987483
+            ],
+            "span": 117,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -32.383654,
+              -31.086538
+            ],
+            "height_mm": 0.116679,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.433202,
+              31.108903
+            ],
+            "span": 121,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -31.086538,
+              -29.789423
+            ],
+            "height_mm": 0.159964,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.390222,
+              30.259068
+            ],
+            "span": 125,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -29.789423,
+              -28.492308
+            ],
+            "height_mm": 0.121964,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.334679,
+              29.185594
+            ],
+            "span": 125,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -28.492308,
+              -27.195192
+            ],
+            "height_mm": 0.12628,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.244268,
+              27.351741
+            ],
+            "span": 133,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -27.195192,
+              -25.898077
+            ],
+            "height_mm": 0.169461,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.201182,
+              26.457178
+            ],
+            "span": 137,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -25.898077,
+              -24.600962
+            ],
+            "height_mm": 0.136326,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.141483,
+              25.249519
+            ],
+            "span": 137,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -24.600962,
+              -23.303846
+            ],
+            "height_mm": 0.132987,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.058707,
+              23.594579
+            ],
+            "span": 145,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -23.303846,
+              -22.006731
+            ],
+            "height_mm": 0.184513,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              4.007063,
+              22.521104
+            ],
+            "span": 149,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -22.006731,
+              -20.709615
+            ],
+            "height_mm": 0.09492,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.917605,
+              20.731979
+            ],
+            "span": 153,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -20.709615,
+              -19.4125
+            ],
+            "height_mm": 0.140655,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.871833,
+              19.703233
+            ],
+            "span": 157,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -19.4125,
+              -18.115385
+            ],
+            "height_mm": 0.18936,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.823253,
+              18.719214
+            ],
+            "span": 161,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -18.115385,
+              -16.818269
+            ],
+            "height_mm": 0.096532,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.736967,
+              16.840633
+            ],
+            "span": 165,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -16.818269,
+              -15.521154
+            ],
+            "height_mm": 0.145067,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.688596,
+              15.856615
+            ],
+            "span": 169,
+            "item": 54
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -15.521154,
+              -14.224038
+            ],
+            "height_mm": 0.193354,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.640399,
+              14.78314
+            ],
+            "span": 173,
+            "item": 55
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -14.224038,
+              -12.926923
+            ],
+            "height_mm": 0.098417,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.556169,
+              12.949287
+            ],
+            "span": 177,
+            "item": 55
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -12.926923,
+              -11.629808
+            ],
+            "height_mm": 0.145258,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.509402,
+              11.965269
+            ],
+            "span": 181,
+            "item": 55
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -11.629808,
+              -10.332692
+            ],
+            "height_mm": 0.193219,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.461728,
+              10.891794
+            ],
+            "span": 185,
+            "item": 55
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -10.332692,
+              -9.035577
+            ],
+            "height_mm": 0.10236,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.373381,
+              9.057941
+            ],
+            "span": 189,
+            "item": 55
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -9.035577,
+              -7.738462
+            ],
+            "height_mm": 0.140788,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.335295,
+              8.118651
+            ],
+            "span": 193,
+            "item": 55
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -7.738462,
+              -6.441346
+            ],
+            "height_mm": 0.193463,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.28285,
+              7.045176
+            ],
+            "span": 197,
+            "item": 55
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -6.441346,
+              -5.144231
+            ],
+            "height_mm": 0.095245,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.201894,
+              5.166595
+            ],
+            "span": 201,
+            "item": 55
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -5.144231,
+              -3.847115
+            ],
+            "height_mm": 0.144057,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.153765,
+              4.182576
+            ],
+            "span": 205,
+            "item": 55
+          },
+          {
+            "transect": 2,
+            "interval_mm": [
+              -3.847115,
+              -2.55
+            ],
+            "height_mm": 0.188734,
+            "target_mm": null,
+            "point_mm": [
+              7.0,
+              3.109496,
+              3.109101
+            ],
+            "span": 209,
+            "item": 55
+          }
+        ],
+        "max_mm": 0.222497,
+        "mean_mm": 0.140626,
+        "coverage": 1.0,
+        "coverage_point_mm": null,
+        "penetration_mm": -0.049,
+        "penetration_point_mm": [
+          0.0,
+          3.524425,
+          11.594258
+        ],
+        "max_gap_mm": 1.297115,
+        "gap_point_mm": [
+          -7.0,
+          -1.38138,
+          66.757212
+        ]
+      }
+    },
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 5572,
+      "gouge_count": 0,
+      "max_mm": 0.146324,
+      "volume_mm3": 294.931396
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 28566.59943,
+    "cycle_time_s": 460.925384,
+    "rotary_rate_max": 2339.550483,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "blade-finish": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 12878,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {}
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.46,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/blade-finish/airfoil-pressure",
+      "metric": "leftover_max_mm",
+      "value": 0.143706,
+      "limit": 0.46,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/blade-finish/airfoil-suction",
+      "metric": "leftover_max_mm",
+      "value": 0.146324,
+      "limit": 0.46,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/blade-finish/leading-edge",
+      "metric": "leftover_max_mm",
+      "value": 0.144549,
+      "limit": 0.46,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/blade-finish/trailing-edge",
+      "metric": "leftover_max_mm",
+      "value": 0.141785,
+      "limit": 0.46,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cusp/blade-finish/airfoil-pressure/height",
+      "metric": "crest_height_mm",
+      "value": 0.212285,
+      "limit": 0.47,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cusp/blade-finish/airfoil-pressure/coverage",
+      "metric": "coverage_fraction",
+      "value": 1.0,
+      "limit": 0.95,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cusp/blade-finish/airfoil-pressure/gap",
+      "metric": "max_gap_mm",
+      "value": 1.297115,
+      "limit": 1.65,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cusp/blade-finish/airfoil-pressure/penetration",
+      "metric": "signed_penetration_mm",
+      "value": -0.058538,
+      "limit": -0.1,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cusp/blade-finish/airfoil-suction/height",
+      "metric": "crest_height_mm",
+      "value": 0.222497,
+      "limit": 0.47,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cusp/blade-finish/airfoil-suction/coverage",
+      "metric": "coverage_fraction",
+      "value": 1.0,
+      "limit": 0.95,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cusp/blade-finish/airfoil-suction/gap",
+      "metric": "max_gap_mm",
+      "value": 1.297115,
+      "limit": 1.65,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cusp/blade-finish/airfoil-suction/penetration",
+      "metric": "signed_penetration_mm",
+      "value": -0.049,
+      "limit": -0.1,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge/tolerance",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.1,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cycle-time/nominal",
+      "metric": "cycle_time_s",
+      "value": 460.925384,
+      "limit": 1800.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover-mean/blade-finish/airfoil-pressure",
+      "metric": "leftover_mean_mm",
+      "value": 0.070407,
+      "limit": 0.38,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover-mean/blade-finish/airfoil-suction",
+      "metric": "leftover_mean_mm",
+      "value": 0.073283,
+      "limit": 0.38,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover-mean/blade-finish/leading-edge",
+      "metric": "leftover_mean_mm",
+      "value": 0.078286,
+      "limit": 0.38,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover-mean/blade-finish/trailing-edge",
+      "metric": "leftover_mean_mm",
+      "value": 0.07519,
+      "limit": 0.38,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "shift-work-offset-0.75-mm",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.722281,
+          "limit": 0.46,
+          "pass": false,
+          "location": {
+            "op_id": "blade-finish",
+            "span": 209,
+            "item": 183,
+            "point_mm": [
+              3.135987,
+              -1.445972,
+              2.59
+            ]
+          }
+        },
+        {
+          "name": "leftover/blade-finish/airfoil-suction",
+          "metric": "leftover_max_mm",
+          "value": 0.890888,
+          "limit": 0.46,
+          "pass": false,
+          "location": {
+            "op_id": "blade-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              1.702393,
+              4.459755,
+              7.09
+            ]
+          }
+        },
+        {
+          "name": "leftover/blade-finish/leading-edge",
+          "metric": "leftover_max_mm",
+          "value": 0.553118,
+          "limit": 0.46,
+          "pass": false,
+          "location": {
+            "op_id": "blade-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -16.217535,
+              -0.372204,
+              12.31
+            ]
+          }
+        },
+        {
+          "name": "leftover/blade-finish/trailing-edge",
+          "metric": "leftover_max_mm",
+          "value": 0.86957,
+          "limit": 0.46,
+          "pass": false,
+          "location": {
+            "op_id": "blade-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              11.558354,
+              7.68106,
+              57.67
+            ]
+          }
+        },
+        {
+          "name": "cusp/blade-finish/airfoil-pressure/penetration",
+          "metric": "signed_penetration_mm",
+          "value": -0.75,
+          "limit": -0.1,
+          "pass": false,
+          "location": {
+            "op_id": "blade-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -7.0,
+              -2.850901,
+              4.849946
+            ]
+          }
+        },
+        {
+          "name": "cusp/blade-finish/airfoil-suction/height",
+          "metric": "crest_height_mm",
+          "value": 0.75,
+          "limit": 0.47,
+          "pass": false,
+          "location": {
+            "op_id": "blade-finish",
+            "span": 209,
+            "item": 55,
+            "point_mm": [
+              7.0,
+              3.087362,
+              2.572364
+            ]
+          }
+        },
+        {
+          "name": "gouge/tolerance",
+          "metric": "gouge_max_mm",
+          "value": 0.722281,
+          "limit": 0.1,
+          "pass": false,
+          "location": {
+            "op_id": "blade-finish",
+            "span": 209,
+            "item": 183,
+            "point_mm": [
+              3.135987,
+              -1.445972,
+              2.59
+            ]
+          }
+        },
+        {
+          "name": "leftover-mean/blade-finish/airfoil-suction",
+          "metric": "leftover_mean_mm",
+          "value": 0.755807,
+          "limit": 0.38,
+          "pass": false,
+          "location": {
+            "op_id": "blade-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              1.702393,
+              4.459755,
+              7.09
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "gouge/tolerance",
+            "window": {
+              "op_id": "blade-finish",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "rapid-into-suction-jaw",
+      "kind": "link_through_stock_or_fixture",
+      "failed_gates": [
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "blade-finish",
+            "span": 211,
+            "item": 1,
+            "point_mm": [
+              21.0,
+              8.797388,
+              -8.75
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "collisions",
+            "window": {
+              "op_id": "blade-finish",
+              "spans": {
+                "start": 211,
+                "end": 211
+              },
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

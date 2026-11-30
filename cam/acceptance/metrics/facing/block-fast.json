@@ -1,0 +1,431 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/facing/block",
+  "tier": "fast",
+  "level": "l4",
+  "spacing_mm": 0.04,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.0,
+    "leftover_p95_mm": 0.0,
+    "leftover_volume_mm3": 0.0,
+    "faces": {
+      "top": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      }
+    },
+    "per_operation": {
+      "facing": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.0,
+          "leftover_p95_mm": 0.0,
+          "leftover_volume_mm3": 0.0,
+          "leftover_location": null
+        },
+        "faces": {
+          "top": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 38.792464
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 0,
+      "gouge_count": 0,
+      "max_mm": 0,
+      "volume_mm3": 0
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 5.921514,
+    "cycle_time_s": 38.792464,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": 488.18,
+    "tolerance_used": {
+      "facing": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": 24,
+    "sweep_move_count": 47,
+    "sim_spacing_mm": 0.04,
+    "validation": [],
+    "expectations": {
+      "air-entry": {
+        "value": 0.0,
+        "location": null
+      },
+      "flatness": {
+        "value": 0.0,
+        "location": {
+          "op_id": "facing",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.09,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/facing/top",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.09,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "air-entry",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "flatness",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.01,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/tip",
+      "metric": "tip_deviation_mm",
+      "value": 0.0,
+      "limit": 0.001,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis",
+      "metric": "axis_lever_deviation_mm",
+      "value": 0.0,
+      "limit": 0.001,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis_angle",
+      "metric": "axis_deviation_rad",
+      "value": 0.0,
+      "limit": 0.00025,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/removed_volume_mm3",
+      "metric": "removed_volume_mm3",
+      "value": 0.0,
+      "limit": 1.73502,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/leftover_volume_mm3",
+      "metric": "leftover_volume_mm3",
+      "value": 0.0,
+      "limit": 1.73502,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/leftover_max_mm",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.081,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "drop-row",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "leftover/facing/top",
+          "metric": "leftover_max_mm",
+          "value": 0.237838,
+          "limit": 0.09,
+          "pass": false,
+          "location": {
+            "op_id": "facing",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.48,
+              0.06,
+              0.237838
+            ]
+          }
+        },
+        {
+          "name": "flatness",
+          "metric": "absolute_error",
+          "value": 0.27,
+          "limit": 0.01,
+          "pass": false,
+          "location": {
+            "op_id": "facing",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.2,
+              0.1,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "leftover/facing/top",
+            "window": {
+              "op_id": "facing",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "stepover-exceeds-diameter",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "leftover/facing/top",
+          "metric": "leftover_max_mm",
+          "value": 0.237838,
+          "limit": 0.09,
+          "pass": false,
+          "location": {
+            "op_id": "facing",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.48,
+              0.94,
+              0.237838
+            ]
+          }
+        },
+        {
+          "name": "flatness",
+          "metric": "absolute_error",
+          "value": 0.27,
+          "limit": 0.01,
+          "pass": false,
+          "location": {
+            "op_id": "facing",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.2,
+              -0.8,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "leftover/facing/top",
+            "window": {
+              "op_id": "facing",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "floor-one-step-high",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "leftover/facing/top",
+          "metric": "leftover_max_mm",
+          "value": 0.277297,
+          "limit": 0.09,
+          "pass": false,
+          "location": {
+            "op_id": "facing",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.48,
+              -1.18,
+              0.277297
+            ]
+          }
+        },
+        {
+          "name": "flatness",
+          "metric": "absolute_error",
+          "value": 0.28,
+          "limit": 0.01,
+          "pass": false,
+          "location": {
+            "op_id": "facing",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.2,
+              -1.0,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "flatness",
+            "window": {
+              "op_id": "facing",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "start-row-inside-stock",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "air-entry",
+          "metric": "absolute_error",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "facing",
+            "span": 5,
+            "item": 1,
+            "point_mm": [
+              0.2,
+              -0.44,
+              0.54
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "air-entry",
+            "window": {
+              "op_id": "facing",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

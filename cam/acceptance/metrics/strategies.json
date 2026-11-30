@@ -1,5 +1,8 @@
 {
+  "coupon/cone-frustum/flat0.9": "waterline",
   "coupon/helical-groove/ball4": "reference",
   "coupon/pocket-box/flat6": "reference",
-  "coupon/sphere-cap/ball6": "reference"
+  "coupon/sphere-cap/ball6": "reference",
+  "coupon/stepped-block/flat0.5": "waterline",
+  "coupon/turbine-blade/ball4": "reference"
 }

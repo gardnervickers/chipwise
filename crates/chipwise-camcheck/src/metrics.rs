@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Case, Error,
+    benchmark::PostedMotion,
     case::{geom_error, stock_volume},
     cusp::{self, CuspMetrics},
     gate::{Location, Measurement, measure_expectations},
@@ -77,6 +78,8 @@ pub enum CollisionKind {
     RapidThroughStock,
     /// Whole assembly touched a fixture or clearance could not be certified.
     Fixture,
+    /// Non-cutting assembly touched the finished part or clearance could not be certified.
+    Part,
 }
 
 /// Collision evidence from the stock or fixture oracle.
@@ -130,6 +133,9 @@ pub struct Deviation {
     pub leftover_max_mm: f64,
     /// Area-weighted p95 positive excess beyond the allowance in mm.
     pub leftover_p95_mm: f64,
+    /// Area-weighted mean positive excess beyond the allowance in mm, when enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leftover_mean_mm: Option<f64>,
     /// Volume of leftover cells above the allowance in mm³.
     pub leftover_volume_mm3: f64,
     /// Worst scoped leftover witness, if any.
@@ -189,8 +195,12 @@ pub struct Metrics {
     pub removed_volume_mm3: f64,
     /// Nominal program duration including event gaps, in seconds.
     pub cycle_time_s: f64,
-    /// Maximum part-frame tool-axis angular rate in deg/s at L3.
+    /// Maximum angular rate in deg/s, of the part-frame tool axis at L3 or a
+    /// physical rotary joint at L4.
     pub rotary_rate_max: f64,
+    /// Posted smoothness and rewind observations for benchmark cases at L4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted_motion: Option<PostedMotion>,
     /// Minimum joint limit margin, unavailable for part-frame L3.
     pub joint_limit_margin: Option<f64>,
     /// Recorded canonical stage error by operation.
@@ -212,9 +222,10 @@ struct Scope<'a> {
     samples: &'a [SurfaceSample],
     operation: Option<(usize, &'a str, f64)>,
     allowance_mm: f64,
+    mean: bool,
 }
 
-/// Extract the stable observations from an L3 or future L4 replay.
+/// Extract the stable observations from an L3 or L4 replay.
 pub fn measure(
     case: &Case,
     sweep: &Sweep,
@@ -228,6 +239,7 @@ pub fn measure(
     }
     let sim = &sweep.simulation;
     let probe_pitch = spacing_mm.max(0.35);
+    let benchmark = case.benchmark.is_some();
     let whole_samples = samples(&case.part, probe_pitch)?;
     let whole = deviation(
         sweep,
@@ -237,6 +249,7 @@ pub fn measure(
             samples: &whole_samples,
             operation: None,
             allowance_mm: 0.0,
+            mean: false,
         },
     )?;
     let mut face_inputs = BTreeMap::new();
@@ -270,6 +283,7 @@ pub fn measure(
                     samples,
                     operation: None,
                     allowance_mm: 0.0,
+                    mean: benchmark,
                 },
             )?,
         );
@@ -293,6 +307,15 @@ pub fn measure(
         let end_s = moves.next_back().unwrap_or(first).t1;
         let operation = Some((index, id.as_str(), end_s));
         let allowance = op.allowance_mm;
+        // With only one operation and all removal attributed to it, the
+        // zero-allowance checkpoint is exactly the final stock measurement.
+        let reuse_final = allowance == 0.0
+            && case.operations.len() == 1
+            && sweep
+                .motion
+                .moves
+                .iter()
+                .all(|movement| movement.op == Some(index));
         let volume_sim = if allowance == 0.0 {
             sim
         } else {
@@ -304,6 +327,27 @@ pub fn measure(
                 }
             }
         };
+        let checkpoint =
+            |final_deviation: &Deviation, ids, samples, mean| -> Result<Deviation, Error> {
+                if reuse_final {
+                    let mut observed = final_deviation.clone();
+                    if let Some(location) = &mut observed.leftover_location {
+                        location.op_id = Some(id.clone());
+                    }
+                    return Ok(observed);
+                }
+                deviation(
+                    sweep,
+                    volume_sim,
+                    Scope {
+                        ids,
+                        samples,
+                        operation,
+                        allowance_mm: allowance,
+                        mean,
+                    },
+                )
+            };
         let mut op_faces = BTreeMap::new();
         for name in &op.target_faces {
             let (ids, samples) = face_inputs
@@ -311,32 +355,14 @@ pub fn measure(
                 .ok_or_else(|| Error::Invalid(format!("Unknown operation face set {name}")))?;
             op_faces.insert(
                 name.clone(),
-                deviation(
-                    sweep,
-                    volume_sim,
-                    Scope {
-                        ids: Some(ids),
-                        samples,
-                        operation,
-                        allowance_mm: allowance,
-                    },
-                )?,
+                checkpoint(&faces[name], Some(ids), samples, benchmark)?,
             );
         }
         per_operation.insert(
             id.clone(),
             OperationMetrics {
                 allowance_mm: allowance,
-                deviation: deviation(
-                    sweep,
-                    volume_sim,
-                    Scope {
-                        ids: None,
-                        samples: &whole_samples,
-                        operation,
-                        allowance_mm: allowance,
-                    },
-                )?,
+                deviation: checkpoint(&whole, None, &whole_samples, false)?,
                 faces: op_faces,
                 collision_count: collisions
                     .iter()
@@ -367,6 +393,11 @@ pub fn measure(
         removed_volume_mm3: stock_volume(case.stock) - sim.summary.remaining_mm3,
         cycle_time_s: sweep.motion.cycle_time_s,
         rotary_rate_max: sweep.motion.rotary_rate_max,
+        posted_motion: if benchmark {
+            sweep.motion.posted_motion.clone()
+        } else {
+            None
+        },
         tolerance_used,
         point_count,
         sweep_move_count: sweep.motion.moves.len(),
@@ -443,6 +474,8 @@ fn deviation(sweep: &Sweep, volume_sim: &Simulation, scope: Scope<'_>) -> Result
     ordered.sort_by(f64::total_cmp);
     let rank = (ordered.len() * 95).div_ceil(100).saturating_sub(1);
     let leftover_p95_mm = ordered.get(rank).copied().unwrap_or(0.0);
+    let leftover_mean_mm = (scope.mean && !ordered.is_empty())
+        .then(|| ordered.iter().sum::<f64>() / ordered.len() as f64);
     let mut location = None;
     if leftover_max_mm > 0.0 {
         if after_last {
@@ -482,6 +515,7 @@ fn deviation(sweep: &Sweep, volume_sim: &Simulation, scope: Scope<'_>) -> Result
         leftover_max_mm,
         leftover_volume_mm3,
         leftover_p95_mm,
+        leftover_mean_mm,
         leftover_location: location,
     })
 }
@@ -578,6 +612,16 @@ fn collect_collisions(sweep: &Sweep) -> Vec<Collision> {
         component: collision.component.clone(),
         rapid: rapid(collision.line),
         fixture: Some(collision.fixture.clone()),
+        time_s: collision.time_s,
+        line: collision.line,
+        location: location(&sweep.motion, collision.line, collision.point_mm),
+        volume_mm3: None,
+    }));
+    result.extend(sweep.part_collisions.iter().map(|collision| Collision {
+        kind: CollisionKind::Part,
+        component: collision.component.clone(),
+        rapid: rapid(collision.line),
+        fixture: None,
         time_s: collision.time_s,
         line: collision.line,
         location: location(&sweep.motion, collision.line, collision.point_mm),
