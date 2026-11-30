@@ -190,8 +190,11 @@ The eight focused hole tests cover the compound 25° X then 40° Z mount,
 the pocket-floor R plane after a committed cut, a repeated drill, an
 obstructed R-plane transfer, and mixed same-diameter and interpolated
 boring. The coupon plans with one and four Rayon threads produced identical
-canonical and posted bytes. The blind drill planned warm in 17.2 ms against
-the 50 ms limit. The cold plan measured 17.6 ms.
+canonical and posted bytes. The fast timing gate measures the first hole
+plan against the committed pocket-floor stock with a fresh query view and
+scene. It includes cycle planning, linking, and validation. The preceding
+pocket cut is committed before the timer starts. The measured cold plan
+took 28.735 ms against a 50 ms limit.
 
 At 0.08 mm replay spacing the plate removed 12.929785 mm³. It measured
 zero gouge, collisions, and rapids through stock. The largest axis,
@@ -235,32 +238,107 @@ spindle stop, withdrawal, and restart on LinuxCNC.
   output. Existing G-code decoding and stock replay already handle the
   physical cycle legs, so this package required no decoder changes.
 
+Pass 2 adds native stock enclosure and empty-volume queries in
+`chipwise-stockview`. For a Cartesian cylinder, `chipwise-sim` checks the
+full transverse width of the intersecting ray cells and their axial
+intervals. Any occupied point needs an uncut vote, so ruling out an uncut
+interval on all three axes certifies the requested volume. The checks read
+one immutable incoming snapshot throughout a move.
+
+`chipwise-camcore` uses these certificates for approaches, retracts, and
+stock clearance of the non-cutting assembly. It can subdivide the drill
+point into tighter bounding cylinders for an approach into an existing
+spot. A short R-plane transfer without a local certificate uses the
+checked initial plane. A required check without a local certificate
+builds and shares the original distance source and stock scenes on demand.
+Interpolated bores opt in to the same local stock checks through the
+standard linker. Their final batch is checked by the linker and replayed
+by the app when a subsequent operation or a final stock request needs it.
+An orbit that keeps the cutter over the centre runs a continuous helix
+with a single finishing circle at depth. Wider bores retain their
+successive radial passes at each level. The linker still checks the
+finished part, fixtures, and avoid geometry.
+The sparse-box contour remains available for mandatory fallback checks
+and general mesh consumers, including a following operation that requests
+the boundary of a large blank with sparse cuts.
+
+`chipwise-stockview` preserves the elapsed time of a straight cycle
+withdrawal while reusing the stock sweep of the plunge and approach it
+retraces. The manifold Ø5 pilot reproduced a tangent-ray collision of
+6.98 × 10⁻⁸ mm³ on that exact withdrawal. The regression still detects
+an actual rapid approach through stock. Independent posted replay
+continues to check the expanded motion.
+
+### Cold bracket profile
+
+Wall time in milliseconds for the two Ø9 G83 holes at 0.10 mm tolerance,
+after three spotting operations and the Ø4.2 drill. Both runs used the
+`ci` profile, four Rayon threads, a fresh operation cache, and stage timing
+spans. The incoming stock settle is timed separately from operation
+planning. The job-level STEP import and recognition ran once before
+planning. In the baseline run, STEP analysis took 614 ms and setup
+geometry took about 55 ms.
+
+| Stage | Before | After |
+| --- | ---: | ---: |
+| Settle prior cut into incoming stock | 22.859 | 22.510 |
+| Acquire stock snapshot | <0.001 | <0.001 |
+| Map recognized hole targets and apply selection | 0.034 | 0.034 |
+| Build scene and chain | 2.147 | 2.046 |
+| Build cycles and query mouth heights | 0.106 | 0.112 |
+| Resolve initial plane, including stock boundary and BVH before the change | 2,017.381 | 0.002 |
+| Stock boundary meshing within initial-plane time | 771.498 | 0 |
+| Link and check sweeps | 2,392.810 | 264.292 |
+| Validate canonical path | 0.007 | 0.001 |
+| Prepare successor sweep | 0.039 | 0.022 |
+| **Cold operation planning** | **4,429.544** | **266.624** |
+
+After the change, the two part gouge sweeps account for 264 ms of the
+link stage. At this tolerance Pass 1 exceeded the stock boundary triangle
+budget on the subsequent bracket hole groups.
+
 ### App verification
 
 The bracket and manifold jobs passed canonical validation, LinuxCNC post
 and decode, independent stock replay, and setup-sheet generation. The
-mold plans zero holes. The timing gate is 250 ms for the entire warm job,
-including cached recognition and operation lookup. Each warm operation
-reused its canonical result. Cold per-operation timings are in
-`cam/acceptance/metrics/holes/workbench-samples.json`. Cold runs include
-planning against the prior operations' committed stock. They exclude STEP
-import, post, and replay.
+mold plans zero holes. The sample gate requires every operation to report
+fresh planning against the incoming stock and finish in under 1,000 ms.
+It logs a warning above 250 ms. The timer excludes settling the previous
+operation into stock. The cold job wall time includes that work and setup
+resolution. Both measurements exclude STEP import, posting, and independent
+posted replay. The repeat preview checks cache reuse and canonical byte
+equality. The metrics record cold times in
+`cam/acceptance/metrics/holes/workbench-samples.json`.
 
-| Sample | Measured holes | Cold job (ms) | Warm job (ms) | Max diameter error (mm) | Max depth error (mm) | Max gouge (mm) | Collisions / rapid through stock |
+| Sample | Measured holes | Cold job (ms) | Cold operation range (ms) | Max diameter error (mm) | Max depth error (mm) | Max gouge (mm) | Collisions / rapid through stock |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bracket | 10 | 27,654.2 | 15.6 | 0.200 | 0.000 | 0.01483 | 0 / 0 |
-| Manifold | 5 | 5,239.0 | 8.3 | 0.200 | 0.000 | 0.000 | 0 / 0 |
-| Mold | 0 | | | | | | |
+| Bracket | 10 | 2,367.7 | 3.6–352.6 | 0.200 | 0.000 | 0.01483 | 0 / 0 |
+| Manifold | 5 | 1,300.7 | 16.1–436.2 | 0.200 | 0.248 | 0.000 | 0 / 0 |
+| Mold | 0 | — | — | — | — | — | — |
 
-The sample jobs use 0.35 mm planning tolerance, 0.5 mm replay spacing,
-and unfixtured setups. The coupon covers fixture-aware R-plane fallback.
-The diameter gate is twice the one-wall allowance of job tolerance plus
-two spacings. The depth gate uses the one-wall allowance. The bracket's
-gouge reading is below both the 0.35 mm job tolerance and the 0.04 mm upper
-bound on input STEP tessellation deflection. The more precise plate coupon
-uses 0.02 mm tolerance and verifies the individual feature dimensions.
-The bracket recorded 15 G80 cancellations, the manifold six, and neither
-program commanded rotary motion during a cycle.
+All 13 fresh operations passed the 1,000 ms gate and seven met the
+100 ms target. The run warned on the bracket's three-hole spot (275.5 ms),
+Ø9 drill (321.1 ms), Ø20 bore (352.6 ms), Ø15 counterbore (262.0 ms), and the
+manifold's Ø6.8 bore (436.2 ms). The sample timing run was separate from
+the instrumented bracket profile.
+
+The sample jobs use the default 0.10 mm planning tolerance, 0.5 mm replay
+spacing, and unfixtured setups. The coupon covers fixture-aware R-plane
+fallback. The manifold's blind tap allowance clears the Ø5 drill point
+above the flat CAD floor. Its replay probes the tap's annular floor at
+the programmed depth. The diameter and depth error limits are 2.20 mm
+and 1.10 mm. The bracket's gouge reading is below both the 0.10 mm job
+tolerance and the 0.04 mm upper bound on input STEP tessellation
+deflection. The plate coupon uses 0.02 mm tolerance and verifies the
+individual feature dimensions.
+
+The bracket recorded 15 G80 cancellations and the manifold recorded six.
+Rotaries were stationary during all cycles. Posted file sizes dropped
+from 5,196 to 3,538 bytes for the bracket and from 19,689 to 6,585 bytes
+for the manifold with the continuous bore paths. Replay removed
+9,605.541 mm³ from the bracket and 3,527.482 mm³ from the manifold.
+The manifold's changed bore path and longer blind tap allowance changed
+its removed volume from the previous 3,536.977 mm³.
 
 Set `CHIPWISE_HOLES_SAMPLE_OUT` to save the job and Workbench drafts and
 regenerate the metrics.
@@ -275,13 +353,22 @@ CHIPWISE_HOLES_SAMPLE_OUT=/tmp/chipwise-wp23-samples RAYON_NUM_THREADS=4 \
 
 ### Project checks
 
-The required `scripts/check.sh --fast` run passed all 1,071 Rust unit and
-integration tests. Its doctest phase read final source against an earlier
-camcore build after the cycle-feed refactor landed during the run. The
-fresh doctest run passed for all selected crates. The scoped fast
-continuation passed all six CAM acceptance cases with zero failing
-baseline changes and all 2,072 Python tests. Changed-file formatting, crate layers, frozen feeds
-fixtures, and the final focused hole and feed-assignment tests passed.
+All eight focused hole tests and five stock clearance tests passed.
+Facing-only canonical plan SHA-256 digests matched before and after
+for the bracket, manifold, and mold. The server cache regression now
+expects six toolpaths from the default manifold job and still verifies
+reuse after restart and regeneration of one corrupted entry.
+All six fast CAM acceptance cases passed with zero failing baseline
+changes. All 2,072 Python tests and the frozen feeds fixture check passed.
+The Nix `scripts/check.sh --fast` rerun passed changed-file formatting,
+crate layers, and the server unit suite. Four of 16 Workbench API tests
+hit the 300 s wait for a job plan to publish. They cover bulk edits,
+overlapping imports, readiness, and setup sheets for the default bracket.
+The isolated overlapping-import test passed with the harness's wait
+set to 900 s. The optional isolated bulk-edit retry was stopped after
+19 minutes. The remaining Rust checks, including the app doctests and
+workspace import, passed in separate Nix runs. The fast command and
+these continuations recorded 1,072 passing Rust tests.
 
 ## Upstream gaps
 
@@ -293,13 +380,18 @@ fixtures, and the final focused hole and feed-assignment tests passed.
   The end-to-end jobs exercise tapping on the samples' separately modeled
   Ø6 bores. Simulation checks the cylindrical tap envelope and the
   synchronized stroke. It cannot measure thread form.
-- **Stock boundary cost.** The sparse box fallback preserves the original
-  spacing and helps early hole groups. Late groups on these full sample
-  blanks still exceeded the boundary triangle budget at the default
-  0.10 mm tolerance. Rebuilding the committed stock boundary also dominates
-  cold planning on the larger jobs and in the cylindrical tap and
-  pocket-floor coupons. Fast local certified stock clearance would remove
-  the dependency on a full stock boundary for each operation.
+- **Local clearance coverage.** The box proof works at arbitrary fixed
+  axes. The tighter cylindrical proof applies to Cartesian axial moves.
+  A narrow inclined approach whose bounding box cannot certify clearance
+  can still require the contour and its existing mesh budget.
+- **Remaining cold costs.** Part gouge sweeps dominate the Ø9 cycle.
+  Interpolated bores spend their planning time resolving and checking
+  the curved cuts. Sweeping those paths into the next operation's stock
+  can also dominate the cold job wall time.
+- **Workbench motion summary.** In a separate server trace, the default
+  bracket job spent 3.85 s in native planning and 232.47 s producing the
+  post-plan motion summary. Its background canonical verification took
+  another 342.69 s. The planning gate excludes those stages.
 - **Tap controller support.** LinuxCNC G33.1 uses the mounted positive Z
   axis with TCP disengaged. Posted replay measures nominal synchronized
   motion and reports the controller-dependent spindle reversal overtravel.
