@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
-import { cutterProfile, jointsAt, poseAt } from './simulation.js';
+import { cutterProfile, jointsAt, poseAt, sweepAt, volumeBrickSize } from './simulation.js';
 
 const axes = {
   Iso: [1, -1.35, 1.05], Top: [0, 0, 1], Front: [0, -1, 0], Right: [1, 0, 0],
@@ -103,6 +103,9 @@ export class Viewport {
     this.marker.className = 'draw-box';
     this.marker.hidden = true;
     this.canRenderVolume = false;
+    this.volumeCache = new Map();
+    this.volumeCacheController = new AbortController();
+    this.volumeUploads = new VolumeUploadQueue();
     try {
       this.renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
     } catch {
@@ -114,6 +117,7 @@ export class Viewport {
     host.append(this.renderer.domElement, this.marker);
     new ResizeObserver(() => this.render()).observe(host);
     const canvas = this.renderer.domElement;
+    canvas.addEventListener('webglcontextlost',() => this.disposeVolumeCache());
     canvas.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return;
       this.host.closest('main').focus();
@@ -161,6 +165,7 @@ export class Viewport {
 
   reset() {
     this.setSimulation(undefined);
+    this.disposeVolumeCache();
     this.resetPartFrame();
     for (const group of Object.values(this.layers)) clear(group);
     this.bounds = undefined;
@@ -377,6 +382,17 @@ export class Viewport {
     this.render();
   }
 
+  clearDisplayGeometry() {
+    for (const name of ['Part','Stock','Fixtures','Origin','Selection','Hover']) clear(this.layers[name]);
+    this.bounds = undefined;
+    this.partOutline = undefined;
+    this.hoverKey = undefined;
+    this.mappedFinding = undefined;
+    this.fitted = false;
+    this.showFinding();
+    this.toolpaths([]);
+  }
+
   toolpaths(paths) {
     clear(this.layers.Toolpaths);
     clear(this.layers.Rapids);
@@ -486,7 +502,6 @@ export class Viewport {
     if (!sim) this.resetPartFrame();
     this.stockLayers = { sim, simulation, colour, part:layers.Part };
     this.stockVisibility();
-    this.layers.Stock.visible = layers.Stock && !sim;
     this.layers.Tool.visible = sim && simulation.tool;
     this.layers.Trail.visible = sim && simulation.trail;
     this.layers.Selection.visible = !sim && layers.Part;
@@ -508,11 +523,12 @@ export class Viewport {
     if (volume) this.volumeMesh.material.uniforms.colourMode.value = colourModes[colour] ?? 0;
   }
 
-  setSimulation(manifest) {
-    if (manifest && manifest === this.simulationManifest) return;
+  setSimulation(manifest, key) {
+    if (manifest && manifest === this.simulationManifest && key === this.simulationKey) return;
     // The final-stock request can finish before the first manifest arrives.
     if (!manifest || this.simulationManifest) clear(this.layers.Deviation);
     this.simulationManifest = manifest;
+    this.simulationKey = key;
     this.displayedHead = undefined;
     this.activeTool = undefined;
     this.layers.Tool.clear();
@@ -520,34 +536,63 @@ export class Viewport {
     this.toolModels = manifest?.tools.map(toolModel) ?? [];
     this.trail?.geometry.setDrawRange(0,0);
     this.resetPartFrame();
-    this.resetVolume();
+    this.detachVolume();
     this.stockVisibility();
     this.render();
   }
 
-  resetVolume() {
-    if (!this.volumeMesh) return;
-    this.layers.Volume.remove(this.volumeMesh);
-    disposeVolumeMesh(this.volumeMesh);
+  detachVolume() {
+    if (this.volumeMesh) this.layers.Volume.remove(this.volumeMesh);
     this.volumeMesh = undefined;
     this.volumeResolution = undefined;
+  }
+
+  disposeVolumeCache() {
+    this.volumeCacheController.abort();
+    this.volumeCacheController = new AbortController();
+    this.detachVolume();
+    for (const resolutions of this.volumeCache.values()) {
+      for (const mesh of resolutions.values()) disposeVolumeMesh(mesh);
+    }
+    this.volumeCache.clear();
+    this.stockVisibility();
   }
 
   supportsVolume(dims) {
     return supportsVolume(this.renderer,dims);
   }
 
-  setVolume(metadata, bytes) {
-    if (!this.simulationManifest || !this.supportsVolume(metadata.dims)) return false;
-    const mesh = createVolumeMesh(metadata,bytes,this.simulationManifest.ops,colors);
-    this.resetVolume();
+  useVolume(resolution) {
+    const mesh = this.volumeCache.get(this.simulationKey)?.get(resolution);
+    if (!mesh) return false;
+    if (mesh === this.volumeMesh) return true;
+    this.detachVolume();
     this.volumeMesh = mesh;
-    this.volumeResolution = Math.max(...metadata.dims);
+    this.volumeResolution = resolution;
     mesh.material.uniforms.playhead.value = this.displayedHead?.time ?? 0;
     this.layers.Volume.add(mesh);
     this.stockVisibility();
     this.render();
     return true;
+  }
+
+  async uploadVolume(key, resolution, metadata, decoded, signal, ops = this.simulationManifest?.ops) {
+    if (!ops || !this.supportsVolume(metadata.dims)) return false;
+    if (this.volumeCache.get(key)?.has(resolution)) return true;
+    const cacheSignal = this.volumeCacheController.signal;
+    const uploadSignal = signal ? AbortSignal.any([signal,cacheSignal]) : cacheSignal;
+    const textures = await uploadVolumeTextures(this.renderer,this.volumeUploads,metadata.dims,decoded,uploadSignal);
+    try {
+      uploadSignal.throwIfAborted();
+      let resolutions = this.volumeCache.get(key);
+      if (!resolutions) this.volumeCache.set(key,resolutions = new Map());
+      if (resolutions.has(resolution)) disposeTextures(textures);
+      else resolutions.set(resolution,createVolumeMesh(metadata,textures,ops,colors));
+      return true;
+    } catch (error) {
+      disposeTextures(textures);
+      throw error;
+    }
   }
 
   resetPartFrame() {
@@ -617,7 +662,7 @@ export class Viewport {
     for (let i = index; i >= 0 && count < trailLength; i--) {
       sample.index = i;
       const end = i === index ? fraction : 1;
-      const sweep = timeline.curves.get(i)?.sweep ?? 0;
+      const sweep = sweepAt(timeline,i);
       const offset = i*timeline.joints.length;
       let steps = Math.max(1,Math.ceil(Math.abs(sweep)*12/Math.PI));
       for (const { index:axis } of timeline.rotary) {
@@ -681,81 +726,129 @@ export class Viewport {
   }
 }
 
-// All three planes use integer textures so the posted time codes and class
-// labels survive upload exactly, including the permanent-stock sentinel.
-const littleEndianVolumeHost = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
-const volumeBrickSize = 8;
+// Limit WebGL transfer work even when both stock resolutions are loading.
+const volumeUploadBytes = 2 * 1024 * 1024;
+
+class VolumeUploadQueue {
+  pending = [];
+  frame = 0;
+
+  run(action, signal) {
+    signal.throwIfAborted();
+    return new Promise((resolve,reject) => {
+      const task = () => {
+        signal.removeEventListener('abort',abort);
+        try { resolve(action()); }
+        catch (error) { reject(error); }
+      };
+      const abort = () => {
+        this.pending.splice(this.pending.indexOf(task),1);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort',abort,{once:true});
+      this.pending.push(task);
+      this.schedule();
+    });
+  }
+
+  schedule() {
+    if (this.frame || !this.pending.length) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      this.pending.shift()?.();
+      this.schedule();
+    });
+  }
+}
 
 export function supportsVolume(renderer, dims = []) {
   const gl = renderer?.getContext();
-  return Boolean(renderer?.capabilities.isWebGL2 && !gl.isContextLost() &&
-    dims.length <= 3 && dims.every((size) => size <= gl.getParameter(gl.MAX_3D_TEXTURE_SIZE)));
+  if (!renderer?.capabilities.isWebGL2 || gl.isContextLost()) return false;
+  const limit = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+  return dims.length <= 3 && dims.every((size) => size <= limit);
 }
 
-function volumePlane(data, dims, type, internalFormat, format = THREE.RedIntegerFormat) {
-  const texture = new THREE.Data3DTexture(data, ...dims);
-  texture.format = format;
-  texture.type = type;
-  texture.internalFormat = internalFormat;
-  texture.unpackAlignment = 1;
-  texture.needsUpdate = true;
-  return texture;
+function allocateVolumeTexture(renderer, dims, internalFormat) {
+  const gl = renderer.getContext();
+  const texture = new THREE.Data3DTexture(null,...dims);
+  const handle = gl.createTexture();
+  if (!handle) throw new Error('Could not allocate a stock texture');
+
+  // Three r160's stock Data3DTexture upload always submits the full image.
+  // Supply its sampler binding while keeping allocation and uploads explicit.
+  renderer.properties.get(texture).__webglTexture = handle;
+  const dispose = () => {
+    texture.removeEventListener('dispose',dispose);
+    renderer.properties.remove(texture);
+    gl.deleteTexture(handle);
+  };
+  texture.addEventListener('dispose',dispose);
+  try {
+    renderer.state.bindTexture(gl.TEXTURE_3D,handle,gl.TEXTURE0);
+    gl.texStorage3D(gl.TEXTURE_3D,1,internalFormat,...dims);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_WRAP_R,gl.CLAMP_TO_EDGE);
+    return texture;
+  } catch (error) {
+    texture.dispose();
+    throw error;
+  } finally {
+    renderer.state.unbindTexture();
+  }
 }
 
-function volumeBricks(removal, classification, [nx,ny,nz]) {
-  const brick = volumeBrickSize;
-  const dims = [nx,ny,nz].map((n) => Math.ceil(n/brick));
-  const data = new Uint16Array(2*dims[0]*dims[1]*dims[2]);
-  let dest = 0;
-  for (let z = 0; z < nz; z += brick) {
-    for (let y = 0; y < ny; y += brick) {
-      for (let x = 0; x < nx; x += brick) {
-        let latest = 0;
-        let diagnostic = 0;
-        brickCells: for (let k = z; k < Math.min(z+brick,nz); k++) {
-          for (let j = y; j < Math.min(y+brick,ny); j++) {
-            const start = (k*ny+j)*nx + x;
-            const end = start + Math.min(brick,nx-x);
-            for (let i = start; i < end; i++) {
-              const code = removal[i];
-              if (code === 65535) {
-                latest = code;
-                break brickCells;
-              }
-              latest = Math.max(latest,code);
-              if (code && classification[i] >= 3) diagnostic = 1;
-            }
+function disposeTextures(textures) {
+  for (const texture of Object.values(textures)) texture.dispose();
+}
+
+async function uploadVolumeTextures(renderer, queue, dims, decoded, signal) {
+  const gl = renderer.getContext();
+  // Integer planes preserve the posted time codes, including permanent stock,
+  // and make class and operation lookups exact.
+  const planes = [
+    ['removal',dims,gl.R16UI,gl.RED_INTEGER,gl.UNSIGNED_SHORT,1],
+    ['operation',dims,gl.R8UI,gl.RED_INTEGER,gl.UNSIGNED_BYTE,1],
+    ['classification',dims,gl.R8UI,gl.RED_INTEGER,gl.UNSIGNED_BYTE,1],
+    ['bricks',decoded.brickDims,gl.RG16UI,gl.RG_INTEGER,gl.UNSIGNED_SHORT,2],
+  ];
+  const textures = {};
+  try {
+    for (const [name,shape,internalFormat,format,type,channels] of planes) {
+      const [width,height,depth] = shape;
+      const data = decoded[name];
+      const slice = width * height * channels;
+      const slab = Math.max(1,Math.floor(volumeUploadBytes / (slice * data.BYTES_PER_ELEMENT)));
+      const texture = await queue.run(() => allocateVolumeTexture(renderer,shape,internalFormat),signal);
+      textures[name] = texture;
+      const handle = renderer.properties.get(texture).__webglTexture;
+      for (let z = 0; z < depth; z += slab) {
+        const count = Math.min(slab,depth-z);
+        const pixels = data.subarray(z*slice,(z+count)*slice);
+        await queue.run(() => {
+          renderer.state.bindTexture(gl.TEXTURE_3D,handle,gl.TEXTURE0);
+          try {
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+            gl.texSubImage3D(gl.TEXTURE_3D,0,0,0,z,width,height,count,format,type,pixels);
+          } finally {
+            renderer.state.unbindTexture();
           }
-        }
-        data[dest++] = latest;
-        data[dest++] = diagnostic;
+        },signal);
       }
     }
+    if (gl.getError() !== gl.NO_ERROR) throw new Error('The GPU could not upload the stock volume');
+    return textures;
+  } catch (error) {
+    disposeTextures(textures);
+    throw error;
   }
-  return volumePlane(data,dims,THREE.UnsignedShortType,'RG16UI',THREE.RGIntegerFormat);
 }
 
-export function createVolumeMesh({ dims, min, max, timeScale }, buffer, ops, palette) {
-  if (dims.length !== 3 || dims.some((n) => !Number.isInteger(n) || n < 1 || n > 384) ||
-      min.length !== 3 || max.length !== 3 || max.some((v,i) => !Number.isFinite(v - min[i]) || v <= min[i]) ||
-      !Number.isFinite(timeScale) || timeScale <= 0) throw new Error('Invalid simulation volume bounds');
-  const size = dims[0]*dims[1]*dims[2];
-  if (buffer.byteLength !== 4*size) throw new Error('Incomplete simulation volume');
-
-  const bytes = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
-  const { buffer: store, byteOffset } = bytes;
-  let removalTime;
-  if (littleEndianVolumeHost && byteOffset % 2 === 0) {
-    removalTime = new Uint16Array(store,byteOffset,size);
-  } else {
-    const wire = new DataView(store,byteOffset,bytes.byteLength);
-    removalTime = Uint16Array.from({length:size},(_,i) => wire.getUint16(2*i,true));
-  }
-  const removal = volumePlane(removalTime,dims,THREE.UnsignedShortType,'R16UI');
-  const operation = volumePlane(new Uint8Array(store,byteOffset+2*size,size),dims,THREE.UnsignedByteType,'R8UI');
-  const classes = new Uint8Array(store,byteOffset+3*size,size);
-  const classification = volumePlane(classes,dims,THREE.UnsignedByteType,'R8UI');
-  const bricks = volumeBricks(removalTime,classes,dims);
+function createVolumeMesh({ dims, min, max, timeScale }, { removal, operation, classification, bricks }, ops, palette) {
   const stock = new THREE.Color(0x8995a5);
   const colours = new Uint8Array(256*4);
   for (let i = 0; i < Math.min(ops.length,255); i++) {

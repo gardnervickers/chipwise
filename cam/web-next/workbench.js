@@ -7,7 +7,7 @@ const sessionKey = 'chipwise.cam.open-job.v1';
 const initialLayers = () => ({
   paths:{ Part:true, Stock:false, Fixtures:false, Toolpaths:true, Rapids:false, Origin:true },
   setup:{ Part:true, Stock:true, Fixtures:true, Toolpaths:false, Rapids:false, Origin:true },
-  sim:{ Part:true, Stock:true, Fixtures:true, Toolpaths:false, Rapids:false, Origin:false },
+  sim:{ Part:true, Stock:false, Fixtures:true, Toolpaths:false, Rapids:false, Origin:false },
 });
 
 export class Workbench extends EventTarget {
@@ -70,6 +70,9 @@ export class Workbench extends EventTarget {
     this.controller = undefined;
     this.pathsRequest?.controller.abort();
     this.pathsRequest = null;
+    this.displayController?.abort();
+    this.displayController = undefined;
+    this.displaySetup = undefined;
     clearTimeout(this.syncTimer);
     clearTimeout(this.retryTimer);
     clearTimeout(this.queueTimer);
@@ -89,7 +92,7 @@ export class Workbench extends EventTarget {
     Object.assign(this.s, {
       job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
       importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], features:[],
-      simulation:{...this.s.simulation,view:'machine'}, simProgress:null,
+      simulation:{...this.s.simulation,view:'machine'}, simProgress:null, simSetup:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
       drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null,
       geometryPick:null, selectionActive:false, selectionMode:'Faces',
@@ -104,9 +107,9 @@ export class Workbench extends EventTarget {
 
   rememberSession() {
     if (this.s.loading || !this.jobId || !this.s.job) return;
-    const { step, op, postOptions, setupSections } = this.s;
+    const { step, op, postOptions, setupSections, simSetup } = this.s;
     try {
-      sessionStorage.setItem(sessionKey,JSON.stringify({ jobId:this.jobId, sample:this.sample, step, op, postOptions, setupSections:[...setupSections] }));
+      sessionStorage.setItem(sessionKey,JSON.stringify({ jobId:this.jobId, sample:this.sample, step, op, postOptions, simSetup, setupSections:[...setupSections] }));
     } catch { /* Storage is optional in restricted browser contexts. */ }
   }
 
@@ -258,6 +261,7 @@ export class Workbench extends EventTarget {
     s.step = ['paths','setup','sim','post'].includes(view?.step) ? view.step : 'paths';
     s.layers = s.layersByStep[s.step] || {...s.layersByStep.paths};
     s.selectedOnly = s.selectionFilterByStep[s.step] ?? false;
+    s.simSetup = view?.simSetup;
     const ops = allOps(s.job);
     s.op = ops.find((op) => op.id === view?.op)?.id || ops[1]?.id || ops[0]?.id || null;
     if (view?.postOptions) Object.assign(s.postOptions,view.postOptions);
@@ -289,11 +293,28 @@ export class Workbench extends EventTarget {
     this.emit('paths');
   }
 
+  useDisplaySetup(setup) {
+    if (this.displaySetup === setup) return false;
+    this.displaySetup = setup;
+    this.displayController?.abort();
+    this.displayController = new AbortController();
+    this.pathsRequest?.controller.abort();
+    this.pathsRequest = null;
+    this.meshKeys = {};
+    this.pathRev = this.featureKey = null;
+    Object.assign(this.s,{paths:[],moves:[],features:[],meshError:null});
+    this.scheduleSync(0);
+    return true;
+  }
+
   async loadAux(epoch, rev) {
     const id = this.jobId;
     const token = ++this.auxToken;
     const s = this.s;
-    const current = () => this.epoch === epoch && token === this.auxToken && s.job?.rev === rev && rev >= this.revFloor && !this.editing;
+    const setup = this.displaySetup;
+    const signal = (this.displayController ||= new AbortController()).signal;
+    const guard = () => this.epoch === epoch && s.job?.rev === rev && this.revFloor <= rev && !signal.aborted;
+    const current = () => guard() && token === this.auxToken && !this.editing;
     const verification = api.verification(id).then((result) => {
       if (!current() || result.rev < rev) return;
       if (result.rev > rev) {
@@ -306,17 +327,18 @@ export class Workbench extends EventTarget {
       s.verified = result.current === true && s.job.readiness?.state !== 'working';
       this.emit('verification');
     });
-    const geometryKey = `${epoch}:${s.job.planRevision ?? rev}`;
+    const geometryKey = JSON.stringify([epoch,setup,s.job.planRevision ?? rev]);
     const work = [verification];
     if (this.pathRev !== geometryKey || (this.pathLineRev != null && this.pathLineRev !== rev)) {
-      const selected = allOps(s.job).filter((op) => op.enabled !== false).map((op) => op.n);
+      const visible = setup == null ? allOps(s.job) : s.job.setups.find(({id}) => id === setup)?.ops ?? [];
+      const selected = visible.filter((op) => op.enabled !== false).map((op) => op.n);
       // Until the response arrives, it may include line numbers from a post
       // that belongs to this authoring revision only.
       const requestKey = `${geometryKey}:${rev}`;
       if (this.pathsRequest?.key !== requestKey) {
         this.pathsRequest?.controller.abort();
         const controller = new AbortController();
-        const paths = selected.length ? api.paths(id,selected,controller.signal) : Promise.resolve([]);
+        const paths = selected.length ? api.paths(id,selected,controller.signal,setup) : Promise.resolve([]);
         const pending = {key:requestKey,controller,paths};
         this.pathsRequest = pending;
         paths.catch(() => {
@@ -330,9 +352,9 @@ export class Workbench extends EventTarget {
         this.setPaths(paths);
       }));
     }
-    const partKey = JSON.stringify([epoch,s.job.setups[0]?.id,s.job.settings.origin,s.job.settings.stock]);
+    const partKey = JSON.stringify([geometryKey,s.job.settings.origin,s.job.settings.stock]);
     if (this.featureKey !== partKey) {
-      work.push(api.features(id).then((features) => {
+      work.push(api.features(id,setup,signal).then((features) => {
         if (!current()) return;
         this.featureKey = partKey;
         s.features = features;
@@ -340,12 +362,11 @@ export class Workbench extends EventTarget {
       }));
     }
     work.push(api.summary(id).then((summary) => { if (current()) { s.summary = summary; this.emit('summary'); } }));
-    const guard = () => this.epoch === epoch && s.job?.rev === rev && this.revFloor <= rev;
     const meshes = [['Part',partKey],['Stock',geometryKey],['Fixtures',geometryKey]];
     this.meshKeys ||= {};
     for (const [layer,key] of meshes) {
       if (this.meshKeys[layer] === key) continue;
-      const bytes = api.mesh(id,layer.toLowerCase());
+      const bytes = api.mesh(id,layer.toLowerCase(),setup,signal);
       this.dispatchEvent(new CustomEvent('mesh',{detail:{
         layer,bytes,guard,
         applied:() => { if (guard()) this.meshKeys[layer] = key; },

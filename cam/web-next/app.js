@@ -1,11 +1,11 @@
 import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
-import { atTime, buildTimeline, jointsAt } from './simulation.js';
-import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, targetFilters, time, titleCase } from './ui.js';
+import { atTime, jointsAt, loadSimulationManifest, loadSimulationVolume } from './simulation.js';
+import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
 import { bulkFeedsDialog, featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
-import { canDownload, defaultPostOptions, dock, postPanel, readiness, readinessDetails, simPanel, simulationProblems, topBar, tree, viewportControls } from './views.js';
+import { canDownload, defaultPostOptions, dock, postPanel, readiness, readinessDetails, simPanel, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
 const model = new Workbench();
@@ -19,9 +19,11 @@ const viewport = new Viewport(byId('scene'), pick, (center,size) => {
 let modal;
 let restorePending;
 let lastPlaybackFrame;
-let pendingJumpRevision;
+let pendingJump;
 let simulationKey;
-let volumeRequest;
+let simulationRevision;
+let activeSimulation;
+const simulations = new Map();
 let fallbackRequest;
 let codeTarget;
 viewport.onFrame = playbackFrame;
@@ -86,6 +88,11 @@ function drawProgress() {
 }
 
 function render(reason) {
+  if (!s.job?.setups.some(({id}) => id === s.simSetup)) s.simSetup = s.job?.setups[0]?.id;
+  if (model.useDisplaySetup(s.step === 'sim' ? s.simSetup : undefined)) {
+    viewport.clearDisplayGeometry();
+    currentSelection = undefined;
+  }
   syncSimulation();
   if (!s.pending && submittedFields.size) {
     submittedFields.clear();
@@ -143,7 +150,7 @@ function viewMarkup() {
 }
 
 function reflectScene(reason) {
-  if (reason === 'new-job') { viewport.reset(); drafts.clear(); pendingJumpRevision = undefined; codeTarget = undefined; }
+  if (reason === 'new-job') { viewport.reset(); drafts.clear(); pendingJump = undefined; codeTarget = undefined; }
   if (reason === 'paths') viewport.toolpaths(s.paths);
   if (!s.job || s.step === 'post') return;
   if (viewport.cameraMode !== s.camera) viewport.cameraView(s.camera);
@@ -154,7 +161,7 @@ function reflectScene(reason) {
   const sim = s.step === 'sim';
   const picking = !sim && !s.drawing && s.layers.Part && (s.geometryPick || s.selectionActive);
   viewport.setPicking(picking ? s.selectionMode : null,hoverGeometry);
-  const finding = sim && problemById(s.problem);
+  const finding = sim && currentFinding();
   viewport.showFinding(finding && findingLocation(finding)?.center,Boolean(finding && blocksPosting(finding)));
   viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{
     sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing,
@@ -172,7 +179,7 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
     applied?.();
     if (layer === 'Part') {
       if (!viewport.fitted) viewport.fit();
-      const finding = s.step === 'sim' && s.verified && problemById(s.problem);
+      const finding = s.step === 'sim' && currentFinding();
       if (finding) frameFinding(finding);
       viewport.origin(s.job.settings.wcs || 'G54');
       viewport.highlight(geometryHighlights(s.selected));
@@ -238,7 +245,7 @@ function setStep(step) {
   s.step = step;
   if (step !== 'sim') {
     s.playing = false;
-    pendingJumpRevision = undefined;
+    pendingJump = undefined;
     lastPlaybackFrame = undefined;
   }
   if (step !== 'post') { codeTarget = undefined; s.codeLine = null; }
@@ -707,13 +714,16 @@ function tabPosition(update,id = s.op) {
 
 function syncSimulation() {
   const rev = s.job?.rev;
-  const setup = s.job?.setups[0]?.id;
-  const key = setup && rev >= model.revFloor ? JSON.stringify([model.epoch,rev,setup]) : undefined;
+  const setup = s.simSetup;
+  const revision = setup && rev >= model.revFloor ? JSON.stringify([model.epoch,rev]) : undefined;
+  const key = revision && s.step === 'sim' ? JSON.stringify([model.epoch,rev,setup]) : undefined;
   if (key !== simulationKey) {
+    for (const request of activeSimulation?.requests.values() || []) request.abort();
+    activeSimulation?.requests.clear();
+    activeSimulation = undefined;
+    fallbackRequest?.abort();
+    fallbackRequest = undefined;
     simulationKey = key;
-    volumeRequest?.controller.abort();
-    fallbackRequest?.controller.abort();
-    volumeRequest = fallbackRequest = undefined;
     lastPlaybackFrame = undefined;
     Object.assign(s,{
       timeline:null, simResolution:null, simResolutionLimit:null, simPending:null, simError:null, simFallback:null,
@@ -722,44 +732,66 @@ function syncSimulation() {
     });
     viewport.setSimulation(null);
   }
-  if (s.step !== 'sim' || !key) {
-    volumeRequest?.controller.abort();
-    fallbackRequest?.controller.abort();
-    volumeRequest = fallbackRequest = undefined;
-    s.simPending = null;
-    return;
+  if (revision !== simulationRevision) {
+    simulationRevision = revision;
+    simulations.clear();
+    viewport.disposeVolumeCache();
+    if (pendingJump?.rev !== rev) pendingJump = undefined;
   }
-  if (s.pending || s.planning) {
-    volumeRequest?.controller.abort();
-    volumeRequest = undefined;
-    s.simPending = null;
-    return;
-  }
+  if (!key || s.pending || s.planning) return;
+  if (!simulations.has(key)) simulations.set(key,{timeline:null, specs:new Map(), requests:new Map(), errors:new Map()});
+  const entry = activeSimulation = simulations.get(key);
+  if (entry.timeline && !s.timeline) activateTimeline(entry.timeline,key);
 
   if (!viewport.canRenderVolume && !s.simFallback) {
     s.simFallback = viewport.renderer ? 'Volumetric stock is unavailable. Showing final stock while the tool animates.' :
       'WebGL is unavailable. Timeline playback is available.';
   }
   if (s.simFallback && viewport.renderer && !fallbackRequest && !s.simFallbackReady && !s.simFallbackError) {
-    void loadFinalStock(key,rev);
+    void loadFinalStock(key,rev,setup);
   }
   const resolution = s.simResolutionLimit || (s.playing && s.colour !== 'Deviation' ? 192 : 384);
-  if (volumeRequest && volumeRequest.resolution !== resolution) {
-    volumeRequest.controller.abort();
-    volumeRequest = undefined;
-    s.simPending = null;
+  if (!s.simFallback && s.timeline && !viewport.useVolume(resolution) && !viewport.volumeResolution) {
+    viewport.useVolume(resolution === 192 ? 384 : 192);
   }
-  if (s.simFallback ? s.timeline : s.simResolution === resolution) return;
-  if (volumeRequest || s.simError?.resolution === resolution) return;
-  void loadSimulation(key,rev,setup,resolution);
+  s.simResolution = viewport.volumeResolution ?? null;
+  s.simError = entry.errors.get(resolution);
+  if (s.simFallback ? s.timeline : s.simResolution === resolution) {
+    s.simPending = null;
+    return;
+  }
+  if (s.simError) {
+    s.simPending = null;
+    return;
+  }
+  s.simPending = resolution;
+  if ((!entry.timeline && entry.requests.size) || entry.requests.has(resolution)) return;
+  void loadSimulation(entry,key,rev,setup,resolution);
 }
 
-async function loadFinalStock(key, rev) {
+function activateTimeline(timeline, key) {
+  s.timeline = timeline;
+  s.jointValues = new Float64Array(timeline.joints.length);
+  const {kinematics,ops,tools} = timeline;
+  viewport.setSimulation({kinematics,ops,tools},key);
+  showHead(atTime(timeline,0));
+  if (pendingJump?.rev !== s.job.rev || pendingJump.setup !== s.simSetup) return;
+  const {kind,id} = pendingJump;
+  pendingJump = undefined;
+  if (kind === 'op') return seekOperation(id);
+  const problem = currentFinding();
+  if (problem) {
+    seekFinding(problem);
+    if (viewport.fitted) frameFinding(problem);
+  }
+}
+
+async function loadFinalStock(key, rev, setup) {
   const controller = new AbortController();
-  fallbackRequest = {controller};
-  const current = () => simulationKey === key && s.step === 'sim' && !controller.signal.aborted;
+  fallbackRequest = controller;
+  const current = () => simulationKey === key && !controller.signal.aborted && rev >= model.revFloor;
   try {
-    const bytes = await api.finalStock(model.jobId,rev,controller.signal);
+    const bytes = await api.finalStock(model.jobId,rev,setup,controller.signal);
     if (!current()) return;
     s.simFallbackReady = await viewport.mesh('Deviation',bytes,undefined,undefined,current);
     if (current() && !s.simFallbackReady) s.simFallbackError = 'Final stock geometry could not be displayed.';
@@ -773,60 +805,42 @@ async function loadFinalStock(key, rev) {
   }
 }
 
-async function loadSimulation(key, rev, setup, resolution) {
+async function loadSimulation(entry, key, rev, setup, resolution) {
   const controller = new AbortController();
-  volumeRequest = {resolution,controller};
-  s.simPending = resolution;
-  s.simError = null;
-  const current = () => simulationKey === key && s.step === 'sim' && !controller.signal.aborted && rev >= model.revFloor;
+  const {signal} = controller;
+  entry.requests.set(resolution,controller);
+  const current = () => simulationKey === key && !signal.aborted && rev >= model.revFloor;
   try {
-    let manifest;
-    while (current() && !manifest) {
-      try {
-        manifest = await api.simulation(model.jobId,rev,setup,resolution,controller.signal);
-      } catch (error) {
-        if (error.status !== 425) throw error;
-      }
-      if (!manifest) await new Promise((resolve) => setTimeout(resolve,400));
-    }
-    if (!current()) return;
-    if (manifest.rev !== rev || manifest.setup !== setup) throw new Error('The simulation refers to a different revision or setup.');
-    if (!s.timeline) {
-      s.timeline = buildTimeline(manifest);
-      s.jointValues = new Float64Array(s.timeline.joints.length);
-      const {kinematics,ops,tools} = manifest;
-      viewport.setSimulation({kinematics,ops,tools});
-      showHead(atTime(s.timeline,0));
-      if (pendingJumpRevision != null) {
-        const finding = pendingJumpRevision === rev && problemById(s.problem);
-        pendingJumpRevision = undefined;
-        if (finding) seekFinding(finding);
-      }
-      render();
-    }
-    if (!s.simFallback && current()) {
-      const volume = manifest.volume;
-      if (!viewport.supportsVolume(volume.dims)) {
-        if (resolution > 192 && viewport.supportsVolume([192,192,192])) s.simResolutionLimit = 192;
-        else s.simFallback = 'Volumetric stock is unavailable. Showing final stock while the tool animates.';
-        return;
-      }
-      // Release the JSON segment arrays before downloading the volume.
-      manifest = null;
-      const bytes = await api.simulationVolume(volume.url,controller.signal);
+    const manifestUrl = api.simulationUrl(model.jobId,rev,setup,resolution);
+    let volume = entry.specs.get(resolution);
+    if (!volume) {
+      const result = await loadSimulationManifest(manifestUrl,{rev,setup,timeline:!entry.timeline},signal);
       if (!current()) return;
-      if (viewport.setVolume(volume,bytes)) s.simResolution = resolution;
+      volume = result.volume;
+      entry.specs.set(resolution,volume);
+      if (!entry.timeline) {
+        entry.timeline = result.timeline;
+        activateTimeline(entry.timeline,key);
+        render();
+      }
+    }
+    if (s.simFallback || !current()) return;
+    if (!viewport.supportsVolume(volume.dims)) {
+      if (resolution > 192 && viewport.supportsVolume([192,192,192])) s.simResolutionLimit = 192;
       else s.simFallback = 'Volumetric stock is unavailable. Showing final stock while the tool animates.';
+      return;
+    }
+    const decoded = await loadSimulationVolume(new URL(volume.url,manifestUrl).href,volume,signal);
+    if (!current()) return;
+    if (!await viewport.uploadVolume(key,resolution,volume,decoded,signal) && current()) {
+      s.simFallback = 'Volumetric stock is unavailable. Showing final stock while the tool animates.';
     }
   } catch (error) {
-    if (current()) s.simError = {resolution,message:error.status === 404 ?
-      'Simulation is unavailable on this server.' : error.message};
+    if (current()) entry.errors.set(resolution,{resolution,message:error.status === 404 ?
+      'Simulation is unavailable on this server.' : error.message});
   } finally {
-    if (current()) {
-      volumeRequest = undefined;
-      s.simPending = null;
-      render();
-    }
+    if (entry.requests.get(resolution) === controller) entry.requests.delete(resolution);
+    if (current()) render();
   }
 }
 
@@ -908,13 +922,42 @@ function togglePlayback() {
   viewport.render();
 }
 
+function selectSimulationSetup(setup) {
+  if (!s.job.setups.some(({id}) => id === setup)) return;
+  s.simSetup = setup;
+  s.problem = null;
+  pendingJump = undefined;
+  render();
+  model.rememberSession();
+}
+
 function lane(id) {
+  const setup = setupForOp(s.job,id)?.id;
+  if (!setup) return;
+  s.op = id;
+  s.problem = null;
+  if (s.step === 'sim' && s.simSetup === setup && s.timeline) {
+    seekOperation(id);
+    render();
+    return;
+  }
+  s.simSetup = setup;
+  pendingJump = {kind:'op',id,setup,rev:s.job.rev};
+  setStep('sim');
+}
+
+function seekOperation(id) {
   const op = s.timeline?.ops.find((entry) => entry.id === id);
   if (op) seek(atTime(s.timeline,op.t0));
 }
 
 function problemById(id) {
   if (id != null) return simulationProblems(s).find((problem) => String(problem.id) === String(id));
+}
+
+function currentFinding() {
+  const problem = problemById(s.problem);
+  if (problem && simulationProblemSetup(s,problem) === s.simSetup) return problem;
 }
 
 function findingLocation(problem) {
@@ -943,14 +986,19 @@ function frameFinding(problem) {
 function jumpProblem(id) {
   const problem = problemById(id);
   if (!problem) return;
+  const setup = simulationProblemSetup(s,problem);
+  const seekNow = s.step === 'sim' && s.simSetup === setup && s.timeline;
   s.problem = problem.id;
   s.playing = false;
   lastPlaybackFrame = undefined;
   if (problem.op || problem.nearestOp?.id) s.op = problem.op || problem.nearestOp.id;
-  if (s.timeline) seekFinding(problem);
+  s.simSetup = setup;
+  pendingJump = seekNow ? undefined : {kind:'problem',id:problem.id,setup,rev:s.job.rev};
+  if (seekNow) {
+    seekFinding(problem);
+    if (viewport.fitted) frameFinding(problem);
+  }
   setStep('sim');
-  frameFinding(problem);
-  pendingJumpRevision = s.timeline ? undefined : s.job.rev;
   byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
 }
 
@@ -958,12 +1006,13 @@ function seekFinding(problem) {
   if (Number.isFinite(problem.t)) seek(atTime(s.timeline,problem.t));
   else if (problem.attemptedMoveIndex != null) return;
   else if (problem.kind === 'left') seek(atTime(s.timeline,s.timeline.total));
-  else if (problem.op) lane(problem.op);
+  else if (problem.op) seekOperation(problem.op);
 }
 
 function nextProblem(delta) {
   if (!s.timeline) return;
-  const problems = simulationProblems(s).filter((problem) => Number.isFinite(problem.t) && !problem.accepted).sort((a,b) => a.t-b.t);
+  const problems = simulationProblems(s).filter((problem) => simulationProblemSetup(s,problem) === s.simSetup &&
+    Number.isFinite(problem.t) && !problem.accepted).sort((a,b) => a.t-b.t);
   if (!problems.length) return;
   const {time} = s.playhead;
   const next = delta > 0 ? problems.find(({t}) => t > time) : problems.findLast(({t}) => t < time);
@@ -1365,7 +1414,11 @@ const actions = {
     s.colour = value;
     render();
   },
-  'retry-sim':() => { s.simError = null; s.simFallbackError = null; render(); },
+  'retry-sim':() => {
+    if (s.simError) activeSimulation?.errors.delete(s.simError.resolution);
+    s.simFallbackError = null;
+    render();
+  },
   verify:() => model.verify(),
   'verified-stock':() => {
     s.simulation.stock = true;
@@ -1387,7 +1440,7 @@ const actions = {
   },
   accept:(value) => {
     const problem = problemById(value);
-    if (!problem || problem.accepted || !s.verified || s.pending) return;
+    if (!problem || problem.simOnly || problem.accepted || !s.verified || s.pending) return;
     const {jobId,rev} = s.job;
     const scope = acceptanceScope(s,problem);
     openDialog(scope.title,`<p>${h(scope.description)}</p>`,{
@@ -1579,7 +1632,8 @@ function handleBinding(el, typing = false) {
     options[first] = schema && ['number','integer'].includes(schema.type) ? Number(value) : value;
     model.invalidatePost();
     render();
-  } else if (type === 'speed') { s.speed = value === 'fit' ? value : Number(value); }
+  } else if (type === 'simulation-setup') selectSimulationSetup(value);
+  else if (type === 'speed') { s.speed = value === 'fit' ? value : Number(value); }
   else if (type === 'scrub' && s.timeline) seek(atTime(s.timeline,value >= Number(el.max) ? s.timeline.total : value));
   else if (type === 'move-number') cursor(value-1);
   else if (type === 'preview-file') { s.fileIndex = Number(value); render(); }

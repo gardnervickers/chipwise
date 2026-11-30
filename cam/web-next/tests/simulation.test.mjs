@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { atTime, buildTimeline, jointsAt, poseAt } from '../simulation.js';
+import { atTime, buildTimeline, decodeVolume, jointsAt, poseAt, sweepAt } from '../simulation.js';
 
 const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 const rotary = (name = 'A', axis = [1,0,0], center = [0,0,0], sign = 1) =>
@@ -90,6 +90,8 @@ test('signed arcs and helices replace XYZ interpolation while preserving named r
     }),
   ], { joints });
   assert.deepEqual(timeline.jointIndex,{ a:0, z:1, x:2, y:3 });
+  assert.equal(sweepAt(timeline,0),-Math.PI);
+  assert.equal(sweepAt(timeline,1),2*Math.PI);
   point(jointsAt(timeline, atTime(timeline, 1)), [45,2,0,-5]);
   point(jointsAt(timeline, atTime(timeline, 3)), [180,0,4,4.5]);
   point(jointsAt(timeline, atTime(timeline, 4)), [270,-4,0,6]);
@@ -139,4 +141,26 @@ test('identity three-axis kinematics leave the part and tool poses the same in b
   const expected = { partMatrix:identity, tip:[1,2,3], axis:[0,0,1] };
   assert.deepEqual(poseAt(timeline, joints), expected);
   assert.deepEqual(poseAt(timeline, joints, 'part'), expected);
+});
+
+test('decodes the three wire planes and preserves partial-brick occupancy and diagnostics', () => {
+  const metadata = {dims:[9,2,1],min:[0,0,0],max:[9,2,1],timeScale:.01};
+  const count = 18;
+  const wire = new ArrayBuffer(4*count);
+  const removal = new DataView(wire,0,2*count);
+  removal.setUint16(16,253,true);
+  removal.setUint16(18,65535,true);
+  removal.setUint16(34,258,true);
+  new Uint8Array(wire,2*count,count).set([5],8);
+  new Uint8Array(wire,3*count,count).set([4],8);
+
+  const decoded = decodeVolume(metadata,wire);
+  assert.equal(decoded.removal[17],258);
+  assert.equal(decoded.operation[8],5);
+  assert.equal(decoded.classification[8],4);
+  assert.equal(decoded.removal.buffer,decoded.operation.buffer);
+  assert.equal(decoded.removal.buffer,decoded.classification.buffer);
+  assert.deepEqual(decoded.brickDims,[2,1,1]);
+  assert.deepEqual([...decoded.bricks],[65535,0,258,1]);
+  assert.throws(() => decodeVolume(metadata,new ArrayBuffer(2)),/Incomplete simulation volume/);
 });

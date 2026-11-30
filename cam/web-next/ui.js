@@ -130,17 +130,81 @@ export const blocksPosting = (problem) => !problem.accepted && (problem.severity
 export function problemLocations(verification) {
   const groups = new Map((verification?.problemGroups || []).map((group) => [group.id,group]));
   const summaries = verification?.problems || [];
-  const byId = new Map(summaries.map((summary) => [summary.id,summary]));
+  const byId = new Map(summaries.filter(({id}) => id != null).map((summary) => [summary.id,summary]));
   const expanded = new Set();
   return summaries.flatMap((summary) => {
     if (expanded.has(summary.id)) return [];
-    const locations = summary.kind === 'left' && groups.get(summary.id)?.locations;
+    const locations = summary.id != null && summary.kind === 'left' && groups.get(summary.id)?.locations;
     if (!locations) return [summary];
     return locations.map(({problem,...location}) => {
-      expanded.add(problem);
+      if (problem != null) expanded.add(problem);
       return {...(byId.get(problem) || summary),...location,id:problem};
     });
   });
+}
+
+export function simulationProblems(s) {
+  const manifest = s.timeline?.problems || [];
+  const verified = problemLocations(s.verification);
+  const reserved = new Set([...manifest,...verified].filter(({id}) => id != null).map(({id}) => String(id)));
+  const anonymous = (source,index,setup) => {
+    let id = `finding:${source}:${setup ?? ''}:${index}`;
+    while (reserved.has(id)) id += ':';
+    return {id,anonymous:true};
+  };
+  const findings = new Map();
+  for (const [index,problem] of manifest.entries()) {
+    const setup = problem.setup ?? s.simSetup;
+    const item = {...problem,setup,simOnly:true};
+    if (problem.id == null) Object.assign(item,anonymous('simulation',index,setup));
+    findings.set(String(item.id),item);
+  }
+  for (const [index,raw] of verified.entries()) {
+    const problem = s.step === 'sim' ? reframeVerificationProblem(s,raw) : raw;
+    if (problem.id == null) {
+      const item = {...problem,...anonymous('verification',index,problem.setup),simOnly:true};
+      findings.set(item.id,item);
+      continue;
+    }
+    const key = String(problem.id);
+    const match = findings.get(key);
+    findings.set(key,{...match,...problem,setup:problem.setup ?? match?.setup,
+      xyz:match?.xyz ?? problem.xyz,bounds:match?.bounds ?? problem.bounds,regionSize:match?.regionSize ?? problem.regionSize,
+      t:Number.isFinite(match?.t) ? match.t : problem.t,line:match?.line || problem.line,simOnly:false});
+  }
+  return [...findings.values()];
+}
+
+export function simulationProblemSetup(s, problem) {
+  const setups = s.job?.setups || [];
+  const op = problem.op || problem.nearestOp?.id;
+  return setups.find(({id}) => id === problem.setup)?.id ??
+    setups.find(({ops}) => op && ops.some(({id}) => id === op))?.id ?? setups[0]?.id;
+}
+
+function reframeVerificationProblem(s, problem) {
+  const [first] = s.job?.setups || [];
+  const setup = simulationProblemSetup(s,problem);
+  if (setup === first?.id) return problem;
+  const from = first?.frame;
+  const to = s.job?.setups.find(({id}) => id === setup)?.frame;
+  if (!from || !to) return problem;
+
+  // Verification locations use the first display frame. Each setup rotation
+  // is an orthonormal signed axis permutation from model to work coordinates.
+  const axes = [0,1,2];
+  const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const rotation = to.rotation.map((row) => from.rotation.map((axis) => dot(row,axis)));
+  const offset = from.originModel.map((value,i) => value-to.originModel[i]);
+  const point = (xyz) => rotation.map((row,i) => dot(row,xyz)+dot(to.rotation[i],offset));
+  const result = {...problem};
+  if (problem.xyz) result.xyz = point(problem.xyz);
+  if (problem.bounds?.min && problem.bounds?.max) {
+    const a = point(problem.bounds.min), b = point(problem.bounds.max);
+    result.bounds = {min:axes.map((i) => Math.min(a[i],b[i])),max:axes.map((i) => Math.max(a[i],b[i]))};
+  }
+  if (problem.regionSize) result.regionSize = rotation.map((row) => dot(row.map(Math.abs),problem.regionSize));
+  return result;
 }
 
 export function stockGroupSummary(group, members = group.locations || []) {
@@ -195,8 +259,7 @@ export function acceptanceScope(s, p) {
   };
 }
 
-export function problemList(s, scope = 'inspector') {
-  const problems = problemLocations(s.verification);
+export function problemList(s, scope = 'inspector', problems = problemLocations(s.verification)) {
   const byId = new Map(problems.map((p) => [p.id,p]));
   const groups = [...(s.verification?.problemGroups || [])];
   const grouped = new Set(groups.flatMap(({locations}) => locations.map(({problem}) => problem)));
@@ -223,7 +286,7 @@ export function problemList(s, scope = 'inspector') {
       grouped ? xyz || findingName(p) : findingName(p);
     const text = region ? p.regionDescription : !grouped && p.text;
     return `<li class="finding-location ${selected(p) ? 'sel' : ''}">
-      <div class="finding-caption"><strong>${h(caption)}</strong><span>#${h(p.id)}</span></div>
+      <div class="finding-caption"><strong>${h(caption)}</strong>${p.anonymous ? '' : `<span>#${h(p.id)}</span>`}</div>
       <p class="finding-status">${status(p)}</p>${p.stockReviewChanged ? '<p class="d">Previous acceptance covers different checked stock. Review this result before accepting.</p>' : ''}${detail ? `<p class="d">${h(detail)}</p>` : ''}
       ${text ? `<p class="d">${h(text)}</p>` : ''}
       <div class="acts">${button(jump(p),'problem',{value:p.id,disabled:stale && !Number.isFinite(p.t)})}

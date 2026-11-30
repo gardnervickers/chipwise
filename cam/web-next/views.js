@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, featureLabel, field, h, hint, link, note, opState, operationTool, problemList, problemLocations, section, segmented, stockGroupSummary, time, titleCase } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, featureLabel, field, h, hint, link, note, opState, operationTool, problemList, section, segmented, simulationProblems, simulationProblemSetup, stockGroupSummary, time, titleCase } from './ui.js';
 import { pathColor } from './viewport.js';
 
 export const steps = [['setup','Job setup'],['paths','Toolpaths'],['sim','Simulate'],['post','Post']];
@@ -125,7 +125,7 @@ export function viewportControls(s) {
   if (s.step === 'post') return '';
   const sim = s.step === 'sim';
   const selectedType = ['faces','edges','features'].find((type) => s.selected[type]?.length);
-  const layers = Object.keys(s.layers).filter((name) => !sim || name !== 'Stock');
+  const layers = Object.keys(s.layers);
   const picking = s.geometryPick || s.selectionActive;
   const context = selectionCount(s) || s.pickPoint || picking;
   const count = selectionCount(s);
@@ -142,7 +142,7 @@ export function viewportControls(s) {
   };
   const layerItems = [...layers,'Selected op only'].map((name) => {
     const pressed = name === 'Selected op only' ? s.selectedOnly : s.layers[name];
-    return button(name,'layer',{value:name,pressed,style:'menu-toggle'});
+    return button(sim && name === 'Stock' ? 'Stock box' : name,'layer',{value:name,pressed,style:'menu-toggle'});
   }).join('');
   const visiblePaths = s.layers.Toolpaths ? s.paths.filter(({id}) => !s.selectedOnly || id === s.op) : [];
   const legend = visiblePaths.map((path) => {
@@ -185,40 +185,37 @@ function deviationLegend(s) {
   ].map(([color,text]) => `<li><i class="sw" style="background:${color}"></i>${text}</li>`).join('')}</ul>`;
 }
 
-export function simulationProblems(s) {
-  const timed = new Map((s.timeline?.problems || []).map((problem) => [String(problem.id),{...problem,simOnly:true}]));
-  for (const problem of problemLocations(s.verification)) {
-    const id = String(problem.id);
-    const match = timed.get(id);
-    timed.set(id,{...match,...problem,t:match?.t,line:match?.line || problem.line,simOnly:false});
-  }
-  return [...timed.values()];
-}
-
 export function simPanel(s) {
   const locations = simulationProblems(s);
   const active = locations.filter((p) => !p.accepted);
   const verified = s.verified ? `Verified · revision ${s.job.rev}` : verificationStatus(s);
   const resolved = s.simProgress;
   const pct = resolved && (resolved.rev == null || resolved.rev === s.job.rev) &&
-    (resolved.setup == null || resolved.setup === s.job.setups[0]?.id) &&
+    (resolved.setup == null || resolved.setup === s.simSetup) &&
     (resolved.resolution == null || resolved.resolution === s.simPending) ? resolved.pct : null;
   const status = s.simError?.message ?? (s.simPending ? `Simulating…${pct == null ? '' : ` · ${pct}%`}` :
     s.simResolutionLimit ? 'Stock detail is limited to 192 voxels on this GPU.' : '');
-  const jumps = s.timeline?.ops.map(({id,name}) => {
-    const op = allOps(s.job).find((item) => item.id === id);
-    const label = op ? `${op.n} · ${name}` : name;
-    return button(label,'lane',{value:id,name:op ? `Jump to ${op.n} ${name}` : `Jump to ${name}`,style:'ghost'});
+  const multiple = s.job.setups.length > 1;
+  const currentOps = new Map(s.timeline?.ops.map((op) => [op.id,op.name]));
+  const jumps = s.job.setups.map(({id,name,ops}) => {
+    const buttons = ops.filter((op) => op.enabled !== false).map((op) => {
+      const label = id === s.simSetup ? currentOps.get(op.id) || op.name : op.name;
+      return button(`${op.n} · ${label}`,'lane',{value:op.id,name:`Jump to ${op.n} ${label}`,style:'ghost'});
+    }).join('');
+    return buttons ? `${multiple ? `<h5>${h(name)}</h5>` : ''}${buttons}` : '';
   }).join('');
-  const findings = {...s.verification, problems:locations};
+  const selector = multiple ? `<label class="sim-setup">Setup
+    <select id="simulation-setup" data-bind="simulation-setup">${s.job.setups.map(({id,name}) =>
+      `<option value="${h(id)}" ${id === s.simSetup ? 'selected' : ''}>${h(name)}</option>`).join('')}</select></label>` : '';
   return `<header class="phead sim-head"><div><h2>Simulation</h2><p class="sub">${h(verified)}</p></div></header>
     <div class="pbody sim-panel">
+      ${selector}
       <p id="simulation-status" class="hint" role="status" ${status ? '' : 'hidden'}>${h(status)}
         ${s.simError ? link('Retry simulation','retry-sim') : ''}</p>
       ${s.simFallback ? `<p class="hint">${h(s.simFallbackError ? 'Final stock is unavailable. Tool playback is available.' : s.simFallback)}
         ${s.simFallbackError ? link('Retry final stock','retry-sim') : ''}</p>` : ''}
       <section class="sim-findings" aria-label="Verification problems"><h3>Problems <span>${active.length}</span></h3>
-        ${problemList({...s,verification:locations.length || s.verification ? findings : null})}</section>
+        ${problemList(s,'inspector',locations)}</section>
       <details id="verification-settings" class="sim-disclosure"><summary>Verification settings</summary><div>
         <span>Colour stock by</span>${segmented('Colour stock by',choices('Operation','Plain','Deviation'),s.colour,'colour')}
         ${field('tolerance','Tolerance',s.job.settings.simulation?.tolerance ?? .02,{type:'number',unit:'mm',bind:'settings:simulation.tolerance'})}
@@ -237,7 +234,7 @@ function timeline(s) {
   const rangeEnd = Number(total.toPrecision(15));
   const ratio = (t) => total ? Math.max(0,Math.min(100,100*t/total)) : 0;
   const ops = s.timeline?.ops || [];
-  const problems = simulationProblems(s).filter(({t}) => Number.isFinite(t));
+  const problems = simulationProblems(s).filter((problem) => simulationProblemSetup(s,problem) === s.simSetup && Number.isFinite(problem.t));
   const bands = ops.map(({t0,t1,colorIndex,name}) =>
     `<span title="${h(name)}" style="left:${ratio(t0)}%;width:${ratio(t1)-ratio(t0)}%;background:${pathColor(colorIndex)}"></span>`).join('');
   const markers = problems.map((p) => {

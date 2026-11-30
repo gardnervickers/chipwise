@@ -100,3 +100,6 @@
   .sim-controls { flex-wrap:wrap; gap:6px; }
   .sim-telemetry { overflow:auto; }
 }
+.sim-setup { display:flex; align-items:center; gap:8px; margin-top:16px; color:var(--muted); }
+.sim-setup select { flex:1; min-width:0; }
+.jump-operations h5 { margin:8px 0 3px; color:var(--muted); font-weight:500; }
