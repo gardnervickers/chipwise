@@ -200,6 +200,7 @@ impl MoveFeeds {
 }
 
 /// Operation inputs. A strategy can supply its own pattern and parameters.
+#[derive(Clone)]
 pub struct OpInput<'a> {
     /// Operation identifier.
     pub op: OpId,

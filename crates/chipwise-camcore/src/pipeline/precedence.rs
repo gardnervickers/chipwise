@@ -9,7 +9,7 @@ use crate::axis::{
     AxisCtx, AxisDecision, AxisEnv, AxisFreedom, AxisPriority, AxisRequest, PassPoint,
 };
 
-use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage};
+use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, stats};
 
 const ROUND_OFF_RAD: f64 = 1.0e-12;
 const MAX_CONTACT_ITERATIONS: usize = 4;
@@ -33,6 +33,7 @@ pub(super) fn request(
     env: &PlanEnv<'_>,
     point: &PassPoint,
 ) -> Result<AxisRequest, PlanError> {
+    stats::record(|work| work.axis_policy_queries += 1);
     job.policy
         .try_axis(
             point,
@@ -175,6 +176,7 @@ pub(super) fn cast(
         t_min: 0.0,
         t_max: top.max(0.0) + job.clearance_margin + job.allowance,
     };
+    stats::record(|work| work.locate_calls += 1);
     locator
         .locate(&query)
         .map_err(|error| PlanError::contact(&job.op, Stage::Contact, Some(guide), error))

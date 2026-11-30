@@ -2,13 +2,13 @@
 
 use std::{f64::consts::PI, fmt};
 
-use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_contact::ClearanceScene;
 use chipwise_cutter::Cutter;
 use chipwise_geom::{Bvh, Point2, Point3, Unit3, tolerance::ToleranceBudget};
-use chipwise_kinematics::{MachineModel, Setup};
+use chipwise_kinematics::{MachineModel, RotaryTravel, Setup};
 use serde::{Deserialize, Serialize};
 
-use crate::pattern::PassInfo;
+use crate::{pattern::PassInfo, pipeline::FingerprintHasher};
 
 mod policies;
 
@@ -93,6 +93,35 @@ pub enum AxisPriority {
     MachineLimits,
 }
 
+/// Obstacle that caused the framework to recover a cutting pose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ObstacleKind {
+    /// Finished part and its machining allowance.
+    Part,
+    /// Workholding or setup fixture.
+    Fixture,
+    /// In-process material.
+    Stock,
+    /// Fixed machine body.
+    Machine,
+    /// Operation-specific avoid geometry.
+    Avoid,
+}
+
+impl From<chipwise_contact::ObstacleKind> for ObstacleKind {
+    fn from(kind: chipwise_contact::ObstacleKind) -> Self {
+        use chipwise_contact::ObstacleKind as ContactKind;
+        match kind {
+            ContactKind::Part => Self::Part,
+            ContactKind::Fixture => Self::Fixture,
+            ContactKind::Stock => Self::Stock,
+            ContactKind::Machine => Self::Machine,
+        }
+    }
+}
+
 /// Axis requests and the last constraint that redirected the sample.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AxisDecision {
@@ -138,6 +167,12 @@ impl AxisRequest {
 pub trait AxisPolicy: Send + Sync {
     /// Request the axis at a guide point.
     fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest;
+
+    /// Append this policy's stable identity and all parameters affecting its
+    /// requests. The default opts the operation out of caching.
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.mark_uncacheable();
+    }
 
     /// Evaluate and validate a policy request. The pipeline uses this entry point.
     fn try_axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> Result<AxisRequest, AxisPolicyError> {
@@ -228,6 +263,12 @@ impl<'a> AxisStack<'a> {
 }
 
 impl AxisPolicy for AxisStack<'_> {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/axis-stack");
+        h.write_value(&self.tilt_limit);
+        self.primary.fingerprint(h);
+    }
+
     fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest {
         self.primary.axis(at, ctx)
     }
@@ -260,6 +301,11 @@ impl AxisPolicy for AxisStack<'_> {
 pub struct Fixed(pub Unit3);
 
 impl AxisPolicy for Fixed {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/fixed-axis");
+        h.write_value(&self.0);
+    }
+
     fn axis(&self, _: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         AxisRequest::new(self.0, AxisFreedom::Exact)
     }
@@ -270,6 +316,10 @@ impl AxisPolicy for Fixed {
 pub struct ChartNormal;
 
 impl AxisPolicy for ChartNormal {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/chart-normal");
+    }
+
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         AxisRequest::new(at.chart_normal, AxisFreedom::Flexible)
     }
@@ -279,6 +329,12 @@ impl AxisPolicy for ChartNormal {
 pub trait AdmissibleAxes: Send + Sync {
     /// Project onto the nearest reachable axis. Empty sets report infinite error.
     fn project(&self, desired: Unit3) -> Projection;
+
+    /// Append stable content for this reachable set and any machine data
+    /// used by planning. The default opts the operation out of caching.
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.mark_uncacheable();
+    }
 
     /// Whether the direction is reachable within the given angular tolerance in radians.
     fn contains(&self, axis: Unit3, tol: f64) -> bool {
@@ -292,6 +348,11 @@ pub trait AdmissibleAxes: Send + Sync {
 }
 
 impl AdmissibleAxes for Admissible {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/admissible");
+        h.write_value(self);
+    }
+
     fn project(&self, desired: Unit3) -> Projection {
         Admissible::project(self, desired)
     }
@@ -311,6 +372,32 @@ pub struct MachineAdmissible<'a> {
 }
 
 impl AdmissibleAxes for MachineAdmissible<'_> {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/machine-admissible");
+        h.write_value(&self.setup.work_from_part);
+        h.write_value(&self.setup.work_offset);
+        h.write_value(&self.setup.gauge_lengths);
+        h.write_value(&self.setup.start_joints);
+        h.write_value(self.model.machine().rotary_axes());
+        h.write_u64(self.model.rotaries().len() as u64);
+        for rotary in self.model.rotaries() {
+            match rotary.travel {
+                RotaryTravel::Continuous => h.write_str("continuous"),
+                RotaryTravel::Limited { min, max } => {
+                    h.write_str("limited");
+                    h.write_f64(min);
+                    h.write_f64(max);
+                }
+            }
+        }
+        h.write_u64(self.model.linear().len() as u64);
+        for axis in self.model.linear() {
+            h.write_str(axis.name.as_str());
+            h.write_value(&[axis.min, axis.max, axis.max_velocity, axis.max_acceleration]);
+            h.write_value(&axis.wrapped);
+        }
+    }
+
     fn project(&self, desired: Unit3) -> Projection {
         Admissible::project_for_machine(self.model, self.setup, desired)
     }

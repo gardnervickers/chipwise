@@ -30,9 +30,10 @@ use crate::pipeline::{
     Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_spans,
     validate_resolved_curves, validation_options,
 };
+use crate::select::obstacles::AvoidMeshes;
 
 use self::{
-    check::{Checks, LineCertificates, Motion, SupportCache},
+    check::{Checks, LineCertificates, LinkAvoids, Motion, SupportCache},
     clearance::{assembly_radius, clearance_surface},
     order::{order, reverse_piece},
     stock::{StockScenes, corners},
@@ -167,6 +168,11 @@ impl<'a> StandardLinker<'a> {
         env: &PlanEnv<'_>,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
         job_check(passes, job, env, &self.options)?;
+        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoids = avoid_meshes
+            .as_ref()
+            .map(|meshes| meshes.scenes(job, Stage::Linking))
+            .transpose()?;
         let schedule = order(passes, job, env, &self.options)?;
         let witness = passes
             .first()
@@ -218,6 +224,7 @@ impl<'a> StandardLinker<'a> {
             .iter()
             .copied()
             .chain(stock_support.iter().copied())
+            .chain(avoid_meshes.iter().flat_map(AvoidMeshes::support))
             .collect();
         let surface = clearance_surface(passes, job, env, &support, &self.options)?;
         let bands = env.assembly.bounding_cylinders();
@@ -275,6 +282,7 @@ impl<'a> StandardLinker<'a> {
                     #[cfg(test)]
                     test_fault: self.test_fault,
                     fixed: &fixed,
+                    avoid: avoids.as_ref().map(LinkAvoids::new),
                     stock_bounds,
                     stock: stock.as_ref(),
                     count: &count,
@@ -367,6 +375,19 @@ impl<'a> StandardLinker<'a> {
 }
 
 impl Linker for StandardLinker<'_> {
+    fn fingerprint(
+        &self,
+        h: &mut crate::pipeline::FingerprintHasher,
+        stock: Option<crate::pipeline::StockFingerprint>,
+    ) {
+        h.write_str("chipwise/standard-linker");
+        if self.stock.is_some() != stock.is_some() {
+            h.mark_uncacheable();
+        }
+        h.write_value(&self.options);
+        h.write_value(&stock);
+    }
+
     fn link(
         &self,
         passes: &[ResolvedPass],

@@ -18,7 +18,7 @@ mod tests;
 
 use rates::MachineRates;
 
-use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, orientation::slerp};
+use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, orientation::slerp, stats};
 
 const PROJECT_PASSES: usize = 192;
 const RELOCATE_PASSES: usize = 16;
@@ -80,6 +80,7 @@ impl SmoothingOptions {
         let mut pose_checked = vec![true; samples.len()];
         let mut certificates = vec![None; samples.len().saturating_sub(1)];
         for round in 0..RELOCATE_PASSES {
+            stats::record(|work| work.smoothing_iterations += 1);
             env.cancellation.check(&job.op, Stage::Smoothing)?;
             let geometry = Chords::new(samples, job, solver.model.is_some())?;
             solver.project_rates(&geometry, &mut axes, &weights, round == 0)?;
@@ -295,6 +296,7 @@ impl Smoother<'_, '_, '_> {
         headroom: bool,
     ) -> Result<(), PlanError> {
         if self.max_turn == 0.0 {
+            stats::record(|work| work.smoothing_rate_passes += 1);
             if let Some(reference) = weights
                 .iter()
                 .position(|&weight| weight == 0.0)
@@ -314,6 +316,7 @@ impl Smoother<'_, '_, '_> {
         // re-location does not converge to the limit from the wrong side.
         let scale = if headroom { 0.96 } else { 0.97 };
         for pass in 0..PROJECT_PASSES {
+            stats::record(|work| work.smoothing_rate_passes += 1);
             self.env
                 .cancellation
                 .check(&self.job.op, Stage::Smoothing)?;

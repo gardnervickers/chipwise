@@ -16,8 +16,10 @@ use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
 use crate::pipeline::{
-    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_curve,
+    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage,
+    resolved_curve, stats,
 };
+use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
     LinkOptions,
@@ -102,6 +104,36 @@ type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
 #[derive(Default)]
 pub(super) struct LineCertificates(Mutex<BTreeSet<LineKey>>);
 
+pub(super) struct LinkAvoids<'a> {
+    scenes: &'a AvoidScenes<'a>,
+    block: Mutex<Option<AvoidHit<'a>>>,
+}
+
+impl<'a> LinkAvoids<'a> {
+    pub(super) fn new(scenes: &'a AvoidScenes<'a>) -> Self {
+        Self {
+            scenes,
+            block: Mutex::default(),
+        }
+    }
+
+    fn record(&self, hit: AvoidHit<'a>) {
+        let order = |a: AvoidHit<'_>, b: AvoidHit<'_>| {
+            a.name
+                .cmp(b.name)
+                .then_with(|| a.at.x.total_cmp(&b.at.x))
+                .then_with(|| a.at.y.total_cmp(&b.at.y))
+                .then_with(|| a.at.z.total_cmp(&b.at.z))
+        };
+        let mut blocked = self.block.lock().unwrap_or_else(|e| e.into_inner());
+        // Candidate spans can be queried in parallel. Keep a stable witness,
+        // even when more than one rejected candidate enters an avoid zone.
+        if blocked.is_none_or(|previous| order(hit, previous).is_lt()) {
+            *blocked = Some(hit);
+        }
+    }
+}
+
 pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
@@ -114,13 +146,14 @@ pub(super) struct Checks<'a, 'job, 'env> {
     #[cfg(test)]
     pub(super) test_fault: super::TestFault,
     pub(super) fixed: &'a ClearanceChecker<'a>,
+    pub(super) avoid: Option<LinkAvoids<'a>>,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
 }
 
-impl Checks<'_, '_, '_> {
+impl<'a> Checks<'a, '_, '_> {
     pub(super) fn error(&self, at: Point3, kind: PlanErrorKind, message: &str) -> PlanError {
         PlanError::new(&self.job.op, Stage::Linking, Some(at), kind, message)
     }
@@ -142,15 +175,18 @@ impl Checks<'_, '_, '_> {
 
     fn scene_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        if let Some(avoid) = &self.avoid
+            && let Some(at) = self.avoid_blocked_at(avoid, path)?
+        {
+            return Ok(Some(at));
+        }
         let map = |err| self.contact(path.pose(0.0).tip, err);
         let clearance = self.sweep();
         self.count.fetch_add(1, Ordering::Relaxed);
-        if let Some(at) = blocked_at(
-            path,
-            swept_clearance(self.env.scene, self.env.assembly, path, clearance)
-                .map_err(map)?
-                .status,
-        ) {
+        let report =
+            swept_clearance(self.env.scene, self.env.assembly, path, clearance).map_err(map)?;
+        stats::sweep_evaluations(report.evaluations);
+        if let Some(at) = blocked_at(path, report.status) {
             return Ok(Some(at));
         }
         // Near a cutting endpoint gouge may need a finer subdivision than
@@ -161,12 +197,39 @@ impl Checks<'_, '_, '_> {
             tolerance: self.env.tolerance.total(),
             ..clearance
         };
-        Ok(blocked_at(
-            path,
-            swept_gouge(self.env.scene, self.env.assembly, path, gouge)
-                .map_err(map)?
-                .status,
-        ))
+        let report = swept_gouge(self.env.scene, self.env.assembly, path, gouge).map_err(map)?;
+        stats::sweep_evaluations(report.evaluations);
+        Ok(blocked_at(path, report.status))
+    }
+
+    fn avoid_blocked_at(
+        &self,
+        avoid: &LinkAvoids<'a>,
+        path: &dyn PoseCurve,
+    ) -> Result<Option<Point3>, PlanError> {
+        let hit = avoid
+            .scenes
+            .sweep_hit(self.env.assembly, path, self.sweep())
+            .map_err(|error| self.contact(path.pose(0.0).tip, error))?;
+        Ok(hit.map(|hit| {
+            avoid.record(hit);
+            hit.at
+        }))
+    }
+
+    pub(super) fn reset_avoid(&self) {
+        if let Some(avoid) = &self.avoid {
+            *avoid.block.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    pub(super) fn avoid_error(&self, pass: u32) -> Option<PlanError> {
+        self.avoid
+            .as_ref()?
+            .block
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|hit| hit.error(self.job, Stage::Linking, Some(pass)))
     }
 
     pub(super) fn line_clear(&self, motion: Motion) -> Result<bool, PlanError> {
@@ -189,7 +252,15 @@ impl Checks<'_, '_, '_> {
         if cache.contains(&key) {
             return Ok(true);
         }
-        let clear = self.exterior_scene(motion) || self.scene_clear(&motion.path())?;
+        let path = motion.path();
+        let clear = if self.exterior_scene(motion) {
+            match &self.avoid {
+                Some(avoid) => self.avoid_blocked_at(avoid, &path)?.is_none(),
+                None => true,
+            }
+        } else {
+            self.scene_clear(&path)?
+        };
         if clear {
             cache.insert(key);
         }
@@ -217,6 +288,7 @@ impl Checks<'_, '_, '_> {
             16.0 * f64::EPSILON * (from.tip.abs().max(to.tip.abs()).max_element() + length);
         let bounds = vec![length / count + roundoff; segments as usize];
         self.count.fetch_add(1, Ordering::Relaxed);
+        stats::record(|work| work.bounded_path_checks += 1);
         self.fixed.path_clear(&samples, &bounds).is_ok()
     }
 
@@ -341,6 +413,7 @@ impl Checks<'_, '_, '_> {
             },
         )
         .map_err(|err| self.contact(path.pose(0.0).tip, err))?;
+        stats::sweep_evaluations(result.evaluations);
         Ok(matches!(result.status, SweepStatus::Clear))
     }
 
@@ -392,7 +465,21 @@ impl Checks<'_, '_, '_> {
         }
         // Collect in execution order so a worker's completion order has no
         // effect on which diagnostic or candidate the caller sees.
-        for result in motions.par_iter().map(check).collect::<Vec<_>>() {
+        let results: Vec<_> = if stats::enabled() {
+            motions
+                .par_iter()
+                .map(|motion| stats::measure(true, || check(motion)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|(result, work)| {
+                    stats::record(|total| total.merge(work));
+                    result
+                })
+                .collect()
+        } else {
+            motions.par_iter().map(check).collect()
+        };
+        for result in results {
             if !result? {
                 return Ok(false);
             }
@@ -490,11 +577,13 @@ impl Checks<'_, '_, '_> {
             .collect();
         let check = |curve: &FixedAxisCurve| {
             if let Some(at) = self.scene_blocked_at(curve)? {
-                Err(self.error(
-                    at,
-                    PlanErrorKind::CollisionUnresolved,
-                    "A curved cutting move cannot clear the part and fixed obstacles.",
-                ))
+                Err(self.avoid_error(pass.info.id).unwrap_or_else(|| {
+                    self.error(
+                        at,
+                        PlanErrorKind::CollisionUnresolved,
+                        "A curved cutting move cannot clear the part and fixed obstacles.",
+                    )
+                }))
             } else {
                 Ok(())
             }
@@ -502,7 +591,13 @@ impl Checks<'_, '_, '_> {
         if curves.len() < 2 {
             return curves.iter().try_for_each(check);
         }
-        for result in curves.par_iter().map(check).collect::<Vec<_>>() {
+        let enabled = stats::enabled();
+        let results: Vec<_> = curves
+            .par_iter()
+            .map(|curve| stats::measure(enabled, || check(curve)))
+            .collect();
+        for (result, work) in results {
+            stats::record(|total| total.merge(work));
             result?;
         }
         Ok(())
@@ -642,7 +737,24 @@ impl Checks<'_, '_, '_> {
         // a matching material point in the parked pose. Only the fixed
         // obstacle clearance matters here, even if a machine winds.
         let travel = [4.0 * self.radius];
+        // A point on the rotated assembly is within 2R of the same material
+        // point at this station. A margin of 2R certifies every orientation.
+        if let Some(avoid) = &self.avoid {
+            let avoid_options = SweepOptions {
+                required_margin: 2.0 * self.radius,
+                ..self.sweep()
+            };
+            if let Some(hit) = avoid
+                .scenes
+                .pose_hit(self.env.assembly, pose, avoid_options)
+                .map_err(map)?
+            {
+                avoid.record(hit);
+                return Ok(false);
+            }
+        }
         self.count.fetch_add(1, Ordering::Relaxed);
+        stats::record(|work| work.bounded_path_checks += 1);
         if self.fixed.path_clear(&samples, &travel).is_err() {
             return Ok(false);
         }
@@ -665,6 +777,7 @@ impl Checks<'_, '_, '_> {
             },
         )
         .map_err(map)?;
+        stats::record(|work| work.bounded_path_checks += 1);
         Ok(checker.path_clear(&samples, &travel).is_ok())
     }
 }

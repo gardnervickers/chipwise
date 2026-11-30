@@ -3,7 +3,7 @@
 use chipwise_geom::plane2d::{Contour2, Seg2};
 use chipwise_toolpath::MoveKind;
 
-use crate::pipeline::{PlanError, PlanErrorKind, Stage};
+use crate::pipeline::{FingerprintHasher, PlanError, PlanErrorKind, Stage};
 
 use super::{ChartPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent};
 
@@ -36,6 +36,18 @@ pub struct ContourPath {
 }
 
 impl Pattern for ContourPath {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/contour-path");
+        h.write_value(&self.contour);
+        h.write_f64(self.depth);
+        h.write_u64(self.tabs.len() as u64);
+        for tab in &self.tabs {
+            for value in [tab.at, tab.length, tab.height, tab.ramp] {
+                h.write_f64(value);
+            }
+        }
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         if !self.depth.is_finite() {

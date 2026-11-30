@@ -11,3 +11,4 @@ pub mod feeds;
 pub mod link;
 pub mod pattern;
 pub mod pipeline;
+pub mod select;

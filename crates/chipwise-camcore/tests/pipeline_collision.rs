@@ -1,3 +1,5 @@
+#[path = "pipeline_collision/avoid.rs"]
+mod avoid;
 #[path = "pipeline_collision/recovered_mutations.rs"]
 mod recovered_mutations;
 #[path = "pipeline_collision/tilt_mutations.rs"]
@@ -918,7 +920,11 @@ fn tilt_away_reports_the_binding_obstacle_kind_in_the_full_scene() {
         assert!(!decisions.is_empty());
         for decision in decisions {
             assert_eq!(decision.binding, AxisPriority::CollisionAvoidance);
-            assert_eq!(decision.collision_obstacle, Some(expected), "{decision:?}");
+            assert_eq!(
+                decision.collision_obstacle,
+                Some(expected.into()),
+                "{decision:?}"
+            );
             assert_eq!(
                 serde_json::to_value(decision).unwrap()["collision_obstacle"],
                 serde_json::to_value(expected).unwrap(),

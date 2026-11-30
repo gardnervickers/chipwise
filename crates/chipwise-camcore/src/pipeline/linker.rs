@@ -7,10 +7,12 @@ use chipwise_toolpath::{
     Toolpath, ValidationCode,
 };
 
+use crate::select::obstacles::{AvoidMeshes, AvoidScenes};
+
 use super::{
     OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage,
     resolve::{bad_parameter, linear_move, pose, sweep_options},
-    validation_options,
+    stats, validation_options,
 };
 
 #[cfg(test)]
@@ -26,6 +28,16 @@ pub trait Linker: Send + Sync {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError>;
+
+    /// Include connector inputs in an operation fingerprint. Custom linkers
+    /// may provide a stable, complete encoding of their settings and stock use.
+    fn fingerprint(
+        &self,
+        h: &mut super::FingerprintHasher,
+        _stock: Option<super::StockFingerprint>,
+    ) {
+        h.mark_uncacheable();
+    }
 }
 
 /// Toy-strategy and test linker. Withdraws along the tool axis, checks a
@@ -106,21 +118,41 @@ fn norm(v: Vec3) -> f64 {
 }
 
 impl Linker for DirectRetractLinker {
+    fn fingerprint(
+        &self,
+        h: &mut super::FingerprintHasher,
+        stock: Option<super::StockFingerprint>,
+    ) {
+        h.write_str("chipwise/direct-retract");
+        if stock.is_some() {
+            h.mark_uncacheable();
+        }
+    }
+
     fn link(
         &self,
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
+        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoids = avoid_meshes
+            .as_ref()
+            .map(|meshes| meshes.scenes(job, Stage::Linking))
+            .transpose()?;
         let mut linker = Direct {
             job,
             stock_bounds: env.stock_bounds(&job.op, Stage::Linking)?,
             env,
+            avoid_meshes: avoid_meshes.as_ref(),
+            avoids: avoids.as_ref(),
+            pass: None,
             spans: Vec::new(),
         };
         let mut previous = None;
         for pass in passes {
             env.cancellation.check(&job.op, Stage::Linking)?;
+            linker.pass = Some(pass.info.id);
             let Some((first, last)) = pass
                 .samples
                 .first()
@@ -162,6 +194,8 @@ impl Linker for DirectRetractLinker {
                             axis,
                         },
                     )?;
+                } else if !pair[1].kind.is_cutting() && linker.avoids.is_some() {
+                    linker.checked(pose(&pair[0]), pose(&pair[1]))?;
                 }
             }
             let top = linker.retract(start)?;
@@ -192,6 +226,9 @@ struct Direct<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
     stock_bounds: Option<Aabb3>,
+    avoid_meshes: Option<&'a AvoidMeshes<'a>>,
+    avoids: Option<&'a AvoidScenes<'a>>,
+    pass: Option<u32>,
     spans: Vec<Span>,
 }
 
@@ -226,8 +263,16 @@ impl Direct<'_, '_, '_> {
     fn checked_path(&self, motion: &dyn PoseCurve, start: Point3) -> Result<(), PlanError> {
         let options = sweep_options(self.env);
         let map = |error| PlanError::contact(&self.job.op, Stage::Linking, Some(start), error);
+        if let Some(avoids) = self.avoids
+            && let Some(hit) = avoids
+                .sweep_hit(self.env.assembly, motion, options)
+                .map_err(map)?
+        {
+            return Err(hit.error(self.job, Stage::Linking, self.pass));
+        }
         let report =
             swept_clearance(self.env.scene, self.env.assembly, motion, options).map_err(map)?;
+        stats::sweep_evaluations(report.evaluations);
         if let Some(s) = bad_parameter(report.status) {
             return Err(self.error(
                 Some(motion.pose(s).tip),
@@ -245,6 +290,7 @@ impl Direct<'_, '_, '_> {
             },
         )
         .map_err(map)?;
+        stats::sweep_evaluations(report.evaluations);
         if let Some(s) = bad_parameter(report.status) {
             return Err(self.error(
                 Some(motion.pose(s).tip),
@@ -262,6 +308,7 @@ impl Direct<'_, '_, '_> {
         kind: MoveKind,
         tag: &MoveTag,
     ) -> Result<(), PlanError> {
+        stats::link_candidate();
         self.checked(from, to)?;
         self.line(from, to, kind, tag);
         Ok(())
@@ -289,6 +336,7 @@ impl Direct<'_, '_, '_> {
         {
             return Ok(());
         }
+        stats::link_candidate();
         let via = self.clearance_plane(from, to).ok_or_else(|| {
             self.error(
                 Some(from.tip),
@@ -328,6 +376,7 @@ impl Direct<'_, '_, '_> {
     fn support(&self, origin: Point3, axis: Unit3) -> f64 {
         self.env
             .bound_vertices(self.stock_bounds)
+            .chain(self.avoid_meshes.into_iter().flat_map(AvoidMeshes::support))
             .map(|p| (p - origin).dot(axis.get()))
             .fold(f64::NEG_INFINITY, f64::max)
     }

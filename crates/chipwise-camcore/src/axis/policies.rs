@@ -5,6 +5,8 @@ use std::f64::consts::PI;
 
 use chipwise_geom::{Point3, Polyline3, Unit3};
 
+use crate::pipeline::FingerprintHasher;
+
 use super::{AxisCtx, AxisFreedom, AxisPolicy, AxisPolicyError, AxisRequest, PassPoint};
 
 /// Orient relative to the contact normal and directed feed tangent.
@@ -25,6 +27,12 @@ pub struct LeadLean {
 }
 
 impl AxisPolicy for LeadLean {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/lead-lean");
+        h.write_f64(self.lead);
+        h.write_f64(self.lean);
+    }
+
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         let normal = at.contact_normal.unwrap_or(at.chart_normal);
         let n = normal.get().normalize();
@@ -61,6 +69,11 @@ impl AxisPolicy for LeadLean {
 pub struct TowardPoint(pub Point3);
 
 impl AxisPolicy for TowardPoint {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/toward-point");
+        h.write_value(&self.0);
+    }
+
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         target_axis(at, self.0, false)
     }
@@ -83,6 +96,11 @@ impl AxisPolicy for TowardPoint {
 pub struct FromPoint(pub Point3);
 
 impl AxisPolicy for FromPoint {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/from-point");
+        h.write_value(&self.0);
+    }
+
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         target_axis(at, self.0, true)
     }
@@ -106,6 +124,11 @@ impl AxisPolicy for FromPoint {
 pub struct TowardCurve(pub Polyline3);
 
 impl AxisPolicy for TowardCurve {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/toward-curve");
+        h.write_value(&self.0);
+    }
+
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         target_axis(
             at,
@@ -128,6 +151,11 @@ impl AxisPolicy for TowardCurve {
 pub struct FromCurve(pub Polyline3);
 
 impl AxisPolicy for FromCurve {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/from-curve");
+        h.write_value(&self.0);
+    }
+
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         target_axis(at, self.0.closest_point(at.tip.unwrap_or(at.guide)).1, true)
     }
@@ -169,6 +197,11 @@ pub struct NormalToAxis {
 }
 
 impl AxisPolicy for NormalToAxis {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/normal-to-axis");
+        h.write_value(&self.axis);
+    }
+
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         let a = self.axis.get();
         let project = |n: Unit3| Unit3::new(a.cross(n.get()).cross(a));
@@ -189,6 +222,12 @@ impl AxisPolicy for NormalToAxis {
 pub trait RulingSource: Send + Sync {
     /// Return the part-frame spindle direction at guide arc length in mm.
     fn ruling(&self, guide_parameter: f64) -> Unit3;
+
+    /// Append a stable identity and the complete input to the ruling field.
+    /// The default opts an operation using these rulings out of caching.
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.mark_uncacheable();
+    }
 }
 
 /// Request the supplied ruling at each guide parameter with exact freedom.
@@ -201,6 +240,11 @@ pub struct Ruled<'a> {
 }
 
 impl AxisPolicy for Ruled<'_> {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/ruled");
+        self.source.fingerprint(h);
+    }
+
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         AxisRequest::new(self.source.ruling(at.guide_parameter), AxisFreedom::Exact)
     }
@@ -269,6 +313,11 @@ impl Interpolated {
 }
 
 impl AxisPolicy for Interpolated {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/interpolated-axis");
+        h.write_value(&self.keys);
+    }
+
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         AxisRequest::new(self.sample(at.guide_parameter), AxisFreedom::Flexible)
     }

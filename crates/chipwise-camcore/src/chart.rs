@@ -10,6 +10,8 @@ use chipwise_geom::{
 
 pub use chipwise_geom::{ChartGeometry, ChartPoint, Metric2, StandardChart};
 
+use crate::pipeline::FingerprintHasher;
+
 /// A sampled chart polyline and its certified curve-to-chord bound.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiftedPolyline {
@@ -21,6 +23,12 @@ pub struct LiftedPolyline {
 
 /// A planning chart with certified polyline lifting.
 pub trait Chart: ChartGeometry {
+    /// Append this chart's stable identity and all planning parameters.
+    /// The default opts the operation out of caching.
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.mark_uncacheable();
+    }
+
     /// Nominal tool axis at a chart location.
     fn nominal_axis(&self, q: Point2, depth: f64) -> Result<Unit3, GeomError> {
         Ok(self.lift(q, depth)?.normal)
@@ -135,6 +143,12 @@ impl ChartGeometry for PlaneChart {
 }
 
 impl Chart for PlaneChart {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/plane-chart");
+        h.write_value(&self.frame);
+        h.write_value(&self.domain.map(|bounds| [bounds.min, bounds.max]));
+    }
+
     fn lift_polyline(
         &self,
         path: &Polyline2,
@@ -335,6 +349,16 @@ impl ChartGeometry for CylinderChart {
 }
 
 impl Chart for CylinderChart {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/cylinder-chart");
+        h.write_value(&self.origin);
+        h.write_value(&self.axis);
+        h.write_f64(self.radius);
+        h.write_value(&self.radial);
+        h.write_value(&self.circumferential);
+        h.write_value(&self.domain.map(|bounds| [bounds.min, bounds.max]));
+    }
+
     fn lift_polyline(
         &self,
         path: &Polyline2,

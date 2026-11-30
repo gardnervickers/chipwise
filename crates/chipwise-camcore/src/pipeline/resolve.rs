@@ -1,10 +1,14 @@
 //! Convert generated passes to pieces with checked cutting chords.
 
+use std::collections::BTreeMap;
+use std::time::Instant;
+
 use chipwise_contact::{
-    AdaptiveInterval, AdaptiveOptions, ClearanceChecker, Guide, GuideAxes, GuideProjection,
-    LinearMove, LocateContact, Locator, PoseCurve, PoseReport, SweepOptions, SweepStatus, ToolPose,
-    gouge, swept_clearance, swept_gouge,
+    AdaptiveInterval, AdaptiveOptions, AdaptivePath, ClearanceChecker, Guide, GuideAxes,
+    GuideProjection, LinearMove, LocateContact, Locator, PoseCurve, PoseReport, SweepOptions,
+    SweepStatus, ToolPose, gouge, swept_clearance, swept_gouge,
 };
+use chipwise_cutter::BoundingCylinder;
 use chipwise_geom::{
     Aabb3, Curve3, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
@@ -15,18 +19,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     axis::{AxisDecision, AxisFreedom, PassPoint},
+    chart::StandardChart,
     pattern::{LiftedChartPath, Pass, PassInfo, PatternCtx, SegmentIntent},
+    select::{
+        SelectionRegion, derive_region,
+        obstacles::{AvoidMeshes, AvoidScenes},
+    },
 };
 
 use super::{
-    CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
-    Projection, SmoothingOptions, Stage,
+    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions, PlanStats,
+    PlanTimings, Projection, SmoothingOptions, Stage,
     collision::{Previous, Recovery, collision, validate_responses},
+    measure_stage,
     orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
     precedence::{GuideCast, cast, displacement, iterate, request},
+    stats,
 };
 
 mod curves;
+mod selection;
 
 const POSE_GOUGE_RESOLUTION_MM: f64 = 1.0e-5;
 
@@ -47,6 +59,16 @@ pub enum SplitReason {
     PoseCollision,
     /// A cutting chord failed clearance or contact-deviation certification.
     SweepCollision,
+    /// The pose or chord entered an avoid zone.
+    Avoid,
+    /// The tool centre or compensated cutter footprint left chart containment.
+    OutsideContainment,
+    /// A located witness is absent or lies on an unselected face.
+    OffTarget,
+    /// The contact normal is absent or outside the selected slope band.
+    SlopeLimit,
+    /// The chart depth is outside the selected height band.
+    HeightLimit,
 }
 
 /// A contiguous, checked piece of a pattern pass, in execution order.
@@ -101,6 +123,26 @@ pub fn resolve_with_options(
     env: &PlanEnv<'_>,
     options: &PlanOptions,
 ) -> Result<ResolvedOperation, PlanError> {
+    resolve_inner(job, env, options, None)
+}
+
+/// Resolve an operation and collect stage times and deterministic work counts.
+pub fn resolve_with_stats(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    options: &PlanOptions,
+) -> Result<(ResolvedOperation, PlanStats), PlanError> {
+    let mut stats = PlanStats::default();
+    let resolved = resolve_inner(job, env, options, Some(&mut stats))?;
+    Ok((resolved, stats))
+}
+
+fn resolve_inner(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    options: &PlanOptions,
+    mut stats: Option<&mut PlanStats>,
+) -> Result<ResolvedOperation, PlanError> {
     let error =
         |stage, message| PlanError::new(&job.op, stage, None, PlanErrorKind::InvalidInput, message);
     env.progress(0.0, Stage::Pattern);
@@ -145,28 +187,102 @@ pub fn resolve_with_options(
             "Supply a finite nonnegative axis turn limit in radians per mm.",
         ));
     }
-    let passes = job.pattern.generate(&PatternCtx {
+    let selection = job.selection();
+    let has_filters = selection.has_filters();
+    let has_selection = has_filters || !selection.avoid.is_empty();
+    let mut regions = BTreeMap::new();
+    if has_selection {
+        regions.insert(
+            level_key(job.depth),
+            selected_level(job, env, job.depth, &mut stats)?,
+        );
+    }
+    let region = regions.get(&level_key(job.depth));
+    let pattern_ctx = PatternCtx {
         op: &job.op,
         chart: job.chart,
-        region: job.region,
+        region: region
+            .and_then(|selection| selection.region.as_ref())
+            .or(job.region),
         cutter: env.assembly.cutter(),
         tolerance: &env.tolerance,
         stock: env.stock,
         depth: job.depth,
         cancellation: &env.cancellation,
-    })?;
+    };
+    let passes = measure_stage(
+        &mut stats,
+        |times| &mut times.pattern_ms,
+        || {
+            if let Some(region) = region.filter(|region| !region.on.is_empty()) {
+                job.pattern.generate_on(&pattern_ctx, &region.on)
+            } else {
+                job.pattern.generate(&pattern_ctx)
+            }
+        },
+    )?;
+    if let Some(stats) = stats.as_deref_mut() {
+        stats.work.passes = passes.len();
+    }
     if passes.is_empty() {
         return Err(empty(job));
     }
     let mut prepared = Vec::with_capacity(passes.len());
+    let pattern_deviation = region.map_or(0.0, |region| region.deviation_mm);
     let mut tolerance = ToleranceUse::default();
+    record(
+        job,
+        &mut tolerance,
+        ToleranceStage::Tessellation,
+        Stage::Pattern,
+        None,
+        pattern_deviation,
+    )?;
     let mut max_projection_error_rad: f64 = 0.0;
     env.progress(0.15, Stage::Chart);
     for pass in passes {
         env.cancellation.check(&job.op, Stage::Chart)?;
-        prepared.push(prepare(pass, job, env, &mut tolerance)?);
+        let depth = pass.info().depth;
+        let (deviation, footprint) = if has_selection {
+            let pass_region = match regions.entry(level_key(depth)) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(selected_level(job, env, depth, &mut stats)?)
+                }
+            };
+            (
+                pattern_deviation.max(pass_region.deviation_mm),
+                pass_region.has_footprints(),
+            )
+        } else {
+            (0.0, false)
+        };
+        prepared.push(measure_stage(
+            &mut stats,
+            |times| &mut times.axis_ms,
+            || prepare(pass, job, env, &mut tolerance, deviation, footprint),
+        )?);
     }
 
+    let avoid_meshes = if selection.avoid.is_empty() {
+        None
+    } else {
+        measure_stage(
+            &mut stats,
+            |times| &mut times.selection_ms,
+            || AvoidMeshes::for_job(job, env.part, Stage::Clearance),
+        )?
+    };
+    let avoids = avoid_meshes
+        .as_ref()
+        .map(|meshes| {
+            measure_stage(
+                &mut stats,
+                |times| &mut times.selection_ms,
+                || meshes.scenes(job, Stage::Clearance),
+            )
+        })
+        .transpose()?;
     let context = ResolveCtx {
         job,
         env,
@@ -178,8 +294,16 @@ pub fn resolve_with_options(
         context,
         checker,
         stock_bounds,
+        avoids: avoids.as_ref(),
+        has_filters,
+        regions: &regions,
+        cutter_bands: if regions.values().any(SelectionRegion::has_footprints) {
+            env.assembly.cutter().profile().bounding_cylinders()
+        } else {
+            Vec::new()
+        },
     };
-    let locator = prepared
+    let locator = measure_stage(&mut stats, |times| &mut times.contact_ms, || prepared
         .iter()
         .any(|work| matches!(&work.geometry, PreparedGeometry::Guide(guide) if guide.projection != Projection::CheckOnly))
         .then(|| {
@@ -190,13 +314,15 @@ pub fn resolve_with_options(
                 &env.tolerance,
             )
         })
-        .transpose()
+        .transpose())
         .map_err(|err| PlanError::contact(&job.op, Stage::Contact, None, err))?;
     env.progress(0.3, Stage::AxisPolicy);
-    let work: Vec<_> = prepared
-        .into_par_iter()
-        .map(|pass| context.orient(pass, locator.as_ref()))
-        .collect();
+    let work = collect_stage(
+        prepared,
+        &mut stats,
+        |times| &mut times.axis_ms,
+        |pass| context.orient(pass, locator.as_ref()),
+    );
     let work: Vec<_> = work
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?
@@ -205,25 +331,32 @@ pub fn resolve_with_options(
         .collect();
     env.progress(0.4, Stage::Admissibility);
     env.progress(0.5, Stage::Contact);
-    let located: Vec<_> = work
-        .into_par_iter()
-        .map(|pass| context.locate(pass, locator.as_ref()))
-        .collect();
+    let located = collect_stage(
+        work,
+        &mut stats,
+        |times| &mut times.contact_ms,
+        |pass| context.locate(pass, locator.as_ref()),
+    );
     let located = located.into_iter().collect::<Result<Vec<_>, _>>()?;
     env.progress(0.65, Stage::Clearance);
-    let checked: Vec<_> = located
-        .into_par_iter()
-        .map(|(work, located)| {
+    let checked = collect_stage(
+        located,
+        &mut stats,
+        |times| &mut times.clearance_ms,
+        |(work, located)| {
+            stats::record(|counters| counters.guide_samples += located.samples.len());
             let resolved = context.check(&work, located, locator.as_ref())?;
             Ok::<_, PlanError>((work, resolved))
-        })
-        .collect();
+        },
+    );
     let checked = checked.into_iter().collect::<Result<Vec<_>, _>>()?;
     env.progress(0.75, Stage::Smoothing);
     let checked = if let Some(options) = options.smoothing {
-        checked
-            .into_par_iter()
-            .map(|(work, mut checked)| {
+        collect_stage(
+            checked,
+            &mut stats,
+            |times| &mut times.smoothing_ms,
+            |(work, mut checked)| {
                 for piece in &mut checked.passes {
                     context.smooth(
                         &work,
@@ -234,18 +367,20 @@ pub fn resolve_with_options(
                     )?;
                 }
                 Ok((work, checked))
-            })
-            .collect::<Vec<Result<_, PlanError>>>()
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?
+            },
+        )
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
     } else {
         checked
     };
-    let checked = if job.fit_located_arcs {
+    let checked = if job.fit_located_arcs && !context.contact_selection() {
         env.progress(0.8, Stage::Fitting);
-        checked
-            .into_par_iter()
-            .map(|(work, mut checked)| {
+        collect_stage(
+            checked,
+            &mut stats,
+            |times| &mut times.smoothing_ms,
+            |(work, mut checked)| {
                 if let WorkGeometry::Guide(guide) = &work.geometry
                     && guide.projection != Projection::CheckOnly
                 {
@@ -254,35 +389,35 @@ pub fn resolve_with_options(
                     }
                 }
                 Ok((work, checked))
-            })
-            .collect::<Vec<Result<_, PlanError>>>()
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?
+            },
+        )
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
     } else {
         checked
     };
-    let checked: Vec<_> = checked
-        .into_par_iter()
-        .map(|(work, mut checked)| {
-            env.cancellation.check(&job.op, Stage::Smoothing)?;
-            if let WorkGeometry::Guide(guide) = &work.geometry
-                && guide.projection == Projection::CheckOnly
-            {
-                for piece in &mut checked.passes {
-                    context.join_chart_arcs(piece, guide)?;
-                }
-            }
-            Ok((work, checked))
-        })
-        .collect();
     let mut passes = Vec::new();
-    for result in checked {
-        let (work, checked) = result?;
+    for (work, mut checked) in checked {
+        env.cancellation.check(&job.op, Stage::Smoothing)?;
         tolerance.merge(&checked.tolerance);
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
-        passes.extend(checked.passes);
+        if let WorkGeometry::Guide(guide) = &work.geometry
+            && guide.projection == Projection::CheckOnly
+        {
+            for piece in &mut checked.passes {
+                measure_stage(
+                    &mut stats,
+                    |times| &mut times.smoothing_ms,
+                    || context.join_chart_arcs(piece, guide),
+                )?;
+            }
+        }
+        let min_length = context.selection_min_length();
+        passes.extend(checked.passes.into_iter().filter(|piece| {
+            min_length == 0.0 || piece_length(&piece.samples, &piece.curves) >= min_length
+        }));
     }
     if passes.is_empty() {
         return Err(empty(job));
@@ -310,9 +445,53 @@ pub fn resolve_with_options(
     })
 }
 
+fn selected_level(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    depth: f64,
+    stats: &mut Option<&mut PlanStats>,
+) -> Result<SelectionRegion, PlanError> {
+    measure_stage(
+        stats,
+        |times| &mut times.selection_ms,
+        || {
+            stats::record(|work| work.selection_derivations += 1);
+            derive_region(job, env, depth)
+        },
+    )
+}
+
+fn collect_stage<T: Send, U: Send>(
+    input: Vec<T>,
+    stats: &mut Option<&mut PlanStats>,
+    timing: fn(&mut PlanTimings) -> &mut f64,
+    run: impl Fn(T) -> U + Send + Sync,
+) -> Vec<U> {
+    let Some(stats) = stats.as_deref_mut() else {
+        return input.into_par_iter().map(run).collect();
+    };
+    let start = Instant::now();
+    let passes: Vec<_> = input
+        .into_par_iter()
+        .map(|pass| stats::measure(true, || run(pass)))
+        .collect();
+    *timing(&mut stats.timings) += start.elapsed().as_secs_f64() * 1_000.0;
+    passes
+        .into_iter()
+        .map(|(result, work)| {
+            stats.work.merge(work);
+            result
+        })
+        .collect()
+}
+
 enum PreparedGeometry {
     Guide(PreparedGuide),
     Explicit(Vec<PoseSample>),
+}
+
+fn level_key(depth: f64) -> u64 {
+    if depth == 0.0 { 0 } else { depth.to_bits() }
 }
 
 struct PreparedGuide {
@@ -332,6 +511,8 @@ fn prepare(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     use_: &mut ToleranceUse,
+    selection_deviation: f64,
+    tool_edge_containment: bool,
 ) -> Result<PreparedPass, PlanError> {
     let info = pass.info();
     let error =
@@ -356,7 +537,14 @@ fn prepare(
         Pass::Chart {
             path, projection, ..
         } => {
-            let limit = env.tolerance.share(ToleranceStage::Tessellation);
+            let mut limit = env.tolerance.share(ToleranceStage::Tessellation) - selection_deviation;
+            if tool_edge_containment
+                && matches!(job.chart.standard(), Some(StandardChart::Cylinder { .. }))
+            {
+                // A rotary chord moves the tip off its nominal level and can
+                // enlarge the projected cutter. Leave room for both errors.
+                limit *= 0.25;
+            }
             let lifted = path.lift(job.chart, info.depth, limit, &job.op, &env.cancellation)?;
             let guide = Polyline3::new(
                 lifted
@@ -379,7 +567,7 @@ fn prepare(
                 ToleranceStage::Tessellation,
                 Stage::Chart,
                 Some(guide.points()[0]),
-                lifted.chord_bound_mm,
+                selection_deviation + lifted.chord_bound_mm,
             )?;
             PreparedGeometry::Guide(PreparedGuide {
                 path: guide,
@@ -464,29 +652,6 @@ struct Located {
     explicit: bool,
 }
 
-struct SampleCheck {
-    blocking_pose: Result<Option<PoseReport>, PlanError>,
-    sweep: Option<Result<Option<f64>, PlanError>>,
-}
-
-fn chart_curve(
-    guide: Option<&WorkGuide>,
-    from: Option<f64>,
-    to: Option<f64>,
-    previous: &PoseSample,
-    sample: &PoseSample,
-) -> Option<Curve3> {
-    if previous.axis != sample.axis {
-        return None;
-    }
-    let guide = guide?;
-    guide.field.curve_at(
-        from? - guide.original_start,
-        to? - guide.original_start,
-        [previous.tip, sample.tip],
-    )
-}
-
 struct Checked {
     passes: Vec<ResolvedPass>,
     tolerance: ToleranceUse,
@@ -496,13 +661,17 @@ struct Checked {
 pub(super) struct ResolveCtx<'a, 'job, 'env> {
     pub job: &'a OpInput<'job>,
     pub env: &'a PlanEnv<'env>,
-    sweep: SweepOptions,
+    pub(super) sweep: SweepOptions,
 }
 
 pub(super) struct PassResolver<'a, 'job, 'env> {
     pub context: ResolveCtx<'a, 'job, 'env>,
     checker: ClearanceChecker<'a>,
     stock_bounds: Option<Aabb3>,
+    pub(super) avoids: Option<&'a AvoidScenes<'a>>,
+    has_filters: bool,
+    regions: &'a BTreeMap<u64, SelectionRegion>,
+    cutter_bands: Vec<BoundingCylinder>,
 }
 
 impl PassResolver<'_, '_, '_> {
@@ -582,25 +751,7 @@ impl PassResolver<'_, '_, '_> {
                 }
             }
             WorkGeometry::Guide(guide) if guide.projection == Projection::CheckOnly => {
-                let kind = work.info.kind;
-                let samples = guide
-                    .path
-                    .points()
-                    .iter()
-                    .zip(&guide.axes)
-                    .map(|(&tip, &axis)| PoseSample {
-                        tip,
-                        axis,
-                        kind,
-                        feed: job.feeds.for_kind(kind),
-                        tag: MoveTag {
-                            pass: Some(work.info.id),
-                            ..MoveTag::default()
-                        },
-                        contact: None,
-                    })
-                    .collect::<Vec<_>>();
-                let guide_parameters = Some(guide_parameters(guide, job)?);
+                let (samples, guide_parameters) = self.check_only_samples(guide, work.info)?;
                 let mut tolerance = ToleranceUse::default();
                 record(
                     job,
@@ -613,7 +764,7 @@ impl PassResolver<'_, '_, '_> {
                 Located {
                     splits: vec![None; samples.len().saturating_sub(1)],
                     samples,
-                    guide_parameters,
+                    guide_parameters: Some(guide_parameters),
                     tolerance,
                     explicit: false,
                 }
@@ -726,6 +877,11 @@ impl PassResolver<'_, '_, '_> {
                     t_max: above + job.clearance_margin + job.allowance,
                 };
                 let options = AdaptiveOptions {
+                    initial_spacing: if self.contact_selection() {
+                        selection::CONTACT_SPACING_MM
+                    } else {
+                        AdaptiveOptions::default().initial_spacing
+                    },
                     minimum_step: env.tolerance.share(ToleranceStage::Contact).min(0.001),
                     ..AdaptiveOptions::default()
                 };
@@ -742,9 +898,7 @@ impl PassResolver<'_, '_, '_> {
                     budget = ToleranceBudget::new(budget.total(), shares)
                         .map_err(|_| orientation_budget_error(job, first))?;
                 }
-                let path = locator
-                    .sample_guide(&guide, &options, &budget)
-                    .map_err(error)?;
+                let path = sample_guide(locator, &guide, &options, &budget).map_err(error)?;
                 let mut tolerance = ToleranceUse::default();
                 record(
                     job,
@@ -816,10 +970,24 @@ impl PassResolver<'_, '_, '_> {
     fn check(
         &self,
         work: &WorkPass,
+        located: Located,
+        locator: Option<&Locator<'_>>,
+    ) -> Result<Checked, PlanError> {
+        match (self.has_filters, self.avoids.is_some()) {
+            (false, false) => self.check_samples::<false, false>(work, located, locator),
+            (true, false) => self.check_samples::<true, false>(work, located, locator),
+            (false, true) => self.check_samples::<false, true>(work, located, locator),
+            (true, true) => self.check_samples::<true, true>(work, located, locator),
+        }
+    }
+
+    fn check_samples<const FILTER: bool, const AVOID: bool>(
+        &self,
+        work: &WorkPass,
         mut located: Located,
         locator: Option<&Locator<'_>>,
     ) -> Result<Checked, PlanError> {
-        let ResolveCtx { job, env, .. } = self.context;
+        let ResolveCtx { job, env, sweep } = self.context;
         let guide = match &work.geometry {
             WorkGeometry::Guide(guide) => Some(guide),
             WorkGeometry::Explicit(_) => None,
@@ -849,14 +1017,10 @@ impl PassResolver<'_, '_, '_> {
             last_recovered: false,
             last_contact_guide: None,
             before: work.split_before,
+            min_length: self.selection_min_length(),
         };
         let orientation_certified =
             (located.tolerance.used(ToleranceStage::Orientation) - work.orientation_mm).max(0.0);
-        let ahead = (check_only
-            && matches!(job.collision_response, CollisionResponse::Fail)
-            && located.samples.len() >= 8)
-            .then(|| self.check_samples(&located, guide));
-        let mut previous_index = None;
         for (i, mut sample) in located.samples.into_iter().enumerate() {
             env.cancellation.check(&job.op, Stage::Clearance)?;
             if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
@@ -877,6 +1041,14 @@ impl PassResolver<'_, '_, '_> {
                 sample.feed = intent
                     .feed
                     .unwrap_or_else(|| job.feeds.for_kind(sample.kind));
+            }
+            let tip_only = FILTER && (check_only || (located.explicit && sample.contact.is_none()));
+            if FILTER
+                && let Some(reason) =
+                    self.selection_reason(&sample, work.info.depth, tip_only, located.explicit)
+            {
+                pieces.split(reason);
+                continue;
             }
             let previous_axis = pieces.samples.last().map(|previous| previous.axis);
             let query = policy_point(work, job, guide_s, &sample, previous_axis)?;
@@ -932,18 +1104,35 @@ impl PassResolver<'_, '_, '_> {
                 axis_request = Some(request);
                 decision = Some(actual);
             }
-            let original_report;
-            let report = if let Some(checks) = &ahead {
-                checks[i].blocking_pose.as_ref().map_err(Clone::clone)?
+            let report = self.pose_report(&sample, Stage::Clearance)?;
+            let avoid = if AVOID {
+                self.avoid_pose(&sample, Stage::Clearance)?
             } else {
-                original_report = self.blocking_pose(&sample)?;
-                &original_report
+                None
             };
             let mut lift = None;
             let mut recovered = false;
             let mut incoming_contact = None;
-            if let Some(report) = report {
+            if avoid.is_some() || !self.pose_clear(&report) {
+                let reason = if avoid.is_some() {
+                    SplitReason::Avoid
+                } else {
+                    SplitReason::PoseCollision
+                };
                 if let Some(outcome) = self.recover(Recovery {
+                    pass_id: work.info.id,
+                    avoid,
+                    accept: &|candidate| {
+                        !FILTER
+                            || self
+                                .selection_reason(
+                                    candidate,
+                                    work.info.depth,
+                                    tip_only,
+                                    located.explicit,
+                                )
+                                .is_none()
+                    },
                     locator,
                     sample: &sample,
                     point,
@@ -954,36 +1143,45 @@ impl PassResolver<'_, '_, '_> {
                         sample,
                         contact_guide: pieces.last_contact_guide,
                     }),
-                    report,
+                    report: &report,
                 })? {
                     sample = outcome.sample;
                     decision = outcome.decision;
                     lift = outcome.lift;
                     incoming_contact = outcome.incoming_contact;
                     if outcome.split_before {
-                        pieces.split(SplitReason::SweepCollision);
+                        pieces.split(if reason == SplitReason::Avoid {
+                            reason
+                        } else {
+                            SplitReason::SweepCollision
+                        });
                     }
                     explicit_projection_rad =
                         explicit_projection_rad.max(outcome.machine_error_rad);
                     recovered = true;
                 } else {
-                    pieces.split(SplitReason::PoseCollision);
+                    pieces.split(reason);
                     continue;
                 }
             }
             if let Some(previous) = pieces.samples.last() {
                 let modified = recovered || pieces.last_recovered;
-                let curve = if check_only {
-                    chart_curve(
-                        guide,
-                        pieces
-                            .guide_parameters
-                            .as_ref()
-                            .and_then(|s| s.last().copied()),
-                        guide_s,
-                        previous,
-                        &sample,
-                    )
+                let curve = if check_only && previous.axis == sample.axis {
+                    guide
+                        .zip(guide_s)
+                        .zip(
+                            pieces
+                                .guide_parameters
+                                .as_ref()
+                                .and_then(|s| s.last().copied()),
+                        )
+                        .and_then(|((guide, to), from)| {
+                            guide.field.curve_at(
+                                from - guide.original_start,
+                                to - guide.original_start,
+                                [previous.tip, sample.tip],
+                            )
+                        })
                 } else {
                     None
                 };
@@ -999,27 +1197,63 @@ impl PassResolver<'_, '_, '_> {
                     chord = linear_move(job, env, Stage::Clearance, pose(previous), pose(&sample))?;
                     &chord
                 };
-                let blocked = match ahead
-                    .as_ref()
-                    .filter(|_| previous_index == i.checked_sub(1))
-                    .and_then(|checks| checks[i].sweep.as_ref())
+                let checked =
+                    swept_clearance(env.scene, env.assembly, motion, sweep).map_err(|err| {
+                        PlanError::contact(&job.op, Stage::Clearance, Some(sample.tip), err)
+                    })?;
+                stats::sweep_evaluations(checked.evaluations);
+                let blocked = bad_parameter(checked.status);
+                let blocked = if modified
+                    && blocked.is_none()
+                    && !chord_admissible(env, previous.axis, sample.axis)
                 {
-                    Some(result) => result.clone()?,
-                    None => self.check_sweep(
-                        motion,
-                        previous,
-                        &sample,
-                        modified,
-                        located.explicit || check_only,
-                    )?,
+                    Some(0.5)
+                } else {
+                    blocked
                 };
-                if let Some(s) = blocked {
+                let blocked = if (located.explicit || check_only || modified) && blocked.is_none() {
+                    let report = swept_gouge(
+                        env.scene,
+                        env.assembly,
+                        motion,
+                        SweepOptions {
+                            tolerance: env.tolerance.total(),
+                            ..sweep
+                        },
+                    )
+                    .map_err(|err| {
+                        PlanError::contact(&job.op, Stage::Clearance, Some(sample.tip), err)
+                    })?;
+                    stats::sweep_evaluations(report.evaluations);
+                    bad_parameter(report.status)
+                } else {
+                    blocked
+                };
+                let avoid = if AVOID {
+                    self.avoid_sweep(motion, Stage::Clearance)?
+                } else {
+                    None
+                };
+                if let Some(hit) = avoid {
+                    if !super::collision::trims(job) {
+                        return Err(hit.error(job, Stage::Clearance, Some(work.info.id)));
+                    }
+                    pieces.split(SplitReason::Avoid);
+                } else if let Some(s) = blocked {
                     collision(
                         job,
                         motion.pose(s).tip,
                         "A cutting chord could not be certified clear.",
                     )?;
                     pieces.split(SplitReason::SweepCollision);
+                } else if FILTER
+                    && let Some(reason) = self.selection_chord(
+                        motion,
+                        work.info.depth,
+                        tip_only && previous.contact.is_none(),
+                    )
+                {
+                    pieces.split(reason);
                 } else if let Some(bound) = incoming_contact {
                     located.tolerance.merge(&bound);
                 } else if pieces.last_recovered
@@ -1047,7 +1281,6 @@ impl PassResolver<'_, '_, '_> {
                 pieces.retain_curve(curve, sample.tip);
             }
             pieces.samples.push(sample);
-            previous_index = Some(i);
             if let Some(decision) = decision {
                 pieces.decisions.push(decision);
             }
@@ -1069,94 +1302,15 @@ impl PassResolver<'_, '_, '_> {
             explicit_projection_rad,
         })
     }
-
-    // Fail-only check paths keep the input poses. Collect independent
-    // queries in sample order and consume them at the original check sites.
-    // If the reduction skipped a sample, it checks the resulting chord.
-    fn check_samples(&self, located: &Located, guide: Option<&WorkGuide>) -> Vec<SampleCheck> {
-        let ResolveCtx { job, env, .. } = self.context;
-        let parameter = |index| located.guide_parameters.as_ref().map(|s| s[index]);
-        located
-            .samples
-            .par_iter()
-            .enumerate()
-            .map(|(i, to)| {
-                let blocking_pose = env
-                    .cancellation
-                    .check(&job.op, Stage::Clearance)
-                    .and_then(|()| self.blocking_pose(to));
-                let sweep = i.checked_sub(1).and_then(|prior| {
-                    if located.splits[prior].is_some() || !matches!(blocking_pose, Ok(None)) {
-                        return None;
-                    }
-                    let from = &located.samples[prior];
-                    let curve = chart_curve(guide, parameter(prior), parameter(i), from, to);
-                    if curve.is_none() && from.tip == to.tip && from.axis == to.axis {
-                        return None;
-                    }
-                    let blocked = match curve {
-                        Some(curve) => self.check_sweep(
-                            &FixedAxisCurve::new(curve, to.axis),
-                            from,
-                            to,
-                            false,
-                            true,
-                        ),
-                        None => linear_move(job, env, Stage::Clearance, pose(from), pose(to))
-                            .and_then(|motion| self.check_sweep(&motion, from, to, false, true)),
-                    };
-                    Some(blocked)
-                });
-                SampleCheck {
-                    blocking_pose,
-                    sweep,
-                }
-            })
-            .collect()
-    }
-
-    fn blocking_pose(&self, sample: &PoseSample) -> Result<Option<PoseReport>, PlanError> {
-        let report = self.pose_report(sample, Stage::Clearance)?;
-        Ok((!self.pose_clear(&report)).then_some(report))
-    }
-
-    fn check_sweep(
-        &self,
-        motion: &dyn PoseCurve,
-        from: &PoseSample,
-        to: &PoseSample,
-        modified: bool,
-        check_gouge: bool,
-    ) -> Result<Option<f64>, PlanError> {
-        let ResolveCtx { job, env, sweep } = self.context;
-        let error = |err| PlanError::contact(&job.op, Stage::Clearance, Some(to.tip), err);
-        let report = swept_clearance(env.scene, env.assembly, motion, sweep).map_err(error)?;
-        if let Some(at) = bad_parameter(report.status) {
-            return Ok(Some(at));
-        }
-        if modified && !chord_admissible(env, from.axis, to.axis) {
-            return Ok(Some(0.5));
-        }
-        if check_gouge || modified {
-            let report = swept_gouge(
-                env.scene,
-                env.assembly,
-                motion,
-                SweepOptions {
-                    tolerance: env.tolerance.total(),
-                    ..sweep
-                },
-            )
-            .map_err(error)?;
-            return Ok(bad_parameter(report.status));
-        }
-        Ok(None)
-    }
     pub(super) fn pose_report(
         &self,
         sample: &PoseSample,
         stage: Stage,
     ) -> Result<PoseReport, PlanError> {
+        stats::record(|work| {
+            work.pose_clearance_checks += 1;
+            work.pose_gouge_checks += 1;
+        });
         self.checker
             .pose_report(sample.tip, sample.axis)
             .map_err(|error| {
@@ -1237,7 +1391,10 @@ impl PassResolver<'_, '_, '_> {
         let ResolveCtx { job, env, sweep } = self.context;
         let error = |err| PlanError::contact(&job.op, stage, Some(motion.pose(1.0).tip), err);
         let collision = swept_clearance(env.scene, env.assembly, motion, sweep).map_err(error)?;
-        if !matches!(collision.status, SweepStatus::Clear) {
+        stats::sweep_evaluations(collision.evaluations);
+        if !matches!(collision.status, SweepStatus::Clear)
+            || (self.avoids.is_some() && self.avoid_sweep(motion, stage)?.is_some())
+        {
             return Ok(None);
         }
         let gouge = swept_gouge(
@@ -1250,6 +1407,7 @@ impl PassResolver<'_, '_, '_> {
             },
         )
         .map_err(error)?;
+        stats::sweep_evaluations(gouge.evaluations);
         // The sweep reports its lower bound after adding the permitted
         // penetration. Undo that offset to charge the certified depth.
         Ok(matches!(gouge.status, SweepStatus::Clear)
@@ -1321,7 +1479,7 @@ impl PassResolver<'_, '_, '_> {
                 minimum_step: (contact * fraction).min(0.001),
                 ..AdaptiveOptions::default()
             };
-            let adapted = match locator.sample_guide(&guide_query, &options, &budget) {
+            let adapted = match sample_guide(locator, &guide_query, &options, &budget) {
                 Ok(path) => path,
                 Err(
                     chipwise_contact::ContactError::Precision { .. }
@@ -1384,6 +1542,30 @@ impl PassResolver<'_, '_, '_> {
         options: SmoothingOptions,
         tolerance: &mut ToleranceUse,
     ) -> Result<(), PlanError> {
+        match (self.has_filters, self.avoids.is_some()) {
+            (false, false) => {
+                self.smooth_piece::<false, false>(work, piece, locator, options, tolerance)
+            }
+            (true, false) => {
+                self.smooth_piece::<true, false>(work, piece, locator, options, tolerance)
+            }
+            (false, true) => {
+                self.smooth_piece::<false, true>(work, piece, locator, options, tolerance)
+            }
+            (true, true) => {
+                self.smooth_piece::<true, true>(work, piece, locator, options, tolerance)
+            }
+        }
+    }
+
+    fn smooth_piece<const FILTER: bool, const AVOID: bool>(
+        &self,
+        work: &WorkPass,
+        piece: &mut ResolvedPass,
+        locator: Option<&Locator<'_>>,
+        options: SmoothingOptions,
+        tolerance: &mut ToleranceUse,
+    ) -> Result<(), PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         let Some(parameters) = &piece.guide_parameters else {
             return options.validate(&piece.samples, job, env);
@@ -1428,6 +1610,10 @@ impl PassResolver<'_, '_, '_> {
         )
         .map_err(|error| PlanError::contact(&job.op, Stage::Smoothing, None, error))?;
         let compare_pose = |sample: &PoseSample| {
+            stats::record(|work| {
+                work.pose_clearance_checks += 1;
+                work.pose_gouge_checks += 1;
+            });
             comparison
                 .pose_report(sample.tip, sample.axis)
                 .map_err(|error| {
@@ -1435,6 +1621,7 @@ impl PassResolver<'_, '_, '_> {
                 })
         };
         let pose_depth = |sample: &PoseSample| {
+            stats::record(|work| work.pose_gouge_checks += 1);
             gouge(env.scene, env.assembly, pose(sample), pose_gouge_numeric)
                 .map(|report| report.depth)
                 .map_err(|error| {
@@ -1455,6 +1642,19 @@ impl PassResolver<'_, '_, '_> {
                     return Ok(None);
                 };
                 if sample.contact.is_some() != baseline[i].contact.is_some() {
+                    return Ok(None);
+                }
+                if (FILTER
+                    && self
+                        .selection_reason(
+                            &sample,
+                            work.info.depth,
+                            matches!(points[i].1, GuideCast::CheckOnly),
+                            false,
+                        )
+                        .is_some())
+                    || (AVOID && self.avoid_pose(&sample, Stage::Smoothing)?.is_some())
+                {
                     return Ok(None);
                 }
                 Ok(Some(sample))
@@ -1500,18 +1700,33 @@ impl PassResolver<'_, '_, '_> {
                     Ok(depth <= before + pose_gouge_numeric)
                 },
                 |i, from, to| {
+                    let check_only = matches!(points[i].1, GuideCast::CheckOnly);
                     // Contact has a hard stage cap. Using the share also
                     // prevents any increase beyond that share on a changed chord.
                     let bound = if let Some(&curve) = piece.curves.get(i)
                         && !matches!(curve, Curve3::Line { .. })
                         && from.axis == to.axis
                     {
-                        self.motion_gouge_bound(
-                            &FixedAxisCurve::new(curve, from.axis),
-                            Stage::Smoothing,
-                            contact_share,
-                        )?
+                        let motion = FixedAxisCurve::new(curve, from.axis);
+                        if FILTER
+                            && self
+                                .selection_chord(&motion, work.info.depth, check_only)
+                                .is_some()
+                        {
+                            return Ok(None);
+                        }
+                        self.motion_gouge_bound(&motion, Stage::Smoothing, contact_share)?
                     } else {
+                        if FILTER && self.selects_tip_motion(work.info.depth, check_only) {
+                            let motion =
+                                linear_move(job, env, Stage::Smoothing, pose(from), pose(to))?;
+                            if self
+                                .selection_chord(&motion, work.info.depth, check_only)
+                                .is_some()
+                            {
+                                return Ok(None);
+                            }
+                        }
                         self.changed_chord_gouge_bound(from, to, Stage::Smoothing, contact_share)?
                     };
                     let Some(gouge_bound) = bound else {
@@ -1645,6 +1860,7 @@ struct Pieces {
     last_recovered: bool,
     last_contact_guide: Option<(Point3, GuideCast)>,
     before: Option<SplitReason>,
+    min_length: f64,
 }
 
 impl Pieces {
@@ -1685,7 +1901,9 @@ impl Pieces {
         if off_contact.iter().all(Option::is_none) {
             off_contact.clear();
         }
-        if samples.len() >= 2 {
+        if samples.len() >= 2
+            && (self.min_length == 0.0 || piece_length(&samples, &curves) >= self.min_length)
+        {
             self.passes.push(ResolvedPass {
                 info: self.info,
                 samples,
@@ -1697,6 +1915,17 @@ impl Pieces {
                 split_after: after,
             });
         }
+    }
+}
+
+fn piece_length(samples: &[PoseSample], curves: &[Curve3]) -> f64 {
+    if curves.is_empty() {
+        samples
+            .windows(2)
+            .map(|pair| pair[0].tip.distance(pair[1].tip))
+            .sum()
+    } else {
+        curves.iter().map(|curve| curve.length()).sum()
     }
 }
 
@@ -1727,6 +1956,21 @@ fn record(
             err.to_string(),
         )
     })
+}
+
+fn sample_guide(
+    locator: &Locator<'_>,
+    guide: &Guide<'_>,
+    options: &AdaptiveOptions,
+    budget: &ToleranceBudget,
+) -> Result<AdaptivePath, chipwise_contact::ContactError> {
+    if !stats::enabled() {
+        return locator.sample_guide(guide, options, budget);
+    }
+    let mut queries = 0;
+    let path = locator.sample_guide_with_query_count(guide, options, budget, &mut queries);
+    stats::record(|work| work.locate_calls += queries);
+    path
 }
 
 fn empty(job: &OpInput<'_>) -> PlanError {
