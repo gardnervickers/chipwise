@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 camlib contributors
+// Helical entry fitting adapted from camlib src/entry.rs at d05c0df.
+// See crates/chipwise-geom/src/plane2d/LICENSE.camlib.md.
+
+use std::f64::consts::{PI, TAU};
+
+use chipwise_geom::{
+    Point2, Region2, Vec2,
+    plane2d::{ClassifiedEdge2, EdgeKind},
+};
+
+const RAMP_ANGLE: f64 = PI / 60.0;
+const MAX_TURNS: usize = 1_000;
+
+pub(super) fn air_candidates(
+    edges: &[ClassifiedEdge2],
+    stock: &Region2,
+    centre: &Region2,
+    radius: f64,
+    air_gap: f64,
+) -> Vec<Point2> {
+    let mut candidates = Vec::new();
+    for edge in edges.iter().filter(|edge| edge.kind == EdgeKind::Open) {
+        let length = edge.segment.length() * (edge.fraction.end - edge.fraction.start);
+        let probes = (length / radius).ceil().clamp(1.0, 128.0) as usize;
+        for probe in 0..probes {
+            let fraction = edge.fraction.start
+                + (edge.fraction.end - edge.fraction.start) * (probe as f64 + 0.5) / probes as f64;
+            let Ok(tangent) = edge.segment.tangent_at(fraction) else {
+                continue;
+            };
+            let wall = edge.segment.point_at(fraction);
+            // Outer rings run CCW and holes run CW. Removable material lies
+            // to the left of the directed edge in both cases.
+            let air = wall - tangent.get().perp() * (radius + air_gap);
+            if stock.signed_clearance(air) <= -radius - air_gap * 0.5
+                && centre.signed_clearance(air) > 0.0
+            {
+                candidates.push(air);
+            }
+        }
+    }
+    candidates
+}
+
+pub(super) struct Helix {
+    pub(super) center: Point2,
+    pub(super) radius: f64,
+    pub(super) segments_per_turn: usize,
+    pub(super) turns: usize,
+    clockwise: bool,
+}
+
+impl Helix {
+    pub(super) fn fit(
+        centre: &Region2,
+        tool_radius: f64,
+        descent: f64,
+        tolerance: f64,
+        clockwise: bool,
+    ) -> Option<Self> {
+        let bounds = centre.bounds();
+        let mut best = (f64::NEG_INFINITY, bounds.center());
+        let mut consider = |point| {
+            let clearance = centre.signed_clearance(point);
+            if clearance > best.0 {
+                best = (clearance, point);
+            }
+        };
+        for y in 0..17 {
+            for x in 0..17 {
+                let at = Vec2::new((f64::from(x) + 0.5) / 17.0, (f64::from(y) + 0.5) / 17.0);
+                consider(bounds.min + bounds.extent() * at);
+            }
+        }
+        // Narrow curved components can fall between samples on the box
+        // grid. Inward boundary probes give them a deterministic seed.
+        for component in centre.components() {
+            for contour in std::iter::once(&component.outer).chain(&component.holes) {
+                for &segment in contour.segments() {
+                    let at = segment.point_at(0.5);
+                    if let Ok(tangent) = segment.tangent_at(0.5) {
+                        for scale in [0.5, 0.125, 0.03125] {
+                            consider(at + tangent.get().perp() * (tool_radius * scale));
+                        }
+                    }
+                }
+            }
+        }
+        let radius = (tool_radius / 2.0).min(best.0 * 0.85);
+        if radius <= tolerance.max(1e-6) {
+            return None;
+        }
+        let advance = TAU * radius * RAMP_ANGLE.tan() * (1.0 - 128.0 * f64::EPSILON);
+        let turns = (descent / advance).ceil().max(1.0) as usize;
+        if turns > MAX_TURNS {
+            return None;
+        }
+        let max_angle = 2.0 * (1.0 - (tolerance / radius).min(0.5)).acos();
+        let segments_per_turn = (TAU / max_angle).ceil().max(24.0) as usize;
+        if segments_per_turn.saturating_mul(turns + 1) > 200_000 {
+            return None;
+        }
+        Some(Self {
+            center: best.1,
+            radius,
+            segments_per_turn,
+            turns,
+            clockwise,
+        })
+    }
+
+    pub(super) fn point(&self, vertex: usize) -> Point2 {
+        let vertex = vertex % self.segments_per_turn;
+        let sweep = if self.clockwise { -TAU } else { TAU };
+        let angle = sweep * vertex as f64 / self.segments_per_turn as f64;
+        let (sin, cos) = angle.sin_cos();
+        self.center + Vec2::new(cos, sin) * self.radius
+    }
+}
+
+pub(super) struct ContourRamp {
+    pub(super) points: Vec<Point2>,
+    pub(super) turns: usize,
+    pub(super) distance: f64,
+}
+
+/// When a ring cannot fit the preferred helix, descend along an inset of
+/// its boundary. The incline uses path length, including unequal chords.
+pub(super) fn annular_ramp(
+    component: &Region2,
+    helix: &Helix,
+    radius: f64,
+    descent: f64,
+    tolerance: f64,
+    clockwise: bool,
+    legal: impl Fn(Point2, Point2) -> bool,
+) -> Option<ContourRamp> {
+    if helix.radius >= radius / 2.0 || component.components().first()?.holes.is_empty() {
+        return None;
+    }
+    let clearance = component.signed_clearance(helix.center);
+    for scale in [0.92, 0.75, 0.5] {
+        let inset = component
+            .offset(
+                -clearance * scale,
+                chipwise_geom::OffsetOptions {
+                    tolerance_mm: (tolerance / 8.0).clamp(1e-7, 0.001),
+                },
+            )
+            .ok()?
+            .region;
+        let [ring] = inset.components() else {
+            continue;
+        };
+        if ring.holes.len() != component.components()[0].holes.len() {
+            continue;
+        }
+        let contour = if clockwise {
+            ring.outer.reversed()
+        } else {
+            ring.outer.clone()
+        };
+        let points = contour.flatten(tolerance).ok()?.points().to_vec();
+        if !points.windows(2).all(|chord| legal(chord[0], chord[1])) {
+            continue;
+        }
+        let length = points
+            .windows(2)
+            .map(|chord| chord[0].distance(chord[1]))
+            .sum::<f64>();
+        let turns = (descent / (length * RAMP_ANGLE.tan())).ceil().max(1.0) as usize;
+        if turns > MAX_TURNS || points.len().saturating_mul(turns + 1) > 200_000 {
+            continue;
+        }
+        return Some(ContourRamp {
+            points,
+            turns,
+            distance: length * turns as f64,
+        });
+    }
+    None
+}

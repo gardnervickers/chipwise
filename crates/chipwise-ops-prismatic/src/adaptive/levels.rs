@@ -6,10 +6,8 @@ use chipwise_camcore::{
 };
 use chipwise_contact::DistanceSource;
 use chipwise_geom::{
-    BooleanOp, ChartPoint, Contour2, FaceId, FaceInfo, MeshBuildOptions, OffsetOptions, Point2,
-    Point3, PointIn, Region2, SurfaceHint, TriMesh, Unit3,
-    plane2d::{ClassifiedEdge2, classify_open_edges},
-    region::silhouette,
+    BooleanOp, ChartPoint, OffsetOptions, Point2, Point3, PointIn, Region2, TriMesh, Unit3,
+    plane2d::{ClassifiedEdge2, Plane2dError, classify_open_edges},
     tolerance::ToleranceStage,
 };
 use chipwise_stockview::PlaneFrame;
@@ -226,12 +224,14 @@ impl LevelFamily for PlanarLevels<'_> {
             tolerance_mm: (ctx.tolerance.share(ToleranceStage::Contact) / 8.0).min(0.005),
         };
         let tol = options.tolerance_mm;
-        let shadow = projected_shadow(self.part, frame, tol / 128.0)
+        let shadow = projected_shadow(self.part, frame, options)
             .map_err(|err| geometry(format!("Building the retained part shadow: {err}")))?;
         let shadow_time = started.elapsed() - stock_time;
-        // Charge the snap lattice and the outward-construction error to the
-        // contact reserve. Charge tessellation separately against its share.
-        let reserve = ctx.tolerance.share(ToleranceStage::Tessellation) + tol;
+        // Keep construction of the protected boundary conservative relative
+        // to the projected facets and to the operation's tessellation share.
+        let reserve = ctx.tolerance.share(ToleranceStage::Tessellation)
+            + shadow.approximation().total_error_mm()
+            + tol;
         let expand = |region: &Region2, distance| {
             region
                 .offset(distance, options)
@@ -327,14 +327,17 @@ fn plane_frame(ctx: &PatternCtx<'_>, depth: f64) -> Result<PlaneFrame, PlanError
     PlaneFrame::from_axes(centre.point, x, y, 1e-8).map_err(|err| invalid(err.to_string()))
 }
 
-fn projected_shadow(mesh: &TriMesh, frame: PlaneFrame, snap: f64) -> Result<Region2, String> {
+fn projected_shadow(
+    mesh: &TriMesh,
+    frame: PlaneFrame,
+    options: OffsetOptions,
+) -> Result<Region2, Plane2dError> {
     let inverse = frame.inverse();
     let local: Vec<_> = mesh
         .vertices()
         .iter()
         .map(|&point| inverse.apply_point(PointIn::new(point)).into_inner())
         .collect();
-    let mut vertices = Vec::new();
     let mut triangles = Vec::new();
     let mut clip = Vec::with_capacity(4);
     let origin = frame.apply_point(PointIn::new(Point3::ZERO)).into_inner();
@@ -366,62 +369,11 @@ fn projected_shadow(mesh: &TriMesh, frame: PlaneFrame, snap: f64) -> Result<Regi
                 );
             }
         }
-        if clip.len() < 3 {
-            continue;
-        }
-        let base = u32::try_from(vertices.len()).map_err(|_| "Too many projected vertices")?;
-        if base > u32::MAX - 4 {
-            return Err("Too many projected vertices".into());
-        }
-        vertices.extend(
-            clip.iter()
-                .map(|point| ((point / snap).round() * snap).extend(0.0)),
-        );
-        triangles.push([base, base + 1, base + 2]);
-        if clip.len() == 4 {
-            triangles.push([base, base + 2, base + 3]);
+        if let [first, rest @ ..] = clip.as_slice() {
+            triangles.extend(rest.windows(2).map(|pair| [*first, pair[0], pair[1]]));
         }
     }
-
-    if triangles.is_empty() {
-        return Ok(Region2::default());
-    }
-    let face_of = vec![FaceId(0); triangles.len()];
-    let mesh = TriMesh::new(
-        vertices,
-        triangles,
-        face_of,
-        vec![FaceInfo {
-            id: FaceId(0),
-            hint: SurfaceHint::Freeform,
-        }],
-        MeshBuildOptions {
-            drop_degenerate: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|err| err.to_string())?;
-    let outline = silhouette(&mesh, Unit3::Z).map_err(|err| err.to_string())?;
-    let to_local = outline.part_to_chart.inverse();
-    let rings = outline
-        .loops
-        .into_iter()
-        .map(|ring| {
-            let points: Vec<_> = ring
-                .points()
-                .iter()
-                .map(|point| {
-                    let local: Point3 = to_local
-                        .apply_point(PointIn::new(point.extend(0.0)))
-                        .into_inner();
-                    [local.x, local.y, 0.0]
-                })
-                .collect();
-            let vertices = points.strip_suffix(&points[..1]).unwrap_or(&points);
-            Contour2::from_bulges(vertices, true, snap / 8.0).map_err(|err| err.to_string())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Region2::from_contours(rings, snap / 8.0).map_err(|err| err.to_string())
+    Region2::union_triangles(&triangles, options)
 }
 
 fn error(
