@@ -167,3 +167,142 @@ tests and `nix develop /home/gvickers/src/github.com/gardnervickers/chipwise
 by appending `## Status` (what passes, plan times, measured numbers against
 thresholds, mutations and where they failed, shared-crate changes) and
 `## Upstream gaps` to this brief.
+
+## Status
+
+The production registry exposes all six hole strategies. The app also
+accepts its saved `spot`, `holes`, and `tap` kinds. The adapter preserves
+recognized STEP hole axes and wall IDs. It resolves mouth containment,
+physical avoid zones, and the operation's tool and depth settings, then
+hands the operation to the shared chain with the incoming stock snapshot.
+A wholly skipped operation emits no path or stock commit. Axis mismatch and
+already-cleared notes carry part-frame coordinates.
+
+The strategy keeps drill and tap intent in canonical Cycle spans and
+bores larger diameters with compensated helices and a finishing circle.
+Cycle approaches and between-hole transfers use checked R and initial
+planes. Sample jobs use a long-reach spot tool and an authored Ø5 pilot
+and M6 tap on selected Ø6 bores that model the major diameter.
+
+### Coupon verification
+
+The eight focused hole tests cover the compound 25° X then 40° Z mount,
+the pocket-floor R plane after a committed cut, a repeated drill, an
+obstructed R-plane transfer, and mixed same-diameter and interpolated
+boring. The coupon plans with one and four Rayon threads produced identical
+canonical and posted bytes. The blind drill planned warm in 17.2 ms against
+the 50 ms limit. The cold plan measured 17.6 ms.
+
+At 0.08 mm replay spacing the plate removed 12.929785 mm³. It measured
+zero gouge, collisions, and rapids through stock. The largest axis,
+diameter, and depth errors were 0.043145, 0.044068, and 0.028571 mm against
+limits of 0.180, 0.180, and 0.144 mm. Posted and canonical replay tip
+positions agreed within 0.000022 mm against a 0.002 mm limit.
+
+LinuxCNC replay saw four G81 blocks and one each of G82, G83, G73, G85, and
+G33.1, with a G80 after each cycle. Focused post tests also cover G89
+and a profile with canned cycles disabled. G86 intent lowers to explicit
+spindle stop, withdrawal, and restart on LinuxCNC.
+
+| Deliberate mutation | Gate that failed |
+| --- | --- |
+| Ignore the blind drill point length | Blind hole depth |
+| Put the R plane below stock | Rapid through stock |
+| Remove the full-retract peck | G83 cycle word |
+| Omit the helix cutter-radius compensation | Large bore diameter |
+| Reverse the hole axis | Gouge |
+
+### Shared-crate changes
+
+- `chipwise-camcore` adds cycle-aware linking, including swept checks
+  for initial approaches, R-plane transfers, the cutting stroke, and
+  physical avoid zones. The hole-mouth selection helper reuses the existing
+  selection projection and footprint rules. The canonical cycle and normal
+  feed-assignment path use the same rigid-tap pitch rule.
+- `chipwise-gate` exposes the shared planning environment and linker for a
+  strategy entry point that returns typed hole notes.
+- `chipwise-kinematics` adds an opt-in XYZ rigid-tapping fixture for the
+  coupon. Existing lowering retains stationary rotaries and the explicit
+  physical legs of each cycle.
+- `chipwise-post` emits LinuxCNC G33.1 and checks synchronized pitch and
+  reversals on independent readback. It accepts native per-revolution tap
+  feed for ISO G84 and honors a machine profile's `canned_cycles: false`.
+- `chipwise-sim` maps the cylindrical boring-bar envelope and compresses
+  unchanged coordinate runs when sparse cuts in box stock exceed the native
+  boundary budget. The 401³ box regression meshes below 10,000 triangles.
+  The compact boundary agrees with the dense contour at 324 signed-distance
+  probes within 0.000001 mm. Successful dense contours retain their previous
+  output. Existing G-code decoding and stock replay already handle the
+  physical cycle legs, so this package required no decoder changes.
+
+### App verification
+
+The bracket and manifold jobs passed canonical validation, LinuxCNC post
+and decode, independent stock replay, and setup-sheet generation. The
+mold plans zero holes. The timing gate is 250 ms for the entire warm job,
+including cached recognition and operation lookup. Each warm operation
+reused its canonical result. Cold per-operation timings are in
+`cam/acceptance/metrics/holes/workbench-samples.json`. Cold runs include
+planning against the prior operations' committed stock. They exclude STEP
+import, post, and replay.
+
+| Sample | Measured holes | Cold job (ms) | Warm job (ms) | Max diameter error (mm) | Max depth error (mm) | Max gouge (mm) | Collisions / rapid through stock |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bracket | 10 | 27,654.2 | 15.6 | 0.200 | 0.000 | 0.01483 | 0 / 0 |
+| Manifold | 5 | 5,239.0 | 8.3 | 0.200 | 0.000 | 0.000 | 0 / 0 |
+| Mold | 0 | | | | | | |
+
+The sample jobs use 0.35 mm planning tolerance, 0.5 mm replay spacing,
+and unfixtured setups. The coupon covers fixture-aware R-plane fallback.
+The diameter gate is twice the one-wall allowance of job tolerance plus
+two spacings. The depth gate uses the one-wall allowance. The bracket's
+gouge reading is below both the 0.35 mm job tolerance and the 0.04 mm upper
+bound on input STEP tessellation deflection. The more precise plate coupon
+uses 0.02 mm tolerance and verifies the individual feature dimensions.
+The bracket recorded 15 G80 cancellations, the manifold six, and neither
+program commanded rotary motion during a cycle.
+
+Set `CHIPWISE_HOLES_SAMPLE_OUT` to save the job and Workbench drafts and
+regenerate the metrics.
+
+```sh
+CHIPWISE_HOLES_SAMPLE_OUT=/tmp/chipwise-wp23-samples RAYON_NUM_THREADS=4 \
+  CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR="$PWD/target" \
+  nix develop /home/gvickers/src/github.com/gardnervickers/chipwise -c \
+  cargo test --locked --profile ci -p chipwise-cam --lib production_hole_samples \
+  -- --ignored --nocapture
+```
+
+### Project checks
+
+The required `scripts/check.sh --fast` run passed all 1,071 Rust unit and
+integration tests. Its doctest phase read final source against an earlier
+camcore build after the cycle-feed refactor landed during the run. The
+fresh doctest run passed for all selected crates. The scoped fast
+continuation passed all six CAM acceptance cases with zero failing
+baseline changes and all 2,072 Python tests. Changed-file formatting, crate layers, frozen feeds
+fixtures, and the final focused hole and feed-assignment tests passed.
+
+## Upstream gaps
+
+- **Cosmetic threads.** The sample STEP files model the M5 and M8 threads
+  at the pilot diameters. Planning refuses a tap whose major envelope would
+  cut into those retained walls beyond tolerance. A finite thread envelope
+  shared by contact, stock commit, and posted deviation measurement would
+  let the app qualify these cosmetic threads against their authored intent.
+  The end-to-end jobs exercise tapping on the samples' separately modeled
+  Ø6 bores. Simulation checks the cylindrical tap envelope and the
+  synchronized stroke. It cannot measure thread form.
+- **Stock boundary cost.** The sparse box fallback preserves the original
+  spacing and helps early hole groups. Late groups on these full sample
+  blanks still exceeded the boundary triangle budget at the default
+  0.10 mm tolerance. Rebuilding the committed stock boundary also dominates
+  cold planning on the larger jobs and in the cylindrical tap and
+  pocket-floor coupons. Fast local certified stock clearance would remove
+  the dependency on a full stock boundary for each operation.
+- **Tap controller support.** LinuxCNC G33.1 uses the mounted positive Z
+  axis with TCP disengaged. Posted replay measures nominal synchronized
+  motion and reports the controller-dependent spindle reversal overtravel.
+- **Lab listing.** The strategy-local coupons produce tracked camcheck
+  evidence. The Lab's built-in case registry still needs an extension point
+  to discover a strategy without adding a harness dependency on it.

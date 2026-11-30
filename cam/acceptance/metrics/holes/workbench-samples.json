@@ -4,61 +4,61 @@
   "samples": [
     {
       "sample": "bracket",
-      "cold_job_ms": 21558.673323,
-      "warm_job_ms": 27.519898,
+      "cold_job_ms": 27654.233141,
+      "warm_job_ms": 15.624442,
       "operations": [
         {
           "id": "top-spot-f0fad318c0566cea",
           "kind": "spot",
-          "cold_plan_ms": 62.269848,
+          "cold_plan_ms": 306.475471,
           "warm_plan_ms": 0.0
         },
         {
           "id": "top-spot-33937eacb67c3637",
           "kind": "spot",
-          "cold_plan_ms": 2119.394743,
+          "cold_plan_ms": 3241.0720450000003,
           "warm_plan_ms": 0.0
         },
         {
           "id": "top-spot-25b144d8ea8f5041",
           "kind": "spot",
-          "cold_plan_ms": 1787.9365470000002,
+          "cold_plan_ms": 3216.764086,
           "warm_plan_ms": 0.0
         },
         {
           "id": "top-holes-f0fad318c0566cea",
           "kind": "holes",
-          "cold_plan_ms": 3164.924108,
+          "cold_plan_ms": 4937.984362,
           "warm_plan_ms": 0.0
         },
         {
           "id": "top-holes-33937eacb67c3637",
           "kind": "holes",
-          "cold_plan_ms": 2993.982307,
+          "cold_plan_ms": 3344.6117700000004,
           "warm_plan_ms": 0.0
         },
         {
           "id": "top-holes-25b144d8ea8f5041",
           "kind": "holes",
-          "cold_plan_ms": 3425.1669269999998,
+          "cold_plan_ms": 2429.79274,
           "warm_plan_ms": 0.0
         },
         {
           "id": "top-counterbore-8f954bb3fcbebfb7",
           "kind": "counterbore",
-          "cold_plan_ms": 2778.3962500000002,
+          "cold_plan_ms": 3461.232643,
           "warm_plan_ms": 0.0
         },
         {
           "id": "00000000-0000-0000-0000-0000000059d9",
           "kind": "drilling",
-          "cold_plan_ms": 2466.9210559999997,
+          "cold_plan_ms": 3255.705494,
           "warm_plan_ms": 0.0
         },
         {
           "id": "00000000-0000-0000-0000-0000000059da",
           "kind": "tap",
-          "cold_plan_ms": 2599.784674,
+          "cold_plan_ms": 3193.215675,
           "warm_plan_ms": 0.0
         }
       ],
@@ -82,31 +82,31 @@
     },
     {
       "sample": "manifold",
-      "cold_job_ms": 8984.125883,
-      "warm_job_ms": 10.759751,
+      "cold_job_ms": 5238.968219,
+      "warm_job_ms": 8.315946,
       "operations": [
         {
           "id": "top-spot-d1a0092190b0e66c",
           "kind": "spot",
-          "cold_plan_ms": 79.968307,
+          "cold_plan_ms": 66.15995600000001,
           "warm_plan_ms": 0.0
         },
         {
           "id": "top-holes-d1a0092190b0e66c",
           "kind": "holes",
-          "cold_plan_ms": 3350.314417,
+          "cold_plan_ms": 1886.270412,
           "warm_plan_ms": 0.0
         },
         {
           "id": "00000000-0000-0000-0000-0000000059d9",
           "kind": "drilling",
-          "cold_plan_ms": 2900.252562,
+          "cold_plan_ms": 1604.824097,
           "warm_plan_ms": 0.0
         },
         {
           "id": "00000000-0000-0000-0000-0000000059da",
           "kind": "tap",
-          "cold_plan_ms": 2435.364495,
+          "cold_plan_ms": 1546.807794,
           "warm_plan_ms": 0.0
         }
       ],
