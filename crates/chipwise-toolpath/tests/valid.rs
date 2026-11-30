@@ -31,7 +31,7 @@ fn fixtures_validate_and_round_trip_as_typed_paths_and_json_values() {
         let compact = document.to_json_string().unwrap();
         assert_eq!(compact, source, "{name}");
         let value: Value = serde_json::from_str(&compact).unwrap();
-        assert_eq!(serde_json::to_string(&value).unwrap(), compact, "{name}");
+        assert_eq!(value, serde_json::to_value(&document).unwrap(), "{name}");
         assert_eq!(
             serde_json::from_value::<ToolpathDocument>(value).unwrap(),
             document
@@ -39,7 +39,7 @@ fn fixtures_validate_and_round_trip_as_typed_paths_and_json_values() {
 
         let pretty = document.to_pretty_json_string().unwrap();
         let value: Value = serde_json::from_str(&pretty).unwrap();
-        assert_eq!(serde_json::to_string_pretty(&value).unwrap(), pretty);
+        assert_eq!(value, serde_json::to_value(&document).unwrap(), "{name}");
         assert_eq!(ToolpathDocument::from_json_str(&pretty).unwrap(), document);
 
         for path in document.toolpaths {
@@ -212,9 +212,12 @@ fn tolerance_use_defaults_missing_stages_and_validates_its_wire_fields() {
 fn validation_options_use_named_stage_keys() {
     let options = ValidateOptions::default();
     let wire = serde_json::to_value(options).unwrap();
-    assert_eq!(
-        serde_json::to_string(&wire["budget"]).unwrap(),
-        r#"{"total":0.01,"shares":{"tessellation":0.003,"contact":0.003,"orientation":0.002,"fitting":0.001,"post":0.001}}"#,
+    let typed = serde_json::to_string(&options).unwrap();
+    assert!(
+        typed.contains(
+            r#""budget":{"total":0.01,"shares":{"tessellation":0.003,"contact":0.003,"orientation":0.002,"fitting":0.001,"post":0.001}}"#
+        ),
+        "{typed}"
     );
     assert_eq!(
         serde_json::from_value::<ValidateOptions>(wire.clone()).unwrap(),
@@ -224,7 +227,7 @@ fn validation_options_use_named_stage_keys() {
     missing_share["budget"]["shares"]
         .as_object_mut()
         .unwrap()
-        .shift_remove("fitting");
+        .remove("fitting");
     let error = serde_json::from_value::<ValidateOptions>(missing_share).unwrap_err();
     assert!(
         error.to_string().contains("missing field `fitting`"),
