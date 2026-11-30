@@ -7,8 +7,14 @@ description = "Native STEP recognition and checked CAM planning"
 publish = false
 
 [dependencies]
+chipwise-camcore = { path = "../chipwise-camcore" }
+chipwise-contact = { path = "../chipwise-contact" }
+chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-feeds = { path = "../chipwise-feeds" }
+chipwise-geom = { path = "../chipwise-geom" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-post = { path = "../chipwise-post" }
+chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 chipwise-tools = { path = "../chipwise-tools" }
 serde = { workspace = true, features = ["rc"] }
@@ -16,6 +22,3 @@ serde_json.workspace = true
 sha2.workspace = true
 specify-core = { path = "../../cam/vendor/specify-core", default-features = false }
 uuid = { version = "1", features = ["v4"] }
-
-[dev-dependencies]
-chipwise-camcore = { path = "../chipwise-camcore" }

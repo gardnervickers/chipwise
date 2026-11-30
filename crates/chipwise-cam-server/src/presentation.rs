@@ -1142,6 +1142,7 @@ impl OperationMotionSummary {
 }
 
 pub(crate) fn operation_motion_summary(
+    part: &Part,
     planned: &Planned,
     profile: &Value,
 ) -> HashMap<String, OperationMotionSummary> {
@@ -1152,14 +1153,15 @@ pub(crate) fn operation_motion_summary(
             continue;
         }
         let (Ok(lowered), Ok(frame)) = (
-            LoweredSetup::build(planned, setup, None),
+            LoweredSetup::build(part, planned, setup, None),
             geometry::display_frame(planned, Some(&setup.setup)),
         ) else {
             continue;
         };
+        let motion = lowered.lowering.lowered;
         let mut active = None;
-        for movement in lowered.motion.moves() {
-            let id = &lowered.motion.ops[movement.op].0;
+        for movement in motion.moves() {
+            let id = &motion.ops[movement.op].0;
             let summary = summaries.entry(id.clone()).or_default();
             if active != Some(movement.tool) {
                 active = Some(movement.tool);

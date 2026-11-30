@@ -155,7 +155,6 @@ impl SetupSimulation {
         let Bounds { min, max } = serde_json::from_value(setup["stock"].clone())
             .map_err(|err| format!("Stock bounds for {setup_id}: {err}"))?;
         let mesh_deflection = part.mesh["deflection_mm"].as_f64().unwrap_or(0.);
-        let part = geometry::simulation_mesh(part, planned, setup_id)?;
         if canceled.load(Ordering::Relaxed) {
             return Err("Simulation revision was superseded".into());
         }
@@ -165,15 +164,17 @@ impl SetupSimulation {
             .iter()
             .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
             .ok_or(NO_TOOLPATHS)?;
-        let lowered = LoweredSetup::build(planned, program, Some(canceled))?;
+        let lowered = LoweredSetup::build(part, planned, program, Some(canceled))?;
+        let part = geometry::simulation_mesh(part, planned, setup_id)?;
         // Lowered moves carry part-frame tips, while setup meshes and stock
         // volumes are in the setup work frame. Transform all geometry once.
         let frame = geometry::display_frame(planned, Some(setup_id))?;
         let machine = lowered
+            .lowering
             .machine
             .kinematics(&Setup::default())
             .map_err(|error| error.to_string())?;
-        let moves = lowered::joint_moves(&lowered.motion)
+        let moves = lowered::joint_moves(&lowered.lowering.lowered)
             .into_iter()
             .map(|mut movement| {
                 let work = |joints: &mut chipwise_kinematics::Joints| {
@@ -200,25 +201,20 @@ impl SetupSimulation {
         let mut motion = MotionProgram {
             moves,
             tools: lowered
-                .motion
+                .lowering
+                .lowered
                 .tools
                 .iter()
                 .map(|tool| lowered.assignments[&tool.id.0].number)
                 .collect(),
             findings: Vec::new(),
-            total: lowered.motion.total_time_s,
+            total: lowered.lowering.lowered.total_time_s,
             timing: Timing::Feed,
             max_tip_feed_ratio: 1.0,
             winding_turns: 0.0,
             winding_turns_by_axis: BTreeMap::new(),
         };
-        let tools = simulation_tools(
-            planned,
-            program,
-            &lowered.library,
-            motion.tools.iter().copied(),
-        )?;
-        let tools = playback::bind_tools(&mut motion, tools)?;
+        let tools = playback::bind_tools(&mut motion, simulation_tools(&lowered)?)?;
         let ops = operations(program, &motion, draft, planned);
         let mut issues = Vec::new();
         let transferred = transfer.is_some();
@@ -416,38 +412,16 @@ fn operations(
         .collect()
 }
 
-fn simulation_tools(
-    planned: &Planned,
-    program: &SetupProgram,
-    library: &chipwise_tools::Library,
-    numbers: impl IntoIterator<Item = u32>,
-) -> Result<BTreeMap<u32, Tool>, String> {
-    let mut result = BTreeMap::new();
-    for number in numbers
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        let original = library
-            .tools
-            .iter()
-            .find(|tool| tool.number == Some(number))
-            .ok_or_else(|| format!("No cutter geometry for T{number}"))?;
-        let mut definition = original.clone();
-        definition.stickout = planned
-            .job
-            .operations
-            .iter()
-            .filter_map(|operation| {
-                let calculated = operation.calculated.as_ref()?;
-                (operation.setup == program.setup && calculated["tool"] == original.id)
-                    .then(|| calculated["stickout_mm"].as_f64())
-                    .flatten()
-            })
-            .reduce(f64::min)
-            .or(definition.stickout);
-        let tool = Tool::from_definition(number, &definition, library.holder_for(original))
-            .ok_or_else(|| format!("Incomplete simulation geometry for T{number}"))?;
-        result.insert(number, tool);
-    }
-    Ok(result)
+fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, String> {
+    lowered
+        .definitions
+        .iter()
+        .map(|(id, definition)| {
+            let number = lowered.assignments[id].number;
+            let tool =
+                Tool::from_definition(number, definition, lowered.library.holder_for(definition))
+                    .ok_or_else(|| format!("Incomplete simulation geometry for T{number}"))?;
+            Ok((number, tool))
+        })
+        .collect()
 }

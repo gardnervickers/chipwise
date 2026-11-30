@@ -1,31 +1,32 @@
 //! Shared mounting, tool assignments and lowering for job playback and output.
 //!
-//! The workbench uses the generic XYZ profile until job-specific kinematic
-//! profiles, measured work offsets and a fixture clearance query are wired in.
+//! The workbench uses the generic XYZ profile until job-specific kinematics
+//! and measured work offsets are available.
 
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
-use chipwise_cam::{NO_TOOLPATHS, Planned, SetupProgram, effective_tool_library};
-use chipwise_kinematics::{
-    LowerOptions, Lowered, MachineModel, Setup,
-    lower::{LowerControl, lower_with_control},
+use chipwise_cam::{
+    NO_TOOLPATHS, Part, Planned, SetupProgram, chain, effective_tool_library,
+    engine::environment::{
+        ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
+    },
 };
+use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp::ToolAssignment;
 use chipwise_toolpath::{MachineEvent, Span};
 
 use crate::geometry;
 
 pub(crate) struct LoweredSetup {
-    pub machine: MachineModel,
-    pub setup: Setup,
-    pub options: LowerOptions,
-    pub motion: Lowered,
+    pub lowering: chain::LowerOutput,
+    pub definitions: BTreeMap<String, chipwise_tools::Tool>,
     pub assignments: BTreeMap<String, ToolAssignment>,
     pub library: chipwise_tools::Library,
 }
 
 impl LoweredSetup {
     pub(crate) fn build(
+        part: &Part,
         planned: &Planned,
         program: &SetupProgram,
         canceled: Option<&AtomicBool>,
@@ -33,26 +34,34 @@ impl LoweredSetup {
         if program.toolpaths.is_empty() {
             return Err(NO_TOOLPATHS.into());
         }
-        let machine = chipwise_kinematics::profiles::named("xyz").map_err(|err| err.to_string())?;
-        let library = effective_tool_library(&planned.job)?;
-        let library = chipwise_tools::import_default(&library.to_string(), None)
-            .map_err(|err| err.to_string())?
-            .library;
-        let mut setup = Setup {
-            work_from_part: geometry::display_frame(planned, Some(&program.setup))?
-                .work_from_model(),
-            ..Setup::default()
-        };
+        let env = ProgramGeometry::new(part, &planned.job)?;
+        let library = import_library(&effective_tool_library(&planned.job)?)?;
+        let resolved_setup = geometry::display_setup(planned, Some(&program.setup))?;
+        let mut setup = setup_mount(resolved_setup)?;
+        let mut assemblies = BTreeMap::new();
+        let mut definitions = BTreeMap::new();
         let mut assignments = BTreeMap::<String, ToolAssignment>::new();
         let mut explicit_registers = BTreeMap::new();
         for path in &program.toolpaths {
             let id = &path.tool.0;
-            let definition = library
-                .tools
+            let operation = planned
+                .job
+                .operations
                 .iter()
-                .find(|tool| tool.id == *id)
-                .ok_or_else(|| format!("Unknown canonical tool {id}"))?;
-            if let Some(gauge) = definition.assembly_gauge_length(library.holder_for(definition)) {
+                .find(|operation| operation.id == path.op.0)
+                .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
+            let definition = tool_definition(&library, operation, id)?;
+            let assembly = assembly(&library, &definition)?;
+            if let Some(previous) = assemblies.get(id)
+                && previous != &assembly
+            {
+                return Err(format!(
+                    "Tool {id} has conflicting assemblies in setup {}",
+                    program.setup
+                ));
+            }
+            assemblies.insert(id.clone(), assembly);
+            if let Some(gauge) = definition.assembly_gauge_length(library.holder_for(&definition)) {
                 setup.gauge_lengths.insert(id.clone(), gauge);
             }
             let number = definition
@@ -86,29 +95,50 @@ impl LoweredSetup {
                     assignment.length_register = *length_register;
                 }
             }
+            definitions.insert(id.clone(), definition);
         }
-        let mut options = LowerOptions::default();
-        options.tolerance = options
-            .tolerance
-            .scaled_to(planned.job.finish_tolerance_mm)
+        let operations: Vec<_> = program
+            .toolpaths
+            .iter()
+            .map(|path| path.op.0.as_str())
+            .collect();
+        let fixtures = fixture_meshes(resolved_setup, &operations)?;
+        let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        // Lowering queries one shared scene across operation boundaries.
+        // Use the largest allowance and the union of applicable fixtures.
+        let allowance = program.allowances.values().copied().fold(0.0, f64::max);
+        let scene = chain::clearance_scene(&env.part, &fixtures, allowance)
             .map_err(|error| error.to_string())?;
-        let motion = lower_with_control(
-            &program.toolpaths,
-            &machine,
-            &setup,
-            &options,
-            None,
+        let tools = assemblies
+            .iter()
+            .map(|(id, assembly)| {
+                (
+                    id.clone(),
+                    chain::LowerTool {
+                        assembly,
+                        axis_lever_mm: None,
+                    },
+                )
+            })
+            .collect();
+        let lowering = chain::lower(
+            chain::LowerInput {
+                paths: &program.toolpaths,
+                machine: &env.machine,
+                setup: &setup,
+                tolerance: env.tolerance,
+                scene: &scene,
+                stock: &env.stock,
+                tools: &tools,
+            },
             &LowerControl {
                 cancel: canceled,
                 progress: None,
             },
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         Ok(Self {
-            machine,
-            setup,
-            options,
-            motion,
+            lowering,
+            definitions,
             assignments,
             library,
         })

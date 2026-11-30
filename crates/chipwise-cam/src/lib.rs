@@ -1,6 +1,7 @@
 //! Native STEP recognition, the job model, and canonical strategy dispatch.
 
 mod catalogs;
+pub mod chain;
 pub mod cutting;
 pub mod engine;
 mod feature_coverage;
@@ -107,6 +108,8 @@ pub struct SetupProgram {
     pub setup: String,
     pub work_offset: String,
     pub toolpaths: Vec<Toolpath>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub allowances: BTreeMap<String, f64>,
 }
 
 #[derive(Clone, serde::Deserialize, Serialize)]
@@ -516,6 +519,7 @@ fn plan_inner(
     let mut operation_outcomes = Vec::with_capacity(job.operations.len());
     let mut blocking_reasons = Vec::new();
     let mut blockers = Vec::new();
+    let chain_geometry = std::cell::OnceCell::new();
     for setup in geometry["setups"]
         .as_array_mut()
         .ok_or("invalid setup geometry")?
@@ -534,10 +538,12 @@ fn plan_inner(
             "vise_lowest_side_z":setup["vise_lowest_side_z"],
         });
         let mut toolpaths = Vec::new();
-        let setup_operations = setup["operations"]
+        let mut allowances = BTreeMap::new();
+        let mut setup_operations = std::mem::take(&mut setup["operations"]);
+        for target in setup_operations
             .as_array_mut()
-            .ok_or("setup has no operations")?;
-        for target in setup_operations {
+            .ok_or("setup has no operations")?
+        {
             let id = target["id"]
                 .as_str()
                 .ok_or("missing operation ID")?
@@ -589,17 +595,22 @@ fn plan_inner(
                 }
                 Ok(planner) => match engine::run(
                     planner,
-                    part,
-                    &job,
                     operation,
                     target,
-                    stock,
-                    &library,
-                    &machine_profile,
+                    engine::JobInputs {
+                        part,
+                        job: &job,
+                        stock_bounds: stock,
+                        library: &library,
+                        machine: &machine_profile,
+                        setup,
+                        chain_geometry: &chain_geometry,
+                    },
                 ) {
-                    Ok(path) => {
+                    Ok(result) => {
                         outcome["status"] = json!("planned");
-                        Some(path)
+                        allowances.insert(id.clone(), result.allowance);
+                        Some(result.path)
                     }
                     Err(error) => {
                         outcome["status"] = json!("refused");
@@ -636,10 +647,12 @@ fn plan_inner(
             }
             operation_outcomes.push(outcome);
         }
+        setup["operations"] = setup_operations;
         programs.push(SetupProgram {
             setup: setup_id,
             work_offset: offset,
             toolpaths,
+            allowances,
         });
     }
     for op in &mut job.operations {

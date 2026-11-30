@@ -48,15 +48,6 @@ impl Frame {
         })
     }
 
-    pub(crate) fn work_from_model(self) -> chipwise_kinematics::Transform {
-        let shift = self.direction(self.origin).map(|value| -value);
-        let [x, y, z] = self.rows;
-        [
-            x[0], x[1], x[2], shift[0], y[0], y[1], y[2], shift[1], z[0], z[1], z[2], shift[2], 0.,
-            0., 0., 1.,
-        ]
-    }
-
     /// Map a point in this setup's stock frame to another setup's stock frame.
     pub(crate) fn transform_into(self, other: Self) -> chipwise_kinematics::Transform {
         let shift = other.work(self.origin);

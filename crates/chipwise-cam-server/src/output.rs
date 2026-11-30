@@ -4,7 +4,7 @@
 //! Multi-setup single-file output and mapping display chords to physical NC
 //! lines are deferred until production strategies can exercise them.
 
-use chipwise_cam::{NO_TOOLPATHS, Planned, SetupProgram};
+use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram, chain};
 use chipwise_post::{WorkOffset, tcp};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,6 +59,7 @@ pub(crate) fn post_override_allowed(problem: &Value) -> bool {
 }
 
 pub fn post(
+    part: &Part,
     planned: &Planned,
     snapshot: &Value,
     request: &Value,
@@ -154,6 +155,7 @@ pub fn post(
         let number = program_number(base_number, index)?;
         let name = program_file_name(&stem, extension, (!single).then_some(index));
         match post_setup(
+            part,
             planned,
             setup,
             processor.as_ref(),
@@ -267,6 +269,7 @@ pub(crate) fn tcp_options(
 }
 
 pub(crate) fn post_setup(
+    part: &Part,
     planned: &Planned,
     program: &SetupProgram,
     dialect: &dyn tcp::Dialect,
@@ -275,7 +278,7 @@ pub(crate) fn post_setup(
     labels: &DiagnosticLabels,
     override_comments: &[String],
 ) -> Result<tcp::Posted, String> {
-    let lowered = LoweredSetup::build(planned, program, None)?;
+    let lowered = LoweredSetup::build(part, planned, program, None)?;
     let work_offset = planned
         .effective_post_options
         .work_offset
@@ -300,21 +303,17 @@ pub(crate) fn post_setup(
         comments.push(format!("Stock = {x:.2} x {y:.2} x {z:.2} mm"));
     }
     comments.extend(override_comments.iter().cloned());
-    tcp::post(
-        &tcp::Request {
-            lowered: &lowered.motion,
-            machine: &lowered.machine,
-            setup: &lowered.setup,
-            tools: &lowered.assignments,
+    chain::post(
+        &lowered.lowering,
+        chain::PostInput {
+            dialect,
+            options,
+            assignments: &lowered.assignments,
             operation_names: &names,
             work_offset,
             header_comments: &comments,
-            lowering_options: Some(&lowered.options),
         },
-        dialect,
-        options,
     )
-    .map_err(|error| error.to_string())
 }
 
 fn parse_program_number(value: &Value) -> Result<u32, String> {

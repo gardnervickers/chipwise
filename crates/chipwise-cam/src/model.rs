@@ -153,7 +153,8 @@ impl<'de> Deserialize<'de> for Stock {
 }
 
 impl Stock {
-    pub(crate) fn bounds(&self, part: Bounds) -> Result<Bounds, String> {
+    /// Resolve the job's stock blank in part coordinates.
+    pub fn bounds(&self, part: Bounds) -> Result<Bounds, String> {
         let bounds = match self {
             Self::Offsets { min, max } => Bounds {
                 min: std::array::from_fn(|i| part.min[i] - min[i]),

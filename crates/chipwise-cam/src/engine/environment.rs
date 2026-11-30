@@ -1,0 +1,234 @@
+//! Part-frame inputs shared by job planning and program lowering.
+
+use chipwise_cutter::Assembly;
+use chipwise_geom::{
+    Aabb3, FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh,
+    tolerance::ToleranceBudget,
+};
+use chipwise_kinematics::{MachineModel, Setup};
+use chipwise_stockview::{AnalyticStock, StockBlank};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::{Bounds, Job, Operation, Part, chain::FixtureMesh, plan};
+
+pub struct ProgramGeometry {
+    pub part: TriMesh,
+    pub stock: AnalyticStock,
+    pub machine: MachineModel,
+    pub tolerance: ToleranceBudget,
+}
+
+impl ProgramGeometry {
+    pub fn new(part: &Part, job: &Job) -> Result<Self, String> {
+        let tolerance = ToleranceBudget::finishing()
+            .scaled_to(job.finish_tolerance_mm)
+            .map_err(|e| e.to_string())?;
+        let Bounds { min, max } = job.stock.bounds(part.bbox)?;
+        // Every operation starts from the authored blank. Material removed by
+        // earlier operations is currently available only in simulator replay.
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::from_array(min),
+                max: Point3::from_array(max),
+            }),
+            tolerance.total(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Self {
+            part: part_mesh(part)?,
+            stock,
+            machine: chipwise_kinematics::profiles::named("xyz").map_err(|e| e.to_string())?,
+            tolerance,
+        })
+    }
+}
+
+pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
+    let rows: [[f64; 3]; 3] = read(&setup["rotation"], "setup rotation")?;
+    let [x, y, z] = rows;
+    let shift = plan::setup_transform(setup)?([0.; 3]);
+    Ok(Setup {
+        work_from_part: [
+            x[0], x[1], x[2], shift[0], y[0], y[1], y[2], shift[1], z[0], z[1], z[2], shift[2], 0.,
+            0., 0., 1.,
+        ],
+        ..Setup::default()
+    })
+}
+
+pub fn import_library(library: &Value) -> Result<chipwise_tools::Library, String> {
+    chipwise_tools::import_default(&library.to_string(), None)
+        .map(|imported| imported.library)
+        .map_err(|e| e.to_string())
+}
+
+pub fn tool_definition(
+    library: &chipwise_tools::Library,
+    operation: &Operation,
+    id: &str,
+) -> Result<chipwise_tools::Tool, String> {
+    let mut tool = library
+        .tools
+        .iter()
+        .find(|tool| tool.id == id)
+        .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))?
+        .clone();
+    if let Some(cut) = operation
+        .calculated
+        .as_ref()
+        .filter(|cut| cut["tool"] == id)
+    {
+        tool.stickout = cut["stickout_mm"].as_f64().or(tool.stickout);
+    }
+    Ok(tool)
+}
+
+pub fn assembly(
+    library: &chipwise_tools::Library,
+    tool: &chipwise_tools::Tool,
+) -> Result<Assembly, String> {
+    Assembly::from_tool(tool, library.holder_for(tool))
+        .map(|mapped| mapped.assembly)
+        .map_err(|e| format!("Tool {}: {e}", tool.id))
+}
+
+pub struct ResolvedFixture {
+    pub name: String,
+    pub mesh: TriMesh,
+}
+
+impl ResolvedFixture {
+    pub fn as_mesh(&self) -> FixtureMesh<'_> {
+        FixtureMesh {
+            name: &self.name,
+            mesh: &self.mesh,
+            clearance_mm: 0.0,
+        }
+    }
+}
+
+/// The job currently supplies resolved workholding boxes and vise jaws. Mesh
+/// those boxes in the part frame. Setups with no applicable geometry supply
+/// no fixture obstacles.
+pub fn fixture_meshes(setup: &Value, operations: &[&str]) -> Result<Vec<ResolvedFixture>, String> {
+    let mount = setup_mount(setup)?;
+    let origin: [f64; 3] = read(&setup["origin_model"], "setup origin")?;
+    let rotation = mount.work_from_part;
+    let to_part = |p: [f64; 3]| {
+        Point3::from_array(std::array::from_fn(|i| {
+            origin[i] + (0..3).map(|j| rotation[4 * j + i] * p[j]).sum::<f64>()
+        }))
+    };
+    setup["fixtures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            operations
+                .iter()
+                .any(|op| crate::fixtures::applies_to(item, op))
+        })
+        .map(|item| {
+            let name = read(&item["id"], "fixture ID")?;
+            let Bounds { min, max } =
+                read::<Bounds>(item, "fixture bounds")?.validate("fixture")?;
+            let a = to_part(min);
+            let b = to_part(max);
+            Ok(ResolvedFixture {
+                name,
+                mesh: box_mesh(a.min(b), a.max(b))?,
+            })
+        })
+        .collect()
+}
+
+fn box_mesh(min: Point3, max: Point3) -> Result<TriMesh, String> {
+    let [x0, y0, z0] = min.to_array();
+    let [x1, y1, z1] = max.to_array();
+    let vertices = vec![
+        Point3::new(x0, y0, z0),
+        Point3::new(x1, y0, z0),
+        Point3::new(x1, y1, z0),
+        Point3::new(x0, y1, z0),
+        Point3::new(x0, y0, z1),
+        Point3::new(x1, y0, z1),
+        Point3::new(x1, y1, z1),
+        Point3::new(x0, y1, z1),
+    ];
+    let faces = [
+        [3, 2, 1, 0],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ];
+    let triangles = faces
+        .into_iter()
+        .flat_map(|[a, b, c, d]| [[a, b, c], [a, c, d]])
+        .collect();
+    let face_of = (0..6).flat_map(|id| [FaceId(id); 2]).collect();
+    let info = (0..6)
+        .map(|id| FaceInfo {
+            id: FaceId(id),
+            hint: SurfaceHint::Freeform,
+        })
+        .collect();
+    TriMesh::new(
+        vertices,
+        triangles,
+        face_of,
+        info,
+        MeshBuildOptions::default(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn read<T: DeserializeOwned>(value: &Value, label: &str) -> Result<T, String> {
+    T::deserialize(value).map_err(|error| format!("{label}: {error}"))
+}
+
+pub fn part_mesh(part: &Part) -> Result<TriMesh, String> {
+    let positions: Vec<f64> = read(&part.mesh["positions"], "STEP mesh positions")?;
+    let indices: Vec<u32> = read(&part.mesh["indices"], "STEP mesh indices")?;
+    let faces: Vec<[usize; 2]> = read(&part.mesh["faces"], "STEP mesh face ranges")?;
+    let (positions, trailing_positions) = positions.as_chunks::<3>();
+    let (triangles, trailing_indices) = indices.as_chunks::<3>();
+    if !trailing_positions.is_empty() || !trailing_indices.is_empty() {
+        return Err("Invalid STEP mesh".into());
+    }
+    let vertices = positions.iter().copied().map(Point3::from_array).collect();
+    let triangles = triangles.to_vec();
+    let mut face_of = vec![None; triangles.len()];
+    let mut info = Vec::new();
+    for (index, [start, count]) in faces.into_iter().enumerate() {
+        let id = FaceId(u32::try_from(index).map_err(|_| "Too many STEP mesh faces")?);
+        let range = start
+            .checked_add(count)
+            .ok_or("Invalid STEP mesh face range")?;
+        face_of
+            .get_mut(start..range)
+            .ok_or("STEP mesh face range is out of bounds")?
+            .fill(Some(id));
+        info.push(FaceInfo {
+            id,
+            hint: SurfaceHint::Freeform,
+        });
+    }
+    let face_of = face_of
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or("STEP mesh triangles are missing source faces")?;
+    TriMesh::new(
+        vertices,
+        triangles,
+        face_of,
+        info,
+        MeshBuildOptions {
+            drop_degenerate: true,
+            weld_tolerance_mm: Some(0.0),
+        },
+    )
+    .map_err(|error| error.to_string())
+}

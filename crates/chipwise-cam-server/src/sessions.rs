@@ -13,7 +13,7 @@ use std::{
 };
 
 use axum::http::StatusCode;
-use chipwise_cam::{Part, Planned, Planner, analyse_step};
+use chipwise_cam::{Part, Planned, Planner, analyse_step, engine::NextRegistry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -47,6 +47,7 @@ pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
 }
 
 pub(crate) struct App {
+    registry: Option<NextRegistry>,
     workspace: Option<PathBuf>,
     plan_cache: Option<PlanCache>,
     jobs: Mutex<HashMap<String, Arc<Session>>>,
@@ -114,6 +115,12 @@ impl VerificationRun {
 }
 
 impl App {
+    pub(crate) fn registry(&self) -> &NextRegistry {
+        match &self.registry {
+            Some(registry) => registry,
+            None => NextRegistry::production(),
+        }
+    }
     async fn simulation_permit(&self, run: &VerificationRun) -> Option<OwnedSemaphorePermit> {
         tokio::select! {
             biased;
@@ -169,6 +176,13 @@ impl App {
     }
 
     pub fn open(workspace: Option<PathBuf>) -> io::Result<Arc<Self>> {
+        Self::open_with_registry(workspace, None)
+    }
+
+    pub(crate) fn open_with_registry(
+        workspace: Option<PathBuf>,
+        registry: Option<NextRegistry>,
+    ) -> io::Result<Arc<Self>> {
         let workspace = workspace
             .map(|path| {
                 fs::create_dir_all(&path)?;
@@ -176,7 +190,12 @@ impl App {
             })
             .transpose()?;
         Ok(Arc::new(Self {
-            plan_cache: workspace.as_deref().map(PlanCache::new),
+            plan_cache: if registry.is_none() {
+                workspace.as_deref().map(PlanCache::new)
+            } else {
+                None
+            },
+            registry,
             workspace,
             jobs: Mutex::default(),
             parts: Mutex::default(),
@@ -470,7 +489,7 @@ impl App {
             plan
         } else {
             let mut engine = analyzed.engine.lock().map_err(|error| error.to_string())?;
-            Arc::new(engine.plan_preview(part, input)?)
+            Arc::new(engine.plan_preview_with_registry(part, input, self.registry())?)
         };
         log_timing(
             rev,
@@ -500,7 +519,7 @@ impl App {
                 .flatten()
                 .find(|item| item["id"] == plan.job.machine)
                 .unwrap_or(&Value::Null);
-            presentation::operation_motion_summary(&plan, profile)
+            presentation::operation_motion_summary(part, &plan, profile)
         });
         log_timing(rev, "motion summary", started);
 

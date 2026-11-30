@@ -37,4 +37,5 @@ uuid = { version = "1", features = ["v4"] }
 sha2.workspace = true
 
 [dev-dependencies]
+chipwise-camcore = { path = "../chipwise-camcore" }
 tower = { version = "0.5", features = ["util"] }

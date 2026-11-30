@@ -168,10 +168,10 @@ fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiErro
         ));
         return Err(blocked);
     }
-    write_posts(&planned).map_err(ApiError::invalid)
+    write_posts(part, &planned).map_err(ApiError::invalid)
 }
 
-fn write_posts(planned: &Planned) -> Result<PostResult, String> {
+fn write_posts(part: &Part, planned: &Planned) -> Result<PostResult, String> {
     let post = output::lookup(&planned.job.postprocessor)?;
     let labels = presentation::DiagnosticLabels::new(None, Some(planned));
     let mut result = PostResult {
@@ -197,6 +197,7 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
         let index = output::setup_index(planned, setup);
         let number = output::program_number(planned.effective_post_options.program_number, index)?;
         let posted = output::post_setup(
+            part,
             planned,
             setup,
             post.as_ref(),

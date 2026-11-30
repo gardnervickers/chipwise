@@ -496,18 +496,11 @@ pub(crate) fn resolve(
     Ok(())
 }
 
-/// Fixture bodies whose scope includes the given operation.
-pub fn applicable<'a>(setup: &'a Value, op: &'a str) -> impl Iterator<Item = &'a Value> {
-    setup["fixtures"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(move |item| {
-            item["appliesTo"] == "all"
-                || item["appliesTo"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id == op))
-        })
+pub(crate) fn applies_to(item: &Value, op: &str) -> bool {
+    item["appliesTo"] == "all"
+        || item["appliesTo"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == op))
 }
 
 pub(crate) fn limit_side_depth(

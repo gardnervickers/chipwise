@@ -4,14 +4,27 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, header},
 };
-use chipwise_cam::engine::{NextPlanInput, NextPlanner};
-use chipwise_geom::{Curve3, Point3, Unit3};
-use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath, ValidateOptions};
+use base64::Engine;
+use chipwise_cam::engine::{NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
+use chipwise_camcore::{
+    axis::Fixed,
+    chart::PlaneChart,
+    link::{EntryStyle, LinkOptions},
+    pattern::TraceCurve,
+    pipeline::{CollisionResponse, MoveFeeds, OpInput},
+};
+use chipwise_gcode::{
+    contract::{MachineConfig, Severity, Tool},
+    linuxcnc,
+};
+use chipwise_geom::{Point2, Point3, Polyline2, Rigid, Unit3, glam::DQuat};
+use chipwise_toolpath::{OpId, ToolId, ValidateOptions};
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 
 use super::*;
 
+const BRACKET: &[u8] = include_bytes!("../../../../cam/samples/bracket.step");
 const CUBE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
 
 async fn request(
@@ -21,7 +34,7 @@ async fn request(
     content_type: &str,
     body: impl Into<Body>,
     status: StatusCode,
-) -> Value {
+) -> axum::body::Bytes {
     let result = app
         .clone()
         .oneshot(
@@ -37,11 +50,11 @@ async fn request(
     let actual = result.status();
     let bytes = to_bytes(result.into_body(), 2 * 1024 * 1024).await.unwrap();
     assert_eq!(actual, status, "{}", String::from_utf8_lossy(&bytes));
-    serde_json::from_slice(&bytes).unwrap()
+    bytes
 }
 
 async fn call(app: &Router, method: &str, uri: &str, body: Value, status: StatusCode) -> Value {
-    request(
+    let bytes = request(
         app,
         method,
         uri,
@@ -49,7 +62,8 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value, status: Status
         body.to_string(),
         status,
     )
-    .await
+    .await;
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 async fn wait_for_plan(app: &Router, job: &str) -> Value {
@@ -63,14 +77,15 @@ async fn wait_for_plan(app: &Router, job: &str) -> Value {
         }
     })
     .await
-    .expect("planning cube")
+    .expect("planning uploaded STEP")
 }
 
-async fn create_job(app: &Router) -> (String, Value) {
-    let mut body =
-        b"--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cube.step\"\r\n\r\n"
-            .to_vec();
-    body.extend_from_slice(CUBE);
+async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value) {
+    let mut body = format!(
+        "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(step);
     body.extend_from_slice(b"\r\n--test--\r\n");
     let created = request(
         app,
@@ -81,6 +96,7 @@ async fn create_job(app: &Router) -> (String, Value) {
         StatusCode::ACCEPTED,
     )
     .await;
+    let created: Value = serde_json::from_slice(&created).unwrap();
     let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
     let snapshot = wait_for_plan(app, &job).await;
     (job, snapshot)
@@ -93,7 +109,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
         call(&app, "GET", "/api/next/kinds", Value::Null, StatusCode::OK).await,
         json!([])
     );
-    let (job, snapshot) = create_job(&app).await;
+    let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
     let operation = &snapshot["setups"][0]["ops"][0];
     let id = operation["id"].as_str().unwrap();
     assert_eq!(operation["status"], "unavailable");
@@ -129,42 +145,85 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
 struct FacingPlanner;
 
 impl NextPlanner for FacingPlanner {
-    fn plan(&self, input: NextPlanInput<'_>) -> Result<Toolpath, NextPlanError> {
-        let [x, y, _] = input.part.bbox.min;
-        let z = input.part.bbox.max[2] + 0.5;
-        Ok(Toolpath {
-            op: OpId(input.operation.id.clone()),
-            tool: ToolId("em2".into()),
-            spans: vec![Span::ConstantAxis {
-                axis: Unit3::Z,
-                moves: vec![Move {
-                    curve: Curve3::Line {
-                        from: Point3::new(x, y, z),
-                        to: Point3::new(x + 1.0, y, z),
-                    },
-                    kind: MoveKind::Cut,
-                    feed: Feed::PerMinute(120.0),
-                    tag: Default::default(),
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        // A single WP-14a planar trace across the bracket's flat upper face.
+        let depth = input.part.bbox.max[2];
+        let pattern = TraceCurve::new(
+            Polyline2::new(vec![Point2::new(-50., -24.), Point2::new(-39., -24.)]).unwrap(),
+            depth,
+        );
+        chain(
+            &OpInput {
+                op: OpId(input.operation.id.clone()),
+                tool: ToolId(input.tool.unwrap()["id"].as_str().unwrap().into()),
+                chart: &PlaneChart::new(
+                    Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+                ),
+                region: None,
+                pattern: &pattern,
+                policy: &Fixed(Unit3::Z),
+                collision_response: CollisionResponse::Fail,
+                allowance: 0.1,
+                depth,
+                feeds: MoveFeeds {
+                    cut: 120.,
+                    lead: 100.,
+                    plunge: 80.,
+                    ramp: 100.,
+                    link: 120.,
+                    retract: 200.,
+                    rapid: None,
+                },
+                clearance_margin: 4.,
+                parameters: Default::default(),
+            },
+            LinkOptions {
+                entry: vec![EntryStyle::RampAlongPass {
+                    ramp_angle: 35_f64.to_radians(),
                 }],
-            }],
-            tolerance: Default::default(),
-        })
+                ..LinkOptions::default()
+            },
+        )
     }
 }
 
 #[tokio::test]
-async fn next_preview_returns_canonical_path_and_gates() {
+async fn registered_strategy_flows_through_workbench_endpoints() {
     let mut registry = NextRegistry::default();
     registry.register("facing", FacingPlanner);
-    let app = super::super::router(None)
-        .unwrap()
-        .layer(Extension(Arc::new(registry)));
+    let server = App::open_with_registry(None, Some(registry)).unwrap();
+    let app = super::super::router_for(server.clone());
     assert_eq!(
         call(&app, "GET", "/api/next/kinds", Value::Null, StatusCode::OK).await,
         json!(["facing"])
     );
-    let (job, snapshot) = create_job(&app).await;
-    let id = snapshot["setups"][0]["ops"][0]["id"].as_str().unwrap();
+    let (job, snapshot) = create_job(&app, "bracket.step", BRACKET).await;
+    let setup = &snapshot["setups"][0];
+    let setup_id = setup["id"].as_str().unwrap();
+    let operation = setup["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["kind"] == "facing")
+        .unwrap();
+    let id = operation["id"].as_str().unwrap();
+    assert_eq!(operation["status"], "generated", "{operation}");
+
+    let display = call(
+        &app,
+        "GET",
+        &format!("{job}/toolpaths?setup={setup_id}"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(display["ops"][0]["id"], id);
+    assert!(!display["ops"][0]["segments"].as_str().unwrap().is_empty());
+
     let preview = call(
         &app,
         "POST",
@@ -175,82 +234,132 @@ async fn next_preview_returns_canonical_path_and_gates() {
     .await;
     assert_eq!(preview["rev"], snapshot["rev"]);
     let document = ToolpathDocument::from_json_str(&preview["toolpath"].to_string()).unwrap();
-    assert_eq!(document.toolpaths.len(), 1);
-    assert_eq!(document.toolpaths[0].op.0, id);
-    document.validate(&ValidateOptions::default()).unwrap();
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let planned = session.lock().unwrap().require_plan().unwrap();
+    let program = planned
+        .programs
+        .iter()
+        .find(|program| program.setup == setup_id)
+        .unwrap();
+    assert_eq!(document.toolpaths, program.toolpaths);
+    let path = &program.toolpaths[0];
+    let library = chipwise_cam::engine::environment::import_library(
+        &chipwise_cam::effective_tool_library(&planned.job).unwrap(),
+    )
+    .unwrap();
+    let tool = chipwise_cam::engine::environment::tool_definition(
+        &library,
+        planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap(),
+        &path.tool.0,
+    )
+    .unwrap();
+    let assembly = chipwise_cam::engine::environment::assembly(&library, &tool).unwrap();
+    document
+        .validate(&ValidateOptions {
+            budget: chipwise_geom::tolerance::ToleranceBudget::finishing()
+                .scaled_to(planned.job.finish_tolerance_mm)
+                .unwrap(),
+            axis_lever: assembly.reach(),
+            ..ValidateOptions::default()
+        })
+        .unwrap();
+    assert!(path.cutting_length() > 0.);
+    let frame = crate::geometry::display_frame(&planned, Some(setup_id)).unwrap();
+    let expected_start = frame.work(path.start_pose().unwrap().tip.to_array());
+    let segments = base64::engine::general_purpose::STANDARD
+        .decode(display["ops"][0]["segments"].as_str().unwrap())
+        .unwrap();
+    for (bytes, value) in segments.chunks_exact(4).zip(expected_start) {
+        assert_eq!(f32::from_le_bytes(bytes.try_into().unwrap()), value as f32);
+    }
     let gates = preview["gates"]
         .as_array()
         .unwrap_or_else(|| panic!("{preview}"));
     assert!(gates.iter().any(|gate| gate["name"] == "gouge"));
     assert!(gates.iter().any(|gate| gate["name"] == "collisions"));
-    assert!(preview["gatesReason"].is_null());
-    assert!(preview.get("comparison").is_none());
-}
 
-#[test]
-fn canonical_setup_flows_through_display_replay_and_tcp_post() {
-    use crate::{
-        draft::Draft, geometry, output, presentation::DiagnosticLabels, simulation::Simulations,
-    };
-
-    let part = chipwise_cam::analyse_step(CUBE).unwrap();
-    let mut draft = Draft::new("cube.step", &part.sha256);
-    let mut registry = NextRegistry::default();
-    registry.register("facing", FacingPlanner);
-    let planned = chipwise_cam::Planner::default()
-        .plan_preview_with_registry(&part, draft.prepare(&part).unwrap(), &registry)
-        .unwrap();
-    draft.reconcile(&planned);
-    let program = planned
-        .programs
-        .iter()
-        .find(|program| !program.toolpaths.is_empty())
-        .unwrap();
-    let path = &program.toolpaths[0];
-    let frame = geometry::display_frame(&planned, Some(&program.setup)).unwrap();
-    let mut payload = Vec::new();
-    geometry::write_toolpaths(
-        &mut payload,
-        &planned,
-        &[(program.setup.clone(), vec![path.op.0.clone()])],
-        frame,
+    let sim = call(
+        &app,
+        "GET",
+        &format!("{job}/sim?setup={setup_id}&resolution=32"),
+        Value::Null,
+        StatusCode::OK,
     )
-    .unwrap();
-    let payload: Value = serde_json::from_slice(&payload).unwrap();
-    assert_eq!(payload["ops"][0]["id"], path.op.0);
-    assert_eq!(payload["ops"][0]["kinds"], json!(["cut"]));
-    let expected_start = frame.work(path.start_pose().unwrap().tip.to_array());
-    use base64::Engine;
-    let segment = base64::engine::general_purpose::STANDARD
-        .decode(payload["ops"][0]["segments"].as_str().unwrap())
-        .unwrap();
-    for (bytes, value) in segment.chunks_exact(4).zip(expected_start) {
-        assert_eq!(f32::from_le_bytes(bytes.try_into().unwrap()), value as f32);
-    }
-
-    let sim = Simulations::default()
-        .get(1, &program.setup, &part, &planned, &draft)
-        .unwrap();
-    let manifest = sim.manifest(1, &program.setup, "volume".into(), 32, &[]);
-    assert_eq!(manifest["source"], "lowered");
-    assert_eq!(manifest["segments"]["count"], 1);
-    assert_eq!(manifest["ops"][0]["id"], path.op.0);
-    assert_eq!(manifest["summary"]["gougeMaxMm"], 0.0);
-
-    let dialect = output::lookup("linuxcnc").unwrap();
-    let labels = DiagnosticLabels::new(Some(&draft), Some(&planned));
-    let posted = output::post_setup(
-        &planned,
-        program,
-        dialect.as_ref(),
-        &Default::default(),
-        1001,
-        &labels,
-        &[],
+    .await;
+    assert_eq!(sim["source"], "lowered");
+    assert!(sim["segments"]["count"].as_u64().unwrap() > 0);
+    assert_eq!(sim["ops"][0]["id"], id);
+    assert!(sim["summary"]["remainingMm3"].as_f64().unwrap() > 0.);
+    let volume = request(
+        &app,
+        "GET",
+        sim["volume"]["url"].as_str().unwrap(),
+        "",
+        Body::empty(),
+        StatusCode::OK,
     )
-    .unwrap();
-    assert!(posted.text.contains("Program O1001"));
-    assert!(posted.text.lines().any(|line| line.starts_with("G1 ")));
-    assert_eq!(posted.move_lines.len(), 1);
-    assert_eq!(posted.decoded_moves.len(), 1);
+    .await;
+    assert!(!volume.is_empty());
+
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    assert_eq!(posted["sections"][0]["op"], id);
+    let text = request(
+        &app,
+        "GET",
+        posted["files"][0]["url"].as_str().unwrap(),
+        "",
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    let mut machine = MachineConfig::default();
+    machine
+        .work_offsets
+        .insert(program.work_offset.clone(), [0.; 3]);
+    machine.tools.insert(
+        tool.number.unwrap(),
+        Tool {
+            length_mm: tool
+                .assembly_gauge_length(library.holder_for(&tool))
+                .unwrap_or_default(),
+            diameter_mm: tool.geometry.diameter.unwrap(),
+        },
+    );
+    let decoded = linuxcnc::interpret(std::str::from_utf8(&text).unwrap(), &machine);
+    assert!(!decoded.segments.is_empty());
+    assert!(decoded.program_ended);
+    assert!(
+        decoded
+            .diagnostics
+            .iter()
+            .all(|finding| finding.severity != Severity::Error),
+        "{:?}",
+        decoded.diagnostics
+    );
+
+    let sheet = call(
+        &app,
+        "GET",
+        &format!("{job}/setup-sheet.json"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        sheet["setups"][0]["ops"][0]["name"], operation["name"],
+        "{sheet}"
+    );
 }

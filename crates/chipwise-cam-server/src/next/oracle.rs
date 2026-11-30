@@ -3,16 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_cam::{
-    Bounds, Operation, Part, Planned, effective_tool_library, fixtures::applicable,
+    Operation, Part, Planned, effective_tool_library,
+    engine::environment::{fixture_meshes, import_library, part_mesh, tool_definition},
 };
 use chipwise_camcheck::{
     Case, Fixture, Operation as OracleOperation, RunOptions, ToolDefinition, gate::Gate, run_case,
 };
-use chipwise_geom::{FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh};
+use chipwise_geom::{FaceId, TriMesh};
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Span, Toolpath};
-use serde::de::DeserializeOwned;
-use serde_json::Value;
 
 use crate::geometry;
 
@@ -40,8 +39,7 @@ pub(super) fn evaluate(
     path: &Toolpath,
 ) -> Result<Vec<Gate>, String> {
     let setup = geometry::display_setup(planned, Some(&operation.setup))?;
-    let frame = geometry::display_frame(planned, Some(&operation.setup))?;
-    let stock = to_part(read(&setup["incoming_stock"], "incoming stock")?, &frame);
+    let stock = planned.job.stock.bounds(part.bbox)?;
     let mesh = part_mesh(part)?;
     let mut case = Case::from_mesh(
         &operation.id,
@@ -53,17 +51,25 @@ pub(super) fn evaluate(
         },
     );
     case.tolerance_mm = planned.job.finish_tolerance_mm;
-    case.fixtures = fixtures(setup, &operation.id, &frame)?;
-    let library = effective_tool_library(&planned.job)?;
-    let library = chipwise_tools::import_default(&library.to_string(), None)
-        .map_err(|error| error.to_string())?
-        .library;
+    case.fixtures = fixture_meshes(setup, &[&operation.id])?
+        .into_iter()
+        .map(|fixture| Fixture {
+            name: fixture.name,
+            mesh: fixture.mesh,
+        })
+        .collect();
+    let library = import_library(&effective_tool_library(&planned.job)?)?;
     case.tools = vec![tool(&library, operation, &path.tool.0)?];
     case.operations = vec![oracle_operation(
         &mut case.face_sets,
         &case.part,
         operation,
         path,
+        planned
+            .programs
+            .iter()
+            .find_map(|setup| setup.allowances.get(&operation.id).copied())
+            .unwrap_or(0.0),
     )];
     // The setup envelope does not capture stock removed by earlier cuts.
     // A replay starting at that envelope would misstate deviation and collisions.
@@ -84,22 +90,10 @@ fn oracle_operation(
     mesh: &TriMesh,
     operation: &Operation,
     path: &Toolpath,
+    allowance_mm: f64,
 ) -> OracleOperation {
-    let allowance = |key: &str| {
-        operation
-            .calculated
-            .as_ref()
-            .and_then(|calculated| calculated[key].as_f64())
-            .unwrap_or(0.0)
-    };
-    let wall = allowance("radial_allowance_mm");
-    let floor = allowance("bottom_allowance_mm");
-    // The oracle accepts one allowance per operation. Evaluate explicitly
-    // selected face targets when a single allowance describes them.
     let mut face_targets = Vec::new();
-    if let Some(targets) = &operation.targets
-        && wall == floor
-    {
+    if let Some(targets) = &operation.targets {
         for &id in &targets.faces {
             let Ok(id) = u32::try_from(id) else {
                 continue;
@@ -116,82 +110,9 @@ fn oracle_operation(
     }
     OracleOperation {
         path: path.clone(),
-        allowance_mm: if wall == floor { wall } else { 0.0 },
+        allowance_mm,
         target_faces: face_targets,
     }
-}
-
-fn read<T: DeserializeOwned>(value: &Value, label: &str) -> Result<T, String> {
-    T::deserialize(value).map_err(|error| format!("{label}: {error}"))
-}
-
-fn part_mesh(part: &Part) -> Result<TriMesh, String> {
-    let positions: Vec<f64> = read(&part.mesh["positions"], "STEP mesh positions")?;
-    let indices: Vec<u32> = read(&part.mesh["indices"], "STEP mesh indices")?;
-    let faces: Vec<[usize; 2]> = read(&part.mesh["faces"], "STEP mesh face ranges")?;
-    let (positions, trailing_positions) = positions.as_chunks::<3>();
-    let (triangles, trailing_indices) = indices.as_chunks::<3>();
-    if !trailing_positions.is_empty() || !trailing_indices.is_empty() {
-        return Err("Invalid STEP mesh".into());
-    }
-    let vertices = positions.iter().copied().map(Point3::from_array).collect();
-    let triangles = triangles.to_vec();
-    let mut face_of = vec![None; triangles.len()];
-    let mut info = Vec::new();
-    for (index, [start, count]) in faces.into_iter().enumerate() {
-        let id = FaceId(u32::try_from(index).map_err(|_| "Too many STEP mesh faces")?);
-        let range = start
-            .checked_add(count)
-            .ok_or("Invalid STEP mesh face range")?;
-        face_of
-            .get_mut(start..range)
-            .ok_or("STEP mesh face range is out of bounds")?
-            .fill(Some(id));
-        info.push(FaceInfo {
-            id,
-            hint: SurfaceHint::Freeform,
-        });
-    }
-    let face_of = face_of
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .ok_or("STEP mesh triangles are missing source faces")?;
-    TriMesh::new(
-        vertices,
-        triangles,
-        face_of,
-        info,
-        MeshBuildOptions {
-            drop_degenerate: true,
-            weld_tolerance_mm: Some(0.0),
-        },
-    )
-    .map_err(|error| error.to_string())
-}
-
-fn to_part(bounds: Bounds, frame: &geometry::Frame) -> Bounds {
-    // Setup rotations are signed axis permutations.
-    let a = frame.model(bounds.min);
-    let b = frame.model(bounds.max);
-    Bounds {
-        min: std::array::from_fn(|i| a[i].min(b[i])),
-        max: std::array::from_fn(|i| a[i].max(b[i])),
-    }
-}
-
-fn fixtures(setup: &Value, op: &str, frame: &geometry::Frame) -> Result<Vec<Fixture>, String> {
-    applicable(setup, op)
-        .map(|fixture| {
-            let id: String = read(&fixture["id"], "fixture ID")?;
-            let bounds = to_part(read(fixture, "fixture bounds")?, frame);
-            Fixture::box_from_bounds(
-                id,
-                Point3::from_array(bounds.min),
-                Point3::from_array(bounds.max),
-            )
-            .map_err(|error| error.to_string())
-        })
-        .collect()
 }
 
 fn tool(
@@ -199,22 +120,12 @@ fn tool(
     operation: &Operation,
     id: &str,
 ) -> Result<ToolDefinition, String> {
-    let source = library
-        .tools
-        .iter()
-        .find(|tool| tool.id == id)
-        .ok_or_else(|| format!("Tool {id} is missing from the job catalog"))?;
-    let mut definition = source.clone();
-    if let Some(calculated) = &operation.calculated
-        && calculated["tool"] == id
-    {
-        definition.stickout = calculated["stickout_mm"].as_f64().or(definition.stickout);
-    }
+    let definition = tool_definition(library, operation, id)?;
     Ok(ToolDefinition {
-        tool_number: source
+        tool_number: definition
             .number
             .ok_or_else(|| format!("Tool {id} has no tool number"))?,
-        holder: library.holder_for(source).cloned(),
+        holder: library.holder_for(&definition).cloned(),
         definition,
     })
 }

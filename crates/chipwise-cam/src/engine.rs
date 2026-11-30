@@ -2,13 +2,20 @@
 
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeMap, fmt, sync::OnceLock};
+use std::{cell::OnceCell, collections::BTreeMap, fmt, sync::OnceLock};
 
+use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
 use chipwise_feeds::MachineProfile;
-use chipwise_toolpath::{Toolpath, ValidateOptions, ValidationError};
+use chipwise_toolpath::Toolpath;
 use serde_json::Value;
 
-use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, effective_tool_library};
+use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
+
+pub mod environment;
+
+use environment::{
+    ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
+};
 
 /// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
@@ -49,10 +56,6 @@ pub enum NextPlanError {
         location: Option<[f64; 3]>,
         message: String,
     },
-    InvalidToolpath {
-        operation: String,
-        diagnostics: Vec<ValidationError>,
-    },
 }
 
 impl fmt::Display for NextPlanError {
@@ -75,31 +78,28 @@ impl fmt::Display for NextPlanError {
                 }
                 Ok(())
             }
-            Self::InvalidToolpath {
-                operation,
-                diagnostics,
-            } => {
-                write!(f, "{operation}: invalid canonical toolpath")?;
-                if let Some(diagnostic) = diagnostics.first() {
-                    write!(f, ": {}", diagnostic.message)?;
-                }
-                Ok(())
-            }
         }
     }
 }
 
 impl std::error::Error for NextPlanError {}
 
-/// Produces the same part-frame path for the same input, independently of call order.
-pub trait NextPlanner: Send + Sync {
-    /// Validation limits for the strategy. Roughing strategies can supply their
-    /// own budget, and sampled strategies can specify the tool-axis lever arm.
-    fn validation_options(&self, _input: &NextPlanInput<'_>) -> ValidateOptions {
-        ValidateOptions::default()
-    }
+/// A validated operation produced by the app chain.
+pub struct PlannedOperation {
+    pub(crate) path: Toolpath,
+    pub(crate) allowance: f64,
+}
 
-    fn plan(&self, input: NextPlanInput<'_>) -> Result<Toolpath, NextPlanError>;
+pub type PlanChain<'a> =
+    dyn Fn(&OpInput<'_>, LinkOptions) -> Result<PlannedOperation, NextPlanError> + 'a;
+
+/// A strategy builds the pipeline input and submits it to the app's chain.
+pub trait NextPlanner: Send + Sync {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError>;
 }
 
 #[derive(Default)]
@@ -130,47 +130,36 @@ impl NextRegistry {
         self.planners.contains_key(kind)
     }
 
-    /// Preview one operation with its registered strategy.
-    pub fn plan_operation(
+    /// Retrieve one operation's canonical path from the published job plan.
+    pub fn plan_operation<'a>(
         &self,
-        part: &Part,
-        planned: &Planned,
+        planned: &'a Planned,
         id: &str,
-    ) -> Result<Toolpath, NextPlanError> {
-        let job = &planned.job;
-        let operation = job
+    ) -> Result<&'a Toolpath, NextPlanError> {
+        let operation = planned
+            .job
             .operations
             .iter()
             .find(|operation| operation.id == id)
             .ok_or_else(|| NextPlanError::OperationNotFound {
                 operation: id.into(),
             })?;
-        let planner = self.planner(&operation.kind)?;
-        let stock = job
-            .stock
-            .bounds(part.bbox)
-            .map_err(|message| input_error(operation, message))?;
-        let library =
-            effective_tool_library(job).map_err(|message| input_error(operation, message))?;
-        let machine = job
-            .machine_overrides
-            .resolve(&job.machine)
-            .map_err(|message| input_error(operation, message))?;
-        let geometry = planned.plan["setups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|setup| setup["operations"].as_array().into_iter().flatten())
-            .find(|target| target["id"] == id)
+        self.planner(&operation.kind)?;
+        planned
+            .programs
+            .iter()
+            .filter(|setup| setup.setup == operation.setup)
+            .flat_map(|setup| &setup.toolpaths)
+            .find(|path| path.op.0 == id)
             .ok_or_else(|| {
-                input_error(operation, "The operation has no resolved setup geometry")
-            })?;
-        if let Some(reason) = geometry["refusal"].as_str() {
-            return Err(input_error(operation, reason));
-        }
-        run(
-            planner, part, job, operation, geometry, stock, &library, &machine,
-        )
+                input_error(
+                    operation,
+                    operation
+                        .reason
+                        .as_deref()
+                        .unwrap_or("The operation has no published toolpath"),
+                )
+            })
     }
 
     pub(crate) fn planner(&self, kind: &str) -> Result<&dyn NextPlanner, NextPlanError> {
@@ -188,16 +177,34 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
     }
 }
 
+pub(crate) type ChainGeometry =
+    OnceCell<Result<(ProgramGeometry, chipwise_tools::Library), String>>;
+
+pub(crate) struct JobInputs<'a> {
+    pub part: &'a Part,
+    pub job: &'a Job,
+    pub stock_bounds: Bounds,
+    pub library: &'a Value,
+    pub machine: &'a MachineProfile,
+    pub setup: &'a Value,
+    pub chain_geometry: &'a ChainGeometry,
+}
+
 pub(crate) fn run(
     planner: &dyn NextPlanner,
-    part: &Part,
-    job: &Job,
     operation: &Operation,
     geometry: &Value,
-    stock_bounds: Bounds,
-    library: &Value,
-    machine: &MachineProfile,
-) -> Result<Toolpath, NextPlanError> {
+    inputs: JobInputs<'_>,
+) -> Result<PlannedOperation, NextPlanError> {
+    let JobInputs {
+        part,
+        job,
+        stock_bounds,
+        library,
+        machine,
+        setup: resolved_setup,
+        chain_geometry,
+    } = inputs;
     let setup = job
         .setups
         .iter()
@@ -228,6 +235,7 @@ pub(crate) fn run(
             if let Some(stickout) = operation
                 .calculated
                 .as_ref()
+                .filter(|cut| cut["tool"] == id)
                 .and_then(|cut| cut.get("stickout_mm"))
             {
                 tool["stickout"] = stickout.clone();
@@ -250,20 +258,44 @@ pub(crate) fn run(
         machine,
         machine_definition,
     };
-    let options = planner.validation_options(&input);
-    let path = planner.plan(input)?;
-    if path.op.0 != operation.id {
-        return Err(input_error(
-            operation,
-            format!("Toolpath belongs to operation {}", path.op.0),
-        ));
-    }
-    path.validate(&options)
-        .map_err(|diagnostics| NextPlanError::InvalidToolpath {
-            operation: operation.id.clone(),
-            diagnostics,
-        })?;
-    Ok(path)
+    planner.plan(input, &|op, link_options| {
+        let invalid = |message| input_error(operation, message);
+        if op.op.0 != operation.id {
+            return Err(invalid(format!(
+                "Pipeline input belongs to operation {}",
+                op.op.0
+            )));
+        }
+        let (env, library) = chain_geometry
+            .get_or_init(|| Ok((ProgramGeometry::new(part, job)?, import_library(library)?)))
+            .as_ref()
+            .map_err(|message| invalid(message.clone()))?;
+        let tool = tool_definition(library, operation, &op.tool.0).map_err(invalid)?;
+        let assembly = assembly(library, &tool).map_err(invalid)?;
+        let mut setup = setup_mount(resolved_setup).map_err(invalid)?;
+        if let Some(gauge) = tool.assembly_gauge_length(library.holder_for(&tool)) {
+            setup.gauge_lengths.insert(tool.id, gauge);
+        }
+        let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
+        let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        let planned = chain::plan_and_link(
+            op,
+            chain::PlanInput {
+                part: &env.part,
+                fixtures: &fixtures,
+                assembly: &assembly,
+                machine: &env.machine,
+                setup: &setup,
+                tolerance: env.tolerance,
+                stock: &env.stock,
+                link_options,
+            },
+        )?;
+        Ok(PlannedOperation {
+            path: planned.path,
+            allowance: op.allowance,
+        })
+    })
 }
 
 #[cfg(test)]

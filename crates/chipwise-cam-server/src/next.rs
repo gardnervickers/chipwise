@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
@@ -33,20 +33,8 @@ pub(super) fn router() -> Router<Arc<App>> {
         .route("/api/jobs/{id}/ops/{op}/next/plan", post(plan_operation))
 }
 
-fn registry(override_registry: Option<&Extension<Arc<NextRegistry>>>) -> &NextRegistry {
-    match override_registry {
-        Some(extension) => &extension.0,
-        None => NextRegistry::production(),
-    }
-}
-
-async fn kinds(registry_override: Option<Extension<Arc<NextRegistry>>>) -> Json<Vec<String>> {
-    Json(
-        registry(registry_override.as_ref())
-            .kinds()
-            .map(str::to_owned)
-            .collect(),
-    )
+async fn kinds(State(app): State<Arc<App>>) -> Json<Vec<String>> {
+    Json(app.registry().kinds().map(str::to_owned).collect())
 }
 
 fn missing_operation(id: &str) -> ApiError {
@@ -72,7 +60,6 @@ struct Preview {
 async fn plan_operation(
     State(app): State<Arc<App>>,
     Path((id, op)): Path<(String, String)>,
-    registry_override: Option<Extension<Arc<NextRegistry>>>,
     headers: HeaderMap,
 ) -> Result<Json<Preview>, ApiError> {
     let requested_rev = expected(&headers, &mut Value::Null)?;
@@ -87,7 +74,7 @@ async fn plan_operation(
             .iter()
             .find(|operation| operation.id == op && !state.draft.is_deleted(&op))
             .ok_or_else(|| missing_operation(&op))?;
-        if !registry(registry_override.as_ref()).supports(&operation.kind) {
+        if !app.registry().supports(&operation.kind) {
             let mut error =
                 ApiError::invalid(format!("no strategy available yet for {}", operation.kind));
             error.details = Some(json!({"kind":operation.kind}));
@@ -100,15 +87,10 @@ async fn plan_operation(
             .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
         (state.rev, part, planned, state.verification_run())
     };
+    let registry = app.clone();
     let result = app
         .run_simulation_work(&run, move || {
-            preview(
-                rev,
-                &part,
-                &planned,
-                &op,
-                registry(registry_override.as_ref()),
-            )
+            preview(rev, &part, &planned, &op, registry.registry())
         })
         .await;
     check_rev(&*job.lock()?, Some(rev))?;
@@ -126,7 +108,7 @@ fn preview(
     registry: &NextRegistry,
 ) -> Result<Preview, ApiError> {
     let path = registry
-        .plan_operation(part, planned, id)
+        .plan_operation(planned, id)
         .map_err(planning_error)?;
     let operation = planned
         .job
@@ -134,13 +116,13 @@ fn preview(
         .iter()
         .find(|op| op.id == id)
         .ok_or_else(|| missing_operation(id))?;
-    let (gates, gates_reason) = match oracle::evaluate(part, planned, operation, &path) {
+    let (gates, gates_reason) = match oracle::evaluate(part, planned, operation, path) {
         Ok(gates) => (Some(gates), None),
         Err(reason) => (None, Some(reason)),
     };
     Ok(Preview {
         rev,
-        toolpath: ToolpathDocument::new(vec![path]),
+        toolpath: ToolpathDocument::new(vec![path.clone()]),
         gates,
         gates_reason,
     })

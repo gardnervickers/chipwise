@@ -1,4 +1,14 @@
-use chipwise_toolpath::ToolpathDocument;
+use chipwise_camcore::{
+    axis::Fixed,
+    chart::PlaneChart,
+    link::EntryStyle,
+    pattern::TraceCurve,
+    pipeline::{CollisionResponse, MoveFeeds},
+};
+use chipwise_geom::{
+    Point2, Point3, Polyline2, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget,
+};
+use chipwise_toolpath::{OpId, ToolId, ValidateOptions};
 use serde_json::json;
 
 use super::*;
@@ -36,10 +46,14 @@ fn saved_engine_fields_are_ignored_in_an_empty_program() {
     }
 }
 
-struct TestPlanner(Toolpath);
+struct TestPlanner;
 
 impl NextPlanner for TestPlanner {
-    fn plan(&self, input: NextPlanInput<'_>) -> Result<Toolpath, NextPlanError> {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
         assert_eq!(input.operation.kind, "facing");
         assert_eq!(input.operation.setup, input.setup.id);
         assert_eq!(input.geometry["id"], input.operation.id);
@@ -48,9 +62,43 @@ impl NextPlanner for TestPlanner {
         assert!(input.tool.is_some());
         assert!(input.operation.calculated.as_ref().unwrap()["feed_mm_min"].is_number());
         assert!(input.machine.max_feed_mm_min > 0.);
-        let mut path = self.0.clone();
-        path.op.0.clone_from(&input.operation.id);
-        Ok(path)
+        let depth = input.part.bbox.max[2];
+        let pattern = TraceCurve::new(
+            Polyline2::new(vec![Point2::new(5., 10.), Point2::new(15., 10.)]).unwrap(),
+            depth,
+        );
+        chain(
+            &OpInput {
+                op: OpId(input.operation.id.clone()),
+                tool: ToolId(input.tool.unwrap()["id"].as_str().unwrap().into()),
+                chart: &PlaneChart::new(
+                    Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+                ),
+                region: None,
+                pattern: &pattern,
+                policy: &Fixed(Unit3::Z),
+                collision_response: CollisionResponse::Fail,
+                allowance: 0.1,
+                depth,
+                feeds: MoveFeeds {
+                    cut: 120.,
+                    lead: 100.,
+                    plunge: 80.,
+                    ramp: 100.,
+                    link: 120.,
+                    retract: 200.,
+                    rapid: None,
+                },
+                clearance_margin: 4.,
+                parameters: Default::default(),
+            },
+            LinkOptions {
+                entry: vec![EntryStyle::RampAlongPass {
+                    ramp_angle: 35_f64.to_radians(),
+                }],
+                ..LinkOptions::default()
+            },
+        )
     }
 }
 
@@ -96,12 +144,8 @@ fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
         .unwrap()
         .enabled = false;
 
-    let mut fixture = ToolpathDocument::from_json_str(include_str!(
-        "../../../chipwise-toolpath/tests/fixtures/valid/contour.json"
-    ))
-    .unwrap();
     let mut registry = NextRegistry::default();
-    registry.register("facing", TestPlanner(fixture.toolpaths.remove(0)));
+    registry.register("facing", TestPlanner);
     let planned = planner
         .plan_preview_with_registry(&part, baseline.job, &registry)
         .unwrap();
@@ -115,15 +159,21 @@ fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
         .iter()
         .map(|toolpath| toolpath.op.0.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(operation_ids, [&third, &first]);
+    assert_eq!(
+        operation_ids,
+        [&third, &first],
+        "{:?}",
+        planned.operation_outcomes
+    );
     assert!(planned.has_toolpaths());
+    let validation = ValidateOptions {
+        budget: ToleranceBudget::finishing()
+            .scaled_to(planned.job.finish_tolerance_mm)
+            .unwrap(),
+        ..ValidateOptions::default()
+    };
     for path in &program.toolpaths {
-        assert_eq!(
-            path,
-            &registry
-                .plan_operation(&part, &planned, &path.op.0)
-                .unwrap()
-        );
-        path.validate(&ValidateOptions::default()).unwrap();
+        assert_eq!(path, registry.plan_operation(&planned, &path.op.0).unwrap());
+        path.validate(&validation).unwrap();
     }
 }

@@ -41,7 +41,11 @@ mod next;
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
-    Ok(Router::new()
+    Ok(router_for(App::open(workspace)?))
+}
+
+fn router_for(app: Arc<App>) -> Router {
+    Router::new()
         .route(
             "/api/jobs",
             post(create).layer(DefaultBodyLimit::max(
@@ -93,7 +97,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         .fallback(get(asset))
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
         .layer(middleware::from_fn(local_request))
-        .with_state(App::open(workspace)?))
+        .with_state(app)
 }
 
 async fn local_request(request: Request, next: Next) -> Response {
@@ -1088,7 +1092,7 @@ async fn post_program(
         )));
     }
     let job = app.find(&id)?;
-    let (rev, planned, verification, snapshot, key) = {
+    let (rev, part, planned, verification, snapshot, key) = {
         let mut state = job.lock()?;
         check_rev(&state, requested_rev)?;
         let planned = state.require_plan()?;
@@ -1120,7 +1124,8 @@ async fn post_program(
         }
         let snapshot = state.snapshot(&id);
         job.phase(&mut state, "posting", 0);
-        (rev, planned, verification, snapshot, key)
+        let part = state.part.clone().expect("planned part");
+        (rev, part, planned, verification, snapshot, key)
     };
     let base = format!("/api/jobs/{id}/posted/{key}");
     let post_verification = verification.clone();
@@ -1130,6 +1135,7 @@ async fn post_program(
         .map(str::to_owned);
     let mut posted = tokio::task::spawn_blocking(move || {
         output::post(
+            &part,
             &planned,
             &snapshot,
             &body,
