@@ -1,4 +1,7 @@
 //! Adaptive sampling of located polylines with a swept interval certificate.
+//!
+//! Cutter axes and approach directions can rotate independently. The proof
+//! bounds their two secant errors separately before certifying each interval.
 
 use chipwise_cutter::{Profile, SegmentRole};
 use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
@@ -26,11 +29,16 @@ pub enum GuideAxes<'a> {
 
 /// Projection direction along a guide.
 #[derive(Debug, Clone, Copy)]
-pub enum GuideProjection {
+pub enum GuideProjection<'a> {
     /// Project along the interpolated cutter axis.
     ToolAxis,
     /// Use one part-frame direction for the whole guide.
     Fixed(Unit3),
+    /// One part-frame direction per retained polyline point. Directions
+    /// follow the shortest spherical arc at constant angle per guide
+    /// millimetre, independently of the cutter axes. Consecutive antipodes
+    /// require an intermediate direction.
+    PerVertex(&'a [Unit3]),
 }
 
 /// A guide and the locate interval at every point. Parameters use guide
@@ -42,7 +50,7 @@ pub struct Guide<'a> {
     /// Orientation rule.
     pub axes: GuideAxes<'a>,
     /// Projection rule.
-    pub projection: GuideProjection,
+    pub projection: GuideProjection<'a>,
     /// Lower locate limit, in millimetres.
     pub t_min: f64,
     /// Upper locate limit, in millimetres.
@@ -155,6 +163,11 @@ impl Locator<'_> {
             GuideAxes::Fixed(axis) => axis,
             GuideAxes::PerVertex(axes) => axes[i],
         };
+        let direction = |i| match guide.projection {
+            GuideProjection::ToolAxis => axis(i),
+            GuideProjection::Fixed(direction) => direction,
+            GuideProjection::PerVertex(directions) => directions[i],
+        };
         if !options.initial_spacing.is_finite()
             || options.initial_spacing <= 0.0
             || !options.minimum_step.is_finite()
@@ -169,16 +182,29 @@ impl Locator<'_> {
             if axes.len() != points.len() {
                 return Err(invalid("Supply one tool axis per retained polyline point."));
             }
-            if axes.windows(2).any(|a| {
-                a[0].get().dot(a[1].get()) < 0.0
-                    && a[0].get().cross(a[1].get()).length() <= 16.0 * f64::EPSILON
-            }) {
+            if has_antipodes(axes) {
                 return Err(invalid(
                     "Consecutive antipodal axes require an intermediate axis.",
                 ));
             }
         }
-        LocateQuery::axial(points[0], axis(0), guide.t_min, guide.t_max).validate()?;
+        if let GuideProjection::PerVertex(directions) = guide.projection {
+            if directions.len() != points.len() {
+                return Err(invalid(
+                    "Supply one projection direction per retained polyline point.",
+                ));
+            }
+            if has_antipodes(directions) {
+                return Err(invalid(
+                    "Consecutive antipodal projection directions require an intermediate direction.",
+                ));
+            }
+        }
+        LocateQuery {
+            direction: direction(0),
+            ..LocateQuery::axial(points[0], axis(0), guide.t_min, guide.t_max)
+        }
+        .validate()?;
         let mut refine = Refine {
             locator: self,
             guide,
@@ -190,7 +216,7 @@ impl Locator<'_> {
             coverage: Vec::new(),
             sphere: enclosed_ball(&self.directional_bands),
         };
-        let first = refine.sample(0.0, points[0], axis(0))?;
+        let first = refine.sample(0.0, points[0], axis(0), direction(0))?;
         refine.path.samples.push(first);
         let mut start = first;
         for (i, pair) in points.windows(2).enumerate() {
@@ -215,7 +241,14 @@ impl Locator<'_> {
                 .intervals
                 .try_reserve(segments)
                 .map_err(|_| invalid("Guide has too many initial intervals."))?;
-            let segment = Segment::new(pair[0], pair[1], start.s, end, axis(i), axis(i + 1));
+            let segment = Segment {
+                from: pair[0],
+                to: pair[1],
+                start: start.s,
+                end,
+                axes: SphericalArc::new(axis(i), axis(i + 1)),
+                projection: SphericalArc::new(direction(i), direction(i + 1)),
+            };
             for j in 1..=segments {
                 let s = if j == segments {
                     end
@@ -247,55 +280,84 @@ impl Locator<'_> {
     }
 }
 
+fn has_antipodes(directions: &[Unit3]) -> bool {
+    directions.windows(2).any(|pair| {
+        pair[0].get().dot(pair[1].get()) < 0.0
+            && pair[0].get().cross(pair[1].get()).length() <= 16.0 * f64::EPSILON
+    })
+}
+
 struct Segment {
     from: Point3,
     to: Point3,
     start: f64,
     end: f64,
-    axis: Unit3,
-    to_axis: Unit3,
-    tangent: Vec3,
-    angle: f64,
+    axes: SphericalArc,
+    projection: SphericalArc,
 }
 
 impl Segment {
-    fn new(from: Point3, to: Point3, start: f64, end: f64, axis: Unit3, to_axis: Unit3) -> Self {
-        let u = axis.get().normalize();
-        let v = to_axis.get().normalize();
-        let cross = u.cross(v);
-        let angle = cross.length().atan2(u.dot(v));
-        let tangent = cross.cross(u).try_normalize().unwrap_or(Vec3::ZERO);
-        Self {
-            from,
-            to,
-            start,
-            end,
-            axis,
-            to_axis,
-            tangent,
-            angle,
-        }
-    }
-
-    fn axis_at(&self, s: f64) -> Unit3 {
-        if s == self.end {
-            return self.to_axis;
-        }
-        if s == self.start || self.angle == 0.0 {
-            return self.axis;
-        }
-        let angle = self.angle * ((s - self.start) / (self.end - self.start));
-        let (sin, cos) = angle.sin_cos();
-        Unit3::new(cos * self.axis.get().normalize() + sin * self.tangent).unwrap_or(self.axis)
+    fn fraction(&self, s: f64) -> f64 {
+        (s - self.start) / (self.end - self.start)
     }
 
     fn point_at(&self, s: f64) -> Point3 {
         if s == self.end {
             self.to
         } else {
-            self.from
-                .lerp(self.to, (s - self.start) / (self.end - self.start))
+            self.from.lerp(self.to, self.fraction(s))
         }
+    }
+
+    fn direction_at(&self, s: f64) -> Unit3 {
+        self.projection.at(self.fraction(s))
+    }
+}
+
+struct SphericalArc {
+    from: Unit3,
+    to: Unit3,
+    tangent: Vec3,
+    angle: f64,
+}
+
+impl SphericalArc {
+    fn new(from: Unit3, to: Unit3) -> Self {
+        if from == to {
+            return Self {
+                from,
+                to,
+                tangent: Vec3::ZERO,
+                angle: 0.0,
+            };
+        }
+        let u = from.get().normalize();
+        let v = to.get().normalize();
+        let cross = u.cross(v);
+        let angle = cross.length().atan2(u.dot(v));
+        let tangent = cross.cross(u).try_normalize().unwrap_or(Vec3::ZERO);
+        Self {
+            from,
+            to,
+            tangent,
+            angle,
+        }
+    }
+
+    fn at(&self, fraction: f64) -> Unit3 {
+        if fraction == 1.0 {
+            return self.to;
+        }
+        if fraction == 0.0 || self.angle == 0.0 {
+            return self.from;
+        }
+        let angle = self.angle * fraction;
+        let (sin, cos) = angle.sin_cos();
+        Unit3::new(cos * self.from.get().normalize() + sin * self.tangent).unwrap_or(self.from)
+    }
+
+    fn normal(&self) -> Vec3 {
+        self.from.get().cross(self.tangent)
     }
 }
 
@@ -316,22 +378,16 @@ struct Refine<'a, 'm> {
 }
 
 impl Refine<'_, '_> {
-    fn direction(&self, axis: Unit3) -> Unit3 {
-        match self.guide.projection {
-            GuideProjection::ToolAxis => axis,
-            GuideProjection::Fixed(d) => d,
-        }
-    }
-
     fn sample(
         &mut self,
         s: f64,
         point: Point3,
         axis: Unit3,
+        direction: Unit3,
     ) -> Result<LocatedSample, ContactError> {
         self.path.stats.locate_queries += 1;
         let query = LocateQuery {
-            direction: self.direction(axis),
+            direction,
             ..LocateQuery::axial(point, axis, self.guide.t_min, self.guide.t_max)
         };
         let contact = self.locator.locate_with(&query, &mut self.locate)?;
@@ -339,7 +395,12 @@ impl Refine<'_, '_> {
     }
 
     fn sample_at(&mut self, segment: &Segment, s: f64) -> Result<LocatedSample, ContactError> {
-        self.sample(s, segment.point_at(s), segment.axis_at(s))
+        self.sample(
+            s,
+            segment.point_at(s),
+            segment.axes.at(segment.fraction(s)),
+            segment.direction_at(s),
+        )
     }
 
     fn interval(
@@ -408,7 +469,7 @@ impl Refine<'_, '_> {
             } else {
                 if [a, midpoint, b]
                     .into_iter()
-                    .any(|sample| self.is_grazing(sample, contact))
+                    .any(|sample| self.is_grazing(sample, segment.direction_at(sample.s), contact))
                 {
                     self.path.stats.grazing_intervals += 1;
                 }
@@ -421,13 +482,12 @@ impl Refine<'_, '_> {
         Ok(())
     }
 
-    fn is_grazing(&self, sample: LocatedSample, stage: f64) -> bool {
+    fn is_grazing(&self, sample: LocatedSample, direction: Unit3, stage: f64) -> bool {
         if !sample.contact.touched {
             return false;
         }
         let n = sample.axis.get().normalize();
-        let inward = sample.contact.cc_point - sample.contact.tip
-            + 0.25 * stage * self.direction(sample.axis).get();
+        let inward = sample.contact.cc_point - sample.contact.tip + 0.25 * stage * direction.get();
         let z = inward.dot(n);
         let r = (inward - z * n).length();
         self.locator
@@ -459,7 +519,8 @@ impl Refine<'_, '_> {
         let radius = cutter
             .r_max
             .hypot(cutter.z_low.abs().max(cutter.z_high.abs()));
-        let angle = segment.angle * ((b.s - a.s) / (segment.end - segment.start));
+        let span = (b.s - a.s) / (segment.end - segment.start);
+        let angle = segment.axes.angle * span;
         let motion = 2.0 * (angle * 0.25).sin();
         let orientation = radius * angle * angle / 8.0;
         if orientation > self.budget.share(ToleranceStage::Orientation) {
@@ -469,17 +530,23 @@ impl Refine<'_, '_> {
         let t1 = b.contact.t;
         let far = self.guide.t_max - t0.min(t1);
         let axis = midpoint.axis;
-        let d = self.direction(axis).get().normalize();
+        let d = segment.direction_at(midpoint.s).get().normalize();
         let u = axis.get().normalize();
-        let rotates_projection = matches!(self.guide.projection, GuideProjection::ToolAxis);
+        let direction_angle = segment.projection.angle * span;
         // This is the chord sagitta of t(s)d(s), bounded by one eighth
-        // of the second derivative with respect to fractional guide length.
-        let projection_error = if rotates_projection {
-            t0.abs().max(t1.abs()) * angle * angle / 8.0 + (t1 - t0).abs() * angle / 4.0
-        } else {
-            0.0
+        // of the second derivative with respect to fractional interval length.
+        // Its two terms bound t*d'' and 2*t'*d', respectively. The axis
+        // and projection may have different angles and rotation planes.
+        let approach_error = |max_t| {
+            if direction_angle == 0.0 {
+                0.0
+            } else {
+                max_t * direction_angle * direction_angle / 8.0
+                    + (t1 - t0).abs() * direction_angle / 4.0
+            }
         };
-        let rotation = if rotates_projection { motion } else { 0.0 };
+        let projection_error = approach_error(t0.abs().max(t1.abs()));
+        let rotation = 2.0 * (direction_angle * 0.25).sin();
         let remaining = stage - projection_error;
         if remaining < 0.0 {
             return Ok(None);
@@ -534,25 +601,43 @@ impl Refine<'_, '_> {
         if phase.is_some() && lower >= 0.0 {
             return Ok(None);
         }
-        let d_ends = [a.axis, b.axis].map(|u| {
+        let directions = [a.s, b.s].map(|s| segment.direction_at(s).get().normalize());
+        let d_ends =
+            directions.map(|direction| frame.apply_vec(VecIn::new(direction)).into_inner());
+        let local_normal = |arc: &SphericalArc| {
             frame
-                .apply_vec(VecIn::new(self.direction(u).get().normalize()))
+                .apply_vec(VecIn::new(arc.normal()))
                 .into_inner()
-        });
-        let rotate_about = frame
-            .apply_vec(VecIn::new(segment.axis.get().cross(segment.tangent)))
-            .into_inner()
-            .try_normalize()
-            .unwrap_or(Vec3::X);
+                .try_normalize()
+                .unwrap_or(Vec3::X)
+        };
+        let rotate_about = local_normal(&segment.axes);
         // A cutter point on the interior of the implicit top cap is an
         // exit from solid material when the relative mesh direction has
-        // positive axial component. Its rim uses the adjoining flank's
-        // role. Positivity at the two SLERP endpoints implies positivity
-        // throughout, since the interpolation weights are nonnegative.
-        let axial_projection =
-            [a.axis, b.axis].map(|axis| axis.get().dot(self.direction(axis).get()));
-        let cap_is_exit = axial_projection.into_iter().all(|dot| dot > 1e-14);
-        let cap_is_entry = axial_projection.into_iter().all(|dot| dot < -1e-14);
+        // positive axial component. Its rim uses the adjoining flank's role.
+        let (cap_is_exit, cap_is_entry) =
+            if matches!(self.guide.projection, GuideProjection::ToolAxis) {
+                (true, false)
+            } else if angle == 0.0 || direction_angle == 0.0 {
+                // Only one vector moves, with nonnegative spherical
+                // interpolation weights whose sum is at least one.
+                let dots = [
+                    a.axis.get().dot(directions[0]),
+                    b.axis.get().dot(directions[1]),
+                ];
+                (
+                    dots.into_iter().all(|dot| dot > 1e-14),
+                    dots.into_iter().all(|dot| dot < -1e-14),
+                )
+            } else {
+                // Bound dot-product variation from the midpoint by the
+                // sum of the two unit vectors' maximum displacements.
+                let center = u.dot(d);
+                (
+                    center - motion - rotation > 1e-14,
+                    center + motion + rotation < -1e-14,
+                )
+            };
         let top_flank_role = locator
             .directional_bands
             .iter()
@@ -571,23 +656,20 @@ impl Refine<'_, '_> {
             },
         ];
         let sweep = |lo: f64| {
-            let approach = if rotates_projection {
-                let max_t = [t0 + lo, t1 + lo, t0 + far, t1 + far]
-                    .map(f64::abs)
-                    .into_iter()
-                    .fold(0.0, f64::max);
-                max_t * angle * angle / 8.0 + (t1 - t0).abs() * angle / 4.0
-            } else {
-                0.0
-            };
+            let max_t = [t0 + lo, t1 + lo, t0 + far, t1 + far]
+                .map(f64::abs)
+                .into_iter()
+                .fold(0.0, f64::max);
             Sweep {
                 poses: endpoints,
                 lo,
                 hi: far,
-                margin: orientation + approach + pad,
+                margin: orientation + approach_error(max_t) + pad,
             }
         };
-        let axial = angle == 0.0 && (d_local - Vec3::Z).abs().max_element() <= 8.0 * f64::EPSILON;
+        let axial = angle == 0.0
+            && direction_angle == 0.0
+            && (d_local - Vec3::Z).abs().max_element() <= 8.0 * f64::EPSILON;
         let upper_sweep = sweep(upper);
         let chord_length = chord_local.length();
         let chord_direction = chord_local.try_normalize().unwrap_or(Vec3::X);
@@ -599,7 +681,8 @@ impl Refine<'_, '_> {
             d_ends,
             rotate_about,
             angle,
-            rotates_projection,
+            direction_rotation: local_normal(&segment.projection),
+            direction_angle,
             t0,
             t1,
         };
@@ -769,7 +852,8 @@ struct WitnessPath {
     d_ends: [Vec3; 2],
     rotate_about: Vec3,
     angle: f64,
-    rotates_projection: bool,
+    direction_rotation: Vec3,
+    direction_angle: f64,
     t0: f64,
     t1: f64,
 }
@@ -777,9 +861,13 @@ struct WitnessPath {
 impl WitnessPath {
     fn pose_at(&self, fraction: f64, lower: f64) -> (Vec3, DQuat) {
         let q = DQuat::from_axis_angle(self.rotate_about, self.angle * (fraction - 0.5));
-        let tip = if self.rotates_projection {
+        let tip = if self.direction_angle != 0.0 {
             let t = self.t0 + fraction * (self.t1 - self.t0);
-            fraction * self.chord + (t + lower) * (q * self.d)
+            let direction = DQuat::from_axis_angle(
+                self.direction_rotation,
+                self.direction_angle * (fraction - 0.5),
+            ) * self.d;
+            fraction * self.chord + (t + lower) * direction
                 - ((1.0 - fraction) * self.t0 * self.d_ends[0]
                     + fraction * self.t1 * self.d_ends[1])
         } else {
@@ -819,11 +907,11 @@ impl WitnessPath {
             let b = q - end;
             // The lower tip curve deviates from its own chord by
             // O(angle²); the relative witness curve inherits that bound.
-            let acceleration = if self.rotates_projection {
-                (self.t0 + lower).abs().max((self.t1 + lower).abs()) * self.angle.powi(2)
-                    + 2.0 * (self.t1 - self.t0).abs() * self.angle
-            } else {
+            let acceleration = if self.direction_angle == 0.0 {
                 0.0
+            } else {
+                (self.t0 + lower).abs().max((self.t1 + lower).abs()) * self.direction_angle.powi(2)
+                    + 2.0 * (self.t1 - self.t0).abs() * self.direction_angle
             };
             let velocity = (b - a).length() / span
                 + acceleration * span * 0.5
