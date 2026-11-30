@@ -1,0 +1,287 @@
+//! Height and radial dilation fields on rectangular, cell-centred grids.
+use crate::{
+    Key, MAX_CELLS, Model, PlaneFrame, Profile, Result, StockError, bits, nonnegative, positive,
+};
+use chipwise_cutter::ProfileSegment;
+use chipwise_geom::{Aabb2, Point2, Point3, PointIn, Unit3, UnitIn, Vec2};
+use rayon::prelude::*;
+use serde::Serialize;
+use std::sync::Arc;
+
+/// Rectangle sampled at pixel centres, with X varying fastest.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Grid2 {
+    domain: Aabb2,
+    dimensions: [usize; 2],
+    pitch: Vec2,
+}
+
+impl Grid2 {
+    pub fn new(domain: Aabb2, dimensions: [usize; 2]) -> Result<Self> {
+        let size = domain.extent();
+        if !domain.min.is_finite()
+            || !domain.max.is_finite()
+            || !size.is_finite()
+            || size.min_element() <= 0.0
+        {
+            return Err(StockError::InvalidInput("Invalid chart rectangle"));
+        }
+        if dimensions.contains(&0) {
+            return Err(StockError::InvalidInput("Grid dimensions must be positive"));
+        }
+        if dimensions[0]
+            .checked_mul(dimensions[1])
+            .is_none_or(|n| n > MAX_CELLS)
+        {
+            return Err(StockError::LimitExceeded(
+                "Stock grid exceeds the cell budget",
+            ));
+        }
+        let pitch = size / Vec2::new(dimensions[0] as f64, dimensions[1] as f64);
+        if !pitch.is_finite()
+            || pitch.min_element() <= 0.0
+            || (domain.min + pitch * 0.5).cmple(domain.min).any()
+            || (domain.max - pitch * 0.5).cmpge(domain.max).any()
+        {
+            return Err(StockError::InvalidInput(
+                "Grid has unrepresentable cell coordinates",
+            ));
+        }
+        Ok(Self {
+            domain,
+            dimensions,
+            pitch,
+        })
+    }
+
+    pub fn from_pitch(domain: Aabb2, pitch: f64) -> Result<Self> {
+        positive(pitch, "Grid pitch must be positive and finite")?;
+        let size = domain.extent() / pitch;
+        Self::new(domain, [size.x.ceil() as usize, size.y.ceil() as usize])
+    }
+
+    pub fn domain(self) -> Aabb2 {
+        self.domain
+    }
+
+    pub fn dimensions(self) -> [usize; 2] {
+        self.dimensions
+    }
+
+    pub fn pitch(self) -> Vec2 {
+        self.pitch
+    }
+
+    pub fn len(self) -> usize {
+        self.dimensions[0] * self.dimensions[1]
+    }
+
+    pub fn is_empty(self) -> bool {
+        false
+    }
+
+    pub fn center(self, col: usize, row: usize) -> Option<Point2> {
+        (col < self.dimensions[0] && row < self.dimensions[1])
+            .then(|| self.domain.min + self.pitch * Vec2::new(col as f64 + 0.5, row as f64 + 0.5))
+    }
+
+    pub(crate) fn at(self, i: usize) -> Point2 {
+        let width = self.dimensions[0];
+        self.domain.min + self.pitch * Vec2::new((i % width) as f64 + 0.5, (i / width) as f64 + 0.5)
+    }
+
+    pub(crate) fn key(self) -> impl Iterator<Item = u64> {
+        [self.dimensions[0] as u64, self.dimensions[1] as u64]
+            .into_iter()
+            .chain(rect_key(self.domain))
+    }
+}
+
+pub(crate) fn rect_key(rect: Aabb2) -> impl Iterator<Item = u64> {
+    bits([rect.min.x, rect.min.y, rect.max.x, rect.max.y])
+}
+
+pub(crate) fn frame_key(frame: &PlaneFrame) -> Key {
+    bits(frame.to_matrix().to_cols_array()).collect()
+}
+
+pub(crate) fn lift(frame: &PlaneFrame, point: Point2) -> Point3 {
+    frame
+        .apply_point(PointIn::new(point.extend(0.0)))
+        .into_inner()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Bitmap {
+    pub grid: Grid2,
+    pub periodic_rows: bool,
+    pub material: Vec<bool>,
+}
+
+impl Bitmap {
+    /// Row grows along chart Y or S, wrapping when periodic. Column grows along X.
+    pub fn at(&self, col: usize, row: usize) -> Option<bool> {
+        let [nx, ny] = self.grid.dimensions();
+        (col < nx && (self.periodic_rows || row < ny))
+            .then(|| self.material.get(col + nx * (row % ny)).copied())
+            .flatten()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HeightField {
+    pub grid: Grid2,
+    pub heights_mm: Vec<Option<f64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DropField {
+    pub grid: Grid2,
+    pub tip_heights_mm: Vec<Option<f64>>,
+}
+
+pub(crate) fn heightfield(
+    model: &impl Model,
+    frame: &PlaneFrame,
+    grid: Grid2,
+) -> Result<Arc<HeightField>> {
+    let mut key = frame_key(frame);
+    key.extend(grid.key());
+    model.cache().heights.get(key, || {
+        let up = frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner();
+        if [
+            grid.domain.min,
+            grid.domain.max,
+            Point2::new(grid.domain.min.x, grid.domain.max.y),
+            Point2::new(grid.domain.max.x, grid.domain.min.y),
+        ]
+        .into_iter()
+        .any(|p| !lift(frame, p).is_finite())
+        {
+            return Err(StockError::InvalidInput(
+                "Unrepresentable heightfield coordinates",
+            ));
+        }
+        let heights_mm = (0..grid.len())
+            .into_par_iter()
+            .map(|i| model.height(lift(frame, grid.at(i)), up))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(HeightField { grid, heights_mm })
+    })
+}
+
+pub(crate) fn drop_field(
+    model: &impl Model,
+    frame: &PlaneFrame,
+    grid: Grid2,
+    cutter: &Profile,
+    allowance: f64,
+) -> Result<Arc<DropField>> {
+    nonnegative(allowance, "Cutter allowance must be finite and nonnegative")?;
+    let mut key = frame_key(frame);
+    key.extend(grid.key());
+    key.push(allowance.to_bits());
+    key.extend(profile_key(cutter));
+    model.cache().drops.get(key, || {
+        let inverted = cutter.inverted().offset(allowance).map_err(geometry)?;
+        let top = inverted.z_range().1;
+        let kernel = inverted.translated(-top).map_err(geometry)?;
+        let radius = kernel.max_radius();
+        // Include neighbouring source heights outside the requested output rectangle.
+        let [nx, ny] = grid.dimensions();
+        let kx = (radius / grid.pitch.x).ceil() as usize;
+        let ky = (radius / grid.pitch.y).ceil() as usize;
+        let padded = |n: usize, k: usize| {
+            n.checked_add(k.saturating_mul(2))
+                .ok_or(StockError::LimitExceeded(
+                    "Drop kernel exceeds the grid budget",
+                ))
+        };
+        let [px, py] = [padded(nx, kx)?, padded(ny, ky)?];
+        let padding = grid.pitch * Vec2::new(kx as f64, ky as f64);
+        let input = Grid2::new(
+            Aabb2 {
+                min: grid.domain.min - padding,
+                max: grid.domain.max + padding,
+            },
+            [px, py],
+        )?;
+        let klen = (2 * kx + 1).saturating_mul(2 * ky + 1);
+        if grid.len().saturating_mul(klen) > 1_000_000_000 {
+            return Err(StockError::LimitExceeded(
+                "Drop field exceeds the work budget",
+            ));
+        }
+        let height = heightfield(model, frame, input)?;
+        let stencil: Vec<_> = (0..=2 * ky)
+            .flat_map(|y| (0..=2 * kx).map(move |x| (x, y)))
+            .filter_map(|(x, y)| {
+                let d = ((x as f64 - kx as f64) * grid.pitch.x)
+                    .hypot((y as f64 - ky as f64) * grid.pitch.y);
+                upper_at_radius(&kernel, d).map(|h| (x + y * px, h + top))
+            })
+            .collect();
+        let tip_heights_mm = (0..grid.len())
+            .into_par_iter()
+            .map(|i| {
+                let start = i % nx + i / nx * px;
+                stencil
+                    .iter()
+                    .filter_map(|&(offset, dz)| height.heights_mm[start + offset].map(|h| h + dz))
+                    .reduce(f64::max)
+            })
+            .collect();
+        Ok(DropField {
+            grid,
+            tip_heights_mm,
+        })
+    })
+}
+
+pub(crate) fn profile_key(cutter: &Profile) -> Key {
+    let mut key = Vec::new();
+    for &segment in cutter.segments() {
+        key.extend(bits([
+            segment.start().r,
+            segment.start().z,
+            segment.end().r,
+            segment.end().z,
+        ]));
+        key.push(segment.role() as u64);
+        match segment {
+            ProfileSegment::Line { .. } => key.push(0),
+            ProfileSegment::Arc { center, ccw, .. } => {
+                key.extend([1, center.r.to_bits(), center.z.to_bits(), u64::from(ccw)]);
+            }
+        }
+    }
+    key
+}
+
+fn upper_at_radius(profile: &Profile, radius: f64) -> Option<f64> {
+    // Every meridian slab is monotone in radius apart from arcs with a
+    // radial extremum, which the cutter's bounding-cylinder query retains.
+    let (mut lo, mut hi) = profile.z_range();
+    if radius > profile.max_radius() {
+        return None;
+    }
+    if profile.radius_at(hi).is_some_and(|r| r >= radius) {
+        return Some(hi);
+    }
+    for _ in 0..45 {
+        let middle = lo.midpoint(hi);
+        if profile
+            .bounding_cylinder(middle, hi)
+            .is_some_and(|c| c.r_max >= radius)
+        {
+            lo = middle;
+        } else {
+            hi = middle;
+        }
+    }
+    Some(lo.midpoint(hi))
+}
+
+pub(crate) fn geometry(error: impl std::fmt::Display) -> StockError {
+    StockError::Geometry(error.to_string())
+}

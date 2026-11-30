@@ -1,0 +1,310 @@
+//! Closed-form primitives shared by the blank and the dexel initializer.
+use crate::{Cache, Model, Occupancy, Result, StockError, positive};
+use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3};
+use serde::Serialize;
+use std::{
+    f64::consts::{FRAC_PI_2, PI, TAU},
+    sync::Arc,
+};
+
+/// An axis-aligned part-frame box, or a finite cylinder along any part-frame axis.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub enum StockBlank {
+    Box(Aabb3),
+    Cylinder {
+        start: Point3,
+        end: Point3,
+        radius: f64,
+    },
+}
+
+impl StockBlank {
+    pub(crate) fn contains(self, point: Point3) -> bool {
+        match self {
+            Self::Box(bounds) => bounds.contains_point(point),
+            Self::Cylinder { .. } => self.signed_distance(point) <= 0.0,
+        }
+    }
+
+    fn signed_distance(self, point: Point3) -> f64 {
+        let (q, epsilon) = match self {
+            StockBlank::Box(bounds) => {
+                let q = (bounds.min - point).max(point - bounds.max);
+                return q.max(Vec3::ZERO).length() + q.max_element().min(0.0);
+            }
+            StockBlank::Cylinder { start, end, radius } => {
+                let delta = end - start;
+                let length = delta.length();
+                let axis = delta / length;
+                let v = point - start;
+                let axial = v.dot(axis);
+                (
+                    chipwise_geom::Vec2::new(
+                        (v - axis * axial).length() - radius,
+                        (-axial).max(axial - length),
+                    ),
+                    16.0 * f64::EPSILON * (v.abs().max_element() + radius + length),
+                )
+            }
+        };
+        let distance = q.max(chipwise_geom::Vec2::ZERO).length() + q.max_element().min(0.0);
+        if distance.is_finite() && distance.abs() <= epsilon {
+            0.0
+        } else {
+            distance
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AnalyticStock {
+    blank: StockBlank,
+    bounds: Aabb3,
+    tolerance: f64,
+    cache: Arc<Cache>,
+}
+
+impl AnalyticStock {
+    /// `tolerance` controls curved contour tessellation and generic rest voxel size.
+    /// Point, line, and per-band angular predicates use the exact blank.
+    pub fn new(blank: StockBlank, tolerance: f64) -> Result<Self> {
+        positive(tolerance, "Analytic tolerance must be positive and finite")?;
+        let bounds = match blank {
+            StockBlank::Box(bounds) => bounds,
+            StockBlank::Cylinder { start, end, radius } => {
+                positive(radius, "Stock cylinder radius must be positive and finite")?;
+                let axis = Unit3::new(end - start)
+                    .ok_or(StockError::InvalidInput("Invalid stock cylinder axis"))?
+                    .get();
+                let spread = (Vec3::ONE - axis * axis).max(Vec3::ZERO).sqrt() * radius;
+                Aabb3 {
+                    min: start.min(end) - spread,
+                    max: start.max(end) + spread,
+                }
+            }
+        };
+        let extent = bounds.extent();
+        if !bounds.min.is_finite()
+            || !bounds.max.is_finite()
+            || !extent.is_finite()
+            || extent.min_element() <= 0.0
+        {
+            return Err(StockError::InvalidInput("Invalid blank bounds"));
+        }
+        Ok(Self {
+            blank,
+            bounds,
+            tolerance,
+            cache: Arc::new(Cache::default()),
+        })
+    }
+
+    pub fn blank(&self) -> StockBlank {
+        self.blank
+    }
+
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    pub(crate) fn line(&self, p: Point3, d: Unit3) -> Option<[f64; 2]> {
+        let d = d.get();
+        let mut hits = [f64::NEG_INFINITY, f64::INFINITY];
+        match self.blank {
+            StockBlank::Box(bounds) => {
+                for i in 0..3 {
+                    slab(&mut hits, p[i], d[i], bounds.min[i], bounds.max[i])?;
+                }
+            }
+            StockBlank::Cylinder { start, end, radius } => {
+                let length = (end - start).length();
+                let axis = (end - start) / length;
+                let v = p - start;
+                let z = v.dot(axis);
+                let dz = d.dot(axis);
+                slab(&mut hits, z, dz, 0.0, length)?;
+                let r = v - axis * z;
+                let dr = d - axis * dz;
+                let a = dr.length_squared();
+                if a <= 1e-30 {
+                    if r.length() > radius {
+                        return None;
+                    }
+                } else {
+                    let center = -r.dot(dr) / a;
+                    let distance = (r + dr * center).length();
+                    if distance > radius {
+                        return None;
+                    }
+                    let half = ((radius - distance) * (radius + distance) / a).sqrt();
+                    hits[0] = hits[0].max(center - half);
+                    hits[1] = hits[1].min(center + half);
+                }
+            }
+        }
+        (hits[0] <= hits[1] && hits.into_iter().all(f64::is_finite)).then_some(hits)
+    }
+
+    /// All angles at which the sample circle crosses one of the blank's
+    /// bounding surfaces. Occupancy is constant between consecutive roots.
+    pub(crate) fn boundary_angles(&self, center: Point3, u: Vec3, v: Vec3, angles: &mut Vec<f64>) {
+        match self.blank {
+            StockBlank::Box(bounds) => {
+                for i in 0..3 {
+                    for limit in [bounds.min[i], bounds.max[i]] {
+                        linear_angles(center[i] - limit, u[i], v[i], angles);
+                    }
+                }
+            }
+            StockBlank::Cylinder { start, end, radius } => {
+                let length = (end - start).length();
+                let axis = (end - start) / length;
+                let p = center - start;
+                let [z, du, dv] = [p, u, v].map(|p| p.dot(axis));
+                linear_angles(z, du, dv, angles);
+                linear_angles(z - length, du, dv, angles);
+                let p = p - axis * z;
+                let u = u - axis * du;
+                let v = v - axis * dv;
+                radial_angles(p, u, v, radius, angles);
+            }
+        }
+    }
+
+    pub(crate) fn rest_pitch(&self) -> f64 {
+        self.tolerance
+            .max(self.bounds.extent().max_element() / 256.0)
+    }
+}
+
+impl Model for AnalyticStock {
+    fn bounds(&self) -> Aabb3 {
+        self.bounds
+    }
+
+    fn pitch(&self) -> f64 {
+        self.rest_pitch()
+    }
+
+    fn occupancy(&self, point: Point3) -> Occupancy {
+        let distance = self.blank.signed_distance(point);
+        Occupancy {
+            inside: distance <= 0.0,
+            distance_lower_bound_mm: distance.is_finite().then_some(distance.abs()),
+        }
+    }
+
+    fn contains(&self, point: Point3) -> bool {
+        self.blank.contains(point)
+    }
+
+    fn height(&self, point: Point3, direction: Unit3) -> Result<Option<f64>> {
+        Ok(self.line(point, direction).map(|hit| hit[1]))
+    }
+
+    fn exterior_radius(&self, point: Point3, _distance: f64) -> f64 {
+        self.blank.signed_distance(point).max(0.0)
+    }
+
+    fn cache(&self) -> &Cache {
+        &self.cache
+    }
+
+    fn analytic(&self) -> Option<&AnalyticStock> {
+        Some(self)
+    }
+
+    fn mesh(&self) -> Result<Option<TriMesh>> {
+        crate::clearance::blank_mesh(self.blank, self.tolerance).map(Some)
+    }
+}
+
+fn slab(hits: &mut [f64; 2], p: f64, d: f64, low: f64, high: f64) -> Option<()> {
+    if d == 0.0 {
+        return (p >= low && p <= high).then_some(());
+    }
+    let a = (low - p) / d;
+    let b = (high - p) / d;
+    hits[0] = hits[0].max(a.min(b));
+    hits[1] = hits[1].min(a.max(b));
+    (hits[0] <= hits[1]).then_some(())
+}
+
+pub(crate) fn wrap(angle: f64) -> f64 {
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+pub(crate) fn linear_angles(c: f64, a: f64, b: f64, angles: &mut Vec<f64>) {
+    let r = a.hypot(b);
+    if r > 0.0 && c.abs() <= r {
+        let phase = b.atan2(a);
+        let d = (-c / r).acos();
+        angles.extend([wrap(phase - d), wrap(phase + d)]);
+    }
+}
+
+pub(crate) fn radial_angles(p: Vec3, u: Vec3, v: Vec3, radius: f64, angles: &mut Vec<f64>) {
+    for (sign, phase) in [(1.0, 0.0), (-1.0, PI)] {
+        // tan(theta/2) in [-1,1] covers each half-circle without
+        // poles. Numerator of the squared radial inequality.
+        let [a, b, c] = [p + sign * u, 2.0 * sign * v, p - sign * u];
+        let rr = radius * radius;
+        let coefficients = [
+            a.length_squared() - rr,
+            2.0 * a.dot(b),
+            b.length_squared() + 2.0 * a.dot(c) - 2.0 * rr,
+            2.0 * b.dot(c),
+            c.length_squared() - rr,
+        ];
+        let mut roots = Vec::new();
+        polynomial_roots(&coefficients, &mut roots);
+        angles.extend(roots.into_iter().map(|t| wrap(2.0 * t.atan() + phase)));
+    }
+    angles.extend([-FRAC_PI_2, FRAC_PI_2]);
+}
+
+fn polynomial_roots(coeffs: &[f64], roots: &mut Vec<f64>) {
+    let Some(degree) = coeffs.iter().rposition(|&x| x != 0.0) else {
+        return;
+    };
+    if degree == 0 {
+        return;
+    }
+    if degree == 1 {
+        let t = -coeffs[0] / coeffs[1];
+        if (-1.0..=1.0).contains(&t) {
+            roots.push(t);
+        }
+        return;
+    }
+    let mut cuts = vec![-1.0];
+    let derivative = (1..=degree)
+        .map(|i| i as f64 * coeffs[i])
+        .collect::<Vec<_>>();
+    polynomial_roots(&derivative, &mut cuts);
+    cuts.push(1.0);
+    cuts.sort_unstable_by(f64::total_cmp);
+    let evaluate = |t: f64| coeffs.iter().rev().fold(0.0_f64, |y, &c| y.mul_add(t, c));
+    for pair in cuts.windows(2) {
+        let [mut lo, mut hi] = [pair[0], pair[1]];
+        let (a, b) = (evaluate(lo), evaluate(hi));
+        if a == 0.0 {
+            roots.push(lo);
+        }
+        if b == 0.0 {
+            roots.push(hi);
+        }
+        if a == 0.0 || b == 0.0 || a.is_sign_positive() == b.is_sign_positive() {
+            continue;
+        }
+        for _ in 0..52 {
+            let mid = lo.midpoint(hi);
+            if evaluate(mid).is_sign_positive() == a.is_sign_positive() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        roots.push(lo.midpoint(hi));
+    }
+}

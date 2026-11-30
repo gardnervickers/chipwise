@@ -480,7 +480,16 @@ dependencies = [
 name = "chipwise-stockview"
 version = "0.1.0"
 dependencies = [
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-geom",
+ "chipwise-kinematics",
+ "chipwise-sim",
+ "chipwise-toolpath",
+ "flate2",
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
