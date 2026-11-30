@@ -359,8 +359,9 @@ These fields are additive in the serialized result.
    with the chart axis. Point and curve policies can start from
    the guide-to-target request. Each iteration locates, requests an axis, and
    applies the cone and machine limits. The solve stops when the change at
-   assembly reach fits one eighth of the orientation share at vertices,
-   or the interval allocation when refining a probe. A reversing
+   assembly reach fits one eighth of the orientation share at vertices
+   and new subdivision anchors. The interval allocation is sufficient
+   when testing quarter probes for a gap. A reversing
    update takes a half step and reapplies the limits. Repeated axes at
    the same guide point reuse their measured result. After at most 24
    updates, the smallest measured residual wins, with ties resolved

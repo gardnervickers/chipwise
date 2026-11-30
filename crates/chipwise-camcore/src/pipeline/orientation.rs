@@ -732,16 +732,25 @@ impl PolicySampler<'_, '_, '_> {
         } else {
             let at_limit =
                 depth == MAX_POLICY_DEPTH || middle.point == a.point || middle.point == to;
-            // An interpolated trial already within the policy allocation can
-            // anchor a child interval. Solve only the midpoint that needs a
-            // new anchor and reuse its measured contact for the first update.
+            // The midpoint becomes a vertex of the two child intervals.
+            // Tighten its solve so the endpoint residual leaves room for
+            // further interpolation on both sides.
             let resume = |trial| Solve::Resume {
                 trial,
                 target_mm: edge.reserve,
             };
             let mut mid = probe(self, 1)?;
-            if contact && mid.residual_mm > edge.reserve {
-                mid = self.evaluate(middle, tangents[1], resume(mid))?;
+            let target_mm = self.env.tolerance.share(ToleranceStage::Orientation)
+                * CONTACT_CONVERGENCE_FRACTION;
+            if contact && mid.residual_mm > target_mm {
+                mid = self.evaluate(
+                    middle,
+                    tangents[1],
+                    Solve::Resume {
+                        trial: mid,
+                        target_mm,
+                    },
+                )?;
             }
             let width = a.point.distance(to);
             let localized = width <= self.env.tolerance.share(ToleranceStage::Contact) / 8.0;
