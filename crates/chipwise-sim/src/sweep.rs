@@ -171,6 +171,53 @@ impl Sweep {
         result.filter(|range| range.high > range.low + EPSILON)
     }
 
+    /// Point intersection with a frozen-axis sweep prefix. A signed pad
+    /// expands or erodes both caps and the meridian, for interval bounds
+    /// on a changing orientation. Evaluate the quadratic's candidate
+    /// minima as local distances to avoid cancellation on long travels.
+    pub(crate) fn covers_point(&self, point: Point, until: f64, pad: f64) -> bool {
+        let p = sub(point, self.start);
+        let d = scale(self.delta, -1.0);
+        let h = dot(p, self.axis);
+        let dh = dot(d, self.axis);
+        let cap = Range::new(self.slab.low - pad, self.slab.high + pad);
+        if cap.low >= cap.high {
+            return false;
+        }
+        let Some(mut time) = Range::new(0.0, until).affine(h, dh, cap) else {
+            return false;
+        };
+        let (p, d, radius, dr) = match self.radius {
+            Radius::Linear { at_low, slope } => (
+                sub(p, scale(self.axis, h)),
+                sub(d, scale(self.axis, dh)),
+                at_low + slope * (h - self.slab.low) + pad * (1.0 + slope.abs()),
+                slope * dh,
+            ),
+            Radius::Sphere { radius, center } => {
+                (sub(p, scale(self.axis, center)), d, radius + pad, 0.0)
+            }
+        };
+        if radius.min(radius + dr * until) <= 0.0 {
+            let Some(positive) = time.affine(radius, dr, Range::new(0.0, f64::INFINITY)) else {
+                return false;
+            };
+            time = positive;
+        }
+        let inside = |t: f64| {
+            let at = add(p, scale(d, t));
+            let r = radius + dr * t;
+            r > 0.0 && dot(at, at) < r * r
+        };
+        let a = dot(d, d) - dr * dr;
+        if a > 0.0 {
+            let t = ((radius * dr - dot(p, d)) / a).clamp(time.low, time.high);
+            inside(t)
+        } else {
+            inside(time.low) || inside(time.high)
+        }
+    }
+
     pub fn first_contact(&self, point: Point) -> Option<f64> {
         let poly = Polynomial::new(self, point, [0.0; 3]);
         Range::new(0.0, 1.0)
@@ -283,6 +330,47 @@ mod tests {
         assert!((range.low + 1.0).abs() < 1e-10);
         assert!((range.high - 1.0).abs() < 1e-10);
         assert!((sweep.first_contact([5.0, 0.0, 1.0]).unwrap() - 0.4).abs() < 1e-10);
+    }
+
+    #[test]
+    fn frozen_prefix_tests_radial_laws_and_axial_caps() {
+        let axis = [0.0, 0.0, 1.0];
+        let from = Pose {
+            tip: [0.0; 3],
+            axis,
+        };
+        let to = Pose {
+            tip: [10.0, 0.0, 0.0],
+            axis,
+        };
+        for radius in [
+            Radius::Linear {
+                at_low: 1.0,
+                slope: -0.25,
+            },
+            Radius::Sphere {
+                radius: 1.0,
+                center: 1.0,
+            },
+        ] {
+            let sweep = Sweep::new(
+                from,
+                to,
+                axis,
+                Layer {
+                    low: 0.0,
+                    high: 2.0,
+                    radius,
+                    max_radius: 1.0,
+                    component: Component::Cutter,
+                },
+            );
+            let inset = -1e-7;
+            assert!(sweep.covers_point([5.0, 0.5, 1.0], 0.5, inset));
+            assert!(!sweep.covers_point([5.0, 0.5, 1.0], 0.39, inset));
+            assert!(!sweep.covers_point([5.0, 0.5, 0.0], 0.5, inset));
+            assert!(!sweep.covers_point([5.0, 1.0, 1.0], 0.5, inset));
+        }
     }
 
     #[test]

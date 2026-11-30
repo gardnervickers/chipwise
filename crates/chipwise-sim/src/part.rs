@@ -151,7 +151,8 @@ impl PartMesh {
         }
     }
 
-    pub(crate) fn crossings(&self, xy: [f64; 2]) -> Vec<f64> {
+    /// Sorted vertical surface crossings for reusing parity in a column.
+    pub fn crossings(&self, xy: [f64; 2]) -> Vec<f64> {
         self.crossings_along(2, xy)
     }
 
@@ -165,7 +166,9 @@ impl PartMesh {
         hits
     }
 
-    pub(crate) fn contains_with_vertical(&self, point: Point, vertical: &[f64]) -> Option<bool> {
+    /// Classify using the supplied vertical crossings at the same XY.
+    /// Odd counts use the same orthogonal-ray fallback as signed distance.
+    pub fn contains_with_vertical(&self, point: Point, vertical: &[f64]) -> Option<bool> {
         if let Some(inside) = closed_crossing_parity(vertical, point[2]) {
             return Some(inside);
         }
@@ -374,6 +377,335 @@ fn build(triangles: &mut [Triangle], first: usize, nodes: &mut Vec<Node>) -> usi
         nodes[index].contents = Contents::Branch { left, right };
     }
     index
+}
+
+/// A reusable incumbent for nearby planning distance queries.
+#[derive(Default)]
+pub struct SurfaceSeed {
+    triangle: Option<usize>,
+    candidates: Vec<usize>,
+}
+
+/// Additional oriented boxes on the simulator's part BVH. This planning
+/// index uses the verifier's exact triangle distance and face tie rule.
+pub struct PartSurfaceIndex<'a> {
+    mesh: &'a PartMesh,
+    oriented: Vec<Option<OrientedBounds>>,
+    metrics: Vec<TriangleMetric>,
+}
+
+#[derive(Clone, Copy)]
+struct OrientedBounds {
+    axes: [Point; 3],
+    limits: Bounds,
+}
+
+struct TriangleMetric {
+    ab: Point,
+    ac: Point,
+    bc: Point,
+    normal: Point,
+    normal_squared: f64,
+    edge_squared: [f64; 3],
+}
+
+impl TriangleMetric {
+    fn new(triangle: &Triangle) -> Self {
+        let [a, b, c] = triangle.vertices;
+        let (ab, ac, bc) = (sub(b, a), sub(c, a), sub(c, b));
+        let normal = cross(ab, ac);
+        Self {
+            ab,
+            ac,
+            bc,
+            normal,
+            normal_squared: dot(normal, normal),
+            edge_squared: [dot(ab, ab), dot(bc, bc), dot(ac, ac)],
+        }
+    }
+
+    fn distance_squared(&self, triangle: &Triangle, p: Point) -> f64 {
+        let [a, b, c] = triangle.vertices;
+        let (ap, bp, cp) = (sub(p, a), sub(p, b), sub(p, c));
+        if dot(cross(self.ab, ap), self.normal) >= 0.0
+            && dot(cross(self.bc, bp), self.normal) >= 0.0
+            && dot(cross(cp, self.ac), self.normal) >= 0.0
+        {
+            let h = dot(ap, self.normal);
+            return h * h / self.normal_squared;
+        }
+        let segment = |relative: Point, edge: Point, length: f64| {
+            let f = (dot(relative, edge) / length).clamp(0.0, 1.0);
+            let delta = sub(relative, scale(edge, f));
+            dot(delta, delta)
+        };
+        segment(ap, self.ab, self.edge_squared[0])
+            .min(segment(bp, self.bc, self.edge_squared[1]))
+            .min(segment(cp, scale(self.ac, -1.0), self.edge_squared[2]))
+    }
+}
+
+impl<'a> PartSurfaceIndex<'a> {
+    pub fn new(mesh: &'a PartMesh) -> Self {
+        let mut index = Self {
+            mesh,
+            oriented: vec![None; mesh.nodes.len()],
+            metrics: mesh.triangles.iter().map(TriangleMetric::new).collect(),
+        };
+        index.build_bounds(0);
+        index
+    }
+
+    fn build_bounds(&mut self, node: usize) -> (std::ops::Range<usize>, usize) {
+        let best = |metrics: &[TriangleMetric], i: usize, j: usize| {
+            if metrics[i].normal_squared >= metrics[j].normal_squared {
+                i
+            } else {
+                j
+            }
+        };
+        let (range, seed) = match &self.mesh.nodes[node].contents {
+            Contents::Triangles(range) => (
+                range.clone(),
+                range
+                    .clone()
+                    .reduce(|i, j| best(&self.metrics, i, j))
+                    .unwrap_or(range.start),
+            ),
+            Contents::Branch { left, right } => {
+                let (a, n) = self.build_bounds(*left);
+                let (b, m) = self.build_bounds(*right);
+                (a.start..b.end, best(&self.metrics, n, m))
+            }
+        };
+        let metric = &self.metrics[seed];
+        let normal = metric.normal;
+        let area = metric.normal_squared;
+        if area.is_finite() && area > 0.0 && normal.into_iter().filter(|&v| v != 0.0).count() > 1 {
+            let z = scale(normal, 1.0 / area.sqrt());
+            let reference = if z[0].abs() < 0.7 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let x = cross(z, reference);
+            let x = scale(x, norm(x).recip());
+            let y = cross(z, x);
+            let axes = [x, y, z];
+            let mut limits = Bounds {
+                min: [f64::INFINITY; 3],
+                max: [f64::NEG_INFINITY; 3],
+            };
+            let mut magnitude: f64 = 1.0;
+            for triangle in &self.mesh.triangles[range.clone()] {
+                for point in triangle.vertices {
+                    magnitude = magnitude.max(point.into_iter().map(f64::abs).sum());
+                    for (i, dir) in axes.into_iter().enumerate() {
+                        let x = dot(dir, point);
+                        limits.min[i] = limits.min[i].min(x);
+                        limits.max[i] = limits.max[i].max(x);
+                    }
+                }
+            }
+            let padding = 64.0 * f64::EPSILON * magnitude;
+            limits.min = limits.min.map(|x| x - padding);
+            limits.max = limits.max.map(|x| x + padding);
+            self.oriented[node] = Some(OrientedBounds { axes, limits });
+        }
+        (range, seed)
+    }
+
+    /// Unsigned nearest distance and face. Reuse the seed locally to reduce
+    /// search, with a full proof from the node bounds on every query.
+    pub fn nearest(&self, point: Point, seed: &mut SurfaceSeed) -> Option<(f64, usize)> {
+        if !point.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let mut best = seed
+            .triangle
+            .filter(|&i| i < self.metrics.len())
+            .map(|i| (self.distance_squared(i, point), i))
+            .filter(|(distance, _)| distance.is_finite())
+            .unwrap_or((f64::INFINITY, 0));
+        let pad = 64.0 * f64::EPSILON * (1.0 + point.into_iter().map(f64::abs).sum::<f64>());
+        self.search(0, point, pad, &mut best);
+        seed.triangle = Some(best.1);
+        Some((best.0.sqrt(), self.mesh.triangles[best.1].face))
+    }
+
+    /// Batch nearest queries on an ascending vertical column. Reuses the
+    /// same exact triangle metrics and face tie-break as point queries.
+    ///
+    /// A fixed witness on the incumbent triangle provides an upper distance
+    /// over the column. For any candidate primitive, squared distance
+    /// minus squared distance to that witness is a concave minimum of
+    /// affine functions along the column. A strict lower bound above the
+    /// witness at both endpoints proves exclusion over the whole interval.
+    pub fn nearest_column(
+        &self,
+        xy: [f64; 2],
+        heights: &[f64],
+        seed: &mut SurfaceSeed,
+        mut emit: impl FnMut(usize, f64, usize),
+    ) {
+        let point = |z| [xy[0], xy[1], z];
+        let short = if let [first, _, _, .., last] = heights
+            && heights.windows(2).all(|pair| pair[0] <= pair[1])
+            && xy.into_iter().chain([*first, *last]).all(f64::is_finite)
+        {
+            let middle = point(first.midpoint(*last));
+            if seed.triangle.is_none_or(|i| i >= self.metrics.len()) {
+                self.nearest(middle, seed);
+            }
+            let witness = seed
+                .triangle
+                .map(|i| self.mesh.triangles[i].closest_point(middle));
+            seed.candidates.clear();
+            witness.is_some_and(|witness| {
+                let endpoints = [point(*first), point(*last)];
+                let limits = endpoints.map(|p| {
+                    let delta = sub(p, witness);
+                    let scale = p.into_iter().chain(witness).map(f64::abs).sum::<f64>();
+                    let pad = 256.0 * f64::EPSILON * (1.0 + scale);
+                    dot(delta, delta) + pad * (1.0 + norm(delta)) + pad * pad
+                });
+                self.shortlist(0, endpoints, limits, &mut seed.candidates)
+            })
+        } else {
+            false
+        };
+        if short && !seed.candidates.is_empty() {
+            for (sample, &z) in heights.iter().enumerate() {
+                let point = point(z);
+                let mut best = (f64::INFINITY, seed.candidates[0]);
+                for &index in &seed.candidates {
+                    self.consider(index, point, &mut best);
+                }
+                seed.triangle = Some(best.1);
+                emit(sample, best.0.sqrt(), self.mesh.triangles[best.1].face);
+            }
+        } else {
+            for (sample, &z) in heights.iter().enumerate() {
+                if let Some((distance, face)) = self.nearest(point(z), seed) {
+                    emit(sample, distance, face);
+                }
+            }
+        }
+    }
+
+    fn shortlist(
+        &self,
+        node: usize,
+        endpoints: [Point; 2],
+        limits: [f64; 2],
+        out: &mut Vec<usize>,
+    ) -> bool {
+        const LIMIT: usize = 24;
+        let entry = &self.mesh.nodes[node];
+        let [a, b] = endpoints;
+        let [da, db] = limits;
+        let exterior = |point: Point, limit| {
+            entry.bounds.distance_squared(point) > limit
+                || self.exceeds_oriented(
+                    node,
+                    point,
+                    limit,
+                    64.0 * f64::EPSILON * (1.0 + point.into_iter().map(f64::abs).sum::<f64>()),
+                )
+        };
+        if exterior(a, da) && exterior(b, db) {
+            return true;
+        }
+        match &entry.contents {
+            Contents::Triangles(range) => {
+                for i in range.clone() {
+                    let bounds = self.mesh.triangles[i].bounds;
+                    let exceeds = |point, limit| {
+                        bounds.distance_squared(point) > limit
+                            || self.distance_squared(i, point) > limit
+                    };
+                    if exceeds(a, da) && exceeds(b, db) {
+                        continue;
+                    }
+                    if out.len() == LIMIT {
+                        return false;
+                    }
+                    out.push(i);
+                }
+                true
+            }
+            Contents::Branch { left, right } => {
+                self.shortlist(*left, endpoints, limits, out)
+                    && self.shortlist(*right, endpoints, limits, out)
+            }
+        }
+    }
+
+    /// Distance to the incumbent triangle bounds the nearest distance from
+    /// above. It is useful for rejecting nearby queries at the given tolerance.
+    pub fn seed_distance(&self, point: Point, seed: &SurfaceSeed) -> Option<f64> {
+        let i = seed.triangle.filter(|&i| i < self.metrics.len())?;
+        Some(self.distance_squared(i, point).sqrt())
+    }
+
+    fn distance_squared(&self, triangle: usize, point: Point) -> f64 {
+        self.metrics[triangle].distance_squared(&self.mesh.triangles[triangle], point)
+    }
+
+    fn exceeds_oriented(&self, node: usize, point: Point, maximum: f64, pad: f64) -> bool {
+        if let Some(b) = self.oriented[node] {
+            let lower: f64 = b
+                .axes
+                .into_iter()
+                .enumerate()
+                .map(|(i, axis)| {
+                    let v = dot(axis, point);
+                    let gap = ((b.limits.min[i] - v).max(v - b.limits.max[i]) - pad).max(0.0);
+                    gap * gap
+                })
+                .sum();
+            // The basis is orthonormal up to floating-point rounding.
+            lower > maximum * (1.0 + 64.0 * f64::EPSILON)
+        } else {
+            false
+        }
+    }
+
+    fn consider(&self, i: usize, point: Point, best: &mut (f64, usize)) {
+        let triangle = &self.mesh.triangles[i];
+        if (i != best.1 || !best.0.is_finite()) && triangle.bounds.distance_squared(point) <= best.0
+        {
+            let distance = self.distance_squared(i, point);
+            if distance < best.0
+                || distance == best.0 && triangle.face < self.mesh.triangles[best.1].face
+            {
+                *best = (distance, i);
+            }
+        }
+    }
+
+    fn search(&self, node: usize, point: Point, pad: f64, best: &mut (f64, usize)) {
+        match &self.mesh.nodes[node].contents {
+            Contents::Triangles(range) => {
+                for i in range.clone() {
+                    self.consider(i, point, best);
+                }
+            }
+            Contents::Branch { left, right } => {
+                let a = (*left, self.mesh.nodes[*left].bounds.distance_squared(point));
+                let b = (
+                    *right,
+                    self.mesh.nodes[*right].bounds.distance_squared(point),
+                );
+                let branches = if a.1 <= b.1 { [a, b] } else { [b, a] };
+                for (child, lower) in branches {
+                    if lower <= best.0 && !self.exceeds_oriented(child, point, best.0, pad) {
+                        self.search(child, point, pad, best);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
