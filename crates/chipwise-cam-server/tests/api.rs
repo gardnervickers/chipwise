@@ -646,6 +646,14 @@ async fn posted_simulation_manifest_and_volume() {
         assert!(t0 >= end && t1 >= t0);
         assert_eq!(segments["interp"][i], 0);
         assert!(segments["line"][i].as_u64().unwrap() > 0);
+        let tool = segments["tool"][i].as_i64().unwrap();
+        let op = segments["op"][i].as_i64().unwrap();
+        if tool >= 0 && op >= 0 && (segments["kind"][i] != 0) {
+            assert_eq!(
+                manifest["tools"][tool as usize]["id"],
+                manifest["ops"][op as usize]["tool"],
+            );
+        }
         end = t1;
     }
     let total = manifest["total"].as_f64().unwrap();
@@ -716,6 +724,11 @@ async fn posted_simulation_manifest_and_volume() {
         .iter()
         .filter(|problem| problem["setup"] == setup)
         .collect();
+    assert!(
+        expected
+            .iter()
+            .all(|problem| problem.get("source").is_none())
+    );
     assert_eq!(manifest["problems"], json!(expected));
     assert_eq!(
         request("GET", &job.path("/sim?rev=0"), "", Body::empty(), None)

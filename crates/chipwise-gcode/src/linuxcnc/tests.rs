@@ -554,3 +554,154 @@ fn configurable_tcp_codes_and_bc_offsets_are_independent() {
     assert_eq!(result.diagnostics[0].code, "invalid_machine_config");
     assert!(result.segments.is_empty());
 }
+
+#[test]
+fn g435_vectors_are_normalized_and_seed_following_rotary_targets() {
+    let machine = MachineConfig {
+        work_offsets: [("G54".into(), [3., 4., 5.])].into(),
+        tools: [(
+            4,
+            Tool {
+                length_mm: 41.,
+                diameter_mm: 6.,
+            },
+        )]
+        .into(),
+        rotary_a: Some(RotaryAxis {
+            initial_deg: 10.,
+            work_offsets: [("G54".into(), 10.)].into(),
+            ..Default::default()
+        }),
+        tcp: Some(TcpCodes::default()),
+        ..Default::default()
+    };
+    let program = interpret_with_tcp_kinematics(
+        "G21 G90\nT4 M6\nG0 X1 Y2 Z20 A350\n\
+         G43.5 G1 X5 I0 J3 K4 F100\nG1 X7\nG91 J4 K3\n\
+         G90 G43.4 G1 X8 A400\nG43.5 G1 X9 A410\nG49 G0 X10\nM30",
+        &machine,
+        |xyz, _, _, _| Ok(xyz),
+        |tip, axis, near, offsets, carriage_offsets, tool| {
+            assert_eq!(tool, Some(4));
+            assert_eq!(offsets, [10., 0., 0.]);
+            assert_eq!(carriage_offsets, [3., 4., 46.]);
+            assert_eq!(tip[1..], [2., 20.]);
+            let (expected_axis, expected_near, chosen) = if tip[0] == 5. {
+                ([0., 0.6, 0.8], 350., 370.)
+            } else {
+                assert_eq!(tip[0], 7.);
+                ([0., 0.8, 0.6], 370., 400.)
+            };
+            for (actual, expected) in axis.into_iter().zip(expected_axis) {
+                assert!((actual - expected).abs() < 1e-14);
+            }
+            assert_eq!(near, [expected_near, 0., 0.]);
+            Ok([chosen, 0., 0.])
+        },
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let moves = &program.segments;
+    assert_eq!(moves.len(), 7);
+    assert_eq!(moves[1].interpolation, Interpolation::Tcp);
+    assert_eq!(moves[1].tool_axis, Some([0., 0.6, 0.8]));
+    assert_eq!(moves[1].start_rotary(), [350., 0., 0.]);
+    assert_eq!(moves[1].end_machine_rotary(), [380., 0., 0.]);
+    assert_eq!(moves[2].end_rotary(), [370., 0., 0.]);
+    assert_eq!(moves[2].tool_axis, None);
+    assert_eq!(moves[3].start_work, moves[3].end_work);
+    assert_eq!(moves[3].end_rotary(), [400., 0., 0.]);
+    assert_eq!(moves[5].end_rotary(), [410., 0., 0.]);
+    assert_eq!(moves[6].start_rotary(), [410., 0., 0.]);
+    assert_eq!(moves[6].interpolation, Interpolation::Joint);
+}
+
+#[test]
+fn g435_rejects_zero_conflicting_and_unresolved_vectors() {
+    let machine = MachineConfig {
+        rotary_c: Some(RotaryAxis::default()),
+        tcp: Some(TcpCodes::default()),
+        ..Default::default()
+    };
+    for (line, code) in [
+        ("G43.5 G0 X5 I0 J0", "invalid_tool_axis"),
+        ("G43.5 G0 X5 I1 C20", "invalid_block"),
+        ("G43.5 G0 X5 I1", "tcp_axis_unreachable"),
+        ("G43.4 G0 X5 I1", "invalid_block"),
+    ] {
+        let program = interpret_with_tcp_kinematics(
+            &format!("G0 Z10\n{line}\nM30"),
+            &machine,
+            |xyz, _, _, _| Ok(xyz),
+            |_, _, _, _, _, _| Err("out of orientation workspace".into()),
+        );
+        assert_eq!(program.segments.len(), 1);
+        assert_eq!(program.diagnostics[0].line, Some(2));
+        assert_eq!(program.diagnostics[0].code, code, "{line}");
+    }
+    let no_solver = interpret_with_tcp_frames("G43.5 G0 I1\nM30", &machine, |xyz, _, _, _| Ok(xyz));
+    assert_eq!(no_solver.diagnostics[0].code, "tcp_orientation_requires_ik");
+}
+
+#[test]
+fn g95_uses_current_spindle_rpm_and_preserves_feed_without_it() {
+    let program = interpret(
+        "G20 G90\nT7 M6\nG95 M3 S1200 G1 X1 F.005\nS600 X2\n\
+         G95 G1 X3 F.005 M5\nG94 G1 X4 F10\nM30",
+        &MachineConfig::default(),
+    );
+    assert!(program.program_ended);
+    assert_eq!(program.segments.len(), 4);
+    assert_eq!(program.segments[0].spindle_rpm, 1200.);
+    assert_eq!(program.segments[0].feed_per_rev, Some(0.127));
+    assert_eq!(program.segments[0].feed_mm_min, Some(152.4));
+    assert_eq!(program.segments[1].spindle_rpm, 600.);
+    assert_eq!(program.segments[1].feed_mm_min, Some(76.2));
+    assert_eq!(program.segments[2].spindle_direction, SpindleDirection::Off);
+    assert_eq!(program.segments[2].spindle_rpm, 600.);
+    assert_eq!(program.segments[2].feed_per_rev, Some(0.127));
+    assert_eq!(program.segments[2].feed_mm_min, None);
+    assert_eq!(program.diagnostics.len(), 1);
+    assert_eq!(program.diagnostics[0].severity, Severity::Warning);
+    assert_eq!(program.diagnostics[0].code, "feed_per_rev_missing_spindle");
+    assert_eq!(program.diagnostics[0].line, Some(5));
+    assert_eq!(program.segments[3].feed_per_rev, None);
+    assert_eq!(program.segments[3].feed_mm_min, Some(254.));
+
+    let cycle = interpret(
+        "M3 S600\nG95 F.2\nG0 Z3\nG81 Z-2 R1\nM30",
+        &MachineConfig::default(),
+    );
+    let cut = cycle
+        .segments
+        .iter()
+        .find(|segment| segment.is_feed())
+        .unwrap();
+    assert_eq!(cut.feed_per_rev, Some(0.2));
+    assert_eq!(cut.feed_mm_min, Some(120.0));
+}
+
+#[test]
+fn exact_move_comment_tags_are_one_shot_and_preserve_active_messages() {
+    let program = interpret(
+        "(CAM MOVE Lead-in)\r\nG0 X1 (MSG, approaching)\r\
+         G1 X2 F100 ; semantic=cut\n(OP 1: Ramp)\r\nG1 X3\r\
+         (Plunge)\rM8\rG1 X4\rG0 X5 (Move Type=Retract) (ordinary text)\rM30",
+        &MachineConfig::default(),
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    assert_eq!(
+        program
+            .segments
+            .iter()
+            .map(|segment| (segment.line, segment.semantic))
+            .collect::<Vec<_>>(),
+        [
+            (2, Some(MoveSemantic::Lead)),
+            (3, Some(MoveSemantic::Cut)),
+            (5, None),
+            (8, None),
+            (9, Some(MoveSemantic::Retract))
+        ]
+    );
+    assert_eq!(program.events[0].message.as_deref(), Some("approaching"));
+}

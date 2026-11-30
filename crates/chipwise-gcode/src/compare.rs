@@ -400,6 +400,7 @@ impl Pair<'_> {
                 expected.feed_mm_min,
                 expected.feed_deg_min,
                 expected.inverse_time,
+                expected.feed_per_rev,
                 expected.rpm,
             ]
             .into_iter()
@@ -454,10 +455,11 @@ impl Pair<'_> {
         }
         if !within_percent(actual.feed_deg_min, expected.feed_deg_min, tol.feed_percent)
             || !within_percent(actual.inverse_time, expected.inverse_time, tol.feed_percent)
+            || !within_percent(actual.feed_per_rev, expected.feed_per_rev, tol.feed_percent)
         {
             return Err(Mismatch::new(
                 "feed_mismatch",
-                "Posted and planned rotary or inverse-time feeds differ.",
+                "Posted and planned rotary, inverse-time, or per-revolution feeds differ.",
             ));
         }
 
@@ -654,6 +656,7 @@ impl Pair<'_> {
             && next.work_offset == self.actual.work_offset
             && next.interpolation == self.actual.interpolation
             && next.feed_deg_min == self.actual.feed_deg_min
+            && next.feed_per_rev == self.actual.feed_per_rev
             && distance(next.end_rotary(), expected_end) < distance(actual_end, expected_end)
         {
             return Some(Step {
@@ -675,6 +678,7 @@ impl Pair<'_> {
             && next.interpolation == self.expected.interpolation
             && next.op_id == self.expected.op_id
             && next.feed_deg_min == self.expected.feed_deg_min
+            && next.feed_per_rev == self.expected.feed_per_rev
             && distance(next.end_rotary(expected_end), actual_end)
                 < distance(expected_end, actual_end)
         {
@@ -695,6 +699,7 @@ impl Pair<'_> {
                 && next.tool == self.actual.tool
                 && next.feed_mm_min == self.actual.feed_mm_min
                 && next.feed_deg_min == self.actual.feed_deg_min
+                && next.feed_per_rev == self.actual.feed_per_rev
                 && next.spindle_rpm == self.actual.spindle_rpm
         }) else {
             return false;
@@ -718,6 +723,7 @@ impl Pair<'_> {
                 && next.tool == self.expected.tool
                 && next.feed_mm_min == self.expected.feed_mm_min
                 && next.feed_deg_min == self.expected.feed_deg_min
+                && next.feed_per_rev == self.expected.feed_per_rev
                 && next.rpm == self.expected.rpm
                 && next.op_id == self.expected.op_id
         }) else {
@@ -1110,10 +1116,13 @@ mod tests {
             start_machine_bc: [0.; 2],
             end_machine_bc: [0.; 2],
             interpolation: Default::default(),
+            tool_axis: None,
+            semantic: None,
             arc: None,
             feed_mm_min: Some(100.0),
             feed_deg_min: None,
             inverse_time: None,
+            feed_per_rev: None,
             spindle_rpm: 6000.0,
             spindle_direction: SpindleDirection::Cw,
             tool: Some(3),
@@ -1142,6 +1151,7 @@ mod tests {
             feed_mm_min: Some(100.0),
             feed_deg_min: None,
             inverse_time: None,
+            feed_per_rev: None,
             rpm: Some(6000.0),
             tool: Some(3),
             op_id: None,

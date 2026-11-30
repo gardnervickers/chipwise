@@ -20,3 +20,5 @@ nix develop -c cargo run --release -p chipwise-gcode-cli -- sim \
 The four-axis B head uses G43.4 and the five-axis AC table uses G43.5. Each program tilts in clearance, then feeds a 4 mm flat cutter along the side of a 20 × 12 × 12 mm blank. The 1 mm-deep slot follows a 6 mm centreline. Including its round ends, the expected removal is `4 × 6 + 4π` mm³.
 
 The AC profile stacks the C table inside the A tilt. The pivots are deliberately offset. The parked A0 pose gives a TCP singularity warning before the cut. At A90 C90 the part-frame spindle direction is +X, as it is for the head at B90. G93 specifies 4 s for the coordinated tilt, 3 s for entry, and 6 s for cutting the slot.
+
+The matched `tcp/table-ac-vector-reference.ngc` and `tcp/table-ac-vector.ngc` programs stage A40 C330 in clearance. Their G43.5 TCP blocks specify the same two poses using rotary words and scaled I/J/K tool vectors respectively. The vector inverse crosses the C360 seam along the preselected branch. Both programs cut the side slot at A90 C450. The CLI test compares removed volume within 0.5% and checks both final angles.

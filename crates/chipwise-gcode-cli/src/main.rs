@@ -318,11 +318,17 @@ fn run_simulation(args: &Args) -> ExitCode {
         for problem in report["problems"].as_array().into_iter().flatten() {
             let severity = problem["severity"].as_str().unwrap_or("warning");
             let message = problem["text"].as_str().unwrap_or_default();
-            if let Some(line) = problem["line"].as_u64() {
-                println!("Line {line} {severity}: {message}");
-            } else {
-                println!("{severity}: {message}");
+            let mut location = String::new();
+            if let Some(line) = problem["line"].as_u64().filter(|&line| line != 0) {
+                location = format!("Line {line} ");
             }
+            if let (Some(span), Some(index)) = (
+                problem["source"]["span"].as_u64(),
+                problem["source"]["index"].as_u64(),
+            ) {
+                location.push_str(&format!("Span {span}, move {index} "));
+            }
+            println!("{location}{severity}: {message}");
         }
     }
     ExitCode::from(u8::from(errors))

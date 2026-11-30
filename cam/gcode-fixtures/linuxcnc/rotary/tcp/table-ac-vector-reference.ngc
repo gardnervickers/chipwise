@@ -1,0 +1,19 @@
+(TCP side slot with explicit AC rotary angles)
+G21 G90 G17 G54 G80 G94 G61.1
+T3 M6
+S3500 M3
+G0 A40 C330 (clearance winding seed)
+G43.5 H3
+(OP 1: TCP side slot with AC table)
+G0 X28 Y-4 Z19
+G93
+G1 X27 Y-3.5 Z18.5 A60 C390 F12 (TCP tilt across winding seam)
+G1 X26 Y-3 Z18 A90 C450 F15 (TCP side orientation)
+G0 Z0
+G1 X19 A90 C450 F20 (TCP plunge)
+G1 Y3 A90 C450 F10 (TCP side cut)
+G94
+G1 X26 F180
+G49
+M5
+M30

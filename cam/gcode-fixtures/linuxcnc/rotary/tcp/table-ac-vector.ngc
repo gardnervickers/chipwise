@@ -1,0 +1,19 @@
+(TCP side slot with directed part-frame tool axes)
+G21 G90 G17 G54 G80 G94 G61.1
+T3 M6
+S3500 M3
+G0 A40 C330 (clearance winding seed)
+G43.5 H3
+(OP 1: TCP side slot with AC table)
+G0 X28 Y-4 Z19
+G93
+G1 X27 Y-3.5 Z18.5 I1.732050807568877 J3 K2 F12 (TCP tilt across winding seam)
+G1 X26 Y-3 Z18 I5 J0 K0 F15 (TCP side orientation)
+G0 Z0
+G1 X19 I2 J0 K0 F20 (TCP plunge)
+G1 Y3 I3 J0 K0 F10 (TCP side cut)
+G94
+G1 X26 F180
+G49
+M5
+M30

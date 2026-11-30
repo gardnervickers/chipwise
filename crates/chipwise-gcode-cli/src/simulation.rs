@@ -130,7 +130,7 @@ pub(super) fn run(
         .iter()
         .map(|(&number, tool)| (number, tool.effective_gauge_length()))
         .collect();
-    let motion = decode_with_tools(
+    let mut motion = decode_with_tools(
         &source,
         &config,
         machine.as_ref(),
@@ -141,12 +141,9 @@ pub(super) fn run(
             .and_then(|changer| changer.tool_change_time_s),
         &gauge_lengths,
     );
-    let used: BTreeSet<_> = motion
-        .moves
-        .iter()
-        .filter_map(|movement| movement.tool)
-        .collect();
+    let used: BTreeSet<_> = motion.tools.iter().copied().collect();
     tools.retain(|number, _| explicit.contains(number) || used.contains(number));
+    let tools = playback::bind_tools(&mut motion, tools)?;
     let part = part.map(read_part).transpose()?;
     let settings = Settings {
         finish_tolerance: input
@@ -169,11 +166,15 @@ pub(super) fn run(
     let mut problems = Vec::new();
     for finding in &motion.findings {
         errors |= finding.severity == Severity::Error;
-        problems.push(json!({
+        let mut problem = json!({
             "kind":"limit","severity":finding.severity,"text":finding.message,
             "code":finding.code,"line":finding.line,"t":finding.t,"xyz":finding.location,
             "op":operation_id(finding.op),
-        }));
+        });
+        if let Some(source) = finding.source {
+            problem["source"] = json!(source);
+        }
+        problems.push(problem);
     }
     for collision in &stock.collisions {
         errors = true;
@@ -182,17 +183,21 @@ pub(super) fn run(
         } else {
             "collision"
         };
-        problems.push(json!({
+        let mut problem = json!({
             "kind":kind,"severity":"error","text":if collision.rotary { "Tool assembly contacts stock during rotary motion" } else { "Tool assembly contacts stock" },
             "line":collision.line,"t":collision.t,"op":operation_id(collision.op),
             "xyz":collision.location,"volumeMm3":collision.volume_mm3,
             "component":collision.component,
-        }));
+        });
+        if let Some(source) = collision.source {
+            problem["source"] = json!(source);
+        }
+        problems.push(problem);
     }
     for region in &stock.regions {
         let leftover = region.kind == RegionKind::Leftover;
         errors |= !leftover;
-        problems.push(json!({
+        let mut problem = json!({
             "kind":if leftover { "left" } else { "gouge" },
             "severity":if leftover { "warning" } else { "error" },
             "text":if leftover { "Excess stock remains" } else { "Cutter removes material inside the part" },
@@ -200,7 +205,11 @@ pub(super) fn run(
             "t":if leftover { motion.total } else { region.t },
             "op":operation_id(region.op),"xyz":region.location,"bounds":{"min":region.min,"max":region.max},
             "volumeMm3":region.volume_mm3,"depth":region.max_mm,"regionFingerprint":region.fingerprint,
-        }));
+        });
+        if let Some(source) = region.source {
+            problem["source"] = json!(source);
+        }
+        problems.push(problem);
     }
     let summary = stock.summary;
     let ops: Vec<_> = op_comments
@@ -215,7 +224,7 @@ pub(super) fn run(
             let last = moves.next_back().or(first);
             json!({"id":name,"name":name,"colorIndex":i,
             "t0":first.map_or(0., |m| m.t0), "t1":last.map_or(0., |m| m.t1),
-            "tool":first.and_then(|m| m.tool).map(|number| format!("T{number}"))})
+            "tool":first.and_then(|m| m.tool).map(|index| format!("T{}", motion.tools[index]))})
         })
         .collect();
     Ok((
@@ -223,8 +232,8 @@ pub(super) fn run(
             "source":"posted","total":motion.total,"timing":motion.timing,
             "kinematics":playback::kinematics(machine.as_ref()),
             "joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
-            "segments":playback::segments(&motion.moves, &joints, &tools),
-            "tools":tools.values().collect::<Vec<_>>(), "ops":ops,
+            "segments":playback::segments(&motion.moves, &joints),
+            "tools":tools, "ops":ops,
             "summary":{"remainingMm3":summary.remaining_mm3, "leftoverMaxMm":summary.leftover_max_mm,
                 "leftoverInScopeMaxMm":summary.leftover_max_mm,
                 "gougeMaxMm":summary.gouge_max_mm, "collisions":summary.collisions,

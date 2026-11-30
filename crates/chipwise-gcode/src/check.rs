@@ -227,7 +227,11 @@ impl CheckState {
         }
 
         let feed = segment.feed_mm_min.unwrap_or(0.0);
-        let commanded_feed = segment.feed_mm_min.or(segment.feed_deg_min).unwrap_or(0.0);
+        let commanded_feed = segment
+            .feed_mm_min
+            .or(segment.feed_deg_min)
+            .or(segment.feed_per_rev)
+            .unwrap_or(0.0);
         if !commanded_feed.is_finite() || commanded_feed <= 0.0 {
             report(
                 Severity::Error,
@@ -263,7 +267,10 @@ impl CheckState {
         {
             return;
         }
-        if segment.spindle_direction == SpindleDirection::Off || segment.spindle_rpm <= 0.0 {
+        let non_cutting = segment.semantic.is_some_and(|role| role.is_non_cutting());
+        if !non_cutting
+            && (segment.spindle_direction == SpindleDirection::Off || segment.spindle_rpm <= 0.0)
+        {
             report(
                 Severity::Error,
                 "cut_with_spindle_off",
@@ -286,7 +293,11 @@ impl CheckState {
                 "Feed motion occurs before applying a length offset for the loaded tool.".into(),
             );
         }
-        if limits.require_coolant_while_cutting && !segment.coolant.mist && !segment.coolant.flood {
+        if !non_cutting
+            && limits.require_coolant_while_cutting
+            && !segment.coolant.mist
+            && !segment.coolant.flood
+        {
             report(
                 Severity::Error,
                 "cut_without_coolant",
@@ -498,10 +509,13 @@ mod tests {
             start_machine_bc: [0.0; 2],
             end_machine_bc: [0.0; 2],
             interpolation: Default::default(),
+            tool_axis: None,
+            semantic: None,
             arc: None,
             feed_mm_min: Some(100.0),
             feed_deg_min: None,
             inverse_time: None,
+            feed_per_rev: None,
             spindle_rpm: 1200.0,
             spindle_direction: SpindleDirection::Cw,
             tool: Some(8),
@@ -568,6 +582,38 @@ mod tests {
             (findings[0].line, findings[0].code.as_str()),
             (Some(3), "rapid_below_safe_z_into_cut")
         );
+    }
+
+    #[test]
+    fn non_cutting_feed_annotations_keep_rate_and_machine_envelope_checks() {
+        let program = crate::linuxcnc::interpret(
+            "T8 M6\nG43 H8\nG1 X1 F100 (Rapid)\nX2 (Link)\nX3 (Retract)\nX4\nX5 (Cut)\nM30",
+            &Default::default(),
+        );
+        assert!(program.diagnostics.is_empty());
+        assert!(program.segments.iter().all(Segment::is_feed));
+        let limits = Limits {
+            safe_z_mm: Some(1.0),
+            max_feed_mm_min: Some(80.0),
+            travel_max: Some([2.5, 2.5, 2.5]),
+            require_coolant_while_cutting: true,
+            ..Default::default()
+        };
+        let findings = check(&program, &limits);
+        let codes = |line| {
+            findings
+                .iter()
+                .filter(move |finding| finding.line == Some(line))
+                .map(|finding| finding.code.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(codes(3), ["feed_exceeds_max"]);
+        assert_eq!(codes(4), ["feed_exceeds_max"]);
+        assert_eq!(codes(5), ["travel_exceeded", "feed_exceeds_max"]);
+        for line in [6, 7] {
+            assert!(codes(line).contains(&"cut_with_spindle_off"));
+            assert!(codes(line).contains(&"cut_without_coolant"));
+        }
     }
 
     #[test]

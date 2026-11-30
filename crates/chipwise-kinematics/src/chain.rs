@@ -1,7 +1,7 @@
 //! Rotary chains. Each transform uses the axis and pivot at zero angles.
 
 use crate::*;
-use std::{cmp::Ordering, collections::BTreeSet};
+use std::{cmp::Ordering, collections::BTreeSet, sync::Arc};
 
 /// A chain of table and head rotaries with canonical XYZABC joint addresses.
 /// Table entries precede head entries. The innermost rotary is first on each side.
@@ -98,22 +98,22 @@ impl RotaryChain {
     }
 
     /// Application order for tool direction expressed in zero-angle work space.
-    fn orientation_stages(&self) -> Vec<IkAxis> {
+    fn orientation_stages(&self, rotary_offsets: Point) -> Result<Vec<IkAxis>, Error> {
         self.stages()
             .skip(self.table_count)
             .chain(self.stages().take(self.table_count).rev())
-            .map(|(axis, index)| IkAxis {
-                index,
-                direction: axis.axis,
-                factor: if axis.moves == RotarySide::Head {
-                    axis.sign
-                } else {
-                    -axis.sign
-                },
-                travel: AngleRange {
-                    start: axis.min,
-                    end: axis.max,
-                },
+            .map(|(axis, index)| {
+                let name = JointName::parse(&axis.name).expect("validated rotary name");
+                Ok(IkAxis {
+                    index,
+                    direction: axis.axis,
+                    factor: if axis.moves == RotarySide::Head {
+                        axis.sign
+                    } else {
+                        -axis.sign
+                    },
+                    travel: AngleRange::work_travel(axis, name, rotary_offsets)?,
+                })
             })
             .collect()
     }
@@ -177,8 +177,41 @@ impl Kinematics for RotaryChain {
     fn inverse_with_gauge(
         &self,
         pose: Pose,
+        near: Joints,
+        gauge_length: f64,
+    ) -> Result<InverseSolutions, Error> {
+        self.inverse_with_rotary_offsets(pose, near, gauge_length, [0.0; 3])
+    }
+
+    fn inverse_with_rotary_offsets(
+        &self,
+        pose: Pose,
+        near: Joints,
+        gauge_length: f64,
+        rotary_offsets: Point,
+    ) -> Result<InverseSolutions, Error> {
+        self.inverse_in_frames(pose, near, gauge_length, None, rotary_offsets)
+    }
+
+    fn inverse_with_machine_offsets(
+        &self,
+        pose: Pose,
+        near: Joints,
+        gauge_length: f64,
+        [x, y, z, a, b, c]: Joints,
+    ) -> Result<InverseSolutions, Error> {
+        self.inverse_in_frames(pose, near, gauge_length, Some([x, y, z]), [a, b, c])
+    }
+}
+
+impl RotaryChain {
+    fn inverse_in_frames(
+        &self,
+        pose: Pose,
         mut near: Joints,
         gauge_length: f64,
+        carriage_offsets: Option<Point>,
+        rotary_offsets: Point,
     ) -> Result<InverseSolutions, Error> {
         let (_, target) = work_pose(self.frame, pose)?;
         if !gauge_length.is_finite() {
@@ -194,14 +227,26 @@ impl Kinematics for RotaryChain {
                 *angle = 0.0;
             }
         }
-        let stages = self.orientation_stages();
-        let branches = match stages.as_slice() {
+        let stages = self.orientation_stages(rotary_offsets)?;
+        let mut branches = match stages.as_slice() {
             [a] => wind(&[(*a, phase(SPINDLE_AXIS, a.direction, target)?)], near)
                 .into_iter()
                 .collect(),
             [a, b] => orient_pair(*a, *b, target, near)?,
             _ => return Err(Error::UnsupportedRotaryInverse),
         };
+        if let Some(offsets) = carriage_offsets {
+            let mut linear: [Joint; 3] = self.joints[..3].try_into().expect("XYZ joint limits");
+            rebase_linear_limits(&mut linear, offsets)?;
+            let position = |angles| {
+                let [x, y, z, ..] = self.joints_for_tip(pose.tip, angles, gauge_length);
+                [x, y, z]
+            };
+            branches = branches
+                .into_iter()
+                .filter_map(|branch| branch.with_linear_travel(&linear, near, position))
+                .collect();
+        }
         let best = branches
             .iter()
             .map(|branch| branch.best)
@@ -310,7 +355,58 @@ fn phase(source: Point, axis: Point, target: Point) -> Result<Phase, Error> {
 struct Branch {
     best: Joints,
     continuous: bool,
+    free_axis: Option<IkAxis>,
     candidates: Box<dyn Iterator<Item = Joints> + Send + Sync>,
+}
+
+impl Branch {
+    fn with_linear_travel(
+        mut self,
+        linear: &[Joint; 3],
+        near: Joints,
+        position: impl Fn(Joints) -> Point,
+    ) -> Option<Self> {
+        // Discrete windings produce the same position. Preserve the closest
+        // representative of a continuous branch when it already fits travel.
+        if linear_contains(linear, position(self.best)) {
+            return Some(self);
+        }
+        let free = self.free_axis?;
+        let index = free.index;
+        let reference = near[index];
+        let at_angle = |angle| {
+            let mut angles = self.best;
+            angles[index] = angle;
+            position(angles)
+        };
+        // Varying one head/table joint while all others are fixed gives a
+        // sinusoid in every Cartesian coordinate, even with offset pivots.
+        let zero = at_angle(0.0);
+        let center = add(scale(zero, 0.5), scale(at_angle(180.0), 0.5));
+        let cosine = sub(zero, center);
+        let sine = sub(at_angle(90.0), center);
+        let windings: Arc<[WindingRange]> =
+            linear_travel_intervals(linear, center, cosine, sine, at_angle)
+                .into_iter()
+                .filter_map(|range| WindingRange::new(range, free.travel))
+                .collect();
+        self.best[index] = windings
+            .iter()
+            .map(|range| range.nearest(reference, free.travel))
+            .min_by(|a, b| compare_continuity(reference, *a, *b))?;
+        self.candidates = Box::new(self.candidates.flat_map(move |angles| {
+            let windings = Arc::clone(&windings);
+            (0..windings.len()).flat_map(move |i| {
+                let range = windings[i];
+                turns(range.first, range.last).map(move |turn| {
+                    let mut candidate = angles;
+                    candidate[index] = range.phase.representative(turn, reference, free.travel);
+                    candidate
+                })
+            })
+        }));
+        Some(self)
+    }
 }
 
 fn orient_pair(a: IkAxis, b: IkAxis, target: Point, near: Joints) -> Result<Vec<Branch>, Error> {
@@ -334,7 +430,14 @@ fn orient_pair(a: IkAxis, b: IkAxis, target: Point, near: Joints) -> Result<Vec<
         return Err(Error::UnreachableOrientation);
     }
     let shift = sine.atan2(cosine);
-    let displacement = ratio.clamp(-1.0, 1.0).acos();
+    let displacement = if radius == 1.0 && dot(b.direction, along) == 0.0 {
+        // An AC/BC chain whose spin axis coincides with the zero spindle has
+        // the full unit projection range. Use its transverse component near a
+        // pole, where the axial cosine can round to 1 before the tilt is zero.
+        norm(cross(b.direction, target)).atan2(dot(b.direction, target))
+    } else {
+        ratio.clamp(-1.0, 1.0).acos()
+    };
     let first = shift - displacement;
     let second = shift + displacement;
     let unique = if displacement.sin().abs() <= AXIS_EPS {
@@ -355,6 +458,7 @@ fn orient_pair(a: IkAxis, b: IkAxis, target: Point, near: Joints) -> Result<Vec<
 fn wind(axes: &[(IkAxis, Phase)], near: Joints) -> Option<Branch> {
     let mut best = [0.0; 6];
     let mut continuous = false;
+    let mut free_axis = None;
     let mut candidates: Box<dyn Iterator<Item = Joints> + Send + Sync> =
         Box::new(std::iter::once(best));
     for &(axis, phase) in axes {
@@ -363,6 +467,7 @@ fn wind(axes: &[(IkAxis, Phase)], near: Joints) -> Option<Branch> {
         let reference = near[index];
         match phase {
             Phase::Free => {
+                free_axis = (!continuous).then_some(axis);
                 continuous = true;
                 let angle = reference.clamp(travel.start, travel.end);
                 best[index] = angle;
@@ -394,6 +499,7 @@ fn wind(axes: &[(IkAxis, Phase)], near: Joints) -> Option<Branch> {
     Some(Branch {
         best,
         continuous,
+        free_axis,
         candidates,
     })
 }
@@ -457,6 +563,7 @@ fn parallel(
     Ok(vec![Branch {
         best,
         continuous: true,
+        free_axis: None,
         candidates: Box::new(turns(winding.first, winding.last).map(project)),
     }])
 }

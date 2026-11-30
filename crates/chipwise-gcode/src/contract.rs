@@ -353,6 +353,12 @@ pub struct Segment {
     /// XYZ values are nominal offset bookkeeping until resolved by kinematics.
     #[serde(default, skip_serializing_if = "Interpolation::is_joint")]
     pub interpolation: Interpolation,
+    /// Normalized G43.5 IJK tool axis in the part frame, when programmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_axis: Option<Xyz>,
+    /// Optional CAM annotation supplied by a source comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<MoveSemantic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arc: Option<Arc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -362,6 +368,9 @@ pub struct Segment {
     /// The commanded G93 F word in reciprocal minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inverse_time: Option<f64>,
+    /// G95 feed in mm/rev, or deg/rev for a pure rotary block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_per_rev: Option<f64>,
     pub spindle_rpm: f64,
     pub spindle_direction: SpindleDirection,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -398,6 +407,24 @@ pub enum Interpolation {
 impl Interpolation {
     pub fn is_joint(&self) -> bool {
         *self == Self::Joint
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveSemantic {
+    Rapid,
+    Lead,
+    Plunge,
+    Ramp,
+    Cut,
+    Link,
+    Retract,
+}
+
+impl MoveSemantic {
+    pub fn is_non_cutting(self) -> bool {
+        matches!(self, Self::Rapid | Self::Link | Self::Retract)
     }
 }
 
@@ -664,6 +691,8 @@ pub struct PlannedMotion {
     pub feed_deg_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inverse_time: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_per_rev: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rpm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]

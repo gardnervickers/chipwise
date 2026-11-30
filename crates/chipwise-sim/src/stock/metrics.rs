@@ -6,7 +6,6 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use super::{Material, NEVER_CANCELED, Simulation, part_crossings};
-use crate::part::PartMesh;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeviationScope<'a> {
@@ -76,7 +75,11 @@ impl Simulation {
                     for x in 0..nx {
                         let indices = [x, y, z];
                         let point = grid.point(indices);
-                        let inside = PartMesh::inside(&crossings[x + nx * y], point[2]);
+                        let Some(inside) =
+                            part.contains_with_vertical(point, &crossings[x + nx * y])
+                        else {
+                            continue;
+                        };
                         let (material, gouge) = match self.material(point, indices) {
                             Material::Air => continue,
                             Material::Stock => (true, false),

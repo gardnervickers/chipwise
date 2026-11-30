@@ -219,6 +219,60 @@ fn posted_three_axis_facing_still_verifies_without_stock_problems() {
 }
 
 #[test]
+fn g95_times_known_spindle_and_marks_semantic_stock_contact() {
+    let directory = TemporaryDirectory::new();
+    let program = directory.0.join("g95.ngc");
+    fs::write(
+        &program,
+        "(OP 1: Thread lead)\nG21 G90 G95\nM3 S600\nG1 Z3 F0.2 (Plunge)\n\
+         G1 X5 (SEMANTIC=Link)\nG0 Z5\nM5\nG1 X4\nM2\n",
+    )
+    .unwrap();
+    let tool = |number| {
+        serde_json::json!({
+            "id":format!("T{number}"),"number":number,"kind":"flat","diameter":1,
+            "cornerRadius":0,"fluteLength":6,"stickout":6,"shankDiameter":1,"holder":[],
+        })
+    };
+    let stock = serde_json::json!({
+        "min":[0,0,0],"max":[6,4,4],"initial":[1,2,5,0],"initialTool":42,
+        "tools":[tool(42),tool(7)],
+    });
+    let report = simulate_with_profile(
+        &program,
+        Path::new(&stock.to_string()),
+        None,
+        "generic-mill",
+    );
+    let segments = &report["segments"];
+    let links = segments["line"].as_array().unwrap();
+    let duration = |line| {
+        let i = links.iter().position(|n| n.as_u64() == Some(line)).unwrap();
+        assert_eq!(segments["tool"][i], 1, "{report}");
+        assert_eq!(segments["op"][i], 0, "{report}");
+        segments["t1"][i].as_f64().unwrap() - segments["t0"][i].as_f64().unwrap()
+    };
+    assert!((duration(5) - 2.).abs() < 1e-8, "{report}");
+    assert!(duration(8) > 0.);
+    assert_eq!(report["ops"][0]["tool"], "T42");
+    assert_eq!(report["tools"][0]["number"], 7);
+    assert_eq!(report["tools"][1]["number"], 42);
+    let problems = report["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{report}");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p["line"] == 5 && p["kind"] == "rapid_into_stock")
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p["line"] == 8 && p["code"] == "feed_per_rev_missing_spindle")
+    );
+    assert!(problems.iter().all(|p| p.get("source").is_none()));
+}
+
+#[test]
 fn tcp_head_and_table_preserve_programmed_side_cuts() {
     for (profile, joints, kind) in [
         ("head-b", &["x", "y", "z", "b"][..], "xyzb"),

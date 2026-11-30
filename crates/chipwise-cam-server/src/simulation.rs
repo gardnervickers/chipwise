@@ -19,8 +19,7 @@ use chipwise_kinematics::{IDENTITY, Kinematics, for_machine};
 use chipwise_post::PostedProgram;
 use chipwise_sim::{
     motion::{
-        JointMove, MotionProgram, OperationLines, from_interpreted_with_tools_until,
-        interpret_with_kinematics,
+        MotionProgram, OperationLines, from_interpreted_with_tools_until, interpret_with_kinematics,
     },
     playback,
     stock::{
@@ -127,7 +126,7 @@ pub(crate) struct SetupSimulation {
     pub(crate) issues: Vec<Value>,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
-    tools: BTreeMap<u32, Tool>,
+    tools: Vec<Tool>,
     ops: Vec<Operation>,
     volume: Mutex<VecDeque<(usize, Bytes)>>,
 }
@@ -188,7 +187,7 @@ impl SetupSimulation {
             .programs
             .iter()
             .find(|entry| entry.setup == setup_id);
-        let (motion, physical_lines, mut issues, tools) = if let Some(program) = program {
+        let (mut motion, physical_lines, mut issues, tools) = if let Some(program) = program {
             let tool_change_seconds = model
                 .tool_changer
                 .as_ref()
@@ -211,6 +210,7 @@ impl SetupSimulation {
                 BTreeMap::new(),
             )
         };
+        let tools = playback::bind_tools(&mut motion, tools)?;
         let ops = operations(program, &motion, draft, planned);
         let transferred = transfer.is_some();
         let stock = simulate_with_transfer_until(
@@ -234,12 +234,16 @@ impl SetupSimulation {
                 continue;
             }
             let line = finding.line;
-            issues.push(json!({
+            let mut issue = json!({
                 "kind":"limit", "severity":finding.severity, "message":finding.message,
                 "code":finding.code, "line":line, "t":finding.t,
                 "xyz":finding.location, "op":operation_id(&ops, finding.op),
                 "moveIndex":line.and_then(|line| motion_index(&physical_lines, line)),
-            }));
+            });
+            if let Some(source) = finding.source {
+                issue["source"] = json!(source);
+            }
+            issues.push(issue);
         }
         for collision in &stock.collisions {
             let component = collision.component;
@@ -256,13 +260,17 @@ impl SetupSimulation {
                 Component::Shank => "Shank contacts remaining stock",
                 Component::Holder => "Holder contacts remaining stock",
             };
-            issues.push(json!({
+            let mut issue = json!({
                 "kind":kind, "severity":"error", "message":message,
                 "line":collision.line, "t":collision.t,
                 "xyz":collision.location, "op":operation_id(&ops, collision.op),
                 "moveIndex":motion_index(&physical_lines, collision.line),
                 "contact_body":"stock", "tool_part":component, "volumeMm3":collision.volume_mm3,
-            }));
+            });
+            if let Some(source) = collision.source {
+                issue["source"] = json!(source);
+            }
+            issues.push(issue);
         }
         for region in &stock.regions {
             if region.kind != RegionKind::Gouge {
@@ -271,7 +279,7 @@ impl SetupSimulation {
             let size: [f64; 3] = std::array::from_fn(|i| region.max[i] - region.min[i]);
             let unresolved = region.max_mm - tolerance <= mesh_deflection;
             let line = (region.line != 0).then_some(region.line);
-            issues.push(json!({
+            let mut issue = json!({
                 "kind":"gouge",
                 "severity":if unresolved { "warning" } else { "error" },
                 "message":if unresolved { "Apparent gouge is within the STEP mesh deflection" }
@@ -284,7 +292,11 @@ impl SetupSimulation {
                 "xyz":region.location, "depth":region.max_mm, "volumeMm3":region.volume_mm3,
                 "bounds":{"min":region.min,"max":region.max},
                 "regionSize":size, "regionFingerprint":region.fingerprint,
-            }));
+            });
+            if let Some(source) = region.source {
+                issue["source"] = json!(source);
+            }
+            issues.push(issue);
         }
         if !transferred
             && planned.plan["setups"]
@@ -325,8 +337,8 @@ impl SetupSimulation {
         json!({
             "rev":rev,"setup":setup,"source":"posted","joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
             "kinematics":playback::kinematics(self.machine.as_ref()),
-            "tools":self.tools.values().collect::<Vec<_>>(), "ops":self.ops,
-            "segments":playback::segments(&self.motion.moves, &joints, &self.tools), "total":self.motion.total, "timing":self.motion.timing,
+            "tools":self.tools, "ops":self.ops,
+            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "timing":self.motion.timing,
             "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":spec.remaining_mm3, "leftoverMaxMm":spec.leftover_max_mm,
@@ -463,7 +475,7 @@ fn read_post(
         )
     };
     let issue_at = |line: Option<usize>| {
-        let movement = line.and_then(|line| motion_at(&motion.moves, line));
+        let movement = line.and_then(|line| motion.move_at_line(line));
         (
             movement.map_or(motion.total, |movement| movement.t0),
             line.and_then(op),
@@ -528,12 +540,6 @@ fn motion_index(lines: &[(usize, usize, u64)], line: usize) -> Option<u64> {
     (*first <= line).then_some(*i)
 }
 
-fn motion_at(moves: &[JointMove], line: usize) -> Option<&JointMove> {
-    moves
-        .get(moves.partition_point(|movement| movement.line < line))
-        .or_else(|| moves.last())
-}
-
 fn operations(
     program: Option<&SetupProgram>,
     motion: &MotionProgram,
@@ -541,7 +547,7 @@ fn operations(
     planned: &Planned,
 ) -> Vec<Operation> {
     let labels = DiagnosticLabels::new(Some(draft), Some(planned));
-    let mut spans = HashMap::<usize, (f64, f64, Option<u32>)>::new();
+    let mut spans = HashMap::<usize, (f64, f64, Option<usize>)>::new();
     for movement in &motion.moves {
         if let Some(op) = movement.op {
             spans
@@ -568,7 +574,7 @@ fn operations(
                 color_index,
                 t0,
                 t1,
-                tool: tool.map(|number| format!("T{number}")),
+                tool: tool.map(|index| format!("T{}", motion.tools[index])),
             }
         })
         .collect()

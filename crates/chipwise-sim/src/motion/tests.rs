@@ -43,7 +43,8 @@ fn timings_are_contiguous_with_explicit_dwell_and_tool_change_gaps() {
     near(inverse.t1 - inverse.t0, 6.0);
     near(inverse.time_at(0.5), inverse.t0 + 3.0);
     assert!(inverse.time_at(0.02) > inverse.t0 + 0.12);
-    assert_eq!(feed.tool, Some(2));
+    assert_eq!(result.tools, [2]);
+    assert_eq!(feed.tool, Some(0));
     assert_eq!(inverse.feed, Some(Feed::InverseTime(10.0)));
 }
 
@@ -353,4 +354,218 @@ fn head_pivot_uses_gauge_in_joint_mode_and_tcp_compensates_translation() {
     let physical = tcp.physical_joints(machine.as_ref(), 1.);
     near(physical[1], -20.);
     near(physical[2], -20.);
+}
+
+#[test]
+fn per_revolution_timing_uses_active_speed_and_indexes_tools() {
+    let result = decode(
+        "G21 G90 G95\nT7 M6\nS1000 M3\nG1 X10 F0.2\nT3 M6\nS500 M4\nG1 X20\nM5\nG1 X30\nM2",
+        &MachineConfig::default(),
+        &Xyz::default(),
+        &[],
+        None,
+    );
+    let [first, second, fallback] = result.moves.as_slice() else {
+        panic!("unexpected moves")
+    };
+    assert_eq!(result.tools, [3, 7]);
+    assert_eq!(first.tool, Some(1));
+    assert_eq!(second.tool, Some(0));
+    assert_eq!(fallback.tool, Some(0));
+    assert!(
+        result
+            .moves
+            .iter()
+            .all(|motion| motion.feed == Some(Feed::PerRev(0.2)))
+    );
+    assert!(result.moves.iter().all(|motion| motion.source.is_none()));
+    assert_eq!(first.spindle_rpm, Some(1000.0));
+    assert_eq!(second.spindle_rpm, Some(500.0));
+    assert_eq!(fallback.spindle_rpm, None);
+    near(first.t1 - first.t0, 3.0);
+    near(second.t1 - second.t0, 6.0);
+    near(fallback.t1 - fallback.t0, 0.2);
+    assert_eq!(result.findings.len(), 1, "{:?}", result.findings);
+    assert_eq!(result.findings[0].code, PER_REV_SPINDLE_UNKNOWN);
+    assert_eq!(result.findings[0].line, Some(9));
+}
+
+#[test]
+fn tool_axis_uses_rotary_work_offsets_when_resolving_winding() {
+    let mut profile = chipwise_tools::bundled_machines()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "pm728vt")
+        .unwrap();
+    let mut axis = profile.rotary_axes()[0].clone();
+    axis.min = 350.0;
+    axis.max = 465.0;
+    profile.rotary = Some(axis);
+    profile.rotaries.clear();
+    let machine = for_machine(&profile, IDENTITY).unwrap();
+    let config = MachineConfig {
+        tcp: Some(TcpCodes::default()),
+        rotary_a: Some(ReadbackRotary {
+            initial_deg: 390.0,
+            work_offsets: BTreeMap::from([("G54".into(), 350.0)]),
+            ..ReadbackRotary::default()
+        }),
+        ..MachineConfig::default()
+    };
+    let result = decode(
+        "G21 G90 G94\nG43.5\nG1 X10 I0 J2 K0 F60\nM2",
+        &config,
+        machine.as_ref(),
+        &[],
+        None,
+    );
+    assert!(result.findings.is_empty(), "{:?}", result.findings);
+    let motion = result.moves[0];
+    near(motion.from[3], 40.0);
+    near(motion.to[3], 90.0);
+    near(motion.pose(machine.as_ref(), 1.0).axis[1], 1.0);
+    near(result.winding_turns, 440.0 / 360.0);
+}
+
+#[test]
+fn tool_axis_chooses_a_branch_inside_carriage_travel() {
+    let mut profile = chipwise_tools::bundled_machines()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "pm728vt")
+        .unwrap();
+    let a = profile.rotary_axes()[0].clone();
+    let mut c = a.clone();
+    c.name = "C".into();
+    c.parallel_to = Some(LinearAxis::Z);
+    profile.rotary = None;
+    profile.axes = ["X", "Y", "Z", "A", "C"].map(String::from).to_vec();
+    profile.rotaries = vec![c, a];
+    profile.linear_motion = Some(LinearMotion {
+        x: AxisMotion {
+            max: Some(4.0),
+            ..AxisMotion::default()
+        },
+        ..LinearMotion::default()
+    });
+    let machine = for_machine(&profile, IDENTITY).unwrap();
+    let config = MachineConfig {
+        tcp: Some(TcpCodes::default()),
+        work_offsets: BTreeMap::from([("G54".into(), [2.0, 0.0, 0.0])]),
+        rotary_a: Some(ReadbackRotary::default()),
+        rotary_c: Some(ReadbackRotary::default()),
+        ..MachineConfig::default()
+    };
+    let result = decode(
+        "G21 G90 G94\nG43.5\nG1 X5 I0 J0.5 K0.8660254037844386 F60\nM2",
+        &config,
+        machine.as_ref(),
+        &[],
+        None,
+    );
+    assert!(
+        result
+            .findings
+            .iter()
+            .all(|finding| finding.severity != Severity::Error),
+        "{:?}",
+        result.findings
+    );
+    let motion = result.moves[0];
+    // A+30 C0 would require machine X+7. This branch ends at machine X-3.
+    near(motion.to[3], -30.0);
+    near(motion.to[5].abs(), 180.0);
+    near(motion.physical_joints(machine.as_ref(), 1.0)[0] + 2.0, -3.0);
+}
+
+#[test]
+fn motion_findings_keep_known_physical_and_canonical_locations() {
+    let mut motion = JointMove::new(MoveKind::Linear, [0.0; 6], [1.0; 6], 0.0, 1.0);
+    motion.source = Some(MoveSource { span: 3, index: 8 });
+    motion.line = 13;
+    motion.semantic = Some(MoveSemantic::Link);
+    assert!(motion.is_non_cutting());
+    let finding = motion.finding(
+        &Xyz::default(),
+        0.5,
+        "test",
+        "message".into(),
+        Severity::Error,
+    );
+    assert_eq!(finding.line, Some(13));
+    assert_eq!(finding.source, motion.source);
+}
+
+#[test]
+fn operation_indices_follow_exact_post_ranges_or_comment_order() {
+    let source = "G21 G90 G94\r(OP 8: Approach)\r\nG0 X1\nG1 X2 F60 (MOVE: Link)\r(OP 3: Trim)\rG1 X3 (MOVE: Cut)\nM2";
+    let config = MachineConfig::default();
+    let machine = Xyz::default();
+    let table = comment_operations(source);
+    assert_eq!(
+        table
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["Approach", "Trim"]
+    );
+    let fallback = decode(source, &config, &machine, &[], None);
+    let moves = fallback
+        .moves
+        .iter()
+        .map(|m| (m.line, m.op, m.semantic))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        moves,
+        [
+            (3, Some(0), None),
+            (4, Some(0), Some(MoveSemantic::Link)),
+            (6, Some(1), Some(MoveSemantic::Cut))
+        ]
+    );
+    let ranges = [OperationLines {
+        first: 4,
+        last: 4,
+        op: 9,
+        planned_feed: None,
+    }];
+    let explicit = decode(source, &config, &machine, &ranges, None);
+    let indices = explicit.moves.iter().map(|m| m.op).collect::<Vec<_>>();
+    assert_eq!(indices, [None, Some(9), None]);
+}
+
+#[test]
+fn diagnostic_lines_follow_subroutine_execution_without_reordering_moves() {
+    let source = "O<step> sub\nG91 G95 G1 X1 F0.2\nO<step> endsub\nG90 G94 G0 X5\nO<step> call\nG90 G94 G0 X20\nO<step> call\nM2";
+    let result = decode(
+        source,
+        &MachineConfig::default(),
+        &Xyz::default(),
+        &[],
+        None,
+    );
+    assert_eq!(
+        result
+            .moves
+            .iter()
+            .map(|motion| motion.line)
+            .collect::<Vec<_>>(),
+        [4, 2, 6, 2]
+    );
+    let first_call = result.moves[1].t0;
+    near(result.time_at_line(2), first_call);
+    near(result.time_at_line(3), result.moves[0].t0);
+    near(result.time_at_line(5), result.moves[2].t0);
+    near(result.time_at_line(8), result.total);
+    let findings: Vec<_> = result
+        .findings
+        .iter()
+        .filter(|finding| finding.code == PER_REV_SPINDLE_UNKNOWN)
+        .collect();
+    assert!(!findings.is_empty(), "{:?}", result.findings);
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.line == Some(2) && finding.t == first_call)
+    );
 }

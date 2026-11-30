@@ -182,6 +182,7 @@ impl ProgramVerification {
                         turns,
                         feed_mm_min,
                         feed_deg_min: None,
+                        feed_per_rev: None,
                         inverse_time: None,
                         rpm: Some(posted_rpm),
                         tool,

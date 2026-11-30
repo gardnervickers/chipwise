@@ -162,6 +162,50 @@ pub trait Kinematics: Send + Sync {
     ) -> Result<InverseSolutions, Error> {
         self.inverse(pose, near)
     }
+    /// Invert a part-frame pose using rotary travel in machine coordinates.
+    /// `rotary_offsets` is the machine angle minus the work angle in ABC order.
+    /// Returned angles and the continuity reference are unwrapped work angles.
+    fn inverse_with_rotary_offsets(
+        &self,
+        pose: Pose,
+        near: Joints,
+        gauge_length: f64,
+        rotary_offsets: Point,
+    ) -> Result<InverseSolutions, Error> {
+        if rotary_offsets != [0.0; 3] {
+            return Err(Error::UnsupportedRotaryOffset);
+        }
+        self.inverse_with_gauge(pose, near, gauge_length)
+    }
+    /// Resolve an orientation with known machine-minus-work offsets. The
+    /// Cartesian offsets include active tool length, in carriage coordinates.
+    fn inverse_with_machine_offsets(
+        &self,
+        pose: Pose,
+        near: Joints,
+        gauge_length: f64,
+        offsets: Joints,
+    ) -> Result<InverseSolutions, Error> {
+        let [x, y, z, a, b, c] = offsets;
+        let solved = self.inverse_with_rotary_offsets(pose, near, gauge_length, [a, b, c])?;
+        let mut linear = XYZ.map(Joint::new);
+        for joint in self.joints().iter().filter(|joint| !joint.name.is_rotary()) {
+            linear[joint.name.index()] = *joint;
+        }
+        rebase_linear_limits(&mut linear, [x, y, z])?;
+        let feasible = move |&[x, y, z, ..]: &Joints| linear_contains(&linear, [x, y, z]);
+        let mut candidates = solved.candidates.filter(feasible);
+        let best = if feasible(&solved.best) {
+            solved.best
+        } else {
+            candidates.next().ok_or(Error::UnreachablePosition)?
+        };
+        Ok(InverseSolutions {
+            best,
+            continuous: solved.continuous,
+            candidates: Box::new(candidates),
+        })
+    }
     /// Check whether a physical rotary has negligible authority over tool orientation.
     fn rotary_singular(&self, joints: Joints) -> bool {
         chain::rotary_singular(self.rotary(), joints)
@@ -210,6 +254,7 @@ pub enum Error {
     InvalidLayout(String),
     UnsupportedRotary(String),
     UnsupportedRotaryInverse,
+    UnsupportedRotaryOffset,
     InvalidPose,
     UnreachableOrientation,
     UnreachablePosition,
@@ -224,6 +269,7 @@ impl fmt::Display for Error {
             Self::InvalidLayout(message) => f.write_str(message),
             Self::UnsupportedRotary(name) => write!(f, "Unsupported rotary joint {name}."),
             Self::UnsupportedRotaryInverse => f.write_str("Pose-only inverse supports up to two rotary joints. Use the TCP inverse with explicit angles for this chain."),
+            Self::UnsupportedRotaryOffset => f.write_str("This inverse does not support rotary work offsets."),
             Self::InvalidPose => f.write_str("The tool pose must have a finite tip and axis."),
             Self::UnreachableOrientation => f.write_str("The tool orientation is unreachable."),
             Self::UnreachablePosition => f.write_str("The tool position is outside joint travel."),
@@ -352,6 +398,22 @@ impl Kinematics for Xyz {
         let [x, y, z] = tip;
         InverseSolutions::discrete(vec![[x, y, z, 0.0, 0.0, 0.0]])
     }
+
+    fn inverse_with_machine_offsets(
+        &self,
+        pose: Pose,
+        near: Joints,
+        _: f64,
+        [x, y, z, a, b, c]: Joints,
+    ) -> Result<InverseSolutions, Error> {
+        if [a, b, c] != [0.0; 3] {
+            return Err(Error::UnsupportedRotaryOffset);
+        }
+        let mut machine = *self;
+        rebase_linear_limits(&mut machine.joints, [x, y, z])?;
+        machine.linear_limits_in_work_frame = true;
+        machine.inverse(pose, near)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -424,51 +486,9 @@ impl XyzA {
         let center = add(rotary.center, along);
         let cosine = sub(offset, along);
         let sine = scale(cross(rotary.axis, offset), rotary.sign);
-        let mut breaks = vec![0.0, TURN];
-        // Position on each joint is sinusoidal in A. The feasible set only
-        // changes where one of those sinusoids reaches a travel limit.
-        for (i, joint) in self.joints[..3].iter().enumerate() {
-            let radius = cosine[i].hypot(sine[i]);
-            if radius == 0.0 {
-                continue;
-            }
-            let shift = sine[i].atan2(cosine[i]);
-            for bound in joint.min.into_iter().chain(joint.max) {
-                let ratio = (bound - center[i]) / radius;
-                if ratio.abs() <= 1.0 {
-                    let angle = ratio.acos();
-                    for root in [shift - angle, shift + angle] {
-                        breaks.push(root.to_degrees().rem_euclid(TURN));
-                    }
-                }
-            }
-        }
-        breaks.sort_by(f64::total_cmp);
-        breaks.dedup_by(|left, right| (*left - *right).abs() < AXIS_EPS);
-        let mut ranges: Vec<AngleRange> = Vec::new();
-        for (i, &start) in breaks.iter().enumerate() {
-            let end = breaks.get(i + 1).copied().unwrap_or(start);
-            let middle = (start + end) * 0.5;
-            let feasible = |angle| linear_contains(&self.joints, self.point_at_angle(tip, angle));
-            let end = if feasible(middle) {
-                end
-            } else if feasible(start) {
-                start
-            } else {
-                continue;
-            };
-            if let Some(last) = ranges.last_mut().filter(|range| range.end == start) {
-                last.end = end;
-            } else {
-                ranges.push(AngleRange { start, end });
-            }
-        }
-        // Join an interval that spans the seam across consecutive turns.
-        if ranges.len() > 1 && ranges[0].start == 0.0 && ranges.last().unwrap().end == TURN {
-            let end = ranges.remove(0).end;
-            ranges.last_mut().unwrap().end = end + TURN;
-        }
-        ranges
+        linear_travel_intervals(&self.joints[..3], center, cosine, sine, |angle| {
+            self.point_at_angle(tip, angle)
+        })
     }
 }
 
@@ -515,6 +535,29 @@ impl Kinematics for XyzA {
     }
 
     fn inverse(&self, pose: Pose, near: Joints) -> Result<InverseSolutions, Error> {
+        self.inverse_with_rotary_offsets(pose, near, 0.0, [0.0; 3])
+    }
+
+    fn inverse_with_machine_offsets(
+        &self,
+        pose: Pose,
+        near: Joints,
+        gauge_length: f64,
+        [x, y, z, a, b, c]: Joints,
+    ) -> Result<InverseSolutions, Error> {
+        let mut machine = self.clone();
+        rebase_linear_limits(&mut machine.joints[..3], [x, y, z])?;
+        machine.linear_limits_in_work_frame = true;
+        machine.inverse_with_rotary_offsets(pose, near, gauge_length, [a, b, c])
+    }
+
+    fn inverse_with_rotary_offsets(
+        &self,
+        pose: Pose,
+        near: Joints,
+        _: f64,
+        rotary_offsets: Point,
+    ) -> Result<InverseSolutions, Error> {
         let (tip, axis) = work_pose(self.frame, pose)?;
         let rotary = &self.rotary;
         let parallel = dot(rotary.axis, SPINDLE_AXIS);
@@ -544,10 +587,7 @@ impl Kinematics for XyzA {
         if !near.is_finite() {
             return Err(Error::InvalidJoint(JointName::A));
         }
-        let travel = AngleRange {
-            start: rotary.min,
-            end: rotary.max,
-        };
+        let travel = AngleRange::work_travel(rotary, JointName::A, rotary_offsets)?;
         let unrestricted = matches!(ranges.as_slice(), [range] if range.end - range.start == TURN);
         let machine = self.clone();
         let joints_at = move |a| {
@@ -597,6 +637,17 @@ struct AngleRange {
 }
 
 impl AngleRange {
+    fn work_travel(rotary: &RotaryAxis, name: JointName, offsets: Point) -> Result<Self, Error> {
+        let offset = offsets[name.index() - 3];
+        let start = rotary.min - offset;
+        let end = rotary.max - offset;
+        if start.is_finite() && end.is_finite() {
+            Ok(Self { start, end })
+        } else {
+            Err(Error::InvalidJoint(name))
+        }
+    }
+
     fn representative(self, turn: f64, near: f64, travel: Self) -> f64 {
         let shift = turn * TURN;
         near.max(self.start + shift)
@@ -645,11 +696,79 @@ fn compare_continuity(near: f64, a: f64, b: f64) -> std::cmp::Ordering {
     }
 }
 
+/// Intersect periodic XYZ joint travel along one free rotary axis.
+/// The position is `center + cosine*cos(angle) + sine*sin(angle)`.
+fn linear_travel_intervals(
+    linear: &[Joint],
+    center: Point,
+    cosine: Point,
+    sine: Point,
+    position_at: impl Fn(f64) -> Point,
+) -> Vec<AngleRange> {
+    let mut breaks = vec![0.0, TURN];
+    // Position on each joint is sinusoidal in the angle. The feasible set only
+    // changes where one of those sinusoids reaches a travel limit.
+    for (i, joint) in linear.iter().enumerate() {
+        let radius = cosine[i].hypot(sine[i]);
+        if radius == 0.0 {
+            continue;
+        }
+        let shift = sine[i].atan2(cosine[i]);
+        for bound in joint.min.into_iter().chain(joint.max) {
+            let ratio = (bound - center[i]) / radius;
+            if ratio.abs() <= 1.0 {
+                let angle = ratio.acos();
+                for root in [shift - angle, shift + angle] {
+                    breaks.push(root.to_degrees().rem_euclid(TURN));
+                }
+            }
+        }
+    }
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup_by(|left, right| (*left - *right).abs() < AXIS_EPS);
+    let mut ranges: Vec<AngleRange> = Vec::new();
+    for (i, &start) in breaks.iter().enumerate() {
+        let end = breaks.get(i + 1).copied().unwrap_or(start);
+        let middle = (start + end) * 0.5;
+        let feasible = |angle| linear_contains(linear, position_at(angle));
+        let end = if feasible(middle) {
+            end
+        } else if feasible(start) {
+            start
+        } else {
+            continue;
+        };
+        if let Some(last) = ranges.last_mut().filter(|range| range.end == start) {
+            last.end = end;
+        } else {
+            ranges.push(AngleRange { start, end });
+        }
+    }
+    // Join an interval that spans the seam across consecutive turns.
+    if ranges.len() > 1 && ranges[0].start == 0.0 && ranges.last().unwrap().end == TURN {
+        let end = ranges.remove(0).end;
+        ranges.last_mut().unwrap().end = end + TURN;
+    }
+    ranges
+}
+
 fn validate_linear(joints: &[Joint; 3]) -> Result<(), Error> {
     for (joint, name) in joints.iter().zip(XYZ) {
         if joint.name != name || joint.wrapped {
             return Err(Error::InvalidJoint(name));
         }
+        joint.validate()?;
+    }
+    Ok(())
+}
+
+fn rebase_linear_limits(joints: &mut [Joint], offsets: Point) -> Result<(), Error> {
+    for (joint, offset) in joints.iter_mut().zip(offsets) {
+        if !offset.is_finite() {
+            return Err(Error::InvalidJoint(joint.name));
+        }
+        joint.min = joint.min.map(|bound| bound - offset);
+        joint.max = joint.max.map(|bound| bound - offset);
         joint.validate()?;
     }
     Ok(())
@@ -668,7 +787,9 @@ fn finite_point(point: Point) -> bool {
 
 fn work_pose(frame: Frame, pose: Pose) -> Result<(Point, Point), Error> {
     let tip = frame.work_point(pose.tip);
-    let axis = normalize(frame.work_vector(pose.axis)).ok_or(Error::InvalidPose)?;
+    let axis = normalize(pose.axis)
+        .and_then(|axis| normalize(frame.work_vector(axis)))
+        .ok_or(Error::InvalidPose)?;
     if !finite_point(tip) {
         return Err(Error::InvalidPose);
     }
