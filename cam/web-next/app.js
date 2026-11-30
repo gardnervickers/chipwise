@@ -750,7 +750,7 @@ function syncSimulation() {
   if (s.simFallback && viewport.renderer && !fallbackRequest && !s.simFallbackReady && !s.simFallbackError) {
     void loadFinalStock(key,rev,setup);
   }
-  const resolution = s.simResolutionLimit || (s.playing && s.colour !== 'Deviation' ? 192 : 384);
+  const resolution = s.simResolutionLimit || (s.playing ? 192 : 384);
   if (!s.simFallback && s.timeline && !viewport.useVolume(resolution) && !viewport.volumeResolution) {
     viewport.useVolume(resolution === 192 ? 384 : 192);
   }

@@ -1,0 +1,248 @@
+use chipwise_geom::Point3;
+use chipwise_toolpath::Clearance;
+use serde::{Deserialize, Serialize};
+
+/// Scheduling preference subject to depth overlap and same-pass precedence.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderingMode {
+    /// Preserve input order wherever precedence permits.
+    #[default]
+    AsGiven,
+    /// Choose nearby ready pieces and improve their order with bounded local search.
+    ShortestLink,
+    /// Finish each chart level before descending to the next.
+    ByDepth,
+    /// Finish each connected chart region through all depths.
+    ByRegion,
+    /// Prefer pieces nearest the centroid of their region.
+    InsideOut,
+    /// Prefer pieces farthest from the centroid of their region.
+    OutsideIn,
+}
+
+/// Shape of a fed stay-down connector.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiftProfile {
+    /// Axial lift followed by a straight transfer and axial descent.
+    #[default]
+    LiftLineDrop,
+    /// A circular arch over the straight connector in the local travel plane.
+    Arc,
+}
+
+/// Clearance geometry selection.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClearanceChoice {
+    /// Infer a plane, cylinder or sphere from the chart, axes and enclosure.
+    #[default]
+    Auto,
+    /// Use the given part-frame geometry as the minimum clearance surface.
+    Explicit(Clearance),
+}
+
+/// Side of a horizontal lead in the directed tool frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeadSide {
+    /// Try the contact-normal side first when known, then the other side.
+    #[default]
+    Auto,
+    /// Left seen from the spindle looking down the axis.
+    Left,
+    /// Right seen from the spindle looking down the axis.
+    Right,
+}
+
+/// A lead candidate. All sizes are in mm and all angles in radians.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum LeadStyle {
+    /// Tangent quarter-circle with the specified radius.
+    TangentArc {
+        /// Nominal radius.
+        radius: f64,
+        /// Use the tangent/axis plane with the lead endpoint above the cut.
+        vertical: bool,
+    },
+    /// Tip line continuing the cut tangent.
+    TangentLine {
+        /// Nominal length.
+        length: f64,
+    },
+    /// Tip line perpendicular to tangent and tool axis.
+    PerpendicularLine {
+        /// Nominal length.
+        length: f64,
+    },
+    /// Line in the tangent/axis plane.
+    Ramp {
+        /// Horizontal run.
+        length: f64,
+        /// Positive incline from the local tangent plane.
+        angle: f64,
+    },
+    /// One tangential revolution rising away from the cut.
+    Helix {
+        /// Helix radius.
+        radius: f64,
+        /// Positive axial pitch per turn.
+        pitch: f64,
+    },
+    /// Use the cut endpoint directly.
+    None,
+}
+
+/// A material-entry candidate, attempted in the supplied sequence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum EntryStyle {
+    /// Helix from the access height to the start pose.
+    Helix {
+        /// Helix radius divided by tool diameter.
+        radius_fraction: f64,
+        /// Maximum descent angle.
+        ramp_angle: f64,
+    },
+    /// Ramp over the initial straight run of the resolved piece.
+    RampAlongPass {
+        /// Maximum descent angle.
+        ramp_angle: f64,
+    },
+    /// Ramp back and forth over the first segment.
+    RampZigzag {
+        /// Maximum descent angle.
+        ramp_angle: f64,
+    },
+    /// Extend backward along the pass into air before cutting the approach.
+    FromOutsideStock {
+        /// Maximum backward extension.
+        max_distance: f64,
+    },
+    /// Approach through one of the supplied opening centers at depth.
+    Predrilled {
+        /// Part-frame points at the finished depth of each opening.
+        points: Vec<Point3>,
+    },
+    /// Axially enter material with a plunge-capable cutter.
+    Plunge,
+}
+
+/// Shared linking parameters. Missing fields take the defaults documented here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LinkOptions {
+    /// Piece scheduling preference. Default is AsGiven.
+    pub ordering: OrderingMode,
+    /// Permit reversal of eligible passes. Default is false.
+    pub allow_reverse: bool,
+    /// Lead-in styles, in priority order. Default is no lateral lead.
+    pub lead_in: Vec<LeadStyle>,
+    /// Lead-out styles, in priority order. Default is no lateral lead.
+    pub lead_out: Vec<LeadStyle>,
+    /// Preferred side for horizontal lead motion. Default is automatic.
+    pub lead_side: LeadSide,
+    /// Solid-stock entries. Default is a 0.6-diameter helix at 3°, then
+    /// a straight ramp, a zigzag ramp, an outside entry up to 20 mm and a
+    /// plunge if the tool is a drill.
+    pub entry: Vec<EntryStyle>,
+    /// Maximum stay-down transfer distance in mm. Default is 15.
+    pub max_stay_down_distance: f64,
+    /// Height of the local lift in mm. Default is 1.
+    pub min_lift_height: f64,
+    /// Stay-down tip profile. Default is lift/line/drop.
+    pub lift_profile: LiftProfile,
+    /// Maximum direct fed link length in mm. Default is 2.
+    pub direct_link_max_length: f64,
+    /// Clearance surface selection. Default is automatic.
+    pub clearance: ClearanceChoice,
+    /// Minimum gap from the support envelope in mm. Default is 2.
+    pub safe_distance: f64,
+    /// Additional separation when withdrawing to the clearance surface. Default is 3 mm.
+    pub retract_distance: f64,
+    /// Axis angle above which a connector requires a reposition. Default is 10°.
+    pub reposition_axis_change: f64,
+    /// Clearance to uncut stock in mm. The default of 0.4 is twice the roughing planner pitch.
+    pub stock_margin: f64,
+    /// Permit rapids within the original stock bound when the stock is proved clear. Default is false.
+    pub allow_rapids_inside_stock_bound: bool,
+}
+
+impl Default for LinkOptions {
+    fn default() -> Self {
+        let ramp_angle = 3.0_f64.to_radians();
+        Self {
+            ordering: OrderingMode::AsGiven,
+            allow_reverse: false,
+            lead_in: vec![LeadStyle::None],
+            lead_out: vec![LeadStyle::None],
+            lead_side: LeadSide::Auto,
+            entry: vec![
+                EntryStyle::Helix {
+                    radius_fraction: 0.6,
+                    ramp_angle,
+                },
+                EntryStyle::RampAlongPass { ramp_angle },
+                EntryStyle::RampZigzag { ramp_angle },
+                EntryStyle::FromOutsideStock { max_distance: 20.0 },
+                EntryStyle::Plunge,
+            ],
+            max_stay_down_distance: 15.0,
+            min_lift_height: 1.0,
+            lift_profile: LiftProfile::LiftLineDrop,
+            direct_link_max_length: 2.0,
+            clearance: ClearanceChoice::Auto,
+            safe_distance: 2.0,
+            retract_distance: 3.0,
+            reposition_axis_change: 10.0_f64.to_radians(),
+            stock_margin: 0.4,
+            allow_rapids_inside_stock_bound: false,
+        }
+    }
+}
+
+impl LinkOptions {
+    pub(super) fn valid(&self) -> bool {
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
+        let angle = |v: f64| positive(v) && v < std::f64::consts::FRAC_PI_2;
+        [
+            self.max_stay_down_distance,
+            self.direct_link_max_length,
+            self.safe_distance,
+            self.retract_distance,
+            self.stock_margin,
+        ]
+        .into_iter()
+        .all(nonnegative)
+            && positive(self.min_lift_height)
+            && nonnegative(self.reposition_axis_change)
+            && self.reposition_axis_change < std::f64::consts::PI
+            && self
+                .lead_in
+                .iter()
+                .chain(&self.lead_out)
+                .all(|style| match *style {
+                    LeadStyle::TangentArc { radius, .. } => positive(radius),
+                    LeadStyle::TangentLine { length } | LeadStyle::PerpendicularLine { length } => {
+                        positive(length)
+                    }
+                    LeadStyle::Ramp { length, angle: a } => positive(length) && angle(a),
+                    LeadStyle::Helix { radius, pitch } => positive(radius) && positive(pitch),
+                    LeadStyle::None => true,
+                })
+            && self.entry.iter().all(|style| match style {
+                EntryStyle::Helix {
+                    radius_fraction,
+                    ramp_angle,
+                } => positive(*radius_fraction) && angle(*ramp_angle),
+                EntryStyle::RampAlongPass { ramp_angle }
+                | EntryStyle::RampZigzag { ramp_angle } => angle(*ramp_angle),
+                EntryStyle::FromOutsideStock { max_distance } => positive(*max_distance),
+                EntryStyle::Predrilled { points } => points.iter().all(|p| p.is_finite()),
+                EntryStyle::Plunge => true,
+            })
+    }
+}

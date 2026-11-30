@@ -1,7 +1,11 @@
 use super::*;
-use chipwise_camcore::axis::{AxisCtx, AxisFreedom, AxisPolicy, AxisRequest, PassPoint};
+use chipwise_camcore::{
+    axis::{AxisCtx, AxisFreedom, AxisPolicy, AxisRequest, PassPoint},
+    link::ClearanceChoice,
+};
 use chipwise_contact::{LinearMove, PoseCurve};
 use chipwise_geom::Polyline3;
+use chipwise_toolpath::Clearance;
 
 const RADIUS: f64 = 10.0;
 const DEPTH: f64 = -0.08;
@@ -33,7 +37,7 @@ impl HelixPlan {
     }
 }
 
-fn plan_lean_helix(frame: Rigid<Part, Part>) -> HelixPlan {
+fn plan_lean_helix(frame: Rigid<Part, Part>, standard: bool) -> HelixPlan {
     let apply_point = |p| frame.apply_point(PointIn::new(p)).into_inner();
     let apply_unit = |axis| frame.apply_unit(UnitIn::new(axis)).into_inner();
     let chart = CylinderChart::with_seam(
@@ -80,8 +84,25 @@ fn plan_lean_helix(frame: Rigid<Part, Part>) -> HelixPlan {
     let resolved = thread_pool
         .install(|| pipeline::resolve(&job, &env))
         .unwrap();
+    let stock = cylinder_stock(RADIUS, frame);
+    let production = StandardLinker::new(
+        LinkOptions {
+            clearance: ClearanceChoice::Explicit(Clearance::Cylinder {
+                point: apply_point(Point3::ZERO),
+                axis: apply_unit(Unit3::X),
+                radius: RADIUS + job.clearance_margin,
+            }),
+            ..LinkOptions::default()
+        },
+        Some(&stock),
+    );
+    let linker: &dyn Linker = if standard {
+        &production
+    } else {
+        &DirectRetractLinker
+    };
     let path = thread_pool
-        .install(|| pipeline::plan(&job, &mut env, &DirectRetractLinker))
+        .install(|| pipeline::plan(&job, &mut env, linker))
         .unwrap();
     assert_eq!(path.tolerance, resolved.tolerance);
     assert_eq!(resolved.passes.len(), 1, "the seam split the guide");
@@ -158,7 +179,9 @@ fn plan_lean_helix(frame: Rigid<Part, Part>) -> HelixPlan {
 
 #[test]
 fn lean_policy_tracks_the_analytic_helix_across_the_seam() {
-    plan_lean_helix(Rigid::<Part, Part>::identity());
+    for standard in [false, true] {
+        plan_lean_helix(Rigid::<Part, Part>::identity(), standard);
+    }
 }
 
 #[test]
@@ -168,8 +191,14 @@ fn lean_helix_commutes_with_a_rigid_tilt_and_shift() {
         DQuat::from_axis_angle(tilt, FRAC_PI_6),
         Vec3::new(3.25, -2.375, 4.875),
     );
-    let baseline = plan_lean_helix(Rigid::<Part, Part>::identity());
-    let rotated = plan_lean_helix(frame);
+    for standard in [false, true] {
+        check_helix_transform(frame, standard);
+    }
+}
+
+fn check_helix_transform(frame: Rigid<Part, Part>, standard: bool) {
+    let baseline = plan_lean_helix(Rigid::<Part, Part>::identity(), standard);
+    let rotated = plan_lean_helix(frame, standard);
     let budget = |stage| baseline.path.tolerance.used(stage) + rotated.path.tolerance.used(stage);
     let reach = ball().reach();
     let compare = |original: ToolPose, actual: ToolPose| {

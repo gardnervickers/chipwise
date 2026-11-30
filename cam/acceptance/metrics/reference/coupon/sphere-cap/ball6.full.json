@@ -1009,7 +1009,8 @@
       }
     },
     "collisions": [],
-    "regions": {
+    "regions": [],
+    "region_summary": {
       "count": 501,
       "gouge_count": 0,
       "max_mm": 0.407895,
@@ -2381,7 +2382,8 @@
           }
         },
         "collisions": [],
-        "regions": {
+        "regions": [],
+        "region_summary": {
           "count": 3055,
           "gouge_count": 0,
           "max_mm": 0.423204,

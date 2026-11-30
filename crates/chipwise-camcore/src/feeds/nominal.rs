@@ -279,7 +279,6 @@ pub struct OperationFeeds {
     /// Warnings and calculator notes, in evaluation order.
     pub warnings: Vec<String>,
     pub(crate) model: Option<CutModel>,
-    pub(crate) tool_radius_mm: f64,
     entry_feed_mm_min: f64,
     pitch_mm: Option<f64>,
 }
@@ -956,7 +955,6 @@ fn summarize(recommendation: Recommendation, stepover: f64, conversion: f64) -> 
         limiting_constraints: result.limiting_constraints.clone(),
         explanations,
         warnings: notes,
-        tool_radius_mm: request.profiles.tool.diameter_mm / 2.0,
         entry_feed_mm_min: result.plunge_mm_min,
         pitch_mm: None,
         model: Some(CutModel {

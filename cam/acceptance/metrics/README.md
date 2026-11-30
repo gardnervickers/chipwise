@@ -53,7 +53,9 @@ new values, deltas, allowed bands, verdicts and structural changes.
 `diff.json` contains the same evidence in machine-readable form.
 
 The tracked reports are camcheck's baseline JSON with each `regions` list
-reduced to its count, gouge count, largest depth and total volume. The
+emptied and its count, gouge count, largest depth and total volume kept in a
+sibling `region_summary`. The files still decode as camcheck reports, which
+the Lab reads for its "change since baseline" column. The
 unreduced report sits beside each tracked one in the run directory as
 `<case>.<tier>.json.raw` for diagnosis. The tracked reports use camcheck's
 1e-6 quantization. The oracle evaluates gates

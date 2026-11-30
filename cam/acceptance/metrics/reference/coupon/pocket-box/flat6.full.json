@@ -270,7 +270,8 @@
     },
     "cusp_height_mm": {},
     "collisions": [],
-    "regions": {
+    "regions": [],
+    "region_summary": {
       "count": 12,
       "gouge_count": 4,
       "max_mm": 0.004316,
@@ -1080,7 +1081,8 @@
         },
         "cusp_height_mm": {},
         "collisions": [],
-        "regions": {
+        "regions": [],
+        "region_summary": {
           "count": 12,
           "gouge_count": 4,
           "max_mm": 0.004316,

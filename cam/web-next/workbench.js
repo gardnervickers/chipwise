@@ -19,7 +19,7 @@ export class Workbench extends EventTarget {
       playhead:{index:-1,fraction:0,time:0},
       speed:1, playing:false, problem:null, selectionMode:'Faces', selected:{}, pickPoint:null,
       layers:initialLayers().setup, layersByStep:initialLayers(),
-      simulation:{ stock:true, tool:true, trail:false, view:'machine' }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Operation',
+      simulation:{ stock:true, tool:true, trail:false, view:'machine' }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Deviation',
       postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{...defaultPostOptions} },
       postFiles:[], postBusy:false, fileIndex:0, ackChecks:new Set(), codeQuery:'',
       materialSearch:'', toolSearch:'', log:[], setupSections:new Set(),

@@ -120,10 +120,20 @@ def summarize_regions(regions):
 
 
 def tracked(value):
-    """Project a camcheck baseline report onto the fields the baseline tracks."""
+    """Project a camcheck baseline report onto the fields the baseline tracks.
+
+    `regions` stays as an empty list so the file still decodes as a camcheck
+    `CaseReport` for the Lab. Its totals move to `region_summary`.
+    """
     if isinstance(value, dict):
-        return {key: summarize_regions(item) if key == "regions" and isinstance(item, list)
-                else tracked(item) for key, item in value.items()}
+        result = {}
+        for key, item in value.items():
+            if key == "regions" and isinstance(item, list):
+                result["regions"] = []
+                result["region_summary"] = summarize_regions(item)
+            else:
+                result[key] = tracked(item)
+        return result
     if isinstance(value, list):
         return [tracked(item) for item in value]
     return value

@@ -44,8 +44,14 @@
 }
 .finding-map { right:16px; text-align:center; }
 #scene .finding-map canvas { width:140px; height:76px; }
-.deviation-legend { left:16px; list-style:none; }
-.deviation-legend li + li { margin-top:3px; }
+.deviation-legend { left:16px; pointer-events:auto; }
+.deviation-legend ul { display:flex; gap:12px; margin:0; padding:0; list-style:none; }
+.deviation-legend li { display:flex; align-items:center; gap:5px; }
+.deviation-legend .f { display:flex; align-items:center; gap:6px; margin-top:7px; }
+.deviation-legend .f label { font-size:11px; color:inherit; }
+.deviation-legend .f .ctl { display:flex; align-items:center; gap:4px; }
+.deviation-legend .f input { width:56px; height:22px; padding:0 5px; font-size:11px; color:inherit; background:#fff; border-color:#52625c40; }
+.deviation-legend .f .unit { color:inherit; }
 .jump-operations { display:grid; justify-items:start; }
 .jump-operations button { text-align:left; white-space:normal; border:0; padding-left:0; }
 .sim-reference {

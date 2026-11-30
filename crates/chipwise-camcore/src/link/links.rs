@@ -1,0 +1,542 @@
+use std::collections::VecDeque;
+
+use chipwise_contact::ToolPose;
+use chipwise_geom::Curve3;
+use chipwise_toolpath::{
+    Clearance, InterpRule, MoveKind, MoveTag, PoseSample, RepositionReason, Span,
+};
+
+use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason};
+
+use super::{
+    EntrySelection, EntryStyle, LiftProfile, LinkKind, PieceLinkReport, canonical,
+    check::{ANGULAR_EPS, CURVE_EPS, Checks, Motion, at, raised},
+    clearance::{chord_outside, exit, raise, transfer},
+    cut_spans,
+    entry::{self, Access, Lead},
+    motion_span,
+    order::PieceOrder,
+    tag,
+};
+
+const RECENT_CHORDS: usize = 128;
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) spans: Vec<Span>,
+    pub(super) reports: Vec<PieceLinkReport>,
+    end: Option<Endpoint>,
+    recent_cuts: VecDeque<(ToolPose, ToolPose)>,
+}
+
+#[derive(Clone, Copy)]
+struct Endpoint {
+    lead: Lead,
+    cut_here: bool,
+    pass: u32,
+    split: Option<SplitReason>,
+    guide_end: Option<f64>,
+}
+
+impl Endpoint {
+    fn pose(self) -> ToolPose {
+        self.lead.outer
+    }
+}
+
+struct Connection {
+    spans: Vec<Span>,
+    kind: LinkKind,
+    entry: Option<EntrySelection>,
+}
+
+impl Connection {
+    fn new(kind: LinkKind) -> Self {
+        Self {
+            spans: Vec::new(),
+            kind,
+            entry: None,
+        }
+    }
+
+    fn add(
+        &mut self,
+        motions: impl IntoIterator<Item = Motion>,
+        checks: &Checks<'_, '_, '_>,
+        tag: &MoveTag,
+    ) {
+        self.spans
+            .extend(motions.into_iter().map(|m| motion_span(m, checks.job, tag)));
+    }
+}
+
+impl State {
+    pub(super) fn piece(
+        &mut self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        pass: &ResolvedPass,
+        item: PieceOrder,
+    ) -> Result<(), PlanError> {
+        checks
+            .env
+            .cancellation
+            .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
+        let tag = tag(pass.info.id);
+        let mut selected = None;
+        let leads = entry::leads(checks, &pass.samples, true);
+        for lead in leads {
+            if !valid_lead(checks, lead)? {
+                continue;
+            }
+            if let Some(connection) = self.connect(checks, surface, pass, lead, &tag)? {
+                selected = Some((lead, connection));
+                break;
+            }
+        }
+        let Some((lead, connection)) = selected else {
+            return Err(checks.error(
+                pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
+                "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
+            ));
+        };
+
+        if !checks.explicit_links_clear(&pass.samples)? {
+            return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
+                "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them."));
+        }
+        if !checks.cut_stock_clear(&pass.samples)? {
+            return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
+                "The shank or holder cannot clear stock on this cutting piece. Check tool reach or rough the stock first."));
+        }
+
+        let last = &pass.samples[pass.samples.len() - 1];
+        let exit_choices = entry::leads(checks, &pass.samples, false);
+        let upper = raise(surface, checks.options.retract_distance);
+        let mut exit_lead = None;
+        for out in exit_choices {
+            if valid_lead(checks, out)?
+                && (out.motion.is_none()
+                    || self.withdraw(checks, upper, out.outer, false)?.is_some())
+            {
+                exit_lead = Some(out);
+                break;
+            }
+        }
+        let Some(out) = exit_lead else {
+            return Err(checks.error(
+                last.tip,
+                PlanErrorKind::CollisionUnresolved,
+                "No admissible lead-out leaves this piece.",
+            ));
+        };
+
+        self.spans.extend(connection.spans);
+        self.spans
+            .extend(lead.motion.map(|m| motion_span(m, checks.job, &tag)));
+        cut_spans(pass, checks.job, checks.env, &mut self.spans);
+        self.spans
+            .extend(out.motion.map(|m| motion_span(m, checks.job, &tag)));
+        for pair in pass.samples.windows(2).filter(|p| p[1].kind.is_cutting()) {
+            if self.recent_cuts.len() == RECENT_CHORDS {
+                self.recent_cuts.pop_front();
+            }
+            self.recent_cuts.push_back((at(&pair[0]), at(&pair[1])));
+        }
+        self.end = Some(Endpoint {
+            lead: out,
+            cut_here: out.motion.is_none() && last.kind.is_cutting(),
+            pass: pass.info.id,
+            split: pass.split_after,
+            guide_end: pass
+                .guide_parameters
+                .as_ref()
+                .and_then(|s| s.last().copied()),
+        });
+        self.reports.push(PieceLinkReport {
+            piece_index: item.index,
+            pass_id: pass.info.id,
+            reversed: item.reversed,
+            incoming: connection.kind,
+            lead_in: lead.selection,
+            lead_out: out.selection,
+            entry: connection.entry,
+        });
+        Ok(())
+    }
+
+    fn connect(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        pass: &ResolvedPass,
+        lead: Lead,
+        tag: &MoveTag,
+    ) -> Result<Option<Connection>, PlanError> {
+        if let Some(previous) = self.end
+            && let Some(link) = self.local(checks, previous, pass, lead, tag)?
+        {
+            return Ok(Some(link));
+        }
+        let target = lead.outer;
+        if entry::air(checks, target)? {
+            let access = Access {
+                start: target,
+                moves: Vec::new(),
+                selection: EntrySelection::Air,
+            };
+            if let Some(connection) = self.access(checks, surface, &access, tag)? {
+                return Ok(Some(connection));
+            }
+        }
+        if lead.motion.is_none() {
+            for (index, style) in checks.options.entry.iter().enumerate() {
+                if pass.split_before.is_some()
+                    && matches!(style, EntryStyle::FromOutsideStock { .. })
+                {
+                    continue;
+                }
+                for access in entry::candidates(checks, &pass.samples, index)? {
+                    if checks.station_air(access.start, checks.options.stock_margin)?
+                        && checks.path(&access.moves, true, 0.0)?
+                        && let Some(connection) = self.access(checks, surface, &access, tag)?
+                    {
+                        return Ok(Some(connection));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn local(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        previous: Endpoint,
+        pass: &ResolvedPass,
+        lead: Lead,
+        tag: &MoveTag,
+    ) -> Result<Option<Connection>, PlanError> {
+        let from = previous.pose();
+        let to = lead.outer;
+        let d = from.tip.distance(to.tip);
+        let corner = previous.pass == pass.info.id
+            && previous.split == Some(SplitReason::AxisCorner)
+            && pass.split_before == Some(SplitReason::AxisCorner)
+            && previous.lead.motion.is_none()
+            && lead.motion.is_none()
+            && (previous
+                .guide_end
+                .zip(
+                    pass.guide_parameters
+                        .as_ref()
+                        .and_then(|s| s.first().copied()),
+                )
+                .is_none_or(|(a, b)| (a - b).abs() <= CURVE_EPS));
+        if corner
+            && d <= CURVE_EPS
+            && from.axis.angle_to(&to.axis) > ANGULAR_EPS
+            && checks.pivot(from, to)?
+        {
+            let mut connection = Connection::new(LinkKind::Pivot);
+            connection.spans.push(link_samples(checks, from, to, tag));
+            return Ok(Some(connection));
+        }
+        let angle = from.axis.angle_to(&to.axis);
+        if from.axis != to.axis {
+            if d <= checks.options.direct_link_max_length
+                && angle <= checks.options.reposition_axis_change
+                && angle > ANGULAR_EPS
+                && checks.pivot(from, to)?
+            {
+                let mut connection = Connection::new(LinkKind::Direct);
+                connection.spans.push(link_samples(checks, from, to, tag));
+                return Ok(Some(connection));
+            }
+            return Ok(None);
+        }
+        let margin = checks.options.stock_margin;
+        if d == 0.0 && (previous.cut_here || checks.station_air(to, margin)?) {
+            return Ok(Some(Connection::new(LinkKind::Direct)));
+        }
+        if d > 0.0
+            && d <= checks.options.direct_link_max_length
+            && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Link)
+        {
+            // An exact replay of a previously cut chord has no new cutting
+            // volume. Source/target order is immaterial for the swept set.
+            let retrace = self
+                .recent_cuts
+                .iter()
+                .rev()
+                .any(|(a, b)| (*a == from && *b == to) || (*a == to && *b == from));
+            if if retrace {
+                checks.line_clear(motion)?
+            } else {
+                checks.checked(motion, false, margin)?
+            } {
+                let mut connection = Connection::new(LinkKind::Direct);
+                connection.add([motion], checks, tag);
+                return Ok(Some(connection));
+            }
+        }
+        if d > checks.options.max_stay_down_distance || d <= CURVE_EPS {
+            return Ok(None);
+        }
+        let h = checks.options.min_lift_height;
+        let mut connection = Connection::new(LinkKind::StayDown);
+        match checks.options.lift_profile {
+            LiftProfile::Arc => {
+                let chord = to.tip - from.tip;
+                let lateral =
+                    from.axis.get() - chord * from.axis.get().dot(chord) / chord.length_squared();
+                if let Some(up) = chipwise_geom::Unit3::new(lateral)
+                    && let Ok(curve) = Curve3::arc_through(
+                        from.tip,
+                        from.tip.midpoint(to.tip) + up.get() * h.min(d / 2.0),
+                        to.tip,
+                        CURVE_EPS,
+                    )
+                {
+                    let motion = Motion {
+                        axis: from.axis,
+                        curve,
+                        kind: MoveKind::Link,
+                    };
+                    if checks.checked(motion, false, margin)? {
+                        connection.add([motion], checks, tag);
+                        return Ok(Some(connection));
+                    }
+                }
+            }
+            LiftProfile::LiftLineDrop => {
+                let a = raised(from, h);
+                let b = raised(to, h);
+                let Some(shift) = Motion::line(a.tip, b.tip, a.axis, MoveKind::Link) else {
+                    return Ok(None);
+                };
+                let Some(down) = Motion::line(b.tip, to.tip, b.axis, MoveKind::Link) else {
+                    return Ok(None);
+                };
+                if checks.checked(shift, false, margin)?
+                    && checks.checked(down, false, margin)?
+                    && checks.release(from, a, previous.cut_here)?
+                {
+                    connection.add(
+                        Motion::line(from.tip, a.tip, a.axis, MoveKind::Link),
+                        checks,
+                        tag,
+                    );
+                    connection.add([shift, down], checks, tag);
+                    return Ok(Some(connection));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn access(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        access: &Access,
+        tag: &MoveTag,
+    ) -> Result<Option<Connection>, PlanError> {
+        let target = access.start;
+        if let Some(previous) = self.end
+            && previous.pose().axis == target.axis
+            && let Some(connector) = self.minimum_lift(checks, previous, access, tag)?
+        {
+            return Ok(Some(connector));
+        }
+        let pre = self.end.map(Endpoint::pose);
+        let changes_axis = pre.is_some_and(|pose| pose.axis != target.axis);
+        let distance = checks.options.retract_distance;
+        let clearance_step = 2.0 * checks.radius + checks.options.safe_distance.max(1.0);
+        for step in [0.0, 1.0, 2.0, 4.0] {
+            let via = raise(surface, distance + step * clearance_step);
+            let Some(top) = exit(via, target) else {
+                continue;
+            };
+            let Some(approach) = entry::axial_approach(checks, top, target)? else {
+                continue;
+            };
+            let mut connection = Connection::new(if pre.is_some() {
+                LinkKind::FullRetract
+            } else {
+                LinkKind::Start
+            });
+            if let Some(previous) = self.end {
+                let from = previous.pose();
+                let Some(from_top) = self.withdraw(checks, via, from, previous.cut_here)? else {
+                    continue;
+                };
+                if changes_axis && !checks.park(from_top)? {
+                    continue;
+                }
+                let Some(route) = transfer(via, from_top.tip, top.tip) else {
+                    continue;
+                };
+                let motions = std::iter::once(from_top.tip)
+                    .chain(route)
+                    .collect::<Vec<_>>();
+                let cross = entry::lines(&motions, target.axis, MoveKind::Rapid);
+                if !checks.exterior_transfer(&cross)? {
+                    continue;
+                }
+                connection.add(
+                    Motion::line(from.tip, from_top.tip, from.axis, MoveKind::Retract),
+                    checks,
+                    tag,
+                );
+                let turned = ToolPose {
+                    tip: from_top.tip,
+                    axis: target.axis,
+                };
+                if changes_axis {
+                    connection.spans.push(Span::Reposition {
+                        from: canonical(from_top),
+                        to: canonical(turned),
+                        via,
+                        reason: RepositionReason::OrientationChange,
+                    });
+                }
+                for chord in cross {
+                    let allowed_rapid = checks.options.allow_rapids_inside_stock_bound
+                        || checks
+                            .stock_bounds
+                            .is_none_or(|b| !b.intersects(&chord.curve.bounds()));
+                    connection.add(
+                        [Motion {
+                            kind: if allowed_rapid {
+                                MoveKind::Rapid
+                            } else {
+                                MoveKind::Link
+                            },
+                            ..chord
+                        }],
+                        checks,
+                        tag,
+                    );
+                }
+            }
+            connection.add(approach, checks, tag);
+            connection.add(access.moves.iter().copied(), checks, tag);
+            connection.entry = Some(access.selection);
+            return Ok(Some(connection));
+        }
+        Ok(None)
+    }
+
+    fn minimum_lift(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        previous: Endpoint,
+        access: &Access,
+        tag: &MoveTag,
+    ) -> Result<Option<Connection>, PlanError> {
+        let from = previous.pose();
+        let to = access.start;
+        let margin = checks.options.stock_margin + 4.0 * CURVE_EPS;
+        let height = checks.options.min_lift_height;
+        let axis = from.axis.get();
+        // A common local height covers both endpoints and the linear
+        // transfer. The scene sweep handles part or fixtures above it.
+        let rise = checks
+            .stock_top(from)
+            .max(checks.stock_top(to) + (to.tip - from.tip).dot(axis));
+        let a = raised(
+            from,
+            (rise + margin)
+                .max(height)
+                .max((to.tip - from.tip).dot(axis) + height),
+        );
+        let b = raised(to, (a.tip - to.tip).dot(axis).max(height));
+        let shift = Motion::line(a.tip, b.tip, from.axis, MoveKind::Link);
+        if let Some(motion) = shift
+            && !checks.exterior_transfer(&[motion])?
+        {
+            return Ok(None);
+        }
+        if !checks.release(from, a, previous.cut_here)? {
+            return Ok(None);
+        }
+        let Some(approach) = entry::axial_approach(checks, b, to)? else {
+            return Ok(None);
+        };
+        let mut connection = Connection::new(LinkKind::MinimumLift);
+        connection.add(
+            Motion::line(from.tip, a.tip, from.axis, MoveKind::Retract),
+            checks,
+            tag,
+        );
+        connection.add(shift, checks, tag);
+        connection.add(approach, checks, tag);
+        connection.add(access.moves.iter().copied(), checks, tag);
+        connection.entry = Some(access.selection);
+        Ok(Some(connection))
+    }
+
+    fn withdraw(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        from: ToolPose,
+        cut_here: bool,
+    ) -> Result<Option<ToolPose>, PlanError> {
+        let Some(top) = exit(surface, from) else {
+            return Ok(None);
+        };
+        if !chord_outside(surface, top.tip, top.tip) || !checks.release(from, top, cut_here)? {
+            return Ok(None);
+        }
+        Ok(Some(top))
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+    ) -> Result<(), PlanError> {
+        let Some(previous) = self.end else {
+            return Ok(());
+        };
+        let from = previous.pose();
+        let via = raise(surface, checks.options.retract_distance);
+        if let Some(top) = self.withdraw(checks, via, from, previous.cut_here)? {
+            self.spans.extend(
+                Motion::line(from.tip, top.tip, from.axis, MoveKind::Retract)
+                    .map(|m| motion_span(m, checks.job, &tag(previous.pass))),
+            );
+            return Ok(());
+        }
+        Err(checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
+            "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding."))
+    }
+}
+
+fn link_samples(checks: &Checks<'_, '_, '_>, from: ToolPose, to: ToolPose, tag: &MoveTag) -> Span {
+    let samples = [from, to]
+        .into_iter()
+        .map(|pose| PoseSample {
+            tip: pose.tip,
+            axis: pose.axis,
+            kind: MoveKind::Link,
+            feed: checks.job.feeds.for_kind(MoveKind::Link),
+            contact: None,
+            tag: tag.clone(),
+        })
+        .collect();
+    Span::Simultaneous {
+        samples,
+        rule: InterpRule::TipLinearAxisSlerp,
+    }
+}
+
+fn valid_lead(checks: &Checks<'_, '_, '_>, lead: Lead) -> Result<bool, PlanError> {
+    if let Some(motion) = lead.motion {
+        checks.checked(motion, false, checks.options.stock_margin)
+    } else {
+        Ok(true)
+    }
+}

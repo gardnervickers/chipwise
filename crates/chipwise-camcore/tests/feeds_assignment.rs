@@ -1,13 +1,12 @@
 use chipwise_camcore::feeds::{
-    AssignmentMode, AssignmentPolicy, CornerReduction, EngagementInput, FeedsError, OperationClass,
-    OperationFeeds, OperationInput, RadialEngagement, assign_feeds, calculate_operation,
-    calculator_family,
+    AssignmentMode, AssignmentPolicy, EngagementInput, FeedsError, OperationClass, OperationFeeds,
+    OperationInput, RadialEngagement, assign_feeds, calculate_operation, calculator_family,
 };
 use chipwise_feeds::{CoolantMode, MachineProfile, ToolProfile};
 use chipwise_geom::{Curve3, Point3, Unit3};
 use chipwise_toolpath::{
-    CompensationSide, CycleKind, Feed, HoleCycle, HoleTarget, MachineEvent, Move, MoveKind, OpId,
-    Span, SpindleDirection, ToolId, Toolpath, ToolpathDocument, ValidateOptions,
+    CycleKind, Feed, HoleCycle, HoleTarget, MachineEvent, Move, MoveKind, OpId, Span,
+    SpindleDirection, ToolId, Toolpath, ToolpathDocument, ValidateOptions,
 };
 use chipwise_tools::ToolKind;
 
@@ -257,57 +256,6 @@ fn feeds_assign_rigid_tap_as_pitch_and_restore_spindle_after_stop() {
         feeds.feed(MoveKind::Link),
         Feed::PerMinute(feeds.cutting_feed_mm_min)
     );
-}
-
-#[test]
-fn feeds_reduce_entry_and_inside_cut_with_explicit_material_side() {
-    let feeds = simple_feeds();
-    let mut path = path_with_kinds();
-    path.spans.truncate(1);
-    let Span::ConstantAxis { moves, .. } = &mut path.spans[0] else {
-        panic!()
-    };
-    moves.truncate(3);
-    moves[2].kind = MoveKind::Cut;
-    moves[2].curve = Curve3::line(Point3::new(2., 0., 0.), Point3::new(2., 1., 0.)).unwrap();
-    let policy = AssignmentPolicy {
-        entry_factor: 0.5,
-        corner: Some(CornerReduction {
-            material_side: CompensationSide::Left,
-            min_factor: 0.2,
-        }),
-        ..Default::default()
-    };
-    let mut outside = path.clone();
-    assign_feeds(&mut path, &feeds, policy).unwrap();
-    assign_feeds(
-        &mut outside,
-        &feeds,
-        AssignmentPolicy {
-            corner: Some(CornerReduction {
-                material_side: CompensationSide::Right,
-                min_factor: 0.2,
-            }),
-            ..policy
-        },
-    )
-    .unwrap();
-    let Span::ConstantAxis { moves, .. } = &path.spans[1] else {
-        panic!()
-    };
-    assert_eq!(
-        moves[0].feed,
-        Feed::PerMinute(0.5 * feeds.cutting_feed_mm_min)
-    );
-    assert_eq!(moves[1].feed, feeds.feed(MoveKind::Cut));
-    assert_eq!(
-        moves[2].feed,
-        Feed::PerMinute(0.2 * feeds.cutting_feed_mm_min)
-    );
-    let Span::ConstantAxis { moves, .. } = &outside.spans[1] else {
-        panic!()
-    };
-    assert_eq!(moves[2].feed, feeds.feed(MoveKind::Cut));
 }
 
 #[test]

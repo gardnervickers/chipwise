@@ -21,7 +21,7 @@ export async function checkVerifiedStockLegend(page) {
   const legend = page.getByRole('list',{name:'Verified stock colours'});
   await legend.waitFor();
   assert.deepEqual((await legend.getByRole('listitem').allTextContents()).slice(0,3),[
-    'Leftover stock','Near-part stock','Gouge',
+    'Stock','Model','Gouge',
   ]);
   await page.waitForFunction(() => {
     const slider = document.querySelector('#program-position');

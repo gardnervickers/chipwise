@@ -140,17 +140,226 @@ tolerance maxima reduce in pass order, and progress is delivered from the
 planning caller. Cancellation is checked between queries. An in-flight
 contact or sweep query completes before the next check.
 
-`DirectRetractLinker` is the toy strategy and test placeholder for
-WP-15. It retracts and enters along the adjacent pass axes, checks direct
-traverses at clearance against the stock bound, and requires swept
-clearance and gouge certificates for its connectors. For an orientation
-change it emits a checked part-frame `Reposition` request. Machine lowering
-must still check the actual motion it chooses for the request. The
-placeholder can reject a traverse that needs a different route or entry.
-WP-15 owns production linking and ordering. The `StockSource` slot provides
-the convex enclosure of remaining stock. Set it whenever there is stock
-outside the part's support envelope for traverses. WP-13 replaces it with
-`chipwise-stockview`'s stock view.
+## Linking
+
+Strategies use `link::StandardLinker` with `pipeline::plan`. Supply a pattern
+of cutting pieces, the chart, the axis policy, the operation feeds and the
+incoming stock snapshot. The linker supplies entry, exit, ordering and
+transfer motion. For Lab diagnostics, call `pipeline::resolve` and then
+`StandardLinker::link_with_report`. Keep the resolved tolerance record when
+assembling the toolpath. The report gives the source piece index, direction,
+lead size and style, entry style, connector class, surface and query count.
+`DirectRetractLinker` remains available as the simple reference used by the
+original toy and pipeline tests.
+
+```rust,ignore
+use chipwise_camcore::{link::{LinkOptions, StandardLinker, StockViewAdapter}, pipeline};
+
+let mut enclosure = StockViewAdapter::new(stock)?;
+env.stock = Some(&mut enclosure);
+let linker = StandardLinker::new(LinkOptions::default(), Some(stock));
+let path = pipeline::plan(&job, &mut env, &linker)?;
+```
+
+The adapter fills the provisional pipeline stock slot with the same
+snapshot's enclosure. The linker uses the real snapshot for stock queries.
+When the pipeline receives a `StockView` directly, the adapter can retire.
+StockView currently exposes a usable enclosing box through its distance
+source. Accessing its bounds and pitch without constructing the boundary
+would help stocking and enclosure setup.
+
+### Options and candidate order
+
+`LinkOptions` is a serde value with defaults and rejects unknown fields.
+Bounded candidate search and deterministic selection apply across charts.
+Distances are in mm and angles are in radians.
+
+| Option | Default |
+|---|---|
+| Piece order | `as_given`, with hard precedence |
+| Reversal | off |
+| Lead in, lead out | `[none]` |
+| Lead side | automatic from the contact normal when known |
+| Material entry | 0.6-diameter helix at 3°, 3° straight ramp, 3° zigzag ramp, outside entry up to 20 mm, drill plunge |
+| Short direct link length | 2 mm |
+| Stay-down link distance | 15 mm |
+| Local minimum lift | 1 mm |
+| Stay-down lift profile | axial lift, straight transfer, axial descent |
+| Clearance geometry | automatic |
+| Safe distance, additional retract distance | 2 mm, 3 mm |
+| Reposition angle | 10° |
+| Stock margin | 0.4 mm, twice a 0.2 mm roughing planner pitch |
+| Rapids inside the original stock bound | off |
+
+Each lateral lead uses the tool axis and the projected cut tangent at the
+piece endpoint. Horizontal arcs and side lines use the cross product of
+those directions. Vertical arcs and ramps lift toward the spindle.
+Configured styles run in list order at full, half and quarter size.
+Automatic side selection tries the preferred side before the opposite side
+at each size. The straight axial approach remains available after lateral
+candidates fail. Leads keep the cut endpoint's axis, including at the ends
+of simultaneous pieces. They require stock clearance at lead feed, so feed
+motion intended to remove stock uses an entry style instead.
+
+An air or cleared start receives a checked axial feed approach. In material,
+the linker tries the entry list in order. A helix starts above the stock
+support, uses a radius given as a fraction of tool diameter, and divides
+the descent among enough turns to stay within the ramp angle. Straight and
+zigzag ramps use the available continuous local run. An outside entry tests
+extensions along the incoming tangent for air at the start and checks the
+fed entry along the extension. Split starts disable outside extrapolation.
+A supplied predrilled point requires swept access through the opening at the
+requested axis before the fed approach to the piece. An axial entry into
+stock is enabled for the modeled drill shape. The cutter model lacks a
+centre-cut capability flag for other profiles.
+
+A short direct connector is tried first, then a small-lift stay-down link
+using the selected lift profile, then a minimum lift above the stock
+support with a fresh entry if needed. The stay-down distance limit
+applies to the small-lift candidate. Minimum lift may transfer farther if
+its lift, traverse and approach are clear. The full clearance surface follows.
+A shared guide location at an axis corner can use a checked in-place pivot.
+A stock or scene query must certify every proposed motion. Unresolved or
+blocked queries fall back or return a linking error with the piece location.
+
+### Stock and clearance guarantees
+
+The supplied snapshot is the incoming state. The linker checks its stock
+distance source as a whole-assembly obstacle on links and as a
+non-cutting-assembly obstacle during material entry. Dexel replay advances
+immutable snapshots every 16 accepted pieces and rejects simulator collision
+findings. Between commits, a straight connector can exactly retrace a recent
+accepted cut at the same axis. An axial withdrawal of a monotone end mill or
+drill can reuse the final cleared flute envelope if the stock lies below
+its flute end. Older snapshots remain a conservative obstacle for all other
+uncommitted paths. Analytic blanks support these geometric proofs and
+incoming-stock queries. A missing view treats the part and legacy stock
+enclosure as solid. Axial support can prove separation from its convex
+enclosure. For a three-dimensional enclosure, the contact query can also
+prove separation from its enclosing box. Material-entry sweeps allow
+the cutting bands to enter that volume while checking the non-cutting
+bands. Split gaps are never added to the cleared envelope. Distance
+queries use the configured link margin. An exact retrace and an axial
+release may reuse previously cut volume at an endpoint. Rapids need an
+empty sweep and normally stay outside the original stock bound.
+
+`StockBlank::Box` is axis-aligned in the part frame. Its other variant
+is a finite cylinder with an arbitrary axis. The tilted pocket test cuts
+locally equivalent channels in a part-frame axis-aligned box, so its
+rotation assertions cover cut geometry and connector choices. Stock
+support and retract heights depend on the actual box in each run.
+
+Automatic geometry uses the chart's rotary axis for a cylinder, a plane
+normal to the common tool axis for fixed-axis work, and a sphere enclosing
+the support vertices for other axis fields. Initial sizing uses part
+and stock bounds. The shared contact scene is the authority on all fixed
+obstacles. The caller supplies the part and any relevant stock, fixtures
+and machine bodies in that scene. Every trial connector checks the same
+scene. Full retract trials can raise the surface if a supplied obstacle
+blocks the route.
+
+The contact scene keeps its bounds and obstacle roles private. This
+prevents analytic culling of the entire scene and prevents replacing a
+scene stock source with the rolling stock snapshot. The linker uses a
+supplemental query of the supplied stock view for whole-tool or
+non-cutting-band clearance, with no duplicate fixture or machine list.
+Provide the current stock view for links near changing stock.
+
+The maximum projection of a convex support onto a plane normal is bounded
+by its maximum vertex projection. Distance to a point or line is convex,
+so the maximum sphere or cylinder radius is also bounded at the vertices.
+The retract follows the current axis to the raised surface. Plane
+transfers join exterior positions with a straight chord. For radial
+surfaces, the linker either proves the chord's minimum radius is outside
+or uses a tangent polygon with the same test on every chord. During stock
+checks each assembly band lies inside its bounding cylinder. Projecting its
+axial interval and radial disc gives an enclosing swept interval or box.
+Separation of those enclosures proves the whole assembly misses stock and
+allows the stock distance query to be skipped. Work near material uses separate contact sweeps to certify allowance gouge
+and assembly clearance.
+At a parked orientation change the certificate includes a ball covering
+any orientation of the assembly at that tip. Radial transfers after the
+pivot use explicit exterior chords, which the stock simulator and lowering
+can both consume.
+
+### Ordering and strategy call sites
+
+ByDepth finishes each shallower chart level before descending. ByRegion
+groups overlapping tool-radius-dilated chart footprints, with periodic
+overlap at cylinder seams. InsideOut and OutsideIn use region-centroid
+distance. ShortestLink picks the nearest ready endpoints, tries a bounded
+local reordering, and keeps the precedence-correct source order if the
+endpoint-link length would increase. All modes preserve shallower-before-
+deeper order for overlapping footprints and preserve split-piece order.
+The current direction hint records travel direction but has no per-pass
+reversal permission. Opt in only for work that permits it. ShortestLink
+can then reverse an unsplit, uncompensated cut and flip its direction hint.
+Ties use stable pass and piece order.
+
+WP-20 facing and WP-26 parallel/waterline can choose ByDepth or keep their
+raster order. WP-21 contour can supply lead sizes, sides and fallback order
+and keep reversal off when direction or compensation matters. WP-22 pocket
+and adaptive work can choose ByRegion and adjust ramp angle and stay-down
+distance while providing stock for the operation. WP-30 indexed operations
+can supply setup obstacles in the contact scene and use checked lowering. WP-32
+rotary finishing and WP-40 simultaneous contour pass their chart and axis
+policy and can leave clearance on Auto. Patterns own cutting geometry and
+strategy-specific precedence expressed in pass order and depth. Strategies
+request shared linking behavior through these options.
+
+### Machine lowering
+
+Use `lowering_clearance` with the same scene and assembly. Its `lower`
+method supplies the provider and sets the material travel radius that
+bounds the cutter, shank and holder for every inserted move. An optional
+stock snapshot is a whole-tool obstacle. Earlier stock can conservatively
+reject motion through material removed in the meantime.
+
+Kinematics uses the provider for generated Start and Rewind requests and
+for explicit Reposition requests, including OrientationChange and End.
+The same check covers the automatic 10 mm retract and any retries.
+The linker emits its operation exit explicitly. This version of
+kinematics generates no additional terminal End after the canonical path.
+Lowering without the provider leaves generated motion unchecked and
+must never be used for output.
+
+```rust,ignore
+use chipwise_camcore::link::lowering_clearance;
+use chipwise_kinematics::LowerOptions;
+
+let clearance = lowering_clearance(env.scene, env.assembly, stock)?;
+let options = LowerOptions::default();
+let lowered = clearance.lower(&paths, machine, setup, &options)?;
+```
+
+### Performance
+
+The linker caches stock support by axis and accepted fixed-scene chords
+at piece endpoints. Analytic box and projection tests precede stock
+sweeps. Exterior transfers use the contact checker's endpoint travel
+certificate before falling back to separate collision and gouge sweeps.
+The linker bounds the retained exact-cut envelope and batches stock
+commits. Independent segments of a longer candidate can be checked on
+Rayon and reduce in their original order. The ignored
+`link_mold_window_timing` test reports wall time and query counts for the
+resolver and linker at two orientations. On the Mac release build with
+four Rayon workers, the 6 × 6 mm mold window produced 12 pieces per
+orientation.
+
+| Orientation | Revision | Queries | Queries per piece | Resolve | Link | Link ms per query | Link share |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Upright | Before | 92 | 7.67 | 2.82 ms | 9.45 ms | 0.103 | 77.0% |
+| Upright | After | 81 | 6.75 | 2.86 ms | 9.17 ms | 0.113 | 76.2% |
+| 30° compound tilt | Before | 116 | 9.67 | 771 ms | 2.210 s | 19.05 | 74.1% |
+| 30° compound tilt | After | 94 | 7.83 | 749 ms | 2.213 s | 23.54 | 74.7% |
+
+The per-query figures divide link wall time by reported clearance queries,
+including failed certificates and fallback sweeps. Both cases exceed the
+25% linking target. The WP-12 request is to expose conservative scene
+bounds including required margins and add orientation-aware BVH separation
+against the cutter's individual bounding cylinders. Reusable collision-only
+and gouge-only prepared sweep certificates would let the linker reuse
+clear endpoints without repeating tilted collision work at gouge stations.
 
 ## Verification
 
