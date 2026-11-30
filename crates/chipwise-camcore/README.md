@@ -272,9 +272,9 @@ axes through shared references. `TiltAway` uses the same clearance scene.
 | `Ruled` | Request the source's unit ruling at the original lifted guide distance. The ruling is exact. |
 | `Interpolated` | Slerp on the shortest arc between keyed axes at constant angle per mm of original lifted guide distance. The end keys extend outward. The constructor rejects non-increasing parameters and consecutive antipodes. In-range keys become guide vertices. |
 
-`PassPoint.contact_normal` points from the witness into the offset cutter,
-opposite the cutter profile's outward normal. For a ball it points from
-the witness toward the ball center. That direction turns continuously on
+`PassPoint.contact_normal` normally points from the witness into the offset
+cutter, opposite the cutter profile's outward normal. For a ball it points
+from the witness toward the ball center. That direction turns continuously on
 the rounded offset over convex mesh edges and vertices, even while the
 witness stays on one mesh feature. Previously the policies used the
 mesh's winding normal on each facet and its pseudonormal at each feature.
@@ -282,6 +282,38 @@ The jumps prevented spherical interpolation within tolerance and could
 make successive locates cycle between facets. Slope selection and the
 published contact witness still use the mesh normal, since slope limits
 describe the part and its selected surface.
+
+On a tessellated sphere, even the cutter normal can turn steeply as a
+function of the guide position. For a ball of radius `r`, the programmed
+tip is the ball center minus `r` times the spindle axis. Across a convex
+facet edge the center moves by `r` times the change in cutter normal.
+Lead and lean rotate the spindle at the same time. On a shallow slope,
+these two displacements can nearly cancel or reverse in chart projection.
+The normal then turns through a finite angle over a very short guide
+interval. The parallel dome showed this away from the apex with a constant
+chart feed tangent. Quarter-point residuals exceeded the orientation
+allocation even where the midpoint policy solve converged. The
+short-interval cutoff treated those transitions as discontinuities,
+breaking a continuous raster row into pieces.
+
+For ball-nose contact on an outward spherical source face, `LeadLean` can
+use the analytic radial normal at the located ball center. The planner
+checks the winding and bounds the radial deviation over every triangle
+of the source face. It debits that bound from the remaining tessellation
+share. Absent or out-of-budget spherical metadata, non-nose contact, and
+trim features where the incident source surfaces disagree use the cutter
+normal. The guide still projects the tool tip along the specified
+direction, and contact witnesses, slope selection and clearance still use
+the mesh. Orientation interpolation and the final policy recheck use the
+same normal reference and the original orientation allocation.
+
+The contact sampler also subdivided the dome heavily after the axis field
+was smooth. It bounded the motion of an enclosed ball using the rotation
+radius of the whole cutter when proving the lower contact bracket. A
+ball's shape is rotation invariant. The lower-bracket proof now uses the
+chord between its endpoint centers and shrinks the ball by a bound on the
+center path's deviation from that chord. The upper bracket and role
+checks still cover the whole swept cutter.
 
 `axis::Admissible`, `axis::AzimuthRange`, and `axis::Projection` are re-exported from
 `chipwise-kinematics`. The CAM trait `AdmissibleAxes` also accepts custom
@@ -353,7 +385,8 @@ These fields are additive in the serialized result.
    `ResolvedOperation::max_projection_error_rad`.
 3. For located passes, descend along the chosen projection direction
    from a support bound above the part and stock to the guide's depth floor.
-   A contact-dependent policy uses the locator's witness normal or tip.
+   A contact-dependent policy uses the normal at the located contact or the
+   located tip.
    At a new guide vertex, the solver starts with the previous converged
    axis from that pass when available. A new normal-based pass starts
    with the chart axis. Point and curve policies can start from

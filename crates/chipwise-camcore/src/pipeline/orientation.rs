@@ -12,6 +12,7 @@ use crate::{
 
 use super::{
     OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, SplitReason, Stage,
+    policy_normal::ContactNormals,
     precedence::{
         CONTACT_CONVERGENCE_FRACTION, GuideCast, PolicySolution, Solve, displacement, iterate,
     },
@@ -262,6 +263,7 @@ pub(super) fn orient_guide(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     locator: Option<&Locator<'_>>,
+    normals: &ContactNormals,
 ) -> Result<OrientedGuide, PlanError> {
     let invalid_directions = || {
         PlanError::new(
@@ -357,6 +359,7 @@ pub(super) fn orient_guide(
         job,
         env,
         locator,
+        normals,
         projection,
         pass,
         reach: env.assembly.reach(),
@@ -498,6 +501,7 @@ struct PolicySampler<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
     locator: Option<&'a Locator<'a>>,
+    normals: &'a ContactNormals,
     projection: ProjectionMode,
     pass: PassInfo,
     reach: f64,
@@ -652,6 +656,7 @@ impl PolicySampler<'_, '_, '_> {
             self.job,
             self.env,
             self.locator,
+            self.normals,
             point,
             solve,
             self.projection.cast(point, vertex),

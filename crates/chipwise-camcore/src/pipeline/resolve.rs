@@ -33,7 +33,8 @@ use super::{
     collision::{Previous, Recovery, collision, validate_responses},
     measure_stage,
     orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
-    precedence::{GuideCast, cast, displacement, policy_normal, request, select},
+    policy_normal::ContactNormals,
+    precedence::{GuideCast, cast, displacement, request, select},
     stats,
 };
 
@@ -292,6 +293,33 @@ fn resolve_inner(
     };
     let checker = ClearanceChecker::new(env.scene, env.assembly, context.sweep)
         .map_err(|err| PlanError::contact(&job.op, Stage::Clearance, None, err))?;
+    let has_located_guides = prepared.iter().any(|work| {
+        matches!(&work.geometry, PreparedGeometry::Guide(guide) if guide.projection != Projection::CheckOnly)
+    });
+    let used_tessellation = tolerance.used(ToleranceStage::Tessellation);
+    let normals = measure_stage(
+        &mut stats,
+        |times| &mut times.axis_ms,
+        || {
+            if has_located_guides {
+                ContactNormals::prepare(
+                    job,
+                    env,
+                    env.tolerance.share(ToleranceStage::Tessellation) - used_tessellation,
+                )
+            } else {
+                ContactNormals::default()
+            }
+        },
+    );
+    record(
+        job,
+        &mut tolerance,
+        ToleranceStage::Tessellation,
+        Stage::AxisPolicy,
+        None,
+        used_tessellation + normals.deviation_mm,
+    )?;
     let context = PassResolver {
         context,
         checker,
@@ -299,6 +327,7 @@ fn resolve_inner(
         avoids: avoids.as_ref(),
         has_filters,
         regions: &regions,
+        normals,
         keep_policy_normals: options.smoothing.is_some() && job.policy.needs_contact_normal(),
         reuse_clearance_margins: env
             .scene
@@ -310,19 +339,23 @@ fn resolve_inner(
             Vec::new()
         },
     };
-    let locator = measure_stage(&mut stats, |times| &mut times.contact_ms, || prepared
-        .iter()
-        .any(|work| matches!(&work.geometry, PreparedGeometry::Guide(guide) if guide.projection != Projection::CheckOnly))
-        .then(|| {
-            Locator::new(
-                env.part_bvh,
-                env.assembly.cutter(),
-                job.allowance,
-                &env.tolerance,
-            )
-        })
-        .transpose())
-        .map_err(|err| PlanError::contact(&job.op, Stage::Contact, None, err))?;
+    let locator = measure_stage(
+        &mut stats,
+        |times| &mut times.contact_ms,
+        || {
+            has_located_guides
+                .then(|| {
+                    Locator::new(
+                        env.part_bvh,
+                        env.assembly.cutter(),
+                        job.allowance,
+                        &env.tolerance,
+                    )
+                })
+                .transpose()
+        },
+    )
+    .map_err(|err| PlanError::contact(&job.op, Stage::Contact, None, err))?;
     env.progress(0.3, Stage::AxisPolicy);
     let work = collect_stage(
         prepared,
@@ -690,6 +723,7 @@ pub(super) struct PassResolver<'a, 'job, 'env> {
     pub(super) avoids: Option<&'a AvoidScenes<'a>>,
     has_filters: bool,
     regions: &'a BTreeMap<u64, SelectionRegion>,
+    normals: ContactNormals,
     keep_policy_normals: bool,
     reuse_clearance_margins: bool,
     cutter_bands: Vec<BoundingCylinder>,
@@ -716,6 +750,7 @@ impl PassResolver<'_, '_, '_> {
                     job,
                     env,
                     locator,
+                    &self.normals,
                 )?;
                 let orientation_mm =
                     oriented.exact_projection_mm + oriented.policy_interpolation_mm;
@@ -947,7 +982,7 @@ impl PassResolver<'_, '_, '_> {
                 let policy_normals = if job.policy.needs_contact_normal() {
                     path.samples
                         .iter()
-                        .map(|sample| policy_normal(&sample.contact))
+                        .map(|sample| self.normals.at(env.part, sample.axis, &sample.contact))
                         .collect()
                 } else {
                     Vec::new()
@@ -1455,7 +1490,7 @@ impl PassResolver<'_, '_, '_> {
             .triangle
             .and_then(|tri| env.part.face_of().get(tri as usize))
             .map_or_else(Vec::new, |id| vec![id.0]);
-        Ok(Some((updated, policy_normal(&contact))))
+        Ok(Some((updated, self.normals.at(env.part, axis, &contact))))
     }
 
     pub(super) fn changed_chord_gouge_bound(

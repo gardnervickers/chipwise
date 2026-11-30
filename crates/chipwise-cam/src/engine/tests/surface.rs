@@ -12,7 +12,10 @@ use chipwise_camcore::{
     chart::{Chart, PlaneChart},
     link::{EntryStyle, LinkOptions, OrderingMode},
     pattern::{Pass, PassInfo, Pattern, PatternCtx, TraceCurve},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, Projection, resolve},
+    pipeline::{
+        CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanOptions, PlanStats, Projection,
+        ResolvedOperation, resolve_with_stats,
+    },
 };
 use chipwise_contact::ClearanceScene;
 use chipwise_gate::{
@@ -21,8 +24,9 @@ use chipwise_gate::{
 };
 use chipwise_geom::{
     Aabb2, Aabb3, Bvh, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point2, Point3, PointIn,
-    Polyline2, Polyline3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
-    tolerance::ToleranceBudget,
+    Polyline2, Polyline3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3,
+    glam::DQuat,
+    tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_surface::{
@@ -31,7 +35,7 @@ use chipwise_ops_surface::{
 };
 use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
-use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+use chipwise_toolpath::{Feed, Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 use chipwise_tools::{Geometry, Tool, ToolKind};
 
 const SPACING: f64 = 0.045;
@@ -544,6 +548,97 @@ fn parallel_lead_lean_finishes_the_dome_on_five_axes() {
 }
 
 #[test]
+fn parallel_dome_lead_lean_keeps_continuous_sparse_guides() {
+    let case = dome(ToolKind::BallEndmill);
+    let bvh = Bvh::new(&case.part);
+    let chart = chart(DQuat::IDENTITY, 1.16);
+    let pattern = parallel(&bvh, None);
+    let policy = LeadLean {
+        lead: 12.0_f64.to_radians(),
+        lean: 9.0_f64.to_radians(),
+    };
+    let fixed_op = operation(
+        &case,
+        "parallel-dome-fixed",
+        &chart,
+        &pattern,
+        &Fixed(Unit3::Z),
+        0.45,
+    );
+    let lead_lean_op = operation(
+        &case,
+        "parallel-dome-lead-lean",
+        &chart,
+        &pattern,
+        &policy,
+        0.45,
+    );
+    let (fixed, fixed_stats) = resolve_dome_guide(&case, &fixed_op);
+    let (lead_lean, lead_lean_stats) = resolve_dome_guide(&case, &lead_lean_op);
+    let fixed_samples = fixed_stats.work.guide_samples;
+    let lead_lean_samples = lead_lean_stats.work.guide_samples;
+    let splits = lead_lean_stats.work.policy_splits;
+    assert!(
+        splits <= 1 && lead_lean_samples <= 4 * fixed_samples,
+        "LeadLean produced {splits} policy splits and {lead_lean_samples} samples versus {fixed_samples} Fixed samples"
+    );
+    assert!(lead_lean.passes.len() <= fixed.passes.len() + 1);
+    let orientation_mm = ToleranceBudget::finishing()
+        .scaled_to(case.tolerance_mm)
+        .unwrap()
+        .share(ToleranceStage::Orientation);
+    let reach = case.tools[0].assembly().unwrap().reach();
+    let (sin_lead, cos_lead) = policy.lead.sin_cos();
+    let (sin_lean, cos_lean) = policy.lean.sin_cos();
+    let guide_length = |parameters: &[f64]| parameters.last().unwrap() - parameters[0];
+    for row in &fixed.passes {
+        let guide_tangent =
+            Vec3::X * (row.samples.last().unwrap().tip.x - row.samples[0].tip.x).signum();
+        let fixed_length = guide_length(row.guide_parameters.as_ref().unwrap());
+        let pieces = lead_lean
+            .passes
+            .iter()
+            .filter(|pass| pass.info.id == row.info.id);
+        let lead_lean_length = pieces
+            .clone()
+            .map(|pass| guide_length(pass.guide_parameters.as_ref().unwrap()))
+            .sum::<f64>();
+        assert!(
+            fixed_length - lead_lean_length <= case.tolerance_mm,
+            "row {} kept {lead_lean_length} mm of {fixed_length} mm",
+            row.info.id
+        );
+        for sample in pieces
+            .flat_map(|pass| &pass.samples)
+            .filter(|sample| sample.kind == MoveKind::Cut)
+        {
+            let axis = sample.axis.get();
+            let center = sample.tip + BALL_RADIUS * axis;
+            let witness = sample
+                .contact
+                .expect("located dome cut has a contact witness");
+            assert!((center.distance(witness.point) - BALL_RADIUS).abs() <= case.tolerance_mm);
+
+            let normal = (center - SPHERE_CENTER).normalize();
+            let feed = (guide_tangent - normal * guide_tangent.dot(normal)).normalize();
+            let expected =
+                cos_lead * (normal * cos_lean + feed.cross(normal) * sin_lean) + sin_lead * feed;
+            let error_mm = reach * axis.distance(expected);
+            assert!(
+                error_mm <= orientation_mm,
+                "row {} at {:?} has {error_mm} mm signed orientation error at reach",
+                row.info.id,
+                sample.tip
+            );
+        }
+    }
+    assert_dome_lead_lean_samples(
+        lead_lean.passes.iter().flat_map(|pass| &pass.samples),
+        policy,
+    );
+}
+
+#[test]
 fn dome_lead_lean_interpolates_across_a_contact_feature() {
     let case = dome(ToolKind::BallEndmill);
     let chart = chart(DQuat::IDENTITY, 1.16);
@@ -623,7 +718,7 @@ fn dome_lead_lean_converges_on_a_projected_apex_guide() {
     resolve_dome_guide(&case, &op);
 }
 
-fn resolve_dome_guide(case: &Case, op: &OpInput<'_>) {
+fn resolve_dome_guide(case: &Case, op: &OpInput<'_>) -> (ResolvedOperation, PlanStats) {
     let mut scene = ClearanceScene::new();
     scene.add_part("dome", &case.part, 0.0, 0.0).unwrap();
     let env = PlanEnv {
@@ -643,19 +738,29 @@ fn resolve_dome_guide(case: &Case, op: &OpInput<'_>) {
         cancellation: Default::default(),
         progress: None,
     };
-    let resolved = resolve(op, &env).unwrap();
+    let (resolved, stats) = resolve_with_stats(op, &env, &PlanOptions::default()).unwrap();
     assert!(!resolved.passes.is_empty());
+    (resolved, stats)
 }
 
 fn assert_dome_lead_lean(path: &Toolpath, policy: LeadLean) {
+    assert_dome_lead_lean_samples(
+        path.spans.iter().flat_map(|span| match span {
+            Span::Simultaneous { samples, .. } => samples.as_slice(),
+            _ => &[],
+        }),
+        policy,
+    );
+}
+
+fn assert_dome_lead_lean_samples<'a>(
+    samples: impl Iterator<Item = &'a PoseSample>,
+    policy: LeadLean,
+) {
     let expected = (policy.lead.cos() * policy.lean.cos()).acos();
     let mut checked = 0;
     let mut min_axis_z = 1.0_f64;
     let mut max_axis_z = -1.0_f64;
-    let samples = path.spans.iter().flat_map(|span| match span {
-        Span::Simultaneous { samples, .. } => samples.as_slice(),
-        _ => &[],
-    });
     for sample in samples.filter(|s| s.kind == MoveKind::Cut) {
         let ball_center = sample.tip + BALL_RADIUS * sample.axis.get();
         let radial = ball_center - SPHERE_CENTER;

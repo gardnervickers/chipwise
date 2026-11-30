@@ -7,6 +7,7 @@ mod fingerprint;
 mod levels;
 mod linker;
 mod orientation;
+mod policy_normal;
 mod precedence;
 mod resolve;
 mod selection;

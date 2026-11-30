@@ -43,8 +43,9 @@ pub struct PassPoint {
     /// Directed unit tangent along the guide. At a sharp corner each
     /// side supplies its one-sided tangent.
     pub feed_direction: Unit3,
-    /// Opposite the cutter's outward normal at the located contact witness.
-    /// In the part frame this is the normal pointing into the cutter.
+    /// The part-frame normal pointing into the cutter at the located contact.
+    /// Usually the opposite of the cutter's outward normal at the witness.
+    /// A policy can request a verified analytic source normal when available.
     pub contact_normal: Option<Unit3>,
 }
 
@@ -180,8 +181,16 @@ pub trait AxisPolicy: Send + Sync {
         Ok(self.axis(at, ctx))
     }
 
-    /// Whether requests use the cutter-surface normal at the located witness.
+    /// Whether requests use a normal at the located contact.
     fn needs_contact_normal(&self) -> bool {
+        false
+    }
+
+    /// Whether to prefer a verified analytic source normal at a ball nose contact.
+    ///
+    /// The pipeline currently supports outward spherical source faces within
+    /// the tessellation budget. Other contacts still use the cutter normal.
+    fn prefers_source_normal(&self) -> bool {
         false
     }
 
@@ -280,6 +289,10 @@ impl AxisPolicy for AxisStack<'_> {
 
     fn needs_contact_normal(&self) -> bool {
         self.primary.needs_contact_normal()
+    }
+
+    fn prefers_source_normal(&self) -> bool {
+        self.primary.prefers_source_normal()
     }
 
     fn needs_contact(&self) -> bool {

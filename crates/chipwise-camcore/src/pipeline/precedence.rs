@@ -9,7 +9,10 @@ use crate::axis::{
     AxisCtx, AxisDecision, AxisEnv, AxisFreedom, AxisPriority, AxisRequest, PassPoint,
 };
 
-use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, orientation::slerp, stats};
+use super::{
+    OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, orientation::slerp,
+    policy_normal::ContactNormals, stats,
+};
 
 const ROUND_OFF_RAD: f64 = 1.0e-12;
 const MAX_CONTACT_ITERATIONS: usize = 24;
@@ -201,21 +204,13 @@ pub(super) fn cast(
         .map_err(|error| PlanError::contact(&job.op, Stage::Contact, Some(guide), error))
 }
 
-fn with_contact(point: &mut PassPoint, contact: &LocateContact) {
-    point.tip = Some(contact.tip);
-    point.contact_normal = policy_normal(contact);
-}
-
-pub(super) fn policy_normal(contact: &LocateContact) -> Option<Unit3> {
-    contact.tool_normal.map(|normal| -normal)
-}
-
 /// Solve the constrained policy before sampling its guide field. Keep the
 /// evaluated axis and its residual so the sampler can budget both.
 pub(super) fn iterate(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     locator: Option<&Locator<'_>>,
+    normals: &ContactNormals,
     mut point: PassPoint,
     solve: Solve,
     projection: GuideCast,
@@ -278,7 +273,8 @@ pub(super) fn iterate(
                     work.max_contact_policy_iterations.max(evaluations);
             });
             let contact = cast(job, env, locator, point.guide, axis, projection)?;
-            with_contact(&mut point, &contact);
+            point.tip = Some(contact.tip);
+            point.contact_normal = normals.at(env.part, axis, &contact);
             let selection = select(job, env, point.guide, request(job, env, &point)?, None)?;
             PolicySolution {
                 axis,
