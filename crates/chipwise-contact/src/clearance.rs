@@ -107,3 +107,8 @@ pub use sweep::{
     LinearMove, PolylineMove, PoseCurve, SweepOptions, SweepStatus, SweptClearance, SweptGouge,
     SweptReport, swept_clearance, swept_clearance_batch, swept_gouge,
 };
+
+// WP-11 prepares the complete offset solid instead of splitting by role.
+#[path = "level/pose_distance.rs"]
+mod level_distance;
+pub(crate) use level_distance::{LevelDistance, PreparedLevelDistance, level_probe_span};

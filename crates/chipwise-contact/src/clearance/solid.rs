@@ -623,3 +623,17 @@ fn push_run(solids: &mut Vec<Solid>, chain: &[Tagged]) -> Result<(), ContactErro
     }
     Ok(())
 }
+
+impl Solid {
+    pub(super) fn full_profile(profile: &Profile) -> Result<Self, ContactError> {
+        let tagged: Vec<_> = profile
+            .segments()
+            .iter()
+            .map(|&segment| Tagged {
+                segment,
+                kind: ComponentKind::Cutter,
+            })
+            .collect();
+        Self::from_chain(&tagged)
+    }
+}
