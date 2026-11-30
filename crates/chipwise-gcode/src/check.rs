@@ -58,6 +58,8 @@ fn validate_limits(limits: &Limits) -> Option<String> {
         .flatten()
         .flatten()
         .chain(limits.safe_z_mm)
+        .chain(limits.a_min_deg)
+        .chain(limits.a_max_deg)
         .all(f64::is_finite)
     {
         return Some("Travel limits and safe Z must be finite.".into());
@@ -66,6 +68,11 @@ fn validate_limits(limits: &Limits) -> Option<String> {
         && min.into_iter().zip(max).any(|(min, max)| min > max)
     {
         return Some("Travel minimum exceeds the maximum on an axis.".into());
+    }
+    if let (Some(min), Some(max)) = (limits.a_min_deg, limits.a_max_deg)
+        && min > max
+    {
+        return Some("A travel minimum exceeds its maximum.".into());
     }
     if ![
         limits.rpm_min,
@@ -142,6 +149,7 @@ impl CheckState {
     fn visit_segment(&self, segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>) {
         let machine = segment.end_machine;
         check_travel(segment, limits, findings);
+        check_rotary_travel(segment, limits, findings);
         let mut report = |severity: Severity, code: &str, xyz: Xyz, message: String| {
             // Several motions of a single canned-cycle block can share a fault.
             if !findings
@@ -186,7 +194,8 @@ impl CheckState {
         }
 
         let feed = segment.feed_mm_min.unwrap_or(0.0);
-        if !feed.is_finite() || feed <= 0.0 {
+        let commanded_feed = segment.feed_mm_min.or(segment.feed_deg_min).unwrap_or(0.0);
+        if !commanded_feed.is_finite() || commanded_feed <= 0.0 {
             report(
                 Severity::Error,
                 "feed_zero",
@@ -215,7 +224,10 @@ impl CheckState {
                 format!("Plunge feed {feed:.3} mm/min exceeds the maximum of {max:.3} mm/min."),
             );
         }
-        if segment.arc.is_none() && segment.start_machine == machine {
+        if segment.arc.is_none()
+            && segment.start_machine == machine
+            && segment.start_machine_a == segment.end_machine_a
+        {
             return;
         }
         if segment.spindle_direction == SpindleDirection::Off || segment.spindle_rpm <= 0.0 {
@@ -301,6 +313,7 @@ fn is_plunge(segment: &Segment) -> bool {
     let start = segment.start_machine;
     let end = segment.end_machine;
     segment.arc.is_none()
+        && segment.start_machine_a == segment.end_machine_a
         && (end[0] - start[0]).abs() <= POSITION_EPSILON
         && (end[1] - start[1]).abs() <= POSITION_EPSILON
         && end[2] < start[2] - POSITION_EPSILON
@@ -311,9 +324,38 @@ pub(crate) fn below_safe_z(segment: &Segment, safe_z: f64) -> Option<Xyz> {
     let end = segment.end_machine;
     let low = if start[2] <= end[2] { start } else { end };
     let lateral = (end[0] - start[0]).abs() > POSITION_EPSILON
-        || (end[1] - start[1]).abs() > POSITION_EPSILON;
+        || (end[1] - start[1]).abs() > POSITION_EPSILON
+        || (segment.end_machine_a - segment.start_machine_a).abs() > POSITION_EPSILON;
     let straight_approach = segment.cycle.is_none() && end[2] < start[2] - POSITION_EPSILON;
     (low[2] < safe_z - POSITION_EPSILON && (lateral || straight_approach)).then_some(low)
+}
+
+fn check_rotary_travel(segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>) {
+    const EPSILON_DEG: f64 = 1e-6;
+    let start = segment.start_machine_a;
+    let end = segment.end_machine_a;
+    let (min_point, max_point) = if start <= end {
+        (segment.start_machine, segment.end_machine)
+    } else {
+        (segment.end_machine, segment.start_machine)
+    };
+    for (angle, limit, direction, point) in [
+        (start.min(end), limits.a_min_deg, "below", min_point),
+        (start.max(end), limits.a_max_deg, "above", max_point),
+    ] {
+        if let Some(limit) = limit
+            && ((direction == "below" && angle < limit - EPSILON_DEG)
+                || (direction == "above" && angle > limit + EPSILON_DEG))
+        {
+            findings.push(motion_finding(
+                segment,
+                Severity::Error,
+                "a_travel_exceeded",
+                point,
+                format!("Machine A reaches {angle:.3}° {direction} the limit of {limit:.3}°."),
+            ));
+        }
+    }
 }
 
 fn check_travel(segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>) {
@@ -391,8 +433,14 @@ mod tests {
             end_work: end,
             start_machine: start,
             end_machine: end,
+            start_a: 0.0,
+            end_a: 0.0,
+            start_machine_a: 0.0,
+            end_machine_a: 0.0,
             arc: None,
             feed_mm_min: Some(100.0),
+            feed_deg_min: None,
+            inverse_time: None,
             spindle_rpm: 1200.0,
             spindle_direction: SpindleDirection::Cw,
             tool: Some(8),

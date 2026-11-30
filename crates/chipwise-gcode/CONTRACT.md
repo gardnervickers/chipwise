@@ -10,6 +10,8 @@ The Rust types in [src/contract.rs](src/contract.rs) define the JSON contract. X
 
 Nominal CAM readback can supply `tool_change_retract_lines`, a list of one-based source lines containing `G91 G28 Z0` before a controller-managed M6. The interpreter checks those blocks and uses the declared M6 endpoint for the subsequent planned motion. Leave this list empty to include G28 travel using the controller's configured `g28` position.
 
+Supply `rotary_a` to enable unwrapped A. Its optional `initial_deg` defaults to zero, `rapid_rate_deg_min` defaults to 360, and `work_offsets` maps the same WCS keys to angular offsets in degrees. Omitted angular offsets are zero. Supply `g28` or `g30` in this object if the corresponding return moves A. M6 leaves A at its current angle.
+
 <!-- example: machine -->
 
 ```json
@@ -28,6 +30,8 @@ Nominal CAM readback can supply `tool_change_retract_lines`, a list of one-based
 ## Limits input
 
 `chipwise.machine-limits/1` configures independent checks. All limits are optional. Travel and `safe_z_mm` are in machine coordinates. `travel_min` and `travel_max` independently bound all three axes. An empty `allowed_tools` array disallows every tool, while omission leaves the list unconstrained. `require_coolant_while_cutting` defaults to false and accepts either mist or flood when enabled.
+
+`a_min_deg` and `a_max_deg` bound the unwrapped machine A coordinate. A violation produces `a_travel_exceeded`.
 
 <!-- example: limits -->
 
@@ -53,6 +57,8 @@ Nominal CAM readback can supply `tool_change_retract_lines`, a list of one-based
 Each motion requires `kind` (`rapid`, `feed`, or `arc`) and its `end` XYZ. Arcs also require `center`, `plane` (`xy`, `zx`, or `yz`), and `direction` (`cw` or `ccw`). `turns` is a positive integer and defaults to 1. For an arc with distinct in-plane endpoints, it counts the directed partial sweep plus any additional full revolutions. Coincident in-plane endpoints represent full revolutions. The center's in-plane components define the arc. The perpendicular coordinate of the path interpolates from start to end.
 
 `feed_mm_min`, `rpm`, and `tool` constrain metadata when supplied. Comparison uses an effective RPM of zero for a stopped spindle. `op_id` lets the report summarize comparison by CAM operation. `tool_changes` is an optional ordered list of `{before_motion, tool, position_after_work?}` entries. Supply the full list to compare tool changes and their motion boundaries. `position_after_work` gives the work-coordinate start for the next motion after a controller-managed tool change. Set the corresponding machine-coordinate point in the machine config. Index `motions.length` refers to the boundary after the last motion. Include planned rapids such as approach and retract with their work-coordinate endpoints. Omit zero-distance linear moves. Expand planned canned cycles into comparable rapid and feed strokes.
+
+`start_a` gives the initial work A in degrees and defaults to zero. Supply `end_a` on a motion that changes A. Subsequent motions inherit the last angle when `end_a` is omitted. G94 pure-A motions can specify `feed_deg_min`. G93 motions can specify `inverse_time` to compare the commanded reciprocal-minutes F word directly.
 
 <!-- example: planned -->
 
@@ -84,6 +90,8 @@ Each motion requires `kind` (`rapid`, `feed`, or `arc`) and its `end` XYZ. Arcs 
 ## Tolerances input
 
 `chipwise.gcode-tolerances/1` configures plan comparison. Defaults are shown below. `position_mm` bounds endpoint and direct geometry deviation. `chord_mm` bounds a linearized arc against its curved path. `feed_percent` and `rpm_percent` are percentage points relative to the planned values. A planned rate of zero matches zero. `safe_z_mm` optionally sets the rapid floor in machine Z. With `verify`, comparison uses the higher of the two safe-Z values from limits and tolerances.
+
+`rotary_deg` bounds A deviation independently of Cartesian geometry and defaults to 0.01°.
 
 <!-- example: tolerances -->
 
@@ -147,7 +155,8 @@ Each command emits `chipwise.gcode-report/1` under `--json`. `program` always co
 | `kind` | `rapid`, `feed`, `arc_cw`, `arc_ccw`, `dwell`, or `cycle-derived`. |
 | `start_work`, `end_work`, `start_machine`, `end_machine` | Travel endpoints in each coordinate frame, evaluated under the offsets active for the segment. Machine position equals work position plus the work translation and active Z tool-length offset. |
 | `arc` | On an arc, `{center_work, center_machine, plane, turns, sweep_radians}`. The sweep is signed and is positive counterclockwise in the ordered plane axes. The out-of-plane center coordinate is the arc's starting coordinate on that axis. |
-| `feed_mm_min` | Feed when applicable. Inverse-time feeds are normalized using actual segment length. |
+| `start_a`, `end_a`, `start_machine_a`, `end_machine_a` | Unwrapped endpoints of A in work and machine degrees. Omitted angles are zero. |
+| `feed_mm_min`, `feed_deg_min`, `inverse_time` | Cartesian feed, pure rotary feed, and the G93 F word. G93 retains the corresponding effective feed as well. |
 | `spindle_rpm`, `spindle_direction` | Programmed S setpoint and `off`, `cw`, or `ccw` state. A stopped spindle can retain a setpoint. |
 | `tool`, `tool_length_offset` | Loaded tool when present and active `{h, length_mm}` when present. |
 | `work_offset`, `coolant` | Active work offset code and `{mist, flood}` booleans. |
@@ -155,7 +164,7 @@ Each command emits `chipwise.gcode-report/1` under `--json`. `program` always co
 | `cycle`, `cycle_motion` | Owning code such as `G83` and effective `rapid`, `feed`, or `dwell` on a cycle-derived segment. |
 | `dwell_seconds` | Dwell duration when applicable. |
 
-`totals.by_tool` entries contain optional `tool`, `rapid_mm`, and `feed_mm`. A missing tool groups motion and dwell with no loaded tool. `totals.estimated_seconds` sums distance over feed or configured rapid rate and explicit dwell duration. Timing assumes constant programmed speed and models independent segment lengths. Acceleration, blending, spindle ramp and operator waits are outside this estimate.
+`totals.by_tool` entries contain optional `tool`, `rapid_mm`, and `feed_mm`. A missing tool groups motion and dwell with no loaded tool. When A is configured, `totals.rotary_a` contains its `start_machine_deg`, `end_machine_deg`, signed `net_turns`, and accumulated `travel_deg`. `totals.estimated_seconds` sums distance over feed or configured rapid rate, G93 times of 60/F seconds, and explicit dwell duration. Timing assumes constant programmed speed and models independent segment lengths. Acceleration, blending, spindle ramp and operator waits are outside this estimate.
 
 ### Events
 
@@ -194,7 +203,9 @@ Vertical rigid tapping uses G33.1 with Z and positive K pitch. The verifier mode
 
 G84 models a right-hand floating-holder cycle at the programmed feed. The post computes F from posted spindle RPM times pitch, supplies zero dwell and cancels each cycle with G80. The cycle returns to the selected clearance plane at feed, then the controller restores clockwise spindle rotation. [LinuxCNC 2.9 G84](https://linuxcnc.org/docs/2.9/html/gcode/g-code.html#gcode:g84), [LinuxCNC canned-cycle implementation](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_cycles.cc).
 
-G97 selects fixed RPM and G92.1 clears stored offsets. The interpreter recognizes M64 and M65 with integer output pins. Digital output wiring is controller-specific. The model reports unsupported features such as active cutter-radius compensation, parameters and expressions, probing, rotary and auxiliary axes, and controller-specific remaps. M6 travel depends on the controller INI configuration. A declared pose resets position after M6 without modeling the route. Path control mode is recorded. Stock, fixtures, servo dynamics and actual controller coordinates require a separate model or machine validation. Use the setup data for the posted file. [LinuxCNC G-code reference](https://linuxcnc.org/docs/stable/html/gcode/g-code.html), [LinuxCNC language overview and execution order](https://linuxcnc.org/docs/stable/html/gcode/overview.html).
+When configured, A follows G90 or G91 in degrees through G0/G1 and is interpolated linearly with the arc fraction during G2/G3. G94 uses degrees per minute for pure rotary motion and Cartesian units per minute when XYZ also moves. G20 and G21 leave A positions and pure-rotary feeds in degrees. [LinuxCNC coordinated motion and feed rates](https://linuxcnc.org/docs/2.9/html/gcode/machining-center.html#sub:feed-rate).
+
+G97 selects fixed RPM and G92.1 clears stored offsets. The interpreter recognizes M64 and M65 with integer output pins. Digital output wiring is controller-specific. The model reports unsupported features such as active cutter-radius compensation, parameters and expressions, probing, B/C and auxiliary axes, and controller-specific remaps. Wrapped A addressing is outside this model. M6 travel depends on the controller INI configuration. A declared pose resets position after M6 without modeling the route. Path control mode is recorded. Stock, fixtures, servo dynamics and actual controller coordinates require a separate model or machine validation. Use the setup data for the posted file. [LinuxCNC G-code reference](https://linuxcnc.org/docs/stable/html/gcode/g-code.html), [LinuxCNC language overview and execution order](https://linuxcnc.org/docs/stable/html/gcode/overview.html).
 
 ## In-process API
 

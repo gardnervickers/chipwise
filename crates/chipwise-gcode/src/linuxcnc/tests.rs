@@ -368,3 +368,84 @@ fn oversized_cycle_and_coordinate_are_reported() {
     let overflow = interpret(&source, &MachineConfig::default());
     assert_eq!(overflow.diagnostics[0].code, "numeric_out_of_range");
 }
+#[test]
+fn xyza_preserves_multi_turn_commands_and_rotary_arc_feed() {
+    let machine = MachineConfig {
+        rotary_a: Some(RotaryAxis {
+            rapid_rate_deg_min: 720.0,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let program = interpret(
+        "G20 G90 G17\nT7 M6\nG43 H7\nG0 A360\nG1 A720 F180\nG1 X1 A900 F2\nG93 G3 X0 Y1 Z1 I-1 A1440 F30\nG1 A1800 F60\nG91 G94 G0 A-360\nM30",
+        &machine,
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let segments = &program.segments;
+    assert_eq!(segments.len(), 6);
+    assert_eq!((segments[0].start_a, segments[0].end_a), (0.0, 360.0));
+    assert_eq!(segments[1].feed_deg_min, Some(180.0));
+    assert_eq!(segments[1].feed_mm_min, None);
+    assert_eq!(segments[2].feed_mm_min, Some(50.8));
+    assert_eq!(segments[2].feed_deg_min, None);
+    assert_eq!(segments[3].line, 7);
+    assert_eq!(segments[3].tool, Some(7));
+    assert_eq!(segments[3].inverse_time, Some(30.0));
+    assert_eq!(
+        segments[3].arc.as_ref().unwrap().sweep_radians,
+        std::f64::consts::FRAC_PI_2
+    );
+    assert_eq!((segments[3].start_a, segments[3].end_a), (900.0, 1440.0));
+    assert_eq!(segments[4].inverse_time, Some(60.0));
+    assert_eq!((segments[5].start_a, segments[5].end_a), (1800.0, 1440.0));
+    assert_eq!(program.totals.estimated_seconds, 213.0);
+    let rotary = program.totals.rotary_a.unwrap();
+    assert_eq!(rotary.net_turns, 4.0);
+    assert_eq!(rotary.travel_deg, 2160.0);
+}
+
+#[test]
+fn rotary_motion_reports_invalid_blocks_and_checks_machine_a_limits() {
+    let machine = MachineConfig {
+        rotary_a: Some(RotaryAxis {
+            initial_deg: 100.0,
+            work_offsets: [("G54".into(), 100.0)].into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let limits = Limits {
+        a_max_deg: Some(450.0),
+        ..Default::default()
+    };
+    let report = crate::verify(
+        "G0 A360\nM30",
+        &machine,
+        &limits,
+        None,
+        &Tolerances::default(),
+    );
+    let segment = &report.program.segments[0];
+    assert_eq!((segment.start_a, segment.end_a), (0.0, 360.0));
+    assert_eq!(
+        (segment.start_machine_a, segment.end_machine_a),
+        (100.0, 460.0)
+    );
+    let findings = report.findings.unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].code, "a_travel_exceeded");
+    assert_eq!(findings[0].line, Some(1));
+
+    for (block, code) in [
+        ("G93 G1 A10", "invalid_block"),
+        ("G93 G1 A10 F0", "feed_zero"),
+        ("G81 A10 Z-5 R0", "invalid_block"),
+        ("G0 B10", "unsupported_word"),
+    ] {
+        let program = interpret(&format!("G0 A360\n{block}\nM30"), &machine);
+        assert_eq!(program.segments.len(), 1);
+        assert_eq!(program.diagnostics[0].line, Some(2));
+        assert_eq!(program.diagnostics[0].code, code, "{block}");
+    }
+}

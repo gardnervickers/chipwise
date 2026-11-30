@@ -76,7 +76,7 @@ struct Cursor {
 enum Progress {
     #[default]
     Start,
-    Line(Xyz),
+    Line(Xyz, f64),
     Arc(f64),
 }
 
@@ -137,6 +137,7 @@ impl Walk {
             .start_work
             .or_else(|| posted.first().map(|(_, segment)| segment.start_work))
             .unwrap_or([0.0; 3]);
+        let mut planned_start_a = planned.start_a.unwrap_or_default();
 
         loop {
             let actual = posted.get(self.actual.index).map(|(_, segment)| *segment);
@@ -183,6 +184,12 @@ impl Walk {
                         *coordinate += previous_origin - current_origin;
                     }
                 }
+                if self.actual.index > 0 {
+                    let previous = posted[self.actual.index - 1].1;
+                    let current_origin = actual.start_machine_a - actual.start_a;
+                    let previous_origin = previous.end_machine_a - previous.end_a;
+                    planned_start_a += previous_origin - current_origin;
+                }
             }
 
             let pair = Pair {
@@ -193,6 +200,7 @@ impl Walk {
                     .map(|(_, segment)| *segment),
                 next_expected: planned.motions.get(self.expected.index + 1),
                 planned_start,
+                planned_start_a,
                 actual_progress: self.actual.progress,
                 expected_progress: self.expected.progress,
             };
@@ -208,6 +216,7 @@ impl Walk {
             self.max_deviation = self.max_deviation.max(step.deviation);
             if matches!(step.expected, Advance::Finish) {
                 planned_start = expected.end;
+                planned_start_a = expected.end_a.unwrap_or(planned_start_a);
             }
             self.actual.advance(step.actual);
             self.expected.advance(step.expected);
@@ -230,6 +239,7 @@ fn validate_inputs(planned: &PlannedProgram, tol: &Tolerances) -> Result<(), Mis
     }
     if [
         tol.position_mm,
+        tol.rotary_deg,
         tol.chord_mm,
         tol.feed_percent,
         tol.rpm_percent,
@@ -243,7 +253,9 @@ fn validate_inputs(planned: &PlannedProgram, tol: &Tolerances) -> Result<(), Mis
             "Comparison tolerances must be finite and nonnegative. Safe Z must be finite.",
         ));
     }
-    if planned.start_work.is_some_and(|start| !finite_point(start)) {
+    if planned.start_work.is_some_and(|start| !finite_point(start))
+        || planned.start_a.is_some_and(|start| !start.is_finite())
+    {
         return Err(Mismatch::new(
             "invalid_planned_motion",
             "Planned start coordinates must be finite.",
@@ -351,6 +363,7 @@ struct Pair<'a> {
     next_actual: Option<&'a Segment>,
     next_expected: Option<&'a PlannedMotion>,
     planned_start: Xyz,
+    planned_start_a: f64,
     actual_progress: Progress,
     expected_progress: Progress,
 }
@@ -360,10 +373,16 @@ impl Pair<'_> {
         let actual = self.actual;
         let expected = self.expected;
         if !finite_point(expected.end)
-            || [expected.feed_mm_min, expected.rpm]
-                .into_iter()
-                .flatten()
-                .any(|value| !value.is_finite() || value < 0.0)
+            || expected.end_a.is_some_and(|angle| !angle.is_finite())
+            || [
+                expected.feed_mm_min,
+                expected.feed_deg_min,
+                expected.inverse_time,
+                expected.rpm,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|value| !value.is_finite() || value < 0.0)
         {
             return Err(Mismatch::new(
                 "invalid_planned_motion",
@@ -405,9 +424,17 @@ impl Pair<'_> {
                 "Posted and planned feeds differ.",
             ));
         }
+        if !within_percent(actual.feed_deg_min, expected.feed_deg_min, tol.feed_percent)
+            || !within_percent(actual.inverse_time, expected.inverse_time, tol.feed_percent)
+        {
+            return Err(Mismatch::new(
+                "feed_mismatch",
+                "Posted and planned rotary or inverse-time feeds differ.",
+            ));
+        }
 
         let actual_kind = posted_kind(actual)?;
-        match (actual_kind, expected.kind) {
+        let step = match (actual_kind, expected.kind) {
             (PlannedKind::Rapid, PlannedKind::Rapid) => self.rapid(tol),
             (PlannedKind::Feed, PlannedKind::Feed) => self.lines(tol.position_mm),
             (PlannedKind::Arc, PlannedKind::Arc) => self.arcs(tol.position_mm),
@@ -449,7 +476,37 @@ impl Pair<'_> {
                 "motion_kind_mismatch",
                 "Posted and planned motion kinds differ.",
             )),
+        }?;
+        self.check_a(
+            advance_fraction(&step.actual),
+            advance_fraction(&step.expected),
+            tol.rotary_deg,
+        )?;
+        Ok(step)
+    }
+
+    fn check_a(&self, actual_to: f64, expected_to: f64, tolerance: f64) -> Result<(), Mismatch> {
+        let actual_start = self.actual.start_a;
+        let actual_end = self.actual.end_a;
+        let expected_start = self.planned_start_a;
+        let expected_end = self.expected.end_a.unwrap_or(expected_start);
+        for (actual, expected) in [
+            (
+                progress_fraction(self.actual_progress),
+                progress_fraction(self.expected_progress),
+            ),
+            (actual_to, expected_to),
+        ] {
+            let actual = actual_start + actual * (actual_end - actual_start);
+            let expected = expected_start + expected * (expected_end - expected_start);
+            if (actual - expected).abs() > tolerance {
+                return Err(Mismatch::new(
+                    "rotary_position_mismatch",
+                    format!("Posted A {actual:.6}° differs from planned A {expected:.6}°."),
+                ));
+            }
         }
+        Ok(())
     }
 
     fn rapid(&self, tol: &Tolerances) -> Result<Step, Mismatch> {
@@ -488,9 +545,10 @@ impl Pair<'_> {
             && let Some((point, error)) =
                 interior_projection(actual_end, expected_start, expected_end, tolerance)
         {
+            let fraction = projection_fraction(point, self.planned_start, expected_end);
             return Ok(Step {
                 actual: Advance::Finish,
-                expected: Advance::Continue(Progress::Line(point)),
+                expected: Advance::Continue(Progress::Line(point, fraction)),
                 deviation: start_error.max(error),
             });
         }
@@ -498,13 +556,23 @@ impl Pair<'_> {
             && let Some((point, error)) =
                 interior_projection(expected_end, actual_start, actual_end, tolerance)
         {
+            let fraction = projection_fraction(point, self.actual.start_work, actual_end);
             return Ok(Step {
-                actual: Advance::Continue(Progress::Line(point)),
+                actual: Advance::Continue(Progress::Line(point, fraction)),
                 expected: Advance::Finish,
                 deviation: start_error.max(error),
             });
         }
         if end_error <= tolerance {
+            if actual_start == actual_end
+                && expected_start == expected_end
+                && self.actual.inverse_time.is_none()
+                && self.expected.inverse_time.is_none()
+                && let Some(step) =
+                    self.split_rotary_line(actual_end, expected_end, start_error.max(end_error))
+            {
+                return Ok(step);
+            }
             return Ok(Step::finish(start_error.max(end_error)));
         }
         Err(Mismatch::position(
@@ -518,12 +586,68 @@ impl Pair<'_> {
         ))
     }
 
+    fn split_rotary_line(
+        &self,
+        actual_point: Xyz,
+        expected_point: Xyz,
+        deviation: f64,
+    ) -> Option<Step> {
+        let actual_end = self.actual.end_a;
+        let expected_end = self.expected.end_a.unwrap_or(self.planned_start_a);
+        let remaining_fraction = |target, start, end, progress| {
+            let fraction = (target - start) / (end - start);
+            (progress_fraction(progress) < fraction && fraction < 1.0).then_some(fraction)
+        };
+        if let (Some(next), Some(fraction)) = (
+            self.next_actual,
+            remaining_fraction(
+                actual_end,
+                self.planned_start_a,
+                expected_end,
+                self.expected_progress,
+            ),
+        ) && matches!(posted_kind(next), Ok(PlannedKind::Feed))
+            && next.work_offset == self.actual.work_offset
+            && next.feed_deg_min == self.actual.feed_deg_min
+            && (next.end_a - expected_end).abs() < (actual_end - expected_end).abs()
+        {
+            return Some(Step {
+                actual: Advance::Finish,
+                expected: Advance::Continue(Progress::Line(expected_point, fraction)),
+                deviation,
+            });
+        }
+        if let (Some(next), Some(fraction)) = (
+            self.next_expected,
+            remaining_fraction(
+                expected_end,
+                self.actual.start_a,
+                actual_end,
+                self.actual_progress,
+            ),
+        ) && next.kind == PlannedKind::Feed
+            && next.work_offset == self.expected.work_offset
+            && next.op_id == self.expected.op_id
+            && next.feed_deg_min == self.expected.feed_deg_min
+            && (next.end_a.unwrap_or(expected_end) - actual_end).abs()
+                < (expected_end - actual_end).abs()
+        {
+            return Some(Step {
+                actual: Advance::Continue(Progress::Line(actual_point, fraction)),
+                expected: Advance::Finish,
+                deviation,
+            });
+        }
+        None
+    }
+
     fn more_posted_feeds(&self) -> bool {
         let Some(next) = self.next_actual.filter(|next| {
             matches!(posted_kind(next), Ok(PlannedKind::Feed))
                 && next.work_offset == self.actual.work_offset
                 && next.tool == self.actual.tool
                 && next.feed_mm_min == self.actual.feed_mm_min
+                && next.feed_deg_min == self.actual.feed_deg_min
                 && next.spindle_rpm == self.actual.spindle_rpm
         }) else {
             return false;
@@ -544,6 +668,7 @@ impl Pair<'_> {
                 && next.work_offset == self.expected.work_offset
                 && next.tool == self.expected.tool
                 && next.feed_mm_min == self.expected.feed_mm_min
+                && next.feed_deg_min == self.expected.feed_deg_min
                 && next.rpm == self.expected.rpm
                 && next.op_id == self.expected.op_id
         }) else {
@@ -723,8 +848,22 @@ fn check_start(actual: Xyz, expected: Xyz, tolerance: f64) -> Result<f64, Mismat
 
 fn line_point(progress: Progress, start: Xyz) -> Xyz {
     match progress {
-        Progress::Line(point) => point,
+        Progress::Line(point, _) => point,
         _ => start,
+    }
+}
+
+fn progress_fraction(progress: Progress) -> f64 {
+    match progress {
+        Progress::Start => 0.0,
+        Progress::Line(_, fraction) | Progress::Arc(fraction) => fraction,
+    }
+}
+
+fn advance_fraction(advance: &Advance) -> f64 {
+    match advance {
+        Advance::Finish => 1.0,
+        Advance::Continue(progress) => progress_fraction(*progress),
     }
 }
 
@@ -913,8 +1052,14 @@ mod tests {
             end_work: end,
             start_machine: start,
             end_machine: end,
+            start_a: 0.0,
+            end_a: 0.0,
+            start_machine_a: 0.0,
+            end_machine_a: 0.0,
             arc: None,
             feed_mm_min: Some(100.0),
+            feed_deg_min: None,
+            inverse_time: None,
             spindle_rpm: 6000.0,
             spindle_direction: SpindleDirection::Cw,
             tool: Some(3),
@@ -932,11 +1077,14 @@ mod tests {
         PlannedMotion {
             kind,
             end,
+            end_a: None,
             center: None,
             plane: None,
             direction: None,
             turns: 1,
             feed_mm_min: Some(100.0),
+            feed_deg_min: None,
+            inverse_time: None,
             rpm: Some(6000.0),
             tool: Some(3),
             op_id: None,
@@ -959,6 +1107,59 @@ mod tests {
             segments,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn compares_unwrapped_rotary_travel_and_coordinated_progress() {
+        use crate::{
+            contract::{MachineConfig, RotaryAxis},
+            linuxcnc::interpret,
+        };
+
+        let machine = MachineConfig {
+            rotary_a: Some(RotaryAxis::default()),
+            ..Default::default()
+        };
+        let mut plan = PlannedProgram {
+            motions: vec![
+                PlannedMotion {
+                    end_a: Some(360.0),
+                    ..motion(PlannedKind::Rapid, [0.0; 3])
+                },
+                PlannedMotion {
+                    end_a: Some(540.0),
+                    feed_mm_min: None,
+                    feed_deg_min: Some(90.0),
+                    ..motion(PlannedKind::Feed, [0.0; 3])
+                },
+                PlannedMotion {
+                    end_a: Some(720.0),
+                    ..motion(PlannedKind::Feed, [4.0, 0.0, 0.0])
+                },
+            ],
+            ..Default::default()
+        };
+        plan.motions[0].feed_mm_min = None;
+        plan.motions[0].rpm = None;
+        let source = "T3 M6 S6000 M3\nG0 A360\nG1 A450 F90\nA540\nX2 A630 F100\nX4 A720\nM30";
+        let actual = interpret(source, &machine);
+        let tolerances = Tolerances::default();
+        let result = compare(&actual, &plan, &tolerances);
+        assert!(result.matches, "{result:?}");
+
+        let incorrect_progress = interpret(&source.replace("X2 A630", "X2 A620"), &machine);
+        let mismatch = compare(&incorrect_progress, &plan, &tolerances)
+            .first_divergence
+            .unwrap();
+        assert_eq!(mismatch.code, "rotary_position_mismatch");
+        assert_eq!(mismatch.line, Some(5));
+
+        let incorrect_turn = interpret(&source.replace("G0 A360", "G0 A720"), &machine);
+        let mismatch = compare(&incorrect_turn, &plan, &tolerances)
+            .first_divergence
+            .unwrap();
+        assert_eq!(mismatch.code, "rotary_position_mismatch");
+        assert_eq!(mismatch.line, Some(2));
     }
 
     #[test]

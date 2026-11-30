@@ -279,7 +279,11 @@ fn last_message(comment: &str) -> Option<(&'static str, String)> {
     Some((directive, message.trim().to_owned()))
 }
 
-pub(super) fn parse(raw: &str, block_delete: bool) -> Result<Line, Problem> {
+pub(super) fn parse_with_rotary(
+    raw: &str,
+    block_delete: bool,
+    allow_a: bool,
+) -> Result<Line, Problem> {
     let raw = raw.trim_ascii();
     if raw == "%" {
         return Ok(Line::Percent);
@@ -314,24 +318,26 @@ pub(super) fn parse(raw: &str, block_delete: bool) -> Result<Line, Problem> {
             body = &body[1..];
             continue;
         }
-        if !matches!(
-            letter,
-            b'G' | b'M'
-                | b'X'
-                | b'Y'
-                | b'Z'
-                | b'I'
-                | b'J'
-                | b'K'
-                | b'R'
-                | b'P'
-                | b'Q'
-                | b'L'
-                | b'F'
-                | b'S'
-                | b'T'
-                | b'H'
-        ) {
+        if !(allow_a && letter == b'A')
+            && !matches!(
+                letter,
+                b'G' | b'M'
+                    | b'X'
+                    | b'Y'
+                    | b'Z'
+                    | b'I'
+                    | b'J'
+                    | b'K'
+                    | b'R'
+                    | b'P'
+                    | b'Q'
+                    | b'L'
+                    | b'F'
+                    | b'S'
+                    | b'T'
+                    | b'H'
+            )
+        {
             let word = body.chars().next().unwrap_or_default();
             return Err(Problem::new(
                 "unsupported_word",
@@ -349,6 +355,10 @@ pub(super) fn parse(raw: &str, block_delete: bool) -> Result<Line, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(raw: &str, block_delete: bool) -> Result<Line, Problem> {
+        parse_with_rotary(raw, block_delete, false)
+    }
 
     #[test]
     fn words_can_contain_ascii_whitespace() {

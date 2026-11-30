@@ -9,7 +9,7 @@ use crate::{
 use camlib::motion::{Curve, Event, MoveKind, Plane as CamPlane};
 use chipwise_gcode::contract::{
     ArcDirection, Limits, MachineConfig, Plane, PlannedKind, PlannedMotion, PlannedProgram,
-    PlannedToolChange, Report, Severity, Tolerances,
+    PlannedToolChange, Report, RotaryAxis, Severity, Tolerances,
 };
 use chipwise_post::{
     LinuxCncPrecision, PostCoolant, PostOptions, PostedProgram, ToolChangePolicy,
@@ -172,11 +172,14 @@ impl ProgramVerification {
                     intended.motions.push(PlannedMotion {
                         kind,
                         end,
+                        end_a: None,
                         center,
                         plane,
                         direction,
                         turns,
                         feed_mm_min,
+                        feed_deg_min: None,
+                        inverse_time: None,
                         rpm: Some(posted_rpm),
                         tool,
                         op_id: Some(motion.operation.clone()),
@@ -265,6 +268,30 @@ pub struct ProgramVerification {
 }
 
 impl ProgramVerification {
+    pub fn machine_config(&self) -> &MachineConfig {
+        &self.machine
+    }
+
+    pub fn with_rotary_a(
+        mut self,
+        axis: RotaryAxis,
+        min_deg: Option<f64>,
+        max_deg: Option<f64>,
+    ) -> Self {
+        self.intended.start_a = Some(
+            axis.initial_deg
+                - axis
+                    .work_offsets
+                    .get(&self.intended.work_offset)
+                    .copied()
+                    .unwrap_or_default(),
+        );
+        self.machine.rotary_a = Some(axis);
+        self.limits.a_min_deg = min_deg;
+        self.limits.a_max_deg = max_deg;
+        self
+    }
+
     pub fn append(&mut self, mut next: Self, line_offset: usize) {
         let motion_offset = self.intended.motions.len();
         self.fed_clearance.extend(
