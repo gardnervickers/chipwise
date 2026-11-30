@@ -8,7 +8,7 @@ mod polynomial;
 mod surface;
 mod triangle;
 
-use chipwise_cutter::{BoundingCylinder, Cutter, Profile, SegmentRole};
+use chipwise_cutter::{BoundingCylinder, Cutter, Profile, ProfileSegment, SegmentRole};
 use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
 use chipwise_geom::{Bvh, Part, Point3, Rigid, Tool, TriMesh, Unit3, Vec2, Vec3, VecIn};
 use rayon::prelude::*;
@@ -122,6 +122,11 @@ pub struct Contact {
     pub cc_point: Point3,
     /// Winding normal or feature pseudonormal, where defined.
     pub cc_normal: Option<Unit3>,
+    /// Part-frame normal pointing out of the offset cutter at the witness.
+    /// At a tool corner this is the reported band's normal, where defined.
+    /// A miss has no tool normal.
+    #[serde(default)]
+    pub tool_normal: Option<Unit3>,
     /// Index in the offset profile's `bands()`, when a band is hit.
     /// An implicit top cap has no band index.
     pub band_index: Option<usize>,
@@ -599,11 +604,8 @@ impl<'m> Locator<'m> {
             return Ok(miss(query.t_min, end_tip));
         };
         let cc_normal = contact_normal(self.bvh.mesh(), index, hit.feature);
-        let cc_point = pose.tip
-            + frame
-                .inverse()
-                .apply_vec(VecIn::new(hit.point))
-                .into_inner();
+        let to_part = frame.inverse();
+        let cc_point = pose.tip + to_part.apply_vec(VecIn::new(hit.point)).into_inner();
         if !cc_point.is_finite() {
             return Err(ContactError::NonFinite {
                 what: "Cutter contact point",
@@ -619,6 +621,7 @@ impl<'m> Locator<'m> {
                     radial < r - roundoff(r) || (hit.t == query.t_max && radial <= r + roundoff(r))
                 }
         });
+        let band_index = (!implicit_cap).then_some(piece.band_index);
         Ok(Contact {
             t: hit.t,
             tip: tip_at(hit.t),
@@ -627,7 +630,12 @@ impl<'m> Locator<'m> {
             feature: hit.feature,
             cc_point,
             cc_normal,
-            band_index: (!implicit_cap).then_some(piece.band_index),
+            tool_normal: self.tool_normal(
+                band_index,
+                hit.point.with_z(hit.point.z - hit.t),
+                to_part,
+            ),
+            band_index,
             role: if implicit_cap {
                 SegmentRole::NonCutting
             } else {
@@ -635,6 +643,49 @@ impl<'m> Locator<'m> {
             },
         })
     }
+
+    fn tool_normal(
+        &self,
+        band_index: Option<usize>,
+        tool_point: Point3,
+        to_part: Rigid<Tool, Part>,
+    ) -> Option<Unit3> {
+        let normal = match band_index {
+            None => Vec3::Z, // Implicit top cap.
+            Some(i) => match *self.offset.segments().get(i)? {
+                ProfileSegment::Line { start, end, .. } => {
+                    meridian_normal(tool_point, end.z - start.z, start.r - end.r)?
+                }
+                ProfileSegment::Arc { center, ccw, .. } => {
+                    let normal = if center.r == 0.0 {
+                        tool_point.with_z(tool_point.z - center.z)
+                    } else {
+                        let radius = tool_point.x.hypot(tool_point.y);
+                        meridian_normal(tool_point, radius - center.r, tool_point.z - center.z)?
+                    };
+                    if ccw { normal } else { -normal }
+                }
+            },
+        };
+        let scaled = normal / normal.abs().max_element();
+        Unit3::new(to_part.apply_vec(VecIn::new(scaled)).into_inner())
+    }
+}
+
+// A nonzero radial component at the axis has no unique azimuth, as at
+// the point of a cone. A purely axial normal needs no radial direction.
+fn meridian_normal(point: Point3, radial: f64, axial: f64) -> Option<Vec3> {
+    if radial == 0.0 {
+        return Some(Vec3::Z * axial);
+    }
+    let radius = point.x.hypot(point.y);
+    (radius > 0.0).then(|| {
+        Vec3::new(
+            (point.x / radius) * radial,
+            (point.y / radius) * radial,
+            axial,
+        )
+    })
 }
 
 #[derive(Default)]
@@ -736,6 +787,7 @@ fn miss(t: f64, tip: Point3) -> Contact {
         feature: ContactFeature::Facet,
         cc_point: tip,
         cc_normal: None,
+        tool_normal: None,
         band_index: None,
         role: SegmentRole::Cutting,
     }

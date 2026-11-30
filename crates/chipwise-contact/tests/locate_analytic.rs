@@ -4,7 +4,7 @@ mod locate_support;
 
 use chipwise_contact::{ContactFeature, LocateQuery, Locator, locate::Contact};
 use chipwise_cutter::{Cutter, CutterShape, SegmentRole};
-use chipwise_geom::{Bvh, Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
+use chipwise_geom::{Bvh, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use locate_support::{LENGTH, TAPER, cases, mesh};
 
 const Z: f64 = 7.0;
@@ -130,6 +130,7 @@ fn off_axis_sloped_edges_hit_the_interiors_of_sphere_cone_and_torus() {
         EXACT,
         "ball chord",
     );
+    expect_tool_normal(ball, ball.cc_point - ball.tip - 3.0 * Vec3::Z, EXACT);
 
     let (offset, slope) = (1.2_f64, 0.65_f64);
     let drill = locate_edge(
@@ -146,6 +147,8 @@ fn off_axis_sloped_edges_hit_the_interiors_of_sphere_cone_and_torus() {
         EXACT,
         "drill hyperbola",
     );
+    let radial = (drill.cc_point - drill.tip).with_z(0.0).normalize();
+    expect_tool_normal(drill, radial - Vec3::Z, EXACT);
 
     // Prescribe a tangent at x = 1.2 and y = 2.4. A rising circular
     // corner is convex in radius, so its tangent is a global minimizer.
@@ -162,6 +165,57 @@ fn off_axis_sloped_edges_hit_the_interiors_of_sphere_cone_and_torus() {
         slope,
     );
     expect_t(bull, Z + slope * x - (1.0 - chord), 1e-6, "bull tangent");
+    expect_tool_normal(
+        bull,
+        (r - 2.0) * Vec3::new(x / r, offset / r, 0.0) - chord * Vec3::Z,
+        1e-6,
+    );
+}
+
+fn expect_tool_normal(contact: Contact, expected: Vec3, tolerance: f64) {
+    let expected = Unit3::new(expected).unwrap();
+    assert!(
+        contact
+            .tool_normal
+            .is_some_and(|normal| normal.angle_to(&expected) <= tolerance),
+        "expected {expected:?}, got {contact:?}",
+    );
+}
+
+#[test]
+fn offset_ball_normal_is_rotated_into_the_part_frame_without_a_mesh_normal() {
+    let axis = Unit3::new(Vec3::new(0.2, 0.4, 1.0)).unwrap();
+    let radial = axis.any_orthonormal_pair().0.get();
+    let outward = -0.8 * axis.get() + 0.6 * radial;
+    let guide = Vec3::new(10.0, -3.0, 2.0);
+    let allowance = 0.2;
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 6.0 }, LENGTH).unwrap();
+    for direction in [axis.get(), (axis.get() + 0.2 * radial).normalize()] {
+        let witness = guide + 2.0 * direction + 3.0 * axis.get() + (3.0 + allowance) * outward;
+        let mesh = mesh(vec![witness], vec![[0, 0, 0]]);
+        let bvh = Bvh::new(&mesh);
+        let locator =
+            Locator::new(&bvh, &cutter, allowance, &ToleranceBudget::finishing()).unwrap();
+        let query = LocateQuery::new(guide, axis.get(), direction, -10.0, 10.0).unwrap();
+        let hit = locator.locate(&query).unwrap();
+        assert_eq!(hit.feature, ContactFeature::Vertex(0));
+        assert_eq!(hit.cc_normal, None);
+        expect_t(hit, 2.0, EXACT, "offset ball");
+        expect_tool_normal(hit, outward, EXACT);
+    }
+}
+
+#[test]
+fn flat_face_and_implicit_top_cap_have_opposite_outward_normals() {
+    let cutter = Cutter::new(CutterShape::Flat { diameter: 6.0 }, LENGTH).unwrap();
+    expect_tool_normal(locate(&cutter, &facet(0.0), 0.0), Vec3::NEG_Z, EXACT);
+    let specimen = vertex(0.0);
+    let bvh = Bvh::new(&specimen);
+    let locator = Locator::new(&bvh, &cutter, 0.0, &ToleranceBudget::finishing()).unwrap();
+    let query = LocateQuery::new(Vec3::ZERO, Vec3::Z, Vec3::NEG_Z, -20.0, 20.0).unwrap();
+    let hit = locator.locate(&query).unwrap();
+    assert_eq!(hit.band_index, None);
+    expect_tool_normal(hit, Vec3::Z, EXACT);
 }
 
 #[test]
@@ -295,6 +349,10 @@ fn off_axis_gentle_and_steep_edges_cover_each_cutter() {
                 let contact =
                     check_segment([0.0, 0.3], offset, slope, Z, slope * x - h, case.tolerance);
                 assert_eq!(contact.band_index, Some(1));
+                // Height certification allows a small shift along the edge.
+                let tool_point = contact.cc_point - contact.tip;
+                let radial = tool_point.with_z(0.0);
+                expect_tool_normal(contact, 2.5 * radial.normalize() - tool_point, EXACT);
             }
         }
     }
