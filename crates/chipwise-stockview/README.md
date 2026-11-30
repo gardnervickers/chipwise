@@ -34,12 +34,14 @@ fixed blank. Its `commit` returns `StockError::AnalyticCommit`. Call
 | `CylinderChart`, `cylinder_section`, `CylinderSection` | Stock on an arbitrary cylindrical shell. The caller supplies an origin, oriented axis, reference direction, radius, optional axial clip and contour pitch. |
 | `PeriodicComponent`, `PeriodicLoop` | A connected material component with a canonical material seed and oriented boundaries in continuous lifted coordinates. See the periodic convention below. |
 | `section_raster`, `cylinder_section_raster`, `Bitmap` | Exact occupancy of the respective model at the supplied grid's cell centres. The caller supplies the full chart rectangle for a plane or the axial range for a cylinder. |
+| `section_on`, `Bitmap` | A shared `ChartGeometry`, signed depth, chart rectangle and maximum cell pitch. Material is sampled at the centres of the lifted cells. |
+| `material_intervals_on` | A chart, signed depth, fixed chart X, chart Y limits and maximum pitch. Returns ordered intervals formed by adjacent material cells, clipped to the supplied range and kept in its unwrapped coordinates. |
 | `rest_regions`, `RestRegion` | Six-connected voxel components with nearest-part distance strictly greater than the supplied tolerance. Each result contains voxel bounds, volume, maximum and mean thickness, sorted closest-face IDs, and the centre of a deepest voxel. `finishing_rest_regions` uses the configured `finish_tolerance`. |
 | `engagement`, `EngagementDensity` | Static leading-surface engagement for a cutting `Profile`, tool `Pose`, and unit direction of tool travel. Configure circumferential, axial and optional path sample spacing. |
 | `Engagement`, `EngagementHeading`, `EngagementBand`, `BandResolution`, `AngleInterval` | Signed angular intervals and resolution per axial ring, max angular coverage, axial contact interval and extent, and equivalent radial immersion for lateral travel. |
-| `commit`, `ToolTable`, `CommitOptions` | Validate and replay one `Toolpath`. The table maps canonical `ToolId` strings to assemblies. Options carry the tolerance budget, feed assumptions and optional initial spindle RPM. |
+| `StockView::commit`, `DexelStock::commit`, `ToolTable`, `CommitOptions` | Validate and replay one `Toolpath`. The trait returns an `Arc<dyn StockView>` successor. The inherent method returns a concrete `DexelStock`. The table maps canonical `ToolId` strings to assemblies and the options carry the tolerance budget, feed assumptions and optional initial spindle RPM. |
 | `commit_with_engagement`, `EngagementSample` | A successor and ordered cutting-pose results against the moving stock. Each sample gives a source span and item, lowered move, time, pose and engagement. |
-| `CommitRecord`, `last_commit`, `history` | Accepted operation ID, lowered move count, incremental removal estimate, time range, lowering bounds and simulator collision findings. History is returned in execution order. |
+| `CommitRecord`, `StockView::last_commit`, `DexelStock::history` | Latest replay record, when available, with the operation ID, lowered move count, incremental removal estimate, time range, lowering bounds and collision findings. Dexel history is returned in execution order. |
 | `distance_source`, `StockDistance` | A snapshot-bound `chipwise_contact::DistanceSource` for `ObstacleKind::Stock`. |
 | `StockError` | Non-exhaustive typed failures for invalid or oversized queries, invalid paths, missing tools or RPM, unsupported profiles, analytic commits and geometry/simulator failures. |
 
@@ -58,6 +60,17 @@ increases right-handed around the axis from the projected unit reference
 direction. The period is `2πR`, as in the simulator's `CylinderGrid`.
 StockView uses the canonical strip `0 ≤ s < 2πR` for point sampling and
 seeds. `CylinderChart::lift` accepts any lift `s + k·2πR`.
+
+A `ChartGeometry` can supply analytic plane or cylinder geometry to
+`section_on`. A plane uses the native raster at the offset frame. A
+cylinder's canonical strip at zero depth uses the native shell raster.
+Other cylinder domains and depths sample the requested chart cells using
+the same analytic cylinder lift. The grid keeps the reference-radius period
+and pitch even at an offset radius. Custom charts supply their lift for
+sampling. Chart raster rows wrap
+when the supplied Y domain spans one full period. Material intervals sample
+the centres of a one-dimensional grid, so a feature narrower than the pitch
+can fall between samples.
 
 Each boundary keeps material on its left. The final point equals the first
 point plus `(0, winding·2πR)`. A contractible boundary has winding zero
@@ -290,8 +303,9 @@ their existing semantics.
 3. Engagement takes a cutter `Profile` and sample density. Assemblies
    provide a profile for this API and the full stack for collision replay.
    `commit_with_engagement` adds stock history, move identity and time.
-4. Commit takes an assembly table and options and returns a new
-   `DexelStock`. An analytic snapshot can be converted explicitly.
+4. Commit takes an assembly table and options and returns an immutable
+   stock-view successor. The concrete dexel API retains its replay history.
+   An analytic snapshot can be converted explicitly.
    Historical occupancy, drop fields and the clearance adapter extend the
    sketch.
 
@@ -299,7 +313,7 @@ their existing semantics.
 |---|---|
 | WP-15 linker | `occupied` and `distance_source` on the same snapshot for cleared-stock linking. Add the adapter as `ObstacleKind::Stock` and use the clearance result with the stock approximation margin. |
 | WP-17 feeds | `commit_with_engagement`. Use signed intervals, per-ring radii, `ap_mm`, and optional `ae_mm`. Retain candidate ordering when replanning a suffix. |
-| WP-22 adaptive 2D/chart | `section` or `cylinder_section` for material boundaries and islands, plus their raster forms for cleared-area stepping. Preserve lifted coordinates and winding. Publish one accepted stock successor per sequential pass. |
+| WP-22 adaptive 2D/chart | `section` or `cylinder_section` for material boundaries and islands, and `section_on` and `material_intervals_on` for chart sampling. Preserve lifted coordinates and winding. Publish one accepted stock successor per sequential pass. |
 | WP-25 adaptive 3D | `heightfield` and `drop_field` along the current tool axis, plus planar or radial level sections. |
 | WP-28 rest finishing | `rest_regions` or `finishing_rest_regions`, using the target mesh's face IDs and thickness values to scope rest passes. |
 | WP-30 indexed orchestration | Chain commits on a shared part-frame `DexelStock`. Change query/cutter frames with the setup. Review `history` and retained removal before publishing an indexed operation. |

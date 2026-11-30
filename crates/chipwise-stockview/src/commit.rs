@@ -186,6 +186,16 @@ impl DexelStock {
         history
     }
 
+    /// Replay canonical motion and return a concrete successor with its history.
+    pub fn commit(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<Self> {
+        self.apply(path, tools, options).map(|(next, _)| next)
+    }
+
     /// Replay a candidate once, returning a new snapshot and chronological
     /// engagement queries for the candidate's cutting poses.
     pub fn commit_with_engagement(
@@ -380,8 +390,18 @@ impl Model for DexelStock {
         .map(Some)
     }
 
-    fn commit(&self, path: &Toolpath, tools: &ToolTable, options: CommitOptions) -> Result<Self> {
-        self.apply(path, tools, options).map(|(next, _)| next)
+    fn commit(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<Arc<dyn crate::StockView>> {
+        DexelStock::commit(self, path, tools, options)
+            .map(|next| Arc::new(next) as Arc<dyn crate::StockView>)
+    }
+
+    fn last_commit(&self) -> Option<&CommitRecord> {
+        DexelStock::last_commit(self)
     }
 }
 

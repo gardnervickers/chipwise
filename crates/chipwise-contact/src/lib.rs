@@ -44,7 +44,7 @@ pub use {
 // WP-11
 pub mod level;
 pub use level::{
-    CylinderLevel, Fibre, FibreDirection, LevelChart, LevelContact, LevelLoop, LevelOptions,
-    LevelResult, LevelStats, PlanarLevel, UnresolvedReason, UnresolvedSpot, build_level,
-    build_level_stack, build_level_stack_with_domains,
+    AxisField, ChartLevel, CylinderLevel, Fibre, FibreDirection, LevelChart, LevelContact,
+    LevelLoop, LevelOptions, LevelResult, LevelStats, PlanarLevel, UnresolvedReason,
+    UnresolvedSpot, build_level, build_level_stack, build_level_stack_with_domains,
 };

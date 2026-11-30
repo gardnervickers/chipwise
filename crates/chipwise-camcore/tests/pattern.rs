@@ -1,5 +1,5 @@
 use chipwise_camcore::{
-    chart::{Chart, CylinderChart, PlaneChart},
+    chart::{Chart, ChartGeometry, CylinderChart, PlaneChart},
     pattern::{
         ContourPath, DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern,
         PatternCtx, Tab, TraceCurve,

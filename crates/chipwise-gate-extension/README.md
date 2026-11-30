@@ -12,42 +12,22 @@ simulator tool.
 | `cone_lift_generic_contact_and_stock_point_queries` | Pass | Cone lift, seam and chord bounds, varying axes, and real stock and retained-part point queries with the Generic cutter. |
 | `ring_passes_keep_free_runs_containing_stock` | Pass | The pattern selects certified-free segments that contain material, preserves clearance at their ends, and rejects unresolved contact. |
 | `authored_cone_ring_through_posted_replay` | Pass | An authored ring interval and the generic assembly exercise the full shared gate on `xyzbc-head-head` and `iso-tcp`. The canonical cut changes axis and posted replay removes material. |
-| `stock_selected_cone_ring_through_posted_replay` | Ignored, H1 | The pattern receives the gate's incoming snapshot through `PatternCtx::stock`. It still needs material intervals and certified retained-part fibres in the cone chart. |
+| `stock_selected_cone_ring_through_posted_replay` | Pass | The pattern receives the gate's incoming snapshot through `PatternCtx::stock`, takes material intervals with `StockView::material_intervals_on` and a certified retained-part fibre with `LevelContact::chart_fibre` along the cone ring, using the policy's lead axis as an `AxisField`. |
 
 Run from the development shell at the workspace root.
 
 ```sh
 export CARGO_BUILD_JOBS=8
 cargo test -p chipwise-gate-extension --release -- --test-threads=8
-cargo test -p chipwise-gate-extension --release -- --ignored --test-threads=8
 python3 scripts/check_gate_extension.py origin/main..HEAD
 ```
 
-The `--ignored` command currently fails at the pattern stage with the `H1`
-diagnostic. It exercises the integration through `GateRun::verify`. Replace the
-`ring_sections` stub when the public chart APIs land, then remove the `ignore`
-attribute once the same test passes.
+`ConeChart` implements `chipwise_geom::ChartGeometry`, including a certified
+`lift_speed_bound`, and adds only `lift_polyline` for camcore's `Chart`. No
+core crate knows about the cone.
 
 ## Upstream APIs needed
 
-- [`camcore/src/chart.rs`](../chipwise-camcore/src/chart.rs) exposes a public
-  planning `Chart` with offset lifts, pullback metric and certified lifted
-  chords. It can accept the external `ConeChart` today. The same mapping,
-  depth and seam convention need to be consumable by contact and stock queries
-  through a chart contract in a crate all three consumers can depend on.
-- [`contact/src/level.rs`](../chipwise-contact/src/level.rs) takes a
-  `LevelChart` that supplies `pose`, `blocked` and certified `fibres`.
-  [`LevelContact::blocked_at`](../chipwise-contact/src/level/fibres.rs)
-  supports arbitrary poses. `blocked_fibres` handles straight translations
-  perpendicular to a fixed tool axis, and `CylinderLevel` certifies circular
-  fibres with radial axes. The cone ring needs blocked and unresolved intervals
-  along its chart lift with the varying lead axis from the operation's policy.
-- [`stockview/src/lib.rs`](../chipwise-stockview/src/lib.rs) exposes
-  `StockView::section` and `section_raster` for `PlaneFrame`, and
-  `cylinder_section` and `cylinder_section_raster` for its concrete
-  `CylinderChart`. The missing query must return material intervals or an
-  equivalent section on a supplied custom chart level with its seam and
-  coordinate convention. `StockView::occupied` classifies individual points.
 - [`sim/src/tool.rs`](../chipwise-sim/src/tool.rs) and
   [`camcheck/src/case.rs`](../chipwise-camcheck/src/case.rs) need a replay-tool
   constructor accepting arbitrary `chipwise_cutter::Profile` geometry. The

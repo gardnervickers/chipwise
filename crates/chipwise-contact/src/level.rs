@@ -5,11 +5,12 @@
 
 mod charts;
 pub(crate) mod fibres;
+mod geometric;
 mod rotary;
 mod weave;
 
 use chipwise_geom::tolerance::ToleranceBudget;
-use chipwise_geom::{Aabb2, Point2};
+use chipwise_geom::{Aabb2, Point2, Vec2};
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -17,6 +18,7 @@ use crate::{ContactError, ToolPose};
 
 pub use charts::{CylinderLevel, PlanarLevel};
 pub use fibres::{Fibre, LevelContact};
+pub use geometric::{AxisField, ChartLevel};
 pub use weave::{
     LevelLoop, LevelOptions, LevelResult, LevelStats, UnresolvedReason, UnresolvedSpot, build_level,
 };
@@ -32,16 +34,30 @@ pub enum FibreDirection {
 
 /// A chart and its retained-part configuration-space queries.
 ///
-/// Coordinates and distances are in millimetres. A periodic chart wraps its
-/// second coordinate. Fibres must preserve input order and report uncertainty
-/// explicitly. They use the same blocked-set convention as point queries.
+/// Fibres use continuous chart coordinates, preserve input order and report
+/// uncertainty explicitly. They use the same blocked-set convention as point
+/// queries. Periods use the geometric chart convention with principal branches
+/// starting at zero. Loop extraction supports wrapping the second coordinate.
 pub trait LevelChart: Sync {
     /// Period of the second chart coordinate, if it wraps.
     fn period(&self) -> Option<f64> {
         None
     }
 
-    /// Maximum positional error on a certified fibre endpoint.
+    /// Coordinate periods, with zero for a nonperiodic coordinate.
+    fn periods(&self) -> Option<Vec2> {
+        self.period().map(|period| Vec2::new(0.0, period))
+    }
+
+    /// Upper bound on the length of a lifted chart displacement relative
+    /// to its chart length inside the cell. The default is for charts that
+    /// are isometric or contractive. Without a bound, a mixed cell stays
+    /// unresolved.
+    fn metric_stretch(&self, _cell: Aabb2) -> Option<f64> {
+        Some(1.0)
+    }
+
+    /// Maximum chart-coordinate error on a certified fibre endpoint.
     fn numerical_tolerance(&self) -> f64 {
         0.0
     }
@@ -51,6 +67,7 @@ pub trait LevelChart: Sync {
 
     /// Upper bound on the tip deviation between the lifted chart chord and
     /// the straight part-frame chord connecting its lifted endpoints.
+    /// Infinity means the lift has no certificate for this segment.
     fn lift_chord_deviation(&self, _from: Point2, _to: Point2) -> f64 {
         0.0
     }

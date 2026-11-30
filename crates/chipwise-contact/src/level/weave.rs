@@ -690,7 +690,7 @@ fn lift_deviation<C: LevelChart + ?Sized>(
     to: Point2,
 ) -> Result<f64, ContactError> {
     let bound = chart.lift_chord_deviation(from, to);
-    if bound.is_finite() && bound >= 0.0 {
+    if bound >= 0.0 {
         Ok(bound)
     } else {
         Err(grid_error(chart, from, "Invalid chart lift chord bound"))
@@ -760,40 +760,54 @@ fn resolve<C: LevelChart + ?Sized>(
         return Ok(());
     }
     *remaining -= 1;
+    let Some(stretch) = chart
+        .metric_stretch(bounds)
+        .filter(|v| v.is_finite() && *v > 0.0)
+    else {
+        work.report(bounds, UnresolvedReason::Refinement);
+        return Ok(());
+    };
+    let periodic = chart.periods().is_some_and(|p| p.y != 0.0);
     if let [a, b] = crossings.as_slice()
         && a.edge != b.edge
     {
-        let bound = chord_bound(bounds, a.point, b.point) + numerical;
+        let bound = (chord_bound(bounds, a.point, b.point) + numerical) * stretch;
         let lift = lift_deviation(chart, a.point, b.point)?;
         if bound + lift <= tolerance {
             record_chord(work, *a, *b, bound + lift);
             return Ok(());
         }
-        if chart.period().is_none()
+        if !periodic
             && bound > 2.0 * tolerance
             && let Some(bound) = tube_bound(
                 chart,
                 cell,
                 [a.point, b.point],
-                tolerance - lift,
+                (tolerance - lift) / stretch,
                 numerical,
                 work,
             )?
         {
-            record_chord(work, *a, *b, bound + lift);
+            record_chord(work, *a, *b, bound * stretch + lift);
             return Ok(());
         }
-        if chart.period().is_some()
+        if periodic
             && lift <= 0.5 * tolerance
             && bound > 2.0 * tolerance
-            && let Some(bound) =
-                strip_bound(chart, cell, [*a, *b], tolerance - lift, numerical, work)?
+            && let Some(bound) = strip_bound(
+                chart,
+                cell,
+                [*a, *b],
+                (tolerance - lift) / stretch,
+                numerical,
+                work,
+            )?
         {
-            record_chord(work, *a, *b, bound + lift);
+            record_chord(work, *a, *b, bound * stretch + lift);
             return Ok(());
         }
     }
-    let diameter = (bounds.max - bounds.min).length() + numerical;
+    let diameter = ((bounds.max - bounds.min).length() + numerical) * stretch;
     if let [a, b] = crossings.as_slice()
         && same_edge_pair(chart, work, cell, [*a, *b], diameter, tolerance)?
     {
@@ -832,9 +846,7 @@ fn resolve<C: LevelChart + ?Sized>(
         }
     }
 
-    let primary = if chart.period().is_some()
-        && lift_deviation(chart, bounds.min, bounds.max)? > 0.5 * tolerance
-    {
+    let primary = if periodic && lift_deviation(chart, bounds.min, bounds.max)? > 0.5 * tolerance {
         1
     } else {
         cell.division_axis(&crossings)
@@ -1176,7 +1188,15 @@ pub fn build_level<C: LevelChart + ?Sized>(
     budget: &ToleranceBudget,
 ) -> Result<LevelResult, ContactError> {
     let size = domain.max - domain.min;
-    let period = chart.period();
+    let periods = chart.periods();
+    if periods.is_some_and(|period| period.x != 0.0) {
+        return Err(grid_error(
+            chart,
+            domain.min,
+            "Level loop extraction supports a periodic Y coordinate",
+        ));
+    }
+    let period = periods.map(|p| p.y).filter(|&p| p != 0.0);
     let seam = period.map(|_| [domain.min.y, domain.max.y]);
     let numerical = chart.numerical_tolerance();
     let tolerance = budget.share(ToleranceStage::Contact);

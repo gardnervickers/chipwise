@@ -2,13 +2,15 @@
 
 use std::fmt;
 
-use chipwise_geom::Point3;
+use chipwise_geom::{GeomError, Point3};
 use serde::Serialize;
 
 /// A failed contact query or invalid contact configuration.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum ContactError {
+    /// A chart lift or axis evaluation failed.
+    Chart(GeomError),
     /// A coordinate, length, or search limit is not finite.
     NonFinite {
         /// Input or intermediate value that could not be represented.
@@ -86,6 +88,7 @@ pub enum ContactError {
 impl fmt::Display for ContactError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Chart(error) => error.fmt(f),
             Self::NonFinite { what, location } => {
                 write!(f, "{what} must be finite")?;
                 if let Some(p) = location {
@@ -143,4 +146,17 @@ impl fmt::Display for ContactError {
     }
 }
 
-impl std::error::Error for ContactError {}
+impl std::error::Error for ContactError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Chart(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<GeomError> for ContactError {
+    fn from(error: GeomError) -> Self {
+        Self::Chart(error)
+    }
+}

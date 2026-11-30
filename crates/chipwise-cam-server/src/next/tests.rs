@@ -166,6 +166,8 @@ impl NextPlanner for FacingPlanner {
                 region: None,
                 pattern: &pattern,
                 policy: &Fixed(Unit3::Z),
+                projection: Default::default(),
+                fit_located_arcs: false,
                 collision_response: CollisionResponse::Fail,
                 allowance: 0.1,
                 depth,

@@ -32,7 +32,7 @@ pub use chipwise_cutter::{Assembly, Profile};
 pub use chipwise_sim::stock::Settings as DexelSettings;
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
-use chipwise_geom::{Aabb2, Aabb3, Chart, Part, Point3, Rigid, TriMesh, Unit3};
+use chipwise_geom::{Aabb2, Aabb3, Chart, ChartGeometry, Part, Point3, Rigid, TriMesh, Unit3};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -119,6 +119,33 @@ pub trait StockView: Send + Sync {
         axial_domain: [f64; 2],
         pitch: f64,
     ) -> Result<Arc<Bitmap>>;
+    /// Sample stock at the cell centres of a chart level in its own coordinates.
+    /// Rows wrap when the domain spans exactly one Y period.
+    fn section_on(
+        &self,
+        chart: &dyn ChartGeometry,
+        depth: f64,
+        domain: Aabb2,
+        pitch: f64,
+    ) -> Result<Arc<Bitmap>> {
+        section::chart_bitmap(self, chart, depth, domain, pitch)
+    }
+
+    /// Sample stock along chart Y at fixed chart X. Adjacent occupied cells form
+    /// ordered intervals clipped to the supplied range. The parameter stays
+    /// unwrapped across a periodic seam. A feature smaller than the cell pitch
+    /// can fall between samples.
+    fn material_intervals_on(
+        &self,
+        chart: &dyn ChartGeometry,
+        depth: f64,
+        fixed: f64,
+        limits: [f64; 2],
+        pitch: f64,
+    ) -> Result<Vec<[f64; 2]>> {
+        section::material_intervals(self, chart, depth, fixed, limits, pitch)
+    }
+
     fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Result<Vec<RestRegion>>;
     fn engagement(
         &self,
@@ -128,12 +155,21 @@ pub trait StockView: Send + Sync {
         density: EngagementDensity,
     ) -> Result<Engagement>;
     fn distance_source(&self) -> Result<StockDistance<'_>>;
+
+    /// Replay canonical motion and return a successor without changing this snapshot.
+    /// Report replay collisions on the successor through [Self::last_commit]
+    /// or return a commit error.
     fn commit(
         &self,
         toolpath: &Toolpath,
         tools: &ToolTable,
         options: CommitOptions,
-    ) -> Result<DexelStock>;
+    ) -> Result<Arc<dyn StockView>>;
+
+    /// The replay record for the commit that produced this snapshot, if available.
+    fn last_commit(&self) -> Option<&CommitRecord> {
+        None
+    }
 }
 
 const MAX_CELLS: usize = 64_000_000;
@@ -176,8 +212,12 @@ trait Model: Sync + Sized {
         _path: &Toolpath,
         _tools: &ToolTable,
         _options: CommitOptions,
-    ) -> Result<DexelStock> {
+    ) -> Result<Arc<dyn StockView>> {
         Err(StockError::AnalyticCommit)
+    }
+
+    fn last_commit(&self) -> Option<&CommitRecord> {
+        None
     }
 }
 
@@ -336,7 +376,11 @@ impl<M: Model + Send> StockView for M {
         toolpath: &Toolpath,
         tools: &ToolTable,
         options: CommitOptions,
-    ) -> Result<DexelStock> {
+    ) -> Result<Arc<dyn StockView>> {
         Model::commit(self, toolpath, tools, options)
+    }
+
+    fn last_commit(&self) -> Option<&CommitRecord> {
+        Model::last_commit(self)
     }
 }

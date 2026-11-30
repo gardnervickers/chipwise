@@ -4,7 +4,7 @@
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{Aabb2, Aabb3, Curve3, Point2, Point3, TriMesh, Unit3, Vec3};
 use chipwise_stockview::{
-    CommitOptions, DexelSettings, DexelStock, PlaneFrame, StockBlank, StockView, ToolTable,
+    CommitOptions, DexelSettings, DexelStock, PlaneFrame, StockBlank, ToolTable,
 };
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 use flate2::read::GzDecoder;

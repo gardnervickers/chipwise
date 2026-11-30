@@ -8,7 +8,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use chipwise_camcore::{
     axis::{Admissible, AxisPolicy, ChartNormal, Fixed},
-    chart::{Chart, CylinderChart, PlaneChart},
+    chart::{Chart, ChartGeometry, CylinderChart, PlaneChart},
     link::{LinkOptions, StandardLinker},
     pattern::{ContourPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent, Tab, TraceCurve},
     pipeline::{

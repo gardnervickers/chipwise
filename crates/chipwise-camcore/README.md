@@ -12,12 +12,19 @@ and moves along its oriented normal. A cylinder uses axial position and
 arc length at its reference radius. Depth changes the radial distance to
 `r + depth`, and the nominal axis is radial and outward. The inverse uses
 the arc branch `[0, 2πr)` and the seam on the axis itself. Use
-`Chart::unwrap_near` to map a periodic point into the nearest branch.
+`ChartGeometry::unwrap_near` to map a periodic point into the nearest branch.
 `lift_polyline` takes continuous coordinates, which can cross any number
 of seams. Cylinder subdivision uses the bound
 `(r + depth) × angular_span² / 8` on the distance to the interpolated
-chord. A plane lifts each original segment exactly. `SurfaceChart` is a
-future implementor.
+chord. A plane lifts each original segment exactly.
+
+A custom planning chart implements `chipwise_geom::ChartGeometry` for its
+coordinate map, lift and metric, then `chipwise_camcore::chart::Chart` for certified
+polyline lifting and the optional nominal-axis override. Stock and retained-
+part contact accept the same chart through its geometry trait. A chart can
+supply conservative lift bounds for curved contact fibres. The plane and
+cylinder also expose their analytic geometry so those consumers can select
+specialized calculations.
 
 The metric maps local chart displacements to part-frame lengths through
 a symmetric quadratic form. The plane metric is the identity. On a
@@ -506,6 +513,14 @@ conservative enclosure to the direct linker. The snapshot supplied to
 `StandardLinker` enables occupancy queries and in-process stock tracking.
 Direct bounds and pitch access on `StockView` would avoid building a distance
 source for enclosure setup.
+
+Multi-level strategies use `pipeline::plan_levels` with an initial shared
+stock snapshot, the ordered levels, and a planning callback. The callback
+receives the current stock for both the planning environment and the linker.
+The helper replays each completed path, passes the successor to the next
+level, and returns the canonical paths in execution order with the final
+stock. A planning error, commit error, or recorded replay collision stops
+the sequence.
 
 ### Options and candidate order
 

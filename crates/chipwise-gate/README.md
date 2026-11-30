@@ -24,8 +24,8 @@ cargo test -p chipwise-gate -p chipwise-gate-extension --release --no-fail-fast 
 ```
 
 The second command runs the remaining blocked cases and should exit with
-the H2 contour and H1 cone diagnostics. The separate G1 extension crate
-documents H1 in its [status table](../chipwise-gate-extension/README.md).
+the H2 contour diagnostic. The separate G1 extension crate lists its cases
+in its [status table](../chipwise-gate-extension/README.md).
 
 ## Using the chain from the app
 

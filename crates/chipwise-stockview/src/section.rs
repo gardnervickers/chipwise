@@ -1,9 +1,13 @@
 //! Planar and periodically connected material charts.
 use crate::{
-    Bitmap, Grid2, Model, PlaneFrame, Result, StockBlank, StockError, bits, positive,
+    Bitmap, Grid2, MAX_CELLS, Model, PlaneFrame, Result, StockBlank, StockError, StockView, bits,
+    positive,
     views::{frame_key, geometry, lift, rect_key},
 };
-use chipwise_geom::{Aabb2, Aabb3, Contour2, Point2, Point3, PointIn, Region2, Unit3, Vec2, Vec3};
+use chipwise_geom::{
+    Aabb2, Aabb3, ChartGeometry, Contour2, Point2, Point3, PointIn, Region2, Rigid, StandardChart,
+    Unit3, Vec2, Vec3, glam::DQuat,
+};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::{collections::BTreeMap, f64::consts::TAU, sync::Arc};
@@ -65,10 +69,15 @@ impl CylinderChart {
     }
 
     fn lift_point(self, point: Point2) -> Point3 {
+        self.lift_at_radius(point, self.radius)
+    }
+
+    #[inline]
+    fn lift_at_radius(self, point: Point2, level_radius: f64) -> Point3 {
         let (sin, cos) = (point.y.rem_euclid(self.period()) / self.radius).sin_cos();
         self.origin
             + self.axis.get() * point.x
-            + self.radius
+            + level_radius
                 * (self.reference.get() * cos + self.axis.get().cross(self.reference.get()) * sin)
     }
 
@@ -300,6 +309,138 @@ pub(crate) fn cylinder_bitmap(
     model.cache().bitmaps.get(key, || {
         Ok(bitmap(grid, true, |p| model.contains(chart.lift_point(p))))
     })
+}
+
+pub(crate) fn chart_bitmap(
+    stock: &(impl StockView + ?Sized),
+    chart: &dyn ChartGeometry,
+    depth: f64,
+    domain: Aabb2,
+    pitch: f64,
+) -> Result<Arc<Bitmap>> {
+    if !depth.is_finite() {
+        return Err(StockError::InvalidInput("Chart depth must be finite"));
+    }
+    match chart.standard() {
+        Some(StandardChart::Plane(frame)) => {
+            let frame = if depth == 0.0 {
+                frame
+            } else {
+                Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::Z * depth)
+                    .map_err(geometry)?
+                    .then(frame)
+            };
+            stock.section_raster(&frame, domain, pitch)
+        }
+        Some(StandardChart::Cylinder {
+            origin,
+            axis,
+            radius,
+            radial,
+            ..
+        }) => {
+            let shell = CylinderChart {
+                origin,
+                axis,
+                reference: radial,
+                radius,
+            };
+            let period = shell.period();
+            if depth == 0.0 && domain.min.y == 0.0 && domain.max.y == period {
+                return stock.cylinder_section_raster(&shell, [domain.min.x, domain.max.x], pitch);
+            }
+
+            // The native method's complete strip uses its physical radius for
+            // coordinates. Retain the reference-radius grid for offset and
+            // clipped queries, and use the same analytic cylinder lift.
+            let level_radius = radius + depth;
+            positive(
+                level_radius,
+                "Cylinder chart level radius must be positive and finite",
+            )?;
+            sample_chart_bitmap(domain, pitch, period, |p| {
+                Ok(stock
+                    .occupied(shell.lift_at_radius(p, level_radius))?
+                    .inside)
+            })
+        }
+        _ => sample_chart_bitmap(domain, pitch, chart.period().map_or(0.0, |p| p.y), |p| {
+            chart_occupied(stock, chart, depth, p)
+        }),
+    }
+}
+
+fn sample_chart_bitmap(
+    domain: Aabb2,
+    pitch: f64,
+    period: f64,
+    occupied: impl Fn(Point2) -> Result<bool> + Sync,
+) -> Result<Arc<Bitmap>> {
+    let grid = Grid2::from_pitch(domain, pitch)?;
+    let material = (0..grid.len())
+        .into_par_iter()
+        .map(|i| occupied(grid.at(i)))
+        .collect::<Result<_>>()?;
+    Ok(Arc::new(Bitmap {
+        grid,
+        periodic_rows: period > 0.0 && domain.min.y + period == domain.max.y,
+        material,
+    }))
+}
+
+fn chart_occupied(
+    stock: &(impl StockView + ?Sized),
+    chart: &dyn ChartGeometry,
+    depth: f64,
+    point: Point2,
+) -> Result<bool> {
+    let lifted = chart.lift(point, depth).map_err(geometry)?;
+    Ok(stock.occupied(lifted.point)?.inside)
+}
+
+pub(crate) fn material_intervals(
+    stock: &(impl StockView + ?Sized),
+    chart: &dyn ChartGeometry,
+    depth: f64,
+    fixed: f64,
+    [low, high]: [f64; 2],
+    pitch: f64,
+) -> Result<Vec<[f64; 2]>> {
+    positive(pitch, "Fibre pitch must be positive and finite")?;
+    let length = high - low;
+    if !depth.is_finite() || !fixed.is_finite() || !length.is_finite() || length <= 0.0 {
+        return Err(StockError::InvalidInput("Invalid chart fibre"));
+    }
+    let cells = (length / pitch).ceil().max(1.0) as usize;
+    if cells > MAX_CELLS {
+        return Err(StockError::LimitExceeded(
+            "Stock fibre exceeds the cell budget",
+        ));
+    }
+    let step = length / cells as f64;
+    if low + 0.5 * step <= low || high - 0.5 * step >= high {
+        return Err(StockError::InvalidInput(
+            "Fibre has unrepresentable cell coordinates",
+        ));
+    }
+    let mut intervals = Vec::new();
+    let mut start = None;
+    for cell in 0..cells {
+        let mid = low + step * (cell as f64 + 0.5);
+        let occupied = chart_occupied(stock, chart, depth, Point2::new(fixed, mid))?;
+        match (occupied, start) {
+            (true, None) => start = Some(low + step * cell as f64),
+            (false, Some(from)) => {
+                intervals.push([from, low + step * cell as f64]);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        intervals.push([from, high]);
+    }
+    Ok(intervals)
 }
 
 fn cylinder_domain(chart: &CylinderChart, axial: [f64; 2]) -> Result<Aabb2> {
