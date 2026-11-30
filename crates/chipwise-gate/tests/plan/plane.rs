@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chipwise_camcheck::{Case, Fixture};
 use chipwise_camcore::{
     axis::{AxisCtx, AxisPolicy, AxisRequest, Fixed, PassPoint},
@@ -5,11 +7,17 @@ use chipwise_camcore::{
     pattern::{DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
 };
+use chipwise_gate::chain::{self, LowerInput, LowerTool, PlanInput, PostInput};
 use chipwise_gate::{GateRun, Slice};
-use chipwise_geom::{FaceId, Part, Point2, Point3, Region2, Rigid, Unit3, Vec3, glam::DQuat};
-use chipwise_kinematics::Setup;
+use chipwise_geom::{
+    Aabb3, FaceId, Part, Point2, Point3, Region2, Rigid, Unit3, Vec3, glam::DQuat,
+    tolerance::ToleranceBudget,
+};
+use chipwise_kinematics::{Setup, profiles};
+use chipwise_post::{WorkOffset, tcp::ToolAssignment};
 use chipwise_sim::stock::StockShape;
-use chipwise_toolpath::{MoveKind, Span};
+use chipwise_stockview::{AnalyticStock, StockBlank};
+use chipwise_toolpath::{MoveKind, Span, Toolpath};
 use chipwise_tools::ToolKind;
 
 use super::{cut_spans, operation, stock_entry, tool};
@@ -85,6 +93,140 @@ fn plane_lines_z_up_and_tilted_fixed_axis() {
                 if axis.angle_to(cut_axis) < 1e-8));
         }
     }
+}
+
+#[test]
+fn public_chain_matches_gate_z_up_linuxcnc() {
+    let case = part();
+    let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap();
+    let chart = PlaneChart::new(frame);
+    let region = Region2::rectangle(Point2::new(-2.0, -1.6), Point2::new(2.0, 1.6)).unwrap();
+    let mut operation = operation(&case, "plane-lines", &chart, &ROWS, &Fixed(Unit3::Z));
+    operation.region = Some(&region);
+
+    let tool = &case.tools[0];
+    let assembly = tool.assembly().unwrap();
+    let machine = profiles::named("xyz").unwrap();
+    let gauge_length = tool
+        .definition
+        .assembly_gauge_length(tool.holder.as_ref())
+        .unwrap_or_else(|| assembly.reach());
+    let mut setup = Setup {
+        work_offset: Some([0.0; 3]),
+        gauge_lengths: BTreeMap::from([(operation.tool.0.clone(), gauge_length)]),
+        ..Setup::default()
+    };
+    let tolerance = ToleranceBudget::finishing()
+        .scaled_to(case.tolerance_mm)
+        .unwrap();
+    let StockShape::Box { min, max } = case.stock else {
+        panic!("plane fixture needs box stock");
+    };
+    let stock = AnalyticStock::new(
+        StockBlank::Box(Aabb3 {
+            min: min.into(),
+            max: max.into(),
+        }),
+        tolerance.total(),
+    )
+    .unwrap();
+    let planned = chain::plan_and_link(
+        &operation,
+        PlanInput {
+            part: &case.part,
+            fixtures: &[],
+            assembly: &assembly,
+            machine: &machine,
+            setup: &setup,
+            tolerance,
+            stock: &stock,
+            link_options: stock_entry(),
+        },
+    )
+    .unwrap();
+    let run = |paths: &[Toolpath],
+               setup: &Setup,
+               tools: &BTreeMap<String, LowerTool<'_>>,
+               assignments: &BTreeMap<String, ToolAssignment>| {
+        chain::lower_and_post(
+            LowerInput {
+                paths,
+                machine: &machine,
+                setup,
+                tolerance,
+                scene: &planned.scene,
+                stock: &stock,
+                tools,
+            },
+            PostInput {
+                dialect: "linuxcnc-tcp",
+                assignments,
+                work_offset: WorkOffset::G54,
+                header_comments: std::slice::from_ref(&case.title),
+            },
+        )
+        .unwrap()
+    };
+    let lower_tool = || LowerTool {
+        assembly: &assembly,
+        axis_lever_mm: None,
+    };
+    let mut tools = BTreeMap::from([(operation.tool.0.clone(), lower_tool())]);
+    let mut assignments = BTreeMap::from([(
+        operation.tool.0.clone(),
+        ToolAssignment {
+            number: tool.number(),
+            length_register: tool.number(),
+            comment: Some(operation.tool.0.clone()),
+        },
+    )]);
+    let (lowering, posted) = run(
+        std::slice::from_ref(&planned.path),
+        &setup,
+        &tools,
+        &assignments,
+    );
+    let report = verify(
+        &ROWS,
+        &Fixed(Unit3::Z),
+        "xyz",
+        "linuxcnc-tcp",
+        setup.clone(),
+    );
+    assert_eq!(
+        report.posted_text.as_deref(),
+        Some(posted.program.text.as_str())
+    );
+    chain::decode_posted(lowering, posted, 0.12).unwrap();
+
+    // Run the same path with a second physical tool of matching geometry.
+    let mut second = planned.path.clone();
+    second.op.0.push_str("-second");
+    second.tool.0.push_str("-second");
+    setup
+        .gauge_lengths
+        .insert(second.tool.0.clone(), gauge_length);
+    tools.insert(second.tool.0.clone(), lower_tool());
+    let second_number = tool.number() + 1;
+    assignments.insert(
+        second.tool.0.clone(),
+        ToolAssignment {
+            number: second_number,
+            length_register: second_number,
+            comment: None,
+        },
+    );
+    let paths = [planned.path.clone(), second];
+    let (lowering, posted) = run(&paths, &setup, &tools, &assignments);
+    assert_eq!(lowering.lowered.ops, paths.map(|path| path.op));
+    let changes: Vec<_> = posted
+        .program
+        .tool_changes
+        .iter()
+        .map(|t| t.number)
+        .collect();
+    assert_eq!(changes, [tool.number(), second_number]);
+    chain::decode_posted(lowering, posted, 0.12).unwrap();
 }
 
 struct IndexedRows;

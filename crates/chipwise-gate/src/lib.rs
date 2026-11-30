@@ -3,29 +3,25 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod chain;
+
 use std::{collections::BTreeMap, fmt};
 
 use chipwise_camcheck::{
     Case, Operation,
     gate::{Gate, standard_gates},
     metrics,
-    posted::PostedCase,
 };
-use chipwise_camcore::{
-    axis::{AdmissibleAxes, Projection},
-    link::{LinkOptions, StandardLinker, StockViewAdapter, lowering_clearance},
-    pipeline::{self, OpInput, PlanEnv, Stage as PlanStage},
-};
-use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Bvh, Curve3, Unit3, tolerance::ToleranceBudget};
-use chipwise_kinematics::{
-    Admissible, LowerOptions, Lowered, MachineModel, Setup, TcpMotion, lower, profiles,
-};
+use chipwise_geom::{Aabb3, tolerance::ToleranceBudget};
+use chipwise_kinematics::{Lowered, Setup, profiles};
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_sim::stock::{Settings, StockShape, simulate_poses};
 use chipwise_stockview::{AnalyticStock, StockBlank};
-use chipwise_toolpath::{Span, Toolpath};
+use chipwise_toolpath::{MoveKind, Toolpath};
+
+use chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, PostInput};
 
 /// One framework operation on an independently described part and stock blank.
 pub struct Slice<'a> {
@@ -53,7 +49,7 @@ pub struct Slice<'a> {
 /// Ordered stages of a gate run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
-    /// Resolve the coupon, machine, assembly and planning scene.
+    /// Resolve inputs and prepare the planning scene.
     Configure,
     /// Generate and resolve cutting passes.
     Plan,
@@ -90,8 +86,10 @@ impl fmt::Display for Failure {
     }
 }
 
+impl std::error::Error for Failure {}
+
 /// Arc counts at the boundaries where intent can be lost.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ArcCounts {
     /// Constant-axis canonical arcs and helices.
     pub canonical: usize,
@@ -191,80 +189,59 @@ impl GateRun {
             .map_err(|e| failure(Stage::Configure, e))?;
         let stock = AnalyticStock::new(blank(case.stock), tolerance.total())
             .map_err(|e| failure(Stage::Configure, e))?;
-        let mut stock_source =
-            StockViewAdapter::new(&stock).map_err(|e| failure(Stage::Configure, e))?;
-        let mut scene = ClearanceScene::new();
-        scene
-            .add_part("target", &case.part, 0.0, job.allowance)
-            .map_err(|e| failure(Stage::Configure, e))?;
-        for fixture in &case.fixtures {
-            scene
-                .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
-                .map_err(|e| failure(Stage::Configure, e))?;
-        }
-        let dialect = tcp::lookup(slice.dialect).ok_or_else(|| {
-            failure(
-                Stage::Configure,
-                format!("Unknown TCP dialect {}", slice.dialect),
-            )
-        })?;
-        let mut env = PlanEnv {
-            part: &case.part,
-            part_bvh: &Bvh::new(&case.part),
-            scene: &scene,
-            assembly,
-            admissible: &MachineAxes {
+        chain::lookup_dialect(slice.dialect)?;
+        let fixtures: Vec<_> = case
+            .fixtures
+            .iter()
+            .map(|fixture| FixtureMesh {
+                name: &fixture.name,
+                mesh: &fixture.mesh,
+                clearance_mm: 0.0,
+            })
+            .collect();
+        let planned = chain::plan_and_link(
+            job,
+            PlanInput {
+                part: &case.part,
+                fixtures: &fixtures,
+                assembly,
                 machine: &machine,
                 setup: &setup,
+                tolerance,
+                stock: &stock,
+                link_options: slice.link_options.clone(),
             },
-            tolerance,
-            stock: Some(&mut stock_source),
-            cancellation: Default::default(),
-            progress: None,
-        };
-        let linker = StandardLinker::new(slice.link_options.clone(), Some(&stock));
-        self.stages.push(Stage::Configure);
-
-        let path = pipeline::plan(job, &mut env, &linker).map_err(|e| {
-            let stage = match e.stage {
-                PlanStage::Linking => {
-                    self.stages.push(Stage::Plan);
-                    Stage::Link
-                }
-                PlanStage::Validation => {
-                    self.stages.extend([Stage::Plan, Stage::Link]);
-                    Stage::Validate
-                }
-                _ => Stage::Plan,
-            };
-            failure(stage, e)
-        })?;
-        self.stages
-            .extend([Stage::Plan, Stage::Link, Stage::Validate]);
-        self.arcs.canonical = canonical_arcs(&path);
+        );
+        self.stages.extend(
+            [Stage::Configure, Stage::Plan, Stage::Link, Stage::Validate]
+                .into_iter()
+                .take_while(|stage| {
+                    planned
+                        .as_ref()
+                        .err()
+                        .is_none_or(|error| *stage < error.stage)
+                }),
+        );
+        let chain::Planned { path, scene } = planned?;
+        self.arcs.canonical = chain::canonical_arcs(&path);
         self.canonical = Some(path.clone());
-        let clearance = lowering_clearance(&scene, assembly, Some(&stock))
-            .map_err(|e| failure(Stage::Lower, e))?;
-        let levers = BTreeMap::from([(job.tool.0.clone(), assembly.reach())]);
-        let options = LowerOptions {
+        let lowering = chain::lower(LowerInput {
+            paths: std::slice::from_ref(&path),
+            machine: &machine,
+            setup: &setup,
             tolerance,
-            tool_axis_levers: levers.clone(),
-            clearance_radius_mm: clearance.clearance_radius_mm(),
-            ..LowerOptions::default()
-        };
-        let lowered = lower(
-            std::slice::from_ref(&path),
-            &machine,
-            &setup,
-            &options,
-            Some(&clearance),
-        )
-        .map_err(|e| failure(Stage::Lower, e))?;
-        self.arcs.lowered = lowered
-            .moves()
-            .filter(|m| matches!(m.motion, TcpMotion::Arc { .. }))
-            .count();
-        self.lowered = Some(lowered.clone());
+            scene: &scene,
+            stock: &stock,
+            tools: &BTreeMap::from([(
+                job.tool.0.clone(),
+                LowerTool {
+                    assembly,
+                    axis_lever_mm: None,
+                },
+            )]),
+        })?;
+        self.arcs = lowering.arcs;
+        self.lowered = Some(lowering.lowered.clone());
         self.stages.push(Stage::Lower);
 
         let assignments = BTreeMap::from([(
@@ -275,30 +252,17 @@ impl GateRun {
                 comment: Some(job.tool.0.clone()),
             },
         )]);
-        let request = tcp::Request {
-            lowered: &lowered,
-            machine: &machine,
-            setup: &setup,
-            tools: &assignments,
-            operation_names: &BTreeMap::new(),
-            work_offset: WorkOffset::G54,
-            header_comments: std::slice::from_ref(&case.title),
-            lowering_options: Some(&options),
-        };
-        let program = tcp::post(&request, dialect.as_ref(), &tcp::Options::default())
-            .map_err(|e| failure(Stage::Post, e))?;
-        self.arcs.posted = program
-            .text
-            .lines()
-            .flat_map(|line| {
-                line.split(['(', ';'])
-                    .next()
-                    .unwrap_or("")
-                    .split_whitespace()
-            })
-            .filter(|word| matches!(*word, "G2" | "G02" | "G3" | "G03"))
-            .count();
-        self.posted_text = Some(program.text.clone());
+        let posted = chain::post(
+            &lowering,
+            PostInput {
+                dialect: slice.dialect,
+                assignments: &assignments,
+                work_offset: WorkOffset::G54,
+                header_comments: std::slice::from_ref(&case.title),
+            },
+        )?;
+        self.arcs = posted.arcs;
+        self.posted_text = Some(posted.program.text.clone());
         self.stages.push(Stage::Post);
 
         let mut case = case.clone();
@@ -307,11 +271,12 @@ impl GateRun {
             allowance_mm: job.allowance,
             target_faces: slice.target_faces.to_vec(),
         }];
-        let posted = PostedCase::from_program(machine, setup, lowered, program, levers)
-            .map_err(|e| failure(Stage::Parse, e))?;
-        let decoded = posted
-            .decode(slice.spacing_mm)
-            .map_err(|e| failure(Stage::Parse, e))?;
+        let cutting_moves = lowering
+            .lowered
+            .moves()
+            .filter(|m| m.semantic == MoveKind::Cut)
+            .count();
+        let decoded = chain::decode_posted(lowering, posted, slice.spacing_mm)?;
         self.stages.push(Stage::Parse);
         let replay = decoded
             .simulate(&case)
@@ -334,13 +299,7 @@ impl GateRun {
         self.gates.push(Gate::at_least(
             "cutting_motion",
             "cutting_move_count",
-            Some(
-                posted
-                    .lowered
-                    .moves()
-                    .filter(|m| m.semantic == chipwise_toolpath::MoveKind::Cut)
-                    .count() as f64,
-            ),
+            Some(cutting_moves as f64),
             1.0,
             None,
         ));
@@ -398,33 +357,5 @@ fn blank(stock: StockShape) -> StockBlank {
             end: end.into(),
             radius,
         },
-    }
-}
-
-fn canonical_arcs(path: &Toolpath) -> usize {
-    path.spans
-        .iter()
-        .map(|span| match span {
-            Span::ConstantAxis { moves, .. } => moves
-                .iter()
-                .filter(|m| matches!(m.curve, Curve3::Arc { .. } | Curve3::Helix { .. }))
-                .count(),
-            _ => 0,
-        })
-        .sum()
-}
-
-struct MachineAxes<'a> {
-    machine: &'a MachineModel,
-    setup: &'a Setup,
-}
-
-impl AdmissibleAxes for MachineAxes<'_> {
-    fn project(&self, desired: Unit3) -> Projection {
-        let result = Admissible::project_for_machine(self.machine, self.setup, desired);
-        Projection {
-            axis: result.axis,
-            error_rad: result.error_rad,
-        }
     }
 }

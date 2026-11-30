@@ -28,6 +28,42 @@ expected to fail at their documented framework boundaries. The separate
 [G1 extension crate](../chipwise-gate-extension/README.md) exercises public
 extension points and documents the chart unification boundary.
 
+## Using the chain from the app
+
+Use `chipwise_gate::chain` from the app tier. Supply the resolved inputs in
+the part frame and use the same machine, setup and tolerance throughout.
+
+- `plan_and_link(&OpInput, PlanInput) -> Result<Planned, Failure>` builds
+  the planning environment and clearance scene from the part and fixture
+  meshes, then runs the standard planner and linker. Provide the tool
+  assembly, the incoming `StockView` (for example, `AnalyticStock`), and
+  `LinkOptions`. The result contains the validated canonical path and the
+  scene used for linking.
+- `lower_and_post(LowerInput, PostInput) -> Result<(LowerOutput, PostOutput), Failure>`
+  accepts one or more paths in job order. Supply the shared scene and
+  stock snapshot used for linking, the assembly for each canonical tool ID,
+  and optional axis lever overrides in millimetres. The default lever is the
+  assembly reach. Put the mount, measured work offset, gauge lengths and any
+  known starting joints in `Setup`. Supply a TCP dialect ID, per-tool T and
+  H assignments, the controller work offset selection, and header comments.
+  The results include the ordered `Lowered`, the checked `tcp::Posted` with
+  `.text`, and canonical, lowered and posted arc counts. Use `lower` and
+  `post` separately to retain the lowered evidence when posting fails.
+- `decode_posted(LowerOutput, PostOutput, spacing_mm) -> Result<DecodedProgram, Failure>`
+  consumes matching artifacts and independently decodes the posted motion at
+  the requested sample pitch. No case is required for decoding. Camcheck's
+  decoded samples and line mapping are internal to `DecodedProgram`, whose
+  public `simulate` method takes a case. `GateRun` uses that method for replay
+  and gate evaluation.
+
+`Failure::stage` identifies where the chain stopped. Lowering carries joint
+and spindle state through the entire path list. The public kinematics
+clearance hook is job-wide, so the chain uses `lowering_clearance` for every
+used assembly and requires generated repositions to clear all of them. A
+tight move may fail clearance for a tool other than the active one. Exact
+per-operation clearance would need upstream support for selecting the assembly,
+scene and stock snapshot at each operation boundary.
+
 ## Status
 
 | Slice | Machine and post | Evidence |
