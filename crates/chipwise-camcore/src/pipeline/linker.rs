@@ -1,7 +1,7 @@
 //! Linker boundary and the direct retract reference.
 
 use chipwise_contact::{PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge};
-use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3};
 use chipwise_toolpath::{
     Clearance, InterpRule, Move, MoveKind, MoveTag, Pose, PoseSample, RepositionReason, Span,
     Toolpath, ValidationCode,
@@ -32,6 +32,76 @@ pub struct DirectRetractLinker;
 
 const AXIS_ROUNDOFF: f64 = 1.0e-12;
 
+/// Tool motion along a validated curve at a single part-frame axis.
+pub(crate) struct FixedAxisCurve {
+    curve: Curve3,
+    axis: Unit3,
+    length: f64,
+    travel: f64,
+    roundoff: f64,
+}
+
+impl FixedAxisCurve {
+    pub(crate) fn new(curve: Curve3, axis: Unit3) -> Self {
+        let length = curve.length();
+        let from = curve.start();
+        let to = curve.end();
+        let scale = from.abs().max(to.abs()).max_element().max(length);
+        let (correction, scale) = match curve {
+            Curve3::Line { .. } => (0.0, scale),
+            Curve3::Arc { center, normal, .. } | Curve3::Helix { center, normal, .. } => {
+                let n = normal.get().normalize();
+                let projected_radius = |point: Point3| {
+                    let radius = point - center;
+                    norm(radius - n * radius.dot(n))
+                };
+                let radial = (projected_radius(from) - projected_radius(to)).abs();
+                let correction = if matches!(curve, Curve3::Arc { .. }) {
+                    radial + (to - from).dot(n).abs()
+                } else {
+                    // A helix includes its axial rise in nominal length.
+                    // A roundoff-closed helix may also have a small transverse
+                    // endpoint residual even when the two radii coincide.
+                    radial.max(4.0 * f64::EPSILON * scale)
+                };
+                (correction, scale.max(center.abs().max_element()))
+            }
+        };
+        Self {
+            curve,
+            axis,
+            length,
+            travel: length + correction,
+            roundoff: 64.0 * f64::EPSILON * scale,
+        }
+    }
+}
+
+impl PoseCurve for FixedAxisCurve {
+    fn pose(&self, s: f64) -> ToolPose {
+        ToolPose {
+            tip: self.curve.point_at(s * self.length),
+            axis: self.axis,
+        }
+    }
+
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+        let span = (s1 - s0).abs();
+        // Curve3 evaluates a nominal circular motion plus an affine endpoint
+        // correction. Both lengths scale with the parameter interval. With
+        // a fixed axis, every point in the assembly has the same translation.
+        if span == 0.0 {
+            0.0
+        } else {
+            self.travel * span + self.roundoff
+        }
+    }
+}
+
+fn norm(v: Vec3) -> f64 {
+    v.x.hypot(v.y).hypot(v.z)
+}
+
 impl Linker for DirectRetractLinker {
     fn link(
         &self,
@@ -60,6 +130,7 @@ impl Linker for DirectRetractLinker {
                     "A resolved pass needs two or more poses.",
                 ));
             };
+            validate_resolved_curves(pass, job, env)?;
             let fixed = pass
                 .samples
                 .iter()
@@ -69,6 +140,27 @@ impl Linker for DirectRetractLinker {
                 tip: last.tip,
                 axis: if fixed { first.axis } else { last.axis },
             };
+            for (index, pair) in pass.samples.windows(2).enumerate() {
+                let curve = resolved_curve(pass, index, pair);
+                let axis = if fixed { first.axis } else { pair[0].axis };
+                if !matches!(curve, Curve3::Line { .. }) {
+                    env.cancellation.check(&job.op, Stage::Linking)?;
+                    let motion = FixedAxisCurve::new(curve, axis);
+                    linker.checked_path(&motion, curve.start())?;
+                } else if fixed && pair.iter().any(|sample| sample.axis != first.axis) {
+                    env.cancellation.check(&job.op, Stage::Linking)?;
+                    linker.checked(
+                        ToolPose {
+                            tip: pair[0].tip,
+                            axis,
+                        },
+                        ToolPose {
+                            tip: pair[1].tip,
+                            axis,
+                        },
+                    )?;
+                }
+            }
             let top = linker.retract(start)?;
             let tag = MoveTag {
                 pass: Some(pass.info.id),
@@ -78,37 +170,13 @@ impl Linker for DirectRetractLinker {
                 linker.traverse(from, top, &tag)?;
             }
             linker.axial(top, start, MoveKind::Plunge, &tag)?;
-            if fixed {
-                let mut moves = Vec::new();
-                for pair in pass.samples.windows(2) {
-                    env.cancellation.check(&job.op, Stage::Linking)?;
-                    let [from, to] = [pair[0].tip, pair[1].tip];
-                    if pair.iter().any(|sample| sample.axis != first.axis) {
-                        linker.checked(
-                            ToolPose {
-                                tip: from,
-                                axis: first.axis,
-                            },
-                            ToolPose {
-                                tip: to,
-                                axis: first.axis,
-                            },
-                        )?;
-                    }
-                    moves.push(Move {
-                        curve: Curve3::Line { from, to },
-                        kind: pair[1].kind,
-                        feed: pair[1].feed,
-                        tag: pair[1].tag.clone(),
-                    });
-                }
-                linker.spans.push(Span::ConstantAxis {
-                    axis: first.axis,
-                    moves,
-                });
-            } else {
-                simultaneous_spans(&pass.samples, job, env, &mut linker.spans);
-            }
+            resolved_spans(
+                pass,
+                fixed.then_some(first.axis),
+                job,
+                env,
+                &mut linker.spans,
+            );
             let raised = linker.retract(end)?;
             linker.axial(end, raised, MoveKind::Retract, &tag)?;
             previous = Some(raised);
@@ -149,10 +217,14 @@ impl Direct<'_, '_, '_> {
 
     fn checked(&self, from: ToolPose, to: ToolPose) -> Result<(), PlanError> {
         let motion = linear_move(self.job, self.env, Stage::Linking, from, to)?;
+        self.checked_path(&motion, from.tip)
+    }
+
+    fn checked_path(&self, motion: &dyn PoseCurve, start: Point3) -> Result<(), PlanError> {
         let options = sweep_options(self.env);
-        let map = |error| PlanError::contact(&self.job.op, Stage::Linking, Some(from.tip), error);
+        let map = |error| PlanError::contact(&self.job.op, Stage::Linking, Some(start), error);
         let report =
-            swept_clearance(self.env.scene, self.env.assembly, &motion, options).map_err(map)?;
+            swept_clearance(self.env.scene, self.env.assembly, motion, options).map_err(map)?;
         if let Some(s) = bad_parameter(report.status) {
             return Err(self.error(
                 Some(motion.pose(s).tip),
@@ -163,7 +235,7 @@ impl Direct<'_, '_, '_> {
         let report = swept_gouge(
             self.env.scene,
             self.env.assembly,
-            &motion,
+            motion,
             SweepOptions {
                 tolerance: self.env.tolerance.total(),
                 ..options
@@ -290,6 +362,101 @@ impl Direct<'_, '_, '_> {
                     normal,
                 })
             })
+    }
+}
+
+pub(crate) fn validate_resolved_curves(
+    pass: &ResolvedPass,
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+) -> Result<(), PlanError> {
+    if pass.curves.is_empty() {
+        return Ok(());
+    }
+    let invalid = |tip, message| {
+        PlanError::new(
+            &job.op,
+            Stage::Linking,
+            tip,
+            PlanErrorKind::InvalidInput,
+            message,
+        )
+    };
+    if pass.curves.len() != pass.samples.len().saturating_sub(1) {
+        return Err(invalid(
+            pass.samples.first().map(|sample| sample.tip),
+            "Supply one resolved curve per pair of consecutive poses.",
+        ));
+    }
+    for (curve, pair) in pass.curves.iter().zip(pass.samples.windows(2)) {
+        let at = Some(pair[0].tip);
+        if curve.start() != pair[0].tip || curve.end() != pair[1].tip {
+            return Err(invalid(
+                at,
+                "Resolved curve endpoints must match their tool tips.",
+            ));
+        }
+        if !matches!(curve, Curve3::Line { .. })
+            && (pair[0].axis != pair[1].axis
+                || curve.validate(validation_options(env).continuity).is_err())
+        {
+            return Err(invalid(
+                at,
+                "A resolved arc or helix needs valid geometry and a constant tool axis.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn resolved_curve(pass: &ResolvedPass, index: usize, pair: &[PoseSample]) -> Curve3 {
+    pass.curves.get(index).copied().unwrap_or(Curve3::Line {
+        from: pair[0].tip,
+        to: pair[1].tip,
+    })
+}
+
+pub(crate) fn resolved_spans(
+    pass: &ResolvedPass,
+    fixed: Option<Unit3>,
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    spans: &mut Vec<Span>,
+) {
+    let fixed_span = |start, end, axis| Span::ConstantAxis {
+        axis,
+        moves: pass.samples[start..=end]
+            .windows(2)
+            .enumerate()
+            .map(|(offset, pair)| Move {
+                curve: resolved_curve(pass, start + offset, pair),
+                kind: pair[1].kind,
+                feed: pair[1].feed,
+                tag: pair[1].tag.clone(),
+            })
+            .collect(),
+    };
+    if let Some(axis) = fixed {
+        spans.push(fixed_span(0, pass.samples.len() - 1, axis));
+        return;
+    }
+    let chord_axis = |index: usize| {
+        (!matches!(pass.curves.get(index), None | Some(Curve3::Line { .. })))
+            .then(|| pass.samples[index].axis)
+    };
+    let mut start = 0;
+    while start + 1 < pass.samples.len() {
+        let axis = chord_axis(start);
+        let mut end = start + 1;
+        while end + 1 < pass.samples.len() && chord_axis(end) == axis {
+            end += 1;
+        }
+        if let Some(axis) = axis {
+            spans.push(fixed_span(start, end, axis));
+        } else {
+            super::simultaneous_spans(&pass.samples[start..=end], job, env, spans);
+        }
+        start = end;
     }
 }
 

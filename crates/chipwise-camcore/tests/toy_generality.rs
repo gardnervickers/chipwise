@@ -193,6 +193,8 @@ impl Slice<'_> {
             region: Some(self.region),
             pattern: &pattern,
             policy: self.policy,
+            projection: chipwise_camcore::pipeline::Projection::ToolAxis,
+            fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,
             allowance: 0.0,
             depth: self.depth,

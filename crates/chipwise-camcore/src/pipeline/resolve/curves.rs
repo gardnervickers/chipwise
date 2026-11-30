@@ -1,0 +1,242 @@
+//! Preserve analytic chart runs and optionally fit checked contact polylines.
+
+use chipwise_geom::Unit3;
+use chipwise_geom::{
+    Curve3, Polyline3,
+    plane2d::fit::fit_arcs_3d_reported,
+    tolerance::{ToleranceStage, ToleranceUse},
+};
+use chipwise_toolpath::PoseSample;
+
+use super::{
+    FixedAxisCurve, PassResolver, PlanError, ResolveCtx, ResolvedPass, Stage, WorkGuide, record,
+};
+type FittedRun = (Vec<(usize, Curve3)>, f64);
+
+fn apply_curves(piece: &mut ResolvedPass, chords: Vec<(usize, Curve3)>) {
+    let indices = std::iter::once(0).chain(chords.iter().map(|(i, _)| *i));
+    piece.samples = indices.clone().map(|i| piece.samples[i].clone()).collect();
+    if let Some(parameters) = &mut piece.guide_parameters {
+        *parameters = indices.clone().map(|i| parameters[i]).collect();
+    }
+    if !piece.axis_decisions.is_empty() {
+        piece.axis_decisions = indices.clone().map(|i| piece.axis_decisions[i]).collect();
+    }
+    if !piece.off_contact.is_empty() {
+        piece.off_contact = indices.map(|i| piece.off_contact[i]).collect();
+    }
+    piece.curves = chords.into_iter().map(|(_, curve)| curve).collect();
+    for (sample, curve) in piece.samples.iter_mut().skip(1).zip(&piece.curves) {
+        if sample.tip != curve.end() {
+            sample.tip = curve.end();
+            sample.contact = None;
+            sample.tag.source.clear();
+        }
+    }
+}
+
+impl PassResolver<'_, '_, '_> {
+    fn checked_curve(&self, curve: Curve3, axis: Unit3, stage: Stage) -> Result<bool, PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        env.cancellation.check(&job.op, stage)?;
+        if curve
+            .validate(super::super::validation_options(env).continuity)
+            .is_err()
+        {
+            return Ok(false);
+        }
+        let motion = FixedAxisCurve::new(curve, axis);
+        self.motion_gouge_bound(&motion, stage, env.tolerance.total())
+            .map(|bound| bound.is_some())
+    }
+
+    pub(super) fn join_chart_arcs(
+        &self,
+        piece: &mut ResolvedPass,
+        guide: &WorkGuide,
+    ) -> Result<(), PlanError> {
+        let Some(parameters) = &piece.guide_parameters else {
+            return Ok(());
+        };
+        let curves = &piece.curves;
+        if curves.is_empty() {
+            return Ok(());
+        }
+        let mut output = Vec::new();
+        let mut start = 0;
+        while start < curves.len() {
+            let source_at = |i: usize| {
+                guide
+                    .field
+                    .source_at(parameters[i].midpoint(parameters[i + 1]) - guide.original_start)
+            };
+            let source = source_at(start);
+            let axis = piece.samples[start].axis;
+            let mut end = start + 1;
+            let mut sweep = curves[start].sweep().unwrap_or(0.0);
+            if sweep > 0.0 {
+                while end < curves.len()
+                    && source_at(end) == source
+                    && piece.samples[end + 1].axis == axis
+                    && std::mem::discriminant(&curves[end])
+                        == std::mem::discriminant(&curves[start])
+                {
+                    sweep += curves[end].sweep().unwrap_or(0.0);
+                    end += 1;
+                }
+            }
+            let to = piece.samples[end].tip;
+            let joined = match curves[start] {
+                Curve3::Arc {
+                    from,
+                    center,
+                    normal,
+                    ..
+                } => Curve3::Arc {
+                    from,
+                    to,
+                    center,
+                    normal,
+                },
+                Curve3::Helix {
+                    from,
+                    center,
+                    normal,
+                    ..
+                } => Curve3::Helix {
+                    from,
+                    to,
+                    center,
+                    normal,
+                    turns: 0,
+                },
+                line => line,
+            };
+            if end > start + 1
+                && joined
+                    .sweep()
+                    .is_some_and(|angle| (angle - sweep).abs() <= 1.0e-9)
+                && self.checked_curve(joined, axis, Stage::Clearance)?
+            {
+                output.push((end, joined));
+            } else {
+                output.extend((start..end).map(|i| (i + 1, curves[i])));
+            }
+            start = end;
+        }
+        if output.len() < curves.len() {
+            apply_curves(piece, output);
+        }
+        Ok(())
+    }
+
+    pub(super) fn fit(
+        &self,
+        piece: &mut ResolvedPass,
+        tolerance: &mut ToleranceUse,
+    ) -> Result<(), PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        let samples = &piece.samples;
+        let limit = env.tolerance.share(ToleranceStage::Fitting);
+        if limit == 0.0 || samples.len() < 3 || !piece.off_contact.is_empty() {
+            return Ok(());
+        }
+        let mut output = Vec::new();
+        let mut deviation: f64 = 0.0;
+        let mut start = 0;
+        while start + 1 < samples.len() {
+            env.cancellation.check(&job.op, Stage::Fitting)?;
+            let mut end = start + 1;
+            let arriving = &samples[end];
+            if samples[start].axis == arriving.axis && samples[start].tip != arriving.tip {
+                while let Some(next) = samples.get(end + 1)
+                    && next.axis == arriving.axis
+                    && next.kind == arriving.kind
+                    && next.feed == arriving.feed
+                    && next.tag.compensation == arriving.tag.compensation
+                    && next.tip != samples[end].tip
+                {
+                    end += 1;
+                }
+            }
+            if end > start + 1
+                && let Some((curves, bound)) = self.fit_run(&samples[start..=end], limit)?
+            {
+                output.extend(curves.into_iter().map(|(i, curve)| (start + i, curve)));
+                deviation = deviation.max(bound);
+            } else {
+                output.extend((start..end).map(|i| {
+                    (
+                        i + 1,
+                        Curve3::Line {
+                            from: samples[i].tip,
+                            to: samples[i + 1].tip,
+                        },
+                    )
+                }));
+            }
+            start = end;
+        }
+        if output
+            .iter()
+            .any(|(_, curve)| !matches!(curve, Curve3::Line { .. }))
+        {
+            record(
+                job,
+                tolerance,
+                ToleranceStage::Fitting,
+                Stage::Fitting,
+                samples.first().map(|sample| sample.tip),
+                deviation,
+            )?;
+            apply_curves(piece, output);
+        }
+        Ok(())
+    }
+
+    fn fit_run(&self, samples: &[PoseSample], limit: f64) -> Result<Option<FittedRun>, PlanError> {
+        let Ok(path) = Polyline3::new(samples.iter().map(|sample| sample.tip).collect()) else {
+            return Ok(None);
+        };
+        let Ok(fitted) = fit_arcs_3d_reported(&path, limit, limit) else {
+            return Ok(None);
+        };
+        if fitted
+            .curves
+            .iter()
+            .all(|curve| matches!(curve, Curve3::Line { .. }))
+        {
+            return Ok(None);
+        }
+        let mut output = Vec::with_capacity(fitted.curves.len());
+        let mut start = 0;
+        for (index, &curve) in fitted.curves.iter().enumerate() {
+            // The fitter may project internal joins onto the fitted plane.
+            // Keep each join's closest original pose for guide attribution.
+            let mut end = samples.len() - 1;
+            if index + 1 < fitted.curves.len() {
+                let Some((i, sample)) =
+                    samples.iter().enumerate().take(end).skip(start + 1).min_by(
+                        |(_, a), (_, b)| {
+                            a.tip
+                                .distance(curve.end())
+                                .total_cmp(&b.tip.distance(curve.end()))
+                        },
+                    )
+                else {
+                    return Ok(None);
+                };
+                if sample.tip.distance(curve.end()) > limit {
+                    return Ok(None);
+                }
+                end = i;
+            }
+            if end <= start || !self.checked_curve(curve, samples[start].axis, Stage::Fitting)? {
+                return Ok(None);
+            }
+            output.push((end, curve));
+            start = end;
+        }
+        Ok(Some((output, fitted.approximation.normalization_error_mm)))
+    }
+}

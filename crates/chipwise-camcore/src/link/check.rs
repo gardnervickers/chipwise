@@ -15,7 +15,9 @@ use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStag
 use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
-use crate::pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage};
+use crate::pipeline::{
+    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_curve,
+};
 
 use super::{
     LinkOptions,
@@ -54,25 +56,8 @@ impl Motion {
             axis: self.axis,
         }
     }
-}
-
-impl PoseCurve for Motion {
-    fn pose(&self, s: f64) -> ToolPose {
-        ToolPose {
-            tip: self.curve.point_at(s * self.curve.length()),
-            axis: self.axis,
-        }
-    }
-
-    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
-        // Curve3 distributes the residual between its nominal and stored
-        // endpoint linearly. Validate it against CURVE_EPS before querying.
-        let residual = if matches!(self.curve, Curve3::Line { .. }) {
-            0.0
-        } else {
-            2.0 * CURVE_EPS
-        };
-        (self.curve.length() + residual) * (s1 - s0).abs()
+    fn path(self) -> FixedAxisCurve {
+        FixedAxisCurve::new(self.curve, self.axis)
     }
 }
 
@@ -152,17 +137,21 @@ impl Checks<'_, '_, '_> {
     }
 
     pub(super) fn scene_clear(&self, path: &dyn PoseCurve) -> Result<bool, PlanError> {
+        Ok(self.scene_blocked_at(path)?.is_none())
+    }
+
+    fn scene_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         let map = |err| self.contact(path.pose(0.0).tip, err);
         let clearance = self.sweep();
         self.count.fetch_add(1, Ordering::Relaxed);
-        if !matches!(
+        if let Some(at) = blocked_at(
+            path,
             swept_clearance(self.env.scene, self.env.assembly, path, clearance)
                 .map_err(map)?
                 .status,
-            SweepStatus::Clear
         ) {
-            return Ok(false);
+            return Ok(Some(at));
         }
         // Near a cutting endpoint gouge may need a finer subdivision than
         // assembly collision. Keep the sweeps independent to avoid repeating
@@ -172,11 +161,11 @@ impl Checks<'_, '_, '_> {
             tolerance: self.env.tolerance.total(),
             ..clearance
         };
-        Ok(matches!(
+        Ok(blocked_at(
+            path,
             swept_gouge(self.env.scene, self.env.assembly, path, gouge)
                 .map_err(map)?
                 .status,
-            SweepStatus::Clear
         ))
     }
 
@@ -185,7 +174,7 @@ impl Checks<'_, '_, '_> {
             return Ok(false);
         }
         let Curve3::Line { from, to } = motion.curve else {
-            return self.scene_clear(&motion);
+            return self.scene_clear(&motion.path());
         };
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         let key = |point: Point3| point.to_array().map(f64::to_bits);
@@ -200,7 +189,7 @@ impl Checks<'_, '_, '_> {
         if cache.contains(&key) {
             return Ok(true);
         }
-        let clear = self.exterior_scene(motion) || self.scene_clear(&motion)?;
+        let clear = self.exterior_scene(motion) || self.scene_clear(&motion.path())?;
         if clear {
             cache.insert(key);
         }
@@ -316,7 +305,7 @@ impl Checks<'_, '_, '_> {
         {
             return Ok(false);
         }
-        self.stock_sweep(&motion, cutting, margin)
+        self.stock_sweep(&motion.path(), cutting, margin)
     }
 
     fn stock_sweep(
@@ -383,7 +372,7 @@ impl Checks<'_, '_, '_> {
     ) -> Result<bool, PlanError> {
         Ok(motion.curve.validate(CURVE_EPS).is_ok()
             && self.stock_clear(motion, cutting, margin)?
-            && self.scene_clear(&motion)?)
+            && self.scene_clear(&motion.path())?)
     }
 
     pub(super) fn path(
@@ -449,22 +438,49 @@ impl Checks<'_, '_, '_> {
         )
     }
 
-    pub(super) fn explicit_links_clear(&self, samples: &[PoseSample]) -> Result<bool, PlanError> {
-        for pair in samples.windows(2).filter(|pair| !pair[1].kind.is_cutting()) {
+    pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
+        for (&curve, pair) in pass.curves.iter().zip(pass.samples.windows(2)) {
+            if matches!(curve, Curve3::Line { .. }) || !pair[1].kind.is_cutting() {
+                continue;
+            }
+            if let Some(at) = self.scene_blocked_at(&FixedAxisCurve::new(curve, pair[0].axis))? {
+                return Err(self.error(
+                    at,
+                    PlanErrorKind::CollisionUnresolved,
+                    "A curved cutting move cannot clear the part and fixed obstacles.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn explicit_links_clear(&self, pass: &ResolvedPass) -> Result<bool, PlanError> {
+        for (index, pair) in pass
+            .samples
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| !pair[1].kind.is_cutting())
+        {
             let [from, to] = [at(&pair[0]), at(&pair[1])];
+            let curve = resolved_curve(pass, index, pair);
             if pair[1].kind == MoveKind::Rapid
                 && !self.options.allow_rapids_inside_stock_bound
                 && self
                     .stock_bounds
-                    .is_some_and(|stock| stock.intersects(&Aabb3::from_points([from.tip, to.tip])))
+                    .is_some_and(|stock| stock.intersects(&curve.bounds()))
             {
                 return Ok(false);
             }
             if from.axis == to.axis {
-                let Some(motion) = Motion::line(from.tip, to.tip, from.axis, pair[1].kind) else {
-                    return Ok(false);
+                let motion = Motion {
+                    axis: from.axis,
+                    curve,
+                    kind: pair[1].kind,
                 };
-                if !self.checked(motion, false, self.options.stock_margin)? {
+                if curve.length() == 0.0
+                    || !self.stock_clear(motion, false, self.options.stock_margin)?
+                    || !self.scene_clear(&motion.path())?
+                {
                     return Ok(false);
                 }
             } else if !self.pivot(from, to)? {
@@ -474,10 +490,18 @@ impl Checks<'_, '_, '_> {
         Ok(true)
     }
 
-    pub(super) fn cut_stock_clear(&self, samples: &[PoseSample]) -> Result<bool, PlanError> {
+    pub(super) fn cut_stock_clear(&self, pass: &ResolvedPass) -> Result<bool, PlanError> {
         let Some(bounds) = self.stock_bounds else {
             return Ok(true);
         };
+        if pass
+            .curves
+            .iter()
+            .any(|curve| !matches!(curve, Curve3::Line { .. }))
+        {
+            return self.curve_stock_clear(pass, bounds);
+        }
+        let samples = &pass.samples;
         if !Aabb3::from_points(samples.iter().map(|s| s.tip))
             .expanded(self.radius)
             .intersects(&bounds)
@@ -500,6 +524,36 @@ impl Checks<'_, '_, '_> {
         let path = PolylineMove::new(&poses, self.env.assembly)
             .map_err(|e| self.contact(poses[0].tip, e))?;
         self.stock_sweep(&path, true, 0.0)
+    }
+
+    fn curve_stock_clear(&self, pass: &ResolvedPass, bounds: Aabb3) -> Result<bool, PlanError> {
+        for (&curve, pair) in pass.curves.iter().zip(pass.samples.windows(2)) {
+            if !pair[1].kind.is_cutting()
+                || !curve.bounds().expanded(self.radius).intersects(&bounds)
+            {
+                continue;
+            }
+            let [from, to] = [at(&pair[0]), at(&pair[1])];
+            let clear = if from.axis == to.axis {
+                self.stock_clear(
+                    Motion {
+                        axis: from.axis,
+                        curve,
+                        kind: pair[1].kind,
+                    },
+                    true,
+                    0.0,
+                )?
+            } else {
+                let motion = LinearMove::new(from, to, self.env.assembly)
+                    .map_err(|e| self.contact(from.tip, e))?;
+                self.stock_sweep(&motion, true, 0.0)?
+            };
+            if !clear {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn pivot(&self, from: ToolPose, to: ToolPose) -> Result<bool, PlanError> {
@@ -559,4 +613,13 @@ impl Checks<'_, '_, '_> {
         .map_err(map)?;
         Ok(checker.path_clear(&samples, &travel).is_ok())
     }
+}
+
+fn blocked_at<R>(path: &dyn PoseCurve, status: SweepStatus<R>) -> Option<Point3> {
+    let parameter = match status {
+        SweepStatus::Clear => return None,
+        SweepStatus::Violation { s, .. } => s,
+        SweepStatus::Unknown { s_range: [lo, hi] } => lo.midpoint(hi),
+    };
+    Some(path.pose(parameter).tip)
 }

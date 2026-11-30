@@ -47,6 +47,8 @@ fn op<'a>(
         region: None,
         pattern,
         policy,
+        projection: chipwise_camcore::pipeline::Projection::ToolAxis,
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: -1.0,
@@ -92,6 +94,7 @@ fn chart() -> PlaneChart {
 
 fn guide(vertices: &[Point3]) -> Passes {
     Passes(vec![Pass::Guide {
+        projection: None,
         info: PassInfo::cut(17, -1.0),
         path: Polyline3::new(vertices.to_vec()).unwrap(),
     }])

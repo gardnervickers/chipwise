@@ -53,6 +53,7 @@ fn rows(x: f64, y: f64, z: f64, step: f64, count: usize, row_count: usize) -> Gu
     GuideRows(
         (0..row_count)
             .map(|row| Pass::Guide {
+                projection: None,
                 info: PassInfo::cut(row as u32, z),
                 path: Polyline3::new(
                     (0..count)
@@ -109,6 +110,8 @@ fn setup_job<'a>(
         region: None,
         pattern,
         policy,
+        projection: chipwise_camcore::pipeline::Projection::ToolAxis,
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: 0.0,
@@ -271,6 +274,7 @@ fn smoothing_does_not_use_neighbors_across_an_axis_corner() {
     let fixture = Fixture::new(&part, 0.2);
     let step = 0.24;
     let pattern = GuideRows(vec![Pass::Guide {
+        projection: None,
         info: PassInfo::cut(0, 0.95),
         path: Polyline3::new(vec![
             Point3::new(-0.72, 0.0, 0.95),

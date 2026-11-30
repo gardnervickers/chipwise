@@ -109,6 +109,8 @@ impl Coupon {
             region: None,
             pattern: &self.rows,
             policy: &ChartNormal,
+            projection: Default::default(),
+            fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,
             allowance: 0.0,
             depth: 0.0,

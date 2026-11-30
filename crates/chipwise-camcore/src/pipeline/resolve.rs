@@ -6,7 +6,7 @@ use chipwise_contact::{
     gouge, swept_clearance, swept_gouge,
 };
 use chipwise_geom::{
-    Aabb3, Point2, Point3, Polyline3, Unit3,
+    Aabb3, Curve3, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
 };
 use chipwise_toolpath::{Contact, MoveTag, PoseSample};
@@ -15,15 +15,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     axis::{AxisDecision, AxisFreedom, PassPoint},
-    pattern::{Pass, PassInfo, PatternCtx},
+    pattern::{LiftedChartPath, Pass, PassInfo, PatternCtx, SegmentIntent},
 };
 
 use super::{
-    OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions, SmoothingOptions, Stage,
+    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions, Projection,
+    SmoothingOptions, Stage,
     collision::{Previous, Recovery, collision, validate_responses},
-    orientation::{PolicyField, check_located_axes, orient_guide, slerp},
-    precedence::{cast, displacement, iterate, request},
+    orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
+    precedence::{GuideCast, cast, displacement, iterate, request},
 };
+
+mod curves;
 
 const POSE_GOUGE_RESOLUTION_MM: f64 = 1.0e-5;
 
@@ -53,6 +56,11 @@ pub struct ResolvedPass {
     pub info: PassInfo,
     /// Ordered canonical poses, with contact information where available.
     pub samples: Vec<PoseSample>,
+    /// Cutting curves in travel order, one between each pair of samples.
+    /// An empty vector represents implicit lines. Each arriving sample's
+    /// kind and feed apply to its incoming chord.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<Curve3>,
     /// Arc length in mm along the original lifted guide, one value per pose.
     /// Explicit pose sources have no guide parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,7 +78,7 @@ pub struct ResolvedPass {
     pub split_after: Option<SplitReason>,
 }
 
-/// Result of the pipeline up to, and including, the smoothing hook.
+/// Checked output of the pipeline before linking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedOperation {
     /// Checked pieces in pattern order.
@@ -87,7 +95,7 @@ pub fn resolve(job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<ResolvedOperation
     resolve_with_options(job, env, &PlanOptions::default())
 }
 
-/// Resolve pattern pieces, optionally smoothing each piece after clearance.
+/// Resolve pattern pieces, with optional smoothing and arc fitting after clearance.
 pub fn resolve_with_options(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
@@ -173,7 +181,7 @@ pub fn resolve_with_options(
     };
     let locator = prepared
         .iter()
-        .any(|work| matches!(work.geometry, PreparedGeometry::Guide { .. }))
+        .any(|work| matches!(&work.geometry, PreparedGeometry::Guide(guide) if guide.projection != Projection::CheckOnly))
         .then(|| {
             Locator::new(
                 env.part_bvh,
@@ -233,13 +241,40 @@ pub fn resolve_with_options(
     } else {
         checked
     };
+    let checked = if job.fit_located_arcs {
+        env.progress(0.8, Stage::Fitting);
+        checked
+            .into_par_iter()
+            .map(|(work, mut checked)| {
+                if let WorkGeometry::Guide(guide) = &work.geometry
+                    && guide.projection != Projection::CheckOnly
+                {
+                    for piece in &mut checked.passes {
+                        context.fit(piece, &mut checked.tolerance)?;
+                    }
+                }
+                Ok((work, checked))
+            })
+            .collect::<Vec<Result<_, PlanError>>>()
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        checked
+    };
     let mut passes = Vec::new();
-    for (work, checked) in checked {
+    for (work, mut checked) in checked {
         env.cancellation.check(&job.op, Stage::Smoothing)?;
         tolerance.merge(&checked.tolerance);
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
+        if let WorkGeometry::Guide(guide) = &work.geometry
+            && guide.projection == Projection::CheckOnly
+        {
+            for piece in &mut checked.passes {
+                context.join_chart_arcs(piece, guide)?;
+            }
+        }
         passes.extend(checked.passes);
     }
     if passes.is_empty() {
@@ -250,6 +285,7 @@ pub fn resolve_with_options(
             Some(ToleranceStage::Tessellation) => Stage::Chart,
             Some(ToleranceStage::Contact) => Stage::Contact,
             Some(ToleranceStage::Orientation) => Stage::Admissibility,
+            Some(ToleranceStage::Fitting) => Stage::Fitting,
             _ => Stage::Validation,
         };
         PlanError::new(
@@ -268,11 +304,15 @@ pub fn resolve_with_options(
 }
 
 enum PreparedGeometry {
-    Guide {
-        path: Polyline3,
-        chart_coordinates: Option<Vec<Point2>>,
-    },
+    Guide(PreparedGuide),
     Explicit(Vec<PoseSample>),
+}
+
+struct PreparedGuide {
+    path: Polyline3,
+    chart: Option<LiftedChartPath>,
+    intent: Option<Vec<SegmentIntent>>,
+    projection: Projection,
 }
 
 struct PreparedPass {
@@ -306,49 +346,49 @@ fn prepare(
         ));
     }
     let geometry = match pass {
-        Pass::Chart { path, .. } => {
+        Pass::Chart {
+            path, projection, ..
+        } => {
             let limit = env.tolerance.share(ToleranceStage::Tessellation);
-            let lifted = job
-                .chart
-                .lift_polyline(&path, info.depth, limit)
-                .map_err(|err| {
-                    error(None, PlanErrorKind::ToleranceNotAchievable, err.to_string())
-                })?;
-            let mut chart_coordinates = Vec::new();
-            let mut points = Vec::new();
-            for (q, point) in lifted.vertices {
-                env.cancellation.check(&job.op, Stage::Chart)?;
-                if !q.is_finite() {
-                    return Err(error(
-                        Some(point.point),
-                        PlanErrorKind::InvalidInput,
-                        "Chart coordinates must be finite.".into(),
-                    ));
-                }
-                if points.last() != Some(&point.point) {
-                    points.push(point.point);
-                    chart_coordinates.push(q);
-                }
+            let lifted = path.lift(job.chart, info.depth, limit, &job.op, &env.cancellation)?;
+            let guide = Polyline3::new(
+                lifted
+                    .vertices
+                    .iter()
+                    .map(|vertex| vertex.point.point)
+                    .collect(),
+            )
+            .map_err(|err| error(None, PlanErrorKind::InvalidInput, err.to_string()))?;
+            if guide.points().len() != lifted.vertices.len() {
+                return Err(error(
+                    Some(guide.points()[0]),
+                    PlanErrorKind::ToleranceNotAchievable,
+                    "A chart segment collapsed at part-frame coordinate precision.".into(),
+                ));
             }
-            let path = Polyline3::new(points)
-                .map_err(|err| error(None, PlanErrorKind::InvalidInput, err.to_string()))?;
             record(
                 job,
                 use_,
                 ToleranceStage::Tessellation,
                 Stage::Chart,
-                Some(path.points()[0]),
+                Some(guide.points()[0]),
                 lifted.chord_bound_mm,
             )?;
-            PreparedGeometry::Guide {
-                path,
-                chart_coordinates: Some(chart_coordinates),
-            }
+            PreparedGeometry::Guide(PreparedGuide {
+                path: guide,
+                chart: Some(lifted),
+                intent: path.intent,
+                projection: projection.unwrap_or_else(|| job.projection.clone()),
+            })
         }
-        Pass::Guide { path, .. } => PreparedGeometry::Guide {
+        Pass::Guide {
+            path, projection, ..
+        } => PreparedGeometry::Guide(PreparedGuide {
             path,
-            chart_coordinates: None,
-        },
+            chart: None,
+            intent: None,
+            projection: projection.unwrap_or_else(|| job.projection.clone()),
+        }),
         Pass::Poses { mut samples, .. } => {
             for sample in &mut samples {
                 if !sample.tip.is_finite() {
@@ -385,13 +425,28 @@ struct WorkPass {
 }
 
 enum WorkGeometry {
-    Guide {
-        path: Polyline3,
-        axes: Vec<Unit3>,
-        original_start: f64,
-        field: PolicyField,
-    },
+    Guide(WorkGuide),
     Explicit(Vec<PoseSample>),
+}
+
+struct WorkGuide {
+    path: Polyline3,
+    axes: Vec<Unit3>,
+    original_start: f64,
+    field: PolicyField,
+    projection: Projection,
+    intent: Option<Vec<SegmentIntent>>,
+}
+
+impl WorkGuide {
+    fn cast_at(&self, job: &OpInput<'_>, s: f64) -> Result<GuideCast, PlanError> {
+        match self.projection {
+            Projection::ToolAxis => Ok(GuideCast::ToolAxis),
+            Projection::Fixed(direction) => Ok(GuideCast::Direction(direction)),
+            Projection::CheckOnly => Ok(GuideCast::CheckOnly),
+            _ => self.field.at(job, s).map(|(_, cast)| cast),
+        }
+    }
 }
 
 struct Located {
@@ -429,11 +484,19 @@ impl PassResolver<'_, '_, '_> {
         let ResolveCtx { job, env, .. } = self.context;
         let info = prepared.info;
         match prepared.geometry {
-            PreparedGeometry::Guide {
-                path,
-                chart_coordinates,
-            } => {
-                let oriented = orient_guide(path, chart_coordinates, info, job, env, locator)?;
+            PreparedGeometry::Guide(guide) => {
+                let locator = locator.filter(|_| guide.projection != Projection::CheckOnly);
+                let oriented = orient_guide(
+                    guide.path,
+                    GuideSpec {
+                        chart: guide.chart.as_ref(),
+                        projection: &guide.projection,
+                    },
+                    info,
+                    job,
+                    env,
+                    locator,
+                )?;
                 let count = oriented.pieces.len();
                 let orientation_mm =
                     oriented.exact_projection_mm + oriented.policy_interpolation_mm;
@@ -444,12 +507,14 @@ impl PassResolver<'_, '_, '_> {
                     .enumerate()
                     .map(|(i, piece)| WorkPass {
                         info,
-                        geometry: WorkGeometry::Guide {
+                        geometry: WorkGeometry::Guide(WorkGuide {
                             path: piece.path,
                             axes: piece.axes,
                             original_start: piece.original_start,
                             field: piece.field,
-                        },
+                            projection: guide.projection.clone(),
+                            intent: guide.intent.clone(),
+                        }),
                         orientation_mm,
                         max_projection_rad,
                         split_before: (i > 0).then_some(SplitReason::AxisCorner),
@@ -486,12 +551,50 @@ impl PassResolver<'_, '_, '_> {
                     explicit: true,
                 }
             }
-            WorkGeometry::Guide {
-                path,
-                axes,
-                original_start,
-                ..
-            } => {
+            WorkGeometry::Guide(guide) if guide.projection == Projection::CheckOnly => {
+                let kind = work.info.kind;
+                let samples = guide
+                    .path
+                    .points()
+                    .iter()
+                    .zip(&guide.axes)
+                    .map(|(&tip, &axis)| PoseSample {
+                        tip,
+                        axis,
+                        kind,
+                        feed: job.feeds.for_kind(kind),
+                        tag: MoveTag {
+                            pass: Some(work.info.id),
+                            ..MoveTag::default()
+                        },
+                        contact: None,
+                    })
+                    .collect::<Vec<_>>();
+                let guide_parameters = Some(guide_parameters(guide, job)?);
+                let mut tolerance = ToleranceUse::default();
+                record(
+                    job,
+                    &mut tolerance,
+                    ToleranceStage::Orientation,
+                    Stage::Admissibility,
+                    Some(guide.path.points()[0]),
+                    work.orientation_mm,
+                )?;
+                Located {
+                    splits: vec![None; samples.len().saturating_sub(1)],
+                    samples,
+                    guide_parameters,
+                    tolerance,
+                    explicit: false,
+                }
+            }
+            WorkGeometry::Guide(work_guide) => {
+                let WorkGuide {
+                    path,
+                    axes,
+                    original_start,
+                    ..
+                } = &*work_guide;
                 let first = path.points()[0];
                 let error = |err| PlanError::contact(&job.op, Stage::Contact, Some(first), err);
                 let Some(locator) = locator else {
@@ -514,8 +617,49 @@ impl PassResolver<'_, '_, '_> {
                     ));
                 };
                 let fixed = axes.iter().all(|axis| *axis == first_axis);
-                let above = if fixed {
-                    let axis = first_axis.get();
+                let directions = match work_guide.projection {
+                    Projection::PerVertex(_) | Projection::ChartNormal => (0..path.points().len())
+                        .map(|i| {
+                            let s = path.param_of_vertex(i).map_err(|err| {
+                                PlanError::new(
+                                    &job.op,
+                                    Stage::Contact,
+                                    Some(first),
+                                    PlanErrorKind::InvalidInput,
+                                    err.to_string(),
+                                )
+                            })?;
+                            match work_guide.cast_at(job, s)? {
+                                GuideCast::Direction(direction) => Ok(direction),
+                                _ => Err(PlanError::new(
+                                    &job.op,
+                                    Stage::Contact,
+                                    Some(first),
+                                    PlanErrorKind::InvalidInput,
+                                    "Missing guide projection direction.",
+                                )),
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                    _ => Vec::new(),
+                };
+                let projection = match work_guide.projection {
+                    Projection::Fixed(direction) => GuideProjection::Fixed(direction),
+                    Projection::PerVertex(_) | Projection::ChartNormal => {
+                        GuideProjection::PerVertex(&directions)
+                    }
+                    _ => GuideProjection::ToolAxis,
+                };
+                let constant_direction = match projection {
+                    GuideProjection::ToolAxis => fixed.then_some(first_axis),
+                    GuideProjection::Fixed(direction) => Some(direction),
+                    _ => directions
+                        .first()
+                        .copied()
+                        .filter(|first| directions.iter().all(|d| d == first)),
+                };
+                let above = if let Some(direction) = constant_direction {
+                    let axis = direction.get();
                     let top = env
                         .bound_vertices(self.stock_bounds)
                         .map(|p| (p - first).dot(axis))
@@ -547,7 +691,7 @@ impl PassResolver<'_, '_, '_> {
                     } else {
                         GuideAxes::PerVertex(axes)
                     },
-                    projection: GuideProjection::ToolAxis,
+                    projection,
                     t_min: 0.0,
                     t_max: above + job.clearance_margin + job.allowance,
                 };
@@ -646,22 +790,29 @@ impl PassResolver<'_, '_, '_> {
         locator: Option<&Locator<'_>>,
     ) -> Result<Checked, PlanError> {
         let ResolveCtx { job, env, sweep } = self.context;
+        let guide = match &work.geometry {
+            WorkGeometry::Guide(guide) => Some(guide),
+            WorkGeometry::Explicit(_) => None,
+        };
+        let check_only = guide.is_some_and(|guide| guide.projection == Projection::CheckOnly);
+        let locator = locator.filter(|_| !check_only);
         let (mut explicit_projection_rad, explicit_mm) =
-            check_located_axes(job, env, &located.samples, located.explicit)?;
-        if located.explicit {
+            check_located_axes(job, env, &located.samples, located.explicit || check_only)?;
+        if located.explicit || check_only {
             record(
                 job,
                 &mut located.tolerance,
                 ToleranceStage::Orientation,
                 Stage::Admissibility,
                 located.samples.first().map(|sample| sample.tip),
-                explicit_mm,
+                explicit_mm.max(work.orientation_mm),
             )?;
         }
         let mut pieces = Pieces {
             info: work.info,
             passes: Vec::new(),
             samples: Vec::new(),
+            curves: Vec::new(),
             guide_parameters: located.guide_parameters.as_ref().map(|_| Vec::new()),
             decisions: Vec::new(),
             off_contact: Vec::new(),
@@ -677,12 +828,29 @@ impl PassResolver<'_, '_, '_> {
                 pieces.split(reason);
             }
             let guide_s = located.guide_parameters.as_ref().map(|s| s[i]);
+            let incoming_s = i
+                .checked_sub(1)
+                .and_then(|j| located.guide_parameters.as_ref().map(|s| s[j]));
+            if let (Some(guide), Some(s)) = (guide, guide_s)
+                && let Some(intent) = &guide.intent
+                && let Some(source) = guide
+                    .field
+                    .source_at(incoming_s.map_or(s, |a| a.midpoint(s)) - guide.original_start)
+                && let Some(intent) = intent.get(source)
+            {
+                sample.kind = intent.kind.unwrap_or(work.info.kind);
+                sample.feed = intent
+                    .feed
+                    .unwrap_or_else(|| job.feeds.for_kind(sample.kind));
+            }
             let previous_axis = pieces.samples.last().map(|previous| previous.axis);
-            let point = policy_point(work, job, guide_s, &sample, previous_axis)?;
+            let query = policy_point(work, job, guide_s, &sample, previous_axis)?;
+            let point = query.map(|(point, _)| point);
+            let projection = query.map_or(GuideCast::ToolAxis, |(_, projection)| projection);
             let mut axis_request = None;
             let mut decision = None;
             if let Some(point) = point {
-                let selected = iterate(job, env, locator, point, Some(sample.axis))?;
+                let selected = iterate(job, env, locator, point, Some(sample.axis), projection)?;
                 let request = selected.request;
                 let mut actual = selected.decision;
                 let residual = displacement(
@@ -738,6 +906,7 @@ impl PassResolver<'_, '_, '_> {
                     locator,
                     sample: &sample,
                     point,
+                    projection,
                     request: axis_request,
                     decision,
                     previous: pieces.samples.last().map(|sample| Previous {
@@ -762,17 +931,43 @@ impl PassResolver<'_, '_, '_> {
                 }
             }
             if let Some(previous) = pieces.samples.last() {
-                if previous.tip == sample.tip && previous.axis == sample.axis {
+                let modified = recovered || pieces.last_recovered;
+                let curve = if check_only && previous.axis == sample.axis {
+                    guide
+                        .zip(guide_s)
+                        .zip(
+                            pieces
+                                .guide_parameters
+                                .as_ref()
+                                .and_then(|s| s.last().copied()),
+                        )
+                        .and_then(|((guide, to), from)| {
+                            guide.field.curve_at(
+                                from - guide.original_start,
+                                to - guide.original_start,
+                                [previous.tip, sample.tip],
+                            )
+                        })
+                } else {
+                    None
+                };
+                if curve.is_none() && previous.tip == sample.tip && previous.axis == sample.axis {
                     continue;
                 }
-                let motion =
-                    linear_move(job, env, Stage::Clearance, pose(previous), pose(&sample))?;
+                let chord;
+                let circular;
+                let motion: &dyn PoseCurve = if let Some(curve) = curve {
+                    circular = FixedAxisCurve::new(curve, sample.axis);
+                    &circular
+                } else {
+                    chord = linear_move(job, env, Stage::Clearance, pose(previous), pose(&sample))?;
+                    &chord
+                };
                 let checked =
-                    swept_clearance(env.scene, env.assembly, &motion, sweep).map_err(|err| {
+                    swept_clearance(env.scene, env.assembly, motion, sweep).map_err(|err| {
                         PlanError::contact(&job.op, Stage::Clearance, Some(sample.tip), err)
                     })?;
                 let blocked = bad_parameter(checked.status);
-                let modified = recovered || pieces.last_recovered;
                 let blocked = if modified
                     && blocked.is_none()
                     && !chord_admissible(env, previous.axis, sample.axis)
@@ -781,11 +976,11 @@ impl PassResolver<'_, '_, '_> {
                 } else {
                     blocked
                 };
-                let blocked = if (located.explicit || modified) && blocked.is_none() {
+                let blocked = if (located.explicit || check_only || modified) && blocked.is_none() {
                     let report = swept_gouge(
                         env.scene,
                         env.assembly,
-                        &motion,
+                        motion,
                         SweepOptions {
                             tolerance: env.tolerance.total(),
                             ..sweep
@@ -809,12 +1004,12 @@ impl PassResolver<'_, '_, '_> {
                     located.tolerance.merge(&bound);
                 } else if pieces.last_recovered
                     && !recovered
-                    && let (Some(locator), Some(guide), Some(point)) =
+                    && let (Some(locator), Some(prior), Some(point)) =
                         (locator, pieces.last_contact_guide, point)
                 {
                     let bound = self.recheck_contact_chord(
                         locator,
-                        [guide, point.guide],
+                        [prior, (point.guide, projection)],
                         [previous, &sample],
                         Stage::Clearance,
                     )?;
@@ -829,6 +1024,7 @@ impl PassResolver<'_, '_, '_> {
                         pieces.split(SplitReason::SweepCollision);
                     }
                 }
+                pieces.retain_curve(curve, sample.tip);
             }
             pieces.samples.push(sample);
             if let Some(decision) = decision {
@@ -836,7 +1032,9 @@ impl PassResolver<'_, '_, '_> {
             }
             pieces.off_contact.push(lift);
             pieces.last_recovered = recovered;
-            pieces.last_contact_guide = point.filter(|_| lift.is_none()).map(|point| point.guide);
+            pieces.last_contact_guide = query
+                .filter(|_| lift.is_none())
+                .map(|(point, projection)| (point.guide, projection));
             if let (Some(piece), Some(original)) =
                 (&mut pieces.guide_parameters, &located.guide_parameters)
             {
@@ -871,10 +1069,19 @@ impl PassResolver<'_, '_, '_> {
         sample: &PoseSample,
         guide: Point3,
         axis: Unit3,
-        locator: &Locator<'_>,
+        locator: Option<&Locator<'_>>,
+        projection: GuideCast,
     ) -> Result<Option<PoseSample>, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
-        let contact = match cast(job, env, locator, guide, axis) {
+        if matches!(projection, GuideCast::CheckOnly) {
+            let mut updated = sample.clone();
+            updated.axis = axis;
+            return Ok(Some(updated));
+        }
+        let Some(locator) = locator else {
+            return Ok(None);
+        };
+        let contact = match cast(job, env, locator, guide, axis, projection) {
             Ok(contact) => contact,
             Err(error) => match &error.kind {
                 PlanErrorKind::Contact(inner)
@@ -907,22 +1114,32 @@ impl PassResolver<'_, '_, '_> {
         stage: Stage,
         gouge_tol: f64,
     ) -> Result<Option<f64>, PlanError> {
-        let ResolveCtx { job, env, sweep } = self.context;
+        let ResolveCtx { job, env, .. } = self.context;
         // Projection is not closed under slerp for general travel bounds.
         // Apply the same interior orientation probes used on explicit poses.
         if !chord_admissible(env, from.axis, to.axis) {
             return Ok(None);
         }
         let motion = linear_move(job, env, stage, pose(from), pose(to))?;
-        let error = |err| PlanError::contact(&job.op, stage, Some(to.tip), err);
-        let collision = swept_clearance(env.scene, env.assembly, &motion, sweep).map_err(error)?;
+        self.motion_gouge_bound(&motion, stage, gouge_tol)
+    }
+
+    fn motion_gouge_bound(
+        &self,
+        motion: &dyn PoseCurve,
+        stage: Stage,
+        gouge_tol: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        let ResolveCtx { job, env, sweep } = self.context;
+        let error = |err| PlanError::contact(&job.op, stage, Some(motion.pose(1.0).tip), err);
+        let collision = swept_clearance(env.scene, env.assembly, motion, sweep).map_err(error)?;
         if !matches!(collision.status, SweepStatus::Clear) {
             return Ok(None);
         }
         let gouge = swept_gouge(
             env.scene,
             env.assembly,
-            &motion,
+            motion,
             SweepOptions {
                 tolerance: gouge_tol,
                 ..sweep
@@ -938,13 +1155,13 @@ impl PassResolver<'_, '_, '_> {
     pub(super) fn recheck_contact_chord(
         &self,
         locator: &Locator<'_>,
-        guide_points: [Point3; 2],
+        guide_points: [(Point3, GuideCast); 2],
         samples: [&PoseSample; 2],
         stage: Stage,
     ) -> Result<Option<ToleranceUse>, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         let [from, to] = samples;
-        let [a, b] = guide_points;
+        let [(a, d0), (b, d1)] = guide_points;
         if a == b {
             return Ok(None);
         }
@@ -962,10 +1179,21 @@ impl PassResolver<'_, '_, '_> {
         let top = bounds.center().distance(a).max(bounds.center().distance(b))
             + bounds.extent().length() / 2.0;
         let contact = env.tolerance.share(ToleranceStage::Contact);
+        let directions;
+        let projection = match (d0, d1) {
+            (GuideCast::Direction(a), GuideCast::Direction(b)) if a == b => {
+                GuideProjection::Fixed(a)
+            }
+            (GuideCast::Direction(a), GuideCast::Direction(b)) => {
+                directions = [a, b];
+                GuideProjection::PerVertex(&directions)
+            }
+            _ => GuideProjection::ToolAxis,
+        };
         let guide_query = Guide {
             path: &guide,
             axes: GuideAxes::PerVertex(&axes),
-            projection: GuideProjection::ToolAxis,
+            projection,
             t_min: 0.0,
             t_max: top + job.clearance_margin + job.allowance,
         };
@@ -1053,9 +1281,10 @@ impl PassResolver<'_, '_, '_> {
         tolerance: &mut ToleranceUse,
     ) -> Result<(), PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
-        let Some((parameters, locator)) = piece.guide_parameters.as_ref().zip(locator) else {
+        let Some(parameters) = &piece.guide_parameters else {
             return options.validate(&piece.samples, job, env);
         };
+        let locator = locator.filter(|_| !matches!(&work.geometry, WorkGeometry::Guide(guide) if guide.projection == Projection::CheckOnly));
         let points = parameters
             .iter()
             .zip(&piece.samples)
@@ -1071,7 +1300,7 @@ impl PassResolver<'_, '_, '_> {
         let pinned = points
             .iter()
             .enumerate()
-            .map(|(i, point)| {
+            .map(|(i, (point, _))| {
                 let exact = request(job, env, point)?.freedom == AxisFreedom::Exact;
                 Ok(exact || piece.off_contact.get(i).is_some_and(Option::is_some))
             })
@@ -1082,7 +1311,9 @@ impl PassResolver<'_, '_, '_> {
         let baseline = piece.samples.clone();
         let contact_share = env.tolerance.share(ToleranceStage::Contact);
         let clearance_numeric = contact_share / 3.0;
-        let pose_gouge_numeric = locator.numerical_tolerance().max(POSE_GOUGE_RESOLUTION_MM);
+        let pose_gouge_numeric = locator.map_or(POSE_GOUGE_RESOLUTION_MM, |locator| {
+            locator.numerical_tolerance().max(POSE_GOUGE_RESOLUTION_MM)
+        });
         let comparison = ClearanceChecker::new(
             env.scene,
             env.assembly,
@@ -1115,7 +1346,7 @@ impl PassResolver<'_, '_, '_> {
             env,
             |i, axis| {
                 let Some(sample) =
-                    self.try_relocate(&baseline[i], points[i].guide, axis, locator)?
+                    self.try_relocate(&baseline[i], points[i].0.guide, axis, locator, points[i].1)?
                 else {
                     return Ok(None);
                 };
@@ -1167,9 +1398,19 @@ impl PassResolver<'_, '_, '_> {
                 |i, from, to| {
                     // Contact has a hard stage cap. Using the share also
                     // prevents any increase beyond that share on a changed chord.
-                    let Some(gouge_bound) =
+                    let bound = if let Some(&curve) = piece.curves.get(i)
+                        && !matches!(curve, Curve3::Line { .. })
+                        && from.axis == to.axis
+                    {
+                        self.motion_gouge_bound(
+                            &FixedAxisCurve::new(curve, from.axis),
+                            Stage::Smoothing,
+                            contact_share,
+                        )?
+                    } else {
                         self.changed_chord_gouge_bound(from, to, Stage::Smoothing, contact_share)?
-                    else {
+                    };
+                    let Some(gouge_bound) = bound else {
                         return Ok(None);
                     };
                     // Lift intentionally leaves stock. Its checked chord has
@@ -1179,10 +1420,13 @@ impl PassResolver<'_, '_, '_> {
                         .off_contact
                         .get(i..=i + 1)
                         .is_some_and(|pair| pair.iter().any(Option::is_some));
-                    if !lifted {
+                    if !lifted && let Some(locator) = locator {
                         let Some(contact_bound) = self.recheck_contact_chord(
                             locator,
-                            [points[i].guide, points[i + 1].guide],
+                            [
+                                (points[i].0.guide, points[i].1),
+                                (points[i + 1].0.guide, points[i + 1].1),
+                            ],
                             [from, to],
                             Stage::Smoothing,
                         )?
@@ -1204,6 +1448,16 @@ impl PassResolver<'_, '_, '_> {
             ),
         )?;
         tolerance.merge(&used);
+        for (i, curve) in piece.curves.iter_mut().enumerate() {
+            let from = &piece.samples[i];
+            let to = &piece.samples[i + 1];
+            if from.axis != to.axis || matches!(curve, Curve3::Line { .. }) {
+                *curve = Curve3::Line {
+                    from: from.tip,
+                    to: to.tip,
+                };
+            }
+        }
         for ((decision, sample), before) in piece
             .axis_decisions
             .iter_mut()
@@ -1225,25 +1479,37 @@ fn policy_point(
     s: Option<f64>,
     sample: &PoseSample,
     previous_axis: Option<Unit3>,
-) -> Result<Option<PassPoint>, PlanError> {
-    let (
-        WorkGeometry::Guide {
-            field,
-            original_start,
-            ..
-        },
-        Some(s),
-    ) = (&work.geometry, s)
-    else {
+) -> Result<Option<(PassPoint, GuideCast)>, PlanError> {
+    let (WorkGeometry::Guide(guide), Some(s)) = (&work.geometry, s) else {
         return Ok(None);
     };
-    let mut point = field.at(job, s - original_start)?;
+    let (mut point, projection) = guide.field.at(job, s - guide.original_start)?;
     // Keep the reported arc length bit-for-bit, including at split boundaries.
     point.guide_parameter = s;
     point.previous_axis = previous_axis;
     point.tip = Some(sample.tip);
     point.contact_normal = sample.contact.as_ref().map(|contact| contact.normal);
-    Ok(Some(point))
+    Ok(Some((point, projection)))
+}
+
+fn guide_parameters(guide: &WorkGuide, job: &OpInput<'_>) -> Result<Vec<f64>, PlanError> {
+    (0..guide.path.points().len())
+        .map(|i| {
+            guide
+                .path
+                .param_of_vertex(i)
+                .map(|s| guide.original_start + s)
+                .map_err(|err| {
+                    PlanError::new(
+                        &job.op,
+                        Stage::Chart,
+                        Some(guide.path.points()[i]),
+                        PlanErrorKind::ToleranceNotAchievable,
+                        err.to_string(),
+                    )
+                })
+        })
+        .collect()
 }
 
 fn chord_admissible(env: &PlanEnv<'_>, from: Unit3, to: Unit3) -> bool {
@@ -1268,15 +1534,37 @@ struct Pieces {
     info: PassInfo,
     passes: Vec<ResolvedPass>,
     samples: Vec<PoseSample>,
+    curves: Vec<Curve3>,
     guide_parameters: Option<Vec<f64>>,
     decisions: Vec<AxisDecision>,
     off_contact: Vec<Option<f64>>,
     last_recovered: bool,
-    last_contact_guide: Option<Point3>,
+    last_contact_guide: Option<(Point3, GuideCast)>,
     before: Option<SplitReason>,
 }
 
 impl Pieces {
+    fn retain_curve(&mut self, curve: Option<Curve3>, tip: Point3) {
+        let Some(previous) = self.samples.last() else {
+            return;
+        };
+        if let Some(curve) = curve {
+            if self.curves.is_empty() {
+                self.curves
+                    .extend(self.samples.windows(2).map(|pair| Curve3::Line {
+                        from: pair[0].tip,
+                        to: pair[1].tip,
+                    }));
+            }
+            self.curves.push(curve);
+        } else if !self.curves.is_empty() {
+            self.curves.push(Curve3::Line {
+                from: previous.tip,
+                to: tip,
+            });
+        }
+    }
+
     fn split(&mut self, reason: SplitReason) {
         self.finish(Some(reason));
         self.before = Some(reason);
@@ -1284,6 +1572,7 @@ impl Pieces {
 
     fn finish(&mut self, after: Option<SplitReason>) {
         let samples = std::mem::take(&mut self.samples);
+        let curves = std::mem::take(&mut self.curves);
         let guide_parameters = self.guide_parameters.as_mut().map(std::mem::take);
         let axis_decisions = std::mem::take(&mut self.decisions);
         let mut off_contact = std::mem::take(&mut self.off_contact);
@@ -1296,6 +1585,7 @@ impl Pieces {
             self.passes.push(ResolvedPass {
                 info: self.info,
                 samples,
+                curves,
                 guide_parameters,
                 axis_decisions,
                 off_contact,

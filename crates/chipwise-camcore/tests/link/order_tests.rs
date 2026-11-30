@@ -72,6 +72,8 @@ fn with_env<R>(chart: &dyn Chart, run: impl FnOnce(&OpInput<'_>, &PlanEnv<'_>) -
         region: None,
         pattern: &EmptyPattern,
         policy: &ChartNormal,
+        projection: Default::default(),
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: 0.0,
@@ -114,6 +116,7 @@ fn piece(id: u32, depth: f64, points: [(Point3, Unit3); 2]) -> ResolvedPass {
             })
             .collect(),
         guide_parameters: Some(vec![0.0, 1.0]),
+        curves: Vec::new(),
         axis_decisions: Vec::new(),
         off_contact: Vec::new(),
         split_before: None,
@@ -178,6 +181,20 @@ fn depth_order_and_region_order_keep_separate_level_policies() {
             expected
         );
     }
+}
+
+#[test]
+fn depth_precedence_includes_the_interior_of_a_curved_cut() {
+    let start = -Point3::X * 4.0;
+    let end = Point3::X * 4.0;
+    let mut shallow = piece(1, 0.0, [(start, Unit3::Z), (end, Unit3::Z)]);
+    shallow.curves =
+        vec![Curve3::arc_from_center(start, end, Point3::ZERO, -Unit3::Z, 1e-8).unwrap()];
+    let passes = [row(0, 0.0, 4.0, -1.0), shallow];
+
+    let steps = run_order(&passes, &plane(), OrderingMode::AsGiven, false);
+
+    assert_eq!(pass_ids(&passes, &steps), vec![1, 0]);
 }
 
 #[test]
@@ -363,6 +380,35 @@ fn reversing_a_piece_preserves_each_poses_axis_decision_lift_and_guide_parameter
     );
     for (sample, decision) in reversed.samples.iter().zip(reversed.axis_decisions) {
         assert_eq!(sample.axis, decision.final_axis);
+    }
+}
+
+#[test]
+fn reversing_a_curved_piece_reverses_the_geometry_and_arriving_feeds() {
+    let mut pass = piece(0, 0.0, [(Point3::X, Unit3::Z), (Point3::Y, Unit3::Z)]);
+    let end = Point3::Z - Point3::X;
+    let mut last = pass.samples[1].clone();
+    last.tip = end;
+    last.feed = Feed::PerMinute(150.0);
+    pass.samples.push(last);
+    pass.curves = vec![
+        Curve3::arc_from_center(Point3::X, Point3::Y, Point3::ZERO, Unit3::Z, 1e-8).unwrap(),
+        Curve3::helix(Point3::Y, end, Point3::ZERO, Unit3::Z, 0, 1e-8).unwrap(),
+    ];
+
+    let reversed = reverse_piece(&pass);
+
+    assert_eq!(reversed.samples[1].feed, Feed::PerMinute(150.0));
+    assert_eq!(reversed.samples[2].feed, Feed::PerMinute(100.0));
+    for (curve, source) in reversed.curves.iter().zip(pass.curves.iter().rev()) {
+        assert_eq!(curve.start(), source.end());
+        assert_eq!(curve.end(), source.start());
+        assert!(
+            curve
+                .point_at(curve.length() * 0.25)
+                .distance(source.point_at(source.length() * 0.75))
+                < 1e-12
+        );
     }
 }
 

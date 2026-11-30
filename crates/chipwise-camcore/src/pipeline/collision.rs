@@ -12,7 +12,7 @@ use crate::axis::{AxisDecision, AxisRequest, PassPoint};
 
 use super::{
     CollisionResponse, OpInput, PlanError, PlanErrorKind, Stage,
-    precedence::select,
+    precedence::{GuideCast, select},
     resolve::{PassResolver, ResolveCtx},
 };
 
@@ -26,6 +26,7 @@ impl PassResolver<'_, '_, '_> {
             locator,
             sample,
             point,
+            projection,
             request,
             decision,
             previous,
@@ -51,15 +52,12 @@ impl PassResolver<'_, '_, '_> {
                     max_tilt,
                     directions,
                 } => {
-                    if let Some((point, request, locator)) = point
-                        .zip(request)
-                        .zip(locator)
-                        .map(|((point, request), locator)| (point, request, locator))
+                    if let Some((point, request)) = point.zip(request)
                         && let Some(mut recovered) = self.tilt(
                             sample,
                             point,
                             request,
-                            locator,
+                            (locator, projection),
                             previous,
                             (max_tilt, directions),
                         )?
@@ -75,8 +73,9 @@ impl PassResolver<'_, '_, '_> {
                     }
                 }
                 CollisionResponse::Lift { max } => {
-                    if let Some((sample, lift)) =
-                        self.lift(sample, previous.map(|prior| prior.sample), max)?
+                    if !matches!(projection, GuideCast::CheckOnly)
+                        && let Some((sample, lift)) =
+                            self.lift(sample, previous.map(|prior| prior.sample), max)?
                     {
                         return Ok(Some(Recovered {
                             sample,
@@ -128,11 +127,12 @@ impl PassResolver<'_, '_, '_> {
         sample: &PoseSample,
         point: PassPoint,
         request: AxisRequest,
-        locator: &Locator<'_>,
+        locate: (Option<&Locator<'_>>, GuideCast),
         previous: Option<Previous<'_>>,
         search: (f64, usize),
     ) -> Result<Option<Recovered>, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
+        let (locator, projection) = locate;
         let (max_tilt, directions) = search;
         const RINGS: usize = 8;
         let axis = request.desired.get();
@@ -170,7 +170,9 @@ impl PassResolver<'_, '_, '_> {
             if tested.iter().any(|prior| prior.angle_to(&axis) <= 1e-12) {
                 continue;
             }
-            let Some(updated) = self.try_relocate(sample, point.guide, axis, locator)? else {
+            let Some(updated) =
+                self.try_relocate(sample, point.guide, axis, locator, projection)?
+            else {
                 tested.push(axis);
                 continue;
             };
@@ -181,8 +183,13 @@ impl PassResolver<'_, '_, '_> {
                 continue;
             }
             if decision.after_collision.angle_to(&axis) > 1e-12 {
-                let Some(raw) =
-                    self.try_relocate(sample, point.guide, decision.after_collision, locator)?
+                let Some(raw) = self.try_relocate(
+                    sample,
+                    point.guide,
+                    decision.after_collision,
+                    locator,
+                    projection,
+                )?
                 else {
                     continue;
                 };
@@ -200,12 +207,14 @@ impl PassResolver<'_, '_, '_> {
             )? {
                 continue;
             }
-            let (incoming_contact, split_before) = if let Some((prior, guide)) =
-                previous.and_then(|prior| prior.contact_guide.map(|guide| (prior.sample, guide)))
-            {
+            let (incoming_contact, split_before) = if let Some((locator, (prior, guide))) = locator
+                .zip(
+                    previous
+                        .and_then(|prior| prior.contact_guide.map(|guide| (prior.sample, guide))),
+                ) {
                 let bound = self.recheck_contact_chord(
                     locator,
-                    [guide, point.guide],
+                    [guide, (point.guide, projection)],
                     [prior, &updated],
                     Stage::Clearance,
                 )?;
@@ -303,6 +312,7 @@ pub(super) struct Recovery<'a, 'mesh> {
     pub locator: Option<&'a Locator<'mesh>>,
     pub sample: &'a PoseSample,
     pub point: Option<PassPoint>,
+    pub projection: GuideCast,
     pub request: Option<AxisRequest>,
     pub decision: Option<AxisDecision>,
     pub previous: Option<Previous<'a>>,
@@ -312,7 +322,7 @@ pub(super) struct Recovery<'a, 'mesh> {
 #[derive(Clone, Copy)]
 pub(super) struct Previous<'a> {
     pub sample: &'a PoseSample,
-    pub contact_guide: Option<Point3>,
+    pub contact_guide: Option<(Point3, GuideCast)>,
 }
 
 pub(super) struct Recovered {

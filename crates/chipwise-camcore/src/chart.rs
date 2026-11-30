@@ -128,6 +128,25 @@ pub trait Chart: Send + Sync {
         depth: f64,
         tolerance: f64,
     ) -> Result<LiftedPolyline, GeomError>;
+
+    /// Analytic offset model for certifying lifted curves and varying depths.
+    /// The model must describe [`Self::lift`] over all valid coordinates and depths.
+    fn offset_model(&self) -> Option<OffsetModel> {
+        None
+    }
+}
+
+/// Analytic offset geometry in the chart's local coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum OffsetModel {
+    /// An isometric plane with depth along its fixed, oriented normal.
+    Plane,
+    /// A cylinder with coordinates (axial distance, arc length at the reference radius).
+    Cylinder {
+        /// Reference radius in millimetres. Depth adds to this radius.
+        radius: f64,
+    },
 }
 
 /// A plane at an arbitrary orientation in the part frame.
@@ -207,6 +226,10 @@ impl Chart for PlaneChart {
             vertices,
             chord_bound_mm: 0.0,
         })
+    }
+
+    fn offset_model(&self) -> Option<OffsetModel> {
+        Some(OffsetModel::Plane)
     }
 }
 
@@ -415,6 +438,12 @@ impl Chart for CylinderChart {
         Ok(LiftedPolyline {
             vertices,
             chord_bound_mm: bound,
+        })
+    }
+
+    fn offset_model(&self) -> Option<OffsetModel> {
+        Some(OffsetModel::Cylinder {
+            radius: self.radius,
         })
     }
 }

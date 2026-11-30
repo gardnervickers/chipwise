@@ -144,6 +144,8 @@ impl Coupon {
             region: None,
             pattern: &self.pattern,
             policy,
+            projection: chipwise_camcore::pipeline::Projection::ToolAxis,
+            fit_located_arcs: false,
             collision_response: response,
             allowance: 0.0,
             depth: DEPTH,

@@ -6,16 +6,16 @@ use std::{
     f64::consts::{FRAC_PI_2, TAU},
 };
 
-use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Vec2};
+use chipwise_geom::{Aabb2, Aabb3, Curve3, Point2, Point3, Vec2};
 use chipwise_toolpath::{CompensationSide, MoveKind};
 
 use crate::{
-    chart::Chart,
+    chart::{Chart, OffsetModel},
     pattern::DirectionHint,
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage},
 };
 
-use super::{LinkOptions, OrderingMode};
+use super::{LinkOptions, OrderingMode, stock::corners};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PieceOrder {
@@ -183,6 +183,7 @@ pub(super) fn reverse_piece(piece: &ResolvedPass) -> ResolvedPass {
     }
     result.axis_decisions.reverse();
     result.off_contact.reverse();
+    result.curves = piece.curves.iter().rev().map(Curve3::reversed).collect();
     std::mem::swap(&mut result.split_before, &mut result.split_after);
     result
 }
@@ -609,6 +610,26 @@ fn footprint(pass: &ResolvedPass, chart: &dyn Chart, radius: f64, period: Vec2) 
         pad = pad.max(dilation);
         bounds.include_point(q);
         previous = Some((q, actual_radius));
+    }
+    for curve in pass
+        .curves
+        .iter()
+        .filter(|curve| !matches!(curve, Curve3::Line { .. }))
+    {
+        // A plane chart's inverse is affine, so the projected corners
+        // enclose the projection of the entire part-frame curve bound.
+        if !matches!(chart.offset_model(), Some(OffsetModel::Plane)) {
+            return unknown(bounds);
+        }
+        for corner in corners(curve.bounds()) {
+            let Ok(q) = chart.to_chart(corner) else {
+                return unknown(bounds);
+            };
+            if !q.is_finite() {
+                return unknown(bounds);
+            }
+            bounds.include_point(q);
+        }
     }
     pad += (bounds.min.abs().max(bounds.max.abs()) + pad + Vec2::ONE) * (64.0 * f64::EPSILON);
     let covered = Aabb2 {

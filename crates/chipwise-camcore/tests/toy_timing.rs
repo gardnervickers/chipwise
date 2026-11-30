@@ -197,6 +197,8 @@ fn time_rasters(
                 region: Some(&region),
                 pattern: &pattern,
                 policy: &ChartNormal,
+                projection: chipwise_camcore::pipeline::Projection::ToolAxis,
+                fit_located_arcs: false,
                 collision_response: CollisionResponse::Trim,
                 allowance: 0.0,
                 depth: bounds.min.z - 0.5,

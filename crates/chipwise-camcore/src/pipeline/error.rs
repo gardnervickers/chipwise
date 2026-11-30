@@ -24,6 +24,8 @@ pub enum Stage {
     Clearance,
     /// Axis smoothing and re-resolution.
     Smoothing,
+    /// Optional fitting of checked cutting curves.
+    Fitting,
     /// Entry, exit and inter-pass motion.
     Linking,
     /// Canonical toolpath validation.

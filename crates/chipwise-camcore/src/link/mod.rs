@@ -16,7 +16,7 @@ pub use options::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chipwise_contact::{ClearanceChecker, ContactError, DistanceSource, SweepOptions, ToolPose};
-use chipwise_geom::{Aabb3, Curve3, Point3, tolerance::ToleranceUse};
+use chipwise_geom::{Aabb3, Point3, tolerance::ToleranceUse};
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, DexelStock, StockBlank, StockError, StockView, ToolTable,
 };
@@ -24,8 +24,8 @@ use chipwise_toolpath::{Clearance, Move, MoveTag, Span, Toolpath};
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{
-    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, simultaneous_spans,
-    validation_options,
+    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_spans,
+    validate_resolved_curves, validation_options,
 };
 
 use self::{
@@ -417,6 +417,9 @@ fn job_check(
             "Supply resolved cutting pieces with at least two finite poses each.",
         ));
     }
+    for pass in passes {
+        validate_resolved_curves(pass, job, env)?;
+    }
     Ok(())
 }
 
@@ -445,26 +448,8 @@ fn motion_span(motion: Motion, job: &OpInput<'_>, tag: &MoveTag) -> Span {
 
 fn cut_spans(pass: &ResolvedPass, job: &OpInput<'_>, env: &PlanEnv<'_>, spans: &mut Vec<Span>) {
     let axis = pass.samples[0].axis;
-    if pass.samples.iter().all(|sample| sample.axis == axis) {
-        spans.push(Span::ConstantAxis {
-            axis,
-            moves: pass
-                .samples
-                .windows(2)
-                .map(|pair| Move {
-                    curve: Curve3::Line {
-                        from: pair[0].tip,
-                        to: pair[1].tip,
-                    },
-                    kind: pair[1].kind,
-                    feed: pair[1].feed,
-                    tag: pair[1].tag.clone(),
-                })
-                .collect(),
-        });
-    } else {
-        simultaneous_spans(&pass.samples, job, env, spans);
-    }
+    let fixed = pass.samples.iter().all(|sample| sample.axis == axis);
+    resolved_spans(pass, fixed.then_some(axis), job, env, spans);
 }
 
 fn tag(pass: u32) -> MoveTag {

@@ -1,14 +1,16 @@
 use chipwise_camcore::{
     chart::{Chart, CylinderChart, PlaneChart},
     pattern::{
-        DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern, PatternCtx,
-        TraceCurve,
+        ContourPath, DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern,
+        PatternCtx, Tab, TraceCurve,
     },
     pipeline::{CancellationToken, PlanErrorKind, Stage},
 };
 use chipwise_cutter::{Cutter, CutterShape};
 use chipwise_geom::{
-    Aabb2, Point2, Point3, Polyline2, Polyline3, Rigid, Unit3, Vec3, glam::DQuat, plane2d::Region2,
+    Aabb2, Point2, Point3, Polyline2, Polyline3, Rigid, Unit3, Vec3,
+    glam::DQuat,
+    plane2d::{Contour2, Region2, Seg2},
     tolerance::ToleranceBudget,
 };
 use chipwise_toolpath::{Contact, Feed, MoveKind, MoveTag, OpId, PoseSample};
@@ -57,7 +59,12 @@ fn plane() -> PlaneChart {
 
 fn endpoints(pass: &Pass) -> [Point2; 2] {
     match pass {
-        Pass::Chart { path, .. } => path.points().try_into().unwrap(),
+        Pass::Chart { path, .. } => {
+            let [Seg2::Line { from, to }] = path.segments.as_slice() else {
+                panic!("expected one line segment");
+            };
+            [*from, *to]
+        }
         _ => panic!("expected a chart pass"),
     }
 }
@@ -266,13 +273,14 @@ fn all_pass_sources_round_trip_without_losing_order_or_contact() {
         },
     };
     let passes = vec![
-        Pass::Chart {
+        Pass::chart_polyline(
             info,
-            path: Polyline2::new(vec![Point2::ONE, Point2::ZERO]).unwrap(),
-        },
+            Polyline2::new(vec![Point2::ONE, Point2::ZERO]).unwrap(),
+        ),
         Pass::Guide {
             info,
             path: Polyline3::new(vec![start, start + Vec3::Y]).unwrap(),
+            projection: None,
         },
         Pass::Poses {
             info,
@@ -289,4 +297,80 @@ fn all_pass_sources_round_trip_without_losing_order_or_contact() {
     let decoded: Vec<Pass> = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(passes, decoded);
     assert_eq!(encoded, serde_json::to_vec(&decoded).unwrap());
+}
+
+#[test]
+fn contour_tab_keeps_the_arc_and_wraps_over_the_closed_seam() {
+    let arc = Seg2::Arc {
+        from: Point2::X,
+        to: Point2::X,
+        center: Point2::ZERO,
+        ccw: true,
+    };
+    let pattern = ContourPath {
+        contour: Contour2::new(vec![arc], true, 0.0).unwrap(),
+        depth: -2.0,
+        tabs: vec![Tab {
+            at: 0.0,
+            length: 0.5,
+            height: 0.75,
+            ramp: 0.125,
+        }],
+    };
+    let plane = plane();
+    let test = PatternTest::new();
+    let passes = pattern.generate(&test.ctx(&plane, None, 0.0)).unwrap();
+    let [Pass::Chart { path, .. }] = passes.as_slice() else {
+        panic!("expected one chart pass");
+    };
+    let depths = path.depths.as_ref().unwrap();
+    assert_eq!(depths, &[-1.25, -1.25, -2.0, -2.0, -1.25, -1.25]);
+    assert_eq!(path.segments.len(), depths.len() - 1);
+    let intents = path.intent.as_ref().unwrap();
+    assert_eq!(
+        intents.iter().map(|intent| intent.kind).collect::<Vec<_>>(),
+        [None, Some(MoveKind::Ramp), None, Some(MoveKind::Ramp), None],
+    );
+    for (&segment, expected) in
+        path.segments
+            .iter()
+            .zip([0.25, 0.125, arc.length() - 0.75, 0.125, 0.25])
+    {
+        assert!(matches!(
+            segment,
+            Seg2::Arc {
+                center: Point2::ZERO,
+                ccw: true,
+                ..
+            }
+        ));
+        assert!((segment.length() - expected).abs() < 2e-14);
+    }
+}
+
+#[test]
+fn open_contour_tab_crossing_an_end_is_rejected() {
+    let pattern = ContourPath {
+        contour: Contour2::new(
+            vec![Seg2::Line {
+                from: Point2::ZERO,
+                to: Point2::X,
+            }],
+            false,
+            0.0,
+        )
+        .unwrap(),
+        depth: 0.0,
+        tabs: vec![Tab {
+            at: 0.0,
+            length: 0.25,
+            height: 0.1,
+            ramp: 0.125,
+        }],
+    };
+    let plane = plane();
+    let test = PatternTest::new();
+    let err = pattern.generate(&test.ctx(&plane, None, 0.0)).unwrap_err();
+    assert_eq!(err.kind, PlanErrorKind::InvalidInput);
+    assert_eq!(err.stage, Stage::Pattern);
 }

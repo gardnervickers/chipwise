@@ -12,8 +12,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     chart::Chart,
-    pipeline::{CancellationToken, PlanError, PlanErrorKind, Stage},
+    pipeline::{CancellationToken, PlanError, PlanErrorKind, Projection, Stage},
 };
+
+mod chart_path;
+mod contour_path;
+
+pub use chart_path::{ChartPath, SegmentIntent};
+pub(crate) use chart_path::{LiftedChartPath, LiftedEdge};
+pub use contour_path::{ContourPath, Tab};
 
 /// Travel preference for the linker. The generator supplies points in that order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,12 +60,15 @@ impl PassInfo {
 /// pieces. Supply geometry and poses in execution order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Pass {
-    /// Continuous chart coordinates on a single level.
+    /// A curve in continuous chart coordinates with optional varying depth.
     Chart {
         /// Pass metadata.
         info: PassInfo,
         /// Path in continuous chart coordinates.
-        path: Polyline2,
+        path: ChartPath,
+        /// Contact projection override for this pass.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projection: Option<Projection>,
     },
     /// A part-frame guide at its own floor. Contact searches from above it.
     Guide {
@@ -66,6 +76,9 @@ pub enum Pass {
         info: PassInfo,
         /// Guide points in the part frame.
         path: Polyline3,
+        /// Contact projection override for this pass.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projection: Option<Projection>,
     },
     /// Explicit poses, such as rulings from a flank contact solver.
     /// The pipeline checks reachability, gouge and clearance without relocating them.
@@ -78,6 +91,15 @@ pub enum Pass {
 }
 
 impl Pass {
+    /// Trace a chart polyline at the pass depth with the operation defaults.
+    pub fn chart_polyline(info: PassInfo, path: Polyline2) -> Self {
+        Self::Chart {
+            info,
+            path: path.into(),
+            projection: None,
+        }
+    }
+
     /// The pass identifier, depth and travel metadata.
     pub fn info(&self) -> PassInfo {
         match self {
@@ -236,7 +258,7 @@ impl Pattern for ParallelLines {
                 let path = Polyline2::new(points).map_err(|error| {
                     ctx.error(PlanErrorKind::ToleranceNotAchievable, error.to_string())
                 })?;
-                passes.push(Pass::Chart { info, path });
+                passes.push(Pass::chart_polyline(info, path));
             }
         }
         if passes.is_empty() {
@@ -299,10 +321,10 @@ impl Pattern for TraceCurve {
         } else {
             self.chart_polyline.clone()
         };
-        Ok(vec![Pass::Chart {
-            info: PassInfo::cut(0, self.depth),
+        Ok(vec![Pass::chart_polyline(
+            PassInfo::cut(0, self.depth),
             path,
-        }])
+        )])
     }
 }
 

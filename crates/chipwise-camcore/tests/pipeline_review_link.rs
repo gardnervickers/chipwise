@@ -38,6 +38,8 @@ fn job<'a>(chart: &'a PlaneChart, pattern: &'a dyn Pattern) -> OpInput<'a> {
         region: None,
         pattern,
         policy: &ChartNormal,
+        projection: chipwise_camcore::pipeline::Projection::ToolAxis,
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: 0.0,

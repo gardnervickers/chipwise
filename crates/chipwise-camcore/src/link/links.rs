@@ -6,7 +6,7 @@ use chipwise_toolpath::{
     Clearance, InterpRule, MoveKind, MoveTag, PoseSample, RepositionReason, Span,
 };
 
-use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason};
+use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve};
 
 use super::{
     EntrySelection, EntryStyle, LiftProfile, LinkKind, PieceLinkReport, canonical,
@@ -82,9 +82,10 @@ impl State {
             .env
             .cancellation
             .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
+        checks.resolved_curves_clear(pass)?;
         let tag = tag(pass.info.id);
         let mut selected = None;
-        let leads = entry::leads(checks, &pass.samples, true);
+        let leads = entry::leads(checks, pass, true);
         for lead in leads {
             if !valid_lead(checks, lead)? {
                 continue;
@@ -101,17 +102,17 @@ impl State {
             ));
         };
 
-        if !checks.explicit_links_clear(&pass.samples)? {
+        if !checks.explicit_links_clear(pass)? {
             return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
                 "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them."));
         }
-        if !checks.cut_stock_clear(&pass.samples)? {
+        if !checks.cut_stock_clear(pass)? {
             return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
                 "The shank or holder cannot clear stock on this cutting piece. Check tool reach or rough the stock first."));
         }
 
         let last = &pass.samples[pass.samples.len() - 1];
-        let exit_choices = entry::leads(checks, &pass.samples, false);
+        let exit_choices = entry::leads(checks, pass, false);
         let upper = raise(surface, checks.options.retract_distance);
         let mut exit_lead = None;
         for out in exit_choices {
@@ -137,7 +138,14 @@ impl State {
         cut_spans(pass, checks.job, checks.env, &mut self.spans);
         self.spans
             .extend(out.motion.map(|m| motion_span(m, checks.job, &tag)));
-        for pair in pass.samples.windows(2).filter(|p| p[1].kind.is_cutting()) {
+        for (index, pair) in pass.samples.windows(2).enumerate() {
+            // Matching poses certify a straight replay only if the original
+            // cut swept the same straight chord.
+            if !pair[1].kind.is_cutting()
+                || !matches!(resolved_curve(pass, index, pair), Curve3::Line { .. })
+            {
+                continue;
+            }
             if self.recent_cuts.len() == RECENT_CHORDS {
                 self.recent_cuts.pop_front();
             }
@@ -196,7 +204,7 @@ impl State {
                 {
                     continue;
                 }
-                for access in entry::candidates(checks, &pass.samples, index)? {
+                for access in entry::candidates(checks, pass, index)? {
                     if checks.station_air(access.start, checks.options.stock_margin)?
                         && checks.path(&access.moves, true, 0.0)?
                         && let Some(connection) = self.access(checks, surface, &access, tag)?

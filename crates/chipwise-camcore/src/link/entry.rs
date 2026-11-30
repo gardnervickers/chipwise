@@ -5,7 +5,7 @@ use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
 use chipwise_toolpath::{MoveKind, PoseSample};
 
-use crate::pipeline::PlanError;
+use crate::pipeline::{PlanError, ResolvedPass};
 
 use super::{
     EntrySelection, EntryStyle, LeadSelection, LeadSide, LeadStyle,
@@ -30,7 +30,8 @@ struct EndFrame {
 }
 
 impl EndFrame {
-    fn new(samples: &[PoseSample], incoming: bool) -> Option<Self> {
+    fn new(pass: &ResolvedPass, incoming: bool) -> Option<Self> {
+        let samples = &pass.samples;
         let sample = if incoming {
             samples.first()?
         } else {
@@ -45,10 +46,20 @@ impl EndFrame {
             };
             Unit3::new(d - axis * axis.dot(d))
         };
-        let tangent = if incoming {
-            samples.iter().skip(1).find_map(travel)
+        let curve = if incoming {
+            pass.curves.first()
         } else {
-            samples.iter().rev().skip(1).find_map(travel)
+            pass.curves.last()
+        };
+        let tangent = match curve {
+            Some(curve) if !matches!(curve, Curve3::Line { .. }) => {
+                let t = curve
+                    .tangent_at(if incoming { 0.0 } else { curve.length() })
+                    .get();
+                Unit3::new(t - axis * axis.dot(t))
+            }
+            _ if incoming => samples.iter().skip(1).find_map(travel),
+            _ => samples.iter().rev().skip(1).find_map(travel),
         }?;
         let side = Unit3::new(axis.cross(tangent.get()))?;
         Some(Self {
@@ -120,11 +131,8 @@ impl EndFrame {
     }
 }
 
-pub(super) fn leads(
-    checks: &Checks<'_, '_, '_>,
-    samples: &[PoseSample],
-    incoming: bool,
-) -> Vec<Lead> {
+pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: bool) -> Vec<Lead> {
+    let samples = &pass.samples;
     let sample = if incoming {
         &samples[0]
     } else {
@@ -142,7 +150,7 @@ pub(super) fn leads(
             terminal = LeadSelection::None;
             break;
         }
-        let Some(frame) = EndFrame::new(samples, incoming) else {
+        let Some(frame) = EndFrame::new(pass, incoming) else {
             break;
         };
         for scale in LEAD_SCALES {
@@ -213,13 +221,14 @@ pub(super) fn axial_approach(
 
 pub(super) fn candidates(
     checks: &Checks<'_, '_, '_>,
-    samples: &[PoseSample],
+    pass: &ResolvedPass,
     index: usize,
 ) -> Result<Vec<Access>, PlanError> {
+    let samples = &pass.samples;
     let target = at(&samples[0]);
     let rise = (checks.stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
         .max(4.0 * CURVE_EPS);
-    let frame = EndFrame::new(samples, true);
+    let frame = EndFrame::new(pass, true);
     let diameter = 2.0 * checks.env.assembly.cutter().profile().max_radius();
     let mut choices = Vec::new();
     let style = &checks.options.entry[index];
@@ -269,7 +278,7 @@ pub(super) fn candidates(
             if let Some(frame) = frame {
                 let length = rise / ramp_angle.tan();
                 let travel = straight_run(
-                    samples,
+                    pass,
                     frame,
                     checks
                         .env
@@ -352,11 +361,14 @@ pub(super) fn candidates(
     Ok(choices)
 }
 
-fn straight_run(samples: &[PoseSample], frame: EndFrame, tolerance: f64) -> f64 {
+fn straight_run(pass: &ResolvedPass, frame: EndFrame, tolerance: f64) -> f64 {
     let t = frame.tangent.get();
     let u = frame.pose.axis.get();
     let mut length = 0.0;
-    for sample in &samples[1..] {
+    for (index, sample) in pass.samples[1..].iter().enumerate() {
+        if !matches!(pass.curves.get(index), None | Some(Curve3::Line { .. })) {
+            break;
+        }
         let d = sample.tip - frame.pose.tip;
         let run = d.dot(t);
         // The candidate stays above the pass even when the guide itself

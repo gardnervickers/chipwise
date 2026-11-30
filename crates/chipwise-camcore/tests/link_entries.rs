@@ -6,7 +6,9 @@ use chipwise_camcore::{
         LinkOptions, LinkReport, StandardLinker,
     },
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, resolve},
+    pipeline::{
+        CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, resolve,
+    },
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
@@ -152,6 +154,8 @@ fn linked_with_bound(
         region: None,
         pattern: &row,
         policy: &ChartNormal,
+        projection: Default::default(),
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: 0.0,
@@ -313,7 +317,10 @@ fn assert_entry_failure(err: &PlanError) {
     assert_eq!(err.op, OpId("entry coupon".into()));
     assert_eq!(err.stage, Stage::Linking);
     assert_eq!(err.location, Some(START));
-    assert!(matches!(err.kind, PlanErrorKind::NoAdmissibleEntry), "{err}");
+    assert!(
+        matches!(err.kind, PlanErrorKind::NoAdmissibleEntry),
+        "{err}"
+    );
     let message = err.message.to_ascii_lowercase();
     assert!(
         message.contains("entry") || message.contains("lead") || message.contains("approach"),

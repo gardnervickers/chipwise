@@ -48,6 +48,8 @@ pub(super) fn with_solver(
         region: None,
         pattern: &pattern,
         policy,
+        projection: crate::pipeline::Projection::ToolAxis,
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: 0.0,

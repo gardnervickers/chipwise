@@ -14,6 +14,13 @@ use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage};
 const ROUND_OFF_RAD: f64 = 1.0e-12;
 const MAX_CONTACT_ITERATIONS: usize = 4;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) enum GuideCast {
+    ToolAxis,
+    Direction(Unit3),
+    CheckOnly,
+}
+
 pub(super) struct Selection {
     pub decision: AxisDecision,
     pub request: AxisRequest,
@@ -150,18 +157,24 @@ pub(super) fn cast(
     locator: &Locator<'_>,
     guide: Point3,
     axis: Unit3,
+    projection: GuideCast,
 ) -> Result<LocateContact, PlanError> {
     env.cancellation.check(&job.op, Stage::Contact)?;
     // The per-point locator queries only the finished part.
     let bounds = env.part.bounds();
-    let direction = axis.get();
-    let top = (bounds.center() - guide).dot(direction) + bounds.extent().dot(direction.abs()) / 2.0;
-    let query = LocateQuery::axial(
+    let direction = match projection {
+        GuideCast::Direction(direction) => direction,
+        _ => axis,
+    };
+    let delta = direction.get();
+    let top = (bounds.center() - guide).dot(delta) + bounds.extent().dot(delta.abs()) / 2.0;
+    let query = LocateQuery {
         guide,
         axis,
-        0.0,
-        top.max(0.0) + job.clearance_margin + job.allowance,
-    );
+        direction,
+        t_min: 0.0,
+        t_max: top.max(0.0) + job.clearance_margin + job.allowance,
+    };
     locator
         .locate(&query)
         .map_err(|error| PlanError::contact(&job.op, Stage::Contact, Some(guide), error))
@@ -180,6 +193,7 @@ pub(super) fn iterate(
     locator: Option<&Locator<'_>>,
     mut point: PassPoint,
     seed: Option<Unit3>,
+    projection: GuideCast,
 ) -> Result<Selection, PlanError> {
     let Some(locator) = locator.filter(|_| job.policy.needs_contact()) else {
         return select(job, env, point.guide, request(job, env, &point)?, None);
@@ -196,7 +210,7 @@ pub(super) fn iterate(
     let threshold = 0.125 * env.tolerance.share(ToleranceStage::Orientation);
     for _ in 0..MAX_CONTACT_ITERATIONS {
         if point.tip.is_none() {
-            let contact = cast(job, env, locator, point.guide, axis)?;
+            let contact = cast(job, env, locator, point.guide, axis, projection)?;
             with_contact(&mut point, &contact);
         }
         let selected = select(job, env, point.guide, request(job, env, &point)?, None)?;

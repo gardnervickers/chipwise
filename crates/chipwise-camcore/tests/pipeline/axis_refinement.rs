@@ -757,6 +757,7 @@ fn policy_context_matches_resolved_pass_parameters_and_predecessors_across_worke
         ]
         .into_iter()
         .map(|(id, depth, direction)| Pass::Guide {
+            projection: None,
             info: PassInfo {
                 direction,
                 ..PassInfo::cut(id, depth)

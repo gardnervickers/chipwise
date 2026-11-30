@@ -349,6 +349,8 @@ fn linked(
         chart: &chart,
         region: None,
         policy: &ChartNormal,
+        projection: Default::default(),
+        fit_located_arcs: false,
         pattern,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,

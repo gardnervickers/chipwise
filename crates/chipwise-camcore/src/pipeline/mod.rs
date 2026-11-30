@@ -82,3 +82,7 @@ pub(crate) fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {
         ..ValidateOptions::default()
     }
 }
+
+pub(crate) use linker::{FixedAxisCurve, resolved_curve, resolved_spans, validate_resolved_curves};
+
+pub use env::Projection;

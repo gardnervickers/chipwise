@@ -10,9 +10,12 @@ use std::{
 
 use chipwise_contact::{ClearanceScene, DistanceSource};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, plane2d::Region2, tolerance::ToleranceBudget};
+use chipwise_geom::{
+    Aabb3, Bvh, Point3, TriMesh, Unit3, plane2d::Region2, tolerance::ToleranceBudget,
+};
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Feed, MoveKind, OpId, ToolId, Toolpath};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     axis::{AdmissibleAxes, AxisPolicy},
@@ -210,6 +213,10 @@ pub struct OpInput<'a> {
     pub pattern: &'a dyn Pattern,
     /// Desired tool-axis policy.
     pub policy: &'a dyn AxisPolicy,
+    /// Contact projection used by guide passes without an override.
+    pub projection: Projection,
+    /// Fit and recheck constant-axis located cutting curves within the fitting share.
+    pub fit_located_arcs: bool,
     /// Behavior when clearance is unavailable.
     pub collision_response: CollisionResponse<'a>,
     /// Stock to leave on the part, in mm.
@@ -222,6 +229,26 @@ pub struct OpInput<'a> {
     pub clearance_margin: f64,
     /// Strategy-defined numeric parameters, ordered for stable consumption.
     pub parameters: BTreeMap<String, f64>,
+}
+
+/// How a guide becomes a tool-tip path. Directions point toward the start of
+/// the locate line and are independent of the tool's spindle direction.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Projection {
+    /// Locate along the selected tool axis.
+    #[default]
+    ToolAxis,
+    /// Locate along the same part-frame direction at every point.
+    Fixed(Unit3),
+    /// Locate along directions supplied at the original guide vertices.
+    /// Chart paths use one direction at each segment junction, including both
+    /// ends. Directions interpolate on the shortest spherical arc.
+    PerVertex(Vec<Unit3>),
+    /// Locate along the outward chart normal at each guide vertex.
+    ChartNormal,
+    /// Use the supplied tool-tip geometry and run pose and swept checks.
+    CheckOnly,
 }
 
 /// A planned operation, typically implemented by selecting shared stages.

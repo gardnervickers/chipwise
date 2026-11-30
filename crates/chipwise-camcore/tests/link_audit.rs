@@ -133,6 +133,8 @@ fn job<'a>(name: &str, chart: &'a dyn Chart, pattern: &'a dyn Pattern) -> OpInpu
         region: None,
         pattern,
         policy: &ChartNormal,
+        projection: Default::default(),
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: 0.0,
@@ -602,21 +604,21 @@ fn cylinder_clearance_transfers_around_actual_cylinder_stock() {
     let mut passes = Vec::new();
     for (i, angle) in [-2.0, 2.0].into_iter().enumerate() {
         let points = vec![Point2::new(-1.0, angle), Point2::new(0.9, angle)];
-        passes.push(Pass::Chart {
-            info: PassInfo::cut(i as u32, 0.0),
-            path: Polyline2::new(points).unwrap(),
-        });
+        passes.push(Pass::chart_polyline(
+            PassInfo::cut(i as u32, 0.0),
+            Polyline2::new(points).unwrap(),
+        ));
     }
     // Use continuous, unwrapped chart coordinates around a complete ring.
     let circumference = std::f64::consts::TAU * radius;
-    passes.push(Pass::Chart {
-        info: PassInfo::cut(2, 0.0),
-        path: Polyline2::new(vec![
+    passes.push(Pass::chart_polyline(
+        PassInfo::cut(2, 0.0),
+        Polyline2::new(vec![
             Point2::new(0.35, 0.0),
             Point2::new(0.35, circumference),
         ])
         .unwrap(),
-    });
+    ));
     let rows = Rows(passes);
     let job = job("cylinder axial rows and ring", &chart, &rows);
     let (path, report, pieces) = make_path(&job, &env, &stock, cutting_options());
@@ -897,17 +899,14 @@ impl Pattern for SampledRaster {
         Ok(passes
             .into_iter()
             .map(|pass| {
-                let Pass::Chart { info, path } = pass else {
+                let Pass::Chart { info, path, .. } = pass else {
                     unreachable!();
                 };
-                let ends = path.points();
+                let segment = path.segments[0];
                 let points = (0..=12)
-                    .map(|i| ends[0].lerp(ends[1], f64::from(i) / 12.0))
+                    .map(|i| segment.from().lerp(segment.to(), f64::from(i) / 12.0))
                     .collect();
-                Pass::Chart {
-                    info,
-                    path: Polyline2::new(points).unwrap(),
-                }
+                Pass::chart_polyline(info, Polyline2::new(points).unwrap())
             })
             .collect())
     }

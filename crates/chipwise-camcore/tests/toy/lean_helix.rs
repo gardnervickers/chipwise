@@ -65,6 +65,8 @@ fn plan_lean_helix(frame: Rigid<Part, Part>, standard: bool) -> HelixPlan {
         allowance: ALLOWANCE,
         depth: DEPTH,
         feeds: feeds(),
+        projection: chipwise_camcore::pipeline::Projection::ToolAxis,
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         clearance_margin: 4.0,
         parameters: Default::default(),
