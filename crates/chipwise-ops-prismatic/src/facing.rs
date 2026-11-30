@@ -394,8 +394,13 @@ impl LevelRows<'_, '_> {
                     "Facing needs chart rows from the parallel pattern.".into(),
                 ));
             };
-            let mut from = path.points()[0];
-            let mut to = path.points()[1];
+            let (Some(first), Some(last)) = (path.segments.first(), path.segments.last()) else {
+                return Err(geom_error(
+                    "The parallel pattern produced an empty row.".into(),
+                ));
+            };
+            let mut from = first.from();
+            let mut to = last.to();
             if self.params.direction == LineDirection::OneWay
                 && self.params.cut_direction == CutDirection::Climb
             {

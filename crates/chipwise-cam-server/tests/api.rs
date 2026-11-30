@@ -769,9 +769,9 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
         snapshot["fixtures"]["items"][0]["name"],
         "Workholding cover"
     );
-    assert_eq!(facing(&snapshot)["status"], "unavailable");
+    assert_eq!(facing(&snapshot)["status"], "generated");
     assert_eq!(op_by_id(&snapshot, roughing)["status"], "unavailable");
-    assert_eq!(job.verify(rev(&snapshot)).await["programEmpty"], true);
+    assert_ne!(job.verify(rev(&snapshot)).await["programEmpty"], true);
     let bytes = response_bytes(
         request(
             "GET",
@@ -804,7 +804,7 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
 }
 
 #[tokio::test]
-async fn setup_sheet_names_work_frame_and_operations_without_a_program() {
+async fn setup_sheet_names_work_frame_and_planned_operations() {
     let (job, snapshot) = bracket().await;
     let snapshot = job
         .settings(
@@ -828,7 +828,7 @@ async fn setup_sheet_names_work_frame_and_operations_without_a_program() {
         )
         .await;
     let snapshot = job.plan(rev(&edit)).await;
-    assert_eq!(snapshot["programEmpty"], true);
+    assert_eq!(snapshot["programEmpty"], false);
     let touch_off = "Z0 = stock top, X0 Y0 = front-left corner of stock";
     let rendered = request(
         "GET",
@@ -1070,7 +1070,25 @@ async fn unavailable_and_invalid_target_adds_leave_the_revision_intact() {
 async fn empty_program_is_explicit_in_every_workbench_view() {
     const MESSAGE: &str = chipwise_cam::NO_TOOLPATHS;
     let job = Job::cube().await;
-    let snapshot = job.plan(1).await;
+    let mut snapshot = job.plan(1).await;
+    // Facing has a strategy; disable it to leave only unavailable operations.
+    let facings: Vec<String> = ops(&snapshot)
+        .filter(|op| op["kind"] == "facing")
+        .map(|op| op["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!facings.is_empty());
+    for id in facings {
+        let edit = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"enabled": false}),
+                rev(&snapshot),
+            )
+            .await;
+        snapshot = job.plan(rev(&edit)).await;
+    }
+    let revision = rev(&snapshot);
     assert_eq!(snapshot["programEmpty"], true);
     assert_eq!(snapshot["programMessage"], MESSAGE);
     assert!(ops(&snapshot).any(|op| op["enabled"] == true));
@@ -1090,7 +1108,7 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     assert_eq!(simulation["programMessage"], MESSAGE);
     assert!(simulation["volume"].is_null());
 
-    let checked = job.verify(1).await;
+    let checked = job.verify(revision).await;
     assert_eq!(checked["programEmpty"], true);
     assert_eq!(checked["programMessage"], MESSAGE);
     assert_eq!(checked["problems"], json!([]));
@@ -1099,7 +1117,7 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
         "POST",
         &job.path("/verify"),
         json!({}),
-        Some(1),
+        Some(revision),
         StatusCode::ACCEPTED,
     )
     .await;
@@ -1119,7 +1137,7 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
             method,
             &job.path(tail),
             body,
-            Some(1),
+            Some(revision),
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
@@ -1148,7 +1166,7 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
 }
 
 #[test]
-fn empty_cli_post_creates_no_file() {
+fn cli_post_writes_the_facing_program() {
     let directory = tempfile::tempdir().unwrap();
     let step = directory.path().join("cube.step");
     let program = directory.path().join("cube.ngc");
@@ -1160,9 +1178,12 @@ fn empty_cli_post_creates_no_file() {
         .arg(&program)
         .output()
         .unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains(chipwise_cam::NO_TOOLPATHS));
-    assert!(!program.exists());
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(fs::read_to_string(&program).unwrap().contains("G1"));
 }
 
 #[tokio::test]
@@ -1174,7 +1195,7 @@ async fn old_job_engine_fields_are_ignored_on_restore() {
     saved["engine"]["operations"][0]["engine"] = json!("old");
     let restored = job.edit("PUT", "/file", saved, 1).await;
     let snapshot = job.plan(rev(&restored)).await;
-    assert_eq!(snapshot["programEmpty"], true);
+    assert_eq!(snapshot["programEmpty"], false);
     let saved_again = get(&job.path("/file")).await;
     assert!(saved_again["engine"].get("engine").is_none());
     assert!(
