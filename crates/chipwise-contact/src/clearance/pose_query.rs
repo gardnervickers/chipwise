@@ -321,6 +321,8 @@ pub(super) fn evaluate(
     mode: Query,
     motion_margin: Option<f64>,
 ) -> Result<Evaluated, ContactError> {
+    #[cfg(test)]
+    super::profile::count_pose();
     validate_pose(pose, tol)?;
     let placed = PlacedTool::new(pose);
     let mut collision = Summary::default();
@@ -335,6 +337,8 @@ pub(super) fn evaluate(
     let mut complete = true;
     for obstacle in &scene.obstacles {
         let mut summary = Summary::default();
+        let source = obstacle.source.as_ref();
+        let axial = motion_margin.and_then(|_| obstacle.axial_cache.get(source, &placed));
         for (solid, is_gouge) in mode
             .solids(tool, obstacle.kind)
             .into_iter()
@@ -351,17 +355,15 @@ pub(super) fn evaluate(
                 (obstacle.required_clearance, 0.0, None)
             };
             let threshold = debit - penetration;
-            let distance = narrow::distance(
-                obstacle.source.as_ref(),
-                &placed,
-                solid,
-                exclusion,
-                Precision {
-                    tolerance: tol,
-                    cutoff: threshold + motion_margin.unwrap_or(0.0),
-                    motion: motion_margin.is_some(),
-                },
-            )?;
+            let precision = Precision {
+                tolerance: tol,
+                cutoff: threshold + motion_margin.unwrap_or(0.0),
+                motion: motion_margin.is_some(),
+            };
+            let distance = match axial.as_ref() {
+                Some(axis) => narrow::distance_with_axis(source, &placed, solid, precision, axis),
+                None => narrow::distance(source, &placed, solid, exclusion, precision),
+            }?;
             let lower = distance.lower - debit;
             let sampled = distance
                 .witness

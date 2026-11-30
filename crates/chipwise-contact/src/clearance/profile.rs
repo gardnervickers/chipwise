@@ -17,8 +17,16 @@ use crate::{
 
 use super::test_support::{LegacyMesh, long_tool, mold::mold, tessellated_boss, tilted_axis};
 
+#[path = "../../tests/clearance_link_timing/replay.rs"]
+mod link_timing;
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Stats {
+    pub poses: usize,
+    pub axial_prunes: usize,
+    pub support_hits: usize,
+    pub support_queries: usize,
+    pub support: Duration,
     pub triangles: usize,
     pub cells: usize,
     pub nearest_calls: usize,
@@ -58,7 +66,34 @@ pub(super) fn count_cell() {
     });
 }
 
-fn profile(run: impl FnOnce() -> usize) -> (Stats, usize) {
+pub(super) fn count_pose() {
+    STATS.with(|stats| {
+        if let Some(mut data) = stats.get() {
+            data.poses += 1;
+            stats.set(Some(data));
+        }
+    });
+}
+
+pub(super) fn count_support_hit() {
+    STATS.with(|stats| {
+        if let Some(mut data) = stats.get() {
+            data.support_hits += 1;
+            stats.set(Some(data));
+        }
+    });
+}
+
+pub(super) fn count_axial_prune() {
+    STATS.with(|stats| {
+        if let Some(mut data) = stats.get() {
+            data.axial_prunes += 1;
+            stats.set(Some(data));
+        }
+    });
+}
+
+pub(super) fn profile<T>(run: impl FnOnce() -> T) -> (Stats, T) {
     STATS.set(Some(Stats::default()));
     let evaluations = run();
     (STATS.take().unwrap(), evaluations)
@@ -255,4 +290,51 @@ fn clearance_pruning_benchmark() {
     benchmark(false);
     println!("legacy AABB mesh");
     benchmark(true);
+}
+
+#[test]
+#[ignore = "release replay with separate work counting and timing passes"]
+fn clearance_link_timing_work() {
+    let mesh = mold();
+    let source = MeshSource::new(&mesh);
+    let placed = super::solid::PlacedTool::new(ToolPose {
+        tip: Point3::ZERO,
+        axis: tilted_axis(0.5, 0.75),
+    });
+    let cold = median(
+        || {
+            let cache = super::axial::AxialCache::default();
+            black_box(cache.get(&source, &placed).unwrap());
+        },
+        1,
+    );
+    println!(
+        "mold axial support cold setup: {:.3} ms",
+        cold.as_secs_f64() * 1e3
+    );
+    link_timing::benchmark(|count, run| {
+        let (stats, evaluations) = profile(run);
+        let n = count as f64;
+        let average = |total| total as f64 / n;
+        let ms = |elapsed: Duration| elapsed.as_secs_f64() * 1e3 / n;
+        if stats.poses != evaluations {
+            print!(" ({:.2} measured poses/q)", average(stats.poses));
+        }
+        print!(
+            " | {:.1} tris/q {:.1} cells/q | ms/q gather {:.4} narrow {:.4} nearest {:.2}x/{:.4} inside {:.2}x/{:.4} outside {:.4} | axial prunes {:.2}/q, support {:.2} hits + {:.2} queries/q in {:.4} ms/q",
+            average(stats.triangles),
+            average(stats.cells),
+            ms(stats.candidates.saturating_sub(stats.narrow)),
+            ms(stats.narrow),
+            average(stats.nearest_calls),
+            ms(stats.nearest),
+            average(stats.inside_calls),
+            ms(stats.inside),
+            ms(stats.outside),
+            average(stats.axial_prunes),
+            average(stats.support_hits),
+            average(stats.support_queries),
+            ms(stats.support),
+        );
+    });
 }

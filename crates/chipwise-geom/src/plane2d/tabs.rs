@@ -1,0 +1,653 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 camlib contributors
+// Adapted tab placement and depth profiles from camlib src/contour/tabs.rs
+// and src/profiles.rs. See LICENSE.camlib.md.
+
+use super::contour::{directed_angle, norm};
+use super::{Contour2, Plane2dError, Result, Seg2, check_tolerance};
+use crate::{GeomError, Point2};
+use serde::{Deserialize, Serialize};
+
+/// Specifies tab centers on a closed tool-center path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(rename_all = "snake_case")]
+pub enum TabPlacement {
+    /// Place exactly this many tabs, adapting the spacing around corners.
+    Count(usize),
+    /// Target center-to-center spacing in millimetres. The nearest positive
+    /// number of equally spaced sites is used before accounting for corners.
+    Spacing(f64),
+    /// Explicit arc lengths on the original contour in `[0, length]`.
+    ArcLengths(Vec<f64>),
+    /// Project chart positions to the tool-center path. Each position must be
+    /// within half the tab width (or the tolerance if larger) of the path.
+    Positions(Vec<Point2>),
+}
+
+/// Depth change at the ends of a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(rename_all = "snake_case")]
+pub enum TabShape {
+    /// Depth jumps at the ends of the plateau.
+    Rectangle,
+    /// Linear ramps to and from the plateau.
+    Trapezoid {
+        /// Positive depth change per millimetre along the path. One gives
+        /// the 45-degree ramps used in camlib.
+        rise_per_mm: f64,
+    },
+}
+
+/// Geometry and placement constraints for holding tabs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TabOptions {
+    /// Desired material width. The tool-center plateau is this width plus
+    /// the tool diameter in arc length, following the camlib convention.
+    pub width_mm: f64,
+    /// Tab top height above the floor.
+    pub height_mm: f64,
+    /// The tool radius, used to widen the plateau.
+    pub tool_radius_mm: f64,
+    /// Minimum distance along the path between a tab (including its
+    /// longest ramp) and a non-tangent joint.
+    pub corner_clearance_mm: f64,
+    /// Minimum distance along the path between a tab (including its
+    /// longest ramp) and the start/end of the returned contour.
+    pub seam_clearance_mm: f64,
+    /// How to place tab centers.
+    pub placement: TabPlacement,
+    /// The depth profile off the plateau.
+    pub shape: TabShape,
+}
+
+/// A tab's constant-depth plateau on the planned tool-center path.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TabInterval {
+    /// Arc length of the start of the plateau.
+    pub start_mm: f64,
+    /// Arc length of the end of the plateau.
+    pub end_mm: f64,
+}
+
+/// Holding-tab intervals on a closed tool-center contour.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TabPlan {
+    contour: Contour2,
+    seam_offset_mm: f64,
+    intervals: Vec<TabInterval>,
+    height_mm: f64,
+    shape: TabShape,
+    ramp_budget_mm: f64,
+}
+
+/// A sample of the piecewise-linear depth profile.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TabDepthKnot {
+    /// Arc length along the planned contour.
+    pub along_mm: f64,
+    /// Chart depth, with increasing values above the floor.
+    pub depth_mm: f64,
+}
+
+/// A tab depth profile on the planned contour.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TabDepthProfile {
+    knots: Vec<TabDepthKnot>,
+}
+
+impl TabPlan {
+    /// Tool-center contour for these intervals. Explicit positions may have
+    /// moved its seam into a clear gap.
+    pub fn contour(&self) -> &Contour2 {
+        &self.contour
+    }
+
+    /// Arc length on the input contour of the planned contour's start.
+    pub fn seam_offset_mm(&self) -> f64 {
+        self.seam_offset_mm
+    }
+
+    /// Plateau intervals in increasing order on the planned contour.
+    pub fn intervals(&self) -> &[TabInterval] {
+        &self.intervals
+    }
+
+    /// Computes the depth along the planned contour for a constant base
+    /// depth. Tabs are inactive at or above their top.
+    pub fn depth_profile(&self, floor_mm: f64, depth_mm: f64) -> Result<TabDepthProfile> {
+        let top = floor_mm + self.height_mm;
+        finite("tab top depth", top)?;
+        finite("tab profile depth", depth_mm)?;
+        if top <= floor_mm {
+            return Err(Plane2dError::Resolution(
+                "tab height is below chart depth resolution",
+            ));
+        }
+        if depth_mm < floor_mm {
+            return Err(GeomError::OutOfRange {
+                what: "tab profile depth",
+                value: depth_mm,
+                min: floor_mm,
+                max: f64::MAX,
+            }
+            .into());
+        }
+
+        let mut knots = vec![knot(0.0, depth_mm)];
+        if depth_mm < top {
+            let ramp = ramp_length(self.shape, top - depth_mm);
+            if ramp > self.ramp_budget_mm {
+                return Err(Plane2dError::Resolution(
+                    "tab depth rounding exceeds its reserved ramp length",
+                ));
+            }
+            for interval in &self.intervals {
+                let start = interval.start_mm - ramp;
+                let end = interval.end_mm + ramp;
+                if matches!(self.shape, TabShape::Trapezoid { .. })
+                    && (start >= interval.start_mm || end <= interval.end_mm)
+                {
+                    return Err(Plane2dError::Resolution(
+                        "tab ramp is below arc-length resolution",
+                    ));
+                }
+                knots.extend([
+                    knot(start, depth_mm),
+                    knot(interval.start_mm, top),
+                    knot(interval.end_mm, top),
+                    knot(end, depth_mm),
+                ]);
+            }
+        }
+        knots.push(knot(self.contour.length(), depth_mm));
+        if knots
+            .windows(2)
+            .any(|pair| pair[0].along_mm > pair[1].along_mm)
+        {
+            return Err(Plane2dError::Resolution(
+                "tab-depth knots cannot be ordered at this resolution",
+            ));
+        }
+        Ok(TabDepthProfile { knots })
+    }
+}
+
+impl TabDepthProfile {
+    /// Ordered profile knots, including both depths at rectangular tab
+    /// edges. Adjacent knots at different arc lengths interpolate linearly.
+    pub fn knots(&self) -> &[TabDepthKnot] {
+        &self.knots
+    }
+
+    /// Right-hand depth at an arc length, clamped at both ends. NaN selects
+    /// the first knot, as for contour point evaluation.
+    pub fn depth_at(&self, along_mm: f64) -> f64 {
+        let index = self.knots.partition_point(|k| k.along_mm <= along_mm);
+        match index {
+            0 => self.knots[0].depth_mm,
+            end if end == self.knots.len() => self.knots[end - 1].depth_mm,
+            _ => {
+                let a = self.knots[index - 1];
+                let b = self.knots[index];
+                let fraction = (along_mm - a.along_mm) / (b.along_mm - a.along_mm);
+                a.depth_mm + (b.depth_mm - a.depth_mm) * fraction
+            }
+        }
+    }
+
+    /// Unique interior arc lengths at which to split the planned contour.
+    /// Pass these to [`Contour2::split_at`] to retain line and arc primitives.
+    pub fn breakpoints_mm(&self) -> Vec<f64> {
+        let mut cuts = Vec::new();
+        for pair in self.knots.windows(2).skip(1) {
+            if pair[0].along_mm < pair[1].along_mm {
+                cuts.push(pair[0].along_mm);
+            }
+        }
+        cuts
+    }
+}
+
+/// Plans tabs on a closed contour. Placement reserves room for the plateaus,
+/// maximum ramp lengths and requested clearances, including across the seam.
+/// A joint is treated as a corner when the tangent mismatch times the
+/// shorter adjacent segment length exceeds `tol` (or roundoff if larger).
+pub fn plan_tabs(contour: &Contour2, options: &TabOptions, tol: f64) -> Result<TabPlan> {
+    check_tolerance(tol)?;
+    if !contour.is_closed() {
+        return Err(Plane2dError::Topology("tabs require a closed contour"));
+    }
+    positive("tab width", options.width_mm)?;
+    positive("tab height", options.height_mm)?;
+    nonnegative("tool radius", options.tool_radius_mm)?;
+    nonnegative("tab corner clearance", options.corner_clearance_mm)?;
+    nonnegative("tab seam clearance", options.seam_clearance_mm)?;
+    if let TabShape::Trapezoid { rise_per_mm } = options.shape {
+        positive("tab ramp slope", rise_per_mm)?;
+    }
+
+    let tol = tol.max(contour.roundoff());
+    let half = options.width_mm / 2.0 + options.tool_radius_mm;
+    let ramp = ramp_length(options.shape, options.height_mm);
+    let reserve = half + ramp + tol;
+    let corner_reserve = reserve + options.corner_clearance_mm;
+    let seam_reserve = reserve + options.seam_clearance_mm;
+    let step = 2.0 * reserve;
+    finite("tab clearance", corner_reserve.max(seam_reserve).max(step))?;
+    let joints = segment_starts(contour)?;
+    let length = contour.length();
+    let corners = corner_positions(contour, &joints, tol)?;
+    let mut seam = 0.0;
+    let mut centers = match &options.placement {
+        TabPlacement::Count(count) => {
+            automatic_centers(*count, length, step, seam_reserve, &corners, corner_reserve)?
+        }
+        TabPlacement::Spacing(spacing) => {
+            positive("tab spacing", *spacing)?;
+            let count = (length / spacing).round().max(1.0) as usize;
+            automatic_centers(count, length, step, seam_reserve, &corners, corner_reserve)?
+        }
+        placement => {
+            let mut centers =
+                explicit_centers(contour, placement, length, options.width_mm, &joints, tol)?;
+            centers.sort_by(f64::total_cmp);
+            seam = explicit_seam(&centers, length, step, seam_reserve, &joints, tol)?;
+            check_explicit_corners(&centers, &corners, length, corner_reserve)?;
+            centers
+        }
+    };
+
+    let contour = if seam == 0.0 {
+        contour.clone()
+    } else {
+        for center in &mut centers {
+            *center = (*center - seam).rem_euclid(length);
+        }
+        centers.sort_by(f64::total_cmp);
+        let pieces = contour.split_at(&[seam], tol)?;
+        let before = &pieces[0];
+        let after = &pieces[1];
+        let segments = after
+            .segments()
+            .iter()
+            .chain(before.segments())
+            .copied()
+            .collect();
+        let approximation = before.approximation().max(after.approximation());
+        Contour2::new(segments, true, tol)?.with_source_approximation(approximation)?
+    };
+    let intervals = centers
+        .into_iter()
+        .map(|center| TabInterval {
+            start_mm: center - half,
+            end_mm: center + half,
+        })
+        .collect::<Vec<_>>();
+    if intervals.iter().any(|i| i.start_mm >= i.end_mm) {
+        return Err(Plane2dError::Resolution(
+            "tab plateau is below arc-length resolution",
+        ));
+    }
+    Ok(TabPlan {
+        contour,
+        seam_offset_mm: seam,
+        intervals,
+        height_mm: options.height_mm,
+        shape: options.shape,
+        ramp_budget_mm: ramp + tol,
+    })
+}
+
+/// Projects explicit chart positions first to a selected part boundary and
+/// then to a matching tool-center contour. Supply the resulting arc lengths
+/// as [`TabPlacement::ArcLengths`]. Distances are accepted up to the
+/// respective limits plus `tol`.
+pub fn tab_positions_on_path(
+    boundary: &Contour2,
+    path: &Contour2,
+    positions: &[Point2],
+    max_position_error_mm: f64,
+    max_offset_mm: f64,
+    tol: f64,
+) -> Result<Vec<f64>> {
+    check_tolerance(tol)?;
+    nonnegative("tab position error limit", max_position_error_mm)?;
+    nonnegative("tab offset distance limit", max_offset_mm)?;
+    check_count(positions.len())?;
+    let boundary_starts = segment_starts(boundary)?;
+    let path_starts = segment_starts(path)?;
+    let position_limit = max_position_error_mm + tol;
+    let offset_limit = max_offset_mm + tol;
+    finite("tab projection limit", position_limit.max(offset_limit))?;
+    positions
+        .iter()
+        .map(|&p| {
+            let hit = project(boundary, &boundary_starts, p, position_limit)?;
+            Ok(project(path, &path_starts, hit.point, offset_limit)?.along)
+        })
+        .collect()
+}
+
+fn knot(along_mm: f64, depth_mm: f64) -> TabDepthKnot {
+    TabDepthKnot { along_mm, depth_mm }
+}
+
+fn ramp_length(shape: TabShape, rise: f64) -> f64 {
+    match shape {
+        TabShape::Rectangle => 0.0,
+        TabShape::Trapezoid { rise_per_mm } => rise / rise_per_mm,
+    }
+}
+
+fn finite(what: &'static str, value: f64) -> Result<()> {
+    if !value.is_finite() {
+        return Err(GeomError::NonFinite { what }.into());
+    }
+    Ok(())
+}
+
+fn positive(what: &'static str, value: f64) -> Result<()> {
+    nonnegative(what, value)?;
+    if value == 0.0 {
+        return Err(GeomError::Degenerate {
+            what,
+            value_mm: value,
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn nonnegative(what: &'static str, value: f64) -> Result<()> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(GeomError::OutOfRange {
+            what,
+            value,
+            min: 0.0,
+            max: f64::MAX,
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn check_count(count: usize) -> Result<()> {
+    if !(1..=1000).contains(&count) {
+        return Err(GeomError::OutOfRange {
+            what: "tab count",
+            value: count as f64,
+            min: 1.0,
+            max: 1000.0,
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn segment_starts(contour: &Contour2) -> Result<Vec<f64>> {
+    let mut starts = Vec::with_capacity(contour.segments().len());
+    let mut sum = 0.0;
+    for &segment in contour.segments() {
+        starts.push(sum);
+        sum += segment.length();
+        if sum <= *starts.last().expect("one length was appended") {
+            return Err(Plane2dError::Resolution(
+                "segment length is below contour arc-length resolution",
+            ));
+        }
+    }
+    Ok(starts)
+}
+
+fn corner_positions(contour: &Contour2, joints: &[f64], tol: f64) -> Result<Vec<f64>> {
+    let segments = contour.segments();
+    let incoming = segments.iter().cycle().skip(segments.len() - 1);
+    let mut corners = Vec::new();
+    for ((&after, &before), &at) in segments.iter().zip(incoming).zip(joints) {
+        let mismatch = before.tangent_at(1.0)?.get() - after.tangent_at(0.0)?.get();
+        if norm(mismatch) * before.length().min(after.length()) > tol {
+            corners.push(at);
+        }
+    }
+    Ok(corners)
+}
+
+fn automatic_centers(
+    count: usize,
+    length: f64,
+    step: f64,
+    seam: f64,
+    corners: &[f64],
+    corner: f64,
+) -> Result<Vec<f64>> {
+    check_count(count)?;
+    let cannot_fit = Plane2dError::Topology("tabs and their clearances do not fit the contour");
+    let mut limit = length - seam;
+    let mut ranges = Vec::new();
+    let mut lo = seam;
+    // The last corner can constrain the start and the first corner can
+    // constrain the end when their clearances reach across the seam.
+    if let Some(first) = corners.first() {
+        lo = lo.max(corners[corners.len() - 1] - length + corner);
+        limit = limit.min(length - (corner - first));
+        for &at in corners {
+            let hi = (at - corner).min(limit);
+            if lo <= hi {
+                ranges.push((lo, hi));
+            }
+            lo = lo.max(at + corner);
+        }
+    }
+    if lo <= limit {
+        ranges.push((lo, limit));
+    }
+
+    // Work backward to find the latest viable site for each tab. The
+    // forward pass can then prefer evenly spaced sites without stranding
+    // later tabs behind a blocked corner.
+    let mut latest = vec![0.0; count];
+    let mut bound = limit;
+    for site in latest.iter_mut().rev() {
+        let index = ranges.partition_point(|&(start, _)| start <= bound);
+        if index == 0 {
+            return Err(cannot_fit);
+        }
+        *site = ranges[index - 1].1.min(bound);
+        bound = *site - step;
+    }
+    let mut centers = Vec::with_capacity(count);
+    let mut earliest = seam;
+    for (index, last) in latest.into_iter().enumerate() {
+        let ideal = (index as f64 + 0.5) * (length / count as f64);
+        let desired = ideal.clamp(earliest.min(last), last);
+        let split = ranges.partition_point(|&(_, end)| end < desired);
+        let site = [split.checked_sub(1), Some(split)]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| ranges.get(i))
+            .filter_map(|&(start, end)| {
+                let lo = earliest.max(start);
+                let hi = last.min(end);
+                (lo <= hi).then(|| desired.clamp(lo, hi))
+            })
+            .min_by(|a, b| (a - desired).abs().total_cmp(&(b - desired).abs()))
+            .ok_or(cannot_fit.clone())?;
+        centers.push(site);
+        earliest = site + step;
+    }
+    Ok(centers)
+}
+
+fn explicit_centers(
+    contour: &Contour2,
+    placement: &TabPlacement,
+    length: f64,
+    width: f64,
+    joints: &[f64],
+    tol: f64,
+) -> Result<Vec<f64>> {
+    match placement {
+        TabPlacement::ArcLengths(positions) => {
+            check_count(positions.len())?;
+            positions
+                .iter()
+                .map(|&at| {
+                    if (0.0..=length).contains(&at) {
+                        Ok(at.rem_euclid(length))
+                    } else {
+                        Err(GeomError::OutOfRange {
+                            what: "tab arc length",
+                            value: at,
+                            min: 0.0,
+                            max: length,
+                        }
+                        .into())
+                    }
+                })
+                .collect()
+        }
+        TabPlacement::Positions(positions) => {
+            check_count(positions.len())?;
+            positions
+                .iter()
+                .map(|&p| {
+                    Ok(project(contour, joints, p, (width / 2.0).max(tol))?
+                        .along
+                        .rem_euclid(length))
+                })
+                .collect()
+        }
+        TabPlacement::Count(_) | TabPlacement::Spacing(_) => unreachable!("automatic placement"),
+    }
+}
+
+fn explicit_seam(
+    centers: &[f64],
+    length: f64,
+    step: f64,
+    seam_reserve: f64,
+    joints: &[f64],
+    tol: f64,
+) -> Result<f64> {
+    let first = centers[0];
+    let last = centers[centers.len() - 1];
+    let mut largest = (last, (length - last) + first);
+    for pair in centers.windows(2) {
+        let gap = pair[1] - pair[0];
+        if gap < step {
+            return Err(Plane2dError::Topology(
+                "explicit tabs overlap their reserved space",
+            ));
+        }
+        if gap > largest.1 {
+            largest = (pair[0], gap);
+        }
+    }
+    if (length - last) + first < step {
+        return Err(Plane2dError::Topology(
+            "explicit tabs overlap their reserved space",
+        ));
+    }
+    if first >= seam_reserve && length - last >= seam_reserve {
+        return Ok(0.0);
+    }
+    if largest.1 / 2.0 < seam_reserve {
+        return Err(Plane2dError::Topology(
+            "explicit tabs leave no clear contour seam",
+        ));
+    }
+
+    let midpoint = if largest.1 / 2.0 < length - largest.0 {
+        largest.0 + largest.1 / 2.0
+    } else {
+        largest.1 / 2.0 - (length - largest.0)
+    };
+    // Avoid creating an unresolvably short segment near an existing joint.
+    let index = joints.partition_point(|&at| at < midpoint);
+    let snap = (largest.1 / 2.0 - seam_reserve).min(tol);
+    Ok([index.checked_sub(1), Some(index)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| joints.get(i))
+        .copied()
+        .chain(std::iter::once(length))
+        .find(|&at| (at - midpoint).abs() <= snap)
+        .map_or(midpoint, |at| at.rem_euclid(length)))
+}
+
+fn check_explicit_corners(
+    centers: &[f64],
+    corners: &[f64],
+    length: f64,
+    reserve: f64,
+) -> Result<()> {
+    if corners.is_empty() {
+        return Ok(());
+    }
+    for &center in centers {
+        let next = corners.partition_point(|&at| at < center);
+        let before = if next == 0 {
+            (length - corners[corners.len() - 1]) + center
+        } else {
+            center - corners[next - 1]
+        };
+        let after = if next == corners.len() {
+            (length - center) + corners[0]
+        } else {
+            corners[next] - center
+        };
+        if before.min(after) < reserve {
+            return Err(Plane2dError::Topology(
+                "explicit tab is too close to a corner",
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct Projection {
+    along: f64,
+    point: Point2,
+}
+
+fn project(contour: &Contour2, starts: &[f64], p: Point2, limit: f64) -> Result<Projection> {
+    if !p.is_finite() {
+        return Err(GeomError::NonFinite {
+            what: "tab position",
+        }
+        .into());
+    }
+    let mut best = None;
+    let mut distance = f64::INFINITY;
+    for (&segment, &start) in contour.segments().iter().zip(starts) {
+        let hit = segment.closest_point(p);
+        let error = norm(p - hit);
+        if error < distance {
+            distance = error;
+            let length = segment.length();
+            let local = if hit == segment.from() {
+                0.0
+            } else if hit == segment.to() {
+                length
+            } else {
+                match segment {
+                    Seg2::Line { from, to } => (hit - from).dot((to - from) / length),
+                    Seg2::Arc {
+                        from, center, ccw, ..
+                    } => directed_angle(from - center, hit - center, ccw) * norm(from - center),
+                }
+            };
+            best = Some(Projection {
+                along: start + local.clamp(0.0, length),
+                point: hit,
+            });
+        }
+    }
+    best.filter(|_| distance <= limit)
+        .ok_or(Plane2dError::Topology(
+            "tab position is too far from the selected contour",
+        ))
+}

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use chipwise_geom::{Part, Rigid, Vec3, tolerance::ToleranceBudget};
+use chipwise_geom::{Part, Rigid, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, Setup, lower, profiles};
 use chipwise_post::{
     WorkOffset,
@@ -12,7 +12,12 @@ use chipwise_post::{
 };
 use chipwise_sim::stock::StockShape;
 
-use crate::{Case, Error, gate::Gate, sweep::Sweep};
+use crate::{
+    Case, Error,
+    gate::Gate,
+    metrics::Metrics,
+    sweep::{Motion, Sweep},
+};
 
 /// Lowered input and checked program for a coupon or registered case.
 #[derive(Debug)]
@@ -39,13 +44,86 @@ pub struct PostedReplay {
     pub fidelity_gates: Vec<Gate>,
 }
 
+/// Independently decoded NC motion and its correspondence to the lowered program.
+pub struct DecodedProgram {
+    pub(crate) motion: Motion,
+    pub(crate) physical_lines: Vec<usize>,
+    pub(crate) fidelity_gates: Vec<Gate>,
+    pub(crate) spacing_mm: f64,
+}
+
+impl DecodedProgram {
+    /// Simulate the decoded motion against this program's original case.
+    pub fn simulate(self, case: &Case) -> Result<PostedReplay, Error> {
+        Ok(PostedReplay {
+            sweep: crate::sweep::sweep_motion(case, self.motion, self.spacing_mm)?,
+            physical_lines: self.physical_lines,
+            fidelity_gates: self.fidelity_gates,
+        })
+    }
+}
+
+impl PostedReplay {
+    /// Measure the swept stock and attribute findings to physical NC lines.
+    pub fn measure(&self, case: &Case, spacing_mm: f64) -> Result<Metrics, Error> {
+        crate::sweep::posted::measure(case, self, spacing_mm, None)
+    }
+}
+
 impl PostedCase {
-    /// Decode and sweep this program. Supply the same case used to post it.
-    pub fn replay(&self, case: &Case, spacing_mm: f64) -> Result<PostedReplay, Error> {
+    /// Assemble evidence from a caller's lowering and checked TCP post.
+    ///
+    /// Supply the same machine and setup used for lowering and posting, with
+    /// the axis levers used during lowering keyed by canonical tool ID.
+    pub fn from_program(
+        machine: MachineModel,
+        setup: Setup,
+        lowered: Lowered,
+        program: Posted,
+        levers: BTreeMap<String, f64>,
+    ) -> Result<Self, Error> {
+        if lowered.tools.iter().any(|tool| {
+            !levers
+                .get(&tool.id.0)
+                .is_some_and(|lever| lever.is_finite() && *lever >= 0.0)
+        }) {
+            return Err(Error::Invalid("Missing or invalid tool axis lever".into()));
+        }
+        machine
+            .kinematics(&setup)
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        let [a, b, _, x, d, e, _, y, g, h, _, z, ..] = setup.work_from_part;
+        let axis = |vector: Vec3| {
+            Unit3::new(vector).ok_or_else(|| Error::Invalid("Invalid work mounting".into()))
+        };
+        let rigid = Rigid::from_axes(
+            Vec3::new(x, y, z),
+            axis(Vec3::new(a, d, g))?,
+            axis(Vec3::new(b, e, h))?,
+            1e-8,
+        )
+        .map_err(crate::case::geom_error)?;
+        Ok(Self {
+            machine,
+            setup,
+            lowered,
+            program,
+            rigid,
+            levers,
+        })
+    }
+
+    /// Parse the posted text with the simulator and sample the decoded motion.
+    pub fn decode(&self, spacing_mm: f64) -> Result<DecodedProgram, Error> {
         if !spacing_mm.is_finite() || spacing_mm <= 0.0 {
             return Err(Error::Invalid("Sweep needs a positive finite pitch".into()));
         }
-        crate::sweep::posted::replay(case, self, spacing_mm)
+        crate::sweep::posted::decode(self, spacing_mm)
+    }
+
+    /// Decode and sweep this program. Supply the same case used to post it.
+    pub fn replay(&self, case: &Case, spacing_mm: f64) -> Result<PostedReplay, Error> {
+        self.decode(spacing_mm)?.simulate(case)
     }
 }
 

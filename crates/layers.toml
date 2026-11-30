@@ -19,6 +19,8 @@ chipwise-ops-rotary = { rank = 100, tier = "strategy" }
 chipwise-ops-multiaxis = { rank = 100, tier = "strategy" }
 
 chipwise-camcheck = { rank = 110, tier = "harness" }
+chipwise-gate = { rank = 120, tier = "harness" }
+chipwise-gate-extension = { rank = 130, tier = "harness" }
 
 chipwise-cam = { rank = 200, tier = "app" }
 chipwise-cam-server = { rank = 200, tier = "app" }

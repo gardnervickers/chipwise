@@ -1,0 +1,329 @@
+//! The standard planning, machine lowering and TCP posting chain for app callers.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chipwise_camcheck::posted::{DecodedProgram, PostedCase};
+use chipwise_camcore::{
+    axis::MachineAdmissible,
+    link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
+    pipeline::{self, OpInput, PlanEnv, Stage as PlanStage},
+};
+use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_cutter::Assembly;
+use chipwise_geom::{Bvh, Curve3, Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
+use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, PoseClearance, Setup, TcpMotion};
+use chipwise_post::{WorkOffset, tcp};
+use chipwise_stockview::StockView;
+use chipwise_toolpath::{Span, Toolpath};
+
+use crate::{ArcCounts, Failure, Stage, failure};
+
+/// A fixture mesh in the part frame.
+pub struct FixtureMesh<'a> {
+    /// Name used in clearance diagnostics.
+    pub name: &'a str,
+    /// Fixture geometry.
+    pub mesh: &'a TriMesh,
+    /// Required clearance from the fixture in millimetres.
+    pub clearance_mm: f64,
+}
+
+/// Part-frame environment and machine configuration for one operation.
+pub struct PlanInput<'a, 'scene> {
+    /// Finished part mesh.
+    pub part: &'scene TriMesh,
+    /// Fixed fixtures to add to the part's clearance scene.
+    pub fixtures: &'a [FixtureMesh<'scene>],
+    /// Cutting and non-cutting tool geometry.
+    pub assembly: &'a Assembly,
+    /// Machine profile used to project admissible axes.
+    pub machine: &'a MachineModel,
+    /// Mounting and physical references for the job.
+    pub setup: &'a Setup,
+    /// Planning and validation tolerance budget.
+    pub tolerance: ToleranceBudget,
+    /// Incoming stock snapshot shared by the pattern and linker.
+    pub stock: &'a dyn StockView,
+    /// Entry, traversal and retract options for the standard linker.
+    pub link_options: LinkOptions,
+}
+
+/// Validated planning result and the scene used for linking.
+pub struct Planned<'scene> {
+    /// Canonical toolpath in the part frame.
+    pub path: Toolpath,
+    /// Part and fixtures with the operation's allowance applied to the part.
+    pub scene: ClearanceScene<'scene>,
+}
+
+/// Generate passes, resolve contact and tool axes, and link and validate one operation.
+///
+/// Reuse the returned scene and the incoming stock snapshot for lowering clearance.
+/// Failures identify configuration, planning, linking or canonical validation.
+pub fn plan_and_link<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+) -> Result<Planned<'scene>, Failure> {
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_part("target", input.part, 0.0, operation.allowance)
+        .map_err(|e| failure(Stage::Configure, e))?;
+    for fixture in input.fixtures {
+        scene
+            .add_mesh(
+                fixture.name,
+                ObstacleKind::Fixture,
+                fixture.mesh,
+                fixture.clearance_mm,
+            )
+            .map_err(|e| failure(Stage::Configure, e))?;
+    }
+    let mut env = PlanEnv {
+        part: input.part,
+        part_bvh: &Bvh::new(input.part),
+        scene: &scene,
+        pose_obstacles: None,
+        assembly: input.assembly,
+        admissible: &MachineAdmissible {
+            model: input.machine,
+            setup: input.setup,
+        },
+        tolerance: input.tolerance,
+        stock: Some(input.stock),
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let linker = StandardLinker::new(input.link_options, Some(input.stock));
+    let path = pipeline::plan(operation, &mut env, &linker).map_err(|e| {
+        let stage = match e.stage {
+            PlanStage::Linking => Stage::Link,
+            PlanStage::Validation => Stage::Validate,
+            _ => Stage::Plan,
+        };
+        failure(stage, e)
+    })?;
+    Ok(Planned { path, scene })
+}
+
+/// A canonical tool's geometry and orientation-error lever.
+pub struct LowerTool<'a> {
+    /// Assembly used for linking and reposition clearance.
+    pub assembly: &'a Assembly,
+    /// Axis lever in millimetres. `None` uses the assembly's reach.
+    pub axis_lever_mm: Option<f64>,
+}
+
+/// Ordered paths and their shared machine and clearance environment.
+pub struct LowerInput<'a> {
+    /// One or more canonical paths in job order.
+    pub paths: &'a [Toolpath],
+    /// Machine profile used for planning.
+    pub machine: &'a MachineModel,
+    /// Shared setup, including the physical starting state and gauge lengths when known.
+    pub setup: &'a Setup,
+    /// Shared tolerance budget used for the paths.
+    pub tolerance: ToleranceBudget,
+    /// Part and fixtures used for linking.
+    pub scene: &'a ClearanceScene<'a>,
+    /// Stock snapshot used for linking and reposition clearance.
+    pub stock: &'a dyn StockView,
+    /// Assemblies and lever overrides keyed by canonical tool ID.
+    pub tools: &'a BTreeMap<String, LowerTool<'a>>,
+}
+
+/// Machine-lowered job and the configuration required for posting and decoding.
+#[derive(Debug)]
+pub struct LowerOutput {
+    /// Ordered TCP motion and events across all operations.
+    pub lowered: Lowered,
+    /// Canonical and lowered arc counts. The posted count is still zero.
+    pub arcs: ArcCounts,
+    machine: MachineModel,
+    setup: Setup,
+    options: LowerOptions,
+}
+
+/// Lower a complete job in one kinematics call so motion state carries across operations.
+///
+/// Kinematics takes one job-wide clearance provider. Each reposition must clear
+/// every used assembly in the shared scene and stock, using the maximum material
+/// radius for sweep bounds. This can reject a move that clears the active tool.
+pub fn lower(input: LowerInput<'_>) -> Result<LowerOutput, Failure> {
+    if input.paths.is_empty() {
+        return Err(failure(Stage::Lower, "At least one toolpath is required"));
+    }
+    let mut clearances = Vec::new();
+    let mut levers = BTreeMap::new();
+    let mut radius = 0.0_f64;
+    let tool_ids: BTreeSet<_> = input.paths.iter().map(|path| &path.tool.0).collect();
+    for id in tool_ids {
+        let tool = input
+            .tools
+            .get(id)
+            .ok_or_else(|| failure(Stage::Lower, format!("Missing assembly for tool {id}")))?;
+        let clearance = lowering_clearance(input.scene, tool.assembly, Some(input.stock))
+            .map_err(|e| failure(Stage::Lower, e))?;
+        radius = radius.max(clearance.clearance_radius_mm());
+        clearances.push(clearance);
+        levers.insert(
+            id.clone(),
+            tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
+        );
+    }
+    let options = LowerOptions {
+        tolerance: input.tolerance,
+        tool_axis_levers: levers,
+        clearance_radius_mm: radius,
+        ..LowerOptions::default()
+    };
+    let all = AssemblyClearance(&clearances);
+    let clearance: &dyn PoseClearance = match clearances.as_slice() {
+        [only] => only,
+        _ => &all,
+    };
+    let lowered = chipwise_kinematics::lower(
+        input.paths,
+        input.machine,
+        input.setup,
+        &options,
+        Some(clearance),
+    )
+    .map_err(|e| failure(Stage::Lower, e))?;
+    let arcs = ArcCounts {
+        canonical: input.paths.iter().map(canonical_arcs).sum(),
+        lowered: lowered
+            .moves()
+            .filter(|m| matches!(m.motion, TcpMotion::Arc { .. }))
+            .count(),
+        posted: 0,
+    };
+    Ok(LowerOutput {
+        lowered,
+        arcs,
+        machine: input.machine.clone(),
+        setup: input.setup.clone(),
+        options,
+    })
+}
+
+/// TCP dialect and controller-facing metadata for a lowered job.
+pub struct PostInput<'a> {
+    /// Registered TCP dialect ID.
+    pub dialect: &'a str,
+    /// Controller tool numbers and length registers keyed by canonical tool ID.
+    pub assignments: &'a BTreeMap<String, tcp::ToolAssignment>,
+    /// Controller coordinate system to select in the program.
+    pub work_offset: WorkOffset,
+    /// Passive program header comments.
+    pub header_comments: &'a [String],
+}
+
+/// Checked TCP program and arc counts for the full chain.
+#[derive(Debug)]
+pub struct PostOutput {
+    /// Posted text, readback evidence and mapping to lowered motion.
+    pub program: tcp::Posted,
+    /// Canonical, lowered and posted arc counts across the job.
+    pub arcs: ArcCounts,
+}
+
+/// Emit and independently read back TCP G-code with the lowering configuration.
+pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<PostOutput, Failure> {
+    let dialect = lookup_dialect(input.dialect)?;
+    let request = tcp::Request {
+        lowered: &lowering.lowered,
+        machine: &lowering.machine,
+        setup: &lowering.setup,
+        tools: input.assignments,
+        operation_names: &BTreeMap::new(),
+        work_offset: input.work_offset,
+        header_comments: input.header_comments,
+        lowering_options: Some(&lowering.options),
+    };
+    let program = tcp::post(&request, dialect.as_ref(), &tcp::Options::default())
+        .map_err(|e| failure(Stage::Post, e))?;
+    let posted = program
+        .text
+        .lines()
+        .flat_map(|line| {
+            line.split(['(', ';'])
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+        })
+        .filter(|word| matches!(*word, "G2" | "G02" | "G3" | "G03"))
+        .count();
+    Ok(PostOutput {
+        program,
+        arcs: ArcCounts {
+            posted,
+            ..lowering.arcs
+        },
+    })
+}
+
+/// Lower then post an ordered job and return both artifacts.
+pub fn lower_and_post(
+    lowering: LowerInput<'_>,
+    posting: PostInput<'_>,
+) -> Result<(LowerOutput, PostOutput), Failure> {
+    let lowering = lower(lowering)?;
+    let posted = post(&lowering, posting)?;
+    Ok((lowering, posted))
+}
+
+/// Independently decode this job's posted text and sample the part-frame motion.
+///
+/// Pass the matching lowering and post artifacts and a positive finite pitch
+/// in millimetres. The returned camcheck evidence can be used for case replay.
+pub fn decode_posted(
+    lowering: LowerOutput,
+    posted: PostOutput,
+    spacing_mm: f64,
+) -> Result<DecodedProgram, Failure> {
+    PostedCase::from_program(
+        lowering.machine,
+        lowering.setup,
+        lowering.lowered,
+        posted.program,
+        lowering.options.tool_axis_levers,
+    )
+    .and_then(|program| program.decode(spacing_mm))
+    .map_err(|e| failure(Stage::Parse, e))
+}
+
+pub(crate) fn lookup_dialect(id: &str) -> Result<Box<dyn tcp::Dialect>, Failure> {
+    tcp::lookup(id).ok_or_else(|| failure(Stage::Configure, format!("Unknown TCP dialect {id}")))
+}
+
+pub(crate) fn canonical_arcs(path: &Toolpath) -> usize {
+    path.spans
+        .iter()
+        .map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves
+                .iter()
+                .filter(|m| matches!(m.curve, Curve3::Arc { .. } | Curve3::Helix { .. }))
+                .count(),
+            _ => 0,
+        })
+        .sum()
+}
+
+struct AssemblyClearance<'a>(&'a [ContactPoseClearance<'a>]);
+
+impl PoseClearance for AssemblyClearance<'_> {
+    fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
+        self.0
+            .iter()
+            .map(|tool| tool.pose_margin(tip, axis))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
+        self.0
+            .iter()
+            .filter_map(|tool| tool.path_clear(poses, bounds).err())
+            .min()
+            .map_or(Ok(()), Err)
+    }
+}

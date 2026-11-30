@@ -1,0 +1,21 @@
+[package]
+name = "chipwise-gate"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "End-to-end CAM framework generality gate"
+
+[dependencies]
+chipwise-camcheck = { path = "../chipwise-camcheck" }
+chipwise-camcore = { path = "../chipwise-camcore" }
+chipwise-contact = { path = "../chipwise-contact" }
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-geom = { path = "../chipwise-geom" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-post = { path = "../chipwise-post" }
+chipwise-sim = { path = "../chipwise-sim" }
+chipwise-stockview = { path = "../chipwise-stockview" }
+chipwise-toolpath = { path = "../chipwise-toolpath", default-features = false }
+
+[dev-dependencies]
+chipwise-tools = { path = "../chipwise-tools" }

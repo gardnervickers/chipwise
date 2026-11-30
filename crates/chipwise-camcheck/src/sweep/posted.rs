@@ -15,15 +15,11 @@ use crate::{
     Case, Error,
     gate::{DEFAULT_SPACING_FACTOR, Gate, Location, Threshold},
     metrics::{self, Metrics},
-    posted::{PostedCase, PostedReplay},
-    sweep::{Level, Motion, MoveOrigin, sweep, sweep_motion},
+    posted::{DecodedProgram, PostedCase, PostedReplay},
+    sweep::{Level, Motion, MoveOrigin, sweep},
 };
 
-pub(crate) fn replay(
-    case: &Case,
-    posted: &PostedCase,
-    spacing: f64,
-) -> Result<PostedReplay, Error> {
+pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram, Error> {
     let post = &posted.program;
     let work = posted
         .machine
@@ -224,10 +220,11 @@ pub(crate) fn replay(
         Gate::at_most(name, metric, Some(value), limit, location)
     })
     .collect();
-    Ok(PostedReplay {
-        sweep: sweep_motion(case, motion, spacing)?,
+    Ok(DecodedProgram {
+        motion,
         physical_lines,
         fidelity_gates,
+        spacing_mm: spacing,
     })
 }
 
