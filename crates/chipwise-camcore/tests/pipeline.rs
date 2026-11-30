@@ -483,6 +483,52 @@ fn explicit_poses_keep_supplied_geometry_and_check_between_sample_clearance() {
     assert!(err.location.unwrap().abs().x < 0.75);
 }
 
+#[test]
+fn explicit_retraces_preserve_motion_and_new_link_chords_check_the_scene() {
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let jaw = box_mesh(
+        Point3::new(-0.15, -0.15, 0.45),
+        Point3::new(0.15, 0.15, 1.5),
+    );
+    let (bvh, mut scene) = (Bvh::new(&part), scene(&part));
+    scene
+        .add_mesh("jaw", ObstacleKind::Fixture, &jaw, 0.0)
+        .unwrap();
+    let env = env(&bvh, &scene, &assembly, &Admissible::All);
+    let a = Point3::new(-2.0, -1.0, 0.25);
+    let b = Point3::new(-2.0, 1.0, 0.25);
+    let c = Point3::new(2.0, 1.0, 0.25);
+    let retrace = |targets: &[Point3]| {
+        let samples = [a, b, c]
+            .into_iter()
+            .map(explicit)
+            .chain(targets.iter().copied().map(|tip| {
+                let mut sample = explicit(tip);
+                sample.kind = MoveKind::Link;
+                sample
+            }))
+            .collect();
+        Passes(vec![Pass::Poses {
+            info: PassInfo::cut(29, 0.25),
+            samples,
+        }])
+    };
+    let pattern = retrace(&[b, a]);
+    let mut job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let fast = resolve(&job, &env).unwrap();
+    let fail = [CollisionResponse::Fail];
+    job.collision_response = CollisionResponse::Sequence(&fail);
+    assert_eq!(fast, resolve(&job, &env).unwrap());
+    assert_eq!(fast.passes[0].samples.len(), 5);
+
+    let pattern = retrace(&[a]);
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let failure = resolve(&job, &env).unwrap_err();
+    assert_eq!(failure.stage, Stage::Clearance);
+    assert_eq!(failure.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(failure.location.unwrap().abs().x < 0.75);
+}
+
 #[derive(Default)]
 struct Progress(Mutex<Vec<(f64, Stage)>>);
 

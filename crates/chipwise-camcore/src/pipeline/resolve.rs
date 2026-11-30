@@ -1,6 +1,6 @@
 //! Convert generated passes to pieces with checked cutting chords.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use chipwise_contact::{
@@ -1086,11 +1086,45 @@ impl PassResolver<'_, '_, '_> {
             .unwrap_or_default()
             .into_iter();
         let mut previous_index = None;
+        let mut cut_chords = (located.explicit
+            && matches!(job.collision_response, super::CollisionResponse::Fail)
+            && work.split_before.is_none()
+            && work.split_after.is_none()
+            && located.splits.iter().all(Option::is_none)
+            && located.samples.first().is_some_and(|first| {
+                located
+                    .samples
+                    .iter()
+                    .all(|sample| sample.axis == first.axis)
+            })
+            && located
+                .samples
+                .iter()
+                .skip(1)
+                .any(|sample| sample.kind == MoveKind::Link))
+        .then(BTreeSet::new);
         for (i, mut sample) in located.samples.into_iter().enumerate() {
             let prefetched = prefetched.next();
             env.cancellation.check(&job.op, Stage::Clearance)?;
             if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
                 pieces.split(reason);
+            }
+            if sample.kind == MoveKind::Link
+                && sample.feed != Feed::Rapid
+                && pieces.before.is_none()
+                && !pieces.last_recovered
+                && let Some(cuts) = &cut_chords
+                && let Some(previous) = pieces.samples.last()
+                && let Some(key) = fixed_cut_chord(previous, &sample)
+                && cuts.contains(&key)
+            {
+                // The earlier unchanged cut checked both endpoints and this
+                // entire fixed-axis line against the same scene. The linker
+                // separately checks the remaining stock and execution order.
+                pieces.retain_curve(None, sample.tip);
+                pieces.samples.push(sample);
+                pieces.off_contact.push(None);
+                continue;
             }
             let guide_s = located.guide_parameters.as_ref().map(|s| s[i]);
             let incoming_s = i
@@ -1331,6 +1365,14 @@ impl PassResolver<'_, '_, '_> {
                         )?;
                         pieces.split(SplitReason::SweepCollision);
                     }
+                } else if sample.kind.is_cutting()
+                    && !modified
+                    && curve.is_none()
+                    && pieces.before.is_none()
+                    && let Some(cuts) = &mut cut_chords
+                    && let Some(key) = fixed_cut_chord(previous, &sample)
+                {
+                    cuts.insert(key);
                 }
                 pieces.retain_curve(curve, sample.tip);
             }
@@ -1941,6 +1983,15 @@ impl PassResolver<'_, '_, '_> {
         }
         Ok(())
     }
+}
+
+fn fixed_cut_chord(from: &PoseSample, to: &PoseSample) -> Option<[[u64; 3]; 2]> {
+    if from.axis != to.axis || from.tip == to.tip || to.tag.compensation != CompensationSide::Off {
+        return None;
+    }
+    let mut ends = [from.tip, to.tip].map(|p| p.to_array().map(f64::to_bits));
+    ends.sort_unstable();
+    Some(ends)
 }
 
 fn policy_point(
