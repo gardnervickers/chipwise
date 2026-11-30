@@ -821,6 +821,13 @@ Gardner chose 2D profiling and 3D adaptive clearing as the first strategies on t
 | 2D profiling (WP-21) | WP-00 to WP-03, WP-12, WP-14, WP-15, WP-16 | charts, arc-preserving offsets, leads, tabs, compensation, arcs surviving lowering and post |
 | Adaptive 3D clearing (WP-25) | the above plus WP-10, WP-11, WP-13, spike S2 and the adaptive kernel half of WP-22 | stock view, level loops for any cutter, engagement control, stay-down links, entries, rest roughing |
 
+Both are built in their generalized form from the start, not as 3-axis strategies to be extended later:
+
+- **Profiling** is "follow a boundary on a chart with a tool-axis policy". The same strategy code must produce a planar contour at any fixed orientation, a wrapped contour on the cylinder chart, and a contour with the tool tilted by an axis policy on the virtual trunnion.
+- **Adaptive clearing** is "constant-engagement clearing of a stock section on a chart, repeated over a family of levels". The same code must run on planar levels along any fixed axis and on radial levels of the cylinder chart (which brings rotary roughing into the first target). Levels offset from a floor surface with a tilted tool stay T2, but the level family is a trait so that case is an addition, not a rewrite.
+
+Their acceptance therefore includes one rotary coupon each on the PM728 profile, and for profiling one 5-axis coupon, in addition to the fixed-axis gates.
+
 Suggested sequencing: profiling first because its path is shorter and it shakes out linking and post, with S2 and the adaptive kernel running in parallel so adaptive 3D follows directly. Both must pass their section 6 gates at Z-up and at one tilted fixed axis, so the first indexed cuts on the PM728 need only WP-30 on top. Pocketing, facing, holes and chamfer (the rest of prismatic parity) move behind these two.
 
 ### Wave 2: fixed-axis strategies (parallel)
