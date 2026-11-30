@@ -3,6 +3,7 @@ import { mkdir, readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { openWorkbench } from './browser.mjs';
 import { checkSimulationFixtures } from './playback-perf.mjs';
+import { checkSimulationSetups } from './simulation-setups.mjs';
 import { checkReload, checkRestoredFindingJump } from './session.mjs';
 import { checkFeeds } from './g2-feeds.mjs';
 import { checkPlaybackEnd, checkSetupSheetHtml, checkVerifiedStockLegend } from './g2-playback.mjs';
@@ -538,6 +539,7 @@ try {
   assert.deepEqual(errors,[]);
   if (!native) {
     await page.close();
+    await checkSimulationSetups(browser,url);
     await checkSimulationFixtures(browser,url);
   }
   console.log(`Chipwise CAM smoke passed · ${filename}${extended ? ' · extended mock scenarios' : ''}`);

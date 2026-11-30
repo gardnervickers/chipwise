@@ -17,7 +17,8 @@ export async function openWorkbench() {
     headless:true,executablePath:process.env.CHROMIUM_PATH,
     args:['--disable-crashpad-for-testing','--enable-unsafe-swiftshader',
       ...(singleProcess ? ['--single-process','--use-gl=angle','--use-angle=swiftshader-webgl','--disable-gpu-sandbox'] :
-        software ? ['--use-angle=swiftshader'] : [])],
+        software ? ['--use-angle=swiftshader'] :
+        process.platform === 'darwin' ? ['--use-angle=metal','--enable-gpu'] : [])],
   };
   const closeServer = async () => {
     if (server) await new Promise((resolve) => server.close(resolve));

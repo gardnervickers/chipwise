@@ -184,15 +184,21 @@ export function mockMesh(job, what, problems = []) {
   return glb(parts);
 }
 
-export function simFixtureMesh(name, what) {
+export function simFixtureMesh(name, what, offset = [0,0,0]) {
   const color = what === 'deviation' ? 0x69af8c : 0xa3afbd;
+  if (name === 'stress') {
+    if (what === 'stock') return glb([{geometry:box([96,90,88],[0,0,0]),color:0xcc9135,alpha:.24}]);
+    if (what === 'fixtures') return glb([-1,1].map((x) => ({geometry:box([6,80,12],[x*51,0,-38]),color:0x626f87})));
+    return glb([{geometry:box([95.8,89.8,82.8],[0,0,-2.5]),color,extras:{faceId:'F1'}}]);
+  }
   if (name === 'pocket') {
-    if (what === 'stock') return glb([{geometry:box([72,44,16],[0,0,-8]),color:0xcc9135,alpha:.24}]);
-    if (what === 'fixtures') return glb([-1,1].map((y) => ({geometry:box([68,5,5],[0,y*24,-13]),color:0x626f87})));
+    const placedBox = (size,center) => box(size,center.map((value,axis) => value+offset[axis]));
+    if (what === 'stock') return glb([{geometry:placedBox([72,44,16],[0,0,-8]),color:0xcc9135,alpha:.24}]);
+    if (what === 'fixtures') return glb([-1,1].map((y) => ({geometry:placedBox([68,5,5],[0,y*24,-13]),color:0x626f87})));
     const parts = [
-      box([71.8,43.8,7.8],[0,0,-12]),
-      ...[-1,1].map((x) => box([11.6,43.8,8],[x*30.1,0,-4.15])),
-      ...[-1,1].map((y) => box([48.6,7.65,8],[0,y*18.075,-4.15])),
+      placedBox([71.8,43.8,7.8],[0,0,-12]),
+      ...[-1,1].map((x) => placedBox([11.6,43.8,8],[x*30.1,0,-4.15])),
+      ...[-1,1].map((y) => placedBox([48.6,7.65,8],[0,y*18.075,-4.15])),
     ];
     return glb(parts.map((geometry,i) => ({geometry,color,extras:{faceId:`F${i+1}`}})));
   }
