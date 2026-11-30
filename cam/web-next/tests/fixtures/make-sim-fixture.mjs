@@ -224,6 +224,59 @@ function tcpPocket(second) {
     }};
 }
 
+export const coincidentGeometry = {
+  bounds:{min:[-36,-24,-15],max:[36,24,0]},
+  pocketHalfWidth:27, frontWall:-17, backWall:22.5, wallAdvance:.11,
+  floor:-7.5, nominalFloor:-7.47, gougedFloor:-8.625,
+};
+
+export const coincidentRegions = {
+  floor:{origin:[-18,-7,-7.5],u:[10,0,0],v:[0,10,0]},
+  wall:{origin:[-16,16,-6.5],u:[22,0,0],v:[0,4.2,4.2]},
+  fringe:{origin:[1,-1,-7.5],u:[3,0,0],v:[0,3,0]},
+  gouge:{origin:[14,-4,-7.47],u:[4,0,0],v:[0,8,0]},
+};
+
+function coincident() {
+  const {bounds,pocketHalfWidth,frontWall,backWall,floor,gougedFloor} = coincidentGeometry;
+  const axes = [{name:'A',axis:[1,0,0],parallelTo:'x',moves:'table',center:[0,0,-8],sign:1,wrapped:false,min:-120,max:120}];
+  const point = (x,y,z) => [x,y,z,24];
+  const p = program(point(-32,-25,10));
+  p.start('Machine pocket',0);
+  p.mode(1);
+  p.move(point(-23,-12,floor),8,0);
+  const rough = p.move(point(23,12,floor),32);
+  p.start('Finish and gouge',1);
+  p.move(point(12,-8,floor),6);
+  const finish = p.move(point(23,8,gougedFloor),25);
+  p.move(point(39,-27,16),8,0);
+  const problems = [{id:1,kind:'gouge',severity:'error',op:'op-2',xyz:[18,0,gougedFloor],depth:floor-gougedFloor,
+    t:finish.t1,line:finish.line,detail:'Recess cut below the nominal pocket floor.'}];
+  return {bounds,p,problems,joints:['x','y','z','a'],kinematics:{kind:'xyza',workFromPart,rotary:axes},
+    summary:{remainingMm3:0,leftoverMaxMm:0,gougeMaxMm:floor-gougedFloor,collisions:0},
+    prepare(x,y,pitch) {
+      return {
+        pocket:Math.abs(x)<pocketHalfWidth && y>frontWall,
+        gouge:x>11 && x<24 && Math.abs(y)<8,
+        finishPatch:x>0 && x<5 && y>-3 && y<4,
+        pitch,
+      };
+    },
+    sample(x,y,z,{pocket,gouge,finishPatch,pitch}) {
+      if (gouge && z>gougedFloor && z<floor) return [finish.t1,1,3];
+      const backDistance = z+backWall-y;
+      if (pocket && z>floor && backDistance>0) {
+        // For the 45-degree wall the second void layer can sit at the
+        // opposite corner of the surface cell, with much less weight than
+        // the nearer removed voxels. Its newer timestamp must not win on its own.
+        const fringe = backDistance>=pitch*1.9 && backDistance<=pitch*2.1;
+        const patch = finishPatch && z<floor+2*pitch;
+        return fringe || patch ? [finish.t1,1,0] : [rough.t1,0,0];
+      }
+      return [0,255,2];
+    }};
+}
+
 function stress() {
   const bounds = {min:[-48,-45,-44],max:[48,45,44]};
   const radius = 22, pointsPerTurn = 512, count = pointsPerTurn*407;
@@ -279,7 +332,7 @@ function stress() {
 let denseFixture;
 export const tcpFixtureNames = ['tcp-a','tcp-ac','head-table'];
 const scenarios = {
-  pocket,rotary,stress:() => denseFixture ??= stress(),
+  pocket,rotary,coincident,stress:() => denseFixture ??= stress(),
   'tcp-a':() => tcpPocket(),'tcp-ac':() => tcpPocket('table'),'head-table':() => tcpPocket('head'),
 };
 export const simFixtureNames = Object.keys(scenarios);
@@ -307,7 +360,7 @@ export function makeSimFixture(name, {rev=7,setup='setup-1',resolution=192,jobId
       return buffer;
     }
     for (let y = 0; y < dims[1]; y++) for (let x = 0; x < dims[0]; x++) {
-      const xx = center(0,x), yy = center(1,y), prepared = fixture.prepare(xx,yy);
+      const xx = center(0,x), yy = center(1,y), prepared = fixture.prepare(xx,yy,size[0]/dims[0]);
       for (let z = 0; z < dims[2]; z++) {
         const i = (z*dims[1]+y)*dims[0]+x;
         const [removed,op,category] = fixture.sample(xx,yy,center(2,z),prepared);

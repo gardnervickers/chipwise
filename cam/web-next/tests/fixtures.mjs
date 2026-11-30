@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { fixtureXY } from '../setup.js';
+import { coincidentGeometry } from './fixtures/make-sim-fixture.mjs';
 
 export const materials = [
   { id:'al-6061-t6',name:'Al 6061-T6',group:'Aluminium',recommendedCoolant:'flood' },
@@ -186,6 +187,35 @@ export function mockMesh(job, what, problems = []) {
 
 export function simFixtureMesh(name, what, offset = [0,0,0]) {
   const color = what === 'deviation' ? 0x69af8c : 0xa3afbd;
+  if (name === 'coincident') {
+    const {bounds:{min,max},pocketHalfWidth,frontWall,backWall,wallAdvance,nominalFloor} = coincidentGeometry;
+    const size = max.map((value,i) => value-min[i]);
+    const center = min.map((value,i) => (value+max[i])/2);
+    if (what === 'stock') return glb([{geometry:box(size,center),color:0xcc9135,alpha:.24}]);
+    if (what === 'fixtures') return glb([-1,1].map((side) => ({
+      geometry:box([4,size[1],6],[side*(max[0]+2),0,min[2]+3]),color:0x626f87,
+    })));
+
+    const raised = max[2]-nominalFloor;
+    const z = (nominalFloor+max[2])/2;
+    const halfRim = (max[0]-pocketHalfWidth)/2;
+    // Extrude the rear wall's YZ section along X.
+    const rear = new THREE.Shape();
+    rear.moveTo(backWall+nominalFloor-wallAdvance,nominalFloor);
+    rear.lineTo(max[1],nominalFloor);
+    rear.lineTo(max[1],max[2]);
+    rear.lineTo(backWall+max[2]-wallAdvance,max[2]);
+    rear.closePath();
+    const wall = new THREE.ExtrudeGeometry(rear,{depth:2*pocketHalfWidth,bevelEnabled:false})
+      .applyMatrix4(new THREE.Matrix4().set(0,0,1,-pocketHalfWidth, 1,0,0,0, 0,1,0,0, 0,0,0,1));
+    const parts = [
+      box([size[0],size[1],nominalFloor-min[2]],[0,0,(min[2]+nominalFloor)/2]),
+      ...[-1,1].map((side) => box([2*halfRim,size[1],raised],[side*(pocketHalfWidth+halfRim),0,z])),
+      box([2*pocketHalfWidth,frontWall-min[1],raised],[0,(frontWall+min[1])/2,z]),
+      wall,
+    ];
+    return glb(parts.map((geometry,i) => ({geometry,color,extras:{faceId:`F${i+1}`}})));
+  }
   if (name === 'stress') {
     if (what === 'stock') return glb([{geometry:box([96,90,88],[0,0,0]),color:0xcc9135,alpha:.24}]);
     if (what === 'fixtures') return glb([-1,1].map((x) => ({geometry:box([6,80,12],[x*51,0,-38]),color:0x626f87})));

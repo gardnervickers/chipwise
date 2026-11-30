@@ -3,7 +3,8 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withWorkbench } from './browser.mjs';
-import { makeSimFixture, tcpFixtureNames } from './fixtures/make-sim-fixture.mjs';
+import { checkCoincidentSurfaces } from './coincident-surfaces.mjs';
+import { coincidentRegions, makeSimFixture, tcpFixtureNames } from './fixtures/make-sim-fixture.mjs';
 
 const screens = fileURLToPath(new URL('./screens/',import.meta.url));
 const sessionKey = 'chipwise.cam.open-job.v1';
@@ -434,7 +435,7 @@ async function checkTransport(page,manifest) {
   assert.match(await line.textContent(),new RegExp(`^\\s*${last.line}\\s*G[0-3]\\b`));
 }
 
-export async function checkSimulationFixtures(browser,url,names = ['pocket','rotary',...tcpFixtureNames,'stress']) {
+export async function checkSimulationFixtures(browser,url,names = ['pocket','rotary',...tcpFixtureNames,'stress','coincident']) {
   const timing = [];
   const runs = names.map((name) => ({name,rate:25}));
   for (const {name,rate} of runs) {
@@ -448,6 +449,12 @@ export async function checkSimulationFixtures(browser,url,names = ['pocket','rot
         if (message.type() === 'error' && /WebGL|shader/i.test(message.text())) errors.push(message.text());
       });
       const manifest = await load(page,url,name);
+      if (name === 'coincident') {
+        await seek(page,manifest.total);
+        await checkCoincidentSurfaces(page,coincidentRegions,screens);
+        assert.deepEqual(errors,[]);
+        continue;
+      }
       const driver = await rendererName(page);
       if (name === 'rotary') await checkRotary(page,manifest);
       timing.push(await checkPlayback(page,manifest,name,rate,driver));
