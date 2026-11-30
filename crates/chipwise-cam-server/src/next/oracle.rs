@@ -220,17 +220,13 @@ fn part_mesh(part: &Part) -> Result<TriMesh, String> {
     let positions: Vec<f64> = read(&part.mesh["positions"], "STEP mesh positions")?;
     let indices: Vec<u32> = read(&part.mesh["indices"], "STEP mesh indices")?;
     let faces: Vec<[usize; 2]> = read(&part.mesh["faces"], "STEP mesh face ranges")?;
-    if !positions.len().is_multiple_of(3) || !indices.len().is_multiple_of(3) {
+    let (positions, trailing_positions) = positions.as_chunks::<3>();
+    let (triangles, trailing_indices) = indices.as_chunks::<3>();
+    if !trailing_positions.is_empty() || !trailing_indices.is_empty() {
         return Err("Invalid STEP mesh".into());
     }
-    let vertices = positions
-        .chunks_exact(3)
-        .map(|p| Point3::new(p[0], p[1], p[2]))
-        .collect();
-    let triangles: Vec<_> = indices
-        .chunks_exact(3)
-        .map(|i| [i[0], i[1], i[2]])
-        .collect();
+    let vertices = positions.iter().copied().map(Point3::from_array).collect();
+    let triangles = triangles.to_vec();
     let mut face_of = vec![None; triangles.len()];
     let mut info = Vec::new();
     for (index, [start, count]) in faces.into_iter().enumerate() {
