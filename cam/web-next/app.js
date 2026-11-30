@@ -166,7 +166,7 @@ function reflectScene(reason) {
   viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{
     sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing,
   });
-  if (sim && s.timeline?.count) viewport.move(s.timeline,s.playhead,s.jointValues,s.simulation.view);
+  if (sim && s.timeline?.count) viewport.move(s.timeline,s.playhead,s.jointValues,s.simulation.view,!s.playing);
 }
 
 model.addEventListener('change', (event) => render(event.detail));
@@ -858,6 +858,9 @@ function updatePlaybackText() {
   const number = byId('move-number');
   const moveNumber = index > 0 && fraction === 0 && elapsed === timeline.t1[index-1] ? index : Math.max(1,index+1);
   if (number && document.activeElement !== number && Number(number.value) !== moveNumber) number.value = moveNumber;
+  const tcp = byId('sim-interp');
+  const tcpMode = timeline?.interp[index] === 1;
+  if (tcp && tcp.hidden === tcpMode) tcp.hidden = !tcpMode;
   if (!timeline?.count) return;
   const line = timeline.line[index];
   const op = timeline.ops[timeline.op[index]];
@@ -871,7 +874,7 @@ function updatePlaybackText() {
 function showHead(head) {
   s.playhead = head;
   jointsAt(s.timeline,head,s.jointValues);
-  if (s.step === 'sim') viewport.move(s.timeline,head,s.jointValues,s.simulation.view);
+  if (s.step === 'sim') viewport.move(s.timeline,head,s.jointValues,s.simulation.view,!s.playing);
   updatePlaybackText();
 }
 

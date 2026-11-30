@@ -273,7 +273,8 @@ function timeline(s) {
       <div class="transport-field"><label for="speed">Speed</label>${fieldlessSpeed(s)}</div>
     </div>
     <div id="simulation-telemetry" class="sim-telemetry" aria-label="Current program position">
-      <span id="sim-line"></span><strong id="sim-op"></strong><span id="sim-tool"></span><span id="sim-joints"></span>
+      <span id="sim-line"></span><strong id="sim-op"></strong><span id="sim-tool"></span>
+      <span class="sim-coordinates"><span id="sim-interp" title="Tool tip in part coordinates" hidden>TCP</span><span id="sim-joints"></span></span>
     </div>
   </div>`;
 }

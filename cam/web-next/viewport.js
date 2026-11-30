@@ -248,7 +248,9 @@ export class Viewport {
   }
 
   fitRotaryTool() {
-    if (!this.simulationView || this.regionZoom || !this.simulationManifest?.kinematics.rotary.length) return;
+    this.toolFitSpan = 0;
+    if (!this.simulationView || this.regionZoom ||
+        (!this.tcpPose && !this.simulationManifest?.kinematics.rotary.length)) return;
     const model = this.toolModels?.[this.activeTool];
     if (!model) return;
     const { length, radius } = model.userData;
@@ -603,11 +605,12 @@ export class Viewport {
     this.layers.Origin.matrixAutoUpdate = true;
     this.cameraDirty = true;
     this.toolFitSpan = 0;
+    this.tcpPose = false;
     this.simulationView = undefined;
   }
 
-  move(timeline, head, joints, view) {
-    const pose = poseAt(timeline,joints,view);
+  move(timeline, head, joints, view, fitTool = false) {
+    const pose = poseAt(timeline,joints,view,head.index);
     const changeView = view !== this.simulationView;
     if (changeView) this.center.applyMatrix4(this.partFrame.matrix.clone().invert());
     this.partFrame.matrix.set(...pose.partMatrix);
@@ -618,13 +621,12 @@ export class Viewport {
       this.simulationView = view;
     }
     const origin = this.layers.Origin;
-    origin.matrixAutoUpdate = view !== 'part';
-    if (origin.visible && view === 'part') {
-      origin.matrix.set(...poseAt(timeline,joints,'machine').partMatrix).invert();
-      origin.matrixWorldNeedsUpdate = true;
-    }
+    origin.matrixAutoUpdate = false;
+    origin.matrix.set(...pose.originMatrix);
+    origin.matrixWorldNeedsUpdate = true;
     const tool = timeline.tool[head.index];
-    if (this.activeTool !== tool) {
+    const changeTool = this.activeTool !== tool;
+    if (changeTool) {
       this.activeTool = tool;
       this.layers.Tool.clear();
       const model = this.toolModels?.[tool];
@@ -633,7 +635,14 @@ export class Viewport {
     this.layers.Tool.position.set(...pose.tip);
     this.toolAxis ||= new THREE.Vector3();
     this.layers.Tool.quaternion.setFromUnitVectors(zAxis,this.toolAxis.set(...pose.axis));
-    if (changeView) this.fitRotaryTool();
+    const wasTcp = this.tcpPose;
+    this.tcpPose = timeline.interp[head.index] === 1;
+    const inspectPose = fitTool && (this.tcpPose || wasTcp || timeline.rotary.some(({moves}) => moves === 'head'));
+    if (changeView || changeTool || inspectPose) {
+      const previous = this.toolFitSpan;
+      this.fitRotaryTool();
+      if (previous !== this.toolFitSpan) this.cameraDirty = true;
+    }
     this.displayedHead = head;
     if (this.volumeMesh) this.volumeMesh.material.uniforms.playhead.value = head.time;
     if (this.layers.Trail.visible) this.updateTrail(timeline,head);
@@ -656,7 +665,7 @@ export class Viewport {
     const joints = new Float64Array(timeline.joints.length);
     const tip = (f) => {
       sample.fraction = f;
-      return poseAt(timeline,jointsAt(timeline,sample,joints),'part').tip;
+      return poseAt(timeline,jointsAt(timeline,sample,joints),'part',sample.index).tip;
     };
     let count = 0;
     for (let i = index; i >= 0 && count < trailLength; i--) {
@@ -665,9 +674,13 @@ export class Viewport {
       const sweep = sweepAt(timeline,i);
       const offset = i*timeline.joints.length;
       let steps = Math.max(1,Math.ceil(Math.abs(sweep)*12/Math.PI));
-      for (const { index:axis } of timeline.rotary) {
-        const change = timeline.to[offset+axis] - timeline.from[offset+axis];
-        steps = Math.max(steps,Math.ceil(Math.abs(change)/15));
+      // In TCP the trail is already in the part frame. Rotary motion only
+      // changes the tool axis there, so the tip needs arc tessellation alone.
+      if (timeline.interp[i] !== 1) {
+        for (const { index:axis } of timeline.rotary) {
+          const change = timeline.to[offset+axis] - timeline.from[offset+axis];
+          steps = Math.max(steps,Math.ceil(Math.abs(change)/15));
+        }
       }
       let next = tip(end);
       for (let part = Math.ceil(end*steps)-1; part >= 0 && count < trailLength; part--) {

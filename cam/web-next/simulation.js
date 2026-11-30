@@ -3,6 +3,7 @@ import { Matrix4, Vector3 } from './vendor/three.module.min.js';
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const radians = Math.PI / 180;
 const identity = Object.freeze([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+const linearAxes = {x:[1,0,0],y:[0,1,0],z:[0,0,1]};
 const arcStride = 13;
 const sweepColumn = 12;
 export const volumeBrickSize = 8;
@@ -24,6 +25,8 @@ function prepareTimeline(manifest) {
   const curves = new Float64Array(arc.index.length * arcStride);
   const point = new Vector3(), end = new Vector3(), origin = new Vector3();
   const normal = new Vector3(), radial = new Vector3(), tangent = new Vector3();
+  // Arc data and XYZ endpoints share their segment's frame. The frame is
+  // applied only after interpolation, when computing the rendered pose.
   for (const [slot, index] of arc.index.entries()) {
     const offset = index * joints.length;
     const {x,y,z} = jointIndex;
@@ -48,6 +51,7 @@ function prepareTimeline(manifest) {
     t0:Float64Array.from(segments.t0),
     t1:Float64Array.from(segments.t1),
     kind:Uint8Array.from(segments.kind),
+    interp:segments.interp ? Uint8Array.from(segments.interp) : new Uint8Array(count),
     op:Int32Array.from(segments.op),
     tool:Int32Array.from(segments.tool),
     line:Uint32Array.from(segments.line),
@@ -58,13 +62,16 @@ function prepareTimeline(manifest) {
 function hydrateTimeline(timeline) {
   const {kinematics,jointIndex} = timeline;
   const workFromPart = new Matrix4().set(...kinematics.workFromPart);
-  const rotary = kinematics.rotary.map(({ name, axis, center, sign }) => ({
+  const rotary = kinematics.rotary.map(({ name, axis, center, sign, moves = 'table', parallelTo }) => ({
     index:jointIndex[name.toLowerCase()],
-    axis:new Vector3(...axis).normalize(),
+    axis:new Vector3(...(axis ?? linearAxes[parallelTo])).normalize(),
     center:new Vector3(...center),
     sign,
+    moves,
   }));
-  return {...timeline,workFromPart,rotary};
+  const gaugeLengths = timeline.tools.map((tool) => tool.gaugeLength ??
+    ((tool.stickout ?? 0) + (tool.holder ?? []).reduce((length,section) => length + section.length,0)));
+  return {...timeline,workFromPart,rotary,gaugeLengths};
 }
 
 export function buildTimeline(manifest) {
@@ -121,27 +128,44 @@ export function jointsAt(timeline, { index, fraction }, result = new Float64Arra
   return result;
 }
 
-export function poseAt({ jointIndex, workFromPart, rotary }, joints, view = 'machine') {
+export function poseAt({ jointIndex, workFromPart, rotary, interp, tool, gaugeLengths }, joints, view = 'machine', index = -1) {
+  const tcp = interp[index] === 1;
   const tip = segmentPoint(joints, 0, jointIndex);
   const axis = new Vector3(0, 0, 1);
   const part = workFromPart.clone();
   const rotation = new Matrix4();
   const translation = new Vector3();
-  // Each rotary axis and pivot is in work coordinates, applied in manifest order.
+  const gaugeLength = gaugeLengths[tool[index]] ?? 0;
+  let headTip;
+  // Table pivots are in work coordinates. Head pivots are relative to the
+  // zero-angle gauge point and affect the tool only.
   for (const joint of rotary) {
     const angle = (joints[joint.index] ?? 0) * joint.sign * radians;
     if (angle === 0) continue;
     rotation.makeRotationAxis(joint.axis, angle);
-    translation.copy(joint.center).applyMatrix4(rotation).negate().add(joint.center);
-    part.premultiply(rotation.setPosition(translation));
+    if (joint.moves === 'head') {
+      axis.transformDirection(rotation);
+      if (!tcp) {
+        headTip ??= new Vector3(0,0,-gaugeLength);
+        headTip.sub(joint.center).applyMatrix4(rotation).add(joint.center);
+      }
+    } else {
+      translation.copy(joint.center).applyMatrix4(rotation).negate().add(joint.center);
+      part.premultiply(rotation.setPosition(translation));
+    }
+  }
+  if (headTip) {
+    headTip.z += gaugeLength;
+    tip.add(headTip);
   }
   if (view === 'part') {
     const inverse = part.invert();
-    tip.applyMatrix4(inverse);
+    if (!tcp) tip.applyMatrix4(inverse);
     axis.transformDirection(inverse);
-    return { tip:tip.toArray(), axis:axis.toArray(), partMatrix:identity };
+    return { tip:tip.toArray(), axis:axis.toArray(), partMatrix:identity, originMatrix:inverse.transpose().toArray() };
   }
-  return { tip:tip.toArray(), axis:axis.toArray(), partMatrix:part.transpose().toArray() };
+  if (tcp) tip.applyMatrix4(part);
+  return { tip:tip.toArray(), axis:axis.toArray(), partMatrix:part.transpose().toArray(), originMatrix:identity };
 }
 
 export function cutterProfile(tool) {

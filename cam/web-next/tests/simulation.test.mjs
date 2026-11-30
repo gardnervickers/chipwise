@@ -4,8 +4,8 @@ import test from 'node:test';
 import { atTime, buildTimeline, decodeVolume, jointsAt, poseAt, sweepAt } from '../simulation.js';
 
 const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
-const rotary = (name = 'A', axis = [1,0,0], center = [0,0,0], sign = 1) =>
-  ({ name, axis, center, sign, wrapped:false, min:-99999, max:99999 });
+const rotary = (name = 'A', axis = [1,0,0], center = [0,0,0], sign = 1, moves) =>
+  ({ name, axis, center, sign, moves, wrapped:false, min:-99999, max:99999 });
 const segment = (t0, t1, from, to, extras = {}) =>
   ({ t0, t1, from, to, kind:1, op:0, tool:0, line:7, ...extras });
 
@@ -13,6 +13,7 @@ function timelineFor(moves, {
   total = moves.at(-1)?.t1 ?? 0,
   joints = ['x','y','z','a'],
   kinematics = { kind:'xyz', workFromPart:identity, rotary:[] },
+  tools = [{ id:'T7', number:7 }],
 } = {}) {
   const column = (name) => moves.map((move) => move[name]);
   const arc = { index:[], center:[], normal:[], sweep:[] };
@@ -24,13 +25,13 @@ function timelineFor(moves, {
     arc.sweep.push(move.arc.sweep);
   });
   return buildTimeline({
-    total, joints, kinematics, problems:[],
-    tools:[{ id:'T7', number:7 }],
+    total, joints, kinematics, tools, problems:[],
     ops:[{ id:'op-1', t0:0, t1:total }],
     segments:{
       count:moves.length, arc,
       t0:column('t0'), t1:column('t1'), kind:column('kind'), op:column('op'),
       tool:column('tool'), line:column('line'), from:column('from').flat(), to:column('to').flat(),
+      ...(moves.some(({interp}) => interp != null) ? {interp:column('interp')} : {}),
     },
   });
 }
@@ -40,6 +41,18 @@ function point(actual, expected) {
   actual.forEach((value, index) => {
     assert.ok(Math.abs(value-expected[index]) < 1e-9, `${value} differs from ${expected[index]}`);
   });
+}
+
+function sampledPose(timeline,time,view) {
+  const head = atTime(timeline,time);
+  return poseAt(timeline,jointsAt(timeline,head),view,head.index);
+}
+
+function assertPose(actual, {tip,axis,partMatrix,originMatrix}) {
+  point(actual.tip,tip);
+  point(actual.axis,axis);
+  point(actual.partMatrix,partMatrix);
+  point(actual.originMatrix,originMatrix);
 }
 
 test('posted times drive linear joints and include long rapids and operation boundaries', () => {
@@ -109,14 +122,35 @@ test('machine view applies the signed rotation about a work-space pivot and part
     },
   });
   const joints = jointsAt(timeline, atTime(timeline, 1));
-  const machine = poseAt(timeline, joints);
-  point(machine.tip,[10,4,2]);
-  point(machine.axis,[0,0,1]);
-  point(machine.partMatrix,[1,0,0,10, 0,0,1,4, 0,-1,0,2, 0,0,0,1]);
-  const part = poseAt(timeline, joints, 'part');
-  point(part.tip,[0,0,0]);
-  point(part.axis,[0,-1,0]);
-  point(part.partMatrix,identity);
+  assert.deepEqual([...timeline.interp],[0]);
+  assert.equal(timeline.rotary[0].moves,'table');
+  assertPose(poseAt(timeline,joints),{
+    tip:[10,4,2],axis:[0,0,1],
+    partMatrix:[1,0,0,10, 0,0,1,4, 0,-1,0,2, 0,0,0,1],originMatrix:identity,
+  });
+  assertPose(poseAt(timeline,joints,'part'),{
+    tip:[0,0,0],axis:[0,-1,0],partMatrix:identity,
+    originMatrix:[1,0,0,-10, 0,0,-1,2, 0,1,0,-4, 0,0,0,1],
+  });
+});
+
+test('table A TCP interpolates in part coordinates and maps to work about the configured pivot', () => {
+  const timeline = timelineFor([
+    segment(0,2,[0,1,2,0],[2,5,8,180],{interp:1}),
+  ],{kinematics:{
+    kind:'xyza',workFromPart:[1,0,0,10, 0,1,0,3, 0,0,1,5, 0,0,0,1],
+    rotary:[{name:'A',parallelTo:'x',center:[10,2,3],moves:'table',sign:-1}],
+  }});
+  assert.ok(timeline.interp instanceof Uint8Array);
+  point(jointsAt(timeline,atTime(timeline,1)),[1,3,5,90]);
+  assertPose(sampledPose(timeline,1,'machine'),{
+    tip:[11,9,-1],axis:[0,0,1],originMatrix:identity,
+    partMatrix:[1,0,0,10, 0,0,1,4, 0,-1,0,2, 0,0,0,1],
+  });
+  assertPose(sampledPose(timeline,1,'part'),{
+    tip:[1,3,5],axis:[0,-1,0],partMatrix:identity,
+    originMatrix:[1,0,0,-10, 0,0,-1,2, 0,1,0,-4, 0,0,0,1],
+  });
 });
 
 test('additional named rotary joints compose in manifest order', () => {
@@ -138,9 +172,123 @@ test('additional named rotary joints compose in manifest order', () => {
 test('identity three-axis kinematics leave the part and tool poses the same in both views', () => {
   const timeline = timelineFor([segment(0, 1, [0,0,0,0], [2,4,6,0])]);
   const joints = jointsAt(timeline, atTime(timeline, .5));
-  const expected = { partMatrix:identity, tip:[1,2,3], axis:[0,0,1] };
+  const expected = { partMatrix:identity, originMatrix:identity, tip:[1,2,3], axis:[0,0,1] };
   assert.deepEqual(poseAt(timeline, joints), expected);
   assert.deepEqual(poseAt(timeline, joints, 'part'), expected);
+});
+
+for (const {
+  inner, innerAxis, innerCenter, partMatrix, originMatrix, jointTip, partAxis, tcpTip,
+} of [{
+  inner:'A',innerAxis:[1,0,0],innerCenter:[0,1,2],
+  partMatrix:[0,0,1,1, 1,0,0,0, 0,1,0,1, 0,0,0,1],
+  originMatrix:[0,1,0,0, 0,0,1,-1, 1,0,0,-1, 0,0,0,1],
+  jointTip:[5,5,3],partAxis:[0,1,0],tcpTip:[7,4,6],
+},{
+  inner:'B',innerAxis:[0,1,0],innerCenter:[1,0,2],
+  partMatrix:[0,-1,0,4, 0,0,1,-1, -1,0,0,3, 0,0,0,1],
+  originMatrix:[0,0,-1,3, -1,0,0,4, 0,1,0,1, 0,0,0,1],
+  jointTip:[-3,0,6],partAxis:[-1,0,0],tcpTip:[-1,5,-1],
+}]) {
+  test(`table-table ${inner}C composes inner then outer in both interpolation modes`, () => {
+    const kinematics = {kind:'table-table',workFromPart:identity,rotary:[
+      rotary(inner,innerAxis,innerCenter,1,'table'),rotary('C',[0,0,1],[2,2,0],1,'table'),
+    ]};
+    // The coordinate columns deliberately differ from the rotary chain order.
+    const axes = [4,5,6,90,90];
+    for (const interp of [0,1]) {
+      const timeline = timelineFor([segment(0,2,axes,axes,{interp})],{
+        joints:['x','y','z','c',inner.toLowerCase()],kinematics,
+      });
+      assertPose(sampledPose(timeline,1,'machine'),{
+        tip:interp ? tcpTip : [4,5,6],axis:[0,0,1],partMatrix,originMatrix:identity,
+      });
+      assertPose(sampledPose(timeline,1,'part'),{
+        tip:interp ? [4,5,6] : jointTip,axis:partAxis,partMatrix:identity,originMatrix,
+      });
+    }
+  });
+}
+
+const headTable = {
+  joints:['x','y','z','a','c'],
+  kinematics:{kind:'head-table',workFromPart:identity,rotary:[
+    rotary('C',[0,0,1],[1,2,0],1,'table'),rotary('A',[1,0,0],[0,2,5],1,'head'),
+  ]},
+  tools:[{id:'T7',number:7,gaugeLength:20,stickout:12,holder:[{length:30}]}],
+};
+const headTablePartMatrix = [0,-1,0,3, 1,0,0,1, 0,0,1,0, 0,0,0,1];
+const headTableOriginMatrix = [0,1,0,-1, -1,0,0,3, 0,0,1,0, 0,0,0,1];
+
+test('head-table honors the head pivot and override gauge length in joint mode and preserves a TCP tip', () => {
+  const nominal = [4,5,6,90,90], tcp = [3,4,7,90,90];
+  const timeline = timelineFor([
+    segment(0,1,nominal,nominal,{interp:0}),
+    segment(1,2,tcp,tcp,{interp:1}),
+  ],headTable);
+  for (const [time,machineTip,partTip] of [[.5,[4,32,29],[31,-1,29]],[1.5,[-1,4,7],[3,4,7]]]) {
+    assertPose(sampledPose(timeline,time,'machine'),{
+      tip:machineTip,axis:[0,-1,0],partMatrix:headTablePartMatrix,originMatrix:identity,
+    });
+    assertPose(sampledPose(timeline,time,'part'),{
+      tip:partTip,axis:[-1,0,0],partMatrix:identity,originMatrix:headTableOriginMatrix,
+    });
+  }
+});
+
+test('head-head applies both pivots using the default gauge length and leaves the table fixed', () => {
+  const axes = [1,2,3,90,90];
+  const timeline = timelineFor([
+    segment(0,1,axes,axes,{interp:0}),
+    segment(1,2,axes,axes,{interp:1}),
+  ],{
+    joints:['x','y','z','a','c'],
+    kinematics:{kind:'head-head',workFromPart:identity,rotary:[
+      rotary('A',[1,0,0],[0,2,1],1,'head'),rotary('C',[0,0,1],[3,0,4],1,'head'),
+    ]},
+    tools:[{id:'T7',number:7,stickout:12,holder:[{length:5},{length:3}]}],
+  });
+  for (const view of ['machine','part']) {
+    assertPose(sampledPose(timeline,.5,view),{tip:[-19,-1,22],axis:[1,0,0],partMatrix:identity,originMatrix:identity});
+    assertPose(sampledPose(timeline,1.5,view),{tip:[1,2,3],axis:[1,0,0],partMatrix:identity,originMatrix:identity});
+  }
+});
+
+test('switching interpolation modes preserves the endpoint pose across both boundaries', () => {
+  const nominal = [4,5,6,90,90], tcp = [31,-1,29,90,90];
+  // Distinct payloads describe the same pose at each boundary.
+  const timeline = timelineFor([
+    segment(0,1,nominal,nominal,{interp:0}),
+    segment(1,2,tcp,tcp,{interp:1}),
+    segment(2,3,nominal,nominal,{interp:0}),
+  ],headTable);
+  for (const view of ['machine','part']) {
+    for (const time of [1,2]) {
+      const previous = {index:time-1,fraction:1,time};
+      assert.equal(atTime(timeline,time).index,time);
+      const priorPose = poseAt(timeline,jointsAt(timeline,previous),view,previous.index);
+      assertPose(sampledPose(timeline,time,view),priorPose);
+    }
+  }
+});
+
+test('TCP helical arcs use a part-frame center and signed sweep with linear rotary motion', () => {
+  const timeline = timelineFor([
+    segment(0,2,[2,0,1,0],[-2,0,3,180],{
+      kind:3,interp:1,arc:{center:[0,0,1],normal:[0,0,1],sweep:Math.PI},
+    }),
+    segment(2,4,[-2,0,3,180],[2,0,5,360],{
+      kind:2,interp:1,arc:{center:[0,0,3],normal:[0,0,1],sweep:-Math.PI},
+    }),
+  ],{kinematics:{kind:'xyza',workFromPart:identity,rotary:[rotary()]}});
+  point(jointsAt(timeline,atTime(timeline,1)),[0,2,2,90]);
+  point(jointsAt(timeline,atTime(timeline,3)),[0,2,4,270]);
+  assertPose(sampledPose(timeline,1,'machine'),{
+    tip:[0,-2,2],axis:[0,0,1],originMatrix:identity,partMatrix:[1,0,0,0, 0,0,-1,0, 0,1,0,0, 0,0,0,1],
+  });
+  assertPose(sampledPose(timeline,3,'part'),{
+    tip:[0,2,4],axis:[0,-1,0],partMatrix:identity,originMatrix:[1,0,0,0, 0,0,-1,0, 0,1,0,0, 0,0,0,1],
+  });
 });
 
 test('decodes the three wire planes and preserves partial-brick occupancy and diagnostics', () => {

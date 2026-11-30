@@ -94,6 +94,8 @@
   min-height:20px; color:var(--muted); font:12px var(--mono); white-space:nowrap;
 }
 .sim-telemetry strong { overflow:hidden; text-overflow:ellipsis; color:var(--text); font-weight:500; }
+.sim-coordinates { display:inline-flex; align-items:center; gap:6px; }
+#sim-interp { padding:1px 4px; border-radius:3px; background:var(--panel); color:var(--text); }
 #sim-joints { white-space:pre; }
 @media (max-width:740px) {
   .transport { padding-inline:12px; }
