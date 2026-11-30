@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 camlib contributors
+// Ported from camlib src/planar.rs at d05c0df. See LICENSE.camlib.md.
+
+use super::Approximation;
+use super::contour::norm;
+use super::{Contour2, Plane2dError, Region2, Result, Seg2, check_tolerance, envelope, kernel};
+use crate::{GeomError, Point2};
+use cavalier_contours::polyline::*;
+use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
+use clipper2_rust::{ClipperOffset, EndType, JoinType};
+use serde::{Deserialize, Serialize};
+
+/// Construction settings shared by planar offsets and Booleans.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OffsetOptions {
+    /// Numerical and cleanup budget in millimetres, from 0.0000001 to 0.01.
+    pub tolerance_mm: f64,
+}
+
+impl Default for OffsetOptions {
+    fn default() -> Self {
+        Self { tolerance_mm: 1e-5 }
+    }
+}
+
+impl OffsetOptions {
+    pub(super) fn checked_tolerance(self) -> Result<f64> {
+        let tol = self.tolerance_mm;
+        if (1e-7..=0.01).contains(&tol) {
+            Ok(tol)
+        } else {
+            Err(GeomError::OutOfRange {
+                what: "planar construction tolerance",
+                value: tol,
+                min: 1e-7,
+                max: 0.01,
+            }
+            .into())
+        }
+    }
+}
+
+/// Side of an open chain, facing in its traversal direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OffsetSide {
+    /// To the left.
+    Left,
+    /// To the right.
+    Right,
+}
+
+/// Canonical result of a filled-region offset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Offset2 {
+    /// Offset region, possibly empty.
+    pub region: Region2,
+    /// Accumulated boundary approximation.
+    pub approximation: Approximation,
+}
+
+impl Region2 {
+    /// Offsets filled space. A positive delta dilates, a negative delta erodes.
+    ///
+    /// Circular geometry survives the analytic construction. Numerical failures
+    /// and short-edge input use a round integer fallback with reported chord and
+    /// grid error. An erosion may split a component or remove it entirely.
+    pub fn offset(&self, delta: f64, options: OffsetOptions) -> Result<Offset2> {
+        let tol = options.checked_tolerance()?;
+        check_delta(delta)?;
+        let region = if delta == 0.0 || self.components().is_empty() {
+            self.clone()
+        } else if let Some((center, r)) = full_circle(self) {
+            if r + delta <= 0.0 {
+                Self::default()
+            } else {
+                let mut result = Self::circle(center, r + delta)?;
+                result.approximation = self.approximation();
+                result
+            }
+        } else {
+            let bounds = self.bounds();
+            if delta < 0.0 && -2.0 * delta >= (bounds.max - bounds.min).min_element() {
+                return Ok(Offset2 {
+                    region: Self::default(),
+                    approximation: Approximation::default(),
+                });
+            }
+            let origin = kernel::origin(bounds);
+            let epsilon = kernel::epsilon(tol, bounds)?;
+            let analytic = kernel::analytic(|| self.analytic_offset(delta, tol, origin, epsilon));
+            match analytic {
+                Ok(region) if !region.components().is_empty() => region,
+                // Clipper supplies an independent check for suspect empty
+                // results in topology-changing cuts.
+                _ => {
+                    let fallback = self.integer_offset(delta, tol, origin)?;
+                    if delta > 0.0 && fallback.components().is_empty() {
+                        return Err(Plane2dError::Kernel("dilation removed all filled area"));
+                    }
+                    fallback
+                }
+            }
+        };
+        Ok(Offset2 {
+            approximation: region.approximation(),
+            region,
+        })
+    }
+
+    /// Erodes the region by cutter radius, stock allowance, source uncertainty,
+    /// and one construction tolerance, as in camlib's cutter-region operation.
+    pub fn cutter_region(
+        &self,
+        radius: f64,
+        allowance: f64,
+        options: OffsetOptions,
+    ) -> Result<Offset2> {
+        check_tolerance(radius)?;
+        check_tolerance(allowance)?;
+        self.offset(
+            -(radius
+                + allowance
+                + self.approximation().total_error_mm()
+                + options.checked_tolerance()?),
+            options,
+        )
+    }
+
+    fn analytic_offset(&self, delta: f64, tol: f64, origin: Point2, epsilon: f64) -> Result<Self> {
+        let mut approximation = self.approximation();
+        let simplified = if delta < 0.0 {
+            envelope::erosion_envelope(&kernel::definition(self), tol).and_then(
+                |(definition, error)| {
+                    kernel::match_components(definition, tol, Approximation::default())
+                        .ok()
+                        .map(|r| (r, error))
+                },
+            )
+        } else {
+            None
+        };
+        let input = if let Some((region, error)) = &simplified {
+            approximation.normalization_error_mm += *error;
+            region
+        } else {
+            self
+        };
+        let polys = input
+            .contours()
+            .map(|c| kernel::pline(c, origin, epsilon))
+            .collect::<Result<Vec<_>>>()?;
+        let shape = Shape::from_plines(polys);
+        let output = shape.parallel_offset(
+            -delta,
+            &ShapeOffsetOptions {
+                pos_equal_eps: epsilon,
+                offset_dist_eps: 4.0 * epsilon,
+                slice_join_eps: 4.0 * epsilon,
+            },
+        );
+        let components = kernel::group_loops(
+            output.ccw_plines.into_iter().map(|p| p.polyline).collect(),
+            output.cw_plines.into_iter().map(|p| p.polyline).collect(),
+            origin,
+        )?;
+        let mut result = kernel::finish(components, tol, approximation)?;
+        self.check_offset(&mut result, delta, tol)?;
+        Ok(result)
+    }
+
+    fn integer_offset(&self, delta: f64, tol: f64, origin: Point2) -> Result<Self> {
+        let grid = (tol / 128.0).max(1e-8);
+        let chord = if self.has_arcs() { tol / 8.0 } else { 0.0 };
+        let round_join = tol / 4.0;
+        let mut offset = ClipperOffset::new(2.0, round_join / grid, false, false);
+        offset.add_paths(
+            &kernel::integer_paths(self, origin, grid, chord)?,
+            JoinType::Round,
+            EndType::Polygon,
+        );
+        let mut paths = Vec::new();
+        offset.execute(delta / grid, &mut paths);
+        if offset.error_code() != 0 {
+            return Err(Plane2dError::Kernel("integer offset failed"));
+        }
+        let mut approximation = self.approximation();
+        approximation.chord_error_mm += chord + round_join;
+        approximation.quantization_grid_mm += grid;
+        let mut result = kernel::integer_result(paths, origin, grid, tol, approximation)?;
+        self.check_offset(&mut result, delta, tol)?;
+        Ok(result)
+    }
+
+    fn check_offset(&self, result: &mut Self, delta: f64, tol: f64) -> Result<()> {
+        // Compare analytic signed distance to source, so a kink or loop
+        // mis-joined at a near tangent cannot bypass topology checks.
+        let error = result.approximation().total_error_mm() - self.approximation().total_error_mm();
+        let limit = tol + error.max(0.0);
+        let mut largest: f64 = 0.0;
+        for c in result.contours() {
+            for &seg in c.segments() {
+                for t in [0.0, 0.5] {
+                    let deviation = (self.signed_clearance(seg.point_at(t)) + delta).abs();
+                    if !deviation.is_finite() || deviation > limit {
+                        return Err(Plane2dError::Kernel(
+                            "offset boundary failed the source distance guard",
+                        ));
+                    }
+                    largest = largest.max(deviation);
+                }
+            }
+        }
+        let bounds = self.bounds().union(&result.bounds());
+        let roundoff = 128.0
+            * f64::EPSILON
+            * bounds
+                .min
+                .abs()
+                .max(bounds.max.abs())
+                .max_element()
+                .max(delta.abs());
+        if largest > error.max(0.0) + roundoff {
+            result.approximation.normalization_error_mm += largest - error.max(0.0);
+            if !result.approximation.valid() {
+                return Err(Plane2dError::Resolution(
+                    "offset deviation is not representable",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Contour2 {
+    /// Offsets an open curve by a nonnegative distance on the specified side.
+    ///
+    /// The result can contain several open chains. Uses the default analytic
+    /// construction tolerance; unusable or ambiguous slices return a typed error.
+    pub fn offset_open(&self, delta: f64, side: OffsetSide) -> Result<Vec<Self>> {
+        self.offset_open_with_options(delta, side, OffsetOptions::default())
+    }
+
+    /// Open offset with caller-selected construction tolerance.
+    pub fn offset_open_with_options(
+        &self,
+        delta: f64,
+        side: OffsetSide,
+        options: OffsetOptions,
+    ) -> Result<Vec<Self>> {
+        let tol = options.checked_tolerance()?;
+        check_tolerance(delta)?;
+        check_delta(delta)?;
+        if self.is_closed() {
+            return Err(Plane2dError::Topology(
+                "open offset requires an open contour",
+            ));
+        }
+        if delta == 0.0 {
+            return Ok(vec![self.clone()]);
+        }
+        let bounds = self.bounds();
+        let epsilon = kernel::epsilon(tol, bounds)?;
+        let origin = kernel::origin(bounds);
+        let pline = kernel::pline(self, origin, epsilon)?;
+        let delta = if side == OffsetSide::Left {
+            delta
+        } else {
+            -delta
+        };
+        kernel::analytic(|| {
+            let outputs = pline.parallel_offset_opt(
+                delta,
+                &PlineOffsetOptions {
+                    handle_self_intersects: true,
+                    pos_equal_eps: epsilon,
+                    offset_dist_eps: 4.0 * epsilon,
+                    ..Default::default()
+                },
+            );
+            let mut result = Vec::new();
+            for p in outputs {
+                if p.is_closed() {
+                    return Err(Plane2dError::Kernel("open offset returned a closed slice"));
+                }
+                let mut vertices = Vec::new();
+                for v in p.iter_vertexes() {
+                    let vertex = [v.x + origin.x, v.y + origin.y, v.bulge];
+                    // Duplicate zero-length generated lines are identities.
+                    if vertices.last().is_some_and(|prev: &[f64; 3]| {
+                        prev[0] == vertex[0] && prev[1] == vertex[1] && prev[2] == 0.0
+                    }) {
+                        vertices.pop();
+                    }
+                    vertices.push(vertex);
+                }
+                let mut contour = Self::from_bulges(&vertices, false, tol)?;
+                for seg in contour.segments() {
+                    for t in [0.0, 0.5, 1.0] {
+                        let p = seg.point_at(t);
+                        if (norm(self.closest_point(p) - p) - delta.abs()).abs() > tol {
+                            return Err(Plane2dError::Kernel(
+                                "open offset failed the source distance guard",
+                            ));
+                        }
+                    }
+                }
+                let mut approximation = self.approximation();
+                approximation.normalization_error_mm +=
+                    contour.approximation().normalization_error_mm;
+                contour.approximation = approximation;
+                result.push(contour);
+            }
+            result.sort_by(super::contour::contour_order);
+            Ok(result)
+        })
+    }
+}
+
+fn full_circle(region: &Region2) -> Option<(Point2, f64)> {
+    let [component] = region.components() else {
+        return None;
+    };
+    let [
+        Seg2::Arc {
+            from, to, center, ..
+        },
+    ] = component.outer.segments()
+    else {
+        return None;
+    };
+    (component.holes.is_empty() && from == to).then(|| (*center, norm(from - center)))
+}
+
+fn check_delta(delta: f64) -> Result<()> {
+    if delta.is_finite() && delta.abs() <= 1e6 {
+        Ok(())
+    } else {
+        Err(GeomError::OutOfRange {
+            what: "planar offset",
+            value: delta,
+            min: -1e6,
+            max: 1e6,
+        }
+        .into())
+    }
+}

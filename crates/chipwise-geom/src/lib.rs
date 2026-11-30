@@ -29,3 +29,9 @@ pub use mesh::sample::{
     SurfaceSample, record_tessellation, sample_surface, tessellation_deviation,
 };
 pub use region::{MeshSubset, Silhouette};
+
+pub mod plane2d;
+pub use plane2d::{
+    Approximation, Boolean2, BooleanOp, Component2, Containment, Contour2, Flattened2, Offset2,
+    OffsetOptions, OffsetSide, Plane2dError, Region2, Seg2,
+};
