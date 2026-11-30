@@ -46,7 +46,7 @@ Swarf (flank) milling is the one first-target strategy that does not fit stages 
 | D7 | 2D algorithms that are already axis-agnostic are ported from camlib (MIT) onto the new types where that is faster than rewriting, with attribution. OpenCAMLib (LGPL) is a source of ideas only. | camlib's planar offset, pocket, hole-cycle and entry code is tested against Chipwise's samples. The new library should not regress them. |
 | D8 | No specific machine. The library targets a configurable machine profile (which linear and rotary axes exist, where each rotary sits in the chain, limits and rates) and assumes a modern controller with tool-centre-point control (TCP). 5-axis strategies are first-class and are verified in the simulator on generic profiles. Decided by Gardner on 2026-11-30. | Modern machines only. With TCP the controller does the pivot arithmetic, so the program is tool tip plus rotary angles in the workpiece frame and is independent of the machine's offsets. |
 | D9 | Every strategy ships with oracle tests: analytic coupons, simulator metrics with thresholds, and mutation tests that must fail. A package is not done until its oracle tests pass. | This is what turns "looks right" into a verifiable problem, per Gardner's direction. |
-| D10 | camlib stays in place and is retired one operation at a time, each behind a differential test against the new implementation. | No flag day, no loss of the persona-trial results. |
+| D10 | On 2026-11-30, camlib was removed from the app and workspace. The canonical strategy registry is the sole planner. Live differential testing against camlib ended with the removal. | Gardner accepted an empty program until the first strategies land. |
 
 **Size.** 39 work packages and 4 one-week spikes in six waves (section 8), roughly 70 to 130 engineer-weeks of nominal effort depending on how the large packages land. Waves are parallel inside, so the calendar length is set by the longest chain: contracts, contact engine, 3D finishing, tilted multi-axis finishing. The first useful milestone (generalized 2D profiling and adaptive clearing on the new engine, at any fixed orientation and on a rotary) is waves 0 and 1, the generality gate, and the first two strategy packages.
 
@@ -77,6 +77,8 @@ Swarf (flank) milling is the one first-target strategy that does not fit stages 
 - **Repo rules.** Workspace members match `crates/chipwise-*`. LinuxCNC runtime files are never edited.
 
 ### 2.4 What exists today
+
+This is the original inventory. D10 supersedes the legacy engine's app and differential-oracle roles below.
 
 | Piece | State | Role in this plan |
 |---|---|---|
@@ -622,14 +624,34 @@ Default total 0.010 mm for finishing, split as: tessellation 0.003, contact samp
 
 - `PlanError` variants carry the operation, the stage, a location in the part frame and a message a machinist can act on: unreachable orientation, travel exceeded, collision unresolved, no admissible entry, tool too short, region empty, tolerance not achievable.
 - Long loops poll a cancellation token and report progress as a fraction with a stage name.
-- A strategy's result is a pure function of (inputs, incoming stock fingerprint, library version). The fingerprint is the cache key that `chipwise-cam`'s planner cache already expects.
+- A strategy's result is a pure function of (inputs, incoming stock fingerprint, library version). A future strategy cache can key on that fingerprint.
 
 ### 5.14 Migration from camlib
 
-1. `chipwise-cam` gains an engine switch per operation kind (WP-50). Default stays camlib.
-2. For each kind, a differential test plans the three samples with both engines and compares final stock in the simulator: same leftover and gouge classification within two dexel spacings, cycle time within a stated band, no new problems.
-3. When the differential test passes and the persona checks are unchanged, the default flips for that kind.
-4. When no kind defaults to camlib, the vendored tree and its patches are removed (WP-51).
+Camlib was removed from the workspace and the workbench on 2026-11-30,
+before any production strategy was registered. D10 supersedes the staged
+WP-50 and WP-51 migration, including per-kind default flips and the camlib
+differential oracle. The sole planning path is `NextRegistry`, with canonical
+toolpaths in operation order. The app keeps job authoring and shows an empty
+program until WP-21 and WP-25 land. Strategies use the analytic, simulation,
+and posted-readback gates in section 7.
+
+The MIT port source for WP-21 and WP-22 is upstream camlib at
+`d05c0df8d74d6b766e1460da4c70010005e676f8`, pinned in
+[`cam/upstream-sources.json`](../../upstream-sources.json), with the listed
+patches. Fetch it with `nix develop -c python cam/scripts/fetch_camlib.py --port-source`.
+It is port source only for the workspace and also builds in the standalone
+S2 spike. Upstream paths for the port and adjacent prismatic strategies:
+
+| Geometry or pattern | Upstream source |
+|---|---|
+| Planar loops and offsets (WP-21, WP-22) | `src/planar.rs`, `src/planar/`, `src/pocket/offset.rs` |
+| Contours and tabs (WP-21) | `src/contour.rs`, `src/contour/tabs.rs` |
+| Pockets and routing (WP-22) | `src/pocket.rs`, `src/pocket/routing.rs` |
+| Adaptive front and engagement (WP-22, S2) | `src/adaptive.rs`, `src/adaptive_front.rs`, `src/adaptive_front/`, `src/engagement.rs` |
+| Entry and contour entry (WP-21, WP-22) | `src/entry.rs`, `src/contour/entry.rs`, `src/pocket/air_entry.rs` |
+| Holes and cycles (WP-23) | `src/holes.rs`, `src/holes/` |
+| Facing (WP-20) | `src/facing.rs` |
 
 ---
 
@@ -694,7 +716,7 @@ A toolpath is correct when the machine motion it produces, cutting the real stoc
 | **L2 Analytic oracles** | Quantities with closed forms: helix length, lobe radius, cone waterline radii, sphere cusp height, removed volume of simple pockets. | `chipwise-camcheck` coupons. |
 | **L3 Simulator on the part-frame toolpath** | Sweep the canonical toolpath directly. Fast, no post. Leftover, gouge, collision, engagement. | Strategy crate tests. |
 | **L4 Simulator on posted G-code** | Post, decode with the independent interpreter (TCP semantics: tip linear in the workpiece frame, rotaries linear), sweep. Same metrics, plus travel, rotary rates, winding and limit checks. | Integration tests. This is the authority. |
-| **L5 Cross-checks** | L3 and L4 agree (post and lowering fidelity). New engine and camlib agree on 3-axis operations. Height-field and tri-dexel agree where both are valid. | Integration tests. |
+| **L5 Cross-checks** | L3 and L4 agree (post and lowering fidelity). Use analytic coupons and posted readback. D10 supersedes the legacy differential checks. | Integration tests. |
 | **L6 Mutation tests** | Deliberately broken toolpaths must be rejected: cutter radius ignored, sign of A flipped, pivot shifted, one turn dropped, allowance negated, holder shortened, feed missing. | `chipwise-camcheck`. |
 | **L7 Metamorphic tests** | Rigidly move part and setup together and the result is unchanged. An indexed operation equals the 3-axis operation on the rotated part. Halving the tolerance does not increase the error. A 5-axis machine with a `Fixed` policy equals the 3-axis result. Thread count does not change bytes. | `chipwise-camcheck`. |
 | **L8 Controller and machine** | A real controller's interpreter accepts the file. Air cut and a measured coupon on whatever machine is available. | Manual, outside CI, not a gate for any milestone. |
@@ -734,7 +756,7 @@ Small parts with known answers, generated in code (no CAD files needed), each wi
 | Developable walls (cylinder, cone, plane) and a twisted ruled wall | swarf |
 | Deep cavity with a tall boss beside it | collision avoidance by tilt |
 | Cube and a cylinder-plane intersection | deburr |
-| The three existing samples: bracket, manifold, mold | differential tests against camlib, regression |
+| The three existing samples: bracket, manifold, mold | Strategy and posted-program regression |
 
 ### 7.4A Real parts
 
@@ -744,7 +766,7 @@ Today's corpus is three parts (bracket, manifold, mold), all prismatic or 3-axis
 
 | Part | Added with | Exercises |
 |---|---|---|
-| Bracket, manifold, mold (exist) | now | profiling, adaptive 3D, pockets, holes, 3D finishing, camlib differential |
+| Bracket, manifold, mold (exist) | now | profiling, adaptive 3D, pockets, holes, 3D finishing |
 | Housing with features on five faces and angled ports | first strategies, indexed | profiling and adaptive at many fixed orientations, shared stock, repositioning on 4 and 5-axis profiles |
 | Shaft with flats, keyway, cross-holes and a wrapped slot | indexed, wrapped | rotary setups, wrapped contour and pocket, winding |
 | Camshaft section with two lobes and journals | rotary roughing and finishing | radial-level adaptive, rotary finishing, shoulders |
@@ -807,7 +829,7 @@ Each package is one Codex session's worth of work or a short chain of them, with
 |---|---|---|---|---|---|
 | WP-00 | Workspace scaffold, conventions doc, empty crates with the dependency rules enforced, tolerance type | new crate directories | none | S | Crates build. A test fails if a strategy crate depends on another strategy crate. |
 | WP-01 | `chipwise-geom` | `crates/chipwise-geom` | WP-00 | L | Property tests for transforms, offsets, booleans, mesh queries against analytic shapes. BVH query timing on the mold mesh. |
-| WP-02 | `chipwise-toolpath` | `crates/chipwise-toolpath` | WP-00 | M | Round-trip serialization. Validator rejects each malformed fixture. Conversion from camlib events (for the differential tests). |
+| WP-02 | `chipwise-toolpath` | `crates/chipwise-toolpath` | WP-00 | M | Round-trip serialization. Validator rejects each malformed fixture. The legacy event importer was retired with D10. |
 | WP-03 | `chipwise-cutter` | `crates/chipwise-cutter` | WP-00 | M | Profile queries against closed forms for every named shape. Mapping from chipwise-tools definitions. |
 | WP-04 | Kinematics extension: configurable machine profile (any chain with up to two rotaries), admissible sets and projection, solution and winding selection, singularity flags, orientation-deviation subdivision, rotary rate caps, reposition expansion, the test profiles of section 7.5 | `crates/chipwise-kinematics` (shared with the simulator thread: coordinate first) | simulator S1 on main, WP-02 | L | FK and IK round-trip on random poses for each profile. Orientation deviation bound holds on dense resampling. A forced 400 degree span winds on a continuous axis, and a limited axis rewinds with a retract. The same toolpath lowers on all three 5-axis families. |
 | WP-05 | `chipwise-camcheck` harness: coupon generators, metric extraction, threshold helpers, mutation runner | `crates/chipwise-camcheck` | simulator S1 on main, WP-02 | M | Hand-written toolpaths for three coupons pass. Their mutations fail with the right location. |
@@ -816,14 +838,14 @@ Each package is one Codex session's worth of work or a short chain of them, with
 
 | ID | Package | Owns | Depends on | Size | Acceptance |
 |---|---|---|---|---|---|
-| WP-10 | Contact: axial and directional locate for flat, ball, bull, cone, tapered ball, generic profile. Batch API. Adaptive sampling. | `crates/chipwise-contact/src/locate*` | WP-01, WP-03 | L | Closed-form cases for every cutter against vertex, edge and facet. Random orientations agree with a brute-force reference. Agreement with camlib's ball drop-cutter on the mold at Z-up. |
+| WP-10 | Contact: axial and directional locate for flat, ball, bull, cone, tapered ball, generic profile. Batch API. Adaptive sampling. | `crates/chipwise-contact/src/locate*` | WP-01, WP-03 | L | Closed-form cases for every cutter against vertex, edge and facet. Random orientations agree with a brute-force reference. Agreement with frozen Z-up drop-cutter reference data on the mold. |
 | WP-11 | Contact: push-cutter and level loops | `crates/chipwise-contact/src/level*` | WP-10 | M | Cone and sphere loops match analytic radii. Loops are closed and nested correctly on the mold. |
 | WP-12 | Contact: gouge, clearance and swept clearance queries, accessibility sampling | `crates/chipwise-contact/src/clearance*` | WP-01, WP-03 | M | Known near-miss and known-hit fixtures. Swept bound is conservative against dense sampling. |
 | WP-13 | `chipwise-stockview` over the tri-dexel stock, plus the trivial implementation | `crates/chipwise-stockview` | simulator S1 on main, WP-01 | M | Sections and height fields of a partly machined coupon match analytic shapes within spacing. `commit` then `rest_regions` finds what a known toolpath left. |
 | WP-14 | Framework: charts, pattern and policy traits, the standard pipeline, T1 axis policies, admissible projection, axis smoothing | `crates/chipwise-camcore/src/{chart,pattern,axis,pipeline}*` | WP-02, WP-10, WP-12 | L | A toy strategy (lines on a plane, ball cutter) passes standard gates at three orientations. Policy precedence tests. Smoothing respects rate limits and never increases gouge. |
 | WP-15 | Framework: linker, leads, entries, ordering, clearance geometry | `crates/chipwise-camcore/src/link*` | WP-12, WP-13, WP-14 | L | Every emitted link passes the clearance query. Stay-down is chosen only through cleared stock. Lead fallbacks are exercised. |
-| WP-16 | TCP post and readback: rotary words, TCP on and off, angle and vector output, cycles with stationary rotaries, arcs | `crates/chipwise-post`, coordination with `chipwise-gcode` | WP-04 | M | Readback comparison passes on the coupons and fails on the mutations. The posted tip path equals the canonical toolpath to rounding. Existing XYZ output is byte-identical. |
-| WP-17 | Feeds bridge: per-kind feeds from chipwise-feeds, rotary caps, hooks for engagement | `crates/chipwise-camcore/src/feeds*` | WP-13 | S | Feeds on the samples match today's values for the same engagement inputs. |
+| WP-16 | TCP post and readback: rotary words, TCP on and off, angle and vector output, cycles with stationary rotaries, arcs | `crates/chipwise-post`, coordination with `chipwise-gcode` | WP-04 | M | Readback comparison passes on the coupons and fails on the mutations. The posted tip path equals the canonical toolpath to rounding. Canonical facing on the XYZ profile matches a TCP output snapshot. |
+| WP-17 | Feeds bridge: per-kind feeds from chipwise-feeds, rotary caps, hooks for engagement | `crates/chipwise-camcore/src/feeds*` | WP-13 | S | Feeds agree with app cutting-data resolution for the same operation, tool, material, and engagement inputs. |
 
 ### Spikes (parallel with wave 1, one week each, each ends with a written recommendation)
 
@@ -900,13 +922,13 @@ Acceptance for each is its row in section 6 plus the standard gates, on its coup
 | WP-42 | Swarf | `.../swarf*` | S4, WP-12, WP-14, WP-15 | L |
 | WP-43 | Multi-axis deburr | `.../deburr*` | WP-12, WP-41 | M |
 
-### Wave 5: integration and retirement
+### Wave 5: integration
 
 | ID | Package | Owns | Depends on | Size |
 |---|---|---|---|---|
-| WP-50 | `chipwise-cam` adapter: engine switch per operation kind, job schema additions (orientations, rotary setup, axis policy), server and API exposure | `crates/chipwise-cam`, `crates/chipwise-cam-server` | wave 2 | L |
-| WP-51 | Differential tests against camlib per kind, default flips, removal of the vendored tree | `crates/chipwise-cam/tests`, `cam/` | WP-50 | M |
-| WP-52 | Workbench: orientations, wrapped and rotary operations, axis policy controls | `cam/web-next` | WP-50, wave 3 | L |
+| WP-50 | Superseded by D10 for engine switch and strategy integration. Future strategy packages add registration and their job schema needs. | `crates/chipwise-cam`, `crates/chipwise-cam-server` | — | — |
+| WP-51 | Superseded by the 2026-11-30 engine removal. | `crates/chipwise-cam/tests`, `cam/` | — | — |
+| WP-52 | Workbench: orientations, wrapped and rotary operations, axis policy controls | `cam/web-next` | wave 3 | L |
 | WP-53 | Persona acceptance on rotary samples, per the study's section 9 | `cam/samples`, `cam/acceptance` | WP-52 | M |
 | WP-54 | Performance pass and gates | all | waves 2 to 4 | M |
 
@@ -920,7 +942,6 @@ WP-00 ─┬─ WP-01 ─┬─ WP-10 ─ WP-11 ──────────�
        │         └─ WP-05        ├─ WP-14 ─ WP-15 ─┬─ wave 2 ─┬─ wave 3 ─┐
 simulator S1 ────┴─ WP-13 ───────┘                 │          └─ wave 4 ─┼─ wave 5
                                   S1 S2 S3 S4 ─────┘                     │
-                                                       WP-50 (after wave 2)
 ```
 
 ### Milestones
@@ -928,10 +949,10 @@ simulator S1 ────┴─ WP-13 ───────┘                 �
 | Milestone | Contents | What Gardner can do at that point |
 |---|---|---|
 | M1 Foundations | Waves 0 and 1, spikes | Nothing new in the app. The oracle harness runs and catches mutations. |
-| M2 First strategies | WP-21, WP-25 with the adaptive kernel, WP-50 for those kinds | Profile and adaptively rough the samples on the new engine, verified in the simulator, at any fixed orientation. |
+| M2 First strategies | WP-21, WP-25 with the adaptive kernel and strategy registration | Profile and adaptively rough the samples on the new engine, verified in the simulator, at any fixed orientation. |
 | M2b Prismatic parity | WP-20, WP-22 pocket, WP-23, WP-24 | Plan the bracket's remaining 2.5D operations on the new engine, with identical verified results. |
 | M3 Indexed | WP-30, WP-16, part of WP-52 | Plan the four-flat block on a 4-axis profile and a 3+2 part on a 5-axis profile: any fixed-axis operation at any orientation in one setup, verified from the posted program. |
-| M4 3D parity | WP-25 to WP-28, WP-51 | All three samples on the new engine. camlib removed. |
+| M4 3D parity | WP-25 to WP-28 | All three samples run end to end. |
 | M5 Continuous rotary | WP-31, WP-32, WP-53 | Wrapped engraving and pockets, rotary roughing and finishing of a lobe, on any profile with a rotary. |
 | M6 Five axis | Wave 4 | Swarf, tilted finishing and deburr verified in the simulator on all three machine families. |
 
@@ -945,10 +966,10 @@ Section 7 says how a toolpath is proven correct. This section says how work reac
 
 ### 8A.1 Principles
 
-1. **Main is always usable.** Every landing keeps `scripts/check.sh` green and leaves today's camlib-backed workflow working exactly as before.
+1. **Main is always usable.** Every landing keeps `scripts/check.sh` green. Job authoring stays available while the registry has no strategies.
 2. **Land small and often.** A package lands in increments of a few days, not as one branch at the end. No branch lives longer than about a week.
 3. **Everything new is visible on the day it lands.** A landing is not done until it can be opened in the workbench on the try-out server.
-4. **New engine behind a switch, old engine as default until proven.** Nothing replaces a camlib operation until its differential test and Gardner's look both pass.
+4. **One strategy registry.** Strategies use the acceptance gates below before a milestone is complete.
 5. **Numbers are tracked, not remembered.** Gate metrics are written to files in the repo so a regression shows up as a diff.
 
 ### 8A.2 Four levels of acceptance
@@ -960,17 +981,17 @@ Section 7 says how a toolpath is proven correct. This section says how work reac
 | **A3 Product acceptance** | Can someone who did not write it use it in the workbench to get a correct program? | Fresh persona agents on the samples and shop challenges, checked by `cam/acceptance/check_ngc.py` and the simulator | Every milestone |
 | **A4 Gardner's look, then the machine** | Does it look right and behave sensibly? Does it cut? | Gardner in the workbench. A real machine cut is optional and not a gate. | Every strategy for the look. Every milestone for the machine. |
 
-A1 and A2 gate main. A3 and A4 gate flipping a default from camlib to the new engine, and gate a milestone being called done. A failed A3 or A4 never blocks main. It opens a fix package.
+A1 and A2 gate main. A3 and A4 gate milestone completion. A failed A3 or A4 opens a fix package.
 
 ### 8A.3 Landing on main continuously
 
-- **Trunk-based with a switch.** `chipwise-cam` gets an engine choice per operation: `camlib` (default) or `next`. The choice is stored in the job, shown in the operation inspector, and can be set for a whole job. This plumbing (WP-06) lands in wave 0, before any strategy, with `next` initially offering nothing.
-- **Increments.** Each strategy package lands in this order, each step on main by itself: (1) pattern on the plane chart passing L3 gates, (2) posted and passing L4 gates, selectable in the workbench, (3) tilted fixed axis and rotary coupons, (4) differential test against camlib where one exists, (5) default flip, as its own one-line change after A3 and A4.
+- **Trunk-based with a single planner.** WP-06 originally introduced the registry and an engine switch. D10 superseded the switch and retained the registry and preview routes.
+- **Increments.** Land the plane-chart pattern with L3 gates, then post it with L4 gates and register it for real jobs. Follow with tilted fixed-axis and rotary coupons.
 - **Review and merge.** Unchanged from the standing rule: Codex pushes a branch, the dispatching thread reviews the diff against the brief, reruns the package tests and the full suite on the frozen candidate, then rebases onto `origin/main` and pushes. Never force-push.
 - **Fast and full tiers.** `chipwise-camcheck` has a fast tier (coarse spacing, coupons only, target under five minutes) that workers run constantly and that is part of `scripts/check.sh`, and a full tier (fine spacing, all samples, all machines) that the reviewer runs once per candidate.
 - **Metrics baseline.** The full tier writes `cam/acceptance/metrics/<strategy>/<case>.json` (the section 7.3 metrics, plan time, point count). The files are committed. The reviewer's diff shows every number that moved, and a change beyond a stated band without an explanation in the commit message is a failed review.
 - **Interface changes.** A change to a frozen section 5 type lands alone, with every dependent crate updated in the same commit, so main never holds a half-migrated interface.
-- **Conflicts with other threads.** The workbench and server are also edited by the UI and simulator threads. WP-06 keeps the new engine's UI in its own files and adds to shared files only at marked extension points.
+- **Conflicts with other threads.** Coordinate shared workbench and server paths with the UI and simulator threads.
 
 ### 8A.4 Seeing and trying it in the workbench
 
@@ -981,12 +1002,11 @@ Two surfaces, both served by the existing local server and reachable from the tr
 - the part, stock and fixtures, with the toolpath drawn (cutting, linking and rapid moves distinguishable, tool axis shown as short ticks on multi-axis spans),
 - the simulator playback from the thread building the simulator, in machine view and part view,
 - the gate table: each metric, its threshold, pass or fail, and the change since the last landing,
-- the mutations for that case and proof that each one failed,
-- for cases with a camlib counterpart, a side-by-side or overlay of the two toolpaths and the two final stocks.
+- the mutations for that case and proof that each one failed.
 
 The Lab is how the generality gate's toy slices, the spikes and half-finished strategies become visible before they are real operations. It needs no job setup: open the page, pick a case, watch it.
 
-**2. Real jobs.** In an ordinary job, an operation whose kind has a `next` implementation shows an engine selector. Choosing `next` plans that operation with the new library, and everything downstream (Simulate, Verify, Post, setup sheet) works unchanged because both engines produce the same posted program format. A compare action plans the operation with both engines and shows cycle time, leftover, gouge and collision numbers next to each other. New capabilities with no camlib counterpart (orientations, wrapped and rotary operations, axis policies) appear as ordinary operations as their packages land.
+**2. Real jobs.** Each authored operation uses the registered strategy for its kind. The setup's ordered canonical toolpaths feed display, replay and posting. Unsupported kinds report that no strategy is available yet. New orientations, wrapped and rotary operations, and axis policies appear in ordinary jobs as their packages land.
 
 **Keeping the try-out server current.** Part of every landing's definition of done: the dispatching thread rebuilds and restarts the try-out server from main on the Mac, confirms the new case loads, and posts a short note to Gardner with what landed, the Lab link for it, two or three screenshots, and what to click to try it in a real job. If the Mac is unreachable, the note says so and carries the screenshots from a cloud build.
 
@@ -994,7 +1014,7 @@ The Lab is how the generality gate's toy slices, the spikes and half-finished st
 
 The project's existing success criterion carries over: fresh persona agents, given only the workbench, get through the sample parts and a random shop challenge with only minor struggles.
 
-- **Per milestone.** M2: profile and adaptively rough the three samples with `next` selected, each with one random challenge, and the downloaded program passes `check_ngc.py` and the simulator with no new problems compared with camlib. M3 and M5: the rotary samples from the 4th-axis study (four-flat block, helical mark, lobe), which requires extending `check_ngc.py` for rotary words, TCP and winding, or replacing its geometry checks with the simulator CLI. M4: all three samples end to end on `next` only. M6: the swarf, tilted finishing and deburr coupons as jobs on the 5-axis test profiles.
+- **Per milestone.** M2: profile and adaptively rough the three samples, each with one random challenge, and pass `check_ngc.py` and simulator gates on the downloaded program. M3 and M5: the rotary samples from the 4th-axis study (four-flat block, helical mark, lobe), which requires extending `check_ngc.py` for rotary words, TCP and winding, or replacing its geometry checks with the simulator CLI. M4: all three samples end to end. M6: the swarf, tilted finishing and deburr coupons as jobs on the 5-axis test profiles.
 - **Trial rules.** Unchanged from earlier rounds: fresh agents, the real server, the real downloaded file, logs and a short report per trial kept in the project files, struggles classified as minor or blocking, and blocking ones turned into fix packages before the milestone closes.
 - **Visual regression.** Playwright captures the Lab view of each case at start, middle and end of playback. Images are compared against the last accepted set with a tolerance, so a toolpath that still passes its numbers but looks different is flagged for a human look.
 - **Machine acceptance.** Not a gate, since the plan no longer targets a particular machine. When a TCP machine is available, the natural first cuts are the four-flat block, the helical mark and the lobe, and results would be recorded next to the metrics baseline as a dated note.
@@ -1012,10 +1032,10 @@ The project's existing success criterion carries over: fresh persona agents, giv
 
 | ID | Package | Owns | Depends on | Size |
 |---|---|---|---|---|
-| WP-06 | Engine switch and preview plumbing: per-operation engine choice in the job model, server endpoints that plan with `next` and return toolpath, gates and comparison, marked extension points in the workbench. Lands with `next` empty. | `crates/chipwise-cam` (switch only), `crates/chipwise-cam-server/src/next*`, `cam/web-next/next/` | WP-02, simulator on main | M |
-| WP-07 | The Lab: case list, toolpath and tool-axis drawing, embedded playback, gate table, mutation proof, camlib comparison, Playwright capture and image comparison | `cam/web-next/lab/`, `cam/web-next/tests/lab*` | WP-05, WP-06 | M |
+| WP-06 | Registry and preview plumbing. D10 superseded the original engine switch and comparison. `NextRegistry` plans ordinary operations and supplies the capabilities and one-operation preview routes. | `crates/chipwise-cam`, `crates/chipwise-cam-server/src/next*` | WP-02, simulator on main | M |
+| WP-07 | The Lab: case list, toolpath and tool-axis drawing, embedded playback, gate table, mutation proof, Playwright capture and image comparison | `cam/web-next/lab/`, `cam/web-next/tests/lab*` | WP-05, WP-06 | M |
 | WP-08 | Metrics baseline and acceptance runner: fast and full tiers, baseline files and diff report, fast tier wired into `scripts/check.sh`, script that rebuilds and restarts the try-out server and collects screenshots | `cam/acceptance/metrics/`, `scripts/` | WP-05 | S |
-| WP-50 (changed) | No longer one late package. The adapter for each operation kind lands with that strategy's increment 2. What remains here is job schema for orientations, rotary setups and axis policies. | as before | wave 2 onward | M |
+| WP-50 (changed) | Superseded by D10. The relevant strategy packages own new orientation, rotary setup, and axis-policy schema. | as before | wave 2 onward | — |
 | WP-53 (changed) | Persona acceptance runs at every milestone, not only for rotary. Includes the `check_ngc.py` extension or its replacement by the simulator CLI. | as before | each milestone | M per milestone |
 
 WP-06 to WP-08 join wave 0 and wave 1 so that the generality gate's six slices are the first things shown in the Lab.
