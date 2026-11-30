@@ -58,7 +58,7 @@ The optional `comparison` block in the scene contains `toolpath.positions` as fl
 
 ## Visual regression
 
-From `cam/web-next`, run `nix develop ../.. -c npm run lab` to check the fixture. Set `CHIPWISE_LAB_DATA` to an exported directory or `CHIPWISE_WEB_URL` to a running workbench URL. Use `CHROMIUM_PATH` for an installed Chromium or Chrome. The captures use a fixed viewport, device scale of 1, fit-to-part camera and exact start, half-time and end playheads. Linux uses SwiftShader. The panels capture includes the gate and mutation evidence.
+From `cam/web-next`, run `nix develop ../.. -c npm run lab` to check the fixture. Set `CHIPWISE_LAB_DATA` to an exported directory or `CHIPWISE_WEB_URL` to a running workbench URL. Use `CHROMIUM_PATH` for an installed Chromium or Chrome and `CHROMIUM_SINGLE_PROCESS=1` on runners that restrict Chromium helper processes. The captures use a fixed viewport, device scale of 1, fit-to-part camera and exact start, half-time and end playheads. Linux uses SwiftShader. The panels capture includes the gate and mutation evidence.
 
 The script compares against `tests/lab-baseline/<case-id>/{start,middle,end,panels}.png`. It counts pixels with any channel error above 14 and allows up to 0.2% differing pixels at the same dimensions. Captures, mismatch images and `summary.json` go to `CHIPWISE_LAB_RESULTS` or a reported temporary directory. Inspect the images and run `nix develop ../.. -c npm run lab -- --update` to accept intentional changes.
 
@@ -73,7 +73,7 @@ nix develop -c node cam/web-next/tests/lab-fixture.mjs
 rmdir "$lab_fixture_metrics"
 ```
 
-The Node step adds the synthetic comparison to the pocket case. The comparison rendering is exercised separately from the shared reference frames so the same images can validate live and static serving.
+The Node step adds the synthetic comparison to the pocket case. The comparison rendering is exercised separately from the shared reference frames so the same images can validate live and static serving. Start the live server with an empty `CHIPWISE_LAB_METRICS` directory when comparing against these no-baseline fixture images in a checkout that has tracked metrics.
 
 ## Deferred
 
