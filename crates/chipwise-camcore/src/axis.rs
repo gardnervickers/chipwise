@@ -43,7 +43,8 @@ pub struct PassPoint {
     /// Directed unit tangent along the guide. At a sharp corner each
     /// side supplies its one-sided tangent.
     pub feed_direction: Unit3,
-    /// Outward surface normal from an earlier contact solve, when available.
+    /// Opposite the cutter's outward normal at the located contact witness.
+    /// In the part frame this is the normal pointing into the cutter.
     pub contact_normal: Option<Unit3>,
 }
 
@@ -179,7 +180,7 @@ pub trait AxisPolicy: Send + Sync {
         Ok(self.axis(at, ctx))
     }
 
-    /// Whether requests use the surface normal returned by the locator.
+    /// Whether requests use the cutter-surface normal at the located witness.
     fn needs_contact_normal(&self) -> bool {
         false
     }

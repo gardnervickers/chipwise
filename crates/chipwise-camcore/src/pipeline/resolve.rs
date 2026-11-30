@@ -33,7 +33,7 @@ use super::{
     collision::{Previous, Recovery, collision, validate_responses},
     measure_stage,
     orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
-    precedence::{GuideCast, cast, displacement, iterate, request},
+    precedence::{GuideCast, cast, displacement, policy_normal, request, select},
     stats,
 };
 
@@ -55,6 +55,8 @@ pub enum SplitReason {
     ContactUnresolved,
     /// A sharp guide corner requires distinct incoming and outgoing tool axes.
     AxisCorner,
+    /// The contact-dependent policy could not be certified across a guide interval.
+    PolicyDiscontinuity,
     /// A sampled pose failed gouge or collision clearance.
     PoseCollision,
     /// A cutting chord failed clearance or contact-deviation certification.
@@ -297,6 +299,7 @@ fn resolve_inner(
         avoids: avoids.as_ref(),
         has_filters,
         regions: &regions,
+        keep_policy_normals: options.smoothing.is_some() && job.policy.needs_contact_normal(),
         cutter_bands: if regions.values().any(SelectionRegion::has_footprints) {
             env.assembly.cutter().profile().bounding_cylinders()
         } else {
@@ -385,7 +388,7 @@ fn resolve_inner(
                     && guide.projection != Projection::CheckOnly
                 {
                     for piece in &mut checked.passes {
-                        context.fit(piece, &mut checked.tolerance)?;
+                        context.fit(&mut piece.pass, &mut checked.tolerance)?;
                     }
                 }
                 Ok((work, checked))
@@ -410,14 +413,20 @@ fn resolve_inner(
                 measure_stage(
                     &mut stats,
                     |times| &mut times.smoothing_ms,
-                    || context.join_chart_arcs(piece, guide),
+                    || context.join_chart_arcs(&mut piece.pass, guide),
                 )?;
             }
         }
         let min_length = context.selection_min_length();
-        passes.extend(checked.passes.into_iter().filter(|piece| {
-            min_length == 0.0 || piece_length(&piece.samples, &piece.curves) >= min_length
-        }));
+        passes.extend(
+            checked
+                .passes
+                .into_iter()
+                .map(|piece| piece.pass)
+                .filter(|piece| {
+                    min_length == 0.0 || piece_length(&piece.samples, &piece.curves) >= min_length
+                }),
+        );
     }
     if passes.is_empty() {
         return Err(empty(job));
@@ -646,6 +655,7 @@ impl WorkGuide {
 
 struct Located {
     samples: Vec<PoseSample>,
+    policy_normals: Vec<Option<Unit3>>,
     guide_parameters: Option<Vec<f64>>,
     splits: Vec<Option<SplitReason>>,
     tolerance: ToleranceUse,
@@ -653,9 +663,14 @@ struct Located {
 }
 
 struct Checked {
-    passes: Vec<ResolvedPass>,
+    passes: Vec<CheckedPass>,
     tolerance: ToleranceUse,
     explicit_projection_rad: f64,
+}
+
+struct CheckedPass {
+    pass: ResolvedPass,
+    policy_normals: Vec<Option<Unit3>>,
 }
 
 pub(super) struct ResolveCtx<'a, 'job, 'env> {
@@ -671,6 +686,7 @@ pub(super) struct PassResolver<'a, 'job, 'env> {
     pub(super) avoids: Option<&'a AvoidScenes<'a>>,
     has_filters: bool,
     regions: &'a BTreeMap<u64, SelectionRegion>,
+    keep_policy_normals: bool,
     cutter_bands: Vec<BoundingCylinder>,
 }
 
@@ -696,15 +712,13 @@ impl PassResolver<'_, '_, '_> {
                     env,
                     locator,
                 )?;
-                let count = oriented.pieces.len();
                 let orientation_mm =
                     oriented.exact_projection_mm + oriented.policy_interpolation_mm;
                 let max_projection_rad = oriented.max_projection_rad;
                 Ok(oriented
                     .pieces
                     .into_iter()
-                    .enumerate()
-                    .map(|(i, piece)| WorkPass {
+                    .map(|piece| WorkPass {
                         info,
                         geometry: WorkGeometry::Guide(WorkGuide {
                             path: piece.path,
@@ -716,8 +730,8 @@ impl PassResolver<'_, '_, '_> {
                         }),
                         orientation_mm,
                         max_projection_rad,
-                        split_before: (i > 0).then_some(SplitReason::AxisCorner),
-                        split_after: (i + 1 < count).then_some(SplitReason::AxisCorner),
+                        split_before: piece.split_before,
+                        split_after: piece.split_after,
                     })
                     .collect())
             }
@@ -745,6 +759,7 @@ impl PassResolver<'_, '_, '_> {
                 Located {
                     splits: vec![None; samples.len().saturating_sub(1)],
                     samples,
+                    policy_normals: Vec::new(),
                     guide_parameters: None,
                     tolerance: ToleranceUse::default(),
                     explicit: true,
@@ -764,6 +779,7 @@ impl PassResolver<'_, '_, '_> {
                 Located {
                     splits: vec![None; samples.len().saturating_sub(1)],
                     samples,
+                    policy_normals: Vec::new(),
                     guide_parameters: Some(guide_parameters),
                     tolerance,
                     explicit: false,
@@ -923,6 +939,14 @@ impl PassResolver<'_, '_, '_> {
                         .map(|sample| *original_start + sample.s)
                         .collect(),
                 );
+                let policy_normals = if job.policy.needs_contact_normal() {
+                    path.samples
+                        .iter()
+                        .map(|sample| policy_normal(&sample.contact))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let samples = path
                     .samples
                     .into_iter()
@@ -957,6 +981,7 @@ impl PassResolver<'_, '_, '_> {
                     .collect();
                 Located {
                     samples,
+                    policy_normals,
                     splits,
                     guide_parameters,
                     tolerance,
@@ -1013,6 +1038,7 @@ impl PassResolver<'_, '_, '_> {
             curves: Vec::new(),
             guide_parameters: located.guide_parameters.as_ref().map(|_| Vec::new()),
             decisions: Vec::new(),
+            policy_normals: Vec::new(),
             off_contact: Vec::new(),
             last_recovered: false,
             last_contact_guide: None,
@@ -1021,6 +1047,7 @@ impl PassResolver<'_, '_, '_> {
         };
         let orientation_certified =
             (located.tolerance.used(ToleranceStage::Orientation) - work.orientation_mm).max(0.0);
+        let mut unresolved_policy = None;
         for (i, mut sample) in located.samples.into_iter().enumerate() {
             env.cancellation.check(&job.op, Stage::Clearance)?;
             if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
@@ -1051,13 +1078,16 @@ impl PassResolver<'_, '_, '_> {
                 continue;
             }
             let previous_axis = pieces.samples.last().map(|previous| previous.axis);
-            let query = policy_point(work, job, guide_s, &sample, previous_axis)?;
+            let mut normal = located.policy_normals.get(i).copied().flatten();
+            let query = policy_point(work, job, guide_s, &sample, previous_axis, normal)?;
             let point = query.map(|(point, _)| point);
             let projection = query.map_or(GuideCast::ToolAxis, |(_, projection)| projection);
             let mut axis_request = None;
             let mut decision = None;
             if let Some(point) = point {
-                let selected = iterate(job, env, locator, point, Some(sample.axis), projection)?;
+                // The saved witness was located with this very axis. Test the
+                // emitted pose against that request, including at branch boundaries.
+                let selected = select(job, env, point.guide, request(job, env, &point)?, None)?;
                 let request = selected.request;
                 let mut actual = selected.decision;
                 let residual = displacement(
@@ -1087,6 +1117,19 @@ impl PassResolver<'_, '_, '_> {
                 if job.policy.needs_contact() {
                     let certified = orientation_certified;
                     if certified + (residual + selected.exact_mm).max(work.orientation_mm) > share {
+                        if locator.is_some()
+                            && job.policy.needs_contact_normal()
+                            && request.freedom == AxisFreedom::Flexible
+                        {
+                            if pieces.before != Some(SplitReason::PolicyDiscontinuity)
+                                || !pieces.samples.is_empty()
+                            {
+                                stats::record(|work| work.policy_splits += 1);
+                            }
+                            pieces.split(SplitReason::PolicyDiscontinuity);
+                            unresolved_policy.get_or_insert(point.guide);
+                            continue;
+                        }
                         return Err(orientation_budget_error(job, sample.tip));
                     }
                     record(
@@ -1146,6 +1189,7 @@ impl PassResolver<'_, '_, '_> {
                     report: &report,
                 })? {
                     sample = outcome.sample;
+                    normal = outcome.policy_normal;
                     decision = outcome.decision;
                     lift = outcome.lift;
                     incoming_contact = outcome.incoming_contact;
@@ -1281,6 +1325,9 @@ impl PassResolver<'_, '_, '_> {
                 pieces.retain_curve(curve, sample.tip);
             }
             pieces.samples.push(sample);
+            if self.keep_policy_normals && !located.policy_normals.is_empty() {
+                pieces.policy_normals.push(normal);
+            }
             if let Some(decision) = decision {
                 pieces.decisions.push(decision);
             }
@@ -1296,6 +1343,11 @@ impl PassResolver<'_, '_, '_> {
             }
         }
         pieces.finish(work.split_after);
+        if pieces.passes.is_empty()
+            && let Some(at) = unresolved_policy
+        {
+            return Err(orientation_budget_error(job, at));
+        }
         Ok(Checked {
             passes: pieces.passes,
             tolerance: located.tolerance,
@@ -1329,12 +1381,12 @@ impl PassResolver<'_, '_, '_> {
         axis: Unit3,
         locator: Option<&Locator<'_>>,
         projection: GuideCast,
-    ) -> Result<Option<PoseSample>, PlanError> {
+    ) -> Result<Option<(PoseSample, Option<Unit3>)>, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         if matches!(projection, GuideCast::CheckOnly) {
             let mut updated = sample.clone();
             updated.axis = axis;
-            return Ok(Some(updated));
+            return Ok(Some((updated, None)));
         }
         let Some(locator) = locator else {
             return Ok(None);
@@ -1362,7 +1414,7 @@ impl PassResolver<'_, '_, '_> {
             .triangle
             .and_then(|tri| env.part.face_of().get(tri as usize))
             .map_or_else(Vec::new, |id| vec![id.0]);
-        Ok(Some(updated))
+        Ok(Some((updated, policy_normal(&contact))))
     }
 
     pub(super) fn changed_chord_gouge_bound(
@@ -1537,7 +1589,7 @@ impl PassResolver<'_, '_, '_> {
     fn smooth(
         &self,
         work: &WorkPass,
-        piece: &mut ResolvedPass,
+        piece: &mut CheckedPass,
         locator: Option<&Locator<'_>>,
         options: SmoothingOptions,
         tolerance: &mut ToleranceUse,
@@ -1561,12 +1613,16 @@ impl PassResolver<'_, '_, '_> {
     fn smooth_piece<const FILTER: bool, const AVOID: bool>(
         &self,
         work: &WorkPass,
-        piece: &mut ResolvedPass,
+        checked: &mut CheckedPass,
         locator: Option<&Locator<'_>>,
         options: SmoothingOptions,
         tolerance: &mut ToleranceUse,
     ) -> Result<(), PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
+        let CheckedPass {
+            pass: piece,
+            policy_normals,
+        } = checked;
         let Some(parameters) = &piece.guide_parameters else {
             return options.validate(&piece.samples, job, env);
         };
@@ -1577,7 +1633,14 @@ impl PassResolver<'_, '_, '_> {
             .enumerate()
             .map(|(i, (&s, sample))| {
                 let previous_axis = i.checked_sub(1).map(|before| piece.samples[before].axis);
-                policy_point(work, job, Some(s), sample, previous_axis)
+                policy_point(
+                    work,
+                    job,
+                    Some(s),
+                    sample,
+                    previous_axis,
+                    policy_normals.get(i).copied().flatten(),
+                )
             })
             .collect::<Result<Option<Vec<_>>, _>>()?;
         let Some(points) = points else {
@@ -1636,7 +1699,7 @@ impl PassResolver<'_, '_, '_> {
             job,
             env,
             |i, axis| {
-                let Some(sample) =
+                let Some((sample, _)) =
                     self.try_relocate(&baseline[i], points[i].0.guide, axis, locator, points[i].1)?
                 else {
                     return Ok(None);
@@ -1798,6 +1861,7 @@ fn policy_point(
     s: Option<f64>,
     sample: &PoseSample,
     previous_axis: Option<Unit3>,
+    policy_normal: Option<Unit3>,
 ) -> Result<Option<(PassPoint, GuideCast)>, PlanError> {
     let (WorkGeometry::Guide(guide), Some(s)) = (&work.geometry, s) else {
         return Ok(None);
@@ -1807,7 +1871,7 @@ fn policy_point(
     point.guide_parameter = s;
     point.previous_axis = previous_axis;
     point.tip = Some(sample.tip);
-    point.contact_normal = sample.contact.as_ref().map(|contact| contact.normal);
+    point.contact_normal = policy_normal;
     Ok(Some((point, projection)))
 }
 
@@ -1851,11 +1915,12 @@ fn witness(contact: &LocateContact) -> Option<Contact> {
 
 struct Pieces {
     info: PassInfo,
-    passes: Vec<ResolvedPass>,
+    passes: Vec<CheckedPass>,
     samples: Vec<PoseSample>,
     curves: Vec<Curve3>,
     guide_parameters: Option<Vec<f64>>,
     decisions: Vec<AxisDecision>,
+    policy_normals: Vec<Option<Unit3>>,
     off_contact: Vec<Option<f64>>,
     last_recovered: bool,
     last_contact_guide: Option<(Point3, GuideCast)>,
@@ -1895,6 +1960,7 @@ impl Pieces {
         let curves = std::mem::take(&mut self.curves);
         let guide_parameters = self.guide_parameters.as_mut().map(std::mem::take);
         let axis_decisions = std::mem::take(&mut self.decisions);
+        let policy_normals = std::mem::take(&mut self.policy_normals);
         let mut off_contact = std::mem::take(&mut self.off_contact);
         self.last_recovered = false;
         self.last_contact_guide = None;
@@ -1904,15 +1970,18 @@ impl Pieces {
         if samples.len() >= 2
             && (self.min_length == 0.0 || piece_length(&samples, &curves) >= self.min_length)
         {
-            self.passes.push(ResolvedPass {
-                info: self.info,
-                samples,
-                curves,
-                guide_parameters,
-                axis_decisions,
-                off_contact,
-                split_before: self.before,
-                split_after: after,
+            self.passes.push(CheckedPass {
+                pass: ResolvedPass {
+                    info: self.info,
+                    samples,
+                    curves,
+                    guide_parameters,
+                    axis_decisions,
+                    off_contact,
+                    split_before: self.before,
+                    split_after: after,
+                },
+                policy_normals,
             });
         }
     }

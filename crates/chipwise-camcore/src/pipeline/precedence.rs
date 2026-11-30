@@ -9,10 +9,16 @@ use crate::axis::{
     AxisCtx, AxisDecision, AxisEnv, AxisFreedom, AxisPriority, AxisRequest, PassPoint,
 };
 
-use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, stats};
+use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, orientation::slerp, stats};
 
 const ROUND_OFF_RAD: f64 = 1.0e-12;
-const MAX_CONTACT_ITERATIONS: usize = 4;
+const MAX_CONTACT_ITERATIONS: usize = 24;
+
+pub(super) struct PolicySolution {
+    pub axis: Unit3,
+    pub selection: Selection,
+    pub residual_mm: f64,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum GuideCast {
@@ -182,13 +188,17 @@ pub(super) fn cast(
         .map_err(|error| PlanError::contact(&job.op, Stage::Contact, Some(guide), error))
 }
 
-pub(super) fn with_contact(point: &mut PassPoint, contact: &LocateContact) {
+fn with_contact(point: &mut PassPoint, contact: &LocateContact) {
     point.tip = Some(contact.tip);
-    point.contact_normal = contact.cc_normal;
+    point.contact_normal = policy_normal(contact);
 }
 
-/// Use the chart axis for the first locate. During refinement a previously
-/// located tool pose can provide the first contact witness instead.
+pub(super) fn policy_normal(contact: &LocateContact) -> Option<Unit3> {
+    contact.tool_normal.map(|normal| -normal)
+}
+
+/// Solve the constrained policy before sampling its guide field. Keep the
+/// evaluated axis and its residual so the sampler can budget both.
 pub(super) fn iterate(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
@@ -196,13 +206,29 @@ pub(super) fn iterate(
     mut point: PassPoint,
     seed: Option<Unit3>,
     projection: GuideCast,
-) -> Result<Selection, PlanError> {
+) -> Result<PolicySolution, PlanError> {
     let Some(locator) = locator.filter(|_| job.policy.needs_contact()) else {
-        return select(job, env, point.guide, request(job, env, &point)?, None);
+        let selection = select(job, env, point.guide, request(job, env, &point)?, None)?;
+        return Ok(PolicySolution {
+            axis: selection.decision.final_axis,
+            selection,
+            residual_mm: 0.0,
+        });
+    };
+    let guide = point.guide;
+    let constrain = |axis| {
+        select(
+            job,
+            env,
+            guide,
+            AxisRequest::new(axis, AxisFreedom::Flexible),
+            None,
+        )
+        .map(|selected| selected.decision.final_axis)
     };
     let mut axis = match seed {
-        Some(axis) => axis,
-        None if job.policy.needs_contact_normal() => point.chart_normal,
+        Some(axis) => constrain(axis)?,
+        None if job.policy.needs_contact_normal() => constrain(point.chart_normal)?,
         None => {
             select(job, env, point.guide, request(job, env, &point)?, None)?
                 .decision
@@ -210,24 +236,63 @@ pub(super) fn iterate(
         }
     };
     let threshold = 0.125 * env.tolerance.share(ToleranceStage::Orientation);
-    for _ in 0..MAX_CONTACT_ITERATIONS {
-        if point.tip.is_none() {
-            let contact = cast(job, env, locator, point.guide, axis, projection)?;
-            with_contact(&mut point, &contact);
-        }
+    let mut previous_step = None;
+    let mut best: Option<PolicySolution> = None;
+    for iteration in 1..=MAX_CONTACT_ITERATIONS {
+        stats::record(|work| {
+            work.contact_policy_iterations += 1;
+            work.max_contact_policy_iterations = work.max_contact_policy_iterations.max(iteration);
+        });
+        let contact = cast(job, env, locator, point.guide, axis, projection)?;
+        with_contact(&mut point, &contact);
         let selected = select(job, env, point.guide, request(job, env, &point)?, None)?;
         let next = selected.decision.final_axis;
-        if displacement(env.assembly.reach(), axis.angle_to(&next)) <= threshold {
-            return Ok(selected);
+        let residual_mm = displacement(env.assembly.reach(), axis.angle_to(&next));
+        let solution = PolicySolution {
+            axis,
+            selection: selected,
+            residual_mm,
+        };
+        if residual_mm <= threshold {
+            return Ok(solution);
         }
-        axis = next;
-        point.tip = None;
+        if best
+            .as_ref()
+            .is_none_or(|best| residual_mm < best.residual_mm)
+        {
+            best = Some(solution);
+        }
+        if iteration == MAX_CONTACT_ITERATIONS {
+            break;
+        }
+        let step = next.get() - axis.get();
+        // A reversing update overshot along the previous update direction.
+        // Half steps retain the ordinary fixed-point speed on monotone fields.
+        let trial = if previous_step.is_some_and(|previous| step.dot(previous) < 0.0)
+            && let Some(halfway) = slerp(axis, next, 0.5)
+        {
+            let limited = constrain(halfway)?;
+            if limited == axis {
+                next
+            } else {
+                if limited != next {
+                    stats::record(|work| work.contact_policy_damping_steps += 1);
+                }
+                limited
+            }
+        } else {
+            next
+        };
+        axis = trial;
+        previous_step = Some(step);
     }
-    Err(PlanError::new(
-        &job.op,
-        Stage::AxisPolicy,
-        Some(point.guide),
-        PlanErrorKind::ToleranceNotAchievable,
-        "The contact-dependent tool-axis policy did not converge within four locate iterations.",
-    ))
+    best.ok_or_else(|| {
+        PlanError::new(
+            &job.op,
+            Stage::AxisPolicy,
+            Some(point.guide),
+            PlanErrorKind::ToleranceNotAchievable,
+            "The contact-dependent axis policy could not be evaluated.",
+        )
+    })
 }

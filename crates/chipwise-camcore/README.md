@@ -265,12 +265,23 @@ axes through shared references. `TiltAway` uses the same clearance scene.
 
 | Policy | Request |
 | --- | --- |
-| `LeadLean` | Project the signed feed tangent into the plane perpendicular to the witness normal `n` and normalize it to `f`. Rotate `n` right-handedly by lead about `n × f`, then right-handedly by lean about the original `f`. Positive lead points the spindle forward. Positive lean points it toward `f × n`. Use the chart normal before contact. A parallel feed requests the unrotated normal. |
+| `LeadLean` | Project the signed feed tangent into the plane perpendicular to the contact normal `n` and normalize it to `f`. Rotate `n` right-handedly by lead about `n × f`, then right-handedly by lean about the original `f`. Positive lead points the spindle forward. Positive lean points it toward `f × n`. Use the chart normal before contact. A parallel feed requests the unrotated normal. |
 | `TowardPoint` and `FromPoint` | Normalize `target - tip` or `tip - target`, respectively. Use the guide before the first locate and the chart normal at coincidence. |
 | `TowardCurve` and `FromCurve` | Use the nearest point on the part-frame polyline as the target. Equal distances favor the earliest position along the polyline. Use the same tip estimate and coincidence behavior as for point targets. |
 | `NormalToAxis` | For rotary direction `a`, normalize `(a × n) × a`. Use the projected chart normal in the absence of a witness or if `n` is parallel to `a`. If that projection also vanishes, use the first deterministic perpendicular to `a`. |
 | `Ruled` | Request the source's unit ruling at the original lifted guide distance. The ruling is exact. |
 | `Interpolated` | Slerp on the shortest arc between keyed axes at constant angle per mm of original lifted guide distance. The end keys extend outward. The constructor rejects non-increasing parameters and consecutive antipodes. In-range keys become guide vertices. |
+
+`PassPoint.contact_normal` points from the witness into the offset cutter,
+opposite the cutter profile's outward normal. For a ball it points from
+the witness toward the ball center. That direction turns continuously on
+the rounded offset over convex mesh edges and vertices, even while the
+witness stays on one mesh feature. Previously the policies used the
+mesh's winding normal on each facet and its pseudonormal at each feature.
+The jumps prevented spherical interpolation within tolerance and could
+make successive locates cycle between facets. Slope selection and the
+published contact witness still use the mesh normal, since slope limits
+describe the part and its selected surface.
 
 `axis::Admissible`, `axis::AzimuthRange`, and `axis::Projection` are re-exported from
 `chipwise-kinematics`. The CAM trait `AdmissibleAxes` also accepts custom
@@ -327,8 +338,11 @@ These fields are additive in the serialized result.
    three-quarters and bisect until the projected policy matches spherical
    interpolation within its allocation. The default is half the
    orientation share. An edge next to a blended corner reserves extra
-   room if needed for the endpoint residual. The depth cap returns
-   `ToleranceNotAchievable` for an unresolved policy interpolation.
+   room if needed for the endpoint residual. A localized jump in a
+   contact-normal policy splits the guide with `PolicyDiscontinuity`.
+   The two sides keep their independently certified chords.
+   Other unresolved interpolations hit the depth cap and report
+   `ToleranceNotAchievable` with a location.
    Flexible retargeting changes the requested trajectory before contact.
    The maximum projection angle is returned in
    `ResolvedOperation::max_projection_error_rad`.
@@ -337,13 +351,20 @@ These fields are additive in the serialized result.
    A contact-dependent policy uses the locator's witness normal or tip.
    At a new point, normal-based policies start with the chart axis or an
    available neighboring estimate. Point and curve policies can start from
-   the guide-to-target request. Each iteration requests an axis, applies the
-   cone and machine limits, and re-locates if the change at assembly reach
-   exceeds one eighth of the orientation share. Four unsuccessful iterations
-   return `ToleranceNotAchievable` at that sample. Later adaptive samples
-   use their current witness as the starting estimate. A faceted surface
-   with an axis field that jumps at contact can exceed the iteration or
-   interpolation budget.
+   the guide-to-target request. Each iteration locates, requests an axis, and
+   applies the cone and machine limits. The solve stops when the change at
+   assembly reach fits one eighth of the orientation share. A reversing
+   update takes a half step and reapplies the limits. After at most 24
+   evaluations, the smallest measured residual wins, with ties resolved
+   by evaluation order. The residual is charged to the guide's orientation
+   allocation. The guide projects the tool tip. Even when the cutter
+   normal turns continuously along the ball-center locus, the tip
+   projection can fold or switch between competing contact branches
+   at a concave crease. Intervals without a certifiable contact-normal
+   solution become `PolicyDiscontinuity` gaps. A guide with no usable
+   interval reports `ToleranceNotAchievable` with a location. The ordered
+   recheck measures the policy residual against the actual emitted
+   axis and its saved cutter witness.
 
    Adaptive contact receives fixed or per-vertex axes and locate directions.
    Record the maximum **certified** chord bound under `Contact`. For
@@ -363,7 +384,7 @@ These fields are additive in the serialized result.
    blocked poses or chords and splits the pass at those positions.
    `Fail` returns a location-bearing error.
    Pieces without a cutting chord are discarded. Material in
-   `Transition`, `Unresolved`, and `Trim` gaps is left uncut by the pass.
+   `Transition`, `Unresolved`, `PolicyDiscontinuity`, and `Trim` gaps is left uncut by the pass.
    Call `pipeline::resolve` to see the retained `ResolvedPass` pieces,
    their pass IDs, adjacent split reasons, and gaps in `guide_parameters`.
    The parameters remain distances along the original lifted guide.
@@ -793,6 +814,9 @@ smoothing, and link attempts. Parallel passes and candidate spans collect
 their counters locally and reduce them in input order. Use `PlanWork` as
 the performance regression signal for strategy packages, the gate, and
 camcheck metrics. Compare counts across Rayon thread counts and runs.
+`contact_policy_iterations` and `max_contact_policy_iterations` record
+total and peak per-solve evaluations. `contact_policy_damping_steps`
+counts the half steps, and `policy_splits` counts policy gaps.
 
 A default selection has zero region derivations, predicate checks, and
 avoid queries. Active regions are derived once per level. The resolver
