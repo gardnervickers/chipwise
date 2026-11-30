@@ -129,6 +129,13 @@ pub struct NextRegistry {
     pub(crate) revision: u64,
 }
 
+/// Optional backing store for canonical operation paths and their allowances.
+/// A store must namespace its entries by the production planner build.
+pub trait OperationPathStore: Send + Sync {
+    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)>;
+    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64);
+}
+
 impl NextRegistry {
     pub fn production() -> &'static Self {
         static REGISTRY: OnceLock<NextRegistry> = OnceLock::new();
@@ -137,6 +144,8 @@ impl NextRegistry {
             registry.register("facing", facing::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
+            // The production registry is versioned by the server build.
+            registry.revision = 0;
             registry
         })
     }
@@ -216,6 +225,7 @@ pub(crate) struct JobInputs<'a> {
     pub setup: &'a Value,
     pub chain_geometry: &'a ChainGeometry,
     pub cache_scope: Option<operation_cache::Key>,
+    pub persist_paths: bool,
 }
 
 pub(crate) fn run(

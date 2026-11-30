@@ -402,6 +402,14 @@ pub struct Planner {
 }
 
 impl Planner {
+    /// Use a persistent cache for the production registry's canonical paths.
+    pub fn with_operation_paths(store: Arc<dyn engine::OperationPathStore>) -> Self {
+        Self {
+            operations: engine::operation_cache::OperationCache::with_path_store(store),
+            ..Self::default()
+        }
+    }
+
     pub fn plan_preview(&mut self, part: &Part, job: Job) -> Result<Planned, String> {
         self.plan_preview_with_registry(part, job, engine::NextRegistry::production())
     }
@@ -644,6 +652,7 @@ fn plan_inner(
                             setup,
                             chain_geometry: &chain_geometry,
                             cache_scope,
+                            persist_paths: registry.revision == 0,
                         },
                         &mut job_stock,
                     ) {

@@ -10,7 +10,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    JobInputs, NextPlanError, NextPlanner, PlannedOperation, prepare_sweep, run,
+    JobInputs, NextPlanError, NextPlanner, OperationPathStore, PlannedOperation, prepare_sweep,
+    run,
     stock::{Committed, JobStock, StockKey, Sweep},
 };
 use crate::{Job, Operation, Part};
@@ -92,6 +93,7 @@ impl<K: PartialEq, V> Lru<K, V> {
 
 pub(crate) struct OperationCache {
     paths: Lru<Key, Result<CachedOperation, NextPlanError>>,
+    path_store: Option<Arc<dyn OperationPathStore>>,
     pub(crate) commits: CommitCache,
 }
 
@@ -99,6 +101,7 @@ impl Default for OperationCache {
     fn default() -> Self {
         Self {
             paths: Lru::new(MAX_PATH_BYTES),
+            path_store: None,
             commits: CommitCache(Lru::new(MAX_COMMIT_BYTES)),
         }
     }
@@ -139,6 +142,13 @@ struct CachedOperation {
 }
 
 impl OperationCache {
+    pub(crate) fn with_path_store(store: Arc<dyn OperationPathStore>) -> Self {
+        Self {
+            path_store: Some(store),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn plan(
         &mut self,
         planner: &dyn NextPlanner,
@@ -168,15 +178,29 @@ impl OperationCache {
             setup: &setup,
             ..inputs
         };
-        let result = run(planner, operation, target, inputs, stock).and_then(|planned| {
-            let sweep = Arc::new(prepare_sweep(&inputs, operation, &planned.path)?);
-            let fingerprint = digest((&planned.path, planned.allowance));
-            Ok(CachedOperation {
-                planned,
-                fingerprint,
-                sweep,
-            })
+        let store = self
+            .path_store
+            .as_deref()
+            .filter(|_| inputs.persist_paths)
+            .zip(key);
+        let persisted = store.and_then(|(store, key)| {
+            let (path, allowance) = store.load(key)?;
+            let cached =
+                CachedOperation::new(PlannedOperation { path, allowance }, &inputs, operation)
+                    .ok()?;
+            (allowance.is_finite() && cached.sweep.validates(&cached.planned.path))
+                .then_some(cached)
         });
+        let result = if let Some(cached) = persisted {
+            Ok(cached)
+        } else {
+            let result = run(planner, operation, target, inputs, stock)
+                .and_then(|planned| CachedOperation::new(planned, &inputs, operation));
+            if let (Some((store, key)), Ok(cached)) = (store, &result) {
+                store.store(key, &cached.planned.path, cached.planned.allowance);
+            }
+            result
+        };
         if let Some(key) = key {
             let payload_bytes = match &result {
                 Ok(cached) => serde_json::to_vec(&cached.planned.path)
@@ -207,6 +231,20 @@ fn publish(
 }
 
 impl CachedOperation {
+    fn new(
+        planned: PlannedOperation,
+        inputs: &JobInputs<'_>,
+        operation: &Operation,
+    ) -> Result<Self, NextPlanError> {
+        let sweep = Arc::new(prepare_sweep(inputs, operation, &planned.path)?);
+        let fingerprint = digest((&planned.path, planned.allowance));
+        Ok(Self {
+            planned,
+            fingerprint,
+            sweep,
+        })
+    }
+
     fn valid(&self) -> bool {
         self.fingerprint.is_some()
             && digest((&self.planned.path, self.planned.allowance)) == self.fingerprint

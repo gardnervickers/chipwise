@@ -15,7 +15,7 @@ use std::{cell::OnceCell, sync::Arc};
 use chipwise_cutter::Assembly;
 use chipwise_geom::tolerance::ToleranceBudget;
 use chipwise_stockview::{AnalyticStock, CommitOptions, DexelSettings, DexelStock, ToolTable};
-use chipwise_toolpath::Toolpath;
+use chipwise_toolpath::{Toolpath, ValidateOptions};
 use serde::Serialize;
 
 use super::{
@@ -59,6 +59,15 @@ impl Sweep {
             assembly,
             budget,
         }
+    }
+
+    pub(super) fn validates(&self, path: &Toolpath) -> bool {
+        path.validate(&ValidateOptions {
+            budget: self.budget,
+            axis_lever: self.assembly.reach(),
+            ..ValidateOptions::default()
+        })
+        .is_ok()
     }
 }
 
