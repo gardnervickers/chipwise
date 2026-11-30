@@ -12,7 +12,7 @@ use chipwise_camcheck::{
 };
 use chipwise_camcore::{
     axis::{ChartNormal, MachineAdmissible},
-    chart::{Chart, CylinderChart, PlaneChart},
+    chart::{Chart, ChartGeometry, CylinderChart, PlaneChart},
     link::StandardLinker,
     pattern::{LineDirection, Pass, Pattern, PatternCtx},
     pipeline::{
