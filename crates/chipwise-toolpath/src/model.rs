@@ -1,4 +1,4 @@
-use crate::geometry::{Aabb3, Curve3, Point3, Unit3, Vec3, usage_serde};
+use crate::geometry::{Aabb3, Curve3, Point3, Unit3, Vec3};
 use chipwise_geom::tolerance::ToleranceUse;
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +23,6 @@ pub struct Toolpath {
     /// Motion and machine events in execution order.
     pub spans: Vec<Span>,
     /// Maximum deviation measured at each stage, in millimetres.
-    #[serde(with = "usage_serde")]
     pub tolerance: ToleranceUse,
 }
 
@@ -487,8 +486,8 @@ impl Toolpath {
 
     /// Bounds of the specified tool-tip path in part-frame millimetres.
     /// Includes cycle depths, return levels and fine-bore shifts. For a
-    /// reposition only the endpoints are specified. The bounds of helices
-    /// may be conservative. A path with no tip poses gives an empty box.
+    /// reposition only the endpoints are specified. Bounds of circular
+    /// curves may be conservative. A path with no tip poses gives an empty box.
     pub fn bounds(&self) -> Aabb3 {
         let mut bounds = Aabb3::empty();
         for span in &self.spans {
