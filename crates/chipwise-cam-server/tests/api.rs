@@ -94,7 +94,10 @@ fn rev(job: &Value) -> u64 {
 
 #[tokio::test]
 async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
-    let job = Job::cube().await;
+    // The shared router can reuse the usual cube's path across API tests.
+    let mut step = CUBE.to_vec();
+    step.push(b'\n');
+    let job = Job::cube_step(&step).await;
     job.verify(1).await;
     let initial = job.plan(1).await;
     assert_eq!(initial["planRevision"], 1);
@@ -168,9 +171,13 @@ impl Job {
     }
 
     async fn cube() -> Self {
+        Self::cube_step(CUBE).await
+    }
+
+    async fn cube_step(step: &[u8]) -> Self {
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
         let mut data = b"--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test-cube.step\"\r\nContent-Type: application/step\r\n\r\n".to_vec();
-        data.extend_from_slice(CUBE);
+        data.extend_from_slice(step);
         data.extend_from_slice(b"\r\n--step-boundary--\r\n");
         let response = request(
             "POST",
