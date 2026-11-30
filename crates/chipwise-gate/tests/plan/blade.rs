@@ -28,6 +28,10 @@ use super::operation;
 
 const SPACING_MM: f64 = 0.22;
 const MACHINES: [&str; 2] = ["xyzac-table-table", "xyzbc-head-table"];
+const WRAP_POLICY: LeadLean = LeadLean {
+    lead: 2.0_f64.to_radians(),
+    lean: -5.0_f64.to_radians(),
+};
 
 struct Wrap(BladeParams);
 
@@ -189,16 +193,49 @@ fn blade_slice<'a>(
 }
 
 #[test]
+fn blade_lead_lean_wrap_reports_blocked_stock_entry() {
+    let blade = BladeParams::default();
+    let chart = BladeChart(blade);
+    let pattern = Wrap(blade);
+    let case = blade_case();
+    let op = finishing_op(&case, &chart, &pattern, &WRAP_POLICY);
+    let targets = AIRFOIL_FACES.map(String::from);
+    for machine in MACHINES {
+        // WP-26 must turn this into a full gate pass once linker rapids and
+        // retracts into stock are fixed.
+        let error =
+            GateRun::verify(&blade_slice(&case, &op, &targets, machine, "iso-tcp")).unwrap_err();
+        eprintln!("{machine}: {error}");
+        let prefix = format!("Link: {} (Linking) at [", op.op.0);
+        let (coordinate_text, reason) = error
+            .strip_prefix(&prefix)
+            .and_then(|detail| detail.split_once("] mm — "))
+            .unwrap_or_else(|| panic!("{machine}: expected a located Link error, got {error}"));
+        assert_eq!(
+            reason,
+            "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
+            "{machine}: {error}"
+        );
+        let coordinates: Vec<f64> = coordinate_text
+            .split(", ")
+            .map(|value| value.parse().unwrap())
+            .collect();
+        let location = Point3::from_array(coordinates.try_into().unwrap());
+        let expected = Point3::new(-2.08973414, 2.03110858, 69.49727283);
+        assert!(
+            location.distance(expected) <= case.tolerance_mm,
+            "{machine}: expected stock entry near {expected}, got {error}"
+        );
+    }
+}
+
+#[test]
 fn blade_lead_lean_wrap_resolves_at_the_tip() {
     let blade = BladeParams::default();
     let chart = BladeChart(blade);
     let pattern = Wrap(blade);
-    let policy = LeadLean {
-        lead: 2.0_f64.to_radians(),
-        lean: -5.0_f64.to_radians(),
-    };
     let case = blade_case();
-    let op = finishing_op(&case, &chart, &pattern, &policy);
+    let op = finishing_op(&case, &chart, &pattern, &WRAP_POLICY);
     let guide_length = pattern.guide().length();
     // The single wrap exercises contact near the tip. The authored full
     // blade program in camcheck supplies complete coverage of the blank.
