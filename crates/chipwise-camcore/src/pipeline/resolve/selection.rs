@@ -11,7 +11,7 @@ use crate::{
 
 use super::{
     PassInfo, PassResolver, PlanError, PlanErrorKind, ResolveCtx, SplitReason, Stage, WorkGuide,
-    guide_parameters, pose, slerp,
+    guide_parameters, level_key, pose, slerp,
 };
 
 pub(super) const CONTACT_SPACING_MM: f64 = 0.25;
@@ -90,7 +90,7 @@ impl PassResolver<'_, '_, '_> {
                 return Some(SplitReason::HeightLimit);
             }
         }
-        let region = &self.regions[&depth.to_bits()];
+        let region = &self.regions[&level_key(depth)];
         if region.is_active(tip_only) {
             let Ok(point) = job.chart.to_chart(sample.tip) else {
                 return Some(SplitReason::OutsideContainment);
@@ -125,7 +125,10 @@ impl PassResolver<'_, '_, '_> {
             },
             contact: None,
         };
-        if !self.regions[&info.depth.to_bits()].is_active(true)
+        if !self
+            .regions
+            .get(&level_key(info.depth))
+            .is_some_and(|region| region.is_active(true))
             && job.selection().height.is_none()
             && job.selection().avoid.is_empty()
         {
@@ -183,7 +186,7 @@ impl PassResolver<'_, '_, '_> {
         tip_only: bool,
     ) -> Option<SplitReason> {
         let job = self.context.job;
-        let region = &self.regions[&depth.to_bits()];
+        let region = &self.regions[&level_key(depth)];
         let height = job.selection().height.filter(|_| tip_only);
         let has_area = region.is_active(tip_only);
         if !has_area && height.is_none() {
@@ -271,7 +274,7 @@ impl PassResolver<'_, '_, '_> {
     }
 
     pub(super) fn selects_tip_motion(&self, depth: f64, tip_only: bool) -> bool {
-        self.regions[&depth.to_bits()].is_active(tip_only)
+        self.regions[&level_key(depth)].is_active(tip_only)
             || (tip_only && self.context.job.selection().height.is_some())
     }
 
@@ -332,7 +335,7 @@ impl PassResolver<'_, '_, '_> {
             .env
             .tolerance
             .share(ToleranceStage::Tessellation);
-        (share - self.regions[&depth.to_bits()].deviation_mm).max(1.0e-9)
+        (share - self.regions[&level_key(depth)].deviation_mm).max(1.0e-9)
     }
 
     fn chart_band(&self, depth: f64) -> f64 {
@@ -360,7 +363,9 @@ impl PassResolver<'_, '_, '_> {
     ) -> Result<Option<AvoidHit<'_>>, PlanError> {
         let context = &self.context;
         self.avoids
-            .sweep_hit(context.env.assembly, motion, context.sweep)
+            .map_or(Ok(None), |avoids| {
+                avoids.sweep_hit(context.env.assembly, motion, context.sweep)
+            })
             .map_err(|error| {
                 PlanError::contact(&context.job.op, stage, Some(motion.pose(1.0).tip), error)
             })

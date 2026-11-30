@@ -29,6 +29,19 @@ pub struct Selection {
     pub height: Option<(f64, f64)>,
 }
 
+impl Selection {
+    pub(crate) fn has_filters(&self) -> bool {
+        !matches!(self.target, Target::WholePart)
+            || self.slope.is_some()
+            || self.height.is_some()
+            || !self.containment.is_empty()
+            || self
+                .avoid
+                .iter()
+                .any(|zone| matches!(zone.geometry, AvoidGeometry::Boundary { .. }))
+    }
+}
+
 /// Which faces may provide the cutting contact.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

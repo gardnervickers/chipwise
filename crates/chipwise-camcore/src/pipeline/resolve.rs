@@ -164,28 +164,36 @@ pub fn resolve_with_options(
             "Supply a finite nonnegative axis turn limit in radians per mm.",
         ));
     }
-    let region = derive_region(job, env, job.depth)?;
+    let selection = job.selection();
+    let has_filters = selection.has_filters();
+    let has_selection = has_filters || !selection.avoid.is_empty();
+    let mut regions = BTreeMap::new();
+    if has_selection {
+        regions.insert(level_key(job.depth), derive_region(job, env, job.depth)?);
+    }
+    let region = regions.get(&level_key(job.depth));
     let pattern_ctx = PatternCtx {
         op: &job.op,
         chart: job.chart,
-        region: region.region.as_ref().or(job.region),
+        region: region
+            .and_then(|selection| selection.region.as_ref())
+            .or(job.region),
         cutter: env.assembly.cutter(),
         tolerance: &env.tolerance,
         stock: env.stock,
         depth: job.depth,
         cancellation: &env.cancellation,
     };
-    let passes = if region.on.is_empty() {
-        job.pattern.generate(&pattern_ctx)?
-    } else {
+    let passes = if let Some(region) = region.filter(|region| !region.on.is_empty()) {
         job.pattern.generate_on(&pattern_ctx, &region.on)?
+    } else {
+        job.pattern.generate(&pattern_ctx)?
     };
     if passes.is_empty() {
         return Err(empty(job));
     }
     let mut prepared = Vec::with_capacity(passes.len());
-    let pattern_deviation = region.deviation_mm;
-    let mut regions = BTreeMap::from([(job.depth.to_bits(), region)]);
+    let pattern_deviation = region.map_or(0.0, |region| region.deviation_mm);
     let mut tolerance = ToleranceUse::default();
     record(
         job,
@@ -200,24 +208,35 @@ pub fn resolve_with_options(
     for pass in passes {
         env.cancellation.check(&job.op, Stage::Chart)?;
         let depth = pass.info().depth;
-        let pass_region = match regions.entry(depth.to_bits()) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(derive_region(job, env, depth)?)
-            }
+        let (deviation, footprint) = if has_selection {
+            let pass_region = match regions.entry(level_key(depth)) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(derive_region(job, env, depth)?)
+                }
+            };
+            (
+                pattern_deviation.max(pass_region.deviation_mm),
+                pass_region.has_footprints(),
+            )
+        } else {
+            (0.0, false)
         };
         prepared.push(prepare(
             pass,
             job,
             env,
             &mut tolerance,
-            pattern_deviation.max(pass_region.deviation_mm),
-            pass_region.has_footprints(),
+            deviation,
+            footprint,
         )?);
     }
 
-    let avoid_meshes = AvoidMeshes::new(job, env.part, Stage::Clearance)?;
-    let avoids = avoid_meshes.scenes(job, Stage::Clearance)?;
+    let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Clearance)?;
+    let avoids = avoid_meshes
+        .as_ref()
+        .map(|meshes| meshes.scenes(job, Stage::Clearance))
+        .transpose()?;
     let context = ResolveCtx {
         job,
         env,
@@ -229,7 +248,8 @@ pub fn resolve_with_options(
         context,
         checker,
         stock_bounds,
-        avoids: &avoids,
+        avoids: avoids.as_ref(),
+        has_filters,
         regions: &regions,
         cutter_bands: if regions.values().any(SelectionRegion::has_footprints) {
             env.assembly.cutter().profile().bounding_cylinders()
@@ -367,6 +387,10 @@ pub fn resolve_with_options(
 enum PreparedGeometry {
     Guide(PreparedGuide),
     Explicit(Vec<PoseSample>),
+}
+
+fn level_key(depth: f64) -> u64 {
+    if depth == 0.0 { 0 } else { depth.to_bits() }
 }
 
 struct PreparedGuide {
@@ -543,7 +567,8 @@ pub(super) struct PassResolver<'a, 'job, 'env> {
     pub context: ResolveCtx<'a, 'job, 'env>,
     checker: ClearanceChecker<'a>,
     stock_bounds: Option<Aabb3>,
-    pub(super) avoids: &'a AvoidScenes<'a>,
+    pub(super) avoids: Option<&'a AvoidScenes<'a>>,
+    has_filters: bool,
     regions: &'a BTreeMap<u64, SelectionRegion>,
     cutter_bands: Vec<BoundingCylinder>,
 }
@@ -846,6 +871,20 @@ impl PassResolver<'_, '_, '_> {
     fn check(
         &self,
         work: &WorkPass,
+        located: Located,
+        locator: Option<&Locator<'_>>,
+    ) -> Result<Checked, PlanError> {
+        match (self.has_filters, self.avoids.is_some()) {
+            (false, false) => self.check_samples::<false, false>(work, located, locator),
+            (true, false) => self.check_samples::<true, false>(work, located, locator),
+            (false, true) => self.check_samples::<false, true>(work, located, locator),
+            (true, true) => self.check_samples::<true, true>(work, located, locator),
+        }
+    }
+
+    fn check_samples<const FILTER: bool, const AVOID: bool>(
+        &self,
+        work: &WorkPass,
         mut located: Located,
         locator: Option<&Locator<'_>>,
     ) -> Result<Checked, PlanError> {
@@ -904,9 +943,10 @@ impl PassResolver<'_, '_, '_> {
                     .feed
                     .unwrap_or_else(|| job.feeds.for_kind(sample.kind));
             }
-            let tip_only = check_only || (located.explicit && sample.contact.is_none());
-            if let Some(reason) =
-                self.selection_reason(&sample, work.info.depth, tip_only, located.explicit)
+            let tip_only = FILTER && (check_only || (located.explicit && sample.contact.is_none()));
+            if FILTER
+                && let Some(reason) =
+                    self.selection_reason(&sample, work.info.depth, tip_only, located.explicit)
             {
                 pieces.split(reason);
                 continue;
@@ -966,7 +1006,11 @@ impl PassResolver<'_, '_, '_> {
                 decision = Some(actual);
             }
             let report = self.pose_report(&sample, Stage::Clearance)?;
-            let avoid = self.avoid_pose(&sample, Stage::Clearance)?;
+            let avoid = if AVOID {
+                self.avoid_pose(&sample, Stage::Clearance)?
+            } else {
+                None
+            };
             let mut lift = None;
             let mut recovered = false;
             let mut incoming_contact = None;
@@ -980,13 +1024,15 @@ impl PassResolver<'_, '_, '_> {
                     pass_id: work.info.id,
                     avoid,
                     accept: &|candidate| {
-                        self.selection_reason(
-                            candidate,
-                            work.info.depth,
-                            tip_only,
-                            located.explicit,
-                        )
-                        .is_none()
+                        !FILTER
+                            || self
+                                .selection_reason(
+                                    candidate,
+                                    work.info.depth,
+                                    tip_only,
+                                    located.explicit,
+                                )
+                                .is_none()
                     },
                     locator,
                     sample: &sample,
@@ -1082,7 +1128,11 @@ impl PassResolver<'_, '_, '_> {
                 } else {
                     blocked
                 };
-                let avoid = self.avoid_sweep(motion, Stage::Clearance)?;
+                let avoid = if AVOID {
+                    self.avoid_sweep(motion, Stage::Clearance)?
+                } else {
+                    None
+                };
                 if let Some(hit) = avoid {
                     if !super::collision::trims(job) {
                         return Err(hit.error(job, Stage::Clearance, Some(work.info.id)));
@@ -1095,11 +1145,13 @@ impl PassResolver<'_, '_, '_> {
                         "A cutting chord could not be certified clear.",
                     )?;
                     pieces.split(SplitReason::SweepCollision);
-                } else if let Some(reason) = self.selection_chord(
-                    motion,
-                    work.info.depth,
-                    tip_only && previous.contact.is_none(),
-                ) {
+                } else if FILTER
+                    && let Some(reason) = self.selection_chord(
+                        motion,
+                        work.info.depth,
+                        tip_only && previous.contact.is_none(),
+                    )
+                {
                     pieces.split(reason);
                 } else if let Some(bound) = incoming_contact {
                     located.tolerance.merge(&bound);
@@ -1235,7 +1287,7 @@ impl PassResolver<'_, '_, '_> {
         let error = |err| PlanError::contact(&job.op, stage, Some(motion.pose(1.0).tip), err);
         let collision = swept_clearance(env.scene, env.assembly, motion, sweep).map_err(error)?;
         if !matches!(collision.status, SweepStatus::Clear)
-            || self.avoid_sweep(motion, stage)?.is_some()
+            || (self.avoids.is_some() && self.avoid_sweep(motion, stage)?.is_some())
         {
             return Ok(None);
         }
@@ -1383,6 +1435,30 @@ impl PassResolver<'_, '_, '_> {
         options: SmoothingOptions,
         tolerance: &mut ToleranceUse,
     ) -> Result<(), PlanError> {
+        match (self.has_filters, self.avoids.is_some()) {
+            (false, false) => {
+                self.smooth_piece::<false, false>(work, piece, locator, options, tolerance)
+            }
+            (true, false) => {
+                self.smooth_piece::<true, false>(work, piece, locator, options, tolerance)
+            }
+            (false, true) => {
+                self.smooth_piece::<false, true>(work, piece, locator, options, tolerance)
+            }
+            (true, true) => {
+                self.smooth_piece::<true, true>(work, piece, locator, options, tolerance)
+            }
+        }
+    }
+
+    fn smooth_piece<const FILTER: bool, const AVOID: bool>(
+        &self,
+        work: &WorkPass,
+        piece: &mut ResolvedPass,
+        locator: Option<&Locator<'_>>,
+        options: SmoothingOptions,
+        tolerance: &mut ToleranceUse,
+    ) -> Result<(), PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         let Some(parameters) = &piece.guide_parameters else {
             return options.validate(&piece.samples, job, env);
@@ -1456,15 +1532,16 @@ impl PassResolver<'_, '_, '_> {
                 if sample.contact.is_some() != baseline[i].contact.is_some() {
                     return Ok(None);
                 }
-                if self
-                    .selection_reason(
-                        &sample,
-                        work.info.depth,
-                        matches!(points[i].1, GuideCast::CheckOnly),
-                        false,
-                    )
-                    .is_some()
-                    || self.avoid_pose(&sample, Stage::Smoothing)?.is_some()
+                if (FILTER
+                    && self
+                        .selection_reason(
+                            &sample,
+                            work.info.depth,
+                            matches!(points[i].1, GuideCast::CheckOnly),
+                            false,
+                        )
+                        .is_some())
+                    || (AVOID && self.avoid_pose(&sample, Stage::Smoothing)?.is_some())
                 {
                     return Ok(None);
                 }
@@ -1519,15 +1596,16 @@ impl PassResolver<'_, '_, '_> {
                         && from.axis == to.axis
                     {
                         let motion = FixedAxisCurve::new(curve, from.axis);
-                        if self
-                            .selection_chord(&motion, work.info.depth, check_only)
-                            .is_some()
+                        if FILTER
+                            && self
+                                .selection_chord(&motion, work.info.depth, check_only)
+                                .is_some()
                         {
                             return Ok(None);
                         }
                         self.motion_gouge_bound(&motion, Stage::Smoothing, contact_share)?
                     } else {
-                        if self.selects_tip_motion(work.info.depth, check_only) {
+                        if FILTER && self.selects_tip_motion(work.info.depth, check_only) {
                             let motion =
                                 linear_move(job, env, Stage::Smoothing, pose(from), pose(to))?;
                             if self

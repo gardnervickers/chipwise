@@ -33,7 +33,7 @@ use crate::pipeline::{
 use crate::select::obstacles::AvoidMeshes;
 
 use self::{
-    check::{Checks, LineCertificates, Motion, SupportCache},
+    check::{Checks, LineCertificates, LinkAvoids, Motion, SupportCache},
     clearance::{assembly_radius, clearance_surface},
     order::{order, reverse_piece},
     stock::{StockScenes, corners},
@@ -168,8 +168,11 @@ impl<'a> StandardLinker<'a> {
         env: &PlanEnv<'_>,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
         job_check(passes, job, env, &self.options)?;
-        let avoid_meshes = AvoidMeshes::new(job, env.part, Stage::Linking)?;
-        let avoids = avoid_meshes.scenes(job, Stage::Linking)?;
+        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoids = avoid_meshes
+            .as_ref()
+            .map(|meshes| meshes.scenes(job, Stage::Linking))
+            .transpose()?;
         let schedule = order(passes, job, env, &self.options)?;
         let witness = passes
             .first()
@@ -221,7 +224,7 @@ impl<'a> StandardLinker<'a> {
             .iter()
             .copied()
             .chain(stock_support.iter().copied())
-            .chain(avoid_meshes.support())
+            .chain(avoid_meshes.iter().flat_map(AvoidMeshes::support))
             .collect();
         let surface = clearance_surface(passes, job, env, &support, &self.options)?;
         let bands = env.assembly.bounding_cylinders();
@@ -279,8 +282,7 @@ impl<'a> StandardLinker<'a> {
                     #[cfg(test)]
                     test_fault: self.test_fault,
                     fixed: &fixed,
-                    avoids: &avoids,
-                    avoid_block: Default::default(),
+                    avoid: avoids.as_ref().map(LinkAvoids::new),
                     stock_bounds,
                     stock: stock.as_ref(),
                     count: &count,

@@ -103,6 +103,36 @@ type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
 #[derive(Default)]
 pub(super) struct LineCertificates(Mutex<BTreeSet<LineKey>>);
 
+pub(super) struct LinkAvoids<'a> {
+    scenes: &'a AvoidScenes<'a>,
+    block: Mutex<Option<AvoidHit<'a>>>,
+}
+
+impl<'a> LinkAvoids<'a> {
+    pub(super) fn new(scenes: &'a AvoidScenes<'a>) -> Self {
+        Self {
+            scenes,
+            block: Mutex::default(),
+        }
+    }
+
+    fn record(&self, hit: AvoidHit<'a>) {
+        let order = |a: AvoidHit<'_>, b: AvoidHit<'_>| {
+            a.name
+                .cmp(b.name)
+                .then_with(|| a.at.x.total_cmp(&b.at.x))
+                .then_with(|| a.at.y.total_cmp(&b.at.y))
+                .then_with(|| a.at.z.total_cmp(&b.at.z))
+        };
+        let mut blocked = self.block.lock().unwrap_or_else(|e| e.into_inner());
+        // Candidate spans can be queried in parallel. Keep a stable witness,
+        // even when more than one rejected candidate enters an avoid zone.
+        if blocked.is_none_or(|previous| order(hit, previous).is_lt()) {
+            *blocked = Some(hit);
+        }
+    }
+}
+
 pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
@@ -115,8 +145,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     #[cfg(test)]
     pub(super) test_fault: super::TestFault,
     pub(super) fixed: &'a ClearanceChecker<'a>,
-    pub(super) avoids: &'a AvoidScenes<'a>,
-    pub(super) avoid_block: Mutex<Option<AvoidHit<'a>>>,
+    pub(super) avoid: Option<LinkAvoids<'a>>,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
     pub(super) count: &'a AtomicUsize,
@@ -145,7 +174,9 @@ impl<'a> Checks<'a, '_, '_> {
 
     fn scene_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-        if let Some(at) = self.avoid_blocked_at(path)? {
+        if let Some(avoid) = &self.avoid
+            && let Some(at) = self.avoid_blocked_at(avoid, path)?
+        {
             return Ok(Some(at));
         }
         let map = |err| self.contact(path.pose(0.0).tip, err);
@@ -175,39 +206,31 @@ impl<'a> Checks<'a, '_, '_> {
         ))
     }
 
-    fn avoid_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
-        let hit = self
-            .avoids
+    fn avoid_blocked_at(
+        &self,
+        avoid: &LinkAvoids<'a>,
+        path: &dyn PoseCurve,
+    ) -> Result<Option<Point3>, PlanError> {
+        let hit = avoid
+            .scenes
             .sweep_hit(self.env.assembly, path, self.sweep())
             .map_err(|error| self.contact(path.pose(0.0).tip, error))?;
         Ok(hit.map(|hit| {
-            self.record_avoid(hit);
+            avoid.record(hit);
             hit.at
         }))
     }
 
-    fn record_avoid(&self, hit: AvoidHit<'a>) {
-        let order = |a: AvoidHit<'_>, b: AvoidHit<'_>| {
-            a.name
-                .cmp(b.name)
-                .then_with(|| a.at.x.total_cmp(&b.at.x))
-                .then_with(|| a.at.y.total_cmp(&b.at.y))
-                .then_with(|| a.at.z.total_cmp(&b.at.z))
-        };
-        let mut blocked = self.avoid_block.lock().unwrap_or_else(|e| e.into_inner());
-        // Candidate spans can be queried in parallel. Keep a stable witness,
-        // even when more than one rejected candidate enters an avoid zone.
-        if blocked.is_none_or(|previous| order(hit, previous).is_lt()) {
-            *blocked = Some(hit);
+    pub(super) fn reset_avoid(&self) {
+        if let Some(avoid) = &self.avoid {
+            *avoid.block.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
 
-    pub(super) fn reset_avoid(&self) {
-        *self.avoid_block.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-
     pub(super) fn avoid_error(&self, pass: u32) -> Option<PlanError> {
-        self.avoid_block
+        self.avoid
+            .as_ref()?
+            .block
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .map(|hit| hit.error(self.job, Stage::Linking, Some(pass)))
@@ -235,7 +258,10 @@ impl<'a> Checks<'a, '_, '_> {
         }
         let path = motion.path();
         let clear = if self.exterior_scene(motion) {
-            self.avoid_blocked_at(&path)?.is_none()
+            match &self.avoid {
+                Some(avoid) => self.avoid_blocked_at(avoid, &path)?.is_none(),
+                None => true,
+            }
         } else {
             self.scene_clear(&path)?
         };
@@ -641,17 +667,19 @@ impl<'a> Checks<'a, '_, '_> {
         let travel = [4.0 * self.radius];
         // A point on the rotated assembly is within 2R of the same material
         // point at this station. A margin of 2R certifies every orientation.
-        let avoid_options = SweepOptions {
-            required_margin: 2.0 * self.radius,
-            ..self.sweep()
-        };
-        if let Some(hit) = self
-            .avoids
-            .pose_hit(self.env.assembly, pose, avoid_options)
-            .map_err(map)?
-        {
-            self.record_avoid(hit);
-            return Ok(false);
+        if let Some(avoid) = &self.avoid {
+            let avoid_options = SweepOptions {
+                required_margin: 2.0 * self.radius,
+                ..self.sweep()
+            };
+            if let Some(hit) = avoid
+                .scenes
+                .pose_hit(self.env.assembly, pose, avoid_options)
+                .map_err(map)?
+            {
+                avoid.record(hit);
+                return Ok(false);
+            }
         }
         self.count.fetch_add(1, Ordering::Relaxed);
         if self.fixed.path_clear(&samples, &travel).is_err() {

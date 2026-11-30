@@ -28,9 +28,11 @@ impl PassResolver<'_, '_, '_> {
         let ResolveCtx {
             job, env, sweep, ..
         } = self.context;
-        self.avoids
-            .pose_hit(env.assembly, pose(sample), sweep)
-            .map_err(|error| PlanError::contact(&job.op, stage, Some(sample.tip), error))
+        self.avoids.map_or(Ok(None), |avoids| {
+            avoids
+                .pose_hit(env.assembly, pose(sample), sweep)
+                .map_err(|error| PlanError::contact(&job.op, stage, Some(sample.tip), error))
+        })
     }
 
     fn recovered_pose_clear(&self, sample: &PoseSample) -> Result<bool, PlanError> {

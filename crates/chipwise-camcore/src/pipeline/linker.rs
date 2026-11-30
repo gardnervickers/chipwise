@@ -114,14 +114,17 @@ impl Linker for DirectRetractLinker {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
-        let avoid_meshes = AvoidMeshes::new(job, env.part, Stage::Linking)?;
-        let avoids = avoid_meshes.scenes(job, Stage::Linking)?;
+        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoids = avoid_meshes
+            .as_ref()
+            .map(|meshes| meshes.scenes(job, Stage::Linking))
+            .transpose()?;
         let mut linker = Direct {
             job,
             stock_bounds: env.stock_bounds(&job.op, Stage::Linking)?,
             env,
-            avoid_meshes: &avoid_meshes,
-            avoids: &avoids,
+            avoid_meshes: avoid_meshes.as_ref(),
+            avoids: avoids.as_ref(),
             pass: None,
             spans: Vec::new(),
         };
@@ -170,7 +173,7 @@ impl Linker for DirectRetractLinker {
                             axis,
                         },
                     )?;
-                } else if !linker.avoids.is_empty() && !pair[1].kind.is_cutting() {
+                } else if !pair[1].kind.is_cutting() && linker.avoids.is_some() {
                     linker.checked(pose(&pair[0]), pose(&pair[1]))?;
                 }
             }
@@ -202,8 +205,8 @@ struct Direct<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
     stock_bounds: Option<Aabb3>,
-    avoid_meshes: &'a AvoidMeshes<'a>,
-    avoids: &'a AvoidScenes<'a>,
+    avoid_meshes: Option<&'a AvoidMeshes<'a>>,
+    avoids: Option<&'a AvoidScenes<'a>>,
     pass: Option<u32>,
     spans: Vec<Span>,
 }
@@ -239,10 +242,10 @@ impl Direct<'_, '_, '_> {
     fn checked_path(&self, motion: &dyn PoseCurve, start: Point3) -> Result<(), PlanError> {
         let options = sweep_options(self.env);
         let map = |error| PlanError::contact(&self.job.op, Stage::Linking, Some(start), error);
-        if let Some(hit) = self
-            .avoids
-            .sweep_hit(self.env.assembly, motion, options)
-            .map_err(map)?
+        if let Some(avoids) = self.avoids
+            && let Some(hit) = avoids
+                .sweep_hit(self.env.assembly, motion, options)
+                .map_err(map)?
         {
             return Err(hit.error(self.job, Stage::Linking, self.pass));
         }
@@ -348,7 +351,7 @@ impl Direct<'_, '_, '_> {
     fn support(&self, origin: Point3, axis: Unit3) -> f64 {
         self.env
             .bound_vertices(self.stock_bounds)
-            .chain(self.avoid_meshes.support())
+            .chain(self.avoid_meshes.into_iter().flat_map(AvoidMeshes::support))
             .map(|p| (p - origin).dot(axis.get()))
             .fold(f64::NEG_INFINITY, f64::max)
     }

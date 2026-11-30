@@ -53,7 +53,7 @@ impl PassResolver<'_, '_, '_> {
             return Ok(false);
         }
         let motion = FixedAxisCurve::new(curve, axis);
-        if self.selection_chord(&motion, depth, check_only).is_some() {
+        if self.has_filters && self.selection_chord(&motion, depth, check_only).is_some() {
             return Ok(false);
         }
         self.motion_gouge_bound(&motion, stage, env.tolerance.total())

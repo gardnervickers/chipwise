@@ -23,6 +23,18 @@ struct AvoidMesh<'a> {
 pub(crate) struct AvoidMeshes<'a>(Vec<AvoidMesh<'a>>);
 
 impl<'a> AvoidMeshes<'a> {
+    pub(crate) fn for_job(
+        job: &'a OpInput<'_>,
+        part: &TriMesh,
+        stage: Stage,
+    ) -> Result<Option<Self>, PlanError> {
+        if job.selection().avoid.is_empty() {
+            return Ok(None);
+        }
+        let meshes = Self::new(job, part, stage)?;
+        Ok((!meshes.0.is_empty()).then_some(meshes))
+    }
+
     pub(crate) fn new(
         job: &'a OpInput<'_>,
         part: &TriMesh,
@@ -228,10 +240,6 @@ impl AvoidHit<'_> {
 }
 
 impl<'a> AvoidScenes<'a> {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     pub(crate) fn pose_hit(
         &self,
         assembly: &Assembly,

@@ -88,6 +88,10 @@ The default selects the whole part. A job adapter can attach a selection to
 any existing `OpInput` before passing it to a strategy, resolver or linker.
 Use the same attached input for resolution and linking.
 
+The whole-part default bypasses region derivation, avoid-scene construction,
+and the selection checks in the sample and chord loops. An active selection
+shares its derived region across passes at the same nominal chart level.
+
 ```rust,ignore
 let selected = job.with_selection(&selection);
 let input = selected.as_input();
