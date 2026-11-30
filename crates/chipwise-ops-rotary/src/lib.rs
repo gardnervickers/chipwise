@@ -1,0 +1,6 @@
+//! Indexed orchestration, wrapped operations, and rotary finishing.
+//!
+//! Owned by WP-30 through WP-32.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]

@@ -1,0 +1,6 @@
+//! Adaptive 3D, parallel, waterline, scallop, pencil, and rest.
+//!
+//! Owned by WP-25 through WP-28.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]

@@ -1,0 +1,12 @@
+[package]
+name = "chipwise-ops-surface"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Adaptive 3D, parallel, waterline, scallop, pencil, and rest"
+
+[dependencies]
+chipwise-camcore = { path = "../chipwise-camcore" }
+
+[dev-dependencies]
+chipwise-camcheck = { path = "../chipwise-camcheck" }

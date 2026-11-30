@@ -1,0 +1,10 @@
+[package]
+name = "chipwise-camcheck"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Oracle harness for coupons, metrics, thresholds, and mutation tests"
+
+[dependencies]
+chipwise-geom = { path = "../chipwise-geom" }
+chipwise-toolpath = { path = "../chipwise-toolpath" }

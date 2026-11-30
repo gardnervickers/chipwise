@@ -1,0 +1,12 @@
+[package]
+name = "chipwise-ops-prismatic"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Facing, contour, pocket, adaptive 2D, holes, chamfer, and trace"
+
+[dependencies]
+chipwise-camcore = { path = "../chipwise-camcore" }
+
+[dev-dependencies]
+chipwise-camcheck = { path = "../chipwise-camcheck" }

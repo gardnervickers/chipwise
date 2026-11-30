@@ -290,6 +290,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise-camcheck"
+version = "0.1.0"
+dependencies = [
+ "chipwise-geom",
+ "chipwise-toolpath",
+]
+
+[[package]]
+name = "chipwise-camcore"
+version = "0.1.0"
+dependencies = [
+ "chipwise-contact",
+ "chipwise-cutter",
+ "chipwise-geom",
+ "chipwise-stockview",
+ "chipwise-toolpath",
+]
+
+[[package]]
+name = "chipwise-contact"
+version = "0.1.0"
+dependencies = [
+ "chipwise-cutter",
+ "chipwise-geom",
+]
+
+[[package]]
+name = "chipwise-cutter"
+version = "0.1.0"
+dependencies = [
+ "chipwise-geom",
+]
+
+[[package]]
 name = "chipwise-feeds"
 version = "0.1.0"
 dependencies = [
@@ -304,6 +338,46 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "chipwise-geom"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "chipwise-ops-multiaxis"
+version = "0.1.0"
+dependencies = [
+ "chipwise-camcheck",
+ "chipwise-camcore",
+]
+
+[[package]]
+name = "chipwise-ops-prismatic"
+version = "0.1.0"
+dependencies = [
+ "chipwise-camcheck",
+ "chipwise-camcore",
+]
+
+[[package]]
+name = "chipwise-ops-rotary"
+version = "0.1.0"
+dependencies = [
+ "chipwise-camcheck",
+ "chipwise-camcore",
+]
+
+[[package]]
+name = "chipwise-ops-surface"
+version = "0.1.0"
+dependencies = [
+ "chipwise-camcheck",
+ "chipwise-camcore",
 ]
 
 [[package]]
@@ -339,6 +413,20 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "chipwise-stockview"
+version = "0.1.0"
+dependencies = [
+ "chipwise-geom",
+]
+
+[[package]]
+name = "chipwise-toolpath"
+version = "0.1.0"
+dependencies = [
+ "chipwise-geom",
 ]
 
 [[package]]

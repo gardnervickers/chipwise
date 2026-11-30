@@ -1,0 +1,6 @@
+//! Facing, contour, pocket, adaptive 2D, holes, chamfer, and trace.
+//!
+//! Owned by WP-20 through WP-24.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]

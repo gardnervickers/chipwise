@@ -1,0 +1,13 @@
+[package]
+name = "chipwise-camcore"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Operation framework for charts, patterns, axis policies, linking, and ordering"
+
+[dependencies]
+chipwise-geom = { path = "../chipwise-geom" }
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-toolpath = { path = "../chipwise-toolpath" }
+chipwise-contact = { path = "../chipwise-contact" }
+chipwise-stockview = { path = "../chipwise-stockview" }

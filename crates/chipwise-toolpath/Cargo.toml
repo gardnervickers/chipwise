@@ -1,0 +1,9 @@
+[package]
+name = "chipwise-toolpath"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Canonical part-frame toolpath, validation, and serialization"
+
+[dependencies]
+chipwise-geom = { path = "../chipwise-geom" }

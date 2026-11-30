@@ -1,0 +1,12 @@
+[package]
+name = "chipwise-ops-multiaxis"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Axis-policy driven finishing, swarf, and multi-axis deburr"
+
+[dependencies]
+chipwise-camcore = { path = "../chipwise-camcore" }
+
+[dev-dependencies]
+chipwise-camcheck = { path = "../chipwise-camcheck" }
