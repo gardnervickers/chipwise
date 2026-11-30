@@ -10,8 +10,8 @@ use super::{
         validate_pose,
     },
     scene::ClearanceScene,
-    support::{ContactError, ToolPose, invalid},
     solid::{Prepared, prepare_assembly, prepare_cutting},
+    support::{ContactError, ToolPose, invalid},
 };
 
 /// Continuous motion in normalized parameter space, with a certified travel bound.

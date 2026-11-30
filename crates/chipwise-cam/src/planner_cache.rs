@@ -8,7 +8,11 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Job, Part, Planned, execution, fixtures, job, plan, timing};
+use crate::{
+    Job, Part, Planned,
+    cutting::{CutCalculation, CutObserver},
+    execution, fixtures, job, plan, timing,
+};
 
 type Triangle = [[f64; 3]; 3];
 type DigestKey = [u8; 32];
@@ -103,13 +107,33 @@ pub struct Planner {
 
 impl Planner {
     pub fn plan_preview(&mut self, part: &Part, job: Job) -> Result<Planned, String> {
+        self.plan_preview_inner(part, job, None)
+    }
+
+    /// Preview a job and visit its resolved operation calculator inputs and
+    /// nominal readouts in preparation order.
+    pub fn plan_preview_with_cut_observer(
+        &mut self,
+        part: &Part,
+        job: Job,
+        mut observer: impl FnMut(CutCalculation<'_>),
+    ) -> Result<Planned, String> {
+        self.plan_preview_inner(part, job, Some(&mut observer))
+    }
+
+    fn plan_preview_inner(
+        &mut self,
+        part: &Part,
+        job: Job,
+        observer: Option<&mut CutObserver<'_>>,
+    ) -> Result<Planned, String> {
         if self.part_sha != part.sha256 || self.triangles.is_none() {
             self.part_sha.clone_from(&part.sha256);
             self.triangles = Some(plan::part_triangles(&part.mesh));
             self.geometry = None;
             self.setups.clear();
         }
-        crate::plan_inner(part, job, self)
+        crate::plan_inner(part, job, self, observer)
     }
 
     pub(crate) fn geometry(

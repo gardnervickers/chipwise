@@ -266,9 +266,11 @@ name = "chipwise-cam"
 version = "0.1.0"
 dependencies = [
  "camlib",
+ "chipwise-camcore",
  "chipwise-feeds",
  "chipwise-gcode",
  "chipwise-post",
+ "chipwise-toolpath",
  "chipwise-tools",
  "serde",
  "serde_json",
@@ -327,9 +329,13 @@ version = "0.1.0"
 dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
+ "chipwise-feeds",
  "chipwise-geom",
+ "chipwise-kinematics",
+ "chipwise-sim",
  "chipwise-stockview",
  "chipwise-toolpath",
+ "chipwise-tools",
  "flate2",
  "proptest",
  "rayon",

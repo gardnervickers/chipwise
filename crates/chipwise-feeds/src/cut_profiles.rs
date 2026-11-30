@@ -154,6 +154,24 @@ impl Default for ProfiledOptions {
     }
 }
 
+impl ProfiledOptions {
+    /// Set declared insert limits without constructing a JSON boundary object.
+    pub fn set_insert_limits(
+        &mut self,
+        chipload: Range,
+        max_doc_mm: f64,
+        source: &str,
+        basis: &str,
+    ) {
+        self.facing_limits = Some(serde_json::json!({
+            "chipload_mm": chipload,
+            "max_axial_doc_mm": max_doc_mm,
+            "source": source,
+            "basis": basis,
+        }));
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProfiledOutcome {
     #[serde(flatten)]
