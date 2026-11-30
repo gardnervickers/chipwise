@@ -188,3 +188,50 @@ RAYON_NUM_THREADS=4 CARGO_BUILD_JOBS=8 \
 
 `origin/main` advanced during the work. The branch starts from `deb312c`,
 and `8a80370` on main changes simulator stock rays.
+
+## Round 2 (reviewer follow-up)
+
+Gardner's standing goals: toolpath generation must be extremely fast, and
+the app recomputes only operations whose dependencies changed. Round 1 is
+correct but made cold plans about twice as slow (bracket 569 to 1,049 ms)
+and an edit of the last operation costs a full commit. Do these, in order,
+as separate commits:
+
+1. **Rebase** onto current `origin/main` (`robo-git rebase origin/main`).
+   `8a80370` changed simulator stock rays and `5ed4212` made enabled
+   operations without a strategy block export; resolve conflicts, keep both.
+2. **Lazy commits.** Commit operation k's path into stock only when a later
+   enabled operation with a registered planner actually asks for its
+   incoming stock (or a caller asks for the final stock). Cache the commit
+   with the same chained key. A job whose last planned operation is edited
+   must not commit anything. Target: cold and edit times for the samples
+   within 10 percent of the round 1 "before" columns when only one path is
+   planned, and warm under 100 ms.
+3. **Profile the commit** on the manifold (two paths). Report where the time
+   goes (lowering, sweep, contour/boundary rebuild) and take the obvious wins
+   that do not change results: for example skipping the boundary rebuild
+   until a query needs it, reusing a parent's untouched ray columns, or a
+   coarser pitch where the consumer's tolerance allows it (state the bound).
+   Results must stay byte-identical with what they are now unless you
+   justify a change in the commit message.
+4. **Fingerprint.** If camcore on main has a stable `OpInput` fingerprint
+   helper (WP-14d), key operation inputs with it. If not, keep your digest
+   and leave a one-line TODO naming WP-14d.
+5. **Persistent cache, if cheap.** Store canonical paths (not stock) per
+   operation key in the server workspace so a restart replans nothing whose
+   key is unchanged; stock commits are rebuilt lazily. Corrupt or missing
+   files are misses. Skip with a note if this needs more than a small,
+   well-tested module.
+6. **Freshness in the UI.** Add to each operation outcome whether it was
+   reused or planned this time and its plan time in ms. In the workbench
+   operation list, show a small, unobtrusive marker for operations that were
+   replanned in the latest plan (and the time on hover); keep the change at
+   the existing extension points and in the style of the list. Add a browser
+   test using the mock server if the workbench has that pattern.
+7. Rerun the sample timing test and replace the Status timing table with
+   before/round 1/round 2 columns, plus cold, warm, last-op edit and
+   first-op edit (which must replan everything downstream whose stock
+   changed).
+
+Same rules as above: focused tests and `check.sh --fast` only, commit with
+`robo-git commit`, do not push, append a "Round 2 status" section and commit.
