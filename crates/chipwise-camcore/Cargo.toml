@@ -16,7 +16,6 @@ chipwise-tools = { path = "../chipwise-tools" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 rayon.workspace = true
 serde.workspace = true
-serde_yaml = "0.9"
 sha2.workspace = true
 
 [dev-dependencies]

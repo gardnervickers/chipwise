@@ -4,16 +4,17 @@ use std::fmt;
 
 use chipwise_geom::TriMesh;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_yaml::Value;
 use sha2::{Digest, Sha256};
 
 use crate::select::{AvoidGeometry, Selection};
 
 use super::{CollisionResponse, Linker, OpInput, PlanEnv, PlanOptions};
 
+mod encoding;
+
 /// Camcore cache version. Bump the suffix when key encoding or planning
 /// behavior changes incompatibly within the same package version.
-pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/1");
+pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/2");
 
 /// A 32-byte SHA-256 content key, serialized as lowercase hexadecimal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -120,14 +121,14 @@ impl FingerprintHasher {
     }
 
     /// Append a value whose serialization preserves its full planning state.
-    /// Maps are ordered by content and stored floats go through
-    /// [Self::write_f64]. Write a stable schema identifier separately.
-    /// Serialization errors mark the stream uncacheable.
+    /// Maps are ordered by content. Floats retain their IEEE-754 bits at
+    /// their original width, with either signed zero encoded as +0.
+    /// Write a stable schema identifier separately. Serialized NaNs and
+    /// serialization errors mark the stream uncacheable.
     pub fn write_value<T: Serialize + ?Sized>(&mut self, value: &T) {
         self.raw([5]);
-        match serde_yaml::to_value(value) {
-            Ok(value) => self.value(&value),
-            Err(_) => self.mark_uncacheable(),
+        if value.serialize(encoding::Encoder { hash: self }).is_err() {
+            self.mark_uncacheable();
         }
     }
 
@@ -139,66 +140,6 @@ impl FingerprintHasher {
 
     fn raw(&mut self, bytes: impl AsRef<[u8]>) {
         self.digest.update(bytes);
-    }
-
-    fn value(&mut self, value: &Value) {
-        match value {
-            Value::Null => self.raw([0]),
-            Value::Bool(value) => self.raw([1, u8::from(*value)]),
-            Value::Number(number) => {
-                if number.is_nan() {
-                    // YAML values discard NaN payload bits. The component
-                    // can encode them explicitly with write_f64 instead.
-                    self.mark_uncacheable();
-                } else if let Some(value) = number.as_u64() {
-                    self.raw([2]);
-                    self.write_u64(value);
-                } else if let Some(value) = number.as_i64() {
-                    self.raw([3]);
-                    self.raw(value.to_le_bytes());
-                } else if let Some(value) = number.as_f64() {
-                    self.raw([4]);
-                    self.write_f64(value);
-                } else {
-                    self.mark_uncacheable();
-                }
-            }
-            Value::String(value) => {
-                self.raw([5]);
-                self.write_str(value);
-            }
-            Value::Sequence(values) => {
-                self.raw([6]);
-                self.write_u64(values.len() as u64);
-                for value in values {
-                    self.value(value);
-                }
-            }
-            Value::Mapping(mapping) => {
-                self.raw([7]);
-                self.write_u64(mapping.len() as u64);
-                let mut entries = Vec::with_capacity(mapping.len());
-                for (key, value) in mapping {
-                    let mut entry = Self::default();
-                    entry.value(key);
-                    entry.value(value);
-                    let Some(entry) = entry.finish() else {
-                        self.mark_uncacheable();
-                        return;
-                    };
-                    entries.push(entry);
-                }
-                entries.sort_unstable();
-                for entry in entries {
-                    self.raw(entry.as_bytes());
-                }
-            }
-            Value::Tagged(value) => {
-                self.raw([8]);
-                self.write_str(&value.tag.to_string());
-                self.value(&value.value);
-            }
-        }
     }
 
     fn mesh(&mut self, mesh: &TriMesh) {

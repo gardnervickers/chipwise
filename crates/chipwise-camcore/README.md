@@ -397,16 +397,22 @@ identity, linking options, and any stock separately configured on the
 linker. The fingerprint is a 32-byte SHA-256 digest with lowercase hex
 serde encoding. It covers the job and the immutable planning inputs,
 including part and obstacle mesh contents. BVHs are derived acceleration
-structures under the same semantic query contract. Floats contribute their
-bit patterns with signed zeros normalized. Maps are hashed in content order.
+structures under the same semantic query contract. Serde values are encoded
+directly into the hash using tagged binary fields. Derived structs encode
+their fields in declaration order, and maps hash their key-value pairs in
+content order. Floats keep their bits at their original width with signed
+zeros normalized. A NaN passed through `write_value` or a serialization error
+makes the input uncacheable. Components with an explicit float encoding can
+use `write_f64` to record NaN payload bits.
 Scene obstacle insertion order participates in the key because ties can
 select the first witness. Even an insertion reorder that leaves the result
 unchanged invalidates the key.
 
 Supply a content fingerprint for every stock snapshot used by the operation
 or linker. The stock key must identify all query-relevant contents and
-configuration for the lifetime of the snapshot. Custom distance sources
-return a cacheable mesh only when it completely describes their queries.
+configuration for the lifetime of the snapshot. The contact trait's
+`DistanceSource::fingerprint_mesh` defaults to `None`. Custom distance sources
+can return a cacheable mesh when it completely describes their queries.
 Opaque sources and stock snapshots without a key make the operation
 uncacheable. Cancellation and progress callbacks are transient services.
 Only successful results from valid inputs belong in a cache.

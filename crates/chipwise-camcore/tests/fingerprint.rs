@@ -17,7 +17,10 @@ use chipwise_camcore::{
         Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
     },
 };
-use chipwise_contact::{ClearanceScene, MeshSource, ObstacleKind};
+use chipwise_contact::{
+    BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactError, DistanceSource, MeshSource,
+    ObstacleKind,
+};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
     Aabb2, Aabb3, Bvh, FaceId, FaceInfo, Point2, Point3, Polyline2, Rigid, SurfaceHint, TriMesh,
@@ -147,24 +150,47 @@ fn fingerprint_is_stable_for_fresh_geometry_across_worker_counts_and_round_trips
     assert!(serde_json::from_str::<Fingerprint>("\"not-a-digest\"").is_err());
 }
 
+fn value_key(value: &impl serde::Serialize) -> Fingerprint {
+    let mut h = FingerprintHasher::default();
+    h.write_value(value);
+    h.finish().unwrap()
+}
+
 #[test]
-fn map_order_and_negative_zero_are_canonical_and_one_float_bit_changes_the_key() {
-    let map = |entries: [(&str, f64); 2]| {
-        entries
-            .into_iter()
-            .map(|(key, value)| (serde_yaml::Value::from(key), serde_yaml::Value::from(value)))
-            .collect::<serde_yaml::Mapping>()
-    };
-    let left = map([("b", -0.0), ("a", 1.0)]);
-    let right = map([("a", 1.0), ("b", 0.0)]);
-    let changed = map([("a", 1.0f64.next_up()), ("b", 0.0)]);
-    let key = |map: &serde_yaml::Mapping| {
-        let mut h = FingerprintHasher::default();
-        h.write_value(map);
-        h.finish().unwrap()
-    };
-    assert_eq!(key(&left), key(&right));
-    assert_ne!(key(&left), key(&changed));
+fn map_order_is_canonical_and_keys_keep_their_values() {
+    use serde::ser::SerializeMap;
+
+    struct Map([(&'static str, u64); 2]);
+    impl serde::Serialize for Map {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(self.0.len()))?;
+            for (key, value) in self.0 {
+                map.serialize_entry(key, &value)?;
+            }
+            map.end()
+        }
+    }
+
+    let left = Map([("b", 2), ("a", 1)]);
+    let reordered = Map([("a", 1), ("b", 2)]);
+    let reassigned = Map([("a", 2), ("b", 1)]);
+    assert_eq!(value_key(&left), value_key(&reordered));
+    assert_ne!(value_key(&left), value_key(&reassigned));
+}
+
+#[test]
+fn serialized_floats_keep_the_last_bit_at_both_widths_and_normalize_signed_zero() {
+    #[derive(serde::Serialize)]
+    struct Parameters {
+        double: f64,
+        single: f32,
+    }
+
+    let key = |double, single| value_key(&Parameters { double, single });
+    assert_eq!(key(-0.0, 0.0), key(0.0, -0.0));
+    assert_eq!(key(-0.0, -0.0), key(0.0, 0.0));
+    assert_ne!(key(1.0, 1.0), key(1.0f64.next_up(), 1.0));
+    assert_ne!(key(1.0, 1.0), key(1.0, 1.0f32.next_up()));
 }
 
 #[test]
@@ -705,7 +731,7 @@ fn stock_identity_changes_the_key_and_unknown_stock_makes_it_uncacheable() {
 }
 
 #[test]
-fn custom_components_and_non_mesh_obstacles_default_to_uncacheable() {
+fn third_party_planning_components_default_to_uncacheable() {
     struct CustomPattern;
     impl Pattern for CustomPattern {
         fn generate(
@@ -749,29 +775,89 @@ fn custom_components_and_non_mesh_obstacles_default_to_uncacheable() {
         }
     }
     with_case(|job, env| {
+        assert!(op_fingerprint(&job, &env, None).is_some());
         let custom_chart = CustomChart(chart(Point3::ZERO));
-        for custom in [
-            OpInput {
-                pattern: &CustomPattern,
-                ..job.clone()
-            },
-            OpInput {
-                policy: &CustomPolicy,
-                ..job.clone()
-            },
-            OpInput {
-                chart: &custom_chart,
-                ..job.clone()
-            },
+        for (name, custom) in [
+            (
+                "Pattern",
+                OpInput {
+                    pattern: &CustomPattern,
+                    ..job.clone()
+                },
+            ),
+            (
+                "AxisPolicy",
+                OpInput {
+                    policy: &CustomPolicy,
+                    ..job.clone()
+                },
+            ),
+            (
+                "Chart",
+                OpInput {
+                    chart: &custom_chart,
+                    ..job.clone()
+                },
+            ),
         ] {
-            assert!(op_fingerprint(&custom, &env, None).is_none());
+            assert!(op_fingerprint(&custom, &env, None).is_none(), "{name}");
         }
         let custom = PlanEnv {
             admissible: &CustomAdmissible,
             cancellation: env.cancellation.clone(),
             ..env
         };
+        assert!(
+            op_fingerprint(&job, &custom, None).is_none(),
+            "AdmissibleAxes"
+        );
+    });
+}
+
+#[test]
+fn third_party_distance_source_defaults_to_uncacheable() {
+    struct EmptySource;
+    impl DistanceSource for EmptySource {
+        fn bounds(&self) -> Option<Aabb3> {
+            None
+        }
+
+        fn nearest_boundary(&self, _: Point3) -> Option<BoundaryPoint> {
+            None
+        }
+
+        fn boundary_candidates(
+            &self,
+            _: &Aabb3,
+            _: &mut dyn FnMut(BoundaryTriangle),
+        ) -> Result<(), ContactError> {
+            Ok(())
+        }
+
+        fn contains(&self, _: Point3) -> bool {
+            false
+        }
+    }
+
+    with_case(|job, env| {
+        assert!(op_fingerprint(&job, &env, None).is_some());
+        assert!(EmptySource.fingerprint_mesh().is_none());
+        let mut scene = ClearanceScene::new();
+        scene
+            .add_source("empty", ObstacleKind::Fixture, EmptySource, 0.0, 0.0)
+            .unwrap();
+        let custom = PlanEnv {
+            scene: &scene,
+            cancellation: env.cancellation.clone(),
+            ..env
+        };
         assert!(op_fingerprint(&job, &custom, None).is_none());
+    });
+}
+
+#[test]
+fn non_mesh_stock_obstacle_is_uncacheable() {
+    with_case(|job, env| {
         let stock = stock();
         let mut scene = ClearanceScene::new();
         scene
