@@ -1099,16 +1099,8 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     const MESSAGE: &str = chipwise_cam::NO_TOOLPATHS;
     let job = Job::cube().await;
     let mut snapshot = job.plan(1).await;
-    let registered = get("/api/next/kinds").await;
-    let registered = registered.as_array().unwrap();
     let planned: Vec<_> = ops(&snapshot)
-        .filter(|op| {
-            let kind = match op["kind"].as_str() {
-                Some("contour") => json!("outside_profile"),
-                _ => op["kind"].clone(),
-            };
-            op["enabled"] == true && registered.contains(&kind)
-        })
+        .filter(|op| op["enabled"] == true && op["status"] != "unavailable")
         .map(|op| op["id"].as_str().unwrap().to_owned())
         .collect();
     assert!(!planned.is_empty());
