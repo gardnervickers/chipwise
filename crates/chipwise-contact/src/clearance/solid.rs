@@ -210,7 +210,12 @@ fn meridian(point: ProfilePoint) -> DVec2 {
 }
 
 fn norm2(point: DVec2) -> f64 {
-    point.x.hypot(point.y)
+    let squared = point.length_squared();
+    if squared.is_normal() {
+        squared.sqrt()
+    } else {
+        point.x.hypot(point.y)
+    }
 }
 
 fn delta(from: DVec2, to: DVec2, direction: f64) -> f64 {
@@ -404,14 +409,39 @@ impl Solid {
         result
     }
 
+    #[cfg(test)]
+    pub(super) fn profile_label(&self, point: Option<Point3>) -> String {
+        let edge = point
+            .and_then(|point| {
+                let query = DVec2::new(point.x.hypot(point.y), point.z);
+                self.edges.iter().min_by(|a, b| {
+                    norm2(a.closest(query) - query).total_cmp(&norm2(b.closest(query) - query))
+                })
+            })
+            .unwrap_or(&self.edges[0]);
+        let surface = match edge.arc {
+            Some(arc) if arc.center.x == 0.0 => "sphere",
+            Some(_) => "off-axis arc",
+            None if edge.start.y == edge.end.y => "cap/shoulder",
+            None if edge.start.x == edge.end.x => "cylinder",
+            None => "generic line",
+        };
+        format!("{:?} {surface}", edge.feature)
+    }
+
     pub fn roundoff(&self, point_scale: f64) -> f64 {
         // The profile validator allows roundoff between the two computed radii
         // of an arc. Include that and the scale of off-axis arc centers.
         128.0 * f64::EPSILON * (1.0 + point_scale + self.meridian_scale) + 2.0 * self.arc_mismatch
     }
 
+    pub(super) fn nose_center(&self) -> Option<Point3> {
+        let arc = self.edges.first()?.arc?;
+        (arc.center.x == 0.0).then_some(Point3::Z * arc.center.y)
+    }
+
     pub fn support(&self, direction: Vec3) -> (f64, Point3) {
-        let radial = direction.x.hypot(direction.y);
+        let radial = norm2(direction.truncate());
         let meridian_direction = DVec2::new(radial, direction.z);
         let mut score = f64::NEG_INFINITY;
         let mut point = DVec2::ZERO;
@@ -435,7 +465,7 @@ impl Solid {
     }
 
     pub fn distance(&self, point: Point3, fast: bool) -> (f64, Point3) {
-        let r = point.x.hypot(point.y);
+        let r = norm2(point.truncate());
         let z = point.z;
         if fast {
             match self.fast {
@@ -482,7 +512,7 @@ impl Solid {
         let axial = below.max(above);
         if radial > 0.0 || axial > 0.0 {
             let witness = DVec2::new(r.min(radius), z.clamp(self.z_low, self.z_high));
-            (radial.max(0.0).hypot(axial.max(0.0)), witness)
+            (norm2(DVec2::new(radial.max(0.0), axial.max(0.0))), witness)
         } else if radial >= axial {
             (radial, DVec2::new(radius, z))
         } else {

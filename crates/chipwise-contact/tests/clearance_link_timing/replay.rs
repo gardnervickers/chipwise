@@ -152,7 +152,8 @@ fn decode<T: DeserializeOwned>(compressed: &[u8]) -> T {
     serde_json::from_slice(&json).unwrap()
 }
 
-type WorkReporter<'a> = dyn FnMut(usize, &dyn Fn() -> usize) + 'a;
+type QueryEvaluations<'a> = dyn Fn(&mut dyn FnMut(usize)) + 'a;
+type WorkReporter<'a> = dyn FnMut(usize, &QueryEvaluations<'_>) + 'a;
 
 fn measure<T>(
     orientation: &str,
@@ -161,7 +162,11 @@ fn measure<T>(
     evaluate: impl Fn(&T) -> usize,
     print_work: &mut WorkReporter<'_>,
 ) {
-    let run = || batch.iter().map(|query| black_box(evaluate(query))).sum();
+    let run = |record: &mut dyn FnMut(usize)| {
+        for query in batch {
+            record(evaluate(query));
+        }
+    };
     let mut timings = [(0.0, 0.0, 0); 3];
     for timing in &mut timings {
         for query in batch {
@@ -266,7 +271,7 @@ fn benchmark_clearance(
     );
 }
 
-pub(crate) fn benchmark(mut print_work: impl FnMut(usize, &dyn Fn() -> usize)) {
+pub(crate) fn benchmark(mut print_work: impl FnMut(usize, &QueryEvaluations<'_>)) {
     let fixture: Fixture = decode(include_bytes!("../fixtures/clearance_link_queries.json.gz"));
     assert_eq!((fixture.up.len(), fixture.tilted.len()), (81, 94));
     let original: TriMesh = decode(include_bytes!(

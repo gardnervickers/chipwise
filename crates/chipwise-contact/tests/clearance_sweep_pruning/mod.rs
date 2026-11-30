@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::{
+    narrow::without_triangle_support,
     profile::profile,
     test_support::{
         LegacyMesh, assembly, box_mesh,
@@ -387,6 +388,106 @@ fn axial_ray_prunes_seeded_long_moves_over_an_oblique_support_edge() {
 fn rotated(mesh: &TriMesh, rotation: DQuat) -> TriMesh {
     mesh.transformed(&Rigid::<Part, Part>::from_rotation_translation(rotation, Vec3::ZERO).unwrap())
         .unwrap()
+}
+
+#[test]
+fn upright_mold_with_fixed_thirty_degree_ball_matches_sweep_references() {
+    let mesh = mold();
+    let surface = Bvh::new(&mesh)
+        .ray_cast(Point3::new(38.0, 27.0, 36.0), Unit3::NEG_Z, 36.0)
+        .unwrap()
+        .point;
+    let [scene, legacy] = scenes(&mesh, false, 0.0, 0.0);
+    let tool = assembly(
+        Cutter::new(CutterShape::Ball { diameter: 6.0 }, 40.0).unwrap(),
+        42.0,
+        6.0,
+    );
+    let axis = tilted_axis(30_f64.to_radians(), 30_f64.to_radians());
+    let options = SweepOptions {
+        tolerance: 0.01,
+        ..SweepOptions::default()
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    for gap in [-0.014, 0.0, 0.012] {
+        let tip = surface + (Vec3::Z - axis.get()) * 3.0 + Vec3::Z * gap;
+        let start = ToolPose { tip, axis };
+        let end = ToolPose {
+            tip: tip + Vec3::Y * 0.008,
+            axis,
+        };
+        let curve = LinearMove::new(start, end, &tool).unwrap();
+        let context = format!("upright mold 30° at {gap} mm");
+        let [dense_collision, dense_cutting] =
+            dense_minima(&scene, &tool, &curve, options.tolerance, &pool);
+        let collision = |scene| swept_clearance(scene, &tool, &curve, options).unwrap();
+        let cutting = |scene| swept_gouge(scene, &tool, &curve, options).unwrap();
+        let collision_report = collision(&scene);
+        let cutting_report = cutting(&scene);
+        for result in [
+            collision_report.lower_bound - dense_collision,
+            cutting_report.lower_bound - dense_cutting,
+        ] {
+            assert!(
+                result <= 1e-10,
+                "{context}: bound exceeds sampled distance by {result}"
+            );
+        }
+        assert_eq!(
+            compare_sweeps(
+                [
+                    collision_report,
+                    without_triangle_support(|| collision(&scene)),
+                    collision(&legacy)
+                ],
+                dense_collision,
+                options,
+                |report| report.min_margin,
+                |s| clearance(&scene, &tool, curve.pose(s), options.tolerance)
+                    .unwrap()
+                    .min_margin,
+                &context,
+            ),
+            0
+        );
+        assert_eq!(
+            compare_sweeps(
+                [
+                    cutting_report,
+                    without_triangle_support(|| cutting(&scene)),
+                    cutting(&legacy)
+                ],
+                dense_cutting,
+                options,
+                |report| report.min_distance + options.tolerance,
+                |s| gouge(&scene, &tool, curve.pose(s), options.tolerance)
+                    .unwrap()
+                    .min_distance
+                    + options.tolerance,
+                &context,
+            ),
+            usize::from(gap < -options.tolerance)
+        );
+        let check_path = |scene| {
+            ClearanceChecker::new(scene, &tool, options)
+                .unwrap()
+                .path_clear(
+                    &[(start.tip, axis), (end.tip, axis)],
+                    &[curve.displacement_bound(0.0, 1.0)],
+                )
+        };
+        let path = check_path(&scene);
+        assert_eq!(path.is_ok(), gap >= 0.0, "{context}");
+        assert_eq!(
+            path,
+            without_triangle_support(|| check_path(&scene)),
+            "{context}"
+        );
+        assert_eq!(path, check_path(&legacy), "{context}");
+    }
 }
 
 #[test]

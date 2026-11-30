@@ -2,7 +2,8 @@
 //! with the counters off to avoid charging instrumentation to each triangle.
 
 use std::{
-    cell::Cell,
+    cell::RefCell,
+    collections::BTreeMap,
     f64::consts::FRAC_PI_4,
     hint::black_box,
     time::{Duration, Instant},
@@ -15,12 +16,16 @@ use crate::{
     clearance_batch, gouge, swept_clearance, swept_clearance_batch,
 };
 
-use super::test_support::{LegacyMesh, long_tool, mold::mold, tessellated_boss, tilted_axis};
+use super::{
+    narrow::{Precision, TriangleWork},
+    solid::Solid,
+    test_support::{LegacyMesh, long_tool, mold::mold, tessellated_boss, tilted_axis},
+};
 
 #[path = "../../tests/clearance_link_timing/replay.rs"]
 mod link_timing;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Stats {
     pub poses: usize,
     pub axial_prunes: usize,
@@ -36,67 +41,87 @@ pub(super) struct Stats {
     pub nearest: Duration,
     pub inside: Duration,
     pub outside: Duration,
+    precision: BTreeMap<(u64, u64, bool), usize>,
+    features: BTreeMap<String, Work>,
+}
+
+#[derive(Default, Debug)]
+struct Work {
+    triangles: usize,
+    cells: usize,
+    max_cells: usize,
+    max_depth: u8,
+    deep: usize,
+    exhausted: usize,
+    limited: usize,
+}
+
+impl Stats {
+    pub(super) fn record_triangle(&mut self, solid: &Solid, work: TriangleWork, exhausted: bool) {
+        self.cells += work.cells;
+        let label = solid.profile_label(work.best.map(|best| best.tool));
+        let group = self.features.entry(label).or_default();
+        group.triangles += 1;
+        group.cells += work.cells;
+        group.max_cells = group.max_cells.max(work.cells);
+        group.max_depth = group.max_depth.max(work.depth);
+        group.deep += usize::from(work.depth >= 8);
+        group.exhausted += usize::from(exhausted);
+        group.limited += usize::from(work.limited);
+    }
 }
 
 thread_local! {
-    static STATS: Cell<Option<Stats>> = const { Cell::new(None) };
+    static STATS: RefCell<Option<Stats>> = const { RefCell::new(None) };
 }
 
 pub(super) fn clock() -> Option<Instant> {
-    STATS.with(|stats| stats.get().map(|_| Instant::now()))
+    STATS.with(|stats| stats.borrow().as_ref().map(|_| Instant::now()))
 }
 
 pub(super) fn record(start: Option<Instant>, update: impl FnOnce(&mut Stats, Duration)) {
     if let Some(start) = start {
-        STATS.with(|stats| {
-            if let Some(mut data) = stats.get() {
-                update(&mut data, start.elapsed());
-                stats.set(Some(data));
-            }
-        });
+        count(|data| update(data, start.elapsed()));
     }
 }
 
-pub(super) fn count_cell() {
+fn count(update: impl FnOnce(&mut Stats)) {
     STATS.with(|stats| {
-        if let Some(mut data) = stats.get() {
-            data.cells += 1;
-            stats.set(Some(data));
+        if let Some(data) = stats.borrow_mut().as_mut() {
+            update(data);
         }
+    });
+}
+
+pub(super) fn count_precision(precision: Precision) {
+    count(|data| {
+        *data
+            .precision
+            .entry((
+                precision.tolerance.to_bits(),
+                precision.cutoff.to_bits(),
+                precision.motion,
+            ))
+            .or_default() += 1;
     });
 }
 
 pub(super) fn count_pose() {
-    STATS.with(|stats| {
-        if let Some(mut data) = stats.get() {
-            data.poses += 1;
-            stats.set(Some(data));
-        }
-    });
+    count(|data| data.poses += 1);
 }
 
 pub(super) fn count_support_hit() {
-    STATS.with(|stats| {
-        if let Some(mut data) = stats.get() {
-            data.support_hits += 1;
-            stats.set(Some(data));
-        }
-    });
+    count(|data| data.support_hits += 1);
 }
 
 pub(super) fn count_axial_prune() {
-    STATS.with(|stats| {
-        if let Some(mut data) = stats.get() {
-            data.axial_prunes += 1;
-            stats.set(Some(data));
-        }
-    });
+    count(|data| data.axial_prunes += 1);
 }
 
 pub(super) fn profile<T>(run: impl FnOnce() -> T) -> (Stats, T) {
-    STATS.set(Some(Stats::default()));
+    STATS.replace(Some(Stats::default()));
     let evaluations = run();
-    (STATS.take().unwrap(), evaluations)
+    (STATS.replace(None).unwrap(), evaluations)
 }
 
 fn median(mut run: impl FnMut(), count: usize) -> Duration {
@@ -313,11 +338,23 @@ fn clearance_link_timing_work() {
         cold.as_secs_f64() * 1e3
     );
     link_timing::benchmark(|count, run| {
-        let (stats, evaluations) = profile(run);
+        let collect = || {
+            let mut evaluations = Vec::with_capacity(count);
+            run(&mut |value| evaluations.push(value));
+            evaluations
+        };
+        let (stats, evaluations) = profile(collect);
+        let reference = super::narrow::without_triangle_support(collect);
+        for (i, (new, old)) in evaluations.iter().zip(reference).enumerate() {
+            assert!(
+                new <= &old,
+                "query {i} used {new} evaluations vs {old} before"
+            );
+        }
         let n = count as f64;
         let average = |total| total as f64 / n;
         let ms = |elapsed: Duration| elapsed.as_secs_f64() * 1e3 / n;
-        if stats.poses != evaluations {
+        if stats.poses != evaluations.into_iter().sum::<usize>() {
             print!(" ({:.2} measured poses/q)", average(stats.poses));
         }
         print!(
@@ -336,5 +373,16 @@ fn clearance_link_timing_work() {
             average(stats.support_queries),
             ms(stats.support),
         );
+        for ((tol, cutoff, motion), scans) in stats.precision {
+            let tol = f64::from_bits(tol);
+            let cutoff = f64::from_bits(cutoff);
+            print!(
+                "\n  precision {tol:.6} mm, cutoff {cutoff:.6} mm, motion {motion}, {scans} scans"
+            );
+        }
+        for (feature, work) in stats.features {
+            let cells_per_triangle = work.cells as f64 / work.triangles as f64;
+            print!("\n  {feature}: {cells_per_triangle:.1} cells/triangle {work:?}");
+        }
     });
 }

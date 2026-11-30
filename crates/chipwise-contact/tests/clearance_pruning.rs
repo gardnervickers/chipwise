@@ -442,3 +442,59 @@ fn tilted_near_misses_and_hits_preserve_the_contact() {
         }
     }
 }
+
+#[test]
+fn tilted_ball_and_bull_graze_the_upright_mold_and_plane() {
+    let mold = mold::mold();
+    let plane = floor();
+    let mold_top = mold_surface(&mold);
+    assert!((mold_top.z - mold.bounds().max.z).abs() <= 1e-10);
+    let axis = tilted_axis(30_f64.to_radians(), FRAC_PI_4);
+    let radial = (axis.get() * axis.get().z - Vec3::Z).normalize();
+    let radius = 3.0;
+    for (name, mesh, surface) in [("mold", &mold, mold_top), ("plane", &plane, Point3::ZERO)] {
+        let [current, legacy] = scenes(&[
+            ("part", ObstacleKind::Part, mesh, 0.0, 0.0),
+            ("fixture", ObstacleKind::Fixture, mesh, 0.0, 0.0),
+        ]);
+        for (shape, corner) in [
+            (
+                CutterShape::Ball {
+                    diameter: 2.0 * radius,
+                },
+                radius,
+            ),
+            (
+                CutterShape::Bull {
+                    diameter: 2.0 * radius,
+                    corner_radius: 0.8,
+                },
+                0.8,
+            ),
+        ] {
+            let tool = assembly(Cutter::new(shape.clone(), 40.0).unwrap(), 42.0, 6.0);
+            // The downward support lies one corner radius below the center
+            // of the nose arc in the lowest meridian.
+            let support = axis.get() * corner + radial * (radius - corner) - Vec3::Z * corner;
+            for gap in [-0.01, -0.002, 0.0, 0.002, 0.01] {
+                let pose = ToolPose {
+                    tip: surface - support + Vec3::Z * gap,
+                    axis,
+                };
+                let context = format!("{name} {shape:?} at {gap} mm");
+                let collision = |scene| clearance(scene, &tool, pose, TOL).unwrap();
+                let cutting = |scene| gouge(scene, &tool, pose, TOL).unwrap();
+                let a = collision(&current);
+                compare_clearance(&a, &collision(&legacy), TOL, &context);
+                assert_eq!(a.ok, gap > 0.0, "{context}: {a:?}");
+                close(a.min_margin, gap, TOL, &context);
+                assert!(a.lower_bound <= gap + 1e-10, "{context}: {a:?}");
+                let g = cutting(&current);
+                compare_gouge(&g, &cutting(&legacy), TOL, &context);
+                assert_eq!(g.gouging, gap < -TOL, "{context}: {g:?}");
+                close(g.min_distance, gap, TOL, &context);
+                assert!(g.lower_bound <= gap + 1e-10, "{context}: {g:?}");
+            }
+        }
+    }
+}

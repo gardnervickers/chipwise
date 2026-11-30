@@ -10,6 +10,23 @@ use super::{
 
 const MAX_CELLS: usize = 200_000;
 
+#[cfg(test)]
+thread_local! {
+    static TRIANGLE_SUPPORT_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn without_triangle_support<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TRIANGLE_SUPPORT_DISABLED.set(self.0);
+        }
+    }
+    let _restore = Restore(TRIANGLE_SUPPORT_DISABLED.replace(true));
+    run()
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Precision {
     pub tolerance: f64,
@@ -96,6 +113,8 @@ fn distance_impl(
     let Some(source_bounds) = source.bounds() else {
         return Ok(result);
     };
+    #[cfg(test)]
+    super::profile::count_precision(precision);
     let origin = placed.part(solid.probe);
     let tool_bounds = placed.bounds(solid);
     if !origin.is_finite()
@@ -146,14 +165,22 @@ fn distance_impl(
         .map(|(point, _, _)| point)
         .or_else(|| nearest_boundary(source, origin))
         .ok_or_else(|| invalid(origin, "The obstacle has no usable boundary point"))?;
+    let triangle_support = fast && exclusion.is_none();
+    #[cfg(test)]
+    let triangle_support = triangle_support && !TRIANGLE_SUPPORT_DISABLED.get();
+    let nose_center = triangle_support.then(|| solid.nose_center()).flatten();
     let mut scan = Scan {
         solid,
         exclusion,
         precision,
         fast,
+        triangle_support,
+        nose_center,
         best: None,
         lower: f64::INFINITY,
         remaining: MAX_CELLS,
+        #[cfg(test)]
+        work: None,
     };
     let nearest_local = placed.local(nearest.point);
     if !nearest_local.is_finite() {
@@ -214,6 +241,11 @@ fn distance_impl(
         // On a long tool the burial probe can be far from the closest
         // contact at the tip or an exposed shoulder. Try those points
         // before choosing the radius of the broad phase.
+        if let Some(center) = nose_center
+            && let Some(hit) = nearest_boundary(source, placed.part(center))
+        {
+            scan.sample(placed.local(hit.point), hit.face_id);
+        }
         let mut radius = 0.0;
         let mut last_z = f64::NEG_INFINITY;
         for band in &solid.cylinders {
@@ -252,6 +284,12 @@ fn distance_impl(
             #[cfg(test)]
             let clock = super::profile::clock();
             let points = triangle.vertices.map(|p| placed.local(p));
+            #[cfg(test)]
+            let remaining = scan.remaining;
+            #[cfg(test)]
+            if clock.is_some() {
+                scan.work = Some(TriangleWork::default());
+            }
             if points
                 .iter()
                 .all(|p| p.is_finite() && p.abs().max_element() <= MAX_COORDINATE)
@@ -264,6 +302,9 @@ fn distance_impl(
             super::profile::record(clock, |stats, elapsed| {
                 stats.triangles += 1;
                 stats.narrow += elapsed;
+                if let Some(work) = scan.work.take() {
+                    stats.record_triangle(solid, work, remaining > 0 && scan.remaining == 0);
+                }
             });
         };
         if let Some(bvh) = bvh.filter(|_| upper.is_finite()) {
@@ -422,9 +463,22 @@ struct Scan<'a> {
     exclusion: Option<Exclusion>,
     precision: Precision,
     fast: bool,
+    triangle_support: bool,
+    nose_center: Option<Point3>,
     best: Option<Witness>,
     lower: f64,
     remaining: usize,
+    #[cfg(test)]
+    work: Option<TriangleWork>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct TriangleWork {
+    pub cells: usize,
+    pub depth: u8,
+    pub limited: bool,
+    pub best: Option<Witness>,
 }
 
 impl Scan<'_> {
@@ -433,7 +487,29 @@ impl Scan<'_> {
     }
 
     fn sample(&mut self, point: Point3, face: Option<FaceId>) -> f64 {
-        let (distance, tool) = self.solid.distance(point, self.fast);
+        let projection = self.solid.distance(point, self.fast);
+        self.sample_projection(point, face, projection);
+        projection.0
+    }
+
+    fn sample_projection(
+        &mut self,
+        point: Point3,
+        face: Option<FaceId>,
+        (distance, tool): (f64, Point3),
+    ) {
+        #[cfg(test)]
+        if let Some(work) = &mut self.work
+            && work.best.is_none_or(|best| distance < best.distance)
+        {
+            work.best = Some(Witness {
+                distance,
+                obstacle: point,
+                tool,
+                face_id: face,
+                buried: false,
+            });
+        }
         if distance < self.upper() && self.exclusion.is_none_or(|e| e.retains(point)) {
             self.best = Some(Witness {
                 distance,
@@ -443,7 +519,6 @@ impl Scan<'_> {
                 buried: false,
             });
         }
-        distance
     }
 
     fn triangle(&mut self, points: [Point3; 3], face: Option<FaceId>) {
@@ -457,6 +532,31 @@ impl Scan<'_> {
         let roundoff = self
             .solid
             .roundoff(a.abs().max(b.abs()).max(c.abs()).max_element());
+        let normal = (b - a).cross(c - a);
+        let length = norm(normal);
+        let normal = if length.is_normal() {
+            normal / length
+        } else {
+            Vec3::ZERO
+        };
+        let mut extra_bound = f64::NEG_INFINITY;
+        if let Some(center) = self.nose_center {
+            // On the spherical tip the center-to-triangle direction gives
+            // the sphere minimum. Still measure the point and take support
+            // against the whole solid, which can extend beyond the sphere.
+            let candidate = closest_on_triangle(points, normal, length, center);
+            extra_bound = support_bound(self.solid, points, candidate - center);
+            if extra_bound - roundoff < self.upper() {
+                self.sample(candidate, face);
+            }
+            if self
+                .precision
+                .can_prune(extra_bound - roundoff, self.upper())
+            {
+                self.lower = self.lower.min(extra_bound - roundoff);
+                return;
+            }
+        }
         let radial_nearest = nearest_radial(points);
         self.sample(radial_nearest, face);
         for point in points {
@@ -500,10 +600,7 @@ impl Scan<'_> {
             return;
         }
 
-        let normal = (b - a).cross(c - a);
-        let length = norm(normal);
-        let plane_bound = if length > 0.0 {
-            let normal = normal / length;
+        let plane_bound = if length.is_normal() {
             // Both oriented supporting half-spaces of the solid furnish
             // lower bounds. Use all three vertices to cover roundoff in
             // the computed triangle plane.
@@ -519,17 +616,39 @@ impl Scan<'_> {
             };
             // If the supporting point projects onto this face, sample its
             // foot. It attains the lower bound for a separating plane.
-            let delta = supporting - a;
-            let u = delta.cross(c - a).dot(normal) / length;
-            let v = (b - a).cross(delta).dot(normal) / length;
-            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
-                self.sample(a + u * (b - a) + v * (c - a), face);
+            if let Some(foot) = plane_foot(points, normal, length, supporting) {
+                self.sample(foot, face);
             }
             above.max(below)
         } else {
             f64::NEG_INFINITY
         };
-        self.cell(points, face, plane_bound, roundoff, 0);
+        let mut bound = plane_bound.max(extra_bound);
+        if self.triangle_support
+            && matches!(self.solid.fast, Some(Fast::Cylinder))
+            && !self.precision.can_prune(bound - roundoff, self.upper())
+        {
+            // Use projections to find a witness and a tight support direction.
+            // Each projected point stays on a triangle, and every direction
+            // independently bounds the whole triangle.
+            let mut point = radial_nearest;
+            let mut projection = self.solid.distance(point, true);
+            for _ in 0..8 {
+                let (distance, tool) = projection;
+                if distance <= 0.0 {
+                    break;
+                }
+                bound = bound.max(support_bound(self.solid, points, point - tool));
+                if self.precision.can_prune(bound - roundoff, self.upper()) {
+                    self.lower = self.lower.min(bound - roundoff);
+                    return;
+                }
+                point = closest_on_triangle(points, normal, length, tool);
+                projection = self.solid.distance(point, true);
+                self.sample_projection(point, face, projection);
+            }
+        }
+        self.cell(points, face, bound, roundoff, 0);
     }
 
     fn cell(
@@ -541,7 +660,10 @@ impl Scan<'_> {
         depth: u8,
     ) {
         #[cfg(test)]
-        super::profile::count_cell();
+        if let Some(work) = &mut self.work {
+            work.cells += 1;
+            work.depth = work.depth.max(depth);
+        }
         let [a, b, c] = points;
         if self
             .exclusion
@@ -594,11 +716,15 @@ impl Scan<'_> {
         let radius = norm(a - center).max(norm(b - center)).max(norm(c - center));
         let sampled = self.sample(center, face);
         let lower = (sampled - radius).max(bound) - roundoff;
-        if self.precision.can_prune(lower, self.upper())
-            || self.remaining == 0
-            || depth == 56
-            || radius <= roundoff
+        let pruned = self.precision.can_prune(lower, self.upper());
+        #[cfg(test)]
+        if let Some(work) = &mut self.work
+            && self.remaining == 0
+            && !pruned
         {
+            work.limited = true;
+        }
+        if pruned || self.remaining == 0 || depth == 56 || radius <= roundoff {
             self.lower = self.lower.min(lower);
             return;
         }
@@ -615,12 +741,67 @@ impl Scan<'_> {
     }
 }
 
+fn support_bound(solid: &Solid, points: [Point3; 3], direction: Vec3) -> f64 {
+    let length = norm(direction);
+    if !length.is_normal() {
+        return f64::NEG_INFINITY;
+    }
+    let direction = direction / length;
+    let [a, b, c] = points.map(|point| direction.dot(point));
+    a.min(b).min(c) - solid.support(direction).0
+}
+
+fn plane_foot([a, b, c]: [Point3; 3], normal: Vec3, length: f64, point: Point3) -> Option<Point3> {
+    let delta = point - a;
+    let ab = b - a;
+    let ac = c - a;
+    let u = delta.cross(ac).dot(normal) / length;
+    let v = ab.cross(delta).dot(normal) / length;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then(|| a + u * ab + v * ac)
+}
+
+fn closest_on_triangle(points: [Point3; 3], normal: Vec3, length: f64, point: Point3) -> Point3 {
+    if length.is_normal()
+        && let Some(foot) = plane_foot(points, normal, length, point)
+    {
+        return foot;
+    }
+    let [a, b, c] = points;
+    [(a, b), (b, c), (c, a)]
+        .map(|(start, end)| {
+            let edge = end - start;
+            let length_sq = edge.length_squared();
+            if length_sq > 0.0 {
+                let fraction = (point - start).dot(edge) / length_sq;
+                return start.lerp(end, fraction.clamp(0.0, 1.0));
+            }
+            start
+        })
+        .into_iter()
+        .min_by(|a, b| {
+            a.distance_squared(point)
+                .total_cmp(&b.distance_squared(point))
+        })
+        .unwrap_or(a)
+}
+
 fn radial(point: Point3) -> f64 {
-    point.x.hypot(point.y)
+    let squared = xy(point).length_squared();
+    if squared.is_normal() {
+        squared.sqrt()
+    } else {
+        point.x.hypot(point.y)
+    }
 }
 
 fn norm(point: Vec3) -> f64 {
-    radial(point).hypot(point.z)
+    // Cross products of large, valid coordinates can overflow when squared.
+    let squared = point.length_squared();
+    if squared.is_normal() {
+        squared.sqrt()
+    } else {
+        point.x.hypot(point.y).hypot(point.z)
+    }
 }
 
 fn xy(point: Point3) -> DVec2 {
@@ -695,9 +876,11 @@ use super::test_support::mold as fixtures;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chipwise_cutter::{ComponentKind, ProfilePoint, ProfileSegment, SegmentRole};
-    use chipwise_geom::Unit3;
-    use std::f64::consts::TAU;
+    use crate::clearance::test_support as fixtures_3d;
+    use chipwise_cutter::{
+        ComponentKind, Cutter, CutterShape, ProfilePoint, ProfileSegment, SegmentRole,
+    };
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
     fn cylinder_and_disc() -> [Solid; 2] {
         let role = SegmentRole::Cutting;
@@ -737,9 +920,12 @@ mod tests {
                                 motion: false,
                             },
                             fast,
+                            triangle_support: fast,
+                            nose_center: None,
                             best: None,
                             lower: f64::INFINITY,
                             remaining: MAX_CELLS,
+                            work: None,
                         };
                         scan.triangle(points, None);
                         (scan.lower, scan.upper())
@@ -756,48 +942,84 @@ mod tests {
     }
 
     #[test]
-    fn fast_paths_and_generic_agree_on_seeded_mold_poses() {
-        let mold = fixtures::mold();
-        let source = super::super::scene::MeshSource::new(&mold);
-        let solids = cylinder_and_disc();
+    fn fast_paths_and_generic_agree_on_seeded_poses() {
+        let [cylinder, disc] = cylinder_and_disc();
+        let ball = Cutter::new(CutterShape::Ball { diameter: 1.6 }, 1.6).unwrap();
+        let ball = Solid::full_profile(ball.profile()).unwrap();
+        let solids = [cylinder, disc, ball];
         let mut seed = fixtures::Seed(0x636c_6561_7261_6e63);
         let tol = 0.002;
-        for i in 0..32 {
-            let theta = TAU * seed.uniform();
-            let tilt = 1.7 * seed.uniform();
-            let axis = if i % 3 == 0 {
-                Unit3::Z
-            } else {
-                Unit3::new(Vec3::new(
-                    tilt.sin() * theta.cos(),
-                    tilt.sin() * theta.sin(),
-                    tilt.cos(),
-                ))
-                .unwrap()
-            };
-            let tip = Point3::new(
-                90.0 * seed.uniform() - 45.0,
-                65.0 * seed.uniform() - 32.5,
-                34.6 + 1.3 * seed.uniform(),
-            );
-            let placed = PlacedTool::new(crate::ToolPose { tip, axis });
-            for solid in &solids {
-                let precision = Precision {
-                    tolerance: tol,
-                    cutoff: 0.0,
-                    motion: false,
+        for (name, mesh, station) in [
+            ("mold", fixtures::mold(), Point3::new(38.0, 27.0, 35.0)),
+            (
+                "boss",
+                fixtures_3d::tessellated_boss(64, 8),
+                Point3::new(0.8, 0.0, 4.0),
+            ),
+            ("plane", fixtures_3d::floor(), Point3::ZERO),
+            ("wall", fixtures_3d::wall(), Point3::X * 0.45),
+            (
+                "edge",
+                fixtures_3d::box_mesh(Point3::splat(-2.0), Point3::ZERO),
+                -Point3::Y,
+            ),
+            ("vertex", fixtures_3d::peak(), Point3::new(0.13, 0.0, 2.0)),
+        ] {
+            let source = super::super::scene::MeshSource::new(&mesh);
+            for i in 0..32 {
+                let (tilt, azimuth) = match i {
+                    0 => (0.0, 0.0),
+                    1 => (1e-9, FRAC_PI_4),
+                    2 => (FRAC_PI_4, FRAC_PI_4),
+                    3 => (FRAC_PI_4, 3.0 * FRAC_PI_4),
+                    4 => (FRAC_PI_2, FRAC_PI_4),
+                    _ => (FRAC_PI_2 * seed.uniform(), TAU * seed.uniform()),
                 };
-                let fast =
-                    distance_impl(&source, &placed, solid, None, precision, true, None).unwrap();
-                let generic =
-                    distance_impl(&source, &placed, solid, None, precision, false, None).unwrap();
-                let fast = fast.witness.unwrap().0.distance;
-                let value = generic.witness.unwrap().0.distance;
-                assert!(
-                    (fast - value).abs() <= tol,
-                    "pose {i} fast={fast} generic={value} tip={tip} axis={axis:?}"
-                );
-                assert!(generic.lower <= fast + 1e-10);
+                let axis = fixtures_3d::tilted_axis(tilt, azimuth);
+                let tip =
+                    station + Vec3::from_array(std::array::from_fn(|_| seed.uniform() - 0.35));
+                let placed = PlacedTool::new(crate::ToolPose { tip, axis });
+                for (shape, solid) in ["cylinder", "disc", "ball"].into_iter().zip(&solids) {
+                    for motion in [false, true] {
+                        let precision = Precision {
+                            tolerance: tol,
+                            cutoff: if motion { -tol } else { 0.0 },
+                            motion,
+                        };
+                        let run = |fast| {
+                            distance_impl(&source, &placed, solid, None, precision, fast, None)
+                                .unwrap()
+                        };
+                        let fast = run(true);
+                        let generic = run(false);
+                        let upper = |result: &Distance| result.witness.unwrap().0.distance;
+                        let context =
+                            format!("{name} {shape} pose {i}, {axis:?}, {tip}, motion={motion}");
+                        assert!(
+                            (upper(&fast) - upper(&generic)).abs() <= tol,
+                            "{context}: fast={}, generic={}",
+                            upper(&fast),
+                            upper(&generic)
+                        );
+                        assert!(generic.lower <= upper(&fast) + 1e-10, "{context}");
+                        assert!(fast.lower <= upper(&generic) + 1e-10, "{context}");
+                        assert!(
+                            upper(&fast) - fast.lower
+                                <= (upper(&generic) - generic.lower).max(tol) + 1e-10,
+                            "{context}: fast=[{}, {}], generic=[{}, {}]",
+                            fast.lower,
+                            upper(&fast),
+                            generic.lower,
+                            upper(&generic)
+                        );
+                        if !generic.witness.unwrap().0.buried {
+                            assert!(
+                                fast.continuous_lower <= upper(&generic) + 1e-10,
+                                "{context}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }
