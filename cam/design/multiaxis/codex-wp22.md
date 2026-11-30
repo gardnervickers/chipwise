@@ -274,3 +274,43 @@ within a pass and the shared linker between passes.
   gates ran separately and have the results above.
 - The worktree started from `3a79881`. During the work `origin/main`
   advanced and picked up `cbfb664`, which also changes withdrawal checks.
+
+## Round 2 (reviewer follow-up)
+
+Round 1 is a solid correctness base but misses the landing gates by 4x to
+11x on time, and the mold's drafted pocket leaves 6.875 mm against 0.8 mm.
+Gardner's standing goal is extremely fast toolpath generation, so this round
+is about speed first, without giving back any correctness gate.
+
+1. **Rebase** onto current `origin/main` with `robo-git rebase`. Main now has
+   camcore operation fingerprints (`c506ccd`, `9c4405f`) and other shared
+   changes; the coarse stock bound fix is on `origin/claude/stock-coarse-bound`
+   and will land soon (cherry-pick it if you hit the same refusal).
+2. **Cut the motion count.** 92,502 posted moves on the mold is the root
+   cost. Simplify each steered pass to tolerance before it leaves the pattern
+   (Douglas-Peucker or arc fitting in chart space within the pattern's
+   tolerance share, re-checked against the centre domain and the load
+   estimate), and emit arcs where WP-14c's ChartPath carries them. Report the
+   move count before and after; target at least 10x fewer.
+3. **Certify once, not per chord.** Most "other operation planning" time is
+   the pipeline re-checking fixed-scene clearance on short chords the kernel
+   already certified against the exact centre domain. Give certified passes a
+   way to carry that certificate (a per-pass swept-envelope bound or the
+   centre-domain proof) so the pipeline checks a pass with one bounded query
+   instead of per-chord queries. Keep it a small, tested camcore change in its
+   own commit; the independent posted replay remains the safety net.
+4. **Kernel time.** Profile the raster steering (4.7 s on the mold, 9.8 s on
+   the manifold). Take the obvious wins: coarser raster where the load
+   tolerance allows (state the bound), incremental signed-distance updates,
+   parallel candidate evaluation with fixed-order reduction, tiling.
+5. **Drafted pocket coverage.** Find why the mold's drafted pocket keeps
+   6.875 mm and fix it (residue recovery and the final wall trace in enclosed
+   cavities). The gate stays at the allowance plus budget.
+6. Gates are unchanged: pocket coupon ≤ 1 s, bracket and manifold ≤ 3 s,
+   mold ≤ 5 s cold in `ci` on this box. If you cannot reach them, get as close
+   as possible and show the profile of what remains.
+7. Close the open mutations (mold orbit with all edges closed, planner-level
+   recovery bypass, planner-level join bypass).
+
+Same rules: focused tests and `check.sh --fast`, `robo-git commit`, do not
+push, append a "Round 2 status" section with a before/after table, and commit.
