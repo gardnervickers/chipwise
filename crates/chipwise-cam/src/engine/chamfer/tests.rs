@@ -278,7 +278,29 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
     .unwrap();
     let arc_count = posted.checks.arcs;
     assert!(cut_arcs > 0, "{name} lost the recognized chamfer arcs");
-    assert!(arc_count >= cut_arcs);
+    let lines: Vec<_> = posted.text.lines().collect();
+    let posted_cut_arcs: usize = lowering
+        .lowered
+        .moves()
+        .zip(&posted.move_lines)
+        .filter(|(motion, _)| {
+            motion.semantic == MoveKind::Cut && lowering.lowered.ops[motion.op].0 == chamfer_id
+        })
+        .filter_map(|(_, mapping)| mapping.lines)
+        .map(|range| {
+            lines[range.first - 1..range.last]
+                .iter()
+                .filter(|line| {
+                    line.split_whitespace()
+                        .any(|word| matches!(word, "G2" | "G3"))
+                })
+                .count()
+        })
+        .sum();
+    assert!(
+        posted_cut_arcs >= cut_arcs,
+        "{name} lost chamfer cut arcs in NC output"
+    );
     assert_setup_sheet(planned, &posted, chamfer_id, &assignments);
     let post = PostedCase::from_program(
         lowering.machine,
@@ -293,6 +315,7 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
     .unwrap();
     let spacing = 0.25;
     let replay = post.replay(&case, spacing).unwrap();
+    assert!(replay.fidelity_gates.iter().all(|gate| gate.pass));
     let metrics = replay.measure(&case, spacing).unwrap();
     for gate in gate::standard_gates(&case, &metrics) {
         assert!(gate.pass, "{name}: {gate:?}");
@@ -314,7 +337,8 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
         width_error <= width_limit,
         "chamfer width error {width_error} exceeds {width_limit}"
     );
-    json!({"chamfer_cut_arcs":cut_arcs,"posted_arcs":arc_count,"gouge_mm":metrics.gouge_max_mm,
+    json!({"chamfer_cut_arcs":cut_arcs,"chamfer_posted_cut_arcs":posted_cut_arcs,
+        "posted_arcs":arc_count,"gouge_mm":metrics.gouge_max_mm,
         "collisions":metrics.collisions.len(),"spacing_mm":spacing,"posted_bytes":post.program.text.len(),
         "width_error_mm":width_error,"width_limit_mm":width_limit,"width_probes":probes})
 }
