@@ -95,12 +95,14 @@ impl PartMesh {
         })
     }
 
+    /// Signed distance to the mesh, negative inside. A point whose sign
+    /// cannot be resolved from the mesh's crossings returns NaN.
     pub fn signed_distance(&self, point: Point) -> f64 {
         let crossings = self.crossings([point[0], point[1]]);
-        let sign = if Self::inside(&crossings, point[2]) {
-            -1.0
-        } else {
-            1.0
+        let sign = match self.contains_with_vertical(point, &crossings) {
+            Some(true) => -1.0,
+            Some(false) => 1.0,
+            None => return f64::NAN,
         };
         sign * self.distance(point)
     }
@@ -149,18 +151,44 @@ impl PartMesh {
         }
     }
 
-    pub(crate) fn crossings(&self, [x, y]: [f64; 2]) -> Vec<f64> {
+    pub(crate) fn crossings(&self, xy: [f64; 2]) -> Vec<f64> {
+        self.crossings_along(2, xy)
+    }
+
+    fn crossings_along(&self, axis: usize, [x, y]: [f64; 2]) -> Vec<f64> {
         let mut hits = Vec::new();
         // Break ties when a ray lies exactly on a mesh edge or vertical face.
         // The perturbation is many orders below the supported stock spacing.
-        self.crossings_in(0, [x + 2e-9, y + 3e-9], &mut hits);
+        self.crossings_in(0, axis, [x + 2e-9, y + 3e-9], &mut hits);
         hits.sort_unstable_by(f64::total_cmp);
         hits.dedup_by(|a, b| (*a - *b).abs() < 1e-8);
         hits
     }
 
-    pub(crate) fn inside(crossings: &[f64], z: f64) -> bool {
-        (crossings.len() - crossings.partition_point(|height| *height <= z)) % 2 == 1
+    pub(crate) fn contains_with_vertical(&self, point: Point, vertical: &[f64]) -> Option<bool> {
+        if let Some(inside) = closed_crossing_parity(vertical, point[2]) {
+            return Some(inside);
+        }
+        // STEP face tessellations may use different chord samples along a
+        // shared trim edge. An odd total count on the infinite line detects
+        // a crack or overlap instead of letting it flip an entire XY column.
+        let x = closed_crossing_parity(&self.crossings_along(0, [point[1], point[2]]), point[0]);
+        let y = closed_crossing_parity(&self.crossings_along(1, [point[2], point[0]]), point[1]);
+        match (x, y) {
+            (Some(x), Some(y)) if x != y => None,
+            (x, y) => x.or(y),
+        }
+    }
+
+    /// Is an exterior point visible along positive and negative Z respectively?
+    /// An open tessellation line cannot establish visibility.
+    pub(crate) fn vertical_exposure(&self, point: Point) -> Option<[bool; 2]> {
+        let side = self.crossings([point[0], point[1]]);
+        if closed_crossing_parity(&side, point[2]) != Some(false) {
+            return None;
+        }
+        let below = side.partition_point(|height| *height <= point[2]);
+        Some([below == side.len(), below == 0])
     }
 
     fn nearest(&self, index: usize, point: Point, best: &mut (f64, usize)) {
@@ -195,26 +223,28 @@ impl PartMesh {
         }
     }
 
-    fn crossings_in(&self, index: usize, [x, y]: [f64; 2], hits: &mut Vec<f64>) {
+    fn crossings_in(&self, index: usize, axis: usize, [x, y]: [f64; 2], hits: &mut Vec<f64>) {
         let node = &self.nodes[index];
-        if x < node.bounds.min[0]
-            || x > node.bounds.max[0]
-            || y < node.bounds.min[1]
-            || y > node.bounds.max[1]
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        if x < node.bounds.min[u]
+            || x > node.bounds.max[u]
+            || y < node.bounds.min[v]
+            || y > node.bounds.max[v]
         {
             return;
         }
         match &node.contents {
             Contents::Triangles(range) => {
                 for triangle in &self.triangles[range.clone()] {
-                    if let Some(z) = triangle.crossing([x, y]) {
+                    if let Some(z) = triangle.crossing(axis, [x, y]) {
                         hits.push(z);
                     }
                 }
             }
             Contents::Branch { left, right } => {
-                self.crossings_in(*left, [x, y], hits);
-                self.crossings_in(*right, [x, y], hits);
+                self.crossings_in(*left, axis, [x, y], hits);
+                self.crossings_in(*right, axis, [x, y], hits);
             }
         }
     }
@@ -240,19 +270,21 @@ impl Bounds {
 }
 
 impl Triangle {
-    fn crossing(&self, [x, y]: [f64; 2]) -> Option<f64> {
+    fn crossing(&self, axis: usize, [x, y]: [f64; 2]) -> Option<f64> {
         let [a, b, c] = self.vertices;
         let ab = sub(b, a);
         let ac = sub(c, a);
-        let dx = x - a[0];
-        let dy = y - a[1];
-        let determinant = ab[0] * ac[1] - ac[0] * ab[1];
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        let dx = x - a[u];
+        let dy = y - a[v];
+        let determinant = ab[u] * ac[v] - ac[u] * ab[v];
         if determinant.abs() < 1e-16 {
             return None;
         }
-        let u = (dx * ac[1] - dy * ac[0]) / determinant;
-        let v = (ab[0] * dy - ab[1] * dx) / determinant;
-        (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then_some(a[2] + u * ab[2] + v * ac[2])
+        let s = (dx * ac[v] - dy * ac[u]) / determinant;
+        let t = (ab[u] * dy - ab[v] * dx) / determinant;
+        (s >= 0.0 && t >= 0.0 && s + t <= 1.0).then_some(a[axis] + s * ab[axis] + t * ac[axis])
     }
 
     fn distance_squared(&self, p: Point) -> f64 {
@@ -303,6 +335,12 @@ impl Triangle {
             .unwrap()
             .1
     }
+}
+
+fn closed_crossing_parity(crossings: &[f64], coordinate: f64) -> Option<bool> {
+    crossings.len().is_multiple_of(2).then(|| {
+        (crossings.len() - crossings.partition_point(|height| *height <= coordinate)) % 2 == 1
+    })
 }
 
 fn segment_distance(relative: Point, edge: Point) -> f64 {
@@ -365,5 +403,29 @@ mod tests {
         assert!((mesh.signed_distance([0.75, 0.5, 0.5]) + 0.25).abs() < 1e-10);
         assert!((mesh.signed_distance([1.25, 0.5, 0.5]) - 0.25).abs() < 1e-10);
         assert!((mesh.signed_distance([2.0, 2.0, 0.5]) - 2.0f64.sqrt()).abs() < 1e-10);
+    }
+
+    #[test]
+    fn escalates_to_transverse_lines_if_a_trim_gap_leaves_odd_vertical_crossings() {
+        let points = (0..8)
+            .map(|i| [(i & 1) as f64, ((i >> 1) & 1) as f64, ((i >> 2) & 1) as f64])
+            .collect();
+        let triangles = vec![
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 7],
+            [0, 4, 6],
+            [0, 6, 2],
+            [1, 3, 7],
+            [1, 7, 5],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 6, 7],
+            [2, 7, 3],
+        ];
+        let mesh = PartMesh::new(points, triangles).unwrap();
+        assert_eq!(mesh.crossings([0.25, 0.75]), vec![0.0]);
+        assert!((mesh.signed_distance([0.25, 0.75, 0.5]) + 0.25).abs() < 1e-10);
+        assert!((mesh.signed_distance([0.25, 0.75, -0.5]) - 0.5).abs() < 1e-10);
     }
 }

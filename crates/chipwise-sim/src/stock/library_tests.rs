@@ -149,6 +149,45 @@ fn scoped_volumetric_excess_finds_hidden_material_and_subtracts_represented_cell
 }
 
 #[test]
+fn leftover_continuation_requires_a_connected_in_scope_path_on_one_face() {
+    let part = target_with_internal_cavity();
+    let stock = simulate_poses(
+        &[cut(
+            [0.0, 0.0, 1.0],
+            [3.0, -1.0, 4.0],
+            [3.0, 5.0, 4.0],
+            0,
+            0.0,
+        )],
+        StockShape::Box {
+            min: [0.0; 3],
+            max: [6.0, 4.0, 5.0],
+        },
+        &tools(),
+        Some(&part),
+        Settings {
+            spacing: Some(0.25),
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let start = [0.125, 2.125, 4.375];
+    let face = stock.nearest_part_surface(start).unwrap().face;
+    let reaches = |evidence: fn(Point, &SurfaceHit) -> Option<bool>| {
+        stock
+            .leftover_slice_reaches(start, face, 6.0, evidence, &NEVER_CANCELED)
+            .unwrap()
+    };
+    assert!(reaches(|point, _| Some(point[0] > 1.5)));
+    // The other surface patch has the same STEP face, but a real cut
+    // separates it from the reviewed material.
+    assert!(!reaches(|point, _| Some(point[0] > 4.0)));
+    assert!(!reaches(|point, _| {
+        ((point[0] < 1.0) || (point[0] >= 1.5)).then_some(point[0] > 1.5)
+    }));
+}
+
+#[test]
 fn caller_supplied_poses_cut_sideways_and_restrict_metrics_by_op_and_face() {
     let part = target_with_internal_cavity();
     let moves = [

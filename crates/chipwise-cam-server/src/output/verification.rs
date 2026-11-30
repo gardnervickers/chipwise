@@ -88,12 +88,23 @@ pub(crate) fn simulation_evidence(
                 }
                 issues.extend(simulation.issues.iter().cloned());
                 let result = scope.and_then(|scope| {
-                    review_leftover(
-                        &simulation.stock,
-                        &scope,
-                        scoped_review,
-                        simulations.canceled(),
-                    )
+                    let axial = scoped_review.then(|| AxialReview {
+                        has_opposed_program: has_opposed_program(planned, &id),
+                        tolerance: simulation.tolerance,
+                        mesh_deflection: part.mesh["deflection_mm"].as_f64().unwrap_or(0.0),
+                    });
+                    let mut review =
+                        review_leftover(&simulation.stock, &scope, axial, simulations.canceled())?;
+                    if scoped_review {
+                        reconcile_corner_continuations(
+                            &mut review,
+                            &simulation.stock,
+                            &scope,
+                            part,
+                            simulations.canceled(),
+                        )?;
+                    }
+                    Ok(review)
                 });
                 if !simulations.is_current() {
                     return None;
@@ -133,17 +144,117 @@ pub(crate) fn simulation_evidence(
     simulations.is_current().then_some(evidence)
 }
 
+#[derive(Clone, Copy)]
+struct AxialReview {
+    has_opposed_program: bool,
+    tolerance: f64,
+    mesh_deflection: f64,
+}
+
+fn has_opposed_program(planned: &Planned, setup: &str) -> bool {
+    let Ok(frame) = geometry::display_frame(planned, Some(setup)) else {
+        return false;
+    };
+    planned.programs.iter().any(|other| {
+        other.setup != setup
+            && !other.motions.is_empty()
+            && geometry::display_frame(planned, Some(&other.setup))
+                .is_ok_and(|other| frame.transform_into(other)[10] < -1.0 + 1e-9)
+    })
+}
+
 fn review_leftover(
     stock: &Simulation,
     scope: &StockReviewScope,
-    represented: bool,
+    axial: Option<AxialReview>,
     canceled: &std::sync::atomic::AtomicBool,
 ) -> Result<LeftoverReview, String> {
+    let [dx, dy, dz] = stock.sampling_grid().pitch;
+    let radius = dx.hypot(dy) * 0.5;
+    let matching_radius = radius + scope.transverse_uncertainty_mm();
     stock.leftover_review_where(
-        |point, hit| scope.includes(point, hit.point),
-        |point, _| represented && scope.represents(point),
+        |point, hit| {
+            if !scope.includes(point, hit.point) {
+                return false;
+            }
+            let Some(axial) = axial else {
+                return true;
+            };
+            if scope.represents(point) {
+                return true;
+            }
+            let exposure = stock.vertical_exposure(point);
+            if axial.has_opposed_program && exposure == Some([false, true]) {
+                return false;
+            }
+            // A heightfield can already admit possible stock inside this
+            // transverse footprint while failing to certify a machining
+            // residual. More evidence is required before attributing the
+            // whole voxel to a partial-width sliver or a sampled wall tie.
+            let lateral_distance = (point[0] - hit.point[0]).hypot(point[1] - hit.point[1]);
+            let wall_tie =
+                lateral_distance > axial.tolerance && hit.distance <= axial.tolerance + radius;
+            let mesh_tie = hit.distance <= axial.tolerance + axial.mesh_deflection;
+            !(exposure.is_some_and(|[above, _]| above)
+                && scope.reference_admits(point, [dx * 0.5, dy * 0.5, dz * 0.5])
+                && (wall_tie || mesh_tie || !stock.supports_axial_voxel_footprint(point)))
+        },
+        |point, _| axial.is_some() && scope.represents_near(point, matching_radius, dz * 0.5),
         canceled,
     )
+}
+
+fn reconcile_corner_continuations(
+    review: &mut LeftoverReview,
+    stock: &Simulation,
+    scope: &StockReviewScope,
+    part: &Part,
+    canceled: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    if review.regions.is_empty() {
+        return Ok(());
+    }
+    let radii: HashMap<_, _> = values(&part.analysis["features"])
+        .iter()
+        .filter(|feature| feature["family"] == "fillets" && feature["record"]["side"] == "concave")
+        .filter_map(|feature| {
+            let radius = feature["record"]["radius"].as_f64()?;
+            Some(
+                values(&feature["faces"])
+                    .iter()
+                    .filter_map(move |face| Some((usize::try_from(face.as_u64()?).ok()?, radius))),
+            )
+        })
+        .flatten()
+        .collect();
+    let mut novel = Vec::with_capacity(review.regions.len());
+    for region in review.regions.drain(..) {
+        // A resolved sliver can continue around the same machined corner
+        // past the end of the certified heightfield cells. Its native
+        // removed/retained geometry establishes continuity, through actual
+        // excess on that STEP face and within the existing depth band.
+        let known_corner = stock
+            .nearest_part_surface(region.location)
+            .and_then(|hit| radii.get(&hit.face).map(|&radius| (hit.face, radius)));
+        if let Some((face, radius)) = known_corner
+            && stock.leftover_slice_reaches(
+                region.location,
+                face,
+                radius,
+                |point, hit| {
+                    scope
+                        .includes(point, hit.point)
+                        .then(|| scope.represents(point))
+                },
+                canceled,
+            )?
+        {
+            continue;
+        }
+        novel.push(region);
+    }
+    review.regions = novel;
+    Ok(())
 }
 
 fn supplemental_leftover(region: &Region, time: f64, scoped_review: bool) -> Value {
@@ -712,7 +823,12 @@ mod stock_scope_tests {
         }))
         .unwrap();
         let cancel = AtomicBool::new(false);
-        let review = review_leftover(&stock, &scope, true, &cancel).unwrap();
+        let axial = Some(AxialReview {
+            has_opposed_program: false,
+            tolerance: 0.1,
+            mesh_deflection: 0.,
+        });
+        let review = review_leftover(&stock, &scope, axial, &cancel).unwrap();
         assert_eq!(review.regions.len(), 1);
         let region = &review.regions[0];
         assert_eq!(region.min, [2., 0., 1.]);
@@ -721,11 +837,69 @@ mod stock_scope_tests {
         assert_eq!(finding["kind"], "left");
         assert_eq!(finding["depth"].as_f64(), Some(review.max_mm));
         assert_eq!(
-            review_leftover(&stock, &scope, true, &cancel)
+            review_leftover(&stock, &scope, axial, &cancel)
                 .unwrap()
                 .regions[0]
                 .fingerprint,
             region.fingerprint,
         );
+    }
+
+    #[test]
+    fn resolved_uncovered_excess_still_adds_a_review_with_an_axial_reference() {
+        let positions = (0..8)
+            .map(|i| {
+                [
+                    4.0 * (i & 1) as f64,
+                    4.0 * ((i >> 1) & 1) as f64,
+                    3.0 * ((i >> 2) & 1) as f64,
+                ]
+            })
+            .collect();
+        let faces = vec![
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 7],
+            [4, 7, 6],
+            [0, 4, 6],
+            [0, 6, 2],
+            [1, 3, 7],
+            [1, 7, 5],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 6, 7],
+            [2, 7, 3],
+        ];
+        let part = PartMesh::new(positions, faces).unwrap();
+        let stock = simulate(
+            &Xyz::new(IDENTITY).unwrap(),
+            &[],
+            StockShape::Box {
+                min: [0.; 3],
+                max: [4.; 3],
+            },
+            &[],
+            Some(&part),
+            Settings {
+                spacing: Some(0.25),
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        let scope = StockReviewScope::from_evidence(&json!({
+            "grid":{"origin":[0.,0.],"dimensions":[2,1],"pitch":[2.,4.],
+                "residual":{"0":[3.,4.]},"opposing":{},"upper_mm":[4.,4.]},
+        }))
+        .unwrap();
+        let axial = Some(AxialReview {
+            has_opposed_program: false,
+            tolerance: 0.1,
+            mesh_deflection: 0.,
+        });
+        let review = review_leftover(&stock, &scope, axial, &AtomicBool::new(false)).unwrap();
+        assert_eq!(review.regions.len(), 1);
+        assert_eq!(review.regions[0].max, [4., 4., 4.]);
+        assert!(review.regions[0].volume_mm3 > 6.);
+        assert_eq!(review.max_mm, 0.875);
     }
 }

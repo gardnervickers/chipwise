@@ -42,7 +42,7 @@ fn three_axis_posted_stock_agrees_with_heightfield() {
             "{name} {setup}: expected a nonempty axial posted program"
         );
         let start = Instant::now();
-        let _evidence = output::simulation_evidence(
+        let evidence = output::simulation_evidence(
             &part,
             &planned,
             &draft,
@@ -53,6 +53,38 @@ fn three_axis_posted_stock_agrees_with_heightfield() {
         )
         .unwrap();
         let review_elapsed = start.elapsed();
+        if name == "bracket.step" {
+            let maximum = evidence["setups"][0]["leftover"]["inScopeMaxMm"]
+                .as_f64()
+                .unwrap();
+            assert!(
+                maximum <= tolerance,
+                "{name}: scoped excess {maximum:.4} mm exceeds the slot-corner envelope"
+            );
+        }
+        let native_evidence = chipwise_cam::simulate(&planned);
+        let posted_review = output::format_verification(&part, &planned, &draft, 1, "", &evidence);
+        let native_review =
+            output::format_verification(&part, &planned, &draft, 1, "", &native_evidence);
+        let actual_problems = comparable_problems(&posted_review);
+        let expected_problems = comparable_problems(&native_review);
+        if actual_problems != expected_problems {
+            let additional: Vec<_> = actual_problems
+                .iter()
+                .filter(|problem| !expected_problems.contains(problem))
+                .take(5)
+                .collect();
+            let missing: Vec<_> = expected_problems
+                .iter()
+                .filter(|problem| !actual_problems.contains(problem))
+                .take(5)
+                .collect();
+            failures.push(format!(
+                "{name}: {} posted problems vs {} native. New examples {additional:?}; missing {missing:?}",
+                actual_problems.len(),
+                expected_problems.len(),
+            ));
+        }
         let start = Instant::now();
         let bytes = sim
             .volume(1, DEFAULT_RESOLUTION, simulations.canceled())
@@ -124,6 +156,24 @@ fn three_axis_posted_stock_agrees_with_heightfield() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn comparable_problems(review: &Value) -> Vec<String> {
+    let mut problems: Vec<_> = review["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|problem| {
+            let mut row = problem.as_object().unwrap().clone();
+            // The posted replay adds provenance to the same physical findings.
+            for key in ["id", "t", "line", "source"] {
+                row.remove(key);
+            }
+            Value::Object(row).to_string()
+        })
+        .collect();
+    problems.sort_unstable();
+    problems
 }
 
 fn exclude_steep_walls(

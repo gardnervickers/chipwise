@@ -179,6 +179,7 @@ pub struct Simulation {
     sweeps: Vec<RecordedSweep>,
     moves: Vec<RecordedMove>,
     classes: Vec<u8>,
+    part_columns: Vec<Option<[f64; 2]>>,
     part: Option<PartMesh>,
     finish_tolerance: f64,
 }
@@ -748,6 +749,7 @@ fn simulate_input(
         sweeps,
         moves,
         classes: Vec::new(),
+        part_columns: Vec::new(),
         part: part.cloned(),
         finish_tolerance: settings.finish_tolerance,
     };
@@ -1063,6 +1065,44 @@ impl Simulation {
         })
     }
 
+    /// Exterior visibility along positive and negative setup Z. Returns
+    /// None when there is no signed target or the vertical line is open.
+    pub fn vertical_exposure(&self, point: Point) -> Option<[bool; 2]> {
+        let part = self.part.as_ref()?;
+        let index = self.grid.coord_index(point);
+        if point == self.grid.point(index) && self.classes[self.grid.index(index)] == LEFTOVER {
+            let [x, y, _] = index;
+            let [lowest, highest] = self.part_columns[x + self.grid.dims[0] * y]?;
+            return Some([point[2] >= highest, point[2] < lowest]);
+        }
+        part.vertical_exposure(point)
+    }
+
+    /// Whether the two horizontal dexel slices through a native voxel
+    /// centre support its full X and Y widths. An occupied point without
+    /// this support is insufficient evidence for a full-width voxel.
+    pub fn supports_axial_voxel_footprint(&self, point: Point) -> bool {
+        let grid = self.grid;
+        if (0..3).any(|axis| {
+            !point[axis].is_finite()
+                || point[axis] < grid.min[axis]
+                || point[axis] >= grid.max[axis]
+        }) {
+            return false;
+        }
+        let indices = grid.coord_index(point);
+        (0..2).all(|axis| {
+            let (u, v) = axes(axis);
+            let ray = &self.rays[axis][indices[u] + grid.dims[u] * indices[v]];
+            let half_pitch = grid.pitch[axis] * 0.5;
+            ray.interval_at(point[axis]).is_some_and(|interval| {
+                interval.source == UNCUT
+                    && interval.range.low <= point[axis] - half_pitch + 1e-9
+                    && interval.range.high >= point[axis] + half_pitch - 1e-9
+            })
+        })
+    }
+
     /// Regroup final excess voxels selected by their part-frame positions and
     /// nearest part faces. Excluded cells cannot connect separate regions.
     pub fn leftover_where(&self, keep: impl Fn(Point, &SurfaceHit) -> bool + Sync) -> Vec<Region> {
@@ -1190,7 +1230,8 @@ impl Simulation {
                     let cached_class = self.classes[self.grid.index(indices)];
                     let beyond = |inside: bool, fallback: u8| {
                         if let Some((part, crossings)) = exact.zip(crossings.as_ref()) {
-                            PartMesh::inside(&crossings[x + y * grid.dims[0]], z_coord) == inside
+                            part.contains_with_vertical(point, &crossings[x + y * grid.dims[0]])
+                                == Some(inside)
                                 && part.beyond_tolerance(point, self.finish_tolerance)
                         } else {
                             cached_class == fallback
@@ -1255,6 +1296,17 @@ impl Simulation {
             .map(|part| part_crossings(grid, part, canceled))
             .transpose()?
             .unwrap_or_default();
+        self.part_columns = crossings
+            .iter()
+            .map(|column| {
+                column.len().is_multiple_of(2).then(|| {
+                    [
+                        column.first().copied().unwrap_or(f64::INFINITY),
+                        column.last().copied().unwrap_or(f64::NEG_INFINITY),
+                    ]
+                })
+            })
+            .collect();
         let mut cells = vec![Cell::default(); grid.count()];
         cells
             .par_chunks_mut(xy)
@@ -1271,7 +1323,8 @@ impl Simulation {
                         Material::Stock => {
                             cell.class = STOCK;
                             if let Some(part) = part
-                                && !PartMesh::inside(&crossings[index], point[2])
+                                && part.contains_with_vertical(point, &crossings[index])
+                                    == Some(false)
                             {
                                 let distance = part.distance(point);
                                 if distance > tolerance {
@@ -1288,7 +1341,8 @@ impl Simulation {
                                 cell.class = COLLISION;
                             }
                             if let Some(part) = part
-                                && PartMesh::inside(&crossings[index], point[2])
+                                && part.contains_with_vertical(point, &crossings[index])
+                                    == Some(true)
                             {
                                 let distance = part.distance(point);
                                 if distance > tolerance {
