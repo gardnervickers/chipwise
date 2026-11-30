@@ -45,10 +45,13 @@ fn parallel_uses_the_chart_metric_and_preserves_travel_direction() {
         // At radius 3 the circumferential chart coordinate has stretch 3/2.
         assert_eq!(passes.len(), expected.len());
         for (index, (pass, reverse)) in passes.iter().zip(expected).enumerate() {
-            let Pass::Chart { info, path } = pass else {
+            let Pass::Chart { info, path, .. } = pass else {
                 panic!("expected a chart guide");
             };
-            let [a, b] = [path.points()[0], path.points()[1]];
+            let [segment] = path.segments.as_slice() else {
+                panic!("expected a single raster segment");
+            };
+            let (a, b) = (segment.from(), segment.to());
             assert!((a.y - (1.0 + (index as f64 - 1.0) / 1.5)).abs() < 1e-12);
             assert_eq!(a.y, b.y);
             assert_eq!(a.x > b.x, reverse);

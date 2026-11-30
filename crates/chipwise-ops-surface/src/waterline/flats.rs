@@ -6,7 +6,7 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
 use chipwise_geom::{
-    Point2, Point3, PointIn, Polyline2, SurfaceHint,
+    Point2, Point3, PointIn, SurfaceHint,
     plane2d::{BooleanOp, Contour2, OffsetOptions, Region2, Seg2},
     region::{MeshSubset, silhouette},
     tolerance::ToleranceStage,
@@ -118,7 +118,7 @@ pub(super) fn rows(
     height: f64,
     flat: &Flat,
     free: &Region2,
-) -> Result<Vec<Polyline2>, PlanError> {
+) -> Result<Vec<Seg2>, PlanError> {
     let mesh = MeshSubset {
         triangles: flat.triangles.clone(),
     }
@@ -206,9 +206,9 @@ pub(super) fn rows(
             ..*ctx
         });
         match result {
-            Ok(rows) => paths.extend(rows.into_iter().filter_map(|pass| match pass {
-                Pass::Chart { path, .. } => Some(path),
-                _ => None,
+            Ok(rows) => paths.extend(rows.into_iter().flat_map(|pass| match pass {
+                Pass::Chart { path, .. } => path.segments,
+                _ => Vec::new(),
             })),
             Err(error) if error.kind == PlanErrorKind::RegionEmpty => {}
             Err(error) => return Err(error),

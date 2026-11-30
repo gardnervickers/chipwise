@@ -61,12 +61,18 @@ pub(super) fn clip(
     let mut clipped = Vec::new();
     for pass in passes {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        let Pass::Chart { info, path } = pass else {
+        let Pass::Chart { info, path, .. } = pass else {
             continue;
         };
+        let polyline = Polyline2::new(
+            std::iter::once(path.segments[0].from())
+                .chain(path.segments.iter().map(|segment| segment.to()))
+                .collect(),
+        )
+        .map_err(|error| resolution(error.to_string()))?;
         let lifted = ctx
             .chart
-            .lift_polyline(&path, info.depth, tessellation_tolerance)
+            .lift_polyline(&polyline, info.depth, tessellation_tolerance)
             .map_err(|e| {
                 PlanError::new(
                     ctx.op,
@@ -82,7 +88,7 @@ pub(super) fn clip(
             let subdivisions = (p.point.distance(q.point) / spacing).ceil().max(1.0);
             if !subdivisions.is_finite() || coordinates.len() as f64 + subdivisions >= 1_000_000.0 {
                 return Err(resolution(
-                    "Slope selection exceeds the supported sampling resolution.",
+                    "Slope selection exceeds the supported sampling resolution.".into(),
                 ));
             }
             let subdivisions = subdivisions as usize;
@@ -93,7 +99,7 @@ pub(super) fn clip(
             coordinates.push(last);
         }
 
-        let mut run = Vec::new();
+        let mut run = None;
         // Bound the cancellation interval and keep temporary query storage small.
         for chunk in coordinates.chunks(1024) {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
@@ -131,7 +137,7 @@ pub(super) fn clip(
                         slope >= range.min - 1e-12 && slope <= range.max + 1e-12
                     });
                 if eligible {
-                    run.push(q);
+                    run.get_or_insert([q, q])[1] = q;
                 } else {
                     append(ctx, info, &mut run, &mut clipped)?;
                 }
@@ -154,11 +160,13 @@ pub(super) fn clip(
 fn append(
     ctx: &PatternCtx<'_>,
     mut info: PassInfo,
-    run: &mut Vec<Point2>,
+    run: &mut Option<[Point2; 2]>,
     clipped: &mut Vec<Pass>,
 ) -> Result<(), PlanError> {
-    if run.len() < 2 {
-        run.clear();
+    let Some([start, end]) = run.take() else {
+        return Ok(());
+    };
+    if start == end {
         return Ok(());
     }
     let error = |message| {
@@ -172,8 +180,10 @@ fn append(
     };
     info.id = u32::try_from(clipped.len())
         .map_err(|_| error("Too many slope-selected passes.".into()))?;
-    let path = Polyline2::new(std::mem::take(run)).map_err(|e| error(e.to_string()))?;
-    clipped.push(Pass::Chart { info, path });
+    // ParallelLines supplies one straight chart segment per pass. The interior
+    // probes classify slope only. Camcore lifts and certifies the clipped segment.
+    let path = Polyline2::new(vec![start, end]).map_err(|e| error(e.to_string()))?;
+    clipped.push(Pass::chart_polyline(info, path));
     Ok(())
 }
 

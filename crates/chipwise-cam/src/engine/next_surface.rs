@@ -5,7 +5,7 @@ use chipwise_camcore::{
     chart::PlaneChart,
     link::{EntryStyle, LinkOptions, OrderingMode},
     pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_geom::{Aabb2, Aabb3, Bvh, Point3, PointIn, Rigid, Unit3};
 use chipwise_ops_surface::{
@@ -129,6 +129,8 @@ impl NextPlanner for FinishingPlanner {
                     region: None,
                     pattern,
                     policy: &axis,
+                    projection: Projection::ToolAxis,
+                    fit_located_arcs: false,
                     collision_response: CollisionResponse::Fail,
                     allowance,
                     depth,

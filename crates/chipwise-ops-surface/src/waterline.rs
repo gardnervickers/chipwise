@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
-    pipeline::{PlanError, PlanErrorKind, Stage},
+    pipeline::{PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_contact::{
     ContactError, LocateContact, LocateQuery, Locator,
@@ -22,8 +22,9 @@ use chipwise_toolpath::{Feed, MoveKind, PoseSample};
 /// Waterline pattern with an independent tool-axis policy supplied through
 /// [`chipwise_camcore::pipeline::OpInput`]. The caller's chart defines the
 /// origin and reference normal for the level family. Level geometry is
-/// solved against the reference axis, then used as contact guides for the
-/// operation's selected tool-axis policy.
+/// solved against the reference axis. With an independent axis policy, the
+/// pipeline locates the cutter along the reference contact normals on the
+/// loops and along the level axis on flat cleanup rows.
 ///
 /// Set the operation's depth to the lowest allowed level. Select the standard
 /// linker's `OrderingMode::ByRegion` for region-first, top-down ordering.
@@ -103,16 +104,16 @@ impl Waterline<'_> {
             ));
         }
         let budget = ctx.tolerance;
-        let tolerance = budget.share(ToleranceStage::Contact);
+        let contact_tolerance = budget.share(ToleranceStage::Contact);
         let local: Vec<_> = mesh.vertices().iter().map(|&p| frame.local(p)).collect();
         let radius = ctx.cutter.profile().max_radius() + self.allowance;
         let domain = Aabb2::from_points(local.iter().map(|p| p.truncate()))
-            .expanded(radius + 4.0 * tolerance);
+            .expanded(radius + 4.0 * contact_tolerance);
         let top = local.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max) + self.allowance;
         let bottom = ctx
             .depth
             .max(local.iter().map(|p| p.z).fold(f64::INFINITY, f64::min));
-        let feature = radius.max(8.0 * tolerance);
+        let feature = radius.max(8.0 * contact_tolerance);
         let options = LevelOptions {
             initial_spacing: 0.5 * feature,
             min_feature: feature,
@@ -182,29 +183,21 @@ impl Waterline<'_> {
                                 .is_some_and(|normal| range.contains(&normal.angle_to(&frame.axis)))
                         })
                     };
-                    let guides = if fixed.is_some() {
-                        tips.to_vec()
-                    } else {
-                        // The current pipeline drops along the selected tool axis. A
-                        // programmed fixed-axis tip can miss the surface after a tilt.
-                        // Seed the drop at the surface witness instead, leaving a
-                        // small inward range for adaptive contact certification.
-                        tips.iter()
-                            .enumerate()
-                            .map(|(i, &tip)| {
-                                witnesses
-                                    .as_ref()
-                                    .and_then(|points| {
-                                        let contact = &points[i];
-                                        contact.cc_normal.map(|normal| {
-                                            contact.cc_point - 2.0 * tolerance * normal.get()
-                                        })
-                                    })
-                                    .unwrap_or(tip - 2.0 * tolerance * frame.axis.get())
-                            })
-                            .collect()
+                    let direction = |i: usize| {
+                        witnesses
+                            .as_ref()
+                            .and_then(|points| points[i].cc_normal)
+                            .unwrap_or(frame.axis)
                     };
-                    append_passes(ctx, &mut passes, level.height, &guides, fixed, selected)?;
+                    append_passes(
+                        ctx,
+                        &mut passes,
+                        level.height,
+                        tips,
+                        direction,
+                        fixed,
+                        selected,
+                    )?;
                 }
                 for &index in &level.flats {
                     let Some(free) = &result.free else {
@@ -215,23 +208,16 @@ impl Waterline<'_> {
                         ..*ctx
                     };
                     for row in flats::rows(self, ctx, &frame, level.height, &flats[index], free)? {
-                        let guides = row
-                            .points()
-                            .iter()
-                            .map(|&p| {
-                                let depth = if fixed.is_some() {
-                                    level.height
-                                } else {
-                                    level.height - 2.0 * tolerance
-                                };
-                                frame.point(p, depth)
-                            })
+                        let guides = [row.from(), row.to()]
+                            .into_iter()
+                            .map(|p| frame.point(p, level.height))
                             .collect::<Vec<_>>();
                         append_passes(
                             &clipped_ctx,
                             &mut passes,
                             level.height,
                             &guides,
+                            |_| frame.axis,
                             fixed,
                             |_| true,
                         )?;
@@ -375,6 +361,7 @@ fn append_passes(
     passes: &mut Vec<Pass>,
     height: f64,
     points: &[Point3],
+    direction: impl Fn(usize) -> Unit3,
     fixed: Option<&FixedWaterline<'_, '_>>,
     selected: impl Fn(usize) -> bool,
 ) -> Result<(), PlanError> {
@@ -401,15 +388,10 @@ fn append_passes(
                     .map_err(|_| invalid(ctx, "Too many waterline passes."))?,
                 height,
             );
-            let path = Polyline3::new(points[start..i].to_vec())
-                .map_err(|error| invalid(ctx, error.to_string()))?;
             passes.push(if let Some(fixed) = fixed {
-                // TODO(WP-14c): Use a checked level/contact projection pass once
-                // the framework can carry WP-11 locations and their error bound.
                 Pass::Poses {
                     info,
-                    samples: path
-                        .points()
+                    samples: points[start..i]
                         .iter()
                         .map(|&tip| PoseSample {
                             tip,
@@ -422,7 +404,32 @@ fn append_passes(
                         .collect(),
                 }
             } else {
-                Pass::Guide { info, path }
+                // Every locate starts at a nonnegative parameter. Back up from
+                // the reference tip so tilting can move the tip in either
+                // direction along the projection ray.
+                let inset = ctx.cutter.profile().max_radius()
+                    + 2.0 * ctx.tolerance.share(ToleranceStage::Contact);
+                let directions: Vec<_> = (start..i).map(&direction).collect();
+                let path = Polyline3::new(
+                    points[start..i]
+                        .iter()
+                        .zip(&directions)
+                        .map(|(&tip, axis)| tip - inset * axis.get())
+                        .collect(),
+                )
+                .map_err(|error| invalid(ctx, error.to_string()))?;
+                if path.points().len() != directions.len() {
+                    return Err(invalid(ctx, "A projected waterline guide lost a vertex."));
+                }
+                Pass::Guide {
+                    info,
+                    path,
+                    projection: Some(if directions.iter().all(|axis| *axis == directions[0]) {
+                        Projection::Fixed(directions[0])
+                    } else {
+                        Projection::PerVertex(directions)
+                    }),
+                }
             });
         }
     }

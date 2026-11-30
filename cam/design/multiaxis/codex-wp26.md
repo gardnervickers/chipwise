@@ -142,101 +142,140 @@ batch contact queries and BVHs; no per-sample linear scans of the mesh.
 
 ## Status
 
-### Public API
+### Implementation
 
-- `chipwise_ops_surface::parallel::ParallelFinish` implements camcore
-  `Pattern`. It uses the caller's chart and region or chart domain, with
-  stepover measured in the chart metric. Set the angle and optional
-  `SlopeRange` in radians and choose climb, conventional or zigzag. The
-  operation depth is the contact search floor. Use as-given linker ordering
-  to preserve raster travel.
-- `chipwise_ops_surface::waterline::Waterline` implements `Pattern`. It
-  builds WP-11 level loops along the chart reference normal, inserts exact
-  flat heights, and rasters the reachable flats. Set a bottom depth in
-  `OpInput`, a stepdown on the pattern, and `OrderingMode::ByRegion` on the
-  linker. Optional shallow-slope refinement accepts a scallop height.
-  `Waterline::fixed(axis, feed)` preserves WP-11 cutter locations for a
-  matching fixed axis. `Waterline` itself emits contact guides so any camcore
-  axis policy can relocate the cutter through the standard pipeline.
-- The production `NextRegistry` exposes `parallel_finish` and
-  `waterline_finish` through `GET /api/next/kinds`. The adapter maps the
-  existing finish parameters and uses the setup's fixed tool axis and the
-  job's finish tolerance. The generated mold waterline operation with a
-  setup-local floor of −1.25 mm returned a nonempty, validated path.
+- Pass 2 integrated WP-14c at `7d0ade9` and then rebased onto
+  `origin/main` at `2981053` when the shared-chart changes landed.
+  Final verification uses `2981053`. Main advanced to `deb312c` with
+  WP-20 facing during that run.
+  Parallel uses WP-14c's `ChartPath` line segments. Library callers can set
+  `OpInput::projection` to `Projection::ChartNormal` to keep the raster
+  search direction independent of the axis policy. The production adapter
+  has a fixed setup axis and uses the tool-axis projection.
+- `Waterline` uses `Projection::PerVertex` along the reference-axis contact
+  normals for loops and `Projection::Fixed` along the level axis for flat
+  rows. The rays go through the original level-solver tips and start one
+  cutter radius plus two contact shares inward because camcore searches
+  with a nonnegative parameter. The old surface-witness point seeding is
+  gone. `Waterline::fixed(axis, feed)` supplies exact level-solver poses
+  for a matching fixed axis and uses the shared checks and linker.
+- The production registry still exposes `parallel_finish` and
+  `waterline_finish`. WP-14d is needed for post-contact slope and selection
+  clipping. Parallel and Waterline select slopes on the nominal references,
+  and the app rejects face and containment selections. WP-50 owns app
+  axis-policy authoring.
+
+### Curved LeadLean blockers
+
+Both dome operations use 12° lead and 9° lean on `xyzbc-head-head` with a
+0.9 mm ball cutter and a 0.045 mm finishing tolerance. Both fail in
+camcore's axis-policy stage before linking or posted replay. The ignored
+end-to-end tests retain the shared gouge, collision, stock-rapid, leftover,
+determinism and posted-replay gates for when the solver supports these
+paths. Two ignored `dome_lead_lean_*` tests in
+`crates/chipwise-cam/src/engine/tests/surface.rs` reproduce the failures
+using only `camcore::pipeline::resolve`, one guide each, and the same dome,
+assembly and machine.
+
+```sh
+cargo test --profile ci -p chipwise-cam --lib dome_lead_lean_ -- --ignored --nocapture
+```
+
+- Parallel reduces to a single chart-normal line at Y = −1.05 mm and
+  guide Z = 0.45 mm. Orientation refinement exhausts its depth near
+  X = −1.039373 mm with a 0.0045 mm interpolation allowance at assembly reach.
+  A direct locator probe near this transition found that at X = −1.03 mm
+  different seeds converge to vertex 839 and edge [839, 911], with
+  requested axes about 0.023 radians apart. The mesh's facet and feature
+  normals are piecewise constant, even inside analytically smooth sphere
+  faces. In `precedence::with_contact`, feed `PassPoint::contact_normal`
+  from a smooth, face-aware field. For this coupon, evaluate the
+  `SurfaceHint::Sphere` normal at the contact witness and preserve the
+  geometric witness for contact and clearance. Track a consistent branch
+  along each smooth interval. Have orientation refinement split at a
+  confirmed sharp transition if it cannot meet the orientation share.
+- Waterline reduces to three vertices and their projection rays from the
+  first loop. At the middle vertex, approximately
+  `[0.051606, -0.093142, 0.520840]` mm, the directional locate changes
+  from facet 2006 to facet 2178 to edge [66, 138] to facet 2211.
+  The residual at assembly reach is 0.008733 mm on locate four and zero
+  on locate five. The threshold is 0.001125 mm. Allow
+  `precedence::iterate` to continue while it progresses toward the
+  residual bound, seed consistently from neighboring accepted axes
+  where available, and report cycles or ambiguous witnesses as
+  convergence failures.
 
 ### Verification
 
-- `scripts/check.sh --fast` and the full `scripts/check.sh` passed with
-  the specified Nix shell, eight Cargo build jobs and the worktree target
-  directory. Each passed 933 enabled Rust tests and 2,072 Python tests.
-  The full check also passed 170 Fusion dashboard tests and verified the
-  Python source and wheel distributions. Pinned vendor verification used
-  two ignored links under `cam/vendor/` to the main checkout's copies.
-- All five camcheck cases passed in both tiers, with zero failing baseline
-  changes.
-
-- The focused app strategy suite passed **11/11**. The replay cases exercised
-  canonical validation, lowering, TCP posting, independent posted replay,
-  and byte-identical posting on repeated plans. They passed gouge, collision,
-  stock-rapid and scoped-leftover gates.
-- Parallel on the sphere dome passed for ball, flat and bull cutters. The
-  ball cusp differed from the flat-ball prediction by 0.017791 mm at
-  0.045 mm spacing, with 100% probe coverage. The 0–30° slope case stayed
-  within the 1° test margin. The mounted fixed-axis path matched the
-  transformed Z-up cutting geometry within 0.045 mm.
-- Waterline cone loops closed and nested top-down. Maximum analytic radius
-  error was 0.000636 mm for flat and tilted-flat and 0.000570 mm for ball.
-  The disconnected-cone case checked region-first ordering and descending
-  depth. The stepped block cut at exactly 0.23 and 0.77 mm and measured
-  0.000 mm leftover on both flats. The refined dome measured a 0.015216 mm
-  maximum scallop against a 0.041 mm request.
-- Both patterns passed `LeadLean` on `xyzbc-head-head` using planar cuts,
-  with 12° lead, 9° lean, two feed-dependent axes and the expected relocated
-  ball tip. Both measured zero gouge and 0.1175 mm maximum scoped leftover
-  against a 0.135 mm gate.
+- The full `scripts/check.sh` passed on `2981053` in the requested Nix
+  shell with eight Cargo build jobs and the worktree target directory.
+  It passed 960 Rust tests, 2,072 Python tests, 170 dashboard tests and
+  the packaging checks. All five CAM fast acceptance cases passed with
+  zero failing baseline changes.
+- The focused app strategy run passed 11 tests and ignored the two curved
+  replay tests and two isolated reproductions. Fixed-axis Parallel
+  passed on the dome for ball, flat and bull cutters. The sphere slope
+  limit stayed within the 1° test margin after slope run compaction.
+  The ball cusp differed from the prediction by 0.017791 mm at 0.045 mm
+  spacing with 100% probe coverage.
+- The cone loops closed and nested top-down. Maximum analytic radius
+  error was 0.000636 mm for flat and tilted-flat cuts and 0.000570 mm for
+  ball. Stepped-block cleanup cut at exactly 0.23 and 0.77 mm with
+  0.000 mm leftover on both flats. Refined dome waterlines measured a
+  0.015216 mm maximum scallop against a 0.041 mm request.
+- Both planar LeadLean paths passed the replay gates at 12° lead and
+  9° lean, with zero measured gouge. Scoped leftover was 0.0725 mm for
+  Parallel and 0.1175 mm for Waterline against a 0.135 mm gate.
 - Raw surface points gouged by 0.08021 mm. Disabling flat detection failed
-  the ledge height replay gate. A world-Z level reference under the tilted
-  setup failed the reference-axis check.
-- The cone and stepped block are registered in the Lab with reference paths
-  and both metrics baselines. Each passed both case mutations in both tiers.
-  The strategy tests exercise the planned paths through the app's shared
-  chain.
+  the ledge replay gate. World-Z levels in the tilted setup failed the
+  reference-axis check.
 
-### Plan times
+### Planning time
 
-Wall time for `plan_and_link` during the focused gate run on Linux.
+Wall time for `plan_and_link` on the `7d0ade9` integration, with the
+optimized CI profile on Linux and the coupon tests run serially.
 
 | Coupon | Operation | Seconds |
 | --- | --- | ---: |
-| Dome | Parallel, ball | 0.246 |
-| Dome | Waterline, refined ball | 0.629 |
-| Cone frustum | Waterline, flat | 0.301 |
-| Stepped block | Waterline with flats | 0.164 |
-| Disconnected cones | Waterline, region ordering | 1.741 |
-| Planar coupon | Parallel, LeadLean | 0.139 |
-| Planar coupon | Waterline flat cleanup, LeadLean | 0.178 |
+| Dome | Parallel, ball | 0.110 |
+| Dome | Waterline, refined ball | 0.434 |
+| Cone frustum | Waterline, flat | 0.457 |
+| Stepped block | Waterline with flats | 0.119 |
+| Disconnected cones | Waterline, region ordering | 0.366 |
+| Planar coupon | Parallel, LeadLean | 0.011 |
+| Planar coupon | Waterline flat cleanup, LeadLean | 0.063 |
 
-### Gaps
+The mold measurements use the same build and time a production app
+preview with one operation enabled, after STEP import. The runs used
+eight Rayon threads and the default vise fixtures. Other checks and
+builds shared the machine. Pass 1 recorded 138.37 s for Parallel in a
+separate run. The default floor is −13.0402 mm. At the shallow
+−1.25 mm floor, Waterline planned 2,489.47 mm of validated cutting.
 
-- WP-14c needs a checked level projection and tolerance carrier for WP-11
-  locations. The fixed-axis form uses explicit poses that the framework
-  checks for reachability and clearance. The general form re-locates
-  guides under the caller's policy. Faceted dome trials with LeadLean hit
-  the framework's four-iteration contact convergence and orientation
-  interpolation limits.
-- WP-14d needs post-contact slope and selection clipping. Parallel and
-  waterline use sampled reference-axis slope selection. A policy that
-  changes the axis can change the final witness. App face and containment
-  selections currently return a scoped refusal.
-- Parallel uses the framework's uniform-metric raster. Waterline takes one
-  reference direction from the chart. Its analytic sphere/ball refinement
-  uses a meridional cusp bound. Other surfaces use a local planar estimate.
-- The default full-depth mold parallel operation took 138.37 s before the
-  linker refused entry from the initial blank at approximately
-  `[-2.995, -18.360, 25.000]` mm. The app plans each operation against the
-  initial blank, so the sample test exercises the accessible shallow band.
-  App axis-policy authoring remains with WP-50.
-- `origin/main` advanced to `7d0ade9` during verification and now carries
-  WP-14c's `ChartPath` and contact projection fields. These results are for
-  `wp26` based on `34258e7`. Landing on the newer main requires migrating
-  the pass constructors and `OpInput` to that API.
+| Mold operation | Floor (mm) | Seconds | Result |
+| --- | ---: | ---: | --- |
+| Parallel | −13.0402 | 433.464 | Entry refusal at [−2.995, −18.360, 25.000] mm |
+| Waterline | −13.0402 | 145.567 | Entry refusal at [42.407, −27.047, 34.000] mm |
+| Waterline | −1.25 | 2.606 | Validated toolpath |
+
+The default mold Parallel operation has no slope filter. The perf sample
+of the pass-1 mold operation attributed 98.1% of sampled CPU cycles to
+the clearance checker and its math, with `Edge::closest` and
+`Solid::distance` the largest individual costs. A staged reproduction
+on the rebased branch with both vise jaws spent under 0.004 s in pattern,
+chart and axis setup combined, 3.847 s in contact, 282.099 s in clearance
+certification, and 100.277 s in linking. It ended at the same entry refusal.
+
+With the part and blank alone, the staged probe spent 1.676 s in
+contact, 5.825 s in clearance certification, and 5.220 s in linking.
+It reproduced the app's entry refusal at approximately
+`[-2.995, -18.360, 25.000]` mm. The shared clearance checker refines a
+near-minimum distance for Boolean clearance decisions. A threshold-only
+check could skip that refinement when a conservative pose or sweep
+lower bound exceeds the required clearance. Exact witness reporting
+and unresolved bounds would still use the narrow phase.
+
+For slope-limited rasters, ops-surface still evaluates the same batched
+slope probes and emits only the endpoints of each kept chart interval.
+The previous interior probe vertices forced redundant downstream
+sampling on straight chart segments.

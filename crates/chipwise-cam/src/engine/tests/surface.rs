@@ -8,19 +8,21 @@ use chipwise_camcheck::{
     run_case,
 };
 use chipwise_camcore::{
-    axis::{AxisPolicy, Fixed, LeadLean},
+    axis::{AxisPolicy, Fixed, LeadLean, MachineAdmissible},
     chart::{Chart, PlaneChart},
     link::{EntryStyle, LinkOptions, OrderingMode},
-    pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput},
+    pattern::{Pass, PassInfo, Pattern, PatternCtx, TraceCurve},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, Projection, resolve},
 };
+use chipwise_contact::ClearanceScene;
 use chipwise_gate::{
     GateRun, Slice, Stage,
     chain::{PlanInput, plan_and_link},
 };
 use chipwise_geom::{
     Aabb2, Aabb3, Bvh, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point2, Point3, PointIn,
-    Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget,
+    Polyline2, Polyline3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
+    tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_surface::{
@@ -190,6 +192,8 @@ fn operation<'a>(
         region: None,
         pattern,
         policy,
+        projection: Projection::ChartNormal,
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: bottom,
@@ -506,6 +510,165 @@ fn parallel_lead_lean_relocates_contact_on_five_axes() {
         OrderingMode::AsGiven,
     ));
     assert_lead_lean_cuts(&path, policy);
+}
+
+#[test]
+#[ignore = "camcore cannot interpolate LeadLean across a faceted sphere contact-normal transition"]
+fn parallel_lead_lean_finishes_the_dome_on_five_axes() {
+    let case = dome(ToolKind::BallEndmill);
+    let bvh = Bvh::new(&case.part);
+    let chart = chart(DQuat::IDENTITY, 1.16);
+    let pattern = parallel(&bvh, None);
+    let policy = LeadLean {
+        lead: 12.0_f64.to_radians(),
+        lean: 9.0_f64.to_radians(),
+    };
+    let op = operation(
+        &case,
+        "parallel-dome-lead-lean",
+        &chart,
+        &pattern,
+        &policy,
+        0.45,
+    );
+    timed_plan(&case, &op, OrderingMode::AsGiven, "xyzbc-head-head");
+    let path = verified(run(
+        &case,
+        &op,
+        "xyzbc-head-head",
+        Setup::default(),
+        &[DOME_FACE],
+        OrderingMode::AsGiven,
+    ));
+    assert_dome_lead_lean(&path, policy);
+}
+
+#[test]
+#[ignore = "camcore cannot interpolate LeadLean across a faceted sphere contact-normal transition"]
+fn dome_lead_lean_interpolates_across_a_contact_feature() {
+    let case = dome(ToolKind::BallEndmill);
+    let chart = chart(DQuat::IDENTITY, 1.16);
+    let policy = LeadLean {
+        lead: 12.0_f64.to_radians(),
+        lean: 9.0_f64.to_radians(),
+    };
+    let pattern = TraceCurve::new(
+        Polyline2::new(vec![Point2::new(-1.16, -1.05), Point2::new(1.16, -1.05)]).unwrap(),
+        0.45,
+    );
+    let op = operation(
+        &case,
+        "dome-lead-lean-guide",
+        &chart,
+        &pattern,
+        &policy,
+        0.45,
+    );
+    resolve_dome_guide(&case, &op);
+}
+
+#[test]
+#[ignore = "camcore's four-iteration LeadLean contact solve fails at an apex guide vertex"]
+fn dome_lead_lean_converges_on_a_projected_apex_guide() {
+    struct ApexGuide;
+
+    impl Pattern for ApexGuide {
+        fn generate(
+            &self,
+            _: &PatternCtx<'_>,
+        ) -> Result<Vec<Pass>, chipwise_camcore::pipeline::PlanError> {
+            // Three consecutive vertices and their rays from the first
+            // waterline loop, retaining the tangent at the middle vertex.
+            let z = 0.5208404281783956;
+            let path = Polyline3::new(vec![
+                Point3::new(0.037893010381176935, -0.09952152130889566, z),
+                Point3::new(0.05160643815509817, -0.09314172895596388, z),
+                Point3::new(0.05912170192202962, -0.08854827368744733, z),
+            ])
+            .unwrap();
+            let directions = [
+                [0.007742340541781718, -0.01869166354048055, 0.99979531799115],
+                [
+                    0.009341964417603642,
+                    -0.017945746677017205,
+                    0.99979531799115,
+                ],
+                [
+                    0.010870490303375242,
+                    -0.017063251845403665,
+                    0.99979531799115,
+                ],
+            ]
+            .map(|d| Unit3::new(Vec3::from_array(d)).unwrap());
+            Ok(vec![Pass::Guide {
+                info: PassInfo::cut(0, 0.9977427948601741),
+                path,
+                projection: Some(Projection::PerVertex(directions.to_vec())),
+            }])
+        }
+    }
+
+    let case = dome(ToolKind::BallEndmill);
+    let chart = chart(DQuat::IDENTITY, 2.0);
+    let policy = LeadLean {
+        lead: 12.0_f64.to_radians(),
+        lean: 9.0_f64.to_radians(),
+    };
+    let op = operation(
+        &case,
+        "dome-lead-lean-apex",
+        &chart,
+        &ApexGuide,
+        &policy,
+        0.68,
+    );
+    resolve_dome_guide(&case, &op);
+}
+
+fn resolve_dome_guide(case: &Case, op: &OpInput<'_>) {
+    let mut scene = ClearanceScene::new();
+    scene.add_part("dome", &case.part, 0.0, 0.0).unwrap();
+    let env = PlanEnv {
+        part: &case.part,
+        part_bvh: &Bvh::new(&case.part),
+        scene: &scene,
+        pose_obstacles: None,
+        assembly: &case.tools[0].assembly().unwrap(),
+        admissible: &MachineAdmissible {
+            model: &profiles::named("xyzbc-head-head").unwrap(),
+            setup: &Setup::default(),
+        },
+        tolerance: ToleranceBudget::finishing()
+            .scaled_to(case.tolerance_mm)
+            .unwrap(),
+        stock: None,
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let resolved = resolve(op, &env).unwrap();
+    assert!(!resolved.passes.is_empty());
+}
+
+fn assert_dome_lead_lean(path: &Toolpath, policy: LeadLean) {
+    let expected = (policy.lead.cos() * policy.lean.cos()).acos();
+    let mut checked = 0;
+    let mut min_axis_z = 1.0_f64;
+    let mut max_axis_z = -1.0_f64;
+    let samples = path.spans.iter().flat_map(|span| match span {
+        Span::Simultaneous { samples, .. } => samples.as_slice(),
+        _ => &[],
+    });
+    for sample in samples.filter(|s| s.kind == MoveKind::Cut) {
+        let ball_center = sample.tip + BALL_RADIUS * sample.axis.get();
+        let radial = ball_center - SPHERE_CENTER;
+        let sphere_normal = Unit3::new(radial).unwrap();
+        assert!((radial.length() - SPHERE_RADIUS - BALL_RADIUS).abs() < 0.015);
+        assert!((sample.axis.angle_to(&sphere_normal) - expected).abs() < 0.045);
+        min_axis_z = min_axis_z.min(sample.axis.get().z);
+        max_axis_z = max_axis_z.max(sample.axis.get().z);
+        checked += 1;
+    }
+    assert!(checked > 5 && max_axis_z - min_axis_z > 0.01);
 }
 
 fn plane_coupon(id: &str, title: &str) -> Case {
@@ -966,4 +1129,36 @@ fn waterline_lead_lean_resolves_guides_on_five_axes() {
         OrderingMode::ByRegion,
     ));
     assert_lead_lean_cuts(&path, policy);
+}
+
+#[test]
+#[ignore = "camcore's four-iteration LeadLean contact solve fails on a dome waterline"]
+fn waterline_lead_lean_finishes_the_dome_on_five_axes() {
+    let case = dome(ToolKind::BallEndmill);
+    let bvh = Bvh::new(&case.part);
+    let chart = chart(DQuat::IDENTITY, 2.0);
+    let mut pattern = waterline(&bvh, 0.25);
+    pattern.max_scallop = Some(0.041);
+    let policy = LeadLean {
+        lead: 12.0_f64.to_radians(),
+        lean: 9.0_f64.to_radians(),
+    };
+    let op = operation(
+        &case,
+        "waterline-dome-lead-lean",
+        &chart,
+        &pattern,
+        &policy,
+        0.68,
+    );
+    timed_plan(&case, &op, OrderingMode::ByRegion, "xyzbc-head-head");
+    let path = verified(run(
+        &case,
+        &op,
+        "xyzbc-head-head",
+        Setup::default(),
+        &[DOME_FACE],
+        OrderingMode::ByRegion,
+    ));
+    assert_dome_lead_lean(&path, policy);
 }

@@ -8,7 +8,7 @@ use chipwise_camcore::{
     pattern::{DirectionHint, LineDirection, ParallelLines, Pass, Pattern, PatternCtx},
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
-use chipwise_geom::{Bvh, Polyline2, Unit2};
+use chipwise_geom::{Bvh, Unit2};
 
 /// Travel direction relative to the next row, viewed from the spindle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,8 @@ pub struct SlopeRange {
 /// chart domain. The input depth is the search floor, below the desired
 /// contacts. The pattern emits chart guides. Camcore places the cutter,
 /// certifies the cutting chords, applies the operation's axis policy and
-/// links the passes. Use the linker's as-given ordering to preserve row order.
+/// links the passes. Use chart-normal contact projection to keep the search
+/// lines fixed as the tool tilts, and as-given linking to preserve row order.
 pub struct ParallelFinish<'a> {
     /// Raster angle from the first chart coordinate toward the second, in radians.
     pub angle: f64,
@@ -99,7 +100,12 @@ impl Pattern for ParallelFinish<'_> {
         passes
             .into_iter()
             .map(|pass| {
-                let Pass::Chart { mut info, path } = pass else {
+                let Pass::Chart {
+                    mut info,
+                    mut path,
+                    projection,
+                } = pass
+                else {
                     return Ok(pass);
                 };
                 let chart_error = |error: chipwise_geom::GeomError| {
@@ -111,7 +117,9 @@ impl Pattern for ParallelFinish<'_> {
                         error.to_string(),
                     )
                 };
-                let q = path.points()[0].midpoint(path.points()[path.points().len() - 1]);
+                let q = path.segments[0]
+                    .from()
+                    .midpoint(path.segments[path.segments.len() - 1].to());
                 let u = ctx
                     .chart
                     .lift_tangent(q, info.depth, Unit2::X)
@@ -128,22 +136,18 @@ impl Pattern for ParallelFinish<'_> {
                     ));
                 }
                 let reverse = (self.direction == CuttingDirection::Climb) == (orientation > 0.0);
-                if !reverse {
-                    return Ok(Pass::Chart { info, path });
+                if reverse {
+                    info.direction = DirectionHint::Reverse;
+                    path.segments.reverse();
+                    for segment in &mut path.segments {
+                        *segment = segment.reversed();
+                    }
                 }
-                info.direction = DirectionHint::Reverse;
-                let path = Polyline2::new(path.points().iter().rev().copied().collect()).map_err(
-                    |error| {
-                        PlanError::new(
-                            ctx.op,
-                            Stage::Pattern,
-                            None,
-                            PlanErrorKind::InvalidInput,
-                            error.to_string(),
-                        )
-                    },
-                )?;
-                Ok(Pass::Chart { info, path })
+                Ok(Pass::Chart {
+                    info,
+                    path,
+                    projection,
+                })
             })
             .collect()
     }
