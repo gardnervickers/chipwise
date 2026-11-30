@@ -234,17 +234,14 @@ impl Holes {
             let mouth_level = (hole.mouth - zero.point).dot(axis);
             let (mode, radius) = self.mode(job, hole, env)?;
             let tip_depth = self.tip_depth(job, hole, point_angle)?;
+            let drill_angle = point_angle
+                .filter(|_| matches!(self.kind, HoleKind::SpotDrill | HoleKind::Drilling));
+            let edge_tolerance = tol.min(radius / 8.0);
             let levels = match env.stock {
-                Some(stock) => stock::levels(
-                    stock,
-                    &frame,
-                    center,
-                    radius,
-                    point_angle
-                        .filter(|_| matches!(self.kind, HoleKind::SpotDrill | HoleKind::Drilling)),
-                    tol.min(radius / 8.0),
-                )
-                .map_err(|error| stock_error(job, hole.mouth, error))?,
+                Some(stock) => {
+                    stock::levels(stock, &frame, center, radius, drill_angle, edge_tolerance)
+                        .map_err(|error| stock_error(job, hole.mouth, error))?
+                }
                 None => StockLevels {
                     surface: Some(mouth_level),
                     tip_at_contact: Some(mouth_level),
@@ -281,8 +278,15 @@ impl Holes {
                         "The pilot diameter cannot be resolved within tolerance.",
                     ));
                 }
-                let pilot_levels = stock::levels(stock, &frame, center, radius, None, 0.0)
-                    .map_err(|error| stock_error(job, hole.mouth, error))?;
+                let pilot_levels = stock::pilot_levels(stock, &frame, center, radius, tol)
+                .map_err(|error| stock_error(job, hole.mouth, error))?
+                .ok_or_else(|| {
+                    invalid(
+                        job,
+                        Some(hole.mouth),
+                        "The incoming stock tolerance needs too many rays to verify this pilot.",
+                    )
+                })?;
 
                 if pilot_levels
                     .surface

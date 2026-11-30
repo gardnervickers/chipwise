@@ -2,9 +2,12 @@
 
 use std::f64::consts::PI;
 
-use chipwise_camcore::pipeline::{OpInput, PlanEnv, PlanError};
+use chipwise_camcore::{
+    feeds::cycle_feed,
+    pipeline::{OpInput, PlanEnv, PlanError},
+};
 use chipwise_cutter::CutterShape;
-use chipwise_toolpath::{CycleKind, Feed, HoleCycle};
+use chipwise_toolpath::{CycleKind, HoleCycle, MoveKind};
 
 use super::{CutMode, Hole, HoleKind, Holes, invalid};
 
@@ -256,10 +259,12 @@ impl Holes {
             .transpose()?;
         let reentry =
             (kind == CycleKind::Peck).then(|| (0.5 * self.peck_mm.unwrap_or_default()).min(0.254));
+        let feed = cycle_feed(kind, pitch, job.feeds.for_kind(MoveKind::Cut))
+            .map_err(|error| invalid(job, Some(hole.mouth), error.to_string()))?;
         Ok((
             CutMode::Cycle(HoleCycle {
                 kind,
-                feed: pitch.map_or(Feed::PerMinute(job.feeds.cut), Feed::PerRevolution),
+                feed,
                 dwell_s: self.dwell_s,
                 peck: self.peck_mm,
                 reentry,
