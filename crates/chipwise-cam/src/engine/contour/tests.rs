@@ -84,7 +84,17 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
     let [program] = planned.programs.as_slice() else {
         panic!("expected a single bottom setup");
     };
-    let [path] = program.toolpaths.as_slice() else {
+    let profile = planned
+        .job
+        .operations
+        .iter()
+        .find(|operation| operation.kind == "outside_profile")
+        .expect("bottom profile operation");
+    let Some(path) = program
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == profile.id)
+    else {
         panic!("missing bottom profile: {:?}", planned.operation_outcomes);
     };
     let mut axes = path.spans.iter().filter_map(|span| match span {
