@@ -307,8 +307,16 @@ dependencies = [
 name = "chipwise-camcheck"
 version = "0.1.0"
 dependencies = [
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-geom",
+ "chipwise-kinematics",
+ "chipwise-sim",
  "chipwise-toolpath",
+ "chipwise-tools",
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

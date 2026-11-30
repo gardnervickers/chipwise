@@ -7,4 +7,12 @@ description = "Oracle harness for coupons, metrics, thresholds, and mutation tes
 
 [dependencies]
 chipwise-geom = { path = "../chipwise-geom" }
-chipwise-toolpath = { path = "../chipwise-toolpath" }
+chipwise-toolpath = { path = "../chipwise-toolpath", default-features = false }
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-sim = { path = "../chipwise-sim" }
+chipwise-contact = { path = "../chipwise-contact" }
+chipwise-tools = { path = "../chipwise-tools" }
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true

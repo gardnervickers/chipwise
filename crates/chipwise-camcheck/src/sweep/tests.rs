@@ -1,0 +1,236 @@
+use std::f64::consts::{FRAC_PI_2, TAU};
+
+use chipwise_contact::{ClearanceScene, ObstacleKind, SweepOptions};
+use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
+use chipwise_toolpath::{Clearance, CycleKind, Feed, HoleCycle, HoleTarget, MoveKind};
+
+use super::{CHORD_FRACTION, Intent, Motion, SpanReplay, fixture::collect_collisions, pose};
+use crate::Fixture;
+
+fn span<'a>(motion: &'a mut Motion, rpm: &'a mut Option<f64>, index: usize) -> SpanReplay<'a> {
+    SpanReplay {
+        motion,
+        operation_index: 4,
+        op_id: "finish",
+        span: index,
+        tool: 7,
+        rpm,
+    }
+}
+
+#[test]
+fn analytic_arc_and_helix_remain_within_the_chord_budget() {
+    let radius = 3.0;
+    let tolerance = 0.05 * CHORD_FRACTION;
+    let from = Point3::X * radius;
+    let to = Point3::Y * radius;
+    let arc = Curve3::arc_from_center(from, to, Point3::ZERO, Unit3::Z, 1e-9).unwrap();
+    let helix = Curve3::helix(from, to + Point3::Z * 5.0, Point3::ZERO, Unit3::Z, 2, 1e-9).unwrap();
+
+    for (curve, (turn, rise)) in [
+        (arc, (FRAC_PI_2, 0.0)),
+        (helix, (2.0 * TAU + FRAC_PI_2, 5.0)),
+    ] {
+        let mut motion = Motion::default();
+        span(&mut motion, &mut None, 9)
+            .curve(
+                3,
+                &curve,
+                Unit3::Z,
+                Intent::untagged(MoveKind::Cut, Feed::PerMinute(60.0)),
+                tolerance,
+            )
+            .unwrap();
+        assert!((motion.cycle_time_s - (radius * turn).hypot(rise)).abs() < 1e-10);
+        for (index, movement) in motion.moves.iter().enumerate() {
+            let origin = motion.origin(movement.line).unwrap();
+            assert_eq!(
+                (origin.op_id.as_str(), origin.span, origin.item),
+                ("finish", 9, 3)
+            );
+            assert_eq!(movement.op, Some(4));
+            for sample in 0..=100 {
+                let fraction = sample as f64 / 100.0;
+                let time = (index as f64 + fraction) / motion.moves.len() as f64;
+                let (sin, cos) = (time * turn).sin_cos();
+                let analytic = Point3::new(radius * cos, radius * sin, rise * time);
+                assert!(
+                    (analytic - origin.from.tip.lerp(origin.to.tip, fraction)).length()
+                        <= tolerance + 1e-12
+                );
+            }
+        }
+        assert!(motion.origin(0).is_none());
+    }
+}
+
+#[test]
+fn peck_motion_accounts_for_return_reentry_dwell_and_feed_per_revolution() {
+    let mut motion = Motion::default();
+    span(&mut motion, &mut Some(600.0), 4)
+        .cycle(
+            Unit3::Z,
+            HoleCycle {
+                kind: CycleKind::Peck,
+                feed: Feed::PerRevolution(0.1),
+                dwell_s: None,
+                peck: Some(2.0),
+                reentry: Some(0.5),
+                lift: None,
+                shift: None,
+                shift_angle: None,
+                pitch: None,
+            },
+            &[HoleTarget {
+                top: Point3::ZERO,
+                depth: 5.0,
+                retract: 1.0,
+            }],
+        )
+        .unwrap();
+    let heights: Vec<_> = motion
+        .origins
+        .iter()
+        .map(|origin| origin.to.tip.z)
+        .collect();
+    assert_eq!(
+        heights,
+        [0.0, -2.0, 0.0, -1.5, -4.0, 0.0, -3.5, -5.0, 0.0, 1.0]
+    );
+    assert!((motion.cycle_time_s - (6.0 + 18.0 / 50.0)).abs() < 1e-12);
+
+    let mut dwell = Motion::default();
+    span(&mut dwell, &mut None, 1)
+        .cycle(
+            Unit3::Z,
+            HoleCycle {
+                kind: CycleKind::Dwell,
+                feed: Feed::PerMinute(60.0),
+                dwell_s: Some(3.5),
+                peck: None,
+                reentry: None,
+                lift: None,
+                shift: None,
+                shift_angle: None,
+                pitch: None,
+            },
+            &[HoleTarget {
+                top: Point3::ZERO,
+                depth: 4.0,
+                retract: 0.0,
+            }],
+        )
+        .unwrap();
+    assert_eq!(dwell.moves.len(), 2);
+    assert!((dwell.moves[1].t0 - dwell.moves[0].t1 - 3.5).abs() < 1e-12);
+}
+
+#[test]
+fn radial_reposition_clears_the_surface_and_splits_a_half_turn() {
+    let mut motion = Motion::default();
+    span(&mut motion, &mut None, 2)
+        .reposition(
+            pose(Point3::Y, Unit3::Y),
+            pose(Vec3::X - Vec3::Y, Unit3::NEG_Y),
+            Clearance::Cylinder {
+                point: Point3::ZERO,
+                axis: Unit3::X,
+                radius: 3.0,
+            },
+            0.01,
+        )
+        .unwrap();
+    for origin in &motion.origins {
+        assert!(origin.from.axis.angle_to(&origin.to.axis) < std::f64::consts::PI);
+        if origin.item == 1 {
+            for j in 0..=10 {
+                let p = origin.from.tip.lerp(origin.to.tip, j as f64 / 10.0);
+                assert!(p.y.hypot(p.z) >= 3.0 - 1e-12);
+            }
+        }
+    }
+    assert_eq!(motion.origins.first().unwrap().from.tip, Point3::Y);
+    assert_eq!(motion.origins.last().unwrap().to.tip, Vec3::X - Vec3::Y);
+}
+
+#[test]
+fn nearly_coplanar_reposition_retains_endpoints_after_time_has_elapsed() {
+    let mut replay = Motion {
+        cycle_time_s: 100.0,
+        ..Motion::default()
+    };
+    let from = pose(Point3::new(1.0, 2.0, -1e-15), Unit3::Z);
+    let to = pose(Point3::new(3.0, 4.0, -2e-15), Unit3::Z);
+    span(&mut replay, &mut None, 2)
+        .reposition(
+            from,
+            to,
+            Clearance::Plane {
+                point: Point3::ZERO,
+                normal: Unit3::Z,
+            },
+            0.01,
+        )
+        .unwrap();
+    let [origin] = replay.origins.as_slice() else {
+        panic!("expected one clearance traverse");
+    };
+    assert_eq!((origin.from, origin.to, origin.item), (from, to, 1));
+    assert!(replay.cycle_time_s > 100.0);
+}
+
+#[test]
+fn fixture_sweep_resolves_the_link_to_its_canonical_span_and_item() {
+    let fixture = Fixture::box_from_bounds("jaw", Point3::splat(-0.5), Point3::splat(0.5)).unwrap();
+    let assembly = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 0.5 }, 1.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 2.0,
+            shank_diameter: 0.5,
+            neck: None,
+            gauge_length: Some(2.0),
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let mut motion = Motion::default();
+    let from = pose(Point3::new(-3.0, 0.0, 0.0), Unit3::Z);
+    let to = pose(Point3::new(3.0, 0.0, 0.0), Unit3::Z);
+    span(&mut motion, &mut None, 5)
+        .interpolate(
+            11,
+            from,
+            to,
+            Intent::untagged(MoveKind::Link, Feed::Rapid),
+            None,
+        )
+        .unwrap();
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_mesh(fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
+        .unwrap();
+    let mut collisions = Vec::new();
+    collect_collisions(
+        &scene,
+        &assembly,
+        &motion,
+        7,
+        SweepOptions::default(),
+        &mut collisions,
+    )
+    .unwrap();
+    let [collision] = collisions.as_slice() else {
+        panic!("expected one fixture hit");
+    };
+    let source = motion.origin(collision.line).unwrap();
+    assert_eq!(
+        (source.op_id.as_str(), source.span, source.item),
+        ("finish", 5, 11)
+    );
+    assert_eq!(collision.fixture, "jaw");
+    assert_eq!(collision.component, "cutter");
+    assert!(collision.time_s > motion.moves[0].t0 && collision.time_s < motion.moves[0].t1);
+    assert!(collision.point_mm.abs().max_element() <= 0.5 + 1e-7);
+}
