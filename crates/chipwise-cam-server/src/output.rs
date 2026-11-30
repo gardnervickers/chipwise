@@ -3,7 +3,7 @@
 use camlib::motion::Event;
 use chipwise_cam::{
     Planned, SetupProgram,
-    verification::{ProgramVerification, restricted_tool_numbers},
+    verification::{PostedForceReplay, ProgramVerification, restricted_tool_numbers},
 };
 use chipwise_gcode::contract::Severity;
 use chipwise_post::{PostCoolant, PostOptions, PostedProgram, ToolChangePolicy};
@@ -125,6 +125,13 @@ pub fn post(
         blockers.push(reason.into());
         checks.push(json!({"id":"g28", "status":"fail", "text":reason}));
     }
+    let mut force = PostedForceReplay::new(planned);
+    let mut force_error = force.check_native_constraints().err();
+    if force.is_active() && post_id != "linuxcnc" {
+        force_error =
+            Some("Posted cutting force replay requires a supported LinuxCNC program".into());
+    }
+    let mut force_sections = Vec::new();
     let mut joined: Vec<String> = Vec::new();
     let mut combined: Option<ProgramVerification> = None;
     let mut incomplete = false;
@@ -164,6 +171,11 @@ pub fn post(
                 }));
                 blockers.push(text);
                 incomplete = true;
+                if force.is_active() {
+                    force_error = Some(
+                        "Posted cutting force replay requires the complete setup history".into(),
+                    );
+                }
                 continue;
             }
         };
@@ -182,6 +194,14 @@ pub fn post(
             }
         }
         if single {
+            if force.is_active() {
+                force_sections.push((
+                    setup,
+                    posted.motion_lines,
+                    base,
+                    posted.text.lines().count(),
+                ));
+            }
             if let Some(combined) = &mut combined {
                 combined.append(verification, base);
             } else {
@@ -200,7 +220,7 @@ pub fn post(
                 }
             }
         } else {
-            collect_post_checks(
+            let readback = collect_post_checks(
                 &verification,
                 &posted.text,
                 &name,
@@ -209,6 +229,14 @@ pub fn post(
                 &mut blockers,
             );
             let lines = posted.text.lines().count();
+            if force_error.is_none() {
+                match force.check_setup(setup, &posted.motion_lines, &readback, 0, lines) {
+                    Ok(evidence) => {
+                        collect_force_checks(&mut checks, &name, &setup.setup, evidence)
+                    }
+                    Err(reason) => force_error = Some(reason),
+                }
+            }
             file_infos.push(file_info(
                 &name,
                 file_base,
@@ -239,7 +267,7 @@ pub fn post(
         let name = format!("{stem}.{extension}");
         let program = joined.join("\n") + "\n";
         if let Some(combined) = combined {
-            collect_post_checks(
+            let readback = collect_post_checks(
                 &combined,
                 &program,
                 &name,
@@ -247,6 +275,17 @@ pub fn post(
                 &mut checks,
                 &mut blockers,
             );
+            for (setup, ranges, offset, count) in force_sections {
+                if force_error.is_some() {
+                    break;
+                }
+                match force.check_setup(setup, &ranges, &readback, offset, count) {
+                    Ok(evidence) => {
+                        collect_force_checks(&mut checks, &name, &setup.setup, evidence)
+                    }
+                    Err(reason) => force_error = Some(reason),
+                }
+            }
         }
         file_infos.push(file_info(
             &name,
@@ -260,6 +299,15 @@ pub fn post(
     } else if single && incomplete {
         sections.clear();
         line_maps.clear();
+    }
+    if let Some(reason) = force_error {
+        let reason = format!("Cutting force verification: {reason}");
+        checks.push(json!({"id":"posted-force","status":"fail","text":reason}));
+        blockers.push(reason);
+        files.clear();
+        sections.clear();
+        line_maps.clear();
+        file_infos.clear();
     }
     if files.is_empty() && blockers.is_empty() {
         blockers.push("No checked program contains motions".into());
@@ -586,6 +634,19 @@ fn tool_comments(tools: &BTreeMap<u32, Value>) -> BTreeMap<u32, String> {
         .collect()
 }
 
+pub(crate) fn collect_force_checks(
+    checks: &mut Vec<Value>,
+    name: &str,
+    setup: &str,
+    evidence: BTreeMap<String, chipwise_cam::verification::PostedForceReport>,
+) {
+    for (id, report) in evidence {
+        checks.push(json!({"id":format!("{setup}-{id}-force"),"status":"pass","op":id,"setup":setup,
+            "file":name,"text":format!("Posted force replay: {:.2} N of {:.2} N", report.force.peak_n, report.force.limit_n),
+            "source":"chipwise-gcode + chipwise-engagement","line":report.peak_line,"evidence":report}));
+    }
+}
+
 pub(crate) fn collect_post_checks(
     verification: &ProgramVerification,
     source: &str,
@@ -593,9 +654,9 @@ pub(crate) fn collect_post_checks(
     setup: &str,
     checks: &mut Vec<Value>,
     blockers: &mut Vec<String>,
-) {
+) -> chipwise_gcode::contract::Report {
     let report = verification.verify(source);
-    for (index, finding) in report.findings.into_iter().flatten().enumerate() {
+    for (index, finding) in report.findings.iter().flatten().enumerate() {
         let failed = finding.severity == Severity::Error;
         if failed {
             blockers.push(format!("Setup {setup}: {}", finding.message));
@@ -607,7 +668,7 @@ pub(crate) fn collect_post_checks(
             "setup":setup, "source":"chipwise-gcode",
         }));
     }
-    if let Some(comparison) = report.comparison {
+    if let Some(comparison) = &report.comparison {
         let text = if let Some(divergence) = &comparison.first_divergence {
             blockers.push(format!("Setup {setup}: {}", divergence.message));
             divergence.message.clone()
@@ -621,6 +682,7 @@ pub(crate) fn collect_post_checks(
             "setup":setup, "evidence":comparison,
         }));
     }
+    report
 }
 
 pub fn setup_sheet(

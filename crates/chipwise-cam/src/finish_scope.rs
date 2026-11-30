@@ -8,7 +8,7 @@ use camlib::{
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
-pub(crate) fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
+pub(crate) fn face_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
     let indices = template["indices"]
         .as_array()
         .ok_or("setup is missing its surface indices")?;
@@ -16,10 +16,7 @@ pub(crate) fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value,
         .as_array()
         .ok_or("setup is missing its face ranges")?;
     let mut selected = Vec::new();
-    let mut unique = faces.to_vec();
-    unique.sort_unstable();
-    unique.dedup();
-    for &face in &unique {
+    for &face in faces {
         let range = ranges
             .get(usize::try_from(face).map_err(|_| "face ID is outside this part")?)
             .ok_or_else(|| format!("face {face} is outside this part"))?;
@@ -48,7 +45,11 @@ pub(crate) fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value,
     }
     let mut scope = template.clone();
     scope["indices"] = json!(selected);
-    let mut surface: SurfaceMesh = serde_json::from_value(crate::job::surface(&scope)?)
+    crate::job::surface(&scope)
+}
+
+fn projected_faces(template: &Value, faces: &[u64]) -> Result<(PlanarRegion, f64), String> {
+    let mut surface: SurfaceMesh = serde_json::from_value(face_surface(template, faces)?)
         .map_err(|err| format!("selected surface: {err}"))?;
     // Upward-facing projected triangles identify the 3-axis finishing side.
     // Vertical walls need a contour or a 3D contact pass with neighboring
@@ -76,6 +77,14 @@ pub(crate) fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value,
     let projected = PreparedRoughingTarget::prepare(surface, options.tolerance_mm, &cancel)?
         .shadow(min_z, 0., &mut 0, &cancel)?
         .region;
+    Ok((projected, floor))
+}
+
+pub(crate) fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
+    let mut unique = faces.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    let (projected, floor) = projected_faces(template, &unique)?;
     let mut geometry = template.clone();
     geometry["faces"] = json!(unique);
     geometry["finish_containment"] = json!(projected);

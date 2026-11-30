@@ -22,6 +22,8 @@ pub use readback::verification_source;
 const GEOMETRY_TOLERANCE: f64 = 1e-5;
 const CHORD_TOLERANCE: f64 = 0.0025;
 const RADIUS_TOLERANCE: RadiusTolerance = RadiusTolerance {
+    // Keep the source-geometry closure tolerance used by our stock replay.
+    written_mm: 0.,
     absolute_mm: 0.00127,
     relative: 0.001,
 };
@@ -84,6 +86,7 @@ impl Postprocessor for LinuxCnc {
                 .unwrap_or(&program.header_comments),
         )?;
         let mut previous_operation = None;
+        let mut exact_path = false;
         let mut operation_number = 0;
         let mut events = program.events.iter().peekable();
         while let Some(event) = events.next() {
@@ -94,6 +97,13 @@ impl Postprocessor for LinuxCnc {
                 }
                 _ => None,
             };
+            // G61 retains every programmed point and permits collinear continuation.
+            // Standard operations, tool changes and the trailer keep exact-stop mode.
+            let next_exact_path = operation.is_some_and(|id| program.force_limited.contains(id));
+            if next_exact_path != exact_path {
+                post.block(if next_exact_path { "G61" } else { "G61.1" });
+                exact_path = next_exact_path;
+            }
             if let Some(id) = operation {
                 if previous_operation != Some(id) {
                     operation_number += 1;
@@ -133,6 +143,9 @@ impl Postprocessor for LinuxCnc {
             } else {
                 post.event(event).map_err(operation_error)?;
             }
+        }
+        if exact_path {
+            post.block("G61.1");
         }
         post.finish(program).map_err(PostError::from)
     }
@@ -224,6 +237,7 @@ impl<'a> Post<'a> {
             parentheses_comments: true,
             radius_tolerance_mm: RADIUS_TOLERANCE.absolute_mm,
             radius_relative_tolerance: RADIUS_TOLERANCE.relative,
+            arc_word_mismatch_mm: RADIUS_TOLERANCE.written_mm,
         })?;
 
         let mut post = Self {
@@ -713,6 +727,7 @@ impl<'a> Post<'a> {
             GEOMETRY_TOLERANCE,
             self.machine.tolerance_mm,
             RADIUS_TOLERANCE,
+            self.machine.max_sweep_rad.unwrap_or(std::f64::consts::TAU),
         )?;
         let plane_code = match plane {
             Plane::Xy => "G17",

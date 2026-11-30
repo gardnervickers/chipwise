@@ -1,54 +1,22 @@
 {
   "camlib": {
-    "archive_sha256": "56888877d54f1b1f687770e173808715d3a05f4299c7f6a52052efa983633922",
-    "commit": "d05c0df8d74d6b766e1460da4c70010005e676f8",
-    "git_tree": "bf23d29d070e2ed732363e0cd4ffd6594d3c5f2a",
+    "archive_sha256": "0147ac4bb3809ca912a1f57ce46a96a823f84aa8e605981da07cee4bab314a86",
+    "commit": "333ca4b6a92d64cee08c51b77abf7d05847a8a08",
+    "git_tree": "025e41dabc27439810baea3db921864d0dbe8720",
     "license": "MIT",
     "materialized_path": "vendor/camlib",
     "patches": [
       {
-        "path": "patches/camlib-wasm32.patch",
-        "sha256": "dfc1d4fcaedd7a233e469c4c51421ffa0267eee82a47739c4192477dfdfa9f24"
+        "path": "patches/camlib-material-verification.patch",
+        "sha256": "810599f27aef69389204b9da44e1e68f7cbf939e49459a82a30172fdd085ed04"
       },
       {
-        "path": "patches/camlib-roughing-stock-domain.patch",
-        "sha256": "e1b32e6a91e6ab1f31815de0d09af865702c6d14ce2dfd051c8f659a4565b93c"
+        "path": "patches/camlib-milling-compatibility.patch",
+        "sha256": "935845b2cd862fc3d0586e2cd57ffc894d7d9e43fcd5a30a870fa4f76600549b"
       },
       {
-        "path": "patches/camlib-explicit-tabs.patch",
-        "sha256": "69849b296a1e8faa25d3edaaa1c5146b73d793772fdf900ef041a06e4b78a90a"
-      },
-      {
-        "path": "patches/camlib-roughing-mesh-offset.patch",
-        "sha256": "2b91eb80521537cb53f218559499380fba9c8148f43c316c19c271b0348b396a"
-      },
-      {
-        "path": "patches/camlib-recessed-operations.patch",
-        "sha256": "238c75020cb328401a660b797967601cef496031f8026d6b1fc55b712c835052"
-      },
-      {
-        "path": "patches/camlib-material-ceiling.patch",
-        "sha256": "b1397788c8fab2125baf0b51fda3d38be67a1f329f1186e87017e7ed6f4b75d9"
-      },
-      {
-        "path": "patches/camlib-pocket-offset.patch",
-        "sha256": "d3f4ad1446e4e550cf6d94483e617b229efcbe9bda56dfb858edc74ceccdf32c"
-      },
-      {
-        "path": "patches/camlib-scallop-direction.patch",
-        "sha256": "3c52098d9f388fdc4f83fc7367440970af45d2c12894ed2bd8f22e89dd5b2970"
-      },
-      {
-        "path": "patches/camlib-contour-breakthrough.patch",
-        "sha256": "011c7b000473423ad4d70f8a00fd56b76205d0e68e25d004f473aa3050ad98a5"
-      },
-      {
-        "path": "patches/camlib-entry-preflight.patch",
-        "sha256": "21cfa361ccd482ea081439295b15e3bcc6a1b5b878634d7a665df2ad3165814b"
-      },
-      {
-        "path": "patches/camlib-residual-observer.patch",
-        "sha256": "53062035cc935080d427e67cd57bd474eeedc7c27d26739a61bb1edd5ddd9eda"
+        "path": "patches/camlib-stock-aware-roughing.patch",
+        "sha256": "3548eeee9e1a91b77a60bd5a3f85a1d5c56059a920752cf3475669fd99b36134"
       }
     ],
     "repository": "https://github.com/stevecad/camlib"

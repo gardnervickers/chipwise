@@ -6,18 +6,19 @@ export class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
-async function call(path, { method = 'GET', body, as = 'json' } = {}) {
+async function call(path, { method = 'GET', body, as = 'json', expectedRev = method === 'GET' ? null : rev, signal } = {}) {
   const headers = {};
   const form = body instanceof FormData;
   if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
-  if (method !== 'GET' && rev != null && path.includes('/api/jobs/')) headers['If-Match'] = `"${rev}"`;
+  if (expectedRev != null && path.includes('/api/jobs/')) headers['If-Match'] = `"${expectedRev}"`;
   let response;
   try {
     response = await fetch(path, {
-      method, headers, cache: 'no-store',
+      method, headers, signal, cache: 'no-store',
       body: body === undefined || form ? body : JSON.stringify(body),
     });
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     throw new ApiError('The Chipwise server is not reachable.', 0);
   }
   if (!response.ok) {
@@ -34,12 +35,24 @@ async function call(path, { method = 'GET', body, as = 'json' } = {}) {
 }
 
 export function decodePaths({ ops }) {
-  return ops.map(({ id, segments, kinds }) => {
+  return ops.map(({ id, segments, kinds, feedMmMin }) => {
     const raw = atob(segments);
     const bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    return { id, segs: new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 24) * 6), kinds };
+    const segs = new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 24) * 6);
+    const feeds = Array.isArray(feedMmMin) && feedMmMin.length === segs.length / 6 ? feedMmMin : null;
+    return { id, segs, kinds, feedMmMin: feeds };
   });
+}
+
+/** EventSource replays retained planning history when reconnecting. A verified revision
+ * already has its plan and geometry installed. A verification completion can still
+ * carry updated results for that same revision. */
+export function completedPlanProgress(event, job, verification) {
+  if (!verification?.current || event.rev !== job?.rev || event.rev !== verification.rev) return false;
+  if (event.type === 'rev') return event.state === 'planning' || event.state === 'ready';
+  if (event.type === 'verify') return event.pct < 100;
+  return event.type === 'phase';
 }
 
 export const api = {
@@ -57,7 +70,15 @@ export const api = {
   features: (id) => call(jobPath(id, '/features')),
   paths: async (id) => decodePaths(await call(jobPath(id, '/toolpaths'))),
   settings: (id, body) => call(jobPath(id, '/settings'), { method: 'PATCH', body }),
-  editOp: (id, op, body) => call(jobPath(id, `/ops/${encodeURIComponent(op)}`), { method: 'PATCH', body }),
+  editOp: (id, op, body, expectedRev) => call(jobPath(id, `/ops/${encodeURIComponent(op)}`), { method: 'PATCH', body, expectedRev }),
+  async previewOp(id, op, body, expectedRev, signal) {
+    const r = await call(jobPath(id, `/ops/${encodeURIComponent(op)}/preview`), { method: 'POST', body, expectedRev, signal });
+    return {...r, paths:decodePaths(r.toolpaths)};
+  },
+  roughingOptions: (id, op, expectedRev, signal, maxCuttingForceN = null) => call(jobPath(id, `/ops/${encodeURIComponent(op)}/roughing-options`),
+    { method: 'POST', body: maxCuttingForceN === null ? {} : { maxCuttingForceN }, expectedRev, signal }),
+  roughingProgress: (id, op, expectedRev, signal, maxCuttingForceN) => call(jobPath(id,
+    `/ops/${encodeURIComponent(op)}/roughing-options/progress?maxCuttingForceN=${encodeURIComponent(maxCuttingForceN)}`), { expectedRev, signal }),
   deleteOp: (id, op) => call(jobPath(id, `/ops/${encodeURIComponent(op)}`), { method: 'DELETE' }),
   duplicateOp: (id, op) => call(jobPath(id, `/ops/${encodeURIComponent(op)}/duplicate`), { method: 'POST', body: {} }),
   reorder: (id, body) => call(jobPath(id, '/ops/reorder'), { method: 'POST', body }),

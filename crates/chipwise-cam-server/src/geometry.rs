@@ -1,42 +1,14 @@
 //! Display geometry derived from the same STEP mesh and work frames as the planner.
 
 use base64::Engine;
-use camlib::motion::{Curve, MoveKind, Vec3};
+use camlib::motion::{MoveKind, Vec3};
+use chipwise_cam::engagement_path::{Frame, display_chords, display_parts, display_setup};
 use chipwise_cam::{Bounds, Part, Planned};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::presentation::rounded;
-
-#[derive(Clone, Copy)]
-struct Frame {
-    origin: Vec3,
-    rows: [Vec3; 3],
-}
-
-impl Frame {
-    fn from_setup(setup: &Value) -> Result<Self, String> {
-        Ok(Self {
-            origin: read(&setup["origin_model"], "setup origin")?,
-            rows: read(&setup["rotation"], "setup rotation")?,
-        })
-    }
-
-    fn direction(self, direction: Vec3) -> Vec3 {
-        self.rows.map(|row| dot(row, direction))
-    }
-
-    fn work(self, point: Vec3) -> Vec3 {
-        self.direction(std::array::from_fn(|i| point[i] - self.origin[i]))
-    }
-
-    fn model(self, point: Vec3) -> Vec3 {
-        std::array::from_fn(|i| {
-            self.origin[i] + (0..3).map(|j| self.rows[j][i] * point[j]).sum::<f64>()
-        })
-    }
-}
 
 fn read<T: DeserializeOwned>(value: &Value, label: &str) -> Result<T, String> {
     T::deserialize(value).map_err(|error| format!("{label}: {error}"))
@@ -72,12 +44,6 @@ pub(crate) fn feature_count(part: &Part) -> usize {
         .filter_map(|(feature, _)| feature["id"].as_str())
         .collect::<BTreeSet<_>>()
         .len()
-}
-
-fn display_setup(planned: &Planned) -> Result<&Value, String> {
-    values(&planned.plan["setups"])
-        .first()
-        .ok_or_else(|| "plan has no display setup".into())
 }
 
 pub(crate) fn display_bounds(part: &Part, planned: &Planned) -> Result<Bounds, String> {
@@ -362,6 +328,31 @@ pub(crate) fn toolpaths(
                 .collect::<Result<BTreeSet<_>, _>>()
         })
         .transpose()?;
+    encode_toolpaths(planned, snapshot, lines, |op| {
+        selected.as_ref().is_none_or(|numbers| {
+            op["n"].as_u64().is_some_and(|n| numbers.contains(&n))
+        })
+    })
+}
+
+pub(crate) fn preview_toolpaths(
+    planned: &Planned,
+    snapshot: &Value,
+    through: u64,
+) -> Result<Value, String> {
+    encode_toolpaths(planned, snapshot, None, |op| {
+        op["enabled"] == true
+            && op["status"] == "generated"
+            && op["n"].as_u64().is_some_and(|n| n <= through)
+    })
+}
+
+fn encode_toolpaths(
+    planned: &Planned,
+    snapshot: &Value,
+    lines: Option<&BTreeMap<String, Vec<Option<u64>>>>,
+    include: impl Fn(&Value) -> bool,
+) -> Result<Value, String> {
     let display = Frame::from_setup(display_setup(planned)?)?;
     let mut result = Vec::new();
     for setup in values(&snapshot["setups"]) {
@@ -380,14 +371,12 @@ pub(crate) fn toolpaths(
         let point = |position| display.work(work.model(position));
         for op in values(&setup["ops"]) {
             let id = op["id"].as_str().ok_or("operation has no ID")?;
-            if selected
-                .as_ref()
-                .is_some_and(|numbers| op["n"].as_u64().is_none_or(|n| !numbers.contains(&n)))
-            {
+            if !include(op) {
                 continue;
             }
             let mut encoded = Vec::new();
             let mut kinds = Vec::new();
+            let mut feeds = Vec::new();
             let mut line_map = Vec::new();
             if let Some(range) = program.operations.iter().find(|range| range.id == id) {
                 let motions = program
@@ -403,63 +392,61 @@ pub(crate) fn toolpaths(
                         MoveKind::Plunge => "plunge",
                         _ => "cut",
                     };
-                    let parts = display_parts(&motion.curve);
-                    let mut start = point(motion.curve.start());
-                    let prepared = if parts > 1 {
-                        Some(motion.curve.prepare(0.09)?)
-                    } else {
-                        None
-                    };
-                    for part in 1..=parts {
-                        let next = match &prepared {
-                            Some(curve) => curve.position(part as f64 / parts as f64)?,
-                            None => motion.curve.end(),
-                        };
-                        let end = point(next);
-                        for coordinate in start.into_iter().chain(end) {
+                    display_chords(&motion.curve, |start, end| {
+                        for coordinate in point(start).into_iter().chain(point(end)) {
                             encoded.extend_from_slice(&(coordinate as f32).to_le_bytes());
                         }
                         kinds.push(kind);
+                        feeds.push(motion.feed_mm_min);
                         line_map.push(line);
-                        start = end;
-                    }
+                    })?;
                 }
             }
             result.push(json!({
                 "id":id, "segments":base64::engine::general_purpose::STANDARD.encode(encoded),
-                "kinds":kinds, "lineMap":line_map,
+                "kinds":kinds, "feedMmMin":feeds, "lineMap":line_map,
             }));
         }
     }
     Ok(json!({"ops": result}))
 }
 
-fn display_parts(curve: &Curve) -> usize {
-    match curve {
-        Curve::Line { .. } => 1,
-        Curve::Arc {
-            start,
-            center,
-            plane,
-            sweep_rad,
-            ..
-        }
-        | Curve::Helix {
-            start,
-            center,
-            plane,
-            sweep_rad,
-            ..
-        } => {
-            let [u, v, _] = plane.axes();
-            let radius = (start[u] - center[u]).hypot(start[v] - center[v]);
-            let span = 2. * (1. - (0.05 / radius).min(1.)).acos();
-            // Bound both visible chord error and the work for exceptionally large arcs.
-            (sweep_rad.abs() / span.min(std::f64::consts::FRAC_PI_8))
-                .ceil()
-                .clamp(1., 4096.) as usize
-        }
+/// Project the candidate's real cutting chords into the current job viewport.
+/// Each retained pair is one actual segment. Dropping pairs for large previews
+/// must never draw a diagonal across skipped cuts, lifts, or positioning moves.
+pub(crate) fn roughing_preview(planned: &Planned, op_id: &str) -> Result<Value, String> {
+    const MAX_SEGMENTS: usize = 8192;
+    let (program, op) = planned.programs.iter().find_map(|p| {
+        p.operations.iter().find(|op| op.id == op_id).map(|op| (p, op))
+    }).ok_or("operation has no generated toolpath")?;
+    let setup = values(&planned.plan["setups"]).iter()
+        .find(|s| s["id"] == program.setup).ok_or("operation setup is missing")?;
+    let work = Frame::from_setup(setup)?;
+    let display = Frame::from_setup(display_setup(planned)?)?;
+    let motions = program.motions.get(op.start as usize..op.end as usize)
+        .ok_or("operation motion range outside program")?;
+    let cuts = motions.iter().filter(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Shift));
+    let total: usize = cuts.clone().map(|m| display_parts(&m.curve)).sum();
+    let stride = total.div_ceil(MAX_SEGMENTS).max(1);
+    let mut index = 0usize;
+    let mut segments: Vec<[f64;6]> = Vec::with_capacity(total.div_ceil(stride));
+    let scheduled = planned.job.operations.iter().find(|o| o.id == op_id)
+        .and_then(|o| o.calculated.as_ref()).is_some_and(|v| v["forceLimit"]["status"] == "verified");
+    let mut feeds = scheduled.then(Vec::new);
+    for m in cuts {
+        display_chords(&m.curve, |a,b| {
+            if index.is_multiple_of(stride) {
+                let [x,y,z] = display.work(work.model(a));
+                let [u,v,w] = display.work(work.model(b));
+                segments.push([x,y,z,u,v,w].map(|c| rounded(c, 1000.0)));
+                if let Some(feeds) = &mut feeds { feeds.push(m.feed_mm_min); }
+            }
+            index += 1;
+        })?;
     }
+    let mut preview = json!({"segments":segments,"partial":stride>1});
+    if let Some(feeds) = feeds { preview["feedMmMin"] = json!(feeds); }
+    Ok(preview)
 }
 
 /// Resolve an engine motion ID to the zero-based index in the full display stream.

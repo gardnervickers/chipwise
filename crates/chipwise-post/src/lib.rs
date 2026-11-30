@@ -143,6 +143,10 @@ pub struct Program {
     pub header_comments: Vec<String>,
     pub events: Vec<Event>,
     pub operations: Vec<OperationRange>,
+    /// Native force-scheduled operations use LinuxCNC exact path control.
+    /// Only the planner installs this runtime policy after evaluating the operation.
+    #[serde(skip)]
+    pub force_limited: std::collections::HashSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_comments: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

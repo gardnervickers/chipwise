@@ -1,0 +1,16 @@
+[package]
+name = "chipwise-engagement"
+version = "0.1.0"
+edition = "2024"
+description = "Geometric cutter engagement from stock and ordered tool motion"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+chipwise-feeds = { path = "../chipwise-feeds" }
+
+[[example]]
+name = "side_pass_feeds"
+test = true

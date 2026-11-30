@@ -35,7 +35,7 @@ export class View {
     this.pivot.add(this.root);
     this.scene.add(this.pivot);
     this.layer = {};
-    for (const name of ['part', 'highlight', 'stock', 'fixtures', 'paths', 'sim', 'tool', 'pins']) {
+    for (const name of ['part', 'highlight', 'stock', 'fixtures', 'paths', 'roughing', 'sim', 'tool', 'pins']) {
       this.layer[name] = new THREE.Group();
       this.root.add(this.layer[name]);
     }
@@ -69,6 +69,8 @@ export class View {
     this.partMaterial?.color.set(theme.part);
     this.edgeMaterial?.color.set(theme.edge);
     this.stockLine?.color.set(theme.stockLine);
+    if (this.previewCut && !this.previewCut.material.vertexColors) this.previewCut.material.color.set(theme.accent);
+    this.previewPeak?.material.color.set(theme.warn);
     this.restyle();
     this.dirty = true;
   }
@@ -139,6 +141,7 @@ export class View {
       n.target.z + n.dist * Math.sin(n.el),
     );
     this.camera.aspect = width / height;
+    this.camera.zoom = this.previewCut ? Math.min(1, this.camera.aspect) : 1;
     this.camera.near = Math.max(1, n.dist - this.radius * 4);
     this.camera.far = n.dist + this.radius * 6;
     this.camera.lookAt(n.target);
@@ -239,6 +242,7 @@ export class View {
 
   /** One pair of line objects per operation: cutting moves in program order, and rapids. */
   setPaths(timeline) {
+    this.setRoughingPreview(null);
     dispose(this.layer.paths);
     this.timeline = timeline;
     this.pathObjects = timeline.ops.map((op) => {
@@ -263,11 +267,63 @@ export class View {
     this.restyle();
   }
 
+  /** Show a candidate in the same work frame as the installed paths. */
+  setRoughingPreview(preview, peakPoint) {
+    if (this.preview === preview && this.previewPoint === peakPoint) return;
+    this.preview = preview;
+    this.previewPoint = peakPoint;
+    this.previewCut = this.previewPeak = null;
+    const layer = this.layer.roughing;
+    dispose(layer);
+    if (preview?.segments?.length) {
+      const geometry = new THREE.BufferGeometry().setAttribute('position',
+        new THREE.Float32BufferAttribute(preview.segments.flat(), 3));
+      const feeds = preview.feedMmMin;
+      const heat = feeds?.length === preview.segments.length && feeds.every(f => Number.isFinite(f) && f > 0);
+      if (heat) {
+        const min = Math.min(...feeds), max = Math.max(...feeds);
+        const slow = new THREE.Color('#d28217'), fast = new THREE.Color('#235fd8'), c = new THREE.Color();
+        const colors = new Float32Array(feeds.length * 6);
+        feeds.forEach((f, i) => {
+          c.lerpColors(slow, fast, max > min ? (f - min) / (max - min) : 1);
+          c.toArray(colors, i * 6);
+          c.toArray(colors, i * 6 + 3);
+        });
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      }
+      this.previewCut = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+        color: heat ? 0xffffff : this.theme.accent, vertexColors: heat, transparent: true, opacity: heat ? 0.92 : 0.76, depthTest: false, depthWrite: false,
+      }));
+      this.previewCut.renderOrder = 3;
+      layer.add(this.previewCut);
+      if (peakPoint?.length === 3 && peakPoint.every(Number.isFinite)) {
+        this.previewPeak = new THREE.Mesh(new THREE.SphereGeometry(this.radius * 0.014, 18, 12),
+          new THREE.MeshBasicMaterial({ color: this.theme.warn, depthTest: false }));
+        this.previewPeak.position.set(...peakPoint);
+        this.previewPeak.renderOrder = 6;
+        layer.add(this.previewPeak);
+      }
+    }
+    this.restyle();
+    this.dirty = true;
+  }
+
+  /** Move the force witness without rebuilding geometry while scrubbing a trace. */
+  setRoughingWitness(point = this.previewPoint) {
+    if (!this.previewPeak) return;
+    this.previewPeak.visible = point?.length === 3 && point.every(Number.isFinite);
+    if (this.previewPeak.visible) this.previewPeak.position.set(...point);
+    this.dirty = true;
+  }
+
   /** mode 'plan': every path faint, the selected one in accent. mode 'sim': only the trail of the running op. */
   restyle(state = this.pathState) {
     this.pathState = state;
     if (!state) return;
-    const { mode, selected, show } = state;
+    const { mode, selected } = state;
+    const previewing = mode === 'plan' && Boolean(this.previewCut);
+    this.layer.roughing.visible = previewing;
+    this.layer.paths.visible = !previewing;
     for (const item of this.pathObjects) {
       const active = item.id === selected;
       item.cuts.material.color.set(active || mode === 'sim' ? this.theme.accent : this.theme.path);

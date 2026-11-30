@@ -47,6 +47,7 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 | `PUT /fixtures` | Entire `{vise?,items:[...]}` payload. | `job` |
 | `POST /ops` | `{kind,setup,after?,targets?,params?}` | `op,job` |
 | `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?}`. Reset accepts an array of fields or `"all"`. | `op,job` |
+| `POST /ops/{opId}/preview` | Same edit body as PATCH and the current revision in `If-Match`. | `rev,opId,op,job,baselineSeconds,proposedSeconds,toolpaths,tools` |
 | `DELETE /ops/{opId}` | | `job` |
 | `POST /ops/{opId}/duplicate` | Optional empty object | `op,job` |
 | `POST /ops/reorder` | `{setup,order:[opIds]}` | `job` |
@@ -58,7 +59,9 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 
 Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces`, `allHoleEdges`, or `allOuterTopEdges`. A filter array selects the union, so one chamfer operation can target both top-outer and hole edges. Pass raw values or `{value,source}` in `params`. For example, `{"params":{"feed":2400},"reset":["plunge"]}` replaces the feed and resets plunge on that operation. The server retains failed edits so clients can display the original value and its validation result.
 
-Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `holdingTabs`, `tabCount`, `tabWidth`, `tabHeight`, `tabPlacement`, and `tabPositions` as setup-XY pairs. Pocket and 3D roughing operations accept `strategy` and `radialEngagementPct`. The operation-kind library lists the applicable parameters per kind.
+The operation preview plans the proposed edit against a copy of the current draft. Its toolpath rows include the generated operations through the selected operation, so clients can reconstruct incoming stock before playing the edited cut. A blocked operation carries its diagnostic in the snapshot. A stale revision returns HTTP 409. Use PATCH to apply the same edit at the preview revision.
+
+Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `holdingTabs`, `tabCount`, `tabWidth`, `tabHeight`, `tabPlacement`, and `tabPositions` as setup-XY pairs. Pocket and 3D roughing operations accept `strategy` and `radialEngagementPct`. The operation-kind library lists the applicable parameters per kind. For mesh roughing the operation snapshot reports `requestedStrategy`, `effectiveStrategy` and, when applicable, `pathStrategy`. These also describe the proposed geometry in an operation preview. Adaptive operations can return `adaptiveCoverage.layers` with the layer depth, the ordinary and confined engagement bounds, and residual areas. Each area applies at the indicated depth.
 
 Multi-region operations include a `regions` array. Each entry reports the region's `id`, `name`, `status`, `reason`, `toolId`, `toolDescription`, `toolNumber`, `rpm`, `feed`, `plunge`, and tagged `params` when available. Recognized features without a verified dedicated cut appear by name in the readiness notes.
 
@@ -76,6 +79,26 @@ Fixture definitions resolve in each active setup's work frame. The fixture mesh 
 - `vise` carries `{gripDepth,jawWidth,axis,jawThickness?}`, where axis is `X` or `Y` and jaw thickness defaults to 15 mm. The modeled jaws limit side-cutting depth. Tall fixtures raise the applicable clearance and retract heights.
 
 The workbench JSON carries the native `engine` job, workbench settings, fixture definitions and operation edits. Keep the original STEP to reopen the file. `--workspace DIR` additionally persists the authoring revision and draft in `<uuid>.job.json` and the STEP in `<sha256>.step`. An existing job ID can be opened after a restart. Plans and checks are regenerated. History and posted file URLs are scoped to the running server.
+
+## Guided roughing
+
+For a generated operation whose operation-kind record has `roughingComparison:true`, send `POST /api/jobs/{id}/ops/{op}/roughing-options` with an empty JSON object and the observed revision in `If-Match`. The comparison plans candidate strategies on copies of the current job. It returns `rev`, `opId`, `options`, and two recommended option IDs. `winner` is the fastest qualifying path at or below the current path's sampled peak chip section when the reference is free of sustained slotting. A reference with sustained slotting permits a faster qualifying replacement with a higher peak chip section. `lightest` is the fastest qualifying path within 1% of the lowest sampled peak. An unavailable recommendation is null. Concurrent job edits invalidate the comparison. A valid comparison waits for shared native planner capacity. A superseded revision returns HTTP 409 and sustained planner saturation can return HTTP 425.
+
+While a capped comparison runs, `GET /api/jobs/{id}/ops/{op}/roughing-options/progress?maxCuttingForceN=250` with the same revision returns the current stage, candidate label and 1-based position in the current pass. An idle search returns JSON `null`.
+
+Each option includes its eligibility and reason, nominal move time, the sampled peak and its position, a time-binned load trace, remaining-stock checks, cutting-chord preview and a reproducible parameter patch where applicable. Positions are in the first setup's display work frame. The preview may omit segments on very long paths. The load score uses the programmed feed and RPM with a flat end mill, assumes straight equally spaced flutes, and weights end cutting by radius. The optional force number uses the operation's material-specific cutting energy to estimate revolution-average tangential force at each sampled pose.
+
+The `slotting` result reports the cutter diameter, the axial depth threshold, total sampled near-full-width travel, the longest contiguous run and its first sampled position. A sustained run spans at least one cutter diameter. A candidate with a sustained run is ineligible.
+
+Applying a candidate uses the ordinary operation PATCH with the option's exact patch and the comparison revision. This creates a normal undoable job edit. Existing stock review remains part of the normal export workflow.
+
+### Force-limited roughing
+
+For operation kinds with `roughingForceLimit:true`, send `{"maxCuttingForceN":250}` to the comparison endpoint. The `winner` is the fastest eligible candidate after feed scheduling. A null winner means none of the candidates passed. Each verified option has `forceLimit` with the requested limit, peak, XYZ witness, original and scheduled duration, feed range, and time-binned force and feed traces. Its `transitions` report gives the acceleration and its source, the number of steady cutting runs, programmed feed changes at clear and loaded motions, and controller-limited transitions. Its nested `posted` report describes replay of the emitted LinuxCNC file and includes the peak's physical line. Candidates whose full-speed duration exceeds the verified winner can be skipped. They have `comparisonState:"slower"`.
+
+If a saved force limit was refused, a new force comparison can use the operation’s uncapped geometry as its reference. The response marks this row with `comparisonState:"nominal-reference"`. Only an independently verified candidate can be applied.
+
+Apply the winning patch with the observed revision. The operation keeps `maxCuttingForceN` on regenerate and save/reopen. Use `{"maxCuttingForceN":null}` to clear it. The regular toolpath result includes `feedMmMin` per displayed segment, with null for uncommanded rapid travel. Scheduled previews include their programmed feed for the colored overlay. A failed force limit withholds NC contents even if a blocked job would otherwise be eligible for a diagnostic post preview.
 
 ## Verify, post, and report
 
@@ -138,9 +161,11 @@ The API saves the complete authoring payload. Active unsupported machining const
 | `prefs.pocketRoughing`, `maxEngagementPct` | Native `adaptive`, `offset`, and `zigzag` strategies for pocket and 3D roughing. Max engagement caps radial engagement. |
 | `prefs.finishAllowance`, `cutDirection`, `autoChamfer` | Allowance accepts a shared value or `{walls,floors}` in mm and defaults to 0.3 mm walls and 0.2 mm floors. Roughing leaves the allowance for subsequent finishing. Climb is the default finishing direction. Auto chamfer adds a deburr pass on reachable sharp edges. Modeled chamfers are detected independently. |
 | Basic op edits, tool, feed, RPM, plunge, stepdown, stepover, peck, allowances | Bound to native operations where supported; invalid or incompatible values remain visible with blockers. |
-| Finish Ra, pattern, pass angle, linking, 3D strategy and depth limit | Facing and flat finishes accept `parallel`, `zigzag`, and `offset` patterns with pass angle and one-way or zigzag linking. Selected flat faces bound the cutter footprint. 3D finishing supports `parallel`, `waterline`, and `scallop`, selected faces, and a setup-Z depth limit. Whole-slope parallel accepts ball, bullnose, and flat end mills. Mixed sculpted surfaces default to parallel through 45° and waterline from 45° to 90°. |
+| Finish Ra, pattern, pass angle, linking, 3D strategy and depth limit | Facing and flat finishes accept `parallel`, `zigzag`, and `offset` patterns with pass angle and one-way or zigzag linking. For a narrow flat ledge, Automatic can choose offset contours when the same finish region takes fewer entries and less feed time. Explicit pattern, angle, linking and cut direction take precedence. Selected flat faces bound the cutter footprint. 3D finishing supports `parallel`, `waterline`, and `scallop`, selected faces, and a setup-Z depth limit. Whole-slope parallel accepts ball, bullnose, and flat end mills. Mixed sculpted surfaces default to parallel through 45° and waterline from 45° to 90°. |
 | Rectangular containment | Saved with a readiness blocker. Use selected faces to bound a finish to the corresponding geometry. |
 | Outside profile, holding tabs and chamfer/deburr | Outside profiles target 0.2 mm of breakthrough below stock or report the remaining stock and a second setup. Tab height is measured above the stock bottom. Tabs can be placed evenly or at specified positions. Chamfer width and angle can be applied to selected edges or top-outer and hole-edge filters. |
 | Hole cycles | Spot, drill, tap, counterbore, and helical bore as appropriate. The planner tries a compatible drill first and falls back to helical bore. Select a compatible smaller end mill to force helical bore. Drills with tip travel over 3×D default to full-retract pecks. Set a positive `peck` value to peck a shallower hole. The job reports modeled bore depth, tip travel, and full-diameter depth. Flat blind floors limit tip travel, and verified drill-point cones permit travel up to the modeled apex. |
 | `simulation.tolerance` | Saved. The checked stock comparison currently uses its native tolerance. |
 | `post.options.g28` | Blocked until the controller home position is modeled for the job. |
+
+Parallel and Scallop check where the cutter actually contacts the selected faces. The complete part mesh protects neighboring surfaces throughout the move. Chipwise checks entry against remaining stock and the cutter’s ramp angle. When a short finishing pass has too little room to enter at that angle, the operation reports the location, remaining stock and required ramp length. A refused operation blocks export.

@@ -6,6 +6,140 @@ use serde_json::json;
 const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
 
 #[test]
+fn selected_face_ramps_through_remaining_stock_within_tool_limits() {
+    let part = analyse_step(CUBE).unwrap();
+    let baseline = plan(&part, Job::default()).unwrap();
+    let setup = &baseline.plan["setups"][0];
+    let deck = setup["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["kind"] == "flat_finish")
+        .unwrap();
+    let face = deck["faces"][0].as_u64().unwrap();
+    let face_z = deck["floor_z"].as_f64().unwrap();
+    let mut job = baseline.job;
+    for op in &mut job.operations {
+        op.enabled = false;
+    }
+    let tools = chipwise_cam::effective_tool_library(&job).unwrap();
+    let mut mill = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "em6")
+        .unwrap()
+        .clone();
+    mill["max_ramp_angle_deg"] = json!(1.5);
+    mill["min_ramp_length_mm"] = json!(1.0);
+    job.tool_library.tools.push(mill);
+    let id = job
+        .add_operation(
+            "parallel",
+            "top",
+            OperationTargets {
+                faces: vec![face],
+                ..Default::default()
+            },
+            None,
+            json!({"tool":"em6","floor_z_mm":face_z-0.07,"plunge_mm_min":80.})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+    let planned = plan(&part, job.clone()).unwrap();
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|o| o["id"] == id)
+        .unwrap();
+    assert_eq!(outcome["status"], "generated", "{outcome}");
+
+    // The raw blank stands 1 mm above the selected deck. Its entry travels sideways
+    // as it descends, inside the selected face and at the declared entry feed.
+    let mut ramps = 0;
+    for motion in planned
+        .programs
+        .iter()
+        .flat_map(|p| &p.motions)
+        .filter(|m| m.operation == id && m.kind == MoveKind::Plunge)
+    {
+        let (a, b) = (motion.curve.start(), motion.curve.end());
+        let xy = (a[0] - b[0]).hypot(a[1] - b[1]);
+        let drop = a[2] - b[2];
+        if xy > 1e-9 && drop > 1e-9 {
+            assert!(drop.atan2(xy).to_degrees() <= 1.5 + 1e-6);
+            assert_eq!(motion.feed_mm_min, Some(80.));
+            for p in [a, b] {
+                for axis in 0..2 {
+                    let lo = setup["part_bounds"]["min"][axis].as_f64().unwrap();
+                    let hi = setup["part_bounds"]["max"][axis].as_f64().unwrap();
+                    assert!(
+                        (lo + 3. - 1e-4..=hi - 3. + 1e-4).contains(&p[axis]),
+                        "{p:?}"
+                    );
+                }
+                assert!(p[2] >= face_z - 1e-4);
+            }
+            ramps += 1;
+        }
+    }
+    assert!(
+        ramps > 0,
+        "no descending ramp was emitted through the uncut blank"
+    );
+
+    for (field, value, reason) in [
+        ("max_ramp_angle_deg", json!(0.), "declares no entry"),
+        ("center_cutting", json!(false), "center-cutting"),
+        (
+            "min_ramp_length_mm",
+            json!(50.),
+            "shorter than min_length_mm",
+        ),
+        (
+            "min_ramp_length_mm",
+            json!(null),
+            "min_length_mm is not set",
+        ),
+    ] {
+        let mut restricted = job.clone();
+        restricted.tool_library.tools[0][field] = value;
+        let refused = plan(&part, restricted).unwrap();
+        let op = refused
+            .operation_outcomes
+            .iter()
+            .find(|o| o["id"] == id)
+            .unwrap();
+        assert_eq!(op["status"], "refused", "{op}");
+        assert!(op["reason"].as_str().unwrap().contains(reason), "{op}");
+        assert!(
+            !refused
+                .programs
+                .iter()
+                .flat_map(|p| &p.motions)
+                .any(|m| m.operation == id)
+        );
+    }
+    // With the facing pass installed the same row has an air entry, even
+    // when the cutter is prohibited from ramping through remaining stock.
+    job.tool_library.tools[0]["max_ramp_angle_deg"] = json!(0.);
+    job.operations
+        .iter_mut()
+        .find(|op| op.kind == "facing")
+        .unwrap()
+        .enabled = true;
+    let faced = plan(&part, job).unwrap();
+    let outcome = faced
+        .operation_outcomes
+        .iter()
+        .find(|o| o["id"] == id)
+        .unwrap();
+    assert_eq!(outcome["status"], "generated", "{outcome}");
+}
+
+#[test]
 fn authored_parallel_finish_accepts_a_flat_mill_with_face_and_depth_limits() {
     let part = analyse_step(CUBE).unwrap();
     let baseline = plan(&part, Job::default()).unwrap();

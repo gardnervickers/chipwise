@@ -15,7 +15,7 @@ The active project includes feeds and speeds, the Fusion add-ins and native STEP
 
 ## Local STEP CAM
 
-Build with the project Nix shell, which supplies Rust 1.98.1 and Python. On a system without Nix, use Python 3.12+, Rust 1.98.1 or newer, Git, and a system linker. The dependency bootstrap verifies pinned archives or Git trees and applies the native CAM patches. The workbench and its three.js dependency are embedded in the binary.
+Build with the project Nix shell, which supplies Rust 1.98.1 and Python. On a system without Nix, use Python 3.12+, Rust 1.98.1 or newer, Git, and a system linker. The dependency bootstrap verifies pinned archives or Git trees and applies the native CAM patches. The workbench and its three.js dependency are embedded in the binary. If the bootstrap reports an older pin or local edits in `cam/vendor/camlib`, move that directory aside and run it again. It verifies the new source before the build.
 
 ```sh
 python3 cam/scripts/fetch_camlib.py
@@ -29,6 +29,12 @@ Open `http://127.0.0.1:8737`, or add `--open` on a desktop. Upload a STEP and re
 target/release/chipwise-cam plan cam/samples/bracket.step --out bracket-plan.json
 target/release/chipwise-cam post cam/samples/bracket.step --out bracket.ngc
 ```
+
+### Guided roughing
+
+Open [the guided workbench](http://127.0.0.1:8737/guided/) in the running native server. Select a generated roughing operation, enter its maximum modeled cutting force in newtons, and choose **Find schedule**. Chipwise compares native path strategies, schedules feeds, and checks the result against the remaining stock twice, including a replay of the LinuxCNC program. Inspect the force trace and the feed-colored path before applying. The limit is saved with the operation and checked again after job edits.
+
+[Force model, sampling and verification](docs/force-limited-roughing.md)
 
 The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Pass `--job FILE` to use a saved job JSON file. Posting multiple setups requires an existing output directory. See the [API and job model](cam/API.md) and the [postprocessor extension guide](crates/chipwise-post/README.md).
 

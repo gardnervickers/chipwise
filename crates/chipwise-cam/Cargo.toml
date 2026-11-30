@@ -12,6 +12,7 @@ profile-planning = ["camlib/profile-planning"]
 [dependencies]
 camlib = { path = "../../cam/vendor/camlib" }
 chipwise-gcode = { path = "../chipwise-gcode" }
+chipwise-engagement = { path = "../chipwise-engagement" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-tools = { path = "../chipwise-tools" }

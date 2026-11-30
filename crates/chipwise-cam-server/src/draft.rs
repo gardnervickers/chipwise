@@ -176,6 +176,7 @@ impl Draft {
         job.operations.retain(|op| {
             !op.enabled
                 || is_authored(op)
+                || op.max_cutting_force_n.is_some()
                 || !op.overrides.is_empty()
                 || self
                     .ops
@@ -483,11 +484,15 @@ impl Draft {
         if let Some(reset) = body.get("reset") {
             if reset == "all" {
                 edit.params.clear();
+                op.max_cutting_force_n = None;
                 edit.tool_id = None;
                 op.overrides.clear();
             } else {
                 for key in reset.as_array().ok_or("reset must be an array or all")? {
                     let key = client_param(string(key, "reset parameter")?);
+                    if key == "maxCuttingForceN" {
+                        op.max_cutting_force_n = None;
+                    }
                     edit.params.retain(|stored, _| client_param(stored) != key);
                     if matches!(key, "toolId" | "tool") {
                         edit.tool_id = None;
@@ -519,6 +524,15 @@ impl Draft {
                 edit.params
                     .insert(key.into(), value.get("value").unwrap_or(value).clone());
             }
+        }
+        if let Some(value) = body.get("maxCuttingForceN") {
+            op.max_cutting_force_n = if value.is_null() {
+                None
+            } else if op.kind != "roughing" {
+                return Err("A force limit requires a roughing operation".into());
+            } else {
+                Some(cutting_force_limit(value)?)
+            };
         }
         if let Some(enabled) = body.get("enabled") {
             op.enabled = enabled.as_bool().ok_or("enabled must be boolean")?;
@@ -716,6 +730,11 @@ pub struct Limitation {
     pub text: String,
     pub field: String,
     pub op: Option<String>,
+}
+
+pub(crate) fn cutting_force_limit(value: &Value) -> Result<f64, String> {
+    value.as_f64().filter(|v| v.is_finite() && *v > 0.)
+        .ok_or_else(|| "maxCuttingForceN must be a finite positive number in newtons".into())
 }
 
 fn object<'a>(value: &'a Value, field: &str) -> Result<&'a Map<String, Value>, String> {

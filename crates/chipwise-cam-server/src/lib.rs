@@ -13,7 +13,7 @@ use axum::{
 };
 use chipwise_cam::{
     Job, Part, Planned, plan,
-    verification::{ProgramVerification, restricted_tool_numbers},
+    verification::{PostedForceReplay, ProgramVerification, restricted_tool_numbers},
 };
 use chipwise_post::lookup;
 use serde::Serialize;
@@ -24,8 +24,12 @@ use tempfile::NamedTempFile;
 mod api;
 mod draft;
 mod geometry;
+mod guided_workbench;
 mod output;
 mod presentation;
+mod roughing;
+mod roughing_force;
+mod roughing_score;
 mod sessions;
 mod setup_context;
 
@@ -204,6 +208,11 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
     };
     let tools = output::effective_tools(planned);
     let allowed_tools = restricted_tool_numbers(planned);
+    let mut force = PostedForceReplay::new(planned);
+    force.check_native_constraints()?;
+    if force.is_active() && post.id() != "linuxcnc" {
+        return Err("Posted force replay requires a supported LinuxCNC program".into());
+    }
     for setup in &planned.programs {
         let mut options = planned.effective_post_options.clone();
         output::configure_setup_post(planned, setup, None, &tools, &mut options);
@@ -220,7 +229,7 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
             let verification =
                 ProgramVerification::new(setup, &posted, &options, allowed_tools.clone());
             let mut blockers = Vec::new();
-            output::collect_post_checks(
+            let decoded = output::collect_post_checks(
                 &verification,
                 &posted.text,
                 &name,
@@ -231,6 +240,14 @@ fn write_posts(planned: &Planned) -> Result<PostResult, String> {
             if !blockers.is_empty() {
                 return Err(labels.text(&blockers.join("\n")));
             }
+            let certs = force.check_setup(
+                setup,
+                &posted.motion_lines,
+                &decoded,
+                0,
+                posted.text.lines().count(),
+            )?;
+            output::collect_force_checks(&mut readback, &name, &setup.setup, certs);
         }
         results.files.push(File {
             name,

@@ -1,5 +1,8 @@
 //! Shared LinuxCNC readback for the native plan and the section-8 post endpoint.
 pub use crate::problems::{can_accept, stock_review};
+mod posted_force;
+pub use posted_force::{PostedForceReplay, PostedForceReport};
+pub(crate) use posted_force::{intersect_path, refine_posted_feeds};
 
 use crate::{
     Planned, SetupProgram,
@@ -312,6 +315,7 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
     let post = chipwise_post::lookup(&planned.job.postprocessor);
     let options = &planned.effective_post_options;
     let allowed_tools = restricted_tool_numbers(planned);
+    let mut force = PostedForceReplay::new(planned);
     for setup in &planned.programs {
         let report = reports
             .iter_mut()
@@ -339,13 +343,29 @@ pub(crate) fn check_plan(planned: &Planned) -> CheckedPlan {
                     }
                 }
                 if planned.job.postprocessor == "linuxcnc" {
-                    let check = append_post_problems(
+                    let (check, readback) = append_post_problems(
                         setup,
                         &posted,
                         options,
                         allowed_tools.clone(),
                         problems,
                     );
+                    let force_result = force.check_setup(
+                        setup,
+                        &posted.motion_lines,
+                        &readback,
+                        0,
+                        posted.text.lines().count(),
+                    );
+                    match force_result {
+                        Ok(by_op) if !by_op.is_empty() => {
+                            report["postedForceLimits"] = json!(by_op)
+                        }
+                        Ok(_) => {}
+                        Err(reason) => {
+                            problems.push(problem("limit", "", None, None, None, &reason))
+                        }
+                    }
                     report["postedVerification"] = check;
                 }
                 posts.insert(setup.setup.clone(), Arc::new(posted));
@@ -391,7 +411,7 @@ fn append_post_problems(
     options: &PostOptions,
     allowed_tools: Option<Vec<u32>>,
     problems: &mut Vec<Value>,
-) -> Value {
+) -> (Value, Report) {
     let verification = ProgramVerification::new(setup, post, options, allowed_tools);
     let report = verification.verify(&post.text);
     for finding in report.findings.iter().flatten() {
@@ -419,7 +439,10 @@ fn append_post_problems(
         problems.push(issue);
     }
     let passed = !report.has_errors();
-    let comparison = report.comparison.expect("a planned program was supplied");
+    let comparison = report
+        .comparison
+        .as_ref()
+        .expect("a planned program was supplied");
     if let Some(divergence) = &comparison.first_divergence {
         let op = divergence
             .planned_motion
@@ -441,5 +464,5 @@ fn append_post_problems(
         issue["with"] = json!("posted G-code");
         problems.push(issue);
     }
-    json!({"passed":passed,"comparison":comparison})
+    (json!({"passed":passed,"comparison":comparison}), report)
 }

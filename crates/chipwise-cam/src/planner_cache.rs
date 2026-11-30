@@ -66,6 +66,30 @@ impl PrefixKey {
                 .find(|tool| tool["id"] == operation["tool"])
                 .ok_or("operation tool missing from the CAM manifest")?;
             hash_value(&mut op_hash, tool)?;
+            for owner_id in operation["defer_to_bores"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let owner = native.manifest["operations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|op| op["id"] == owner_id)
+                    .ok_or("missing bore owner")?;
+                let assembly = native.manifest["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|tool| tool["id"] == owner["tool"])
+                    .ok_or("missing bore owner tool")?;
+                hash_value(&mut op_hash, owner)?;
+                hash_value(&mut op_hash, assembly)?;
+                for fixture in fixtures::applicable(setup, native.operation_id(owner_id)) {
+                    hash_value(&mut op_hash, fixture)?;
+                }
+            }
             operations.push(op_hash.finalize().into());
         }
         Ok(Self {
@@ -227,6 +251,7 @@ impl Planner {
                 program: None,
                 outcomes: Vec::new(),
                 cutting_operations: Vec::new(),
+                adaptive_coverage: Default::default(),
                 simulation: execution::uncut(setup, surface)?,
                 clear_prefix: Vec::new(),
                 #[cfg(test)]

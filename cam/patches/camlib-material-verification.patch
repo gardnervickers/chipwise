@@ -1,0 +1,301 @@
+diff --git a/src/material.rs b/src/material.rs
+index 51d2cbacf56d0d32190ef9cb70d747fadd83079d..638f1b12169ef8928b0307046a200baa5351e2ef 100644
+--- a/src/material.rs
++++ b/src/material.rs
+@@ -613,12 +613,27 @@ impl MaterialGeometry for PreparedTarget {
+     }
+ }
+ 
++type LeafCeiling<'a> = dyn Fn([f64; 4], [f64; 2]) -> Option<[f64; 2]> + 'a;
++type LeafObserver<'a> = dyn FnMut(&Finding) + 'a;
++
+ fn check_material(
+     target: &impl MaterialGeometry,
+     heights: &impl HeightRead,
+     context: &Context,
+     proof: Option<&SweepProof>,
+     cancel: &impl CancelSignal,
++) -> Result<(Report, usize), String> {
++    check_material_with_hooks(target, heights, context, proof, cancel, None, None)
++}
++
++fn check_material_with_hooks(
++    target: &impl MaterialGeometry,
++    heights: &impl HeightRead,
++    context: &Context,
++    proof: Option<&SweepProof>,
++    cancel: &impl CancelSignal,
++    ceiling: Option<&LeafCeiling<'_>>,
++    mut observe_residual: Option<&mut LeafObserver<'_>>,
+ ) -> Result<(Report, usize), String> {
+     let options = target.options();
+     cancelled(cancel)?;
+@@ -715,9 +730,10 @@ fn check_material(
+             spec.min_mm[0] + x1 as f64 * step[0],
+             spec.min_mm[1] + y1 as f64 * step[1],
+         ];
+-        let Some((class, desired)) = target.bounds(
++        let leaf = x1 - x0 == 1 && y1 - y0 == 1;
++        let Some((class, mut desired)) = target.bounds(
+             xy,
+-            x1 - x0 == 1 && y1 - y0 == 1,
++            leaf,
+             spec,
+             arithmetic,
+             budgets.boundary_tests,
+@@ -728,6 +744,13 @@ fn check_material(
+             stats.stopped_by = Some(budgets.stop("max_boundary_tests", cells, options));
+             break;
+         };
++        if leaf && let Some([lo, hi]) = ceiling.and_then(|ceiling| ceiling(xy, desired)) {
++            if lo.is_nan() || hi.is_nan() || lo > hi {
++                return Err("invalid authorized leaf target ceiling".into());
++            }
++            desired[0] = desired[0].min(lo.clamp(spec.min_mm[2], spec.max_mm[2]));
++            desired[1] = desired[1].min(hi.clamp(spec.min_mm[2], spec.max_mm[2]));
++        }
+         if target.local_scope() && class == FootprintClass::Outside {
+             // Examined, with no local material claim outside the declared region.
+             // Never skip mixed boundary cells.
+@@ -819,8 +842,12 @@ fn check_material(
+                     stats.mixed_cells += 1;
+                 }
+                 if rc != Assessment::WithinTolerance || gc != Assessment::WithinTolerance {
+-                    if findings.len() < options.max_findings {
+-                        findings.push(Finding {
++                    let retained = findings.len() < options.max_findings;
++                    let residual_observer = observe_residual
++                        .as_deref_mut()
++                        .filter(|_| rc == Assessment::DefiniteExcess);
++                    if retained || residual_observer.is_some() {
++                        let finding = Finding {
+                             cell_index: i as u32,
+                             xy_mm: [
+                                 spec.min_mm[0] + x as f64 * step[0],
+@@ -835,8 +862,15 @@ fn check_material(
+                             gouge_height_mm: g,
+                             residual: rc,
+                             gouge: gc,
+-                        });
+-                    } else {
++                        };
++                        if let Some(observe) = residual_observer {
++                            observe(&finding);
++                        }
++                        if retained {
++                            findings.push(finding);
++                        }
++                    }
++                    if !retained {
+                         stats.findings_truncated = true;
+                     }
+                 }
+diff --git a/src/material/surface_target.rs b/src/material/surface_target.rs
+index 65fa17702688a365f6114ec15cf7dee1cf5fe572..9b2443b113ec7dab56a63a3925361d4463799b34 100644
+--- a/src/material/surface_target.rs
++++ b/src/material/surface_target.rs
+@@ -142,6 +142,59 @@ impl PreparedSurfaceTarget {
+             cancel,
+         )
+     }
++
++    /// Check a source target with an independently authorized local height ceiling.
++    /// The callback encloses the ceiling over the entire leaf cell and can return
++    /// None to retain the source bound. An infinite upper height retains the source
++    /// upper bound when the caller can prove only the minimum ceiling.
++    pub fn check_stock_with_ceiling(
++        &self,
++        stock: &Stock,
++        ceiling_sha256: &str,
++        ceiling: &impl Fn([f64; 4], [f64; 2]) -> Option<[f64; 2]>,
++        cancel: &impl CancelSignal,
++    ) -> Result<Report, String> {
++        self.check_stock_observing_residual(stock, Some((ceiling_sha256, ceiling)), None, cancel)
++    }
++
++    /// Observe every definite residual cell, including cells beyond the findings
++    /// display limit. Observing does not affect classification. If a height
++    /// ceiling is supplied, the caller binds its inputs with a SHA-256 identity.
++    pub fn check_stock_observing_residual(
++        &self,
++        stock: &Stock,
++        ceiling: Option<(&str, &LeafCeiling<'_>)>,
++        observe: Option<&mut LeafObserver<'_>>,
++        cancel: &impl CancelSignal,
++    ) -> Result<Report, String> {
++        if let Some((digest, _)) = ceiling
++            && (digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
++        {
++            return Err("authorized target ceiling needs a SHA-256 identity".into());
++        }
++        let (mut report, _) = check_material_with_hooks(
++            self,
++            stock,
++            &Context {
++                stock: stock.spec().clone(),
++                generation: stock.generation(),
++                fraction: 0.,
++                run: None,
++            },
++            None,
++            cancel,
++            ceiling.map(|(_, callback)| callback),
++            observe,
++        )?;
++        if let Some((digest, _)) = ceiling {
++            report.target_sha256 = identity(&(self.digest(), digest))?;
++            report
++                .numerical_policy
++                .push_str(" Includes a caller-bound authorized height ceiling on leaf cells.");
++        }
++        Ok(report)
++    }
++
+     pub fn check(
+         &self,
+         heights: &impl HeightRead,
+diff --git a/tests/material_surface.rs b/tests/material_surface.rs
+index 4eed34de5e94a5a229943fdafd527c872efd456c..4e3e74afb360f00197ddc46de7ea1153ee40b210 100644
+--- a/tests/material_surface.rs
++++ b/tests/material_surface.rs
+@@ -4,6 +4,10 @@ use camlib::{
+     surface::SurfaceMesh,
+ };
+ use std::sync::atomic::AtomicBool;
++
++#[path = "material_surface/hooks.rs"]
++mod hooks;
++
+ fn plane(x0: f64, x1: f64, z: impl Fn(f64) -> f64) -> Vec<[[f64; 3]; 3]> {
+     let p = [
+         [x0, -2., z(x0)],
+diff --git a/tests/material_surface/hooks.rs b/tests/material_surface/hooks.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a52fe77529c38114cce6f852d968a0eba3c7e5e7
+--- /dev/null
++++ b/tests/material_surface/hooks.rs
+@@ -0,0 +1,124 @@
++use super::*;
++
++const DIGEST: &str = "5f5a07515fd85da5af4e79dc70a4c510a1d802e06c5bdb72e389c4df8aae72b5";
++
++#[test]
++fn authorized_local_ceiling_changes_only_its_cells_and_observes_all_proven_residuals() {
++    let target = target(plane(-2., 6., |_| 4.))
++        .prepare(Options {
++            max_findings: 1,
++            ..Options::default()
++        })
++        .unwrap();
++    let mut snapshot = stock(4.).snapshot();
++    for (i, cell) in snapshot.cells.iter_mut().enumerate() {
++        let height = [2., 1., 5., 4.][i % 4];
++        *cell = HeightBounds {
++            lower_mm: height,
++            upper_mm: height,
++        };
++    }
++    let stock = Stock::from_snapshot(snapshot).unwrap();
++    let cancel = AtomicBool::new(false);
++    let base = target.check_stock(&stock, &cancel).unwrap();
++    assert_eq!(base.gouge.definite_cells, 8);
++    assert_eq!(base.residual.definite_cells, 4);
++
++    let mut observed = Vec::new();
++    let ceiling = |xy: [f64; 4], _| (xy[2] <= 2.).then_some([2.; 2]);
++    let adjusted = target
++        .check_stock_observing_residual(
++            &stock,
++            Some((DIGEST, &ceiling)),
++            Some(&mut |finding| observed.push(finding.cell_index)),
++            &cancel,
++        )
++        .unwrap();
++    assert!(adjusted.complete && adjusted.stats.findings_truncated);
++    assert_eq!(adjusted.gouge.definite_cells, 4);
++    assert_eq!(adjusted.residual.definite_cells, 4);
++    assert_eq!(adjusted.findings.len(), 1);
++    observed.sort_unstable();
++    assert_eq!(observed, [2, 6, 10, 14]);
++    assert_eq!(adjusted.stock_sha256, base.stock_sha256);
++    assert_ne!(adjusted.target_sha256, base.target_sha256);
++    assert!(
++        adjusted
++            .numerical_policy
++            .contains("authorized height ceiling")
++    );
++    let without_observer = target
++        .check_stock_with_ceiling(&stock, DIGEST, &ceiling, &cancel)
++        .unwrap();
++    assert_eq!(
++        serde_json::to_value(adjusted).unwrap(),
++        serde_json::to_value(without_observer).unwrap()
++    );
++}
++
++#[test]
++fn an_observer_without_a_ceiling_does_not_change_the_report() {
++    let target = target(plane(-2., 6., |_| 4.))
++        .prepare(Options {
++            max_findings: 1,
++            ..Options::default()
++        })
++        .unwrap();
++    let stock = stock(5.);
++    let cancel = AtomicBool::new(false);
++    let base = target.check_stock(&stock, &cancel).unwrap();
++    let mut observed = Vec::new();
++    let report = target
++        .check_stock_observing_residual(
++            &stock,
++            None,
++            Some(&mut |finding| {
++                assert_eq!(finding.residual, Assessment::DefiniteExcess);
++                observed.push(finding.cell_index);
++            }),
++            &cancel,
++        )
++        .unwrap();
++    observed.sort_unstable();
++    assert_eq!(observed, (0..16).collect::<Vec<_>>());
++    assert_eq!(
++        serde_json::to_value(report).unwrap(),
++        serde_json::to_value(base).unwrap()
++    );
++}
++
++#[test]
++fn a_one_sided_ceiling_preserves_the_original_upper_bound_and_rejects_invalid_inputs() {
++    let target = target(plane(-2., 6., |_| 4.))
++        .prepare(Options::default())
++        .unwrap();
++    let stock = stock(3.);
++    let cancel = AtomicBool::new(false);
++    let report = target
++        .check_stock_with_ceiling(&stock, DIGEST, &|_, _| Some([2., f64::INFINITY]), &cancel)
++        .unwrap();
++    assert_eq!(report.gouge.definite_cells, 0);
++    assert_eq!(report.gouge.possible_only_cells, 16);
++    for finding in report.findings {
++        assert_eq!(finding.target_height_mm[0], 2.);
++        assert!((finding.target_height_mm[1] - 4.).abs() < 1e-6);
++    }
++
++    for bounds in [[3., 2.], [f64::NAN, 2.], [2., f64::NAN]] {
++        let result = target.check_stock_with_ceiling(&stock, DIGEST, &|_, _| Some(bounds), &cancel);
++        assert_eq!(
++            result.unwrap_err(),
++            "invalid authorized leaf target ceiling"
++        );
++    }
++    let result = target.check_stock_with_ceiling(
++        &stock,
++        "invalid digest",
++        &|_, _| panic!("an unbound ceiling must not be evaluated"),
++        &cancel,
++    );
++    assert_eq!(
++        result.unwrap_err(),
++        "authorized target ceiling needs a SHA-256 identity"
++    );
++}

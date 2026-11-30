@@ -1,10 +1,16 @@
 //! Per-job revisions, immutable published plans, and background work.
 
+mod comparisons;
+mod progress;
+pub(crate) use comparisons::{ComparisonKey, Comparisons, NominalTimes};
+pub(crate) use progress::{Reporter, SearchProgress};
+
 use std::{
     collections::{HashMap, VecDeque},
     fs, io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use axum::http::StatusCode;
@@ -23,6 +29,7 @@ const RETAINED_EVENTS: usize = 32;
 const RETAINED_POSTS: usize = 8;
 
 pub(crate) struct App {
+    pub comparisons: Comparisons,
     workspace: Option<PathBuf>,
     jobs: Mutex<HashMap<String, Arc<Session>>>,
     parts: Mutex<VecDeque<(String, Analyzed)>>,
@@ -40,11 +47,27 @@ impl App {
             .transpose()?;
         Ok(Arc::new(Self {
             workspace,
+            comparisons: Comparisons::default(),
             jobs: Mutex::default(),
             parts: Mutex::default(),
             planners: Arc::new(Semaphore::new(1)),
             verifiers: Arc::new(Semaphore::new(1)),
         }))
+    }
+
+    pub async fn comparison_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            self.planners.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::TOO_EARLY,
+                "The native planner is busy. Try the comparison again.",
+            )
+        })?
+        .map_err(ApiError::internal)
     }
 
     pub fn create(
@@ -62,7 +85,12 @@ impl App {
             }
         }
         self.persist(&id, 1, &draft)?;
-        let job = Arc::new(Session::new(id.clone(), 1, draft));
+        let job = Arc::new(Session::new(
+            id.clone(),
+            1,
+            draft,
+            self.comparisons.nominal_times(),
+        ));
         self.jobs
             .lock()
             .map_err(ApiError::internal)?
@@ -99,7 +127,12 @@ impl App {
                 "Saved STEP differs from its fingerprint",
             ));
         }
-        let job = Arc::new(Session::new(id.into(), persisted.rev, persisted.draft));
+        let job = Arc::new(Session::new(
+            id.into(),
+            persisted.rev,
+            persisted.draft,
+            self.comparisons.nominal_times(),
+        ));
         jobs.insert(id.into(), job.clone());
         self.start_plan(&job, persisted.rev, Some((sha, bytes)));
         Ok(job)
@@ -313,6 +346,8 @@ pub(crate) struct Session {
 }
 
 pub(crate) struct JobState {
+    pub search_progress: SearchProgress,
+    pub nominal_times: Arc<NominalTimes>,
     pub rev: u64,
     pub draft: Draft,
     pub part: Option<Arc<Part>>,
@@ -344,12 +379,33 @@ impl JobState {
         )
     }
 
+    pub fn comparison_planner(&self) -> Result<Arc<Mutex<Planner>>, ApiError> {
+        if self.verifying {
+            return Err(ApiError::new(
+                StatusCode::TOO_EARLY,
+                "Wait for the current verification",
+            ));
+        }
+        self.planner()
+    }
+
+    pub fn planner(&self) -> Result<Arc<Mutex<Planner>>, ApiError> {
+        self.analyzed
+            .as_ref()
+            .map(|a| a.engine.clone())
+            .ok_or_else(|| ApiError::new(StatusCode::TOO_EARLY, "STEP analysis is in progress"))
+    }
+
     pub fn current_plan(&self) -> Option<&Planned> {
         if self.working || self.error.is_some() {
             None
         } else {
             self.plan.as_deref()
         }
+    }
+
+    pub fn matches_input(&self, input: &Value) -> bool {
+        self.input.as_ref() == Some(input)
     }
 
     pub fn require_plan(&self) -> Result<Arc<Planned>, ApiError> {
@@ -428,7 +484,7 @@ pub(crate) fn problem_key(problem: &Value) -> String {
 }
 
 impl Session {
-    fn new(id: String, rev: u64, draft: Draft) -> Self {
+    fn new(id: String, rev: u64, draft: Draft, nominal_times: NominalTimes) -> Self {
         let (channel, _) = broadcast::channel(RETAINED_EVENTS);
         let events = VecDeque::from([
             json!({"type":"rev", "rev":rev, "state":"planning"}),
@@ -438,6 +494,8 @@ impl Session {
             id,
             channel,
             inner: Mutex::new(JobState {
+                search_progress: SearchProgress::default(),
+                nominal_times: Arc::new(nominal_times),
                 rev,
                 draft,
                 events,
@@ -463,6 +521,8 @@ impl Session {
 
     pub fn begin_revision(&self, state: &mut JobState, draft: Draft, rev: u64) {
         state.rev = rev;
+        state.search_progress = SearchProgress::default();
+        state.nominal_times = Arc::new(state.nominal_times.next_revision());
         state.draft = draft;
         state.working = true;
         state.verifying = false;

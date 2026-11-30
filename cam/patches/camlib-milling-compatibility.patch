@@ -1,0 +1,2125 @@
+diff --git a/python/camlib/operations.py b/python/camlib/operations.py
+index 73b811ab766b68bef54ac34e871e374159aa93ea..ac3ba71d1a9cccc7d5a40ce6e81bee768bd2a03c 100644
+--- a/python/camlib/operations.py
++++ b/python/camlib/operations.py
+@@ -79,7 +79,10 @@ class Waterline:
+ 
+ @dataclass(frozen=True)
+ class Parallel:
+-    """Native ball-end surface scan; depths and allowances are in millimetres."""
++    """Surface scan in millimetres. Pass a mesh of selected faces as
++    contact_surface to keep sampled runs where the cutter touches those faces.
++    The surface mesh still supplies the full part for path and gouge checks.
++    """
+ 
+     id: str
+     tool: object
+@@ -126,10 +129,12 @@ class Parallel:
+     # RampEntry(angle_deg, ...), a ramp down the row line. None: no stock
+     # stands above the entries, and one that does is refused.
+     entry: object | None = None
++    contact_surface: object | None = field(default=None, kw_only=True)
+ 
+     def to_dict(self):
+         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
+         _entry_dict(result)
++        _contact_surface_dict(result)
+         result.update(
+             kind="parallel",
+             tool=getattr(self.tool, "id", self.tool),
+@@ -151,9 +156,16 @@ def _entry_dict(result):
+         result["entry"] = entry.to_dict() if hasattr(entry, "to_dict") else dict(entry)
+ 
+ 
++def _contact_surface_dict(result):
++    target = result.pop("contact_surface", None)
++    if target is not None:
++        result["contact_surface"] = target.to_dict() if hasattr(target, "to_dict") else target
++
++
+ def _pattern_dict(op, kind, pattern_fields):
+     result = {field: getattr(op, field) for field in op.__dataclass_fields__ if field not in pattern_fields}
+     _entry_dict(result)
++    _contact_surface_dict(result)
+     pattern = {field: getattr(op, field) for field in pattern_fields}
+     if kind == "project":
+         pattern["paths"] = [path.to_dict() if hasattr(path, "to_dict") else path for path in pattern["paths"]]
+@@ -276,6 +288,7 @@ class Scallop:
+     feed_z_mm: float | None = None
+     # Entry where live stock stands above a pass: RampEntry(...), as in Parallel.
+     entry: object | None = None
++    contact_surface: object | None = field(default=None, kw_only=True)
+ 
+     fit_arcs: bool = field(default=False, kw_only=True)
+ 
+@@ -336,6 +349,7 @@ class Geodesic:
+     mode: str = "contact"
+     # Entry where live stock stands above a pass: RampEntry(...), as in Parallel.
+     entry: object | None = None
++    contact_surface: object | None = field(default=None, kw_only=True)
+ 
+     def __post_init__(self):
+         _geodesic_seed(self.seed)
+@@ -407,6 +421,7 @@ class Pencil:
+     feed_z_mm: float | None = None
+     # Entry where live stock stands above a pass: RampEntry(...), as in Parallel.
+     entry: object | None = None
++    contact_surface: object | None = field(default=None, kw_only=True)
+ 
+     def to_dict(self):
+         result = _pattern_dict(self, "pencil", ("min_angle_deg", "sample_mm"))
+@@ -454,6 +469,7 @@ class Spiral:
+     feed_z_mm: float | None = None
+     # Entry where live stock stands above a pass: RampEntry(...), as in Parallel.
+     entry: object | None = None
++    contact_surface: object | None = field(default=None, kw_only=True)
+ 
+     fit_arcs: bool = field(default=False, kw_only=True)
+ 
+@@ -500,6 +516,7 @@ class Radial:
+     feed_z_mm: float | None = None
+     # Entry where live stock stands above a pass: RampEntry(...), as in Parallel.
+     entry: object | None = None
++    contact_surface: object | None = field(default=None, kw_only=True)
+ 
+     def to_dict(self):
+         return _pattern_dict(
+@@ -543,6 +560,7 @@ class Morph:
+     feed_z_mm: float | None = None
+     # Entry where live stock stands above a pass: RampEntry(...), as in Parallel.
+     entry: object | None = None
++    contact_surface: object | None = field(default=None, kw_only=True)
+ 
+     fit_arcs: bool = field(default=False, kw_only=True)
+ 
+@@ -583,6 +601,7 @@ class Project:
+     feed_z_mm: float | None = None
+     # Entry where live stock stands above a pass: RampEntry(...), as in Parallel.
+     entry: object | None = None
++    contact_surface: object | None = field(default=None, kw_only=True)
+ 
+     fit_arcs: bool = field(default=False, kw_only=True)
+ 
+diff --git a/python/tests/test_parallel.py b/python/tests/test_parallel.py
+index f78b4a4e07355aed57df83f9e81de1b00eacbf6b..cc17ad8bd818f2846a78dc164e01fe6f65292cc1 100644
+--- a/python/tests/test_parallel.py
++++ b/python/tests/test_parallel.py
+@@ -261,6 +261,19 @@ class ParallelTest(unittest.TestCase):
+         )
+         self.assertIs(scan.entry, entry)
+         self.assertIs(scan.slope_aware_stepover, False)
++        self.assertNotIn("contact_surface", scan.to_dict())
++        selected = SurfaceMesh([[(0, 0, 0), (4, 0, 0), (0, 4, 1)]], 0.01, {})
++        self.assertEqual(
++            replace(scan, contact_surface=selected).to_dict()["contact_surface"], selected.to_dict()
++        )
++        scallop = camlib.Scallop(
++            "scan", "ball", selected, -2, 0.3, 5, feed_mm_min=200, plunge_mm_min=50,
++            spindle_rpm=3000, tool_number=1, length_register=1, coolant="off",
++        )
++        self.assertNotIn("contact_surface", scallop.to_dict())
++        self.assertEqual(
++            replace(scallop, contact_surface=selected).to_dict()["contact_surface"], selected.to_dict()
++        )
+ 
+     def test_slope_aware_spacing_keeps_the_posted_ridge_height(self):
+         import cadquery as cq
+diff --git a/src/contour.rs b/src/contour.rs
+index 56856561e61489ca2b5c0ff5b8d481305ddd5976..5b3b49d82d04ebd4d7d84252e5946abdeba1efc9 100644
+--- a/src/contour.rs
++++ b/src/contour.rs
+@@ -9,6 +9,8 @@ use crate::{
+     verification,
+ };
+ use serde::{Deserialize, Serialize};
++
++fn is_zero(value: &f64) -> bool { *value == 0. }
+ #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+ #[serde(rename_all = "snake_case")]
+ pub enum Boundaries {
+@@ -24,6 +26,9 @@ pub struct ContourOperation {
+     pub region: PlanarRegion,
+     pub boundaries: Boundaries,
+     pub floor_z_mm: f64,
++    /// Maximum tip extension below the stock bottom, on an outer contour.
++    #[serde(default, skip_serializing_if = "is_zero")]
++    pub allow_breakthrough_mm: f64,
+     pub stepdown_mm: f64,
+     pub clearance_z_mm: f64,
+     pub feed_mm_min: f64,
+@@ -92,6 +97,10 @@ pub struct Tabs {
+     /// as the nearest point on it. Required with `positions_mm`.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub position_tolerance_mm: Option<f64>,
++    /// Place the entry seam in a free gap when a picked tab covers the original seam.
++    /// Nearby boundary loops are resolved by nearest distance, rejecting ambiguous picks.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    pub relocate_seam: bool,
+     pub shape: TabShape,
+ }
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+@@ -174,6 +183,7 @@ impl ContourPlan {
+         let values = [
+             target,
+             op.floor_z_mm,
++            op.allow_breakthrough_mm,
+             op.bottom_allowance_mm,
+             op.stepdown_mm,
+             op.clearance_z_mm,
+@@ -233,9 +243,14 @@ impl ContourPlan {
+                     "allowances must not be negative".into(),
+                 ),
+                 (
+-                    op.floor_z_mm >= spec.min_mm[2] && target < spec.max_mm[2],
++                    (0. ..=1e6).contains(&op.allow_breakthrough_mm)
++                        && (op.allow_breakthrough_mm == 0. || op.boundaries == Boundaries::Outer),
++                    "allow_breakthrough_mm must be nonnegative and applies only to outer contours".into(),
++                ),
++                (
++                    op.floor_z_mm >= spec.min_mm[2] - op.allow_breakthrough_mm && target < spec.max_mm[2],
+                     format!(
+-                        "floor_z_mm {} plus bottom allowance must be within the stock Z range {}..{}",
++                        "floor_z_mm {} plus bottom allowance must fit the stock Z range {}..{} and declared breakthrough",
+                         op.floor_z_mm, spec.min_mm[2], spec.max_mm[2]
+                     ),
+                 ),
+@@ -340,8 +355,6 @@ impl ContourPlan {
+             options,
+             cancel,
+         )?;
+-        let edges = prepared.edges;
+-        let arcs = prepared.arcs;
+         // G41 when the part is on the right of the travel direction, G42
+         // when it is on the left (the part is inside an outer loop, outside
+         // a hole's loop).
+@@ -373,11 +386,113 @@ impl ContourPlan {
+             .iter()
+             .map(|p| (p.component, p.hole))
+             .collect::<Vec<_>>();
+-        let loops = prepared
++        let mut loops = prepared
+             .loops
+             .into_iter()
+             .map(|p| p.strokes)
+             .collect::<Vec<_>>();
++        let mut diagnostics = prepared.diagnostics;
++        let tabs = op
++            .tabs
++            .as_ref()
++            .map(|t| -> Result<crate::profiles::TabPlan, String> {
++                if t.positions_mm.is_some() && (t.count.is_some() || t.spacing_mm.is_some()) {
++                    return Err("tabs are placed either at positions_mm or evenly by count or spacing_mm, not both: give only one of them".into());
++                }
++                if t.positions_mm.is_none() && t.position_tolerance_mm.is_some() {
++                    return Err("tabs position_tolerance_mm applies only to positions_mm: give positions_mm or remove it".into());
++                }
++                if t.positions_mm.is_none() && t.relocate_seam {
++                    return Err("tabs relocate_seam applies only to positions_mm".into());
++                }
++                if !(t.width_mm.is_finite() && t.width_mm > 0. && t.height_mm.is_finite() && t.height_mm > 0.)
++                    || (t.positions_mm.is_none() && t.count.is_some() == t.spacing_mm.is_some())
++                    || t.count.is_some_and(|n| n == 0 || n > 1000)
++                    || t.spacing_mm.is_some_and(|s| !(s.is_finite() && s > 0.))
++                {
++                    return Err("tabs need a positive width and height, and either a count (1..1000) or a spacing".into());
++                }
++                if t.shape == TabShape::Rectangle && op.compensation == Compensation::Wear {
++                    return Err("rectangular tabs move straight up and down, which cutter compensation does not allow: use triangular tabs".into());
++                }
++                let top = target + t.height_mm;
++                let ramp = if t.shape == TabShape::Triangle { (top - target).max(0.) } else { 0. };
++                let half = t.width_mm / 2. + cutter.diameter_mm / 2.;
++                if let Some(points) = &t.positions_mm {
++                    let tolerance = t.position_tolerance_mm.ok_or(
++                        "tabs at positions_mm need position_tolerance_mm: how far a point may be from the part boundary and still be taken as on it",
++                    )?;
++                    if !(tolerance.is_finite() && tolerance > 0.) {
++                        return Err(format!("tabs position_tolerance_mm {tolerance} must be positive"));
++                    }
++                    if points.is_empty() || points.len() > 1000 {
++                        return Err(format!("tabs positions_mm needs 1..1000 points, not {}", points.len()));
++                    }
++                    if let Some(p) = points.iter().find(|p| !p.iter().all(|n| n.is_finite() && n.abs() <= 1e6)) {
++                        return Err(format!("tab position ({}, {}) is not a finite point", p[0], p[1]));
++                    }
++                    // The part boundary each tool-center loop was offset from.
++                    let definition = source.definition();
++                    let boundaries = owners
++                        .iter()
++                        .map(|&(component, hole)| {
++                            let c = &definition.components[component];
++                            crate::pocket::Stroke::from_boundary(hole.map_or(&c.outer, |h| &c.holes[h]))
++                        })
++                        .collect::<Vec<_>>();
++                    let relocate = t.relocate_seam.then_some(crate::profiles::TabRelocation {
++                        guard,
++                        maximum_offset: clearance + 2. * op.boundary_tolerance_mm,
++                    });
++                    let mut centers = crate::profiles::tab_centers_at_points(
++                        &boundaries,
++                        &loops,
++                        points,
++                        tolerance,
++                        half + ramp + guard,
++                        t.width_mm,
++                        relocate,
++                    )?;
++                    if t.relocate_seam {
++                        for (ring, centers) in loops.iter_mut().zip(&mut centers) {
++                            crate::profiles::relocate_tab_seam(ring, centers, half + ramp + guard, guard)?;
++                        }
++                    }
++                    for (k, (&(component, hole), c)) in owners.iter().zip(&centers).enumerate() {
++                        if c.is_empty() {
++                            let name = hole.map_or_else(
++                                || format!("the outer boundary of component {component}"),
++                                |h| format!("hole {h} of component {component}"),
++                            );
++                            diagnostics.push(format!(
++                                "tabs: loop {k} ({name}) has no tab position and is cut without tabs"
++                            ));
++                        }
++                    }
++                    return Ok(crate::profiles::TabPlan { top, half, ramp: t.shape == TabShape::Triangle, centers });
++                }
++                let centers = loops
++                    .iter()
++                    .map(|ring| {
++                        let length: f64 = ring.iter().map(crate::profiles::stroke_length).sum();
++                        let n = t.count.map_or_else(
++                            || (length / t.spacing_mm.unwrap()).round().max(1.) as usize,
++                            |n| n as usize,
++                        );
++                        // Room for each tab, its ramps and a gap, away from
++                        // the loop start (the leads).
++                        if length / (2. * n as f64) <= half + ramp + guard {
++                            return Err(format!(
++                                "{n} tabs of width {} (plus the tool diameter and ramps) do not fit a loop {length:.3} mm long",
++                                t.width_mm
++                            ));
++                        }
++                        Ok((0..n).map(|k| (k as f64 + 0.5) * length / n as f64).collect())
++                    })
++                    .collect::<Result<Vec<Vec<f64>>, String>>()?;
++                Ok(crate::profiles::TabPlan { top, half, ramp: t.shape == TabShape::Triangle, centers })
++            })
++            .transpose()?;
+         if let Some(ramp) = &ramp {
+             // Refused before any motion.
+             for (index, ring) in loops.iter().enumerate() {
+@@ -451,13 +566,13 @@ impl ContourPlan {
+                 }
+             }
+         }
+-        let mut report = ContourReport {
++        let report = ContourReport {
+             strategy: "contour",
+             geometric_residual_status: ResidualStatus::Pending,
+             target_z_mm: target,
+             depth_passes: passes,
+             loops: loops.len(),
+-            xy_edges: edges,
++            xy_edges: loops.iter().map(Vec::len).sum(),
+             applied_clearance_mm: clearance,
+             path_safety_margin_mm: margin,
+             boundary_tolerance_mm: op.boundary_tolerance_mm,
+@@ -466,10 +581,10 @@ impl ContourPlan {
+             preflight_boundary_tests: tests,
+             cut_edges_emitted: 0,
+             loops_completed: 0,
+-            retained_analytic_arcs: arcs,
++            retained_analytic_arcs: loops.iter().flatten().filter(|s| s.arc.is_some()).count(),
+             machining_scope: "selected profile band; outside stock is not cleared",
+             wall_completion: "not_certified; concave/unreachable residual stock needs independent material checks",
+-            diagnostics: prepared.diagnostics,
++            diagnostics,
+         };
+         let heights = crate::heights::Heights::resolve(
+             op.clearance_z_mm,
+@@ -480,94 +595,6 @@ impl ContourPlan {
+         )?;
+         let compensation = op.compensation;
+         let limits = op.limits.clone().filter(|l| !l.is_empty());
+-        let tabs = op
+-            .tabs
+-            .as_ref()
+-            .map(|t| -> Result<crate::profiles::TabPlan, String> {
+-                if t.positions_mm.is_some() && (t.count.is_some() || t.spacing_mm.is_some()) {
+-                    return Err("tabs are placed either at positions_mm or evenly by count or spacing_mm, not both: give only one of them".into());
+-                }
+-                if t.positions_mm.is_none() && t.position_tolerance_mm.is_some() {
+-                    return Err("tabs position_tolerance_mm applies only to positions_mm: give positions_mm or remove it".into());
+-                }
+-                if !(t.width_mm.is_finite() && t.width_mm > 0. && t.height_mm.is_finite() && t.height_mm > 0.)
+-                    || (t.positions_mm.is_none() && t.count.is_some() == t.spacing_mm.is_some())
+-                    || t.count.is_some_and(|n| n == 0 || n > 1000)
+-                    || t.spacing_mm.is_some_and(|s| !(s.is_finite() && s > 0.))
+-                {
+-                    return Err("tabs need a positive width and height, and either a count (1..1000) or a spacing".into());
+-                }
+-                if t.shape == TabShape::Rectangle && compensation == Compensation::Wear {
+-                    return Err("rectangular tabs move straight up and down, which cutter compensation does not allow: use triangular tabs".into());
+-                }
+-                let top = target + t.height_mm;
+-                let ramp = if t.shape == TabShape::Triangle { (top - target).max(0.) } else { 0. };
+-                let half = t.width_mm / 2. + cutter.diameter_mm / 2.;
+-                if let Some(points) = &t.positions_mm {
+-                    let tolerance = t.position_tolerance_mm.ok_or(
+-                        "tabs at positions_mm need position_tolerance_mm: how far a point may be from the part boundary and still be taken as on it",
+-                    )?;
+-                    if !(tolerance.is_finite() && tolerance > 0.) {
+-                        return Err(format!("tabs position_tolerance_mm {tolerance} must be positive"));
+-                    }
+-                    if points.is_empty() || points.len() > 1000 {
+-                        return Err(format!("tabs positions_mm needs 1..1000 points, not {}", points.len()));
+-                    }
+-                    if let Some(p) = points.iter().find(|p| !p.iter().all(|n| n.is_finite() && n.abs() <= 1e6)) {
+-                        return Err(format!("tab position ({}, {}) is not a finite point", p[0], p[1]));
+-                    }
+-                    // The part boundary each tool-center loop was offset from.
+-                    let definition = source.definition();
+-                    let boundaries = owners
+-                        .iter()
+-                        .map(|&(component, hole)| {
+-                            let c = &definition.components[component];
+-                            crate::pocket::Stroke::from_boundary(hole.map_or(&c.outer, |h| &c.holes[h]))
+-                        })
+-                        .collect::<Vec<_>>();
+-                    let centers = crate::profiles::tab_centers_at_points(
+-                        &boundaries,
+-                        &loops,
+-                        points,
+-                        tolerance,
+-                        half + ramp + guard,
+-                        t.width_mm,
+-                    )?;
+-                    for (k, (&(component, hole), c)) in owners.iter().zip(&centers).enumerate() {
+-                        if c.is_empty() {
+-                            let name = hole.map_or_else(
+-                                || format!("the outer boundary of component {component}"),
+-                                |h| format!("hole {h} of component {component}"),
+-                            );
+-                            report.diagnostics.push(format!(
+-                                "tabs: loop {k} ({name}) has no tab position and is cut without tabs"
+-                            ));
+-                        }
+-                    }
+-                    return Ok(crate::profiles::TabPlan { top, half, ramp: t.shape == TabShape::Triangle, centers });
+-                }
+-                let centers = loops
+-                    .iter()
+-                    .map(|ring| {
+-                        let length: f64 = ring.iter().map(crate::profiles::stroke_length).sum();
+-                        let n = t.count.map_or_else(
+-                            || (length / t.spacing_mm.unwrap()).round().max(1.) as usize,
+-                            |n| n as usize,
+-                        );
+-                        // Room for each tab, its ramps and a gap, away from
+-                        // the loop start (the leads).
+-                        if length / (2. * n as f64) <= half + ramp + guard {
+-                            return Err(format!(
+-                                "{n} tabs of width {} (plus the tool diameter and ramps) do not fit a loop {length:.3} mm long",
+-                                t.width_mm
+-                            ));
+-                        }
+-                        Ok((0..n).map(|k| (k as f64 + 0.5) * length / n as f64).collect())
+-                    })
+-                    .collect::<Result<Vec<Vec<f64>>, String>>()?;
+-                Ok(crate::profiles::TabPlan { top, half, ramp: t.shape == TabShape::Triangle, centers })
+-            })
+-            .transpose()?;
+         let motion_tolerance = op.tolerance_mm;
+         let settings = ProfileSettings {
+             id: op.id,
+diff --git a/src/entry.rs b/src/entry.rs
+index 9a07f42577122d7baf15c18fd41e4a11494420a4..3888184e561d81c267049344af36bc4584fa40a6 100644
+--- a/src/entry.rs
++++ b/src/entry.rs
+@@ -8,7 +8,7 @@ use crate::{
+ };
+ use serde::{Deserialize, Serialize};
+ use std::{
+-    collections::HashMap,
++    collections::{HashMap, HashSet},
+     f64::consts::{PI, TAU},
+ };
+ 
+@@ -578,6 +578,20 @@ pub(crate) fn fit_entries(
+             pocket.source_component(first.stroke.a, &mut work, usize::MAX, cancel)
+         })
+         .collect::<Result<_, String>>()?;
++    // A tour can revisit guide endpoints many times. Fitting depends only on
++    // the point, and the first attachment index wins an exact distance tie.
++    let attachments: Vec<Vec<_>> = tours
++        .iter()
++        .map(|tour| {
++            let mut points = HashSet::new();
++            tour.iter()
++                .enumerate()
++                .filter_map(|(i, guide)| {
++                    points.insert(guide.stroke.a.map(f64::to_bits)).then_some(i)
++                })
++                .collect()
++        })
++        .collect();
+     let mut seed_labels = HashMap::new();
+     let stages: &[bool] = match policy {
+         EntryPolicy::Helix => &[false],
+@@ -602,7 +616,13 @@ pub(crate) fn fit_entries(
+             } else {
+                 h.turns(radius, max_depth)?
+             };
+-            let candidates = pocket.entry_centers(cutter + radius.max(minimum), cancel)?;
++            let swept_radius = cutter + radius.max(minimum);
++            let mut candidates = pocket.entry_centers(swept_radius, cancel)?;
++            let mut points = HashSet::new();
++            candidates.retain(|center| {
++                (!stock_edge || pocket.outside_stock_disk(*center, swept_radius))
++                    && points.insert(center.map(f64::to_bits))
++            });
+             for (component, tour) in tours.iter().enumerate() {
+                 if chosen[component].is_some() {
+                     continue;
+@@ -610,15 +630,13 @@ pub(crate) fn fit_entries(
+                 let Some(first) = tour.first() else {
+                     return Err("empty helical entry navigation component".into());
+                 };
+-                let mut candidates = candidates.clone();
+-                candidates
+-                    .sort_by(|a, b| norm(*a, first.stroke.a).total_cmp(&norm(*b, first.stroke.a)));
+-                'candidate: for center in candidates {
+-                    if stock_edge
+-                        && !pocket.outside_stock_disk(center, cutter + radius.max(minimum))
+-                    {
+-                        continue;
+-                    }
++                let mut candidates: Vec<_> = candidates
++                    .iter()
++                    .enumerate()
++                    .map(|(i, &center)| (norm(center, first.stroke.a), i, center))
++                    .collect();
++                candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
++                'candidate: for (_, _, center) in candidates {
+                     if cancel.is_cancelled() {
+                         return Err("helical entry fit cancelled".into());
+                     }
+@@ -643,12 +661,12 @@ pub(crate) fn fit_entries(
+                     ) {
+                         continue;
+                     }
+-                    let mut nodes: Vec<_> = tour
++                    let mut nodes: Vec<_> = attachments[component]
+                         .iter()
+-                        .enumerate()
+-                        .map(|(i, g)| (norm(center, g.stroke.a), i))
++                        .map(|&i| (norm(center, tour[i].stroke.a), i))
+                         .collect();
+-                    nodes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
++                    nodes.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
++                    let mut blocking_edge = None;
+                     for (_, attachment) in nodes {
+                         if cancel.is_cancelled() {
+                             return Err("helical entry fit cancelled".into());
+@@ -672,7 +690,9 @@ pub(crate) fn fit_entries(
+                         {
+                             continue;
+                         }
+-                        if pocket.link_geometry_fits_radius(center, node, cutter + minimum) {
++                        if pocket.link_geometry_fits_with_hint(
++                            center, node, cutter + minimum, &mut blocking_edge,
++                        ) {
+                             chosen[component] = Some(EntryLocation {
+                                 center,
+                                 radius,
+diff --git a/src/facing.rs b/src/facing.rs
+index 368750389bff41a35d6aabb480b51df2205513c6..83901e5081206863af93785c6eea1e6b927127d7 100644
+--- a/src/facing.rs
++++ b/src/facing.rs
+@@ -441,7 +441,7 @@ impl FacingPlan {
+     /// where a proven link exists, and finished by a pass along each limit's
+     /// edge, every entry a vertical descent with the whole cutter
+     /// `entry_air_gap_mm` clear of the stock. Those rows run along X and are
+-    /// linked in zigzag, so `axis="y"`, `mode="one_way"` and `reverse` are
++    /// linked in zigzag, so `axis="y"` and `mode="one_way"` are
+     /// refused by name there rather than ignored.
+     fn prepare_limited(
+         op: FacingOperation,
+@@ -486,9 +486,6 @@ impl FacingPlan {
+                 "mode \"one_way\" is unavailable there: use mode \"zigzag\"",
+             ));
+         }
+-        if op.reverse {
+-            return Err(refuse("reverse is unavailable there: use reverse=False"));
+-        }
+         let route = around::route(&plan, &reaching, r, plan.floor_radius, cancel)?;
+         plan.around = Some(route.steps);
+         plan.report.strategy = "facing_round_limits";
+diff --git a/src/facing/around.rs b/src/facing/around.rs
+index 4c1bad718125395fab27cb568a852a50828bedfc..979096377d08e661f792cb6c9442a71e46447d43 100644
+--- a/src/facing/around.rs
++++ b/src/facing/around.rs
+@@ -49,6 +49,8 @@
+ //! Nothing here is trusted for safety: every move is put through
+ //! `PreparedLimits::allows_curve`, the proof the run's link guard uses, before
+ //! it is planned, and a move that cannot be proven is not made.
++mod directed;
++
+ use super::FacingPlan;
+ use crate::{
+     Point,
+@@ -1270,7 +1272,11 @@ pub(super) fn route(
+         // Retracting to the feed height and plunging back takes at least as
+         // long as this much fed travel (`PocketPlan`'s stay-down rule).
+         let economical = (h.feed - z) * (1. + op.feed_mm_min / op.plunge_mm_min);
+-        let at = builder.rows(layout, z, economical)?;
++        let at = if op.reverse {
++            builder.reversed_rows(layout, z, economical)?
++        } else {
++            builder.rows(layout, z, economical)?
++        };
+         builder.edges(layout, z, at, economical)?;
+         builder.report.air_stretches_omitted += layout.air_stretches_omitted;
+         builder.report.air_edge_runs_omitted += layout.air_edge_runs_omitted;
+diff --git a/src/facing/around/directed.rs b/src/facing/around/directed.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..01c3a53a6e60ec28af0bfe4626d16cef6ff8cef4
+--- /dev/null
++++ b/src/facing/around/directed.rs
+@@ -0,0 +1,144 @@
++//! Keep the direction of every clipped stretch of a reversed zigzag. A
++//! blocked start can be reached from a previously cut neighbouring row. Its
++//! approach runs along that cleared row, then steps directly to the requested
++//! start, never backtracking through uncut stock on the destination row.
++use super::{At, Builder, Count, Layout, Stretch};
++use crate::{
++    Point,
++    motion::{Curve, MoveKind},
++    stock::CancelSignal,
++};
++
++#[derive(Clone, Copy)]
++enum Access {
++    Air,
++    From { row: usize, xy: Point },
++}
++
++fn start(s: &Stretch) -> Point {
++    [s.x[usize::from(s.row % 2 == 0)], s.y]
++}
++
++impl<C: CancelSignal> Builder<'_, C> {
++    /// The closest point of an already cut neighbouring stretch from which
++    /// one stepover reaches the desired start without crossing a limit.
++    fn approach(&self, from: &Stretch, to: &Stretch, z: f64) -> Result<Option<Point>, String> {
++        if from.row.abs_diff(to.row) != 1 || from.x[0] > to.x[1] || to.x[0] > from.x[1] {
++            return Ok(None);
++        }
++        let [x, y] = start(to);
++        let xy = [x.clamp(from.x[0], from.x[1]), from.y];
++        let step = Curve::Line {
++            start: [xy[0], xy[1], z],
++            end: [x, y, z],
++        };
++        Ok(self.proven(&step, MoveKind::Cut)?.then_some(xy))
++    }
++
++    /// Enter the previously cut route from its original air start. Every
++    /// link here lies on a row or a step already swept at this very depth.
++    fn reenter(
++        &mut self,
++        layout: &Layout,
++        access: &[Option<Access>],
++        mut row: usize,
++        z: f64,
++    ) -> Result<(), String> {
++        let mut steps = Vec::new();
++        while let Some(Access::From { row: parent, xy }) = access[row] {
++            self.poll()?;
++            steps.push((xy, start(&layout.stretches[row])));
++            row = parent;
++        }
++        self.enter(start(&layout.stretches[row]), z)?;
++        for (via, to) in steps.into_iter().rev() {
++            self.feed_to(via, true, Count::None)?;
++            self.feed_to(to, true, Count::StayDown)?;
++        }
++        Ok(())
++    }
++
++    pub(super) fn reversed_rows(
++        &mut self,
++        layout: &mut Layout,
++        z: f64,
++        economical: f64,
++    ) -> Result<At, String> {
++        let mut access = vec![None; layout.stretches.len()];
++        let mut rows = vec![Vec::new(); self.plan.report.rows_per_pass];
++        for (t, s) in layout.stretches.iter().enumerate() {
++            rows[s.row].push(t);
++        }
++        // The high-X stretch is first on rows running towards low X.
++        for row in rows.iter_mut().step_by(2) {
++            row.reverse();
++        }
++        let mut at = At::Free;
++        let mut remaining = access.len();
++        while remaining > 0 {
++            let before = remaining;
++            for &t in rows.iter().flatten() {
++                self.poll()?;
++                if access[t].is_some() {
++                    continue;
++                }
++                let to = &layout.stretches[t];
++                let s = usize::from(to.row % 2 == 0);
++                let xy = start(to);
++                let mut via = None;
++                if let At::Stretch { stretch, .. } = at
++                    && let Some(point) = self.approach(&layout.stretches[stretch], to, z)?
++                {
++                    via = Some((stretch, point));
++                }
++                if via.is_none() && !to.air[s] {
++                    for &p in rows[to.row.saturating_sub(1)..=(to.row + 1).min(rows.len() - 1)]
++                        .iter()
++                        .flatten()
++                    {
++                        if access[p].is_some()
++                            && let Some(point) = self.approach(&layout.stretches[p], to, z)?
++                        {
++                            via = Some((p, point));
++                            break;
++                        }
++                    }
++                }
++                access[t] = if let Some((p, point)) = via {
++                    if !matches!(at, At::Stretch { stretch, .. } if stretch == p) {
++                        self.reenter(layout, &access, p, z)?;
++                    }
++                    self.feed_to(point, true, Count::None)?;
++                    self.feed_to(xy, false, Count::StayDown)?;
++                    self.report.stay_down_links += 1;
++                    // Prefer a short direct re-entry when this end is in air.
++                    Some(if to.air[s] {
++                        Access::Air
++                    } else {
++                        Access::From { row: p, xy: point }
++                    })
++                } else if to.air[s] {
++                    let from = [self.position[0], self.position[1]];
++                    if self.position[2] == z && self.air_link(from, xy, z, economical)?.is_some() {
++                        self.feed_to(xy, true, Count::StayDown)?;
++                        self.report.stay_down_links += 1;
++                    } else {
++                        self.enter(xy, z)?;
++                    }
++                    Some(Access::Air)
++                } else {
++                    continue;
++                };
++                at = self.cut_stretch(layout, t, s)?;
++                remaining -= 1;
++            }
++            if before == remaining {
++                return Err(format!(
++                    "facing {}: no entry from outside the stock or proven adjacent-row step reaches the requested start of {} reversed row stretches at Z{z}",
++                    self.plan.op.id, remaining
++                ));
++            }
++        }
++        Ok(at)
++    }
++}
+diff --git a/src/finishing.rs b/src/finishing.rs
+index 7c46d96b8eaa893b9af0c7a8e3e0793dd2844bdb..26c0ba98dea8e31f99cf6f4129416ddd91e10cb4 100644
+--- a/src/finishing.rs
++++ b/src/finishing.rs
+@@ -252,6 +252,9 @@ pub struct ParallelOperation<G = SurfaceMesh> {
+     pub id: String,
+     pub tool: String,
+     pub surface: G,
++    /// Optional faces to finish. The full surface always controls cutter height and gouge checks.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub contact_surface: Option<G>,
+     pub floor_z_mm: f64,
+     /// Row spacing (raster) or ring pitch (spiral). Not used by radial or
+     /// project, which require 0.
+@@ -264,7 +267,8 @@ pub struct ParallelOperation<G = SurfaceMesh> {
+     /// Raster row direction.
+     #[serde(default = "default_axis")]
+     pub axis: TraverseAxis,
+-    /// Raster: start the first row from the high end. Others require false.
++    /// Raster: start the first row from the high end. Scallop: reverse the
++    /// direction of every pass. Other patterns require false.
+     #[serde(default)]
+     pub reverse: bool,
+     /// Raster: cut every row in the same direction (from the low end of
+@@ -327,6 +331,12 @@ pub struct ParallelOperation<G = SurfaceMesh> {
+     /// `ParallelPlan::plunge_or_ramp`).
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub entry: Option<crate::entry::PocketEntry>,
++    /// Apply the ramp's declared angle to the actual descending tip chord
++    /// after lifting it over the protected part. A ramp that cannot reach
++    /// the pass start at that angle is refused. By default the angle applies
++    /// to the nominal ramp before surface following.
++    #[serde(default, skip_serializing_if = "is_false")]
++    pub limit_actual_ramp_angle: bool,
+ }
+ fn default_axis() -> TraverseAxis {
+     TraverseAxis::X
+@@ -522,9 +532,11 @@ impl<G> ParallelOperation<G> {
+         Ok(ParallelOperation {
+             limits: self.limits,
+             entry: self.entry,
++            limit_actual_ramp_angle: self.limit_actual_ramp_angle,
+             id: self.id,
+             tool: self.tool,
+             surface: f(self.surface)?,
++            contact_surface: self.contact_surface.map(f).transpose()?,
+             floor_z_mm: self.floor_z_mm,
+             stepover_mm: self.stepover_mm,
+             fit_arcs: self.fit_arcs,
+@@ -985,9 +997,10 @@ impl ParallelPlan {
+                     )
+                 },
+                 (
+-                    op.pattern.is_raster() || !op.reverse,
++                    matches!(op.pattern, FinishPattern::Raster | FinishPattern::Scallop)
++                        || !op.reverse,
+                     format!(
+-                        "reverse applies to the raster pattern only; the {} pattern has its own direction",
++                        "reverse applies to raster and scallop; the {} pattern has its own direction",
+                         op.pattern.name()
+                     ),
+                 ),
+@@ -1129,27 +1142,50 @@ impl ParallelPlan {
+             CutterShape::Bull { corner_radius_mm } => Some(corner_radius_mm),
+             _ => None,
+         };
+-        let flat = if let Some(corner) = corner {
+-            let index = crate::flat::Index::new(mesh, op.floor_z_mm, radius, cancel)?;
+-            // The offset cutter (grown by the offset in every direction)
+-            // has its radius and corner grown, and its tip lowered, by it.
+-            let offset = inflated - radius;
+-            let guard_offset = op.surface.surface_error_mm + 2. * guard;
+-            let grow = |c: f64, by: f64| if c == 0. { 0. } else { c + by };
+-            Some(FlatContact {
+-                scratch: std::cell::RefCell::new((vec![0; index.len()], 0)),
+-                index,
+-                radius: inflated,
+-                corner: grow(corner, offset),
+-                lift: offset,
+-                guard_radius: radius + guard_offset,
+-                guard_corner: grow(corner, guard_offset),
+-                guard_lift: guard_offset,
+-                flat: corner == 0.,
+-            })
+-        } else {
+-            None
+-        };
++        let flat_contact =
++            |mesh: &SurfaceMesh, floor: f64| -> Result<Option<FlatContact>, String> {
++                Ok(if let Some(corner) = corner {
++                    let index = crate::flat::Index::new(mesh, floor, radius, cancel)?;
++                    // The offset cutter (grown by the offset in every direction)
++                    // has its radius and corner grown, and its tip lowered, by it.
++                    let offset = inflated - radius;
++                    let guard_offset = op.surface.surface_error_mm + 2. * guard;
++                    let grow = |c: f64, by: f64| if c == 0. { 0. } else { c + by };
++                    Some(FlatContact {
++                        scratch: std::cell::RefCell::new((vec![0; index.len()], 0)),
++                        index,
++                        radius: inflated,
++                        corner: grow(corner, offset),
++                        lift: offset,
++                        guard_radius: radius + guard_offset,
++                        guard_corner: grow(corner, guard_offset),
++                        guard_lift: guard_offset,
++                        flat: corner == 0.,
++                    })
++                } else {
++                    None
++                })
++            };
++        let flat = flat_contact(mesh, op.floor_z_mm)?;
++        // A target face admits a row station only where the same cutter is
++        // supported by it on the complete part. Its artificial base must be
++        // below every physical candidate contact, including a selected floor.
++        let mut target_flat = None;
++        let mut target_ball = None;
++        if let Some(target) = &op.contact_surface {
++            let lowest = target
++                .triangles
++                .iter()
++                .flatten()
++                .map(|p| p[2])
++                .fold(op.floor_z_mm, f64::min);
++            let base = lowest - 2. * inflated - 1.;
++            if corner.is_some() {
++                target_flat = flat_contact(target, base)?;
++            } else {
++                target_ball = Some(target.prepare(base, op.tolerance_mm, cancel)?);
++            }
++        }
+         if matches!(op.pattern, FinishPattern::Scallop) {
+             let spacing = (op.stepover_mm / 4.)
+                 .min(radius / 4.)
+@@ -1164,6 +1200,11 @@ impl ParallelPlan {
+                 &mut slope_work,
+                 cancel,
+             )?;
++            if op.reverse {
++                for pass in &mut passes {
++                    pass.reverse();
++                }
++            }
+         }
+         let mut geodesic_report = None;
+         if let FinishPattern::Geodesic { seed, tool_centre } = &op.pattern {
+@@ -1265,7 +1306,11 @@ impl ParallelPlan {
+             .filter(|l| !l.is_empty())
+             .map(|l| crate::limits::PreparedLimits::new(l, radius, op.tolerance_mm))
+             .transpose()?;
+-        let rows = if limits.is_some() || rest.is_some() || region_limits.is_some() {
++        let rows = if limits.is_some()
++            || rest.is_some()
++            || region_limits.is_some()
++            || op.contact_surface.is_some()
++        {
+             if op.pattern.is_raster() {
+                 passes = (0..rows)
+                     .map(|row| {
+@@ -1286,6 +1331,11 @@ impl ParallelPlan {
+             passes = filter_runs(passes, spacing, |p| {
+                 if let Some(f) = &flat {
+                     let tip = f.tip(p);
++                    if let Some(target) = &target_flat
++                        && (tip - target.tip(p)).abs() > op.tolerance_mm
++                    {
++                        return Ok(false);
++                    }
+                     if let (Some(map), Some(threshold)) = (&rest, op.rest_threshold_mm)
+                         && !map.engaged(p, tip, radius, corner.unwrap(), threshold)
+                     {
+@@ -1296,13 +1346,24 @@ impl ParallelPlan {
+                     });
+                 }
+                 let here = surface.contact(p, inflated, &mut slope_work, cancel)?;
++                let support = if let Some(target) = &target_ball {
++                    let selected = target.contact(p, inflated, &mut slope_work, cancel)?;
++                    if selected.on_base()
++                        || (here.center_z - selected.center_z).abs() > op.tolerance_mm
++                    {
++                        return Ok(false);
++                    }
++                    selected
++                } else {
++                    here
++                };
+                 if let (Some(map), Some(threshold)) = (&rest, op.rest_threshold_mm)
+                     && !map.engaged(p, here.center_z - radius, radius, radius, threshold)
+                 {
+                     return Ok(false);
+                 }
+                 if let Some((lo, hi)) = limits {
+-                    let angle = here.contact_angle(inflated);
++                    let angle = support.contact_angle(inflated);
+                     if angle < lo - guard_angle || angle > hi + guard_angle {
+                         return Ok(false);
+                     }
+@@ -1317,6 +1378,9 @@ impl ParallelPlan {
+                 }
+                 Ok(true)
+             })?;
++            if passes.is_empty() && op.contact_surface.is_some() {
++                return Err("selected finishing faces have no reachable cutter contact at this pass spacing and slope range".into());
++            }
+             if passes.is_empty() && rest.is_some() {
+                 return Err(
+                     "rest finishing selected no resolvable strokes above the threshold; completion remains unproven"
+@@ -2159,8 +2223,9 @@ impl ParallelPlan {
+     /// the declared `RampEntry` ramps down the pass's own path (a raster
+     /// row's line, or a pattern pass's polyline, as far as a ramp from the
+     /// feed height would reach), from the stock's top over that path, never
+-    /// below the part's contact along it (z = max(planar ramp, contact)),
+-    /// every move proven clear of the part (`ramped_entries`). No entry
++    /// below the part's contact along it. Every move clears the part.
++    /// With `limit_actual_ramp_angle`, its actual descent also respects the
++    /// declared angle and must reach the pass start (`ramped_entries`). No entry
+     /// declared, a one-way pass (a zigzag would cut back along the row),
+     /// stock above the feed height, a ramp that does not fit and one that is
+     /// not clear are refused, naming the pass: the cutter is never plunged
+@@ -2341,12 +2406,31 @@ impl ParallelPlan {
+                 samples.push(([xy[0], xy[1], planar.max(contact)], planar));
+             }
+         }
+-        let mut points = Vec::with_capacity(samples.len());
++        let count = samples.len();
++        let slope = metallic::tan(ramp.angle_rad);
++        let mut points = Vec::with_capacity(count);
+         let mut previous = ([a[0], a[1], top], top);
+-        for next in samples {
++        for (index, next) in samples.into_iter().enumerate() {
+             // Stack of pending moves from `previous`, each with its depth.
+             let mut pending = vec![(next, 0u32)];
+-            while let Some((end, depth)) = pending.pop() {
++            while let Some((mut end, depth)) = pending.pop() {
++                let at_target = index + 1 == count && pending.is_empty();
++                let run = (end.0[0] - previous.0[0]).hypot(end.0[1] - previous.0[1]);
++                // A protected rise can put the tip above the planar ramp. From
++                // the last accepted tip, spend only this chord's XY travel on
++                // descent, including after a clearance-driven subdivision.
++                if self.op.limit_actual_ramp_angle && at_target {
++                    let drop = previous.0[2] - entry;
++                    if drop.atan2(run) > ramp.angle_rad + 1e-10 {
++                        return Err(format!(
++                            "{which}: the protected surface leaves insufficient travel to reach the pass start at Z{entry:.3} within the {:.3} degree ramp limit",
++                            ramp.angle_rad.to_degrees()
++                        ));
++                    }
++                    end.0[2] = entry;
++                } else if self.op.limit_actual_ramp_angle {
++                    end.0[2] = end.0[2].max(previous.0[2] - slope * run);
++                }
+                 let from = [
+                     previous.0[0],
+                     previous.0[1],
+@@ -2358,7 +2442,6 @@ impl ParallelPlan {
+                     previous = end;
+                     continue;
+                 }
+-                let run = (end.0[0] - previous.0[0]).hypot(end.0[1] - previous.0[1]);
+                 if depth >= 24 || run <= 16. * self.op.tolerance_mm || points.len() > 1_000_000 {
+                     return Err(format!(
+                         "{which}: the declared ramp down the pass's path is not clear of the part (a move reaches X{:.3} Y{:.3} Z{:.3}). Rough or rest-rough this area first",
+diff --git a/src/holes/tap.rs b/src/holes/tap.rs
+index 279eccf23e80b4d52bc87cc48e89182089d1a357..874d7a6187ee28e3e512967efe076114cfd8e7ce 100644
+--- a/src/holes/tap.rs
++++ b/src/holes/tap.rs
+@@ -55,6 +55,10 @@ pub struct TappingOperation {
+     pub hand: Hand,
+     /// Tap tip depth (absolute Z).
+     pub depth_z_mm: f64,
++    /// Recessed beginning of the tap-drill bore. The R plane remains above
++    /// stock. The caller checks recess access with the complete tool and stock.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub entry_z_mm: Option<f64>,
+     /// Space the hole must have below the tap tip (controller overrun,
+     /// chips). Default: one pitch.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+@@ -126,6 +130,15 @@ impl TappingPlan {
+         let def = tool.cutter().definition();
+         let r = def.diameter_mm / 2.;
+         let guard = 16. * op.tolerance_mm;
++        let stock_top = spec.max_mm[2];
++        let entry = op.entry_z_mm.unwrap_or(stock_top);
++        let stock_reach = stock_top - op.depth_z_mm;
++        let cutting_reach = entry - op.depth_z_mm;
++        let cutting_top = if op.entry_z_mm.is_some() {
++            "the recessed entry"
++        } else {
++            "the stock top"
++        };
+         let clearance = op.bottom_clearance_mm.unwrap_or(op.pitch_mm);
+         let feed = op.pitch_mm * op.spindle_rpm;
+         crate::heights::require(
+@@ -136,7 +149,7 @@ impl TappingPlan {
+                     "tapping needs a tap modeled as a flat cutter of its drill (minor) diameter (camlib.tools.Tap)".into(),
+                 ),
+                 (
+-                    [op.pitch_mm, op.depth_z_mm, clearance]
++                    [op.pitch_mm, op.depth_z_mm, clearance, entry]
+                         .iter()
+                         .all(|x| x.is_finite() && x.abs() <= 1e6),
+                     "all numeric parameters must be finite".into(),
+@@ -157,13 +170,25 @@ impl TappingPlan {
+                     ),
+                 ),
+                 (
+-                    spec.max_mm[2] - op.depth_z_mm <= def.cutting_length_mm - guard,
++                    op.depth_z_mm < entry && entry <= stock_top,
++                    format!(
++                        "entry_z_mm {entry} must be above the tap tip and at or below the stock top {stock_top}"
++                    ),
++                ),
++                (
++                    cutting_reach <= def.cutting_length_mm - guard,
+                     format!(
+-                        "tap depth {} below the stock top exceeds the thread length {}",
+-                        spec.max_mm[2] - op.depth_z_mm,
++                        "tap depth {cutting_reach} below {cutting_top} exceeds the thread length {}",
+                         def.cutting_length_mm
+                     ),
+                 ),
++                (
++                    op.entry_z_mm.is_none() || stock_reach <= assembly.stickout_mm - guard,
++                    format!(
++                        "tap depth {stock_reach} below the stock top exceeds tool stickout {}",
++                        assembly.stickout_mm
++                    ),
++                ),
+             ],
+         )?;
+         let core = Core {
+diff --git a/src/operation.rs b/src/operation.rs
+index 936f947a1a46e4753acdc01e0556be0207d67566..c828b463c3bf8c3d3effb569917274c0b691f534 100644
+--- a/src/operation.rs
++++ b/src/operation.rs
+@@ -226,8 +226,9 @@ impl OperationPlan {
+             other => Self::prepare(other, tool, stock.spec(), initial, first_id, cancel),
+         }
+     }
+-    /// Resolve declared drilling dependencies from the complete source run.
+-    pub(crate) fn prepare_in_run(
++    /// Prepare this operation against the committed stock and its ordered manifest.
++    /// Resolves declared drilling preparation and later full-floor bore coverage.
++    pub fn prepare_in_run(
+         manifest: &crate::stream::StreamManifest,
+         index: usize,
+         stock: &Stock,
+@@ -249,6 +250,77 @@ impl OperationPlan {
+         if let Operation::Drilling(d) = &mut op {
+             d.preparation = None;
+         }
++        if let Operation::Roughing(rough) = &op
++            && !rough.defer_to_bores.is_empty()
++        {
++            probe_only_probes(&op, tool)?;
++            let mut bores = Vec::new();
++            for id in &rough.defer_to_bores {
++                let Some(Operation::Bore(bore)) = manifest.operations[index + 1..]
++                    .iter()
++                    .find(|operation| operation.id() == id)
++                else {
++                    return Err(format!("{}: missing later bore owner {id}", rough.id));
++                };
++                if bore.work_offset != rough.work_offset {
++                    continue;
++                }
++                let Some(assembly) = manifest.tools.iter().find(|t| t.id == bore.tool) else {
++                    continue;
++                };
++                let Ok(Self::Bore(qualified)) = Self::prepare(
++                    Operation::Bore(bore.clone()),
++                    assembly,
++                    stock.spec(),
++                    initial,
++                    1,
++                    cancel,
++                ) else {
++                    if cancel.is_cancelled() {
++                        return Err("bore ownership preparation cancelled".into());
++                    }
++                    continue;
++                };
++                let report = qualified.report();
++                if report.core_cleared_nominal {
++                    for &center in &bore.centers_mm {
++                        bores.push(crate::roughing::BoreCoverage {
++                            id: id.clone(),
++                            center,
++                            radius: report.nominal_machined_diameter_mm / 2.
++                                - 16. * bore.tolerance_mm,
++                            floor: report.target_z_mm + 16. * bore.tolerance_mm,
++                        });
++                    }
++                }
++            }
++            match RoughingPlan::prepare_for_bores(
++                rough.clone(),
++                tool,
++                stock,
++                initial,
++                first_id,
++                &bores,
++                cancel,
++            ) {
++                Ok(plan) => return Ok(Self::Roughing(Box::new(plan))),
++                Err(error) if cancel.is_cancelled() => return Err(error),
++                Err(_) => {
++                    // Ownership is an optional optimization. Preserve a valid
++                    // ordinary path if the smaller region cannot be prepared.
++                    let mut ordinary = rough.clone();
++                    ordinary.defer_to_bores.clear();
++                    return Self::prepare_with_stock(
++                        Operation::Roughing(ordinary),
++                        tool,
++                        stock,
++                        initial,
++                        first_id,
++                        cancel,
++                    );
++                }
++            }
++        }
+         let mut plan = Self::prepare_with_stock(op, tool, stock, initial, first_id, cancel)?;
+         if let Self::Drilling(d) = &mut plan {
+             d.set_preparation_report(report);
+diff --git a/src/profiles.rs b/src/profiles.rs
+index 2330d3d9b942242d0b97849fb01e8b7fda7ce9f0..fdc2df4872d3f60d8e9b20972f6dcbd2637aa09e 100644
+--- a/src/profiles.rs
++++ b/src/profiles.rs
+@@ -187,6 +187,12 @@ fn loop_nearest(strokes: &[Stroke], p: crate::Point, eps: f64) -> (f64, f64, cra
+     }
+     best
+ }
++#[derive(Clone, Copy)]
++pub(crate) struct TabRelocation {
++    pub guard: f64,
++    pub maximum_offset: f64,
++}
++
+ /// Tab centers (arc length on each tool-center loop) for tabs at given XY
+ /// points on the part boundary, as picked points place them in established
+ /// CAM (Fusion 2D Contour "Tab Positioning: At points"; FreeCAD CAM Tag
+@@ -207,6 +213,7 @@ pub(crate) fn tab_centers_at_points(
+     tolerance: f64,
+     reach: f64,
+     width: f64,
++    relocate: Option<TabRelocation>,
+ ) -> Result<Vec<Vec<f64>>, String> {
+     // Per loop: (center, the point given).
+     let mut placed: Vec<Vec<(f64, crate::Point)>> = vec![vec![]; loops.len()];
+@@ -219,21 +226,38 @@ pub(crate) fn tab_centers_at_points(
+                 (k, d, foot)
+             })
+             .collect();
+-        let on: Vec<&(usize, f64, crate::Point)> =
+-            near.iter().filter(|n| n.1 <= tolerance).collect();
++        let mut on: Vec<_> = near.iter().filter(|n| n.1 <= tolerance).collect();
++        if let Some(policy) = relocate {
++            on.sort_by(|a, b| a.1.total_cmp(&b.1));
++            if on.len() >= 2 && on[1].1 - on[0].1 > policy.guard {
++                on.truncate(1);
++            }
++        }
+         match on.as_slice() {
+             [] => {
+                 let (_, d, foot) = near
+                     .iter()
+                     .min_by(|a, b| a.1.total_cmp(&b.1))
+                     .ok_or("tabs need a selected boundary loop")?;
++                let reason = if relocate.is_some() {
++                    "too far away; "
++                } else {
++                    ""
++                };
+                 return Err(format!(
+-                    "tab position ({}, {}) is not on a selected part boundary: the nearest point on one, ({:.4}, {:.4}), is {d:.4} mm away, more than position_tolerance_mm {tolerance}; give a point on the boundary (or select its loop with `boundaries`)",
++                    "tab position ({}, {}) is not on a selected part boundary: {reason}the nearest point on one, ({:.4}, {:.4}), is {d:.4} mm away, more than position_tolerance_mm {tolerance}; give a point on the boundary (or select its loop with `boundaries`)",
+                     p[0], p[1], foot[0], foot[1]
+                 ));
+             }
+             [(k, _, foot)] => {
+-                let (_, center, _) = loop_nearest(&loops[*k], *foot, tolerance);
++                let corner_tolerance = relocate.map_or(tolerance, |policy| policy.guard);
++                let (offset, center, _) = loop_nearest(&loops[*k], *foot, corner_tolerance);
++                if relocate.is_some_and(|policy| offset > policy.maximum_offset) {
++                    return Err(format!(
++                        "tab position ({}, {}) cannot be reached by the offset contour",
++                        p[0], p[1]
++                    ));
++                }
+                 placed[*k].push((center, p));
+             }
+             [a, b, ..] => {
+@@ -253,7 +277,7 @@ pub(crate) fn tab_centers_at_points(
+         let start = ring[0].a;
+         for (c, p) in [tabs[0], tabs[tabs.len() - 1]] {
+             let room = c.min(length - c);
+-            if room <= reach {
++            if room <= reach && relocate.is_none() {
+                 return Err(format!(
+                     "the tab at ({}, {}) is {room:.3} mm along the tool path from the loop start ({:.4}, {:.4}), where the tool enters and leaves: a tab of width {width} needs more than {reach:.3} mm there (half its width, the tool radius and its ramp) on a loop {length:.3} mm long; move the tab",
+                     p[0], p[1], start[0], start[1]
+@@ -279,6 +303,84 @@ pub(crate) fn tab_centers_at_points(
+         .map(|tabs| tabs.into_iter().map(|t| t.0).collect())
+         .collect())
+ }
++/// Choose a new entry only when the requested tab crosses the current seam.
++pub(crate) fn relocate_tab_seam(
++    ring: &mut Vec<Stroke>,
++    centers: &mut [f64],
++    reach: f64,
++    guard: f64,
++) -> Result<(), String> {
++    let Some((&first, &last)) = centers.first().zip(centers.last()) else {
++        return Ok(());
++    };
++    let length: f64 = ring.iter().map(stroke_length).sum();
++    let wrap_gap = first + length - last;
++    if wrap_gap <= 2. * reach {
++        return Err("explicit tabs overlap around the contour seam or leave too little room for the cutter and ramps".into());
++    }
++    if first > reach && length - last > reach {
++        return Ok(());
++    }
++    // Other gaps were checked while projecting the picked positions.
++    let (start, gap) = centers.windows(2).map(|w| (w[0], w[1] - w[0])).fold(
++        (last, wrap_gap),
++        |best, candidate| {
++            if candidate.1 > best.1 {
++                candidate
++            } else {
++                best
++            }
++        },
++    );
++    let middle = (start + gap / 2.).rem_euclid(length);
++    // Snap to an existing vertex only if both tabs will still clear the seam.
++    let snap = (guard / 4.).min((gap / 2. - reach) / 2.);
++    let seam = move_seam(ring, middle, snap)?;
++    for c in centers.iter_mut() {
++        *c = (*c - seam).rem_euclid(length);
++    }
++    centers.sort_by(f64::total_cmp);
++    Ok(())
++}
++
++/// Start at a clear interval between tabs. Splitting a stroke preserves its exact line or arc.
++fn move_seam(strokes: &mut Vec<Stroke>, seam: f64, snap: f64) -> Result<f64, String> {
++    let mut start = 0.;
++    for index in 0..strokes.len() {
++        let stroke = strokes[index];
++        let length = stroke_length(&stroke);
++        let end = start + length;
++        if seam <= end {
++            if seam - start <= snap {
++                strokes.rotate_left(index);
++                return Ok(start);
++            }
++            if end - seam <= snap {
++                let next = (index + 1) % strokes.len();
++                strokes.rotate_left(next);
++                return Ok(end);
++            }
++            let t = (seam - start) / length;
++            let point = stroke_point(&stroke, t);
++            let part = |factor: f64| stroke.arc.map(|(c, a)| (c, a * factor));
++            strokes[index] = Stroke {
++                a: point,
++                b: stroke.b,
++                arc: part(1. - t),
++            };
++            strokes.rotate_left(index);
++            strokes.push(Stroke {
++                a: stroke.a,
++                b: point,
++                arc: part(t),
++            });
++            return Ok(seam);
++        }
++        start = end;
++    }
++    Err("could not place the contour start between holding tabs".into())
++}
++
+ /// The point at parameter t of a stroke, exactly its ends at 0 and 1.
+ pub(crate) fn stroke_point(s: &Stroke, t: f64) -> crate::Point {
+     if t <= 0. {
+@@ -1122,6 +1224,7 @@ mod tab_position_tests {
+                 0.01,
+                 1.,
+                 1.,
++                None,
+             )
+             .unwrap()[0][0]
+         };
+@@ -1135,6 +1238,38 @@ mod tab_position_tests {
+         assert!((place([10., 10.]) - (10. + arc + 10. + arc / 2.)).abs() < 1e-12);
+         assert!((place([10.004, 10.004]) - (10. + arc + 10. + arc / 2.)).abs() < 1e-12);
+     }
++    #[test]
++    fn moving_a_seam_through_an_arc_preserves_geometry_and_tab_position() {
++        for direction in [1., -1.] {
++            let vertices = [
++                [2., 0.],
++                [0., direction * 2.],
++                [-2., 0.],
++                [0., -direction * 2.],
++            ];
++            let mut ring: Vec<_> = (0..4)
++                .map(|i| Stroke {
++                    a: vertices[i],
++                    b: vertices[(i + 1) % 4],
++                    arc: Some(([0., 0.], direction * FRAC_PI_2)),
++                })
++                .collect();
++            let wanted = stroke_point(&ring[0], 0.4 / stroke_length(&ring[0]));
++            let mut centers = [0.4];
++            relocate_tab_seam(&mut ring, &mut centers, 1., 1e-4).unwrap();
++            assert_eq!(ring.len(), 5);
++            assert!(
++                ring.iter()
++                    .zip(ring.iter().cycle().skip(1))
++                    .all(|(a, b)| a.b == b.a)
++            );
++            let turn: f64 = ring.iter().map(|s| s.arc.unwrap().1).sum();
++            assert!((turn - direction * 4. * FRAC_PI_2).abs() < 1e-12);
++            let (distance, along, _) = loop_nearest(&ring, wanted, 0.);
++            assert!(distance < 1e-12 && (along - centers[0]).abs() < 1e-12);
++        }
++    }
++
+     #[test]
+     fn a_point_between_two_loops_is_refused() {
+         let (part, path) = square();
+@@ -1150,14 +1285,26 @@ mod tab_position_tests {
+         // A second part 0.01 mm to the right of the first.
+         let parts = [part.clone(), shift(&part, 10.01)];
+         let paths = [path.clone(), shift(&path, 10.01)];
+-        let e = tab_centers_at_points(&parts, &paths, &[[10.005, 5.]], 0.01, 1., 1.).unwrap_err();
++        let e =
++            tab_centers_at_points(&parts, &paths, &[[10.005, 5.]], 0.01, 1., 1., None).unwrap_err();
+         assert!(
+             e.contains("(10.005, 5) is within position_tolerance_mm 0.01 of two boundary loops"),
+             "{e}"
+         );
+         // With a tolerance that tells them apart it belongs to the nearer.
+-        let c = tab_centers_at_points(&parts, &paths, &[[10.002, 5.]], 0.004, 1., 1.).unwrap();
++        let c =
++            tab_centers_at_points(&parts, &paths, &[[10.002, 5.]], 0.004, 1., 1., None).unwrap();
+         assert!(c[1].is_empty() && (c[0][0] - (10. + 2. * FRAC_PI_2 + 5.)).abs() < 1e-12);
++        let relocate = Some(TabRelocation {
++            guard: 0.0001,
++            maximum_offset: 2.01,
++        });
++        let ambiguous =
++            tab_centers_at_points(&parts, &paths, &[[10.005, 5.]], 0.01, 1., 1., relocate);
++        assert!(ambiguous.unwrap_err().contains("two boundary loops"));
++        let distinct =
++            tab_centers_at_points(&parts, &paths, &[[10.002, 5.]], 0.01, 1., 1., relocate).unwrap();
++        assert_eq!(distinct, c);
+         // Each loop gets the tabs whose points are on it, sorted along it.
+         let c = tab_centers_at_points(
+             &parts,
+@@ -1166,6 +1313,7 @@ mod tab_position_tests {
+             0.004,
+             1.,
+             1.,
++            None,
+         )
+         .unwrap();
+         assert_eq!(c[0].len(), 2);
+diff --git a/src/trace.rs b/src/trace.rs
+index 8e80b7b900bf2e77d5d761ac2954d94fcf3ae33e..74a4261e68224686b4aafaf4c7265af751b9703d 100644
+--- a/src/trace.rs
++++ b/src/trace.rs
+@@ -71,6 +71,9 @@ pub struct TraceOperation {
+     pub paths: Vec<TracePath>,
+     /// Material top where the first pass starts (at most the stock top).
+     pub top_z_mm: f64,
++    /// Use the local material top for flute reach when full-tool recess access is checked.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    pub checked_recess: bool,
+     /// Final tool tip Z.
+     pub depth_z_mm: f64,
+     pub stepdown_mm: f64,
+@@ -198,6 +201,9 @@ impl TracePlan {
+         let tool = assembly.prepare()?;
+         let cutter = tool.cutter().definition();
+         let guard = 16. * op.tolerance_mm;
++        let stock_reach = spec.max_mm[2] - op.depth_z_mm;
++        let cutting_top = if op.checked_recess { op.top_z_mm } else { spec.max_mm[2] };
++        let cutting_reach = cutting_top - op.depth_z_mm;
+         let values = [
+             op.top_z_mm,
+             op.depth_z_mm,
+@@ -269,20 +275,24 @@ impl TracePlan {
+                     ),
+                 ),
+                 (
+-                    spec.max_mm[2] - op.depth_z_mm <= cutter.cutting_length_mm - guard,
++                    cutting_reach <= cutter.cutting_length_mm - guard,
+                     crate::reach::ReachRefusal::cutting_length(
+                         &op.id,
+                         &op.tool,
+-                        spec.max_mm[2],
++                        cutting_top,
+                         op.depth_z_mm,
+                         cutter.cutting_length_mm,
+                     )
+                     .error(format_args!(
+-                        "depth {} below the stock top exceeds the cutting length {}",
+-                        spec.max_mm[2] - op.depth_z_mm,
++                        "depth {cutting_reach} below {} exceeds the cutting length {}",
++                        if op.checked_recess { "the recessed top" } else { "the stock top" },
+                         cutter.cutting_length_mm
+                     )),
+                 ),
++                (
++                    !op.checked_recess || stock_reach <= assembly.stickout_mm - guard,
++                    format!("depth {stock_reach} below the stock top exceeds tool stickout {}", assembly.stickout_mm),
++                ),
+                 (
+                     op.stepdown_mm > guard,
+                     format!("stepdown_mm {} must be positive", op.stepdown_mm),
+diff --git a/src/waterline.rs b/src/waterline.rs
+index a0be48ed4dbe6a44c9b7d01020f6924b01361dbc..9be1bfbf2f5c068ed178610a747f1376edf270a0 100644
+--- a/src/waterline.rs
++++ b/src/waterline.rs
+@@ -1329,9 +1329,23 @@ fn bridge_open(run: &[[f64; 2]], kept: &[Vec<[f64; 2]>], max_gap: f64) -> Option
+ /// sliver shorter than this rounds to nothing in a program posted at three
+ /// decimals (0.0005 mm), and nothing so short is worth a move.
+ const SNAP_MM: f64 = 0.005;
+-/// An arc length along a loop moved onto a vertex when within `SNAP_MM` of
+-/// one: the ramp then ends, and the flat lap after it starts, exactly at
+-/// that vertex, never leaving a sliver no post can express.
++/// Adjacent passes share each junction, and the last pass ends at the
++/// requested machining level. Reconstructing that level from the step can
++/// differ by a floating-point unit from the start of the following flat lap.
++fn ramp_levels(from: f64, to: f64, count: usize) -> impl Iterator<Item = (f64, f64)> {
++    let step = (from - to) / count as f64;
++    (1..=count).scan(from, move |z, i| {
++        let next = if i == count {
++            to
++        } else {
++            from - i as f64 * step
++        };
++        let segment = (*z, next);
++        *z = next;
++        Some(segment)
++    })
++}
++
+ /// The descent onto an open run from `from` to `to` (#46): an open run ends
+ /// away from its start, so along its first `length` to half the depth and
+ /// back over the same stretch to the level, ending at its start (the flat
+@@ -1348,7 +1362,13 @@ fn out_and_back(edges: &[Stroke], from: f64, to: f64, length: f64) -> Vec<Curve>
+     // The same points back: a point `s` along the run is at `from - (from
+     // - mid) s / length` going out and at `to + (mid - to) s / length`
+     // coming back.
+-    let back_z = |z: f64| to + (mid - to) * (from - z) / (from - mid);
++    let back_z = |z: f64| {
++        if z == mid {
++            mid // The return starts at the exact endpoint of the outward leg.
++        } else {
++            to + (mid - to) * (from - z) / (from - mid)
++        }
++    };
+     let back: Vec<Curve> = out
+         .iter()
+         .rev()
+@@ -1367,6 +1387,9 @@ fn out_and_back(edges: &[Stroke], from: f64, to: f64, length: f64) -> Vec<Curve>
+     }
+     curves
+ }
++/// An arc length along a loop moved onto a vertex when within `SNAP_MM` of
++/// one: the ramp then ends, and the flat lap after it starts, exactly at
++/// that vertex, never leaving a sliver no post can express.
+ fn snap_to_vertex(edges: &[Stroke], length: f64) -> f64 {
+     let mut acc = 0.;
+     for e in edges {
+@@ -3182,15 +3205,9 @@ impl WaterlinePlan {
+             return Ok((ramp_curves(edges, from, to, s), s));
+         }
+         let laps = self.ramp_passes(length, total, from - to)?;
+-        let step = (from - to) / laps as f64;
+         let mut curves = vec![];
+-        for i in 0..laps {
+-            curves.extend(ramp_curves(
+-                edges,
+-                from - i as f64 * step,
+-                from - (i + 1) as f64 * step,
+-                total,
+-            ));
++        for (start, end) in ramp_levels(from, to, laps) {
++            curves.extend(ramp_curves(edges, start, end, total));
+         }
+         Ok((curves, 0.))
+     }
+@@ -3216,15 +3233,9 @@ impl WaterlinePlan {
+             return Ok(out_and_back(edges, from, to, ramp_split(edges, leg)));
+         }
+         let passes = self.ramp_passes(leg, total, from - to)?;
+-        let step = (from - to) / passes as f64;
+         let mut curves = vec![];
+-        for i in 0..passes {
+-            curves.extend(out_and_back(
+-                edges,
+-                from - i as f64 * step,
+-                from - (i + 1) as f64 * step,
+-                total,
+-            ));
++        for (start, end) in ramp_levels(from, to, passes) {
++            curves.extend(out_and_back(edges, start, end, total));
+         }
+         Ok(curves)
+     }
+@@ -3671,6 +3682,43 @@ mod bridge_tests {
+ mod entry_tests {
+     use super::*;
+     use std::sync::atomic::AtomicBool;
++    #[test]
++    fn repeated_ramps_join_each_lap_and_the_requested_plane_exactly() {
++        let manifest: crate::stream::StreamManifest =
++            serde_json::from_str(include_str!("../fixtures/operations/waterline.json")).unwrap();
++        let crate::pocket::Operation::Waterline(op) = &manifest.operations[0] else {
++            panic!("fixture")
++        };
++        let mut plan = WaterlinePlan::prepare(
++            op.clone(),
++            &manifest.tools[0],
++            manifest.stock.height().unwrap(),
++            manifest.initial_position_mm,
++            1,
++            &AtomicBool::new(false),
++        )
++        .unwrap();
++        plan.ramp_entry.angle_rad = 3f64.to_radians();
++        plan.ramp_entry.min_length_mm = None;
++        let ring = [[0., 0.], [3., 0.], [3., 3.], [0., 3.]];
++        let strokes: Vec<_> = (0..4)
++            .map(|i| Stroke::line(ring[i], ring[(i + 1) % 4]))
++            .collect();
++        let (from, to) = (0.1, -6.4799999999999995);
++        let (closed, _) = plan.loop_ramp(&strokes, from, to).unwrap();
++        let open = plan
++            .run_ramp(&[Stroke::line([0., 0.], [12., 0.])], from, to)
++            .unwrap();
++        for ramp in [closed, open] {
++            assert!(ramp.len() > 4);
++            assert_eq!(ramp[0].start(), [0., 0., from]);
++            assert_eq!(ramp.last().unwrap().end(), [0., 0., to]);
++            for pair in ramp.windows(2) {
++                assert_eq!(pair[0].end(), pair[1].start());
++            }
++        }
++    }
++
+     #[test]
+     fn a_loop_rotated_twice_near_a_vertex_stays_continuous() {
+         // #392: a split 5e-10 mm past a vertex is the vertex; the loop then
+diff --git a/tests/contour.rs b/tests/contour.rs
+index 1cc46175f8ba88fb6a76285ebf11f024fe923501..d58ffd1c1521374b17ee60938c605587f5f78ca4 100644
+--- a/tests/contour.rs
++++ b/tests/contour.rs
+@@ -298,6 +298,7 @@ fn holding_tabs_leave_material_on_the_lower_passes_only() {
+             spacing_mm: None,
+             positions_mm: None,
+             position_tolerance_mm: None,
++            relocate_seam: false,
+             shape,
+         });
+         let mut p = plan(op).unwrap();
+@@ -353,6 +354,7 @@ fn holding_tabs_leave_material_on_the_lower_passes_only() {
+         spacing_mm: None,
+         positions_mm: None,
+         position_tolerance_mm: None,
++        relocate_seam: false,
+         shape: TabShape::Rectangle,
+     });
+     assert!(plan(op.clone()).err().unwrap().contains("triangular"));
+@@ -373,6 +375,7 @@ fn tabs_at(points: &[[f64; 2]], shape: TabShape) -> Tabs {
+         spacing_mm: None,
+         positions_mm: Some(points.to_vec()),
+         position_tolerance_mm: Some(0.01),
++        relocate_seam: false,
+         shape,
+     }
+ }
+@@ -530,6 +533,7 @@ fn tabs_at_the_even_positions_are_the_evenly_spaced_tabs() {
+         count: Some(4),
+         positions_mm: None,
+         position_tolerance_mm: None,
++        relocate_seam: false,
+         ..tabs_at(&[], TabShape::Triangle)
+     });
+     let mut given = even.clone();
+@@ -616,3 +620,75 @@ fn tabs_at_positions_refuse_what_cannot_be_placed() {
+     both.count = Some(4);
+     assert!(refused(both, Boundaries::Outer).contains("applies only to positions_mm"));
+ }
++
++#[test]
++fn outer_contour_breakthrough_requires_explicit_clearance() {
++    let mut op = operation();
++    op.boundaries = Boundaries::Outer;
++    op.floor_z_mm = -0.2;
++    assert!(plan(op.clone()).is_err());
++    op.allow_breakthrough_mm = 0.1;
++    assert!(plan(op.clone()).is_err());
++    op.allow_breakthrough_mm = 0.2;
++    let mut inner = op.clone();
++    inner.boundaries = Boundaries::Holes;
++    assert!(plan(inner).is_err());
++
++    let mut contour = plan(op).unwrap();
++    let mut stock = Stock::new(fixture().stock.height().unwrap().clone()).unwrap();
++    let cancel = AtomicBool::new(false);
++    let mut deepest = f64::INFINITY;
++    while let Some(motion) = contour.next_motion_with_stock(&stock, &cancel).unwrap() {
++        if motion.kind == MoveKind::Cut {
++            deepest = deepest.min(motion.curve.end()[2]);
++        }
++        commit(&mut stock, &motion);
++    }
++    contour.finish_report(&cancel).unwrap();
++    assert!((deepest + 0.2).abs() < 1e-8);
++    assert!(stock.cells().iter().all(|height| height.lower_mm >= 0.));
++    assert!(stock.cells().iter().any(|height| height.upper_mm == 0.));
++}
++
++#[test]
++fn explicit_tab_xy_positions_are_preserved_across_an_arc_and_its_seam() {
++    let cancel = AtomicBool::new(false);
++    for reverse in [false, true] {
++        let mut op = operation();
++        op.boundaries = Boundaries::Outer;
++        op.reverse = reverse;
++        op.tabs = Some(Tabs {
++            width_mm: 2.,
++            height_mm: 3.,
++            count: None,
++            spacing_mm: None,
++            relocate_seam: true,
++            position_tolerance_mm: Some(1.),
++            positions_mm: Some(vec![[28., 20.], [12., 20.]]),
++            shape: TabShape::Rectangle,
++        });
++        let mut p = plan(op.clone()).unwrap();
++        let spec = fixture().stock.height().unwrap().clone();
++        let mut stock = Stock::new(spec.clone()).unwrap();
++        while let Some(m) = p.next_motion_with_stock(&stock, &cancel).unwrap() {
++            commit(&mut stock, &m);
++        }
++        p.finish_report(&cancel).unwrap();
++        let height = |x: f64, y: f64| {
++            let i = ((x - spec.min_mm[0]) / spec.cell_size_mm) as usize;
++            let j = ((y - spec.min_mm[1]) / spec.cell_size_mm) as usize;
++            let n = ((spec.max_mm[0] - spec.min_mm[0]) / spec.cell_size_mm).ceil() as usize;
++            stock.cells()[j * n + i]
++        };
++        assert!(height(30., 20.).lower_mm > 4.9);
++        assert!(height(10., 20.).lower_mm > 4.9);
++        assert!(height(20., 30.).upper_mm < 2.01);
++        assert!(height(20., 10.).upper_mm < 2.01);
++
++        op.tabs.as_mut().unwrap().positions_mm = Some(vec![[20., 20.]]);
++        assert!(plan(op.clone()).err().unwrap().contains("too far"));
++        op.tabs.as_mut().unwrap().positions_mm = Some(vec![[28., 20.], [28., 20.]]);
++        assert!(plan(op).err().unwrap().contains("overlap"));
++    }
++}
++
+diff --git a/tests/facing.rs b/tests/facing.rs
+index 4c7a29330fac2fb18bda7e63c61ccfe89f908c7f..b0416c8aefc79f1e6229ed60b3cd6e3cbc44c027 100644
+--- a/tests/facing.rs
++++ b/tests/facing.rs
+@@ -426,10 +426,11 @@ fn facing_around_a_clamp_enters_in_air_and_refuses_what_it_cannot_honour() {
+     let spec = m.stock.height().unwrap().clone();
+     let r = m.tools[0].cutter.diameter_mm / 2.;
+     let clamp = avoid([15., 8.], [25., 16.], 12.);
+-    for gap in [1., 0.25, 3.] {
++    for (gap, reverse) in [(1., false), (0.25, false), (3., false), (1., true)] {
+         let mut op = operation();
+         op.stepover_mm = 3.;
+         op.entry_air_gap_mm = gap;
++        op.reverse = reverse;
+         op.limits = Some(clamp.clone());
+         let (moves, report) = run_limited(op, &m).unwrap();
+         assert_ne!(report["strategy"], "facing");
+@@ -460,6 +461,32 @@ fn facing_around_a_clamp_enters_in_air_and_refuses_what_it_cannot_honour() {
+         }
+         assert!(descents > 0);
+     }
++    // A clamp splits several rows. Every clipped stretch must retain its
++    // plain facing row's signed X direction, even when its start is blocked.
++    let mut reversed = operation();
++    reversed.stepover_mm = 3.;
++    reversed.reverse = true;
++    let rows = |moves: Vec<serde_json::Value>| {
++        moves.into_iter().filter_map(|v| {
++            let m: Motion = serde_json::from_value(v).unwrap();
++            let Curve::Line { start, end } = m.curve else { return None };
++            (m.kind == MoveKind::Cut && start[1] == end[1] && start[2] == end[2]
++                && start[0] != end[0]).then_some((start[1], end[0] < start[0]))
++        }).collect::<Vec<_>>()
++    };
++    let reference = rows(run_limited(reversed.clone(), &m).unwrap().0);
++    reversed.limits = Some(clamp.clone());
++    let (moves, report) = run_limited(reversed, &m).unwrap();
++    let actual = rows(moves);
++    let mut checked = 0;
++    for (y, negative) in &actual {
++        if let Some((_, expected)) = reference.iter().find(|(row, _)| row == y) {
++            assert_eq!(negative, expected, "clipped facing at Y{y}");
++            checked += 1;
++        }
++    }
++    assert_eq!(checked, report["around_limits"]["row_stretches"].as_u64().unwrap() as usize);
++    assert!(checked > reference.len(), "the clamp must split some rows");
+     let refused = |change: &dyn Fn(&mut FacingOperation)| {
+         let mut op = operation();
+         op.stepover_mm = 3.;
+@@ -472,7 +499,6 @@ fn facing_around_a_clamp_enters_in_air_and_refuses_what_it_cannot_honour() {
+             &(|op: &mut FacingOperation| op.mode = FacingMode::OneWay) as &dyn Fn(&mut _),
+             "mode \"one_way\"",
+         ),
+-        (&|op: &mut FacingOperation| op.reverse = true, "reverse"),
+         (&|op: &mut FacingOperation| op.axis = TraverseAxis::Y, "axis \"y\""),
+     ] {
+         let error = refused(change);
+@@ -666,6 +692,9 @@ fn facing_round_a_containment_inside_the_stock_is_refused_not_plunged() {
+         .unwrap(),
+     );
+     op.limits = Some(limits);
+-    let error = run_limited(op, &m).unwrap_err();
+-    assert!(error.contains("no entry from outside the stock"), "{error}");
++    for reverse in [false, true] {
++        op.reverse = reverse;
++        let error = run_limited(op.clone(), &m).unwrap_err();
++        assert!(error.contains("no entry from outside the stock"), "{error}");
++    }
+ }
+diff --git a/tests/parallel.rs b/tests/parallel.rs
+index 2d10dcdbede06a7da240edaaf0e60fc1c4d23367..17c0e496f6e3d596f9606cfe51a9e3cf9255c9da 100644
+--- a/tests/parallel.rs
++++ b/tests/parallel.rs
+@@ -878,3 +878,156 @@ fn one_way_keeps_its_direction_on_slope_limited_runs_and_is_refused_off_raster()
+         "{error}"
+     );
+ }
++
++#[test]
++fn selected_contact_accepts_the_shared_edge_and_rejects_neighboring_or_hidden_faces() {
++    let m = fixture();
++    let mut op = operation(&m);
++    let square = |lo, hi, z| {
++        [
++            [[lo, 0., z], [hi, 0., z], [hi, 16., z]],
++            [[lo, 0., z], [hi, 16., z], [lo, 16., z]],
++        ]
++    };
++    let left = square(0., 12., 10.);
++    let buried = square(0., 12., 9.);
++    op.surface = mesh([left, square(12., 24., 10.), buried].concat());
++    op.contact_surface = Some(mesh(left.to_vec()));
++    let (motions, _, _) = run_rows(&m, op.clone());
++    // On these interior rows a ball contacts the level roof directly below
++    // its axis. The complete right half is coplanar and easily accessible,
++    // but cannot support contact on the selected left face beyond the seam.
++    for y in [4., 8., 12.] {
++        let mut min = f64::INFINITY;
++        let mut max = f64::NEG_INFINITY;
++        for (motion, _) in &motions {
++            if motion.kind != MoveKind::Cut {
++                continue;
++            }
++            for p in [motion.curve.start(), motion.curve.end()] {
++                if (p[1] - y).abs() < 1e-6 {
++                    min = min.min(p[0]);
++                    max = max.max(p[0]);
++                }
++            }
++        }
++        assert!(
++            min <= 0.5 && (11.75..=12.01).contains(&max),
++            "Y{y}: {min}..{max}"
++        );
++    }
++    // Exactly the same XY footprint under an occluding roof is not reachable.
++    op.contact_surface = Some(mesh(buried.to_vec()));
++    let cancel = AtomicBool::new(false);
++    let result = ParallelPlan::prepare(
++        op,
++        &m.tools[0],
++        m.stock.height().unwrap(),
++        m.initial_position_mm,
++        1,
++        &cancel,
++    );
++    assert!(matches!(result, Err(ref reason) if reason.contains("no reachable cutter contact")));
++}
++
++/// A projected row crosses a low triangular ridge in otherwise flat stock.
++/// The last leg returns left to its authored start. Higher crests near the
++/// start cannot be descended within the tool's angle on that same route.
++#[test]
++fn parallel_ramp_limits_actual_descent_over_a_ridge_and_reaches_its_start() {
++    let m = fixture();
++    let cancel = AtomicBool::new(false);
++    let tool = m.tools[0].prepare().unwrap();
++    let mut spec = m.stock.height().unwrap().clone();
++    spec.max_mm = [40., 16., 1.];
++    for (height, limit_angle, must_reach) in [
++        (0., true, true),
++        (0.24, true, true),
++        (0.65, true, false),
++        (0.24, false, true),
++    ] {
++        let corners = [(0., 0.), (18., 0.), (19., height), (20., 0.), (40., 0.)];
++        let mut faces = vec![];
++        for pair in corners.windows(2) {
++            let [(x, z), (xx, zz)] = [pair[0], pair[1]];
++            faces.push([[x, 0., z], [xx, 0., zz], [xx, 16., zz]]);
++            faces.push([[x, 0., z], [xx, 16., zz], [x, 16., z]]);
++        }
++        let mut op = operation(&m);
++        assert!(!op.limit_actual_ramp_angle);
++        op.limit_actual_ramp_angle = limit_angle;
++        op.surface = mesh(faces);
++        op.stepover_mm = 0.;
++        op.pattern = serde_json::from_value(serde_json::json!({
++            "kind":"project", "paths":[{"start_mm":[13.,8.],
++            "segments":[{"kind":"line","end_mm":[29.,8.]}]}]
++        }))
++        .unwrap();
++        op.entry = Some(
++            serde_json::from_value(serde_json::json!({
++                "kind":"ramp","angle_rad":3f64.to_radians(),"min_length_mm":1.
++            }))
++            .unwrap(),
++        );
++        let requested_tip = op.safety_margin_mm;
++        let mut plan =
++            ParallelPlan::prepare(op, &m.tools[0], &spec, m.initial_position_mm, 1, &cancel)
++                .unwrap();
++        let mut stock = Stock::new(spec.clone()).unwrap();
++        let mut maximum = 0.0f64;
++        let mut ramp_end = None;
++        let mut reversals = 0usize;
++        let mut direction = 0.;
++        loop {
++            let motion = match plan.next_motion_with_stock(&stock, &cancel) {
++                Ok(Some(m)) => m,
++                Err(err) if !must_reach => {
++                    assert!(
++                        err.contains("insufficient travel") && ramp_end.is_none(),
++                        "{err}"
++                    );
++                    break;
++                }
++                other => panic!("expected ramp for {height} mm ridge, got {other:?}"),
++            };
++            let (a, b) = (motion.curve.start(), motion.curve.end());
++            let run = (b[0] - a[0]).hypot(b[1] - a[1]);
++            if motion.kind == MoveKind::Plunge && run > 1e-10 {
++                maximum = maximum.max((a[2] - b[2]).atan2(run).to_degrees());
++                let sign = (b[0] - a[0]).signum();
++                reversals += usize::from(direction != 0. && direction != sign);
++                direction = sign;
++                ramp_end = Some(b);
++            }
++            if motion.kind == MoveKind::Cut {
++                assert!(
++                    must_reach,
++                    "infeasible ridge unexpectedly entered (peak {maximum}°)"
++                );
++                let end = ramp_end.unwrap();
++                if limit_angle {
++                    assert!(
++                        maximum <= 3. + 1e-7,
++                        "ramp crossed {height} mm ridge at {maximum}°"
++                    );
++                } else {
++                    assert!(
++                        maximum > 12.,
++                        "the nominal ramp should follow the protected ridge"
++                    );
++                }
++                assert!((end[0] - 13.).abs() < 1e-9 && (end[1] - 8.).abs() < 1e-9);
++                assert!(
++                    (end[2] - requested_tip).abs() < 1e-9,
++                    "{end:?} vs {requested_tip}"
++                );
++                assert_eq!(reversals, 1, "ridge must not add oscillations");
++                break;
++            }
++            let delta = stock
++                .preview_sweep(&tool, &motion, 1., m.sweep, &cancel)
++                .unwrap();
++            stock.apply_delta(&delta).unwrap();
++        }
++    }
++}
+diff --git a/tests/patterns.rs b/tests/patterns.rs
+index a814b0e5f7e19b67ec363bbfde12304c5e232e30..457d328b6a27c3da7ae19b58dfa25add548f612c 100644
+--- a/tests/patterns.rs
++++ b/tests/patterns.rs
+@@ -261,8 +261,17 @@ fn pattern_parameters_fail_precisely() {
+         },
+     );
+     assert!(error(op.clone()).contains("outer_radius_mm 2 must be finite and greater"));
++    let FinishPattern::Spiral {
++        outer_radius_mm, ..
++    } = &mut op.pattern
++    else {
++        unreachable!()
++    };
++    *outer_radius_mm = Some(4.);
+     op.reverse = true;
+-    assert!(error(op).contains("reverse applies to the raster pattern only"));
++    assert!(error(op).contains(
++        "reverse applies to raster and scallop; the spiral pattern has its own direction"
++    ));
+     let op = operation(
+         &m,
+         FinishPattern::Project {
+@@ -354,6 +363,35 @@ fn scallop_offsets_cover_the_dome_without_gouging() {
+     assert!(stock.volume().removed_lower_mm3 > 8.);
+ }
+ 
++#[test]
++fn scallop_direction_reverses_closed_passes() {
++    let m = fixture();
++    let spec = m.stock.height().unwrap();
++    let ([x0, y0, _], [x1, y1, _]) = (spec.min_mm, spec.max_mm);
++    let z = (spec.min_mm[2] + spec.max_mm[2]) / 2.;
++    let (a, b, c, d) = ([x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]);
++    let areas = [false, true].map(|reverse| {
++        let mut op = operation(&m, FinishPattern::Scallop);
++        op.stepover_mm = 2.;
++        op.surface.triangles = vec![[a, b, c], [a, c, d]].into();
++        op.surface.surface_error_mm = 0.;
++        op.reverse = reverse;
++        let (motions, plan, _) = run(&m, op);
++        assert!(plan.report().rows > 1);
++        assert_eq!(plan.report().rows_completed, plan.report().rows);
++        motions
++            .iter()
++            .filter(|motion| motion.kind == MoveKind::Cut)
++            .map(|motion| {
++                let a = motion.curve.start();
++                let b = motion.curve.end();
++                a[0] * b[1] - a[1] * b[0]
++            })
++            .sum::<f64>()
++    });
++    assert!(areas[0] < 0. && areas[1] > 0., "scallop winding: {areas:?}");
++}
++
+ #[test]
+ fn rest_finishing_cuts_only_where_the_stock_still_stands_above_the_target() {
+     // First finish only the shallow cap of the dome (contact angle up to
+diff --git a/tests/ramp_entry.rs b/tests/ramp_entry.rs
+index ccd8579e573acf964df09e57a90d21d833fa71b2..318c495706c2697df8f99cdb225b9cf85e99db65 100644
+--- a/tests/ramp_entry.rs
++++ b/tests/ramp_entry.rs
+@@ -891,6 +891,7 @@ fn contour_ramp_refusals_and_default_serialisation() {
+             spacing_mm: None,
+             positions_mm: None,
+             position_tolerance_mm: None,
++            relocate_seam: false,
+             shape: camlib::contour::TabShape::Triangle,
+         })
+     });
+diff --git a/tests/tapping.rs b/tests/tapping.rs
+index 108a43c8fca1f4c08d1b93761ec24ccbcda0982d..4765dae42eb8905981af51b2ab68c730fd913986 100644
+--- a/tests/tapping.rs
++++ b/tests/tapping.rs
+@@ -30,6 +30,7 @@ fn operation() -> TappingOperation {
+         centers_mm: vec![[10., 12.], [28., 12.]],
+         pitch_mm: 0.8,
+         hand: Hand::Right,
++        entry_z_mm: None,
+         depth_z_mm: 5.,
+         bottom_clearance_mm: None,
+         clearance_z_mm: 12.,
+@@ -252,3 +253,51 @@ fn tapping_with_the_spindle_stopped_is_refused() {
+         .unwrap();
+     assert!(error.contains("spindle running"), "{error}");
+ }
++
++#[test]
++fn recessed_tap_checks_local_thread_length_stickout_and_bore_opening() {
++    let m = fixture();
++    let cancel = AtomicBool::new(false);
++    let mut op = operation();
++    let mut tool = tap_tool();
++    tool.cutter.cutting_length_mm = 3.;
++    let prepare = |op: &TappingOperation, tool: &ToolAssembly| {
++        TappingPlan::prepare(
++            op.clone(),
++            tool,
++            m.stock.height().unwrap(),
++            m.initial_position_mm,
++            1,
++            &cancel,
++        )
++    };
++    assert!(
++        prepare(&op, &tool)
++            .err()
++            .unwrap()
++            .contains("below the stock top")
++    );
++    op.entry_z_mm = Some(7.);
++    let mut plan = prepare(&op, &tool).unwrap();
++    assert_eq!(plan.report().r_plane_z_mm, 10.5);
++
++    // Providing the recessed entry never substitutes for proving the bore.
++    let mut fresh = Stock::new(m.stock.height().unwrap().clone()).unwrap();
++    let error = loop {
++        match plan.next_motion_with_stock(&fresh, &cancel) {
++            Ok(Some(motion)) => commit(&mut fresh, &tool, &motion),
++            Ok(None) => panic!("unopened bore accepted"),
++            Err(error) => break error,
++        }
++    };
++    assert!(error.contains("the stock is not proven open"));
++
++    op.entry_z_mm = Some(5.);
++    assert!(prepare(&op, &tool).err().unwrap().contains("entry_z_mm"));
++    op.entry_z_mm = Some(11.);
++    assert!(prepare(&op, &tool).err().unwrap().contains("entry_z_mm"));
++    op.entry_z_mm = Some(7.);
++    tool.stickout_mm = 4.;
++    tool.holders[0].z_min_mm = 4.;
++    assert!(prepare(&op, &tool).err().unwrap().contains("tool stickout"));
++}
+diff --git a/tests/trace.rs b/tests/trace.rs
+index f6ba218af756edea85d7669187eb04204f1d0ca4..40dc8dc0fee2d2f9c62354593147829fb49b0c83 100644
+--- a/tests/trace.rs
++++ b/tests/trace.rs
+@@ -18,6 +18,7 @@ fn operation(paths: Vec<TracePath>) -> TraceOperation {
+         id: "engrave".into(),
+         tool: m.tools[0].id.clone(),
+         paths,
++        checked_recess: false,
+         top_z_mm: m.stock.height().unwrap().max_mm[2],
+         depth_z_mm: m.stock.height().unwrap().max_mm[2] - 1.5,
+         stepdown_mm: 0.6,
+@@ -497,3 +498,42 @@ fn side_offset_refuses_what_it_cannot_cut_exactly() {
+         .is_ok()
+     );
+ }
++
++#[test]
++fn recessed_trace_checks_local_flute_length_and_full_stickout() {
++    let m = fixture();
++    let mut op = operation(paths());
++    op.top_z_mm = 4.;
++    op.depth_z_mm = 2.;
++    let mut tool = m.tools[0].clone();
++    tool.cutter.cutting_length_mm = 3.;
++    let prepare = |op: &TraceOperation, tool: &camlib::tool::ToolAssembly| {
++        TracePlan::prepare(
++            op.clone(),
++            tool,
++            m.stock.height().unwrap(),
++            m.initial_position_mm,
++            1,
++            &AtomicBool::new(false),
++        )
++    };
++    assert!(
++        prepare(&op, &tool)
++            .err()
++            .unwrap()
++            .contains("below the stock top")
++    );
++    op.checked_recess = true;
++    assert!(prepare(&op, &tool).is_ok());
++    tool.cutter.cutting_length_mm = 1.5;
++    assert!(
++        prepare(&op, &tool)
++            .err()
++            .unwrap()
++            .contains("below the recessed top")
++    );
++    tool.cutter.cutting_length_mm = 3.;
++    tool.stickout_mm = 7.;
++    tool.holders[0].z_min_mm = 7.;
++    assert!(prepare(&op, &tool).err().unwrap().contains("tool stickout"));
++}

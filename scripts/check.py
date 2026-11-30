@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and check Chipwise through its native and Fusion entry points."""
 from pathlib import Path
+import json
 import subprocess
 import tarfile
 import tomllib
@@ -30,11 +31,19 @@ def check_distributions():
                 "cam/scripts/fetch_camlib.py", "cam/upstream-sources.json",
                 "cam/web-next/index.html", "cam/web-next/vendor/three.module.min.js",
                 "cam/web-next/vendor/LICENSE",
+                "cam/web-fable/index.html", "cam/web-fable/styles.css",
                 "cam/tools/default-library.json",
                 "crates/chipwise-cam/Cargo.toml", "crates/chipwise-post/Cargo.toml",
-                "crates/chipwise-cam-server/Cargo.toml"}
-    required.update(str(path.relative_to(ROOT)) for path in
-                    (ROOT / "crates/chipwise-feeds/src").rglob("*") if path.is_file())
+                "crates/chipwise-cam-server/Cargo.toml",
+                "crates/chipwise-engagement/Cargo.toml", "crates/chipwise-engagement/src/lib.rs",
+                "crates/chipwise-engagement/src/main.rs", "crates/chipwise-engagement/src/swept_stock.rs"}
+    pins = json.loads((ROOT / "cam/upstream-sources.json").read_text())
+    required.update(str(Path("cam") / patch["path"])
+                    for dependency in pins.values() for patch in dependency["patches"])
+    required.update(str(path.relative_to(ROOT)) for path in (ROOT / "cam/web-fable/js").glob("*.js"))
+    for crate in ("chipwise-feeds", "chipwise-engagement"):
+        required.update(str(path.relative_to(ROOT)) for path in
+                        (ROOT / "crates" / crate / "src").rglob("*") if path.is_file())
     missing = required - names
     if missing:
         raise SystemExit(f"Source distribution is missing required inputs: {sorted(missing)}")
@@ -52,12 +61,16 @@ def main():
     run("python", "cam/scripts/fetch_camlib.py")
     run("cargo", "build", "--locked", "--release", "-p", "chipwise-feeds",
         "--bin", "chipwise-feeds-native")
+    run("cargo", "build", "--locked", "--release", "-p", "chipwise-engagement", "-p", "chipwise-gcode")
     run("cargo", "test", "--workspace", "--locked", "--release")
     run("python", "-m", "pytest", "-q")
+    run("python", "-m", "pytest", "-q", "cam/acceptance/test_force_limited_raster.py",
+        "cam/acceptance/test_cutter_challenges.py", "cam/acceptance/test_measured_side_force.py")
     dashboards = sorted(str(path) for path in (ROOT / "tests").glob("dashboard_*.test.cjs"))
     if not dashboards:
         raise SystemExit("No Fusion dashboard tests were found")
     run("node", "--test", *dashboards)
+    run("node", "--test", *sorted(str(path) for path in (ROOT / "cam/web-fable/tests").glob("*.test.mjs")))
     run("python", "scripts/generate-rust-feeds-fixtures.py", "--check")
     run("python", "-m", "build", "--no-isolation")
     check_distributions()

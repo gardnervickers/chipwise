@@ -25,6 +25,7 @@ impl Post<'_> {
             lift_mm: None,
             shift_mm: None,
             covers,
+            return_to_r,
         } = event
         else {
             return Ok(None);
@@ -37,7 +38,8 @@ impl Post<'_> {
         let Ok(words) = self.words("XYZRF", &[*x, *y, *z_mm, *r_mm, *feed_mm_min]) else {
             return Ok(None);
         };
-        let block = format!("G98 G81 {}", words.join(" "));
+        let retract = if *return_to_r { "G99" } else { "G98" };
+        let block = format!("{retract} G81 {}", words.join(" "));
         let config = MachineConfig {
             initial_machine_xyz: self.position,
             ..Default::default()

@@ -232,7 +232,6 @@ impl<'a> Evaluator<'a> {
         let tool = &self.tool;
         let profiles = &self.request.profiles;
         let machine = &profiles.machine;
-        let material = &profiles.material;
         let constraints = &self.request.constraints;
         let geometry = profiles.family.geometry.as_str();
         let drill_like = geometry == "drill";
@@ -311,17 +310,7 @@ impl<'a> Evaluator<'a> {
                 tooth_feed * (1.0 - engagement_rad.cos()) / engagement_rad,
             )
         };
-        let chip_factor = chip_thickness_power_factor(mean_chip, material.chip_thickness_exponent);
-        let helix_adjustment = if drill_like {
-            1.0
-        } else {
-            1.0 - 0.01 * (tool.helix_angle_deg - 14.0)
-        };
-        let unit_power = material.unit_power_kw_per_cm3_min
-            * helix_adjustment
-            * chip_factor
-            * TOOL_WEAR_POWER_FACTOR
-            * machine.energy_factor(&material.name);
+        let unit_power = specific_cutting_energy_kw_per_cm3_min(profiles, mean_chip);
         let power = mrr * unit_power;
         let torque = power * TORQUE_CONSTANT / rpm;
         let (available_torque, spindle_power, spindle_range, range_gap) =
@@ -893,6 +882,28 @@ pub(crate) fn tool_modulus_gpa(tool: &ToolProfile) -> f64 {
             517.0
         }
     })
+}
+
+/// Effective specific cutting energy of a validated calculator profile. For a
+/// nonnegative chip-thickness exponent its maximum occurs at the Kienzle
+/// thickness clamp; passing zero returns this ceiling with exactly the same
+/// helix, wear and machine calibration factors as the steady-cut evaluator.
+pub fn specific_cutting_energy_kw_per_cm3_min(
+    profiles: &ProfileSnapshot,
+    mean_chip_mm: f64,
+) -> f64 {
+    let material = &profiles.material;
+    let chip_factor = chip_thickness_power_factor(mean_chip_mm, material.chip_thickness_exponent);
+    let helix_adjustment = if profiles.family.geometry == "drill" {
+        1.0
+    } else {
+        1.0 - 0.01 * (profiles.tool.helix_angle_deg - 14.0)
+    };
+    material.unit_power_kw_per_cm3_min
+        * helix_adjustment
+        * chip_factor
+        * TOOL_WEAR_POWER_FACTOR
+        * profiles.machine.energy_factor(&material.name)
 }
 
 pub(crate) fn chip_thickness_power_factor(mean_chip: f64, exponent: f64) -> f64 {

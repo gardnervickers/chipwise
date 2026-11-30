@@ -197,7 +197,7 @@ fn xy([x, y, _]: [f64; 3]) -> Point {
     [x, y]
 }
 
-fn trace_curve([x, y]: Point, segment: &TraceSegment, depth: f64) -> Curve {
+pub(super) fn trace_curve([x, y]: Point, segment: &TraceSegment, depth: f64) -> Curve {
     let start = [x, y, depth];
     match *segment {
         TraceSegment::Line { end_mm: [u, v] } => Curve::Line {

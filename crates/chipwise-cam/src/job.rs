@@ -310,7 +310,8 @@ impl<'a> Library<'a> {
     }
 }
 
-fn assembly(spec: &Value) -> Result<Value, String> {
+/// Resolve a catalog record into the same physical tool assembly used by the planner.
+pub fn assembly(spec: &Value) -> Result<Value, String> {
     let name = id(spec);
     let nominal = num(spec, "diameter")?;
     let diameter = if spec["type"] == "tap" {
@@ -605,6 +606,7 @@ pub(crate) fn surface(op: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+#[derive(Clone)]
 pub struct Job {
     pub setup: String,
     /// camlib's manifest.
@@ -623,6 +625,52 @@ impl Job {
         self.parents
             .get(native_id)
             .map_or(native_id, String::as_str)
+    }
+}
+
+/// Assign only recognized features that the roughing operation does not claim.
+/// Use the finalized native order and kinds after tool selection and refusals.
+fn assign_bore_owners(operations: &mut [Value], designs: &[Value]) {
+    let uses_template_scope =
+        |design: &Value| design["user_authored"] != true || design["template"].is_string();
+    let by_id: HashMap<_, _> = designs
+        .iter()
+        .filter_map(|d| Some((d["id"].as_str()?, d)))
+        .collect();
+    for index in 0..operations.len() {
+        let (before, after) = operations.split_at_mut(index + 1);
+        let rough = &mut before[index];
+        if rough["kind"] != "roughing" {
+            continue;
+        }
+        let Some(design) = rough["id"].as_str().and_then(|id| by_id.get(id)) else {
+            continue;
+        };
+        let Some(claimed) = design["target_features"].as_array() else {
+            continue;
+        };
+        if !uses_template_scope(design) || claimed.is_empty() {
+            continue;
+        }
+        let owners: Vec<_> = after
+            .iter()
+            .filter_map(|native| {
+                let id = native["id"].as_str()?;
+                let owner = by_id.get(id)?;
+                let features = owner["features"].as_array()?;
+                (native["kind"] == "bore"
+                    && matches!(owner["kind"].as_str(), Some("holes" | "counterbore"))
+                    && uses_template_scope(owner)
+                    && !features.is_empty()
+                    && features
+                        .iter()
+                        .all(|f| f.is_string() && !claimed.contains(f)))
+                .then_some(id)
+            })
+            .collect();
+        if !owners.is_empty() {
+            rough["defer_to_bores"] = json!(owners);
+        }
     }
 }
 
@@ -998,7 +1046,7 @@ fn build_jobs(
                                 Value::Null,
                             );
                             let mut out = json!({
-                                "kind": "roughing", "omit_empty_cuts": true, "id": op_id, "tool": id(s), "target": surface(op)?,
+                                "kind": "roughing", "omit_empty_cuts": true, "peel_open_stock": true, "id": op_id, "tool": id(s), "target": surface(op)?,
                                 "clearing": {"kind": "raster", "stepover_mm": stepover, "routing": "economical"},
                                 "top_z_mm": num(op, "top_z")?.min(faced_top), "floor_z_mm": num(op, "floor_z")?,
                                 "stepdown_mm": num(s, "flute_length")?, "clearance_z_mm": clearance,
@@ -1319,6 +1367,11 @@ fn build_jobs(
                 let mut engagement = built.clone();
                 if let Some(cap) = engagement_cap {
                     engagement["engagement_cap_mm"] = json!(cap);
+                    if built["clearing"]["kind"] == "adaptive"
+                        && let Some(request) = wanted.get("stepover_mm")
+                    {
+                        engagement["engagement_woc_mm"] = request.clone();
+                    }
                 }
                 if kind == "tap" {
                     engagement["tap_drill_mm"] = op["start_diameter"].clone();
@@ -1424,6 +1477,14 @@ fn build_jobs(
                 if kind == "roughing" || kind == "slot" {
                     details["strategy"] = settings.values["strategy"].clone();
                     details["effective_strategy"] = built["clearing"]["kind"].clone();
+                    if built["clearing"]["kind"] == "adaptive" {
+                        details["path_strategy"] = built["clearing"]
+                            .get("path_strategy")
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                json!(camlib::adaptive::AdaptivePathStrategy::default())
+                            });
+                    }
                 }
                 for key in [
                     "radial_allowance_mm",
@@ -1447,6 +1508,11 @@ fn build_jobs(
                 }
                 job_policy::apply_preset(&mut built, &mut details, top, no_dwell, plastic_finish);
                 apply_changes(&mut built, wanted, &op_id)?;
+                if let Some(cap) = engagement_cap
+                    && crate::strategy::stepover(&built).is_some_and(|step| step > cap + 1e-9)
+                {
+                    return Err(format!("stepover exceeds max engagement ({cap} mm)"));
+                }
                 if built["kind"] == "drilling" && built["peck_mm"].as_f64() == Some(0.) {
                     built["peck_mm"] = Value::Null;
                 }
@@ -1604,14 +1670,6 @@ fn build_jobs(
                             .into(),
                     );
                 }
-                if let Some(cap) = engagement_cap {
-                    let step = built["clearing"]["stepover_mm"]
-                        .as_f64()
-                        .or_else(|| built["stepover_mm"].as_f64());
-                    if step.is_some_and(|step| step > cap + 1e-9) {
-                        return Err("stepover exceeds max engagement".into());
-                    }
-                }
                 let effective = operation_metadata::effective_cut(&built);
                 if kind == "tap" {
                     // The native cycle derives feed from pitch and the final RPM.
@@ -1632,7 +1690,10 @@ fn build_jobs(
                         op,
                         setup,
                         spec,
-                        &settings.values,
+                        &mut settings,
+                        ["pattern", "linking", "pass_angle_deg", "cut_direction"]
+                            .iter()
+                            .all(|key| wanted.get(key).is_none()),
                     )?
                 {
                     notes.push(format!("{parent}: workholding clearance leaves part of this finish for another setup"));
@@ -1747,6 +1808,7 @@ fn build_jobs(
         if probe.is_some() {
             continue;
         }
+        assign_bore_owners(&mut operations, &setup_ops);
         if operations.is_empty() {
             log.extend(notes);
             log.push(format!("setup {setup_id}: nothing to post"));
@@ -1904,6 +1966,196 @@ mod drill_tests {
     }
 }
 
+#[cfg(test)]
+mod roughing_width_tests {
+    use super::*;
+
+    #[test]
+    fn completed_front_reports_contact_bounds_and_remaining_stock_on_cached_replans() {
+        let part =
+            crate::analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
+        let mut planner = crate::Planner::default();
+        let baseline = planner.plan_preview(&part, crate::Job::default()).unwrap();
+        let index = baseline
+            .job
+            .operations
+            .iter()
+            .position(|op| op.kind == "roughing")
+            .unwrap();
+        let mut job = baseline.job;
+        // Leave the enclosed features to roughing so this fixture exercises
+        // the front's true unentered areas and its confined entry strokes.
+        for op in &mut job.operations {
+            if matches!(op.kind.as_str(), "holes" | "counterbore") {
+                op.enabled = false;
+            }
+        }
+        job.operations[index]
+            .overrides
+            .insert("strategy".into(), json!("adaptive"));
+        job.operations[index]
+            .overrides
+            .insert("stepover_mm".into(), json!(6.));
+        let front = planner.plan_preview(&part, job).unwrap();
+        let op = &front.job.operations[index];
+        assert_eq!(op.status.as_deref(), Some("generated"), "{:?}", op.reason);
+        let calculated = op.calculated.as_ref().unwrap();
+        assert_eq!(calculated["path_strategy"], "engagement_front");
+        let evidence = calculated["adaptiveCoverage"].clone();
+        let layers = evidence["layers"].as_array().unwrap();
+        assert!(layers.len() > 1);
+        for layer in layers {
+            assert_eq!(layer["radialWidthMm"].as_f64(), Some(6.));
+            let bound = layer["ordinaryMaxDeg"].as_f64().unwrap();
+            let target = layer["ordinaryLimitDeg"].as_f64().unwrap();
+            assert!(bound > 0. && bound <= target + 1e-8);
+        }
+        assert!(layers.iter().any(|level| {
+            level["reachableResidualMm2"].as_f64().unwrap() > 1.
+                && !level["unenteredAreas"].as_array().unwrap().is_empty()
+        }));
+        assert!(layers.iter().any(|level| {
+            level["confinedStrokes"].as_u64().unwrap() > 0
+                && level["confinedLengthMm"].as_f64().unwrap() > 0.
+                && level["confinedMaxDeg"].as_f64() > level["ordinaryLimitDeg"].as_f64()
+        }));
+
+        // Changing a later operation replays the checked prefix. Derived evidence
+        // must come from that prefix, even if an old saved job claims otherwise.
+        let mut edit = front.job;
+        let setup = edit.operations[index].setup.clone();
+        let downstream = edit.operations[index + 1..]
+            .iter_mut()
+            .rev()
+            .find(|other| other.setup == setup && other.status.as_deref() == Some("generated"))
+            .unwrap();
+        let feed = downstream.calculated.as_ref().unwrap()["feed_mm_min"]
+            .as_f64()
+            .unwrap();
+        downstream
+            .overrides
+            .insert("feed_mm_min".into(), json!(feed * 0.95));
+        edit.operations[index].calculated.as_mut().unwrap()["adaptiveCoverage"] = json!("stale");
+        let replay = planner.plan_preview(&part, edit).unwrap();
+        assert!(replay.simulations.iter().any(|setup| setup.replayed > 1));
+        assert_eq!(
+            replay.job.operations[index].calculated.as_ref().unwrap()["adaptiveCoverage"],
+            evidence
+        );
+        let mut raster = replay.job;
+        raster.operations[index]
+            .overrides
+            .insert("strategy".into(), json!("raster"));
+        let raster = planner.plan_preview(&part, raster).unwrap();
+        let calculated = raster.job.operations[index].calculated.as_ref().unwrap();
+        assert_eq!(calculated["effective_strategy"], "raster");
+        assert!(calculated.get("adaptiveCoverage").is_none());
+    }
+
+    #[test]
+    fn general_stock_roughing_resolves_requested_strategy_before_sizing_the_cut() {
+        for (prefs, wanted, requested, effective) in [
+            (json!({}), json!({}), "automatic", "offset"),
+            (
+                json!({"pocketRoughing":"adaptive"}),
+                json!({}),
+                "adaptive",
+                "adaptive",
+            ),
+            (
+                json!({"pocketRoughing":"adaptive"}),
+                json!({"strategy":"automatic"}),
+                "automatic",
+                "offset",
+            ),
+            (
+                json!({"pocketRoughing":"adaptive"}),
+                json!({"strategy":"raster"}),
+                "raster",
+                "raster",
+            ),
+            (json!({}), json!({"strategy":"zigzag"}), "zigzag", "raster"),
+        ] {
+            let mut native =
+                json!({"kind":"roughing","omit_empty_cuts":true,"peel_open_stock":true});
+            let mut settings = Settings::default();
+            settings.set("cut_direction", json!("conventional"), "override");
+            operation_settings::roughing(
+                &mut native,
+                "roughing",
+                &json!({"diameter":12.}),
+                &mut settings,
+                &wanted,
+                &prefs,
+            )
+            .unwrap();
+            assert_eq!(settings.values["strategy"], requested);
+            assert_eq!(native["contour_tolerance_mm"].as_f64(), Some(0.));
+            assert_eq!(native["clearing"]["kind"], effective);
+            let _: camlib::roughing::RoughingClearing =
+                serde_json::from_value(native["clearing"].clone()).unwrap();
+            if effective == "adaptive" {
+                assert_eq!(native["clearing"]["path_strategy"], "engagement_front");
+                assert_eq!(native["clearing"]["cutting_sense"], "conventional");
+                assert!(native.get("omit_empty_cuts").is_none());
+                assert!(native.get("peel_open_stock").is_none());
+            } else {
+                assert_eq!(native["omit_empty_cuts"], true);
+                assert_eq!(native["peel_open_stock"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn editor_stepover_reaches_native_clearing_in_every_strategy() {
+        for (strategy, field) in [
+            ("adaptive", "max_radial_engagement_mm"),
+            ("raster", "stepover_mm"),
+            ("offset", "stepover_mm"),
+        ] {
+            let mut native = json!({"kind":"roughing","spindle_rpm":0,"feed_mm_min":0,
+                "plunge_mm_min":0, "stepdown_mm":0});
+            let wanted = json!({"strategy":strategy,"stepover_mm":6.,"stepdown_mm":8.,
+                "feed_mm_min":2548.9048855269593,"plunge_mm_min":382.3357328290439,
+                "spindle_rpm":8091.810336806737});
+            let mut settings = Settings::default();
+            let cap = operation_settings::roughing(
+                &mut native,
+                "roughing",
+                &json!({"diameter":12.}),
+                &mut settings,
+                &wanted,
+                &json!({"maxEngagementPct":80.}),
+            )
+            .unwrap();
+            assert_eq!(cap, Some(6.));
+            apply_calculated(&mut native, &json!({"stepover_mm":1.25}));
+            assert_eq!(native["clearing"][field], 1.25);
+            apply_changes(&mut native, &wanted, "rough").unwrap();
+            assert_eq!(native["clearing"][field], 6.);
+            assert_eq!(crate::strategy::stepover(&native), Some(6.));
+            assert_eq!(native["stepdown_mm"], 8.);
+            assert!(native.get("stepover_mm").is_none());
+            assert!(apply_changes(&mut native, &json!({"stepover_mm":0.}), "rough").is_err());
+            for (width, pct, limit) in [(6.25, 80., 6.), (3.01, 25., 3.)] {
+                let rejected = operation_settings::roughing(
+                    &mut native,
+                    "roughing",
+                    &json!({"diameter":12.}),
+                    &mut settings,
+                    &json!({"strategy":strategy, "stepover_mm":width}),
+                    &json!({"maxEngagementPct":pct}),
+                )
+                .unwrap_err();
+                assert_eq!(
+                    rejected,
+                    format!("stepover exceeds max engagement ({limit} mm)")
+                );
+            }
+        }
+    }
+}
+
 fn record_refusal(
     calculated: &mut HashMap<String, Value>,
     refusals: &mut HashMap<String, String>,
@@ -1929,12 +2181,7 @@ fn apply_calculated(operation: &mut Value, values: &Value) {
             continue;
         };
         let target = match key {
-            "stepover_mm" if operation.get("radial_stepover_mm").is_some() => {
-                "/radial_stepover_mm".into()
-            }
-            "stepover_mm" if operation["clearing"].get("stepover_mm").is_some() => {
-                "/clearing/stepover_mm".into()
-            }
+            "stepover_mm" => crate::strategy::stepover_pointer(operation).into(),
             "plunge_mm_min" if operation.get("entry_feed_mm_min").is_some() => {
                 "/entry_feed_mm_min".into()
             }
@@ -2026,12 +2273,7 @@ fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str) -> Result<(), Str
             return Err(format!("{op_id}: {key} must be an integer"));
         }
         let target = match key.as_str() {
-            "stepover_mm" if out.get("radial_stepover_mm").is_some() => {
-                "/radial_stepover_mm".to_string()
-            }
-            "stepover_mm" if out["clearing"].get("stepover_mm").is_some() => {
-                "/clearing/stepover_mm".to_string()
-            }
+            "stepover_mm" => crate::strategy::stepover_pointer(out).to_string(),
             "plunge_mm_min"
                 if out.get("plunge_mm_min").is_none() && out.get("entry_feed_mm_min").is_some() =>
             {
@@ -2043,7 +2285,6 @@ fn apply_changes(out: &mut Value, wanted: &Value, op_id: &str) -> Result<(), Str
             | "spring_passes"
             | "spindle_rpm"
             | "stepdown_mm"
-            | "stepover_mm"
             | "feed_mm_min"
             | "plunge_mm_min"
             | "peck_mm"

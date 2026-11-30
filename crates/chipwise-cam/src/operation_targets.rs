@@ -157,15 +157,23 @@ pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Val
         .geometry
         .as_ref()
         .and_then(|geometry| geometry["template"].as_str())
+        .filter(|_| operation.targets.is_none())
     {
-        return templates
+        let mut geometry = templates
             .iter()
             .find(|candidate| {
                 candidate["kind"] == operation.kind
                     && crate::operation_id(&operation.setup, &operation.kind, candidate) == id
             })
             .cloned()
-            .ok_or_else(|| "the duplicated operation's geometry is no longer available".into());
+            .ok_or_else(|| {
+                "the duplicated operation's geometry is no longer available".to_owned()
+            })?;
+        // Only an unretargeted copy carries the original template's feature scope.
+        if !operation.overrides.contains_key("__workbench_targets") {
+            geometry["template"] = json!(id);
+        }
+        return Ok(geometry);
     }
     let kind = canonical_kind(&operation.kind).ok_or("unknown operation kind")?;
     let targets = operation

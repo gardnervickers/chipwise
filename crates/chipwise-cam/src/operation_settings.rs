@@ -265,25 +265,31 @@ pub(crate) fn roughing(
     let cap = diameter * engagement_percent(&settings.values["max_engagement_pct"])? / 100.;
     let climb = settings.values["cut_direction"] == "climb";
     if kind == "roughing" {
+        // Preserve the target mesh shadow at each depth. Simplifying it by a
+        // fraction of wall allowance can hide entire narrow, deep stock features.
+        built["contour_tolerance_mm"] = json!(0.0);
         built["clockwise"] = json!(climb);
-        built["clearing"] = match strategy {
-            "adaptive" => json!({
-                "kind":"adaptive", "max_radial_engagement_mm":cap.min(diameter / 2.),
-                "boundary_tolerance_mm":0.02,
-            }),
-            "offset" => json!({"kind":"offset", "stepover_mm":cap.min(diameter / 2.)}),
-            _ => {
-                json!({"kind":"raster", "stepover_mm":cap.min(diameter / 2.), "routing":"economical"})
-            }
+        let supported = cap.min(diameter / 2.);
+        let width = match wanted.get("stepover_mm") {
+            Some(value) => value
+                .as_f64()
+                .filter(|w| w.is_finite() && *w > 0.)
+                .ok_or("stepover_mm must be a finite positive number")?,
+            None => supported,
         };
+        if width > supported {
+            return Err(format!("stepover exceeds max engagement ({supported} mm)"));
+        }
+        crate::strategy::configure(built, strategy, width, climb);
+        return Ok(Some(supported));
     } else if strategy == "adaptive" {
-        let angle = (2. * (1. - cap.min(diameter / 2.) / (diameter / 2.)).acos())
-            .to_degrees()
-            .min(170.);
+        let angle = (1. - cap.min(diameter / 2.) / (diameter / 2.))
+            .acos()
+            .to_degrees();
         built["kind"] = json!("adaptive_pocket");
+        built["path_strategy"] = json!(crate::strategy::ENGAGEMENT_FRONT);
         built["max_engagement_deg"] = json!(angle);
-        built["boundary_tolerance_mm"] = json!(0.02);
-        built["clockwise"] = json!(climb);
+        built["cutting_sense"] = json!(if climb { "climb" } else { "conventional" });
     } else {
         built["boundary_clockwise"] = json!(climb);
         if strategy == "offset" {

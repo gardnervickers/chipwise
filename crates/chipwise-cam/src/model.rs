@@ -350,6 +350,9 @@ pub struct Operation {
     pub enabled: bool,
     pub order: Option<u32>,
     pub overrides: Map<String, Value>,
+    /// Requested sampled peak cutting-force ceiling for this roughing operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cutting_force_n: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub targets: Option<crate::OperationTargets>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -380,6 +383,7 @@ impl Default for Operation {
             enabled: true,
             order: None,
             overrides: Map::new(),
+            max_cutting_force_n: None,
             targets: None,
             calculated: None,
             params: Value::Null,
@@ -497,6 +501,17 @@ impl Job {
         }
         if !self.step.sha256.is_empty() && self.step.sha256 != sha256 {
             return Err("job STEP SHA-256 does not match the uploaded part".into());
+        }
+        for operation in &self.operations {
+            if operation
+                .max_cutting_force_n
+                .is_some_and(|limit| !limit.is_finite() || limit <= 0.)
+            {
+                return Err(format!(
+                    "{}: maximum cutting force must be a finite positive number of newtons",
+                    operation.id
+                ));
+            }
         }
         self.fixtures.validate()?;
         if let Some(origin) = self.origin {

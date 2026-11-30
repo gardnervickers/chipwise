@@ -6,6 +6,25 @@ use std::collections::HashMap;
 
 const PROFILE_BREAKTHROUGH_MM: f64 = 0.2;
 
+fn parallel_ramp_angle(tool: &Value) -> Result<f64, String> {
+    if let Some(center_cutting) = tool.get("center_cutting").filter(|v| !v.is_null())
+        && center_cutting.as_bool() != Some(true)
+    {
+        return Err("parallel finishing requires a center-cutting end mill".into());
+    }
+    let shallow = chipwise_feeds::ramp_feed::SHALLOW_RAMP_MAX_ANGLE_DEG;
+    match tool.get("max_ramp_angle_deg").filter(|v| !v.is_null()) {
+        None => Ok(shallow),
+        Some(value) => value
+            .as_f64()
+            .filter(|a| (0.0..90.0).contains(a))
+            .map(|limit| shallow.min(limit))
+            .ok_or_else(|| {
+                "tool max_ramp_angle_deg must be at least 0 and below 90 degrees".into()
+            }),
+    }
+}
+
 pub(super) struct SetupTools<'a, 'b> {
     pub library: &'b Library<'a>,
     pub top: f64,
@@ -86,6 +105,9 @@ impl<'a> SetupTools<'a, '_> {
                     &["ball_mill", "bull_mill", "end_mill"]
                 };
                 let fits = |tool: &Value| {
+                    if strategy != "waterline" {
+                        parallel_ramp_angle(tool)?;
+                    }
                     if num(tool, "stickout")? <= self.top - floor {
                         return Err("tool does not reach the finishing floor".into());
                     }
@@ -107,6 +129,17 @@ impl<'a> SetupTools<'a, '_> {
                 if let Some(boundary) = containment {
                     request["limits"] = json!({"contain": boundary});
                 }
+                if strategy != "waterline"
+                    && let Some(faces) = op["target_faces"]
+                        .as_array()
+                        .filter(|faces| !faces.is_empty())
+                {
+                    let faces = faces
+                        .iter()
+                        .map(|v| v.as_u64().ok_or("invalid 3D finishing face"))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    request["contact_surface"] = crate::finish_scope::face_surface(op, &faces)?;
+                }
                 if strategy == "waterline" {
                     request["kind"] = json!("waterline");
                     request["floor_z_mm"] = json!(self.stock_bottom);
@@ -119,9 +152,29 @@ impl<'a> SetupTools<'a, '_> {
                     request["simplify"] = json!(true);
                 } else {
                     request["kind"] = json!("parallel");
-                    request["stepover_mm"] = json!(num(tool, "diameter")? * 0.12);
+                    let diameter = num(tool, "diameter")?;
+                    let track_pitch = diameter * 0.12;
+                    request["stepover_mm"] = json!(track_pitch);
                     request["path_error_mm"] = json!(0.03);
                     request["entry_air_gap_mm"] = json!(1.);
+                    // Camlib first checks an air or side entry against remaining stock.
+                    // If a ramp is needed, follow the selected pass at its plunge feed.
+                    let angle = parallel_ramp_angle(tool)?;
+                    if angle > 0. {
+                        // A single ramp needs only an angle. Reversing through
+                        // stock also needs a tool-supported minimum travel span.
+                        let mut entry = json!({"kind":"ramp","angle_rad":angle.to_radians()});
+                        if let Some(value) = tool.get("min_ramp_length_mm").filter(|v| !v.is_null())
+                        {
+                            let span = value
+                                .as_f64()
+                                .filter(|n| *n > 0.)
+                                .ok_or("tool min_ramp_length_mm must be positive")?;
+                            entry["min_length_mm"] = json!(span);
+                        }
+                        request["entry"] = entry;
+                        request["limit_actual_ramp_angle"] = json!(true);
+                    }
                     if strategy == "scallop" {
                         request["pattern"] = json!({"kind":"scallop"});
                     }
@@ -203,7 +256,8 @@ impl<'a> SetupTools<'a, '_> {
                                     .into(),
                             );
                         }
-                        let mut native_tabs = contour_tabs(&tabs)?;
+                        let mut native_tabs =
+                            contour_tabs(&tabs, num(&request, "boundary_tolerance_mm")?)?;
                         // Native tab height is relative to the cutter floor.
                         // Reported tab height is material above the actual blank bottom.
                         native_tabs["height_mm"] =
@@ -467,7 +521,7 @@ pub(super) fn tap_minor(tool: &Value) -> Result<f64, String> {
     Ok((10. * (nominal - pitch)).round() / 10.)
 }
 
-fn contour_tabs(tabs: &Value) -> Result<Value, String> {
+fn contour_tabs(tabs: &Value, boundary_tolerance_mm: f64) -> Result<Value, String> {
     let width = tabs["width"]
         .as_f64()
         .or_else(|| tabs["width_mm"].as_f64())
@@ -511,8 +565,30 @@ fn contour_tabs(tabs: &Value) -> Result<Value, String> {
                 return Err("tab count must match the number of explicit positions".into());
             }
             contour["positions_mm"] = json!(positions);
+            contour["position_tolerance_mm"] = json!((width / 2.).max(boundary_tolerance_mm));
+            contour["relocate_seam"] = json!(true);
         }
         _ => return Err("tab placement must be auto or positions".into()),
     }
     Ok(contour)
+}
+
+#[cfg(test)]
+mod tab_placement_tests {
+    use super::*;
+
+    #[test]
+    fn picked_tabs_from_saved_jobs_set_native_projection_tolerance_and_seam() {
+        let positions = json!([[0.0, 10.0], [20.0, 10.0]]);
+        for (width, expected) in [(0.01, 0.02), (3., 1.5)] {
+            let saved = json!({"placement":"positions", "positions":positions, "width":width, "height":1.0});
+            let native = contour_tabs(&saved, 0.02).unwrap();
+            assert_eq!(native["positions_mm"], positions);
+            assert_eq!(native["position_tolerance_mm"], expected);
+            assert_eq!(native["relocate_seam"], true);
+        }
+        let even = contour_tabs(&json!({"count":2, "width":3., "height":1.}), 0.02).unwrap();
+        assert!(even.get("position_tolerance_mm").is_none());
+        assert!(even.get("relocate_seam").is_none());
+    }
 }

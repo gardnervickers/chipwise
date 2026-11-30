@@ -1,0 +1,178 @@
+{
+  "source": {
+    "title": "JUST_CAS_milling (V0), summary statistics derived from selected records",
+    "article": "https://doi.org/10.1016/j.dib.2024.110703",
+    "data": "https://doi.org/10.5281/zenodo.10613521",
+    "license": "https://creativecommons.org/licenses/by/4.0/",
+    "raw_url": "https://raw.githubusercontent.com/liuyinfei1030/JUST_CAS_milling/84353c8fd5f5309bb9cf17bd3fcad23652c56afd/{record}.xlsx",
+    "processing": "First 49,800 source samples after header. No new filters or baseline subtraction. Norm of simultaneous XYZ force in N. Median over nonoverlapping full nominal revolution maxima (600 samples at 5000 rpm, 300 samples at 10000 rpm). The publisher already trimmed entry/exit.",
+    "article_authors": "Guochao Li, Hao Zheng, Shixian Xu, Kunpeng Zhu, Yinfei Liu, Ru Jiang, Li Sun, Yikai Ning",
+    "dataset_creator": "liuyinfei1030 (Zenodo release V0)"
+  },
+  "calibration": [
+    "M_7030_1",
+    "M_7030_3",
+    "M_7030_5"
+  ],
+  "held_out": [
+    "G1_01",
+    "G1_05",
+    "G1_13",
+    "G1_21",
+    "G1_25",
+    "G2_01",
+    "G3_01"
+  ],
+  "records": {
+    "M_7030_1": {
+      "ap": 1,
+      "ae": 6,
+      "rpm": 5000,
+      "feed": 400,
+      "sha256": "5ad2dc62281947e3630637035f062a56b139917c2356a6205ae571e1fb6aa2a1",
+      "samples": 49800,
+      "mean": [
+        -33.981294672891565,
+        45.59469429718875,
+        3.142757930790984
+      ],
+      "peak": 75.1139821219059,
+      "median": 71.87463328165578
+    },
+    "M_7030_3": {
+      "ap": 1,
+      "ae": 6,
+      "rpm": 5000,
+      "feed": 800,
+      "sha256": "d9c14faa70603deadd3e5976e3d2ad7c77dea55db54e91c007a16ea4edd1c179",
+      "samples": 49800,
+      "mean": [
+        -42.61736290562249,
+        66.22286571686747,
+        -5.9479919754
+      ],
+      "peak": 103.69854820129548,
+      "median": 94.97786759159
+    },
+    "M_7030_5": {
+      "ap": 1,
+      "ae": 6,
+      "rpm": 5000,
+      "feed": 1200,
+      "sha256": "4bcde19176021635d952c762d7b1d786aa5089c903260eed61c2653fffdf805a",
+      "samples": 49800,
+      "mean": [
+        -51.91853550401606,
+        83.98885790963855,
+        -14.83269059879518
+      ],
+      "peak": 119.6705316469347,
+      "median": 112.44853445416707
+    },
+    "G1_01": {
+      "ap": 2,
+      "ae": 2,
+      "rpm": 5000,
+      "feed": 800,
+      "sha256": "d0a69023c091e8ac08135acb808e17ddec0aff16fb86d6fdfe9378e7ed7f6188",
+      "samples": 49800,
+      "mean": [
+        14.909766927193575,
+        69.68965177911646,
+        -12.486459426631928
+      ],
+      "peak": 115.73872620475827,
+      "median": 113.4854172937651
+    },
+    "G1_05": {
+      "ap": 2,
+      "ae": 1.2,
+      "rpm": 5000,
+      "feed": 800,
+      "sha256": "74f7c72148d89e161d60bf798c65025b2dc5e3be484f3464289beac34a98a7b4",
+      "samples": 49800,
+      "mean": [
+        18.158958473680965,
+        50.26261907289157,
+        -5.443002017428065
+      ],
+      "peak": 103.09315145071471,
+      "median": 100.57829498162116
+    },
+    "G1_13": {
+      "ap": 1.6,
+      "ae": 1.6,
+      "rpm": 5000,
+      "feed": 800,
+      "sha256": "29378fae17dd493a6dad4a9b947103f6491d4fbc670ecdada5b2974cd5d2f39a",
+      "samples": 49800,
+      "mean": [
+        14.213590045256064,
+        59.18202534859438,
+        -5.865163955423916
+      ],
+      "peak": 105.99485743874558,
+      "median": 102.08680226503326
+    },
+    "G1_21": {
+      "ap": 1.2,
+      "ae": 2,
+      "rpm": 5000,
+      "feed": 800,
+      "sha256": "bbdb2795ddab57e99cc0af50a3aa98bdb5123f1fc9561be2b1ad363e8723a26b",
+      "samples": 49800,
+      "mean": [
+        7.762988457354659,
+        51.92339088534136,
+        -1.1883012558861374
+      ],
+      "peak": 88.53175162202598,
+      "median": 84.26101793037158
+    },
+    "G1_25": {
+      "ap": 1.2,
+      "ae": 1.2,
+      "rpm": 5000,
+      "feed": 800,
+      "sha256": "fdf78efbc5eb1294557b504510244be35879dcd456492463638a92d04448f04d",
+      "samples": 49800,
+      "mean": [
+        11.814415669631245,
+        35.672706616174274,
+        0.2328628025238755
+      ],
+      "peak": 75.72381886038302,
+      "median": 73.16558521848643
+    },
+    "G2_01": {
+      "ap": 2,
+      "ae": 2,
+      "rpm": 10000,
+      "feed": 800,
+      "sha256": "541c3e863d46d8a5872f9d008c2d761eca665baf2195075240d183d1ec4794c3",
+      "samples": 49800,
+      "mean": [
+        6.20913421630257,
+        48.12031534337349,
+        -3.774399269931446
+      ],
+      "peak": 79.94892021834941,
+      "median": 78.23812161295001
+    },
+    "G3_01": {
+      "ap": 2,
+      "ae": 2,
+      "rpm": 5000,
+      "feed": 1600,
+      "sha256": "95fa352b6955567f8025b27b737473c4816fcc9eeeb9e715a3d35f990d827715",
+      "samples": 49800,
+      "mean": [
+        28.582134357456326,
+        105.87388827309238,
+        -24.31877541020265
+      ],
+      "peak": 180.28906030186636,
+      "median": 176.64352012992154
+    }
+  }
+}

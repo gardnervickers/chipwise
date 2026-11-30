@@ -39,6 +39,18 @@ fn facing_works_around_a_clamp_and_rapids_clear_it() {
             && matches!(motion.curve, Curve::Line { start, end } if line_crosses_box(start, end, bounds))
     }), "the unclamped facing cut must cross the clamp location");
 
+    let plain_rows: Vec<_> = baseline.programs[0]
+        .motions
+        .iter()
+        .filter_map(|motion| {
+            let Curve::Line { start, end } = motion.curve else {
+                return None;
+            };
+            (motion.operation == facing && motion.kind == MoveKind::Cut && start[1] == end[1])
+                .then_some((start[1], end[0] < start[0]))
+        })
+        .collect();
+
     let mut job = baseline.job;
     job.fixtures.push(clamp);
     let planned = plan(&part, job).unwrap();
@@ -53,6 +65,40 @@ fn facing_works_around_a_clamp_and_rapids_clear_it() {
         planned.operation_outcomes
     );
 
+    // Read the posted X moves independently. An interior clamp splits some
+    // nominal rows in two; both pieces must keep the signed direction the
+    // user selected for the original row.
+    let program = &planned.programs[0];
+    let posted = program.posted.as_ref().unwrap();
+    let decoded = chipwise_gcode::linuxcnc::interpret(&posted.text, &Default::default());
+    let mut checked = 0;
+    for (motion, lines) in program.motions.iter().zip(&posted.motion_lines) {
+        if motion.operation != facing || motion.kind != MoveKind::Cut {
+            continue;
+        }
+        let Curve::Line { start, end } = motion.curve else {
+            continue;
+        };
+        if start[1] != end[1] || start[0] == end[0] {
+            continue;
+        }
+        let Some((_, negative)) = plain_rows.iter().find(|(y, _)| (y - start[1]).abs() < 1e-7)
+        else {
+            continue;
+        };
+        let block = decoded
+            .segments
+            .iter()
+            .find(|s| s.line == lines.first)
+            .unwrap();
+        assert!(block.is_feed());
+        assert_eq!(block.end_work[0] < block.start_work[0], *negative);
+        checked += 1;
+    }
+    assert!(
+        checked > plain_rows.len(),
+        "the clamp must split nominal rows"
+    );
     let footprint = Bounds {
         min: [bounds.min[0], bounds.min[1], f64::NEG_INFINITY],
         max: [bounds.max[0], bounds.max[1], f64::INFINITY],

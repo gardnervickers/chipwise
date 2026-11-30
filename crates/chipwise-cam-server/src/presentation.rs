@@ -65,33 +65,33 @@ pub fn libraries() -> &'static Value {
                 "toolSlots":machine["tool_changer"]["capacity"], "coolant":machine["coolant"], "rigidTap":false})
             })
             .collect::<Vec<_>>();
-        let tools = rows(&catalog["tool_library"]["tools"])
-            .map(|tool| {
-                let kind = match tool["type"].as_str() {
-                    Some("end_mill") => "flat",
-                    Some("face_mill") => "face",
-                    Some("bull_mill") => "bullnose",
-                    Some("ball_mill") => "ball",
-                    Some("chamfer_mill") => "chamfer",
-                    Some("spot_drill") => "spot",
-                    Some("thread_mill") => "threadMill",
-                    Some(kind) => kind,
-                    None => "unknown",
-                };
-                let mut item = tool.clone();
-                item["kind"] = json!(kind);
-                item["description"] = json!(tool_description(tool));
-                item["fluteLength"] = tool["flute_length"].clone();
-                item["cornerRadius"] = tool["corner_radius"].clone();
-                item["pointAngle"] = tool["point_angle"].clone();
-                item["pitch"] = tool["pitch_mm"].clone();
-                item
-            })
-            .collect::<Vec<_>>();
+        let tools = rows(&catalog["tool_library"]["tools"]).map(tool_view).collect::<Vec<_>>();
         let operation_kinds = operation_kinds();
         json!({"materials":materials, "machines":machines, "tools":tools, "posts":output::posts(),
             "operationKinds":operation_kinds})
     })
+}
+
+pub(crate) fn tool_view(tool: &Value) -> Value {
+    let kind = match tool["type"].as_str() {
+        Some("end_mill") => "flat",
+        Some("face_mill") => "face",
+        Some("bull_mill") => "bullnose",
+        Some("ball_mill") => "ball",
+        Some("chamfer_mill") => "chamfer",
+        Some("spot_drill") => "spot",
+        Some("thread_mill") => "threadMill",
+        Some(kind) => kind,
+        None => "unknown",
+    };
+    let mut item = tool.clone();
+    item["kind"] = json!(kind);
+    item["description"] = json!(tool_description(tool));
+    item["fluteLength"] = tool["flute_length"].clone();
+    item["cornerRadius"] = tool["corner_radius"].clone();
+    item["pointAngle"] = tool["point_angle"].clone();
+    item["pitch"] = tool["pitch_mm"].clone();
+    item
 }
 
 fn operation_kinds() -> Vec<Value> {
@@ -132,7 +132,12 @@ fn operation_kinds() -> Vec<Value> {
                 .collect::<Vec<_>>();
             choices.into_iter().map(move |(id, name)| {
                 let mut choice =
-                    json!({"id":id,"name":name,"nativeKind":kind,"editableParams":fields});
+                    json!({"id":id,"name":name,"nativeKind":kind,"editableParams":fields,"operationPreview":true});
+                if kind == "roughing" {
+                    choice["roughingComparison"] = json!(true);
+                    choice["roughingForceLimit"] = json!(true);
+                    choice["automaticEffective"] = native["automaticEffective"].clone();
+                }
                 for (key, engine) in [
                     ("finishStrategies", "finish_strategies"),
                     ("strategies", "strategies"),
@@ -637,6 +642,7 @@ fn operation_view(
         }
     }
     let edited = !op.enabled
+        || op.max_cutting_force_n.is_some()
         || !op.overrides.is_empty()
         || edit.is_some_and(|edit| {
             edit.name.is_some()
@@ -678,11 +684,29 @@ fn operation_view(
             "params":client_params(&region.params)})
         })
         .collect::<Vec<_>>();
+    let requested_strategy = (op.kind == "roughing").then(|| {
+        edit.and_then(|e| e.params.get("strategy"))
+            .and_then(Value::as_str)
+            .or_else(|| op.overrides.get("strategy").and_then(Value::as_str))
+            .or_else(|| draft.settings["prefs"]["pocketRoughing"].as_str())
+            .or_else(|| op.params.get("strategy").and_then(|p| p["value"].as_str()))
+            .or_else(|| calculated["strategy"].as_str())
+            .unwrap_or("automatic")
+    });
+    let resolved = requested_strategy.is_some()
+        && op.enabled
+        && matches!(status, "generated" | "uncertain")
+        && calculated["strategy"].as_str() == requested_strategy;
     json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
-        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time.round(),
+        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time.round(),"timeSeconds":time,
         "targets":targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
-        "regions":regions, "skippedFeatures":skipped_features})
+        "regions":regions, "skippedFeatures":skipped_features,
+        "requestedStrategy":requested_strategy,
+        "effectiveStrategy":resolved.then(|| calculated["effective_strategy"].as_str()).flatten(),
+        "pathStrategy":resolved.then(|| calculated["path_strategy"].as_str()).flatten(),
+        "adaptiveCoverage":resolved.then(|| calculated.get("adaptiveCoverage")).flatten(),
+        "maxCuttingForceN":op.max_cutting_force_n, "forceLimit":calculated["forceLimit"]})
 }
 
 fn missing_tool(reason: &str) -> bool {
@@ -949,6 +973,16 @@ fn operation_times(planned: Option<&Planned>, rapid: Option<f64>) -> HashMap<&st
         }
     }
     times
+}
+
+pub(crate) fn baseline_seconds(planned: &Planned, id: &str) -> f64 {
+    let rapid = rows(&libraries()["machines"])
+        .find(|item| item["id"] == planned.job.machine)
+        .and_then(|p| p["rapid"].as_f64());
+    operation_times(Some(planned), rapid)
+        .get(id)
+        .copied()
+        .unwrap_or_default()
 }
 
 fn geometry_targets(geometry: &Value) -> Value {

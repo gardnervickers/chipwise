@@ -2,11 +2,15 @@
 
 mod catalogs;
 pub mod cutting;
+pub mod engagement_path;
 mod execution;
 mod feature_coverage;
 mod finish_scope;
 mod fixture_planning;
 pub mod fixtures;
+mod force_application;
+pub mod force_limit;
+mod force_preview;
 pub mod job;
 mod job_policy;
 mod model;
@@ -119,6 +123,9 @@ pub struct SetupProgram {
     pub program: Program,
     #[serde(skip)]
     pub posted: Option<Arc<chipwise_post::PostedProgram>>,
+    /// Original native/NC constraints for verifying the installed target feeds on later exports.
+    #[serde(skip)]
+    transition_bounds: BTreeMap<String, force_limit::TransitionEvidence>,
 }
 
 #[derive(Serialize)]
@@ -391,6 +398,9 @@ pub fn operation_catalog() -> Value {
         }
         if matches!(kind, "roughing" | "slot") {
             result["strategies"] = strategy::capabilities()["operations"]["roughing"]["choices"].clone();
+            if kind == "roughing" {
+                result["automaticEffective"] = json!(strategy::AUTOMATIC_EFFECTIVE);
+            }
         }
         result
     }).collect())
@@ -555,6 +565,9 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
                 if let Some(values) = calculated.get_mut(id) {
                     values["status"] = json!(status);
                     values["reason"] = json!(reason);
+                    if let Some(coverage) = result.adaptive_coverage.get(id) {
+                        values["adaptiveCoverage"] = coverage.clone();
+                    }
                 }
                 let outcome = operations
                     .get_mut(native.operation_id(id))
@@ -798,13 +811,6 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
     if simulations.len() > 1 {
         warnings.push("Each setup starts from its own stock envelope. Flipped material removal is not carried between setups by the height-field simulator.".into());
     }
-    warnings.extend(feature_coverage::notes(
-        &part.analysis,
-        &mut geometry,
-        &operation_outcomes,
-        &cutting_operations,
-        &options.rough_from,
-    ));
     if programs.is_empty() {
         blockers.push(json!({"kind":"planning","text":"No checked program contains motions"}));
         blocking_reasons.push("no checked program contains motions".into());
@@ -813,19 +819,31 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
         eligible: blocking_reasons.is_empty(),
         blocking_reasons,
     };
-    Ok(Planned {
+    let mut planned = Planned {
         job,
         plan: geometry,
         programs,
         operation_outcomes,
-        readiness: json!({"state":if export.eligible {"ready"} else {"blocked"},"blockers":blockers,"notes":warnings}),
+        readiness: json!({"state":if export.eligible {"ready"} else {"blocked"},"blockers":blockers}),
         warnings,
         export,
         effective_post_options,
         simulations,
         explicit_problems,
         verification: OnceLock::new(),
-    })
+    };
+    // Apply feed-only limits to the published copies of newly generated or cached paths.
+    // Geometric stock checks and motion IDs survive unchanged. Post checks start afterwards.
+    force_application::apply_limits(&mut planned);
+    planned.warnings.extend(feature_coverage::notes(
+        &part.analysis,
+        &mut planned.plan,
+        &planned.operation_outcomes,
+        &cutting_operations,
+        &options.rough_from,
+    ));
+    planned.readiness["notes"] = json!(planned.warnings);
+    Ok(planned)
 }
 
 fn normalize_operations(
@@ -1034,6 +1052,7 @@ fn normalize_operations(
             && operation.targets.is_none()
             && operation.enabled
             && operation.overrides.is_empty()
+            && operation.max_cutting_force_n.is_none()
             && setups.iter().any(|setup| setup["id"] == operation.setup)
         {
             continue;

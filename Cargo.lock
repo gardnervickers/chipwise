@@ -216,6 +216,8 @@ dependencies = [
  "cavalier_contours",
  "clipper2-rust",
  "crc32fast",
+ "metallic",
+ "num-traits",
  "robust",
  "serde",
  "serde_json",
@@ -255,6 +257,7 @@ name = "chipwise-cam"
 version = "0.1.0"
 dependencies = [
  "camlib",
+ "chipwise-engagement",
  "chipwise-feeds",
  "chipwise-gcode",
  "chipwise-post",
@@ -274,6 +277,7 @@ dependencies = [
  "base64 0.22.1",
  "camlib",
  "chipwise-cam",
+ "chipwise-engagement",
  "chipwise-gcode",
  "chipwise-post",
  "chipwise-report",
@@ -287,6 +291,15 @@ dependencies = [
  "tokio",
  "tower",
  "uuid",
+]
+
+[[package]]
+name = "chipwise-engagement"
+version = "0.1.0"
+dependencies = [
+ "chipwise-feeds",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -530,6 +543,15 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys",
+]
+
+[[package]]
+name = "fast_polynomial"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0a0db42615e971ab610b46ff2865e6edee7eb447ce867dbfb3f79f292c4cd54"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
@@ -933,6 +955,15 @@ name = "memo-map"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5449c8c750f1a07ea702bbd212bd999fceece9b3d1508b17023b3e174583124b"
+
+[[package]]
+name = "metallic"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a1a3552801ca7288dcc07b5ce0fee57eac4adbad97598e330f6d34965c7bd57"
+dependencies = [
+ "fast_polynomial",
+]
 
 [[package]]
 name = "mime"

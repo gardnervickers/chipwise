@@ -323,6 +323,30 @@ impl Bounds {
     }
 }
 
+impl crate::contract::Segment {
+    /// Uniform-angle points on a decoded work-coordinate arc, including both
+    /// endpoints. Radius varies from the decoded start radius to end radius
+    /// when rounding the centre/end words produced a slight mismatch.
+    pub fn work_arc_points(&self, parts: usize) -> Result<Vec<Xyz>, String> {
+        let arc = self.arc.as_ref().ok_or("Expected a decoded arc")?;
+        if !(1..=4096).contains(&parts) {
+            return Err("Arc subdivision count is outside 1..=4096".into());
+        }
+        let path = ArcPath::new(
+            self.start_work,
+            self.end_work,
+            arc.center_work,
+            arc.plane,
+            arc.sweep_radians < 0.,
+            arc.turns,
+        )
+        .ok_or("Invalid decoded arc geometry")?;
+        Ok((0..=parts)
+            .map(|i| path.point(i as f64 / parts as f64))
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

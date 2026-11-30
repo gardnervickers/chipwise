@@ -1,31 +1,26 @@
 // Continuous-time playback: a timeline that maps seconds to a point on the toolpath,
 // and a height-field stock that is cut incrementally as time advances.
 import * as THREE from 'three';
+import { engagementTool, KIND } from './engagement-playback.js';
 
-export const KIND = { cut: 0, rapid: 1, lead: 2, plunge: 3 };
+export { KIND };
 const SHAPE = { flat: 0, ball: 1, cone: 2, bull: 3 };
 
 export function toolShape(tool = {}) {
-  const kind = `${tool.kind || ''} ${tool.type || ''}`.toLowerCase();
-  const r = (tool.diameter || 6) / 2;
-  if (kind.includes('ball')) return { r, shape: SHAPE.ball, k: r };
-  if (kind.includes('drill') && !kind.includes('spot')) {
-    return { r, shape: SHAPE.cone, k: 1 / Math.tan((tool.pointAngle || 118) / 2 * Math.PI / 180) };
-  }
-  if (kind.includes('spot') || kind.includes('chamfer')) {
-    return { r, shape: SHAPE.cone, k: 1 / Math.tan((tool.pointAngle || 90) / 2 * Math.PI / 180) };
-  }
-  if (tool.cornerRadius > 0 && tool.cornerRadius < r) return { r, shape: SHAPE.bull, k: tool.cornerRadius };
-  return { r, shape: SHAPE.flat, k: 0 };
+  const geometry = engagementTool(tool);
+  if (!geometry || !Object.hasOwn(SHAPE, geometry.shape)) return null;
+  const { shape, radius: r, cornerRadius, slope, tipRadius = 0 } = geometry;
+  return { r, shape: SHAPE[shape], k: cornerRadius ?? slope ?? 0, tipRadius };
 }
 
-/** ops: [{ id, segs:Float32Array, kinds:string[], time, feed, plunge, dir, cutter }] in program order. */
+/** ops: [{ id, segs:Float32Array, kinds:string[], feedMmMin?, time, feed, plunge, dir, cutter }] in program order. */
 export class Timeline {
   constructor(ops, rapidRate = 6000) {
     let count = 0;
     for (const op of ops) count += op.segs.length / 6 + 1;
     this.seg = new Float32Array(count * 6);
     this.kind = new Uint8Array(count);
+    this.feed = new Float64Array(count); // mm/min, or zero for a true rapid with no feed command
     this.opOf = new Uint16Array(count);
     this.tEnd = new Float64Array(count);
     this.cutsBefore = new Uint32Array(count + 1);
@@ -33,9 +28,10 @@ export class Timeline {
     let n = 0;
     let t = 0;
     let last = null;
-    const push = (a, offset, kind, opIndex, seconds) => {
+    const push = (a, offset, kind, opIndex, seconds, feed) => {
       this.seg.set(a.subarray(offset, offset + 6), n * 6);
       this.kind[n] = kind;
+      this.feed[n] = feed;
       this.opOf[n] = opIndex;
       t += seconds;
       this.tEnd[n] = t;
@@ -50,21 +46,24 @@ export class Timeline {
       if (last && last.dir === op.dir && moves) {
         const link = new Float32Array([last.x, last.y, last.z, segs[0], segs[1], segs[2]]);
         const length = Math.hypot(link[3] - link[0], link[4] - link[1], link[5] - link[2]);
-        if (length > 0.01) push(link, 0, KIND.rapid, opIndex, length / rapidRate * 60);
+        if (length > 0.01) push(link, 0, KIND.rapid, opIndex, length / rapidRate * 60, 0);
       }
       const first = n;
-      const raw = new Float64Array(moves);
-      let sum = 0;
+      const beginMoves = t;
       for (let i = 0; i < moves; i++) {
         const o = i * 6;
         const length = Math.hypot(segs[o + 3] - segs[o], segs[o + 4] - segs[o + 1], segs[o + 5] - segs[o + 2]);
         const kind = KIND[op.kinds[i]] ?? KIND.cut;
-        const rate = kind === KIND.rapid ? rapidRate : kind === KIND.plunge ? (op.plunge || op.feed || 300) : (op.feed || 600);
-        raw[i] = Math.max(length, 0.001) / rate * 60;
-        sum += raw[i];
+        const local = op.feedMmMin?.[i];
+        const fallback = kind === KIND.plunge ? (op.plunge || op.feed || 300) : (op.feed || 600);
+        const feed = Number.isFinite(local) && local > 0 ? local : kind === KIND.rapid ? 0 : fallback;
+        push(segs, o, kind, opIndex, Math.max(length, 0.001) / (feed || rapidRate) * 60, feed);
       }
-      const scale = op.time > 0 && sum > 0 ? op.time / sum : 1;
-      for (let i = 0; i < moves; i++) push(segs, i * 6, KIND[op.kinds[i]] ?? KIND.cut, opIndex, raw[i] * scale);
+      if (op.time > 0 && t > beginMoves) {
+        const scale = op.time / (t - beginMoves);
+        for (let i = first; i < n; i++) this.tEnd[i] = beginMoves + (this.tEnd[i] - beginMoves) * scale;
+        t = this.tEnd[n - 1];
+      }
       if (moves) {
         const o = (moves - 1) * 6;
         last = { x: segs[o + 3], y: segs[o + 4], z: segs[o + 5], dir: op.dir };
@@ -105,7 +104,9 @@ export class Timeline {
 }
 
 export class Stock {
-  constructor(box, colors, resolution = 340) {
+  constructor(box, colors, resolution = 340, { headless = false } = {}) {
+    this.box = box;
+    this.resolution = resolution;
     const sx = box.max.x - box.min.x;
     const sy = box.max.y - box.min.y;
     const cell = Math.max(sx, sy) / resolution;
@@ -123,7 +124,7 @@ export class Stock {
     this.colors = colors;
     this.currentOp = -1;
     this.dirty = null;
-    this.#build();
+    if (!headless) this.#build();
     this.reset();
   }
 
@@ -182,6 +183,11 @@ export class Stock {
     this.#touchAll();
   }
 
+  dispose() {
+    this.group?.traverse(node => { node.geometry?.dispose(); node.material?.dispose(); });
+    this.snapshots.clear();
+  }
+
   reset() {
     this.field[0].fill(this.zTop);
     this.field[1].fill(-this.zBot);
@@ -221,6 +227,7 @@ export class Stock {
 
   /** Sweeps a cutter along one segment. dir +1 cuts from above, -1 from below. */
   cut(ax, ay, az, bx, by, bz, cutter, dir, opIndex) {
+    if (!cutter) return;
     const { nx, ny, dx, dy, x0, y0 } = this;
     const side = dir > 0 ? 0 : 1;
     const field = this.field[side];
@@ -238,20 +245,29 @@ export class Stock {
     const len2 = ux * ux + uy * uy;
     const r2 = r * r;
     const flat = r - k;
+    const dz = sb - sa;
+    const flatRamp = shape === SHAPE.flat && len2 > 0 && dz !== 0;
     let hit = false;
     for (let j = j0; j <= j1; j++) {
       const py = y0 + j * dy - ay;
       for (let i = i0; i <= i1; i++) {
         const px = x0 + i * dx - ax;
-        let t = len2 > 0 ? (px * ux + py * uy) / len2 : (sb < sa ? 1 : 0);
-        if (t < 0) t = 0; else if (t > 1) t = 1;
+        const projection = len2 > 0 ? (px * ux + py * uy) / len2 : (dz < 0 ? 1 : 0);
+        let t = Math.min(1, Math.max(0, projection));
         const ex = px - ux * t;
         const ey = py - uy * t;
         const d2 = ex * ex + ey * ey;
         if (d2 > r2) continue;
-        let h = sa + (sb - sa) * t;
+        if (flatRamp) {
+          // Use the deepest point in the interval where the disk covers this
+          // cell. Sweeping a ramp in pieces then removes the same material.
+          const perpendicular2 = d2 - (projection - t) ** 2 * len2;
+          const halfInterval = Math.sqrt(Math.max(0, (r2 - perpendicular2) / len2));
+          t = dz < 0 ? Math.min(1, projection + halfInterval) : Math.max(0, projection - halfInterval);
+        }
+        let h = sa + dz * t;
         if (shape === 1) h += r - Math.sqrt(r2 - d2);
-        else if (shape === 2) h += Math.sqrt(d2) * k;
+        else if (shape === 2) h += Math.max(0, Math.sqrt(d2) - cutter.tipRadius) * k;
         else if (shape === 3) {
           const d = Math.sqrt(d2) - flat;
           if (d > 0) h += k - Math.sqrt(k * k - d * d);
@@ -328,6 +344,19 @@ export class Stock {
   }
 }
 
+function sweep(stock, timeline, op, move, from, to) {
+  const seg = timeline.seg;
+  const o = move * 6;
+  const ux = seg[o + 3] - seg[o];
+  const uy = seg[o + 4] - seg[o + 1];
+  const uz = seg[o + 5] - seg[o + 2];
+  stock.cut(
+    seg[o] + ux * from, seg[o + 1] + uy * from, seg[o + 2] + uz * from,
+    seg[o] + ux * to, seg[o + 1] + uy * to, seg[o + 2] + uz * to,
+    op.cutter, op.dir, op.index,
+  );
+}
+
 /** Drives a Stock from a Timeline: seek anywhere, play forward, never recompute more than one operation. */
 export class Playback {
   constructor(timeline, stock) {
@@ -362,19 +391,10 @@ export class Playback {
 
   #advance(i, f) {
     const tl = this.timeline;
-    const { seg, kind, opOf } = tl;
+    const { kind, opOf } = tl;
     const piece = (index, from, to) => {
       if (kind[index] === KIND.rapid || to <= from) return;
-      const o = index * 6;
-      const op = tl.ops[opOf[index]];
-      const ux = seg[o + 3] - seg[o];
-      const uy = seg[o + 4] - seg[o + 1];
-      const uz = seg[o + 5] - seg[o + 2];
-      this.stock.cut(
-        seg[o] + ux * from, seg[o + 1] + uy * from, seg[o + 2] + uz * from,
-        seg[o] + ux * to, seg[o + 1] + uy * to, seg[o + 2] + uz * to,
-        op.cutter, op.dir, op.index,
-      );
+      sweep(this.stock, tl, tl.ops[opOf[index]], index, from, to);
     };
     while (this.i < i) {
       piece(this.i, this.f, 1);

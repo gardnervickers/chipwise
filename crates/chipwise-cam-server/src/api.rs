@@ -1,10 +1,12 @@
 //! Design section 8 HTTP routing and transport.
 
+mod operation_preview;
+
 use std::{convert::Infallible, io, path::PathBuf, sync::Arc};
 
 use axum::{
     Json, Router,
-    body::to_bytes,
+    body::{Bytes, to_bytes},
     extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
@@ -24,7 +26,7 @@ use crate::{
     ApiError, JsonInput, check_filename,
     draft::Draft,
     geometry, output, presentation,
-    sessions::{App, JobState, problem_key},
+    sessions::{App, ComparisonKey, JobState, problem_key},
 };
 
 const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
@@ -46,7 +48,16 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         .route("/api/jobs/{id}/ops", post(add_op))
         .route("/api/jobs/{id}/ops/reorder", post(reorder))
         .route("/api/jobs/{id}/ops/{op}", patch(edit_op).delete(delete_op))
+        .route("/api/jobs/{id}/ops/{op}/preview", post(operation_preview::preview))
         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
+        .route(
+            "/api/jobs/{id}/ops/{op}/roughing-options",
+            post(roughing_options),
+        )
+        .route(
+            "/api/jobs/{id}/ops/{op}/roughing-options/progress",
+            get(roughing_progress),
+        )
         .route("/api/jobs/{id}/suggest", post(suggest))
         .route("/api/jobs/{id}/setups", post(setup))
         .route("/api/jobs/{id}/verify", get(verification).post(verify))
@@ -72,6 +83,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
             get(|| async { library("operationKinds") }),
         )
         .route("/api/posts", get(|| async { library("posts") }))
+        .merge(crate::guided_workbench::routes())
         .fallback(get(asset))
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
         .layer(middleware::from_fn(local_request))
@@ -346,6 +358,127 @@ async fn toolpaths(
     .map_err(ApiError::internal)?
     .map_err(ApiError::invalid)?;
     Ok(Json(response))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProgressQuery {
+    max_cutting_force_n: f64,
+}
+
+async fn roughing_progress(
+    State(app): State<Arc<App>>,
+    Path((id, op)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<ProgressQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let requested = expected(&headers, &mut json!({}))?;
+    let limit = crate::draft::cutting_force_limit(&json!(query.max_cutting_force_n))
+        .map_err(ApiError::invalid)?;
+    let job = app.find(&id)?;
+    let state = job.lock()?;
+    check_rev(&state, requested)?;
+    let plan = state.require_plan()?;
+    let index = crate::roughing::selected_operation(&plan, &op)?;
+    Ok(Json(state.search_progress.get(index, limit)))
+}
+
+async fn roughing_options(
+    State(app): State<Arc<App>>,
+    Path((id, op)): Path<(String, String)>,
+    headers: HeaderMap,
+    JsonInput(mut body): JsonInput<Value>,
+) -> Result<Response, ApiError> {
+    let requested = expected(&headers, &mut body)?;
+    let fields = body
+        .as_object()
+        .ok_or_else(|| ApiError::invalid("Expected comparison options"))?;
+    if fields.keys().any(|k| k != "maxCuttingForceN") {
+        return Err(ApiError::invalid("Unknown roughing comparison option"));
+    }
+    let limit = fields
+        .get("maxCuttingForceN")
+        .map(crate::draft::cutting_force_limit)
+        .transpose()
+        .map_err(ApiError::invalid)?;
+    let job = app.find(&id)?;
+    let (rev, plan, operation_index) = {
+        let state = job.lock()?;
+        check_rev(&state, requested)?;
+        let plan = state.require_plan()?;
+        let operation_index = crate::roughing::selected_operation(&plan, &op)?;
+        (state.rev, plan, operation_index)
+    };
+    let key = ComparisonKey {
+        job: id,
+        rev,
+        operation: operation_index,
+        limit_bits: limit.map(f64::to_bits),
+    };
+    let bytes = app
+        .comparisons
+        .get_or_compute(key, || async {
+            let admission = app.comparison_permit().await;
+            let (permit, draft, part, planner, nominal_times, progress) = {
+                let mut state = job.lock()?;
+                check_rev(&state, Some(rev))?;
+                let permit = admission?;
+                let planner = state.comparison_planner()?;
+                let part = state
+                    .part
+                    .clone()
+                    .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+                let progress = state.search_progress.start(operation_index, limit);
+                (
+                    permit,
+                    state.draft.clone(),
+                    part,
+                    planner,
+                    state.nominal_times.clone(),
+                    progress,
+                )
+            };
+            let worker = job.clone();
+            // Dropping the HTTP future also drops the only strong owner. A native stage
+            // already running may finish, but no subsequent candidate will start.
+            let request = Arc::new(());
+            let active = Arc::downgrade(&request);
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let current = || {
+                    if active.strong_count() == 0 {
+                        return Err(ApiError::new(
+                            StatusCode::REQUEST_TIMEOUT,
+                            "Comparison request ended",
+                        ));
+                    }
+                    check_rev(&*worker.lock()?, Some(rev))
+                };
+                let result = crate::roughing::compare(
+                    &part,
+                    &draft,
+                    &plan,
+                    &planner,
+                    &nominal_times,
+                    &progress,
+                    operation_index,
+                    rev,
+                    limit,
+                    current,
+                )?;
+                serde_json::to_vec(&result)
+                    .map(Bytes::from)
+                    .map_err(ApiError::internal)
+            })
+            .await
+            .map_err(ApiError::internal)??;
+            drop(request);
+            check_rev(&*job.lock()?, Some(rev))?;
+            Ok(result)
+        })
+        .await?;
+    check_rev(&*job.lock()?, Some(rev))?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
 fn expected(headers: &HeaderMap, body: &mut Value) -> Result<Option<u64>, ApiError> {
@@ -876,3 +1009,6 @@ async fn setup_sheet(
     )
         .into_response())
 }
+
+#[cfg(test)]
+mod tests;

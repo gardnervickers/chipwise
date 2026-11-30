@@ -1829,3 +1829,9 @@ async fn overlapping_imports_are_accepted_and_each_job_finishes() {
     assert_eq!(bracket_plan["file"]["name"], "bracket.step");
     assert_eq!(cube_plan["file"]["name"], "test-cube.step");
 }
+
+#[path = "api/roughing_comparison.rs"]
+mod roughing_comparison;
+
+#[path = "api/operation_preview.rs"]
+mod operation_preview;

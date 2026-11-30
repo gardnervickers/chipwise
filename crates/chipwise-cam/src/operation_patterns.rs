@@ -1,5 +1,6 @@
 //! Facing and flat-finishing paths. Explicit patterns lower to camlib Trace,
 //! so the normal motion, fixture, stock and post checks still apply.
+use crate::operation_settings::Settings;
 use camlib::{
     Point,
     planar::{Boolean, Boundary, Component, ConstructionOptions, PlanarRegion},
@@ -564,11 +565,20 @@ fn flat_offset(
     stepover: f64,
     settings: &PatternSettings,
     options: ConstructionOptions,
+    require_original_boundaries: bool,
 ) -> Result<Vec<TracePath>, String> {
     let base = region.prepare(options)?;
     let mut paths = Vec::new();
     for pass in 0..MAX_PATHS {
         let offset = base.offset_prepared(pass as f64 * stepover)?;
+        if pass == 0
+            && require_original_boundaries
+            && offset.region().definition().components != region.components
+        {
+            return Err(
+                "offset construction altered the original protected floor boundaries".into(),
+            );
+        }
         if offset.region().definition().components.is_empty() {
             return Ok(paths);
         }
@@ -581,6 +591,33 @@ fn flat_offset(
         }
     }
     Err("offset finish exceeds the checked pass limit".into())
+}
+
+/// Trigger a comparison only on repeated one-way cuts no longer than two diameters.
+fn short_rows(paths: &[TracePath], radius: f64) -> bool {
+    paths.len() >= 4
+        && paths.iter().all(|p| {
+            matches!(p.segments.as_slice(), [TraceSegment::Line { end_mm }]
+            if (end_mm[0] - p.start_mm[0]).hypot(end_mm[1] - p.start_mm[1]) <= 4. * radius)
+        })
+}
+
+fn finish_feed_minutes(paths: &[TracePath], built: &Value, depth: f64) -> Result<f64, String> {
+    let feed = number(built, "feed_mm_min")?;
+    let plunge = number(built, "plunge_mm_min")?;
+    let tolerance = number(built, "tolerance_mm")?;
+    let plunge_distance = (number(built, "feed_z_mm")? - depth).max(0.);
+    let mut minutes = paths.len() as f64 * plunge_distance / plunge;
+    for path in paths {
+        let mut at = path.start_mm;
+        for segment in &path.segments {
+            let curve = fixture_paths::trace_curve(at, segment, depth);
+            let [x, y, _] = curve.end();
+            minutes += curve.prepare(tolerance)?.length_mm() / feed;
+            at = [x, y];
+        }
+    }
+    Ok(minutes)
 }
 
 fn trace(
@@ -633,13 +670,14 @@ pub(crate) fn lower(
     geometry: &Value,
     setup: &Value,
     tool: &Value,
-    params: &Value,
+    parameters: &mut Settings,
+    allow_auto_pattern: bool,
 ) -> Result<bool, String> {
     let facing = built["kind"] == "facing";
     if !facing && built["kind"] != "flat" {
         return Ok(false);
     }
-    let settings = PatternSettings::read(params, facing)?;
+    let settings = PatternSettings::read(&parameters.values, facing)?;
     let stock = &setup["stock"];
     let top = stock["max"][2].as_f64().ok_or("stock has no top")?;
     let radius = number(tool, "diameter")? / 2.;
@@ -694,9 +732,29 @@ pub(crate) fn lower(
     )?;
     let paths = match settings.pattern {
         Pattern::Rows => flat_rows(&region, stepover, &settings)?,
-        Pattern::Offset => flat_offset(&region, stepover, &settings, options)?,
+        Pattern::Offset => flat_offset(&region, stepover, &settings, options, false)?,
     };
-    let (paths, restricted) = clip_fixture_paths(paths, built, depth, radius)?;
+    let (mut paths, restricted) = clip_fixture_paths(paths, built, depth, radius)?;
+    // Optional contour passes use the same protected cutter-center region. Comparing
+    // clipped traces cannot establish equal coverage around workholding; keep the rows.
+    if allow_auto_pattern
+        && settings.pattern == Pattern::Rows
+        && !settings.alternate
+        && !restricted
+        && stepover <= radius
+        && short_rows(&paths, radius)
+        && let Ok(offset) = flat_offset(&region, stepover, &settings, options, true)
+        && offset.iter().map(|p| p.segments.len()).sum::<usize>() <= MAX_SEGMENTS
+        && let Ok((offset, false)) = clip_fixture_paths(offset, built, depth, radius)
+        && !offset.is_empty()
+        && offset.len() < paths.len()
+        && let Ok(offset_time) = finish_feed_minutes(&offset, built, depth)
+        && let Ok(row_time) = finish_feed_minutes(&paths, built, depth)
+        && offset_time < row_time
+    {
+        paths = offset;
+        parameters.set("pattern", json!("offset"), "auto");
+    }
     trace(built, paths, top, depth, top - depth)?;
     Ok(restricted)
 }
@@ -789,6 +847,45 @@ mod tests {
                 assert!(end_mm[0] + 1. <= 0.);
             }
         }
+    }
+
+    #[test]
+    fn automatic_floor_contours_require_short_rows_and_unclipped_target_coverage() {
+        fn finish(hi: Point, clamp_y: Option<f64>) -> (Value, bool) {
+            let [a, b, c, d] = rectangle([0.; 2], hi, false).map(|[x, y]| [x, y, -18.]);
+            let triangles = vec![[a, b, c], [a, c, d]];
+            let geom = json!({"flat_levels": [{"z": -18., "triangles": triangles}]});
+            let mut built = json!({
+                "kind": "flat", "surface": SurfaceMesh {version: 1, units: "mm".into(),
+                    triangles: triangles.into(), surface_error_mm: 0., source: Value::Null},
+                "tolerance_mm": 0.00001, "stepover_mm": 1.44, "feed_z_mm": 2.,
+                "feed_mm_min": 4500., "plunge_mm_min": 600.
+            });
+            if let Some(y) = clamp_y {
+                built["limits"] = json!({"avoid": [{"top_z_mm": 0., "region": {
+                    "version": 1, "units": "mm", "name": "clamp", "boundary_error_mm": 0.,
+                    "components": [{"outer": {"vertices": [
+                        [1.,y-0.5,0.], [2.,y-0.5,0.], [2.,y,0.], [1.,y,0.]]}}]}}]});
+            }
+            let mut parameters = Settings::default();
+            parameters.set("pattern", json!("parallel"), "auto");
+            let restricted = lower(
+                &mut built,
+                &geom,
+                &json!({"stock":{"max":[64.,64.,0.]}}),
+                &json!({"diameter":12.}),
+                &mut parameters,
+                true,
+            )
+            .unwrap();
+            (parameters.values["pattern"].clone(), restricted)
+        }
+        assert_eq!(finish([4., 60.], None), (json!("offset"), false));
+        // Rotating the ledge gives long rows. Keep their original one-way orientation.
+        assert_eq!(finish([60., 4.], None), (json!("parallel"), false));
+        // This clamp cuts the first ring only. A clamp inside the ledge cuts rows too.
+        assert_eq!(finish([4., 60.], Some(-5.95)), (json!("parallel"), false));
+        assert_eq!(finish([4., 60.], Some(20.)), (json!("parallel"), true));
     }
 
     #[test]

@@ -22,6 +22,7 @@ fn facing() -> Program {
     Program {
         initial_position_mm: start,
         machine: Machine::default(),
+        force_limited: Default::default(),
         header_comments: Vec::new(),
         tool_comments: Default::default(),
         notes: Vec::new(),
@@ -94,6 +95,72 @@ fn linuxcnc_facing_snapshot() {
         assert_eq!(range.first, range.last);
         assert!(!range.stationary);
         assert!(lines[range.first - 1].ends_with(command));
+    }
+}
+
+#[test]
+fn force_schedule_uses_exact_path_until_the_next_operation_or_footer() {
+    let mut program = facing();
+    for (i, event) in program.events[4..].iter_mut().enumerate() {
+        let Event::Motion { motion } = event else {
+            unreachable!()
+        };
+        motion.operation = if i == 2 { "finish" } else { "rough" }.into();
+    }
+    program.operations = vec![
+        OperationRange {
+            id: "rough".into(),
+            start: 0,
+            end: 2,
+        },
+        OperationRange {
+            id: "finish".into(),
+            start: 2,
+            end: 3,
+        },
+    ];
+    let processor = lookup("linuxcnc").unwrap();
+    let options = PostOptions {
+        comments: false,
+        ..PostOptions::default()
+    };
+    for (tagged, expected) in [
+        (vec![], ["G61.1", "G61.1", "G61.1"]),
+        (vec!["rough"], ["G61", "G61", "G61.1"]),
+        (vec!["finish"], ["G61.1", "G61.1", "G61"]),
+    ] {
+        program.force_limited = tagged.into_iter().map(str::to_owned).collect();
+        let posted = processor.post(&program, &options).unwrap();
+        let lines = posted.text.lines().collect::<Vec<_>>();
+        let modes: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| matches!(**line, "G61" | "G61.1"))
+            .map(|(i, line)| (i + 1, *line))
+            .collect();
+        assert_eq!(modes.first().unwrap().1, "G61.1");
+        assert_eq!(modes.last().unwrap().1, "G61.1");
+        assert_eq!(
+            modes.len(),
+            if program.force_limited.is_empty() {
+                1
+            } else {
+                3
+            }
+        );
+        for (range, expected) in posted.motion_lines.iter().zip(expected) {
+            let last_mode = modes
+                .iter()
+                .rfind(|(line, _)| *line <= range.first)
+                .unwrap()
+                .1;
+            assert_eq!(last_mode, expected);
+            assert!(
+                modes
+                    .iter()
+                    .all(|(line, _)| *line < range.first || *line > range.last)
+            );
+        }
     }
 }
 
@@ -322,6 +389,7 @@ fn drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion()
         lift_mm: None,
         shift_mm: None,
         covers: 4,
+        return_to_r: false,
     });
     let path = [
         [0., 0., 5.],
@@ -380,6 +448,28 @@ fn drill_cycle_is_compacted_only_when_its_expansion_matches_the_checked_motion()
     let output = post.post(&program, &PostOptions::default()).unwrap();
     assert!(!output.text.contains("G81"));
     assert!(output.text.contains("G1 Z-5 F120"));
+    assert_eq!(output.checks.verified_segments, 4);
+
+    // A G99 cycle ends at the R plane. Its machine geometry and mapped
+    // source movements must agree before the post compacts the hole.
+    let Event::Cycle {
+        z_mm, return_to_r, ..
+    } = &mut program.events[4]
+    else {
+        unreachable!()
+    };
+    *z_mm = -5.;
+    *return_to_r = true;
+    let Event::Motion { motion: retract } = &mut program.events[8] else {
+        unreachable!()
+    };
+    retract.curve = Curve::Line {
+        start: [2., 3., -5.],
+        end: [2., 3., 1.],
+    };
+    let output = post.post(&program, &PostOptions::default()).unwrap();
+    assert!(output.text.contains("G99 G81 X2 Y3 Z-5 R1 F120\nG80\n"));
+    assert_eq!(output.checks.readback_blocks, 1);
     assert_eq!(output.checks.verified_segments, 4);
 }
 

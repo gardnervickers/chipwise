@@ -1,18 +1,38 @@
-# Chipwise web-fable: an alternative workbench
+# Chipwise guided workbench
 
-An independent redesign of the Chipwise CAM workbench, built as a working prototype against the real
-`chipwise-cam` API so it can be compared side by side with `cam/web-next`. It changes no server code.
-
-## Run it
+The native Chipwise CAM server includes this workbench, its viewport dependencies and the engagement simulator. Start it with a persistent workspace and open **Open the force-guided workbench** from the home page.
 
 ```sh
-chipwise-cam serve --host 127.0.0.1 --port 8737      # or any running server
-CHIPWISE_API=http://127.0.0.1:8737 node cam/web-fable/serve.mjs
-# open http://127.0.0.1:8790   (add ?sample=manifold to jump straight in)
+target/release/chipwise-cam serve --host 127.0.0.1 --port 8737 --workspace ./jobs
 ```
 
-`serve.mjs` has no dependencies. It serves this folder, reuses three.js from `cam/web-next/vendor`, and
-forwards `/api` to the CAM server, which only accepts same-origin requests. `PORT` changes the port.
+[Open the guided workbench](http://127.0.0.1:8737/guided/) · [Open the force-limit bracket demo](http://127.0.0.1:8737/guided/?sample=bracket&force=250)
+
+For frontend development, run `CHIPWISE_API=http://127.0.0.1:8737 node cam/web-fable/serve.mjs`. This serves the editable frontend at port 8790. `PORT` overrides that port.
+
+## Guided roughing
+
+Open **Try guided roughing** on the start screen for the bracket demo, or select a generated roughing operation on your STEP job and choose **Compare roughing paths**. The workbench generates alternative paths against the same part, tool and stock history. **Faster cut** favors shorter cutting time at or below the current sampled peak chip section. If the current path cuts full width for a cutter diameter, it can recommend a replacement with higher peak chip section that avoids the sustained slot. **Lighter cut** favors the lowest sampled chip section and shows the time it costs.
+
+Select a candidate to see its cutting path on the part and a marker at its sampled peak. Use **Use this path** to make it the job's roughing operation, or **Keep current** to dismiss the comparison. The normal undo and verification workflows apply. Force, when available, is an estimated revolution-average tangential load. The stock grid and path samples establish comparative evidence at their respective resolutions.
+
+The workbench URL keeps the current job ID. Reopening it restores that job and its edits from the server workspace. The direct link that creates a fresh demo is `/?sample=bracket&roughing=1`. Guided comparison currently scores roughing with solid flat end mills on parallel or opposite fixed-axis setups. The cutter and material profiles come from the job.
+
+**Force limit** compares paths for one roughing operation against a maximum cutting force in newtons. Enter a positive limit and choose **Find schedule**, or open `/?sample=bracket&force=250` to compare the bracket paths at 250 N. The planner varies feed along each path and ranks the passing candidates by scheduled operation time. The workbench shows the replayed peak against the requested limit, the peak before scheduling, the cutting feed range, operation time, and the peak location in the part view. The force and feed plots share an operation-time axis.
+
+If a saved force limit becomes infeasible, **Recompare force limit** lets you compare alternatives. The panel identifies the uncapped reference and shows which candidates passed at the new limit.
+
+The planner replays both the native motions and the posted G-code. The chart displays the replay with the higher peak. Hover, tap or use the arrow keys on the chart to see the time bin, peak force, maximum feed and tool-tip location. The marker follows the selected bin in the 3D view. Amber and blue path segments show slower and faster scheduled feeds.
+
+This mode checks a modeled upper bound on resultant cutting force at sampled positions. Its peak differs from the revolution-average tangential force displayed for unconstrained comparisons. **Use this schedule** applies the selected proposal. On the operation, **Edit force limit**, **Clear limit**, and the usual **Undo** controls let you revise that decision. Existing stock review and export checks still apply.
+
+## Preview an operation edit
+
+Select **Rough stock** and use **Path strategy** at the top of Cutting to see what Automatic selected. For mesh roughing on rectangular stock, Automatic follows nested offset contours. Choosing **Adaptive** uses camlib’s engagement front to follow remaining material, with separate reporting for confined cuts and residual stock. **Raster** retains parallel passes.
+
+Change a parameter such as strategy, stepdown, feed, or tool. Choose **Preview this cut** to play it before making changes. Switch between **Current path** and **Edited path** to see the paths and nominal times. Play the edited operation or scrub through the cut to inspect the remaining stock, including material removed by earlier operations. **Apply edits** saves the edit. Escape or **Discard** closes the draft.
+
+The force comparison shows where a path cuts full width and how long contact persists. Its feed schedule holds the programmed feed through continuous contact when the allowed ranges overlap and uses available clear travel to prepare for the next cut. The transition summary identifies the acceleration assumption and any changes left to controller acceleration.
 
 ## What was wrong
 
@@ -48,8 +68,7 @@ short moves take the same time, and the stock is a 48-cell grid of boxes. That i
 
 ## Simulation
 
-- **Time based.** `Timeline` gives every move a duration from its length and its feed, plunge or rapid
-  rate, scaled so each operation matches the server's cycle time. Playback advances seconds, and the
+- **Time based.** `Timeline` uses each chord's programmed feed, including force-scheduled feeds, or the operation's feed and plunge rates on older servers. It scales travel times so each operation matches the server's cycle time. Playback advances seconds, and the
   tool position is interpolated inside the current move, so motion is continuous at any speed.
 - **Travel between operations** is added as a rapid, so the tool does not teleport at a tool change.
 - **Fine stock.** `Stock` is a 400-cell height field (about 0.26 mm on the manifold) drawn as one
@@ -61,6 +80,7 @@ short moves take the same time, and the stock is a 48-cell grid of boxes. That i
 - **Scrubbing.** A snapshot of the stock is kept at the start of each operation, so dragging the
   timeline anywhere replays at most one operation. A full replay of the manifold takes about 50 ms.
 - **What the running operation removed** is lightly tinted, with a short trail of path behind the tool.
+- **Engagement** shows live contact angle, axial depth, projected end contact and removed volume per millimetre of travel. Choose angle or removal to jump to its sampled peak. The embedded workbench samples the engagement library in-process. The frontend development server starts its command-line adapter on demand. For that server, build the adapter with `nix develop -c cargo build --release -p chipwise-engagement` or set `CHIPWISE_ENGAGEMENT_BIN` to a built executable. See the [geometry contract and feeds example](../../crates/chipwise-engagement/README.md).
 - **Compare to part** swaps in the server's verified stock, coloured where material is left.
 - The camera orbits, pans and zooms with damping. Space plays, arrow keys nudge.
 

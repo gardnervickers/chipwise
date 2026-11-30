@@ -4,6 +4,7 @@
 //   chipwise-cam serve --port 8737        (in one shell)
 //   node cam/web-fable/serve.mjs          (in another; open http://127.0.0.1:8790)
 import http from 'node:http';
+import { engagementRoutes } from './engagement-bridge.mjs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,8 +37,10 @@ function proxy(request, response) {
   request.pipe(upstream);
 }
 
-http.createServer(async (request, response) => {
+const engagement = engagementRoutes();
+const server = http.createServer(async (request, response) => {
   const path = decodeURIComponent(new URL(request.url, 'http://x').pathname);
+  if (path.startsWith('/engagement/')) return engagement(path, request, response);
   if (path.startsWith('/api/')) return proxy(request, response);
   const relative = normalize(path === '/' ? '/index.html' : path);
   const file = relative.startsWith('/vendor/')
@@ -57,5 +60,5 @@ http.createServer(async (request, response) => {
     response.writeHead(404).end('Not found');
   }
 }).listen(port, '127.0.0.1', () => {
-  console.log(`web-fable at http://127.0.0.1:${port}  (API ${api.href})`);
+  console.log(`web-fable at http://127.0.0.1:${server.address().port}  (API ${api.href})`);
 });

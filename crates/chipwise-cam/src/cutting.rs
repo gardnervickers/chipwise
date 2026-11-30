@@ -65,6 +65,19 @@ pub fn machine_profile(id: &str) -> Result<MachineProfile, String> {
         .map_err(|error| format!("machine profile {id:?}: {error}"))
 }
 
+/// Tangential acceleration for scheduling commanded feed changes. The fallback
+/// is the cycle-time model's planning assumption and is identified in the report.
+pub(crate) fn transition_acceleration(id: &str) -> Result<(f64, &'static str), String> {
+    match machine_profile(id)?.max_accel_mm_s2 {
+        Some(a) if a.is_finite() && a > 0. => Ok((a, "machineProfile")),
+        Some(_) => Err("Machine acceleration must be finite and positive".into()),
+        None => Ok((
+            chipwise_feeds::cycle_time::MachineKinematics::default().accel_mm_s2,
+            "planningDefault",
+        )),
+    }
+}
+
 /// The CAM motion constraints for the selected calculator profile.
 pub fn machine(id: &str) -> Result<Value, String> {
     Ok(cam_machine(
@@ -227,10 +240,7 @@ impl CutData {
         {
             base.woc_mm // a new passage opens at the entire diameter
         } else {
-            op["clearing"]["stepover_mm"]
-                .as_f64()
-                .or_else(|| op["stepover_mm"].as_f64())
-                .unwrap_or(base.woc_mm)
+            crate::strategy::stepover(op).unwrap_or(base.woc_mm)
         };
         let nominal = evaluate_cut(
             request,
@@ -551,14 +561,30 @@ pub(crate) fn calculate_for_job(
             conversion.tool_center_diameter_mm
         ));
     }
-    Ok(summarize(
+    // Capture the selected operation's force inputs before its calculator
+    // request goes out of scope. They are independent of later modal feed
+    // and rpm changes and include tool/material/machine profile adjustments.
+    let force_inputs = (kind == "roughing" && family.geometry == "flat").then(|| json!({
+        "specificEnergyCeilingKwPerCm3Min":
+            chipwise_feeds::engine::specific_cutting_energy_kw_per_cm3_min(&request.profiles, 0.0),
+        "profileMinimumChiploadMm": request.constraints.chipload_mm.minimum,
+        "plungeRateScale": request.constraints.plunge_rate_scale,
+        "material": request.profiles.material.name,
+        "machine": request.profiles.machine.name,
+        "toolId": request.profiles.tool.tool_id,
+    }));
+    let mut cut = summarize(
         result,
         request,
         notes,
         explanations,
         stepover,
         conversion_ratio,
-    ))
+    );
+    if let Some(inputs) = force_inputs {
+        cut.values["forceInputs"] = inputs;
+    }
+    Ok(cut)
 }
 
 fn resolve(

@@ -20,9 +20,13 @@ use camlib::{
 use chipwise_post::{OperationRange, Program};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::{OnceLock, atomic::AtomicBool};
+use std::{
+    collections::BTreeMap,
+    sync::{OnceLock, atomic::AtomicBool},
+};
 
 mod evidence;
+mod parallel_entry;
 mod residual;
 
 pub(crate) use evidence::Evidence;
@@ -33,6 +37,7 @@ pub(crate) struct RunResult {
     pub program: Option<SetupProgram>,
     pub outcomes: Vec<(String, (&'static str, Option<String>))>,
     pub cutting_operations: Vec<String>,
+    pub adaptive_coverage: BTreeMap<String, Value>,
     pub simulation: Simulation,
     pub clear_prefix: Vec<usize>,
     #[cfg(test)]
@@ -58,6 +63,7 @@ pub(crate) fn run(
     let mut operations: Vec<OperationRange> = Vec::new();
     let mut outcomes = Vec::new();
     let mut cutting_operations = Vec::new();
+    let mut adaptive_coverage = BTreeMap::new();
     let mut timeline = Vec::new();
     let mut problems = Vec::new();
     let mut active_tool: Option<&str> = None;
@@ -107,7 +113,10 @@ pub(crate) fn run(
             .map_err(|e| e.to_string())?;
             Some(scene.prepare(Default::default())?)
         };
-        let mut attempt = Attempt::default();
+        let mut attempt = Attempt {
+            parallel_entry: parallel_entry::Guard::for_operation(operation, &manifest)?,
+            ..Default::default()
+        };
         let mut checkpoint = None;
         let outcome = if let Some(cached_events) = prefix.and_then(|(result, length)| {
             (index < length)
@@ -130,11 +139,15 @@ pub(crate) fn run(
                 // reproduces clear motions, regenerate from the original stock.
                 return run(job, setup, work_offset, surface, None, evidence);
             }
+            attempt.adaptive_coverage = prefix
+                .and_then(|(r, _)| r.adaptive_coverage.get(operation.id()))
+                .cloned();
             outcome
         } else {
             let _timing = timing::stage(operation.id());
             checkpoint = Some(producer.checkpoint(DEFAULT_FRAME_LIMIT)?);
             attempt.generate(
+                index,
                 operation,
                 &mut producer,
                 &manifest,
@@ -144,6 +157,11 @@ pub(crate) fn run(
                 active_tool,
             )
         };
+        if outcome.is_ok()
+            && let Some(coverage) = attempt.adaptive_coverage.take()
+        {
+            adaptive_coverage.insert(operation.id().to_owned(), coverage);
+        }
         match outcome {
             Ok(()) if producer.completed() == start => {
                 // A tool change without any motion is outside the checked
@@ -310,6 +328,39 @@ pub(crate) fn run(
             }
         }
     }
+    // A disabled, rejected or uncertain owner cannot discharge a rougher's
+    // obligation. Recompute from the original stock and keep the normal errors.
+    // The full-setup result is cacheable, but its undeferred prefix is not a
+    // source of deferred events for later edits.
+    let missing_owner = manifest.operations.iter().any(|op| match op {
+        Operation::Roughing(r) if !r.defer_to_bores.is_empty() => {
+            !outcomes
+                .iter()
+                .any(|(id, (status, _))| id == &r.id && *status == "generated")
+                || r.defer_to_bores.iter().any(|id| {
+                    !cutting_operations.contains(id)
+                        || !outcomes
+                            .iter()
+                            .any(|(oid, (status, _))| oid == id && *status == "generated")
+                })
+        }
+        _ => false,
+    });
+    if missing_owner {
+        let mut fallback = job.clone();
+        for op in fallback.manifest["operations"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(fields) = op.as_object_mut() {
+                fields.remove("defer_to_bores");
+            }
+        }
+        let mut result = run(&fallback, setup, work_offset, surface, None, evidence)?;
+        result.clear_prefix.clear();
+        return Ok(result);
+    }
     producer.finish(DEFAULT_FRAME_LIMIT)?;
     for issue in &mut problems {
         if let Some(id) = issue["op_id"].as_str() {
@@ -350,7 +401,9 @@ pub(crate) fn run(
         motions,
         operations: operations.clone(),
         posted: None,
+        transition_bounds: Default::default(),
         program: Program {
+            force_limited: Default::default(),
             initial_position_mm: initial_position,
             machine: job.machine.clone(),
             header_comments: header.comments(),
@@ -364,6 +417,7 @@ pub(crate) fn run(
         program,
         outcomes,
         cutting_operations,
+        adaptive_coverage,
         simulation,
         clear_prefix,
         #[cfg(test)]
@@ -383,16 +437,19 @@ impl RunResult {
 
 #[derive(Default)]
 struct Attempt {
+    parallel_entry: Option<parallel_entry::Guard>,
     motions: Vec<Motion>,
     events: Vec<Event>,
     timeline: Vec<u64>,
     problems: Vec<Value>,
     uncertain: bool,
+    adaptive_coverage: Option<Value>,
 }
 
 impl Attempt {
     fn generate(
         &mut self,
+        index: usize,
         operation: &Operation,
         producer: &mut StreamProducer,
         manifest: &StreamManifest,
@@ -409,17 +466,30 @@ impl Attempt {
             .iter()
             .find(|tool| tool.id == operation.tool())
             .ok_or("operation tool missing")?;
-        let mut operation_plan = OperationPlan::prepare_with_stock(
-            operation.clone(),
-            tool,
-            producer.stock()?,
-            producer.position(),
-            producer
-                .completed()
-                .checked_add(1)
-                .ok_or("motion ID overflow")?,
-            cancel,
-        )?;
+        let first_id = producer
+            .completed()
+            .checked_add(1)
+            .ok_or("motion ID overflow")?;
+        let mut operation_plan = if matches!(operation, Operation::Roughing(r) if !r.defer_to_bores.is_empty())
+        {
+            OperationPlan::prepare_in_run(
+                manifest,
+                index,
+                producer.stock()?,
+                producer.position(),
+                first_id,
+                cancel,
+            )?
+        } else {
+            OperationPlan::prepare_with_stock(
+                operation.clone(),
+                tool,
+                producer.stock()?,
+                producer.position(),
+                first_id,
+                cancel,
+            )?
+        };
         let assembly = scene.map(|_| tool.prepare()).transpose()?;
         let guard = LinkGuard::new(operation.limits(), tool, manifest.sweep.tolerance_mm)?;
         self.events.extend(operation_plan.prefix_events());
@@ -441,6 +511,27 @@ impl Attempt {
             self.events.extend(operation_plan.take_events());
         }
         operation_plan.finish_report(cancel)?;
+        if let OperationPlan::Roughing(roughing) = &operation_plan
+            && roughing.report().clearing == "adaptive"
+        {
+            let layers: Vec<_> = roughing.report().layers.iter().map(|level| {
+                let c = &level.clearing;
+                let unentered: Vec<_> = c["unentered_areas"].as_array().into_iter().flatten()
+                    .map(|a| json!({"reason":a["reason"],"atMm":a["at_mm"]})).collect();
+                json!({
+                    "tipZMm":level.tip_z_mm,"radialWidthMm":c["target_radial_engagement_mm"],
+                    "ordinaryLimitDeg":c["engagement_limit_deg"], "ordinaryMaxDeg":c["proven_max_engagement_deg"],
+                    "confinedStrokes":c["confined_strokes"].as_u64().unwrap_or(0),
+                    "confinedLengthMm":c["confined_stroke_mm"].as_f64().unwrap_or(0.),
+                    "confinedMaxDeg":c["confined_max_engagement_deg"],
+                    "reachableResidualMm2":c["residual_reachable_area_mm2"],
+                    "unresolvedResidualMm2":c["residual_unresolved_area_mm2"],
+                    "unreachableResidualMm2":c["residual_unreachable_area_mm2"],
+                    "unenteredAreas":unentered
+                })
+            }).collect();
+            self.adaptive_coverage = Some(json!({"layers":layers}));
+        }
         self.events.extend(operation_plan.suffix_events());
         Ok(())
     }
@@ -499,6 +590,9 @@ impl Attempt {
     ) -> Result<(), String> {
         if producer.completed() >= MAX_MOTIONS {
             return Err("setup exceeded the maximum checked motion count".into());
+        }
+        if let Some(entry) = &self.parallel_entry {
+            entry.check(&motion, producer.stock()?, cancel)?;
         }
         if let Some((scene, assembly)) = fixture_check {
             let report = scene.verify_motion(assembly, &motion, cancel)?;
