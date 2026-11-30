@@ -369,7 +369,7 @@ fn prepare_sweep(
         .map_err(|message| invalid(message.clone()))?;
     let tool = tool_definition(library, operation, &path.tool.0).map_err(invalid)?;
     let assembly = assembly(library, &tool).map_err(invalid)?;
-    Ok(Sweep::new(env.stock.clone(), assembly, env.tolerance))
+    Ok(Sweep::new(env.stock.blank(), assembly, env.tolerance))
 }
 
 fn stock_error(operation: &str, error: String) -> NextPlanError {

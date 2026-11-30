@@ -14,7 +14,7 @@ use std::{cell::OnceCell, sync::Arc};
 
 use chipwise_cutter::Assembly;
 use chipwise_geom::tolerance::ToleranceBudget;
-use chipwise_stockview::{AnalyticStock, CommitOptions, DexelSettings, DexelStock, ToolTable};
+use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockBlank, ToolTable};
 use chipwise_toolpath::{Toolpath, ValidateOptions};
 use serde::Serialize;
 
@@ -45,14 +45,14 @@ pub(super) struct StockKey {
 }
 
 pub(super) struct Sweep {
-    blank: AnalyticStock,
+    blank: StockBlank,
     assembly: Assembly,
     assembly_key: Option<Key>,
     budget: ToleranceBudget,
 }
 
 impl Sweep {
-    pub(super) fn new(blank: AnalyticStock, assembly: Assembly, budget: ToleranceBudget) -> Self {
+    pub(super) fn new(blank: StockBlank, assembly: Assembly, budget: ToleranceBudget) -> Self {
         Self {
             blank,
             assembly_key: digest(assembly.components()),
@@ -141,7 +141,7 @@ impl JobStock {
             Some(stock) => &stock.dexels,
             None => self
                 .initial
-                .get_or_init(|| discretize(&sweep.blank, self.bounds, sweep.budget.total()))
+                .get_or_init(|| discretize(sweep.blank, self.bounds, sweep.budget.total()))
                 .as_ref()
                 .map_err(Clone::clone)?,
         };
@@ -171,7 +171,7 @@ impl JobStock {
     }
 }
 
-fn discretize(blank: &AnalyticStock, bounds: Bounds, tolerance: f64) -> Result<DexelStock, String> {
+fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<DexelStock, String> {
     // The farthest transverse projection onto a native ray is pitch / sqrt(2).
     // Keep that sampling distance within tolerance and use at least 128 cells
     // along the longest side when the blank is small relative to tolerance.
@@ -180,7 +180,7 @@ fn discretize(blank: &AnalyticStock, bounds: Bounds, tolerance: f64) -> Result<D
         .map(|axis| bounds.max[axis] - bounds.min[axis])
         .fold(0.0, f64::max);
     let pitch = (tolerance * 2.0_f64.sqrt()).min(size / 128.0);
-    DexelStock::from_analytic(
+    DexelStock::new(
         blank,
         DexelSettings {
             spacing: Some(pitch),
