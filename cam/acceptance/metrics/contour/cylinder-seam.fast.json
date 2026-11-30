@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "case_id": "contour/cylinder-seam",
+  "tier": "fast",
+  "level": "l4",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.033328,
+    "leftover_p95_mm": 0.075923,
+    "leftover_volume_mm3": 4.334392,
+    "faces": {
+      "end-caps": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "groove": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.033328,
+        "leftover_p95_mm": 0.082198,
+        "leftover_volume_mm3": 2.77672,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            7.946429,
+            0.177778,
+            -2.844444
+          ]
+        }
+      },
+      "groove-flanks": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.033328,
+        "leftover_p95_mm": 0.081327,
+        "leftover_volume_mm3": 2.37037,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            7.946429,
+            0.177778,
+            -2.844444
+          ]
+        }
+      },
+      "groove-floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.013333,
+        "leftover_p95_mm": 0.085506,
+        "leftover_volume_mm3": 0.406349,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            12.053571,
+            0.888889,
+            2.666667
+          ]
+        }
+      },
+      "outer": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.00349,
+        "leftover_p95_mm": 0.073064,
+        "leftover_volume_mm3": 1.557672,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            7.053571,
+            1.422222,
+            3.733333
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "profile": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.033328,
+          "leftover_p95_mm": 0.075923,
+          "leftover_volume_mm3": 4.334392,
+          "leftover_location": {
+            "op_id": "profile",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              7.946429,
+              0.177778,
+              -2.844444
+            ]
+          }
+        },
+        "faces": {
+          "groove": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.033328,
+            "leftover_p95_mm": 0.082198,
+            "leftover_volume_mm3": 2.77672,
+            "leftover_location": {
+              "op_id": "profile",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                7.946429,
+                0.177778,
+                -2.844444
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 30.494642
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 642,
+      "gouge_count": 0,
+      "max_mm": 0.033328,
+      "volume_mm3": 4.334504
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 109.211016,
+    "cycle_time_s": 30.494642,
+    "rotary_rate_max": 68.367502,
+    "joint_limit_margin": 441.812627,
+    "tolerance_used": {
+      "profile": {
+        "used": {
+          "tessellation": 0.014714,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": 64,
+    "sweep_move_count": 1954,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {}
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/profile/groove",
+      "metric": "leftover_max_mm",
+      "value": 0.033328,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/tip",
+      "metric": "tip_deviation_mm",
+      "value": 8e-05,
+      "limit": 0.005,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis",
+      "metric": "axis_lever_deviation_mm",
+      "value": 6e-06,
+      "limit": 0.005,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis_angle",
+      "metric": "axis_deviation_rad",
+      "value": 1e-06,
+      "limit": 0.000769,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/removed_volume_mm3",
+      "metric": "removed_volume_mm3",
+      "value": 0.046734,
+      "limit": 172.030181,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/leftover_volume_mm3",
+      "metric": "leftover_volume_mm3",
+      "value": 0.0903,
+      "limit": 172.030181,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/leftover_max_mm",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.365,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge/tolerance",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.05,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "stock_removed",
+      "metric": "removed_volume_mm3",
+      "value": 109.211016,
+      "limit": 0.0058319999999999995,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [],
+  "transforms": [],
+  "passed": true
+}
