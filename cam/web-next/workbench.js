@@ -2,6 +2,9 @@ import { api } from './api.js';
 import { allOps } from './ui.js';
 import { defaultPostOptions, postPathOptionKeys } from './views.js';
 
+// next-engine extension point
+import { loadNextKinds, refreshEngineSettings } from './next/engine.js';
+
 const sessionKey = 'chipwise.cam.open-job.v1';
 
 const initialLayers = () => ({
@@ -44,6 +47,8 @@ export class Workbench extends EventTarget {
   }
 
   async libraries() {
+    // next-engine extension point
+    void loadNextKinds(this,api);
     const libraries = ['materials','machines','tools','posts','operationKinds'];
     const results = await Promise.allSettled(libraries.map((name) => name === 'posts' ? api.posts() : api.library(name === 'operationKinds' ? 'operation-kinds' : name)));
     results.forEach((result,i) => {
@@ -282,6 +287,8 @@ export class Workbench extends EventTarget {
     this.s.planning = job.planning ?? allOps(job).some((op) => op.status === 'planning');
     if (job.history) Object.assign(this.s,{undoLabel:job.history.undo,redoLabel:job.history.redo});
     if (this.s.op && !allOps(job).some((op) => op.id === this.s.op)) this.s.op = allOps(job)[0]?.id || null;
+    // next-engine extension point
+    void refreshEngineSettings(this,api);
     return true;
   }
 

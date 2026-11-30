@@ -2,6 +2,7 @@
 
 mod catalogs;
 pub mod cutting;
+pub mod engine;
 mod execution;
 mod feature_coverage;
 mod finish_scope;
@@ -556,6 +557,7 @@ fn plan_inner(
     mut job: Job,
     cache: &mut Planner,
     observer: Option<&mut cutting::CutObserver<'_>>,
+    registry: &engine::NextRegistry,
 ) -> Result<Planned, String> {
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
@@ -626,6 +628,8 @@ fn plan_inner(
         .collect::<Vec<_>>();
     let mut operations = normalize_operations(&mut geometry, &mut job, part.bbox)?;
     let mut library = catalogs::job_library(&job)?;
+    let next = registry.dispatch(part, &job, stock, &library, &machine_profile);
+    next.exclude_from_camlib(&mut geometry);
     library["material"] = json!(job.material);
     library["machine_id"] = json!(job.machine);
     library["machine"] = cutting::cam_machine(&machine_profile, machine);
@@ -955,19 +959,9 @@ fn plan_inner(
                     "valid":false,"calc":calc,"message":outcome["reason"]});
             }
         }
-        if matches!(
-            outcome["status"].as_str(),
-            Some("refused" | "uncertain" | "pending" | "noTool")
-        ) {
-            blocking_reasons.push(format!(
-                "{}: {}",
-                operation.id,
-                outcome["reason"]
-                    .as_str()
-                    .unwrap_or("operation was not verified")
-            ));
-        }
-        if let Some(issue) = details["issue"].as_str().filter(|issue| *issue != "note") {
+        let issue = details["issue"].as_str().filter(|issue| *issue != "note");
+        let has_issue = issue.is_some();
+        if let Some(issue) = issue {
             outcome["issue"] = json!(issue);
             outcome["fix"] = details["fix"].clone();
             let field = details["field"].as_str();
@@ -999,10 +993,26 @@ fn plan_inner(
                 "kind": issue, "text": outcome["reason"], "fix": outcome["fix"],
                 "target": {"op":operation.id,"field":field}
             }));
-        } else if matches!(
+        }
+        next.publish(operation, &mut outcome);
+        if matches!(
             outcome["status"].as_str(),
-            Some("refused" | "uncertain" | "pending")
+            Some("refused" | "uncertain" | "pending" | "noTool" | "preview")
         ) {
+            blocking_reasons.push(format!(
+                "{}: {}",
+                operation.id,
+                outcome["reason"]
+                    .as_str()
+                    .unwrap_or("operation was not verified")
+            ));
+        }
+        if !has_issue
+            && matches!(
+                outcome["status"].as_str(),
+                Some("refused" | "uncertain" | "pending" | "preview")
+            )
+        {
             blockers.push(json!({"kind":outcome["status"],"text":outcome["reason"],"target":{"op":operation.id}}));
         }
         operation.status = outcome["status"].as_str().map(String::from);
@@ -1014,6 +1024,9 @@ fn plan_inner(
             .flat_map(|setup| setup["operations"].as_array_mut().into_iter().flatten())
             .find(|op| op["id"] == operation.id)
         {
+            if next.uses_next(&operation.id) {
+                geometry["enabled"] = json!(operation.enabled);
+            }
             geometry["params"] = operation.params.clone();
             geometry["readouts"] = operation.readouts.clone();
             geometry["status"] = outcome["status"].clone();

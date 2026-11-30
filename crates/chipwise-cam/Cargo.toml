@@ -14,6 +14,7 @@ camlib = { path = "../../cam/vendor/camlib" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-post = { path = "../chipwise-post" }
+chipwise-toolpath = { path = "../chipwise-toolpath" }
 chipwise-tools = { path = "../chipwise-tools" }
 serde.workspace = true
 serde_json.workspace = true

@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 use crate::cutting::{DEFAULT_MACHINE, DEFAULT_MATERIAL};
+use crate::engine::Engine;
 use crate::fixtures::Fixtures;
 use crate::settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -400,6 +401,8 @@ pub struct Operation {
     pub planned_order: Option<u32>,
     pub overrides: Map<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<Engine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub targets: Option<crate::OperationTargets>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calculated: Option<Value>,
@@ -433,6 +436,7 @@ impl Default for Operation {
             order: None,
             planned_order: None,
             overrides: Map::new(),
+            engine: None,
             targets: None,
             calculated: None,
             params: Value::Null,
@@ -508,6 +512,8 @@ pub struct Job {
     pub fixtures: Fixtures,
     pub tool_library: ToolLibrary,
     pub operations: Vec<Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<Engine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted_problems: Vec<String>,
     pub coolant: Coolant,
@@ -541,6 +547,7 @@ impl Default for Job {
             fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),
+            engine: None,
             accepted_problems: Vec::new(),
             coolant: Coolant::default(),
             rigid_tap: false,
