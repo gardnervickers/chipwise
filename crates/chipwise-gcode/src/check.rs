@@ -22,13 +22,39 @@ pub fn check(program: &InterpretedProgram, limits: &Limits) -> Vec<Finding> {
             message,
         });
     } else {
+        if (limits.travel_min.is_some()
+            || limits.travel_max.is_some()
+            || limits.safe_z_mm.is_some())
+            && let Some(segment) = program
+                .segments
+                .iter()
+                .find(|segment| !segment.interpolation.is_joint())
+        {
+            findings.push(Finding {
+                severity: Severity::Error,
+                code: "tcp_xyz_limits_require_ik".into(),
+                line: Some(segment.line),
+                xyz: None,
+                message: "TCP machine XYZ limits require verification with inverse kinematics."
+                    .into(),
+            });
+        }
         let mut events = program.events.iter().peekable();
         let mut state = CheckState::default();
         for index in 0..=program.segments.len() {
             let segment = program.segments.get(index);
-            let point = segment
-                .map(|segment| segment.start_machine)
-                .or_else(|| program.segments.last().map(|segment| segment.end_machine));
+            let point = if let Some(segment) = segment {
+                segment
+                    .interpolation
+                    .is_joint()
+                    .then_some(segment.start_machine)
+            } else {
+                program
+                    .segments
+                    .last()
+                    .filter(|segment| segment.interpolation.is_joint())
+                    .map(|segment| segment.end_machine)
+            };
             while let Some(event) = events.next_if(|event| event.before_segment <= index) {
                 state.visit_event(event, limits, point, &mut findings);
             }
@@ -58,8 +84,13 @@ fn validate_limits(limits: &Limits) -> Option<String> {
         .flatten()
         .flatten()
         .chain(limits.safe_z_mm)
-        .chain(limits.a_min_deg)
-        .chain(limits.a_max_deg)
+        .chain(
+            limits
+                .rotary_bounds()
+                .into_iter()
+                .flat_map(|(min, max)| [min, max])
+                .flatten(),
+        )
         .all(f64::is_finite)
     {
         return Some("Travel limits and safe Z must be finite.".into());
@@ -69,10 +100,12 @@ fn validate_limits(limits: &Limits) -> Option<String> {
     {
         return Some("Travel minimum exceeds the maximum on an axis.".into());
     }
-    if let (Some(min), Some(max)) = (limits.a_min_deg, limits.a_max_deg)
-        && min > max
-    {
-        return Some("A travel minimum exceeds its maximum.".into());
+    for (name, limits) in ['A', 'B', 'C'].into_iter().zip(limits.rotary_bounds()) {
+        if let (Some(min), Some(max)) = limits
+            && min > max
+        {
+            return Some(format!("{name} travel minimum exceeds its maximum."));
+        }
     }
     if ![
         limits.rpm_min,
@@ -226,7 +259,7 @@ impl CheckState {
         }
         if segment.arc.is_none()
             && segment.start_machine == machine
-            && segment.start_machine_a == segment.end_machine_a
+            && segment.start_machine_rotary() == segment.end_machine_rotary()
         {
             return;
         }
@@ -304,7 +337,7 @@ fn motion_finding(
         severity,
         code: code.into(),
         line: Some(segment.line),
-        xyz: Some(xyz),
+        xyz: segment.interpolation.is_joint().then_some(xyz),
         message,
     }
 }
@@ -312,54 +345,77 @@ fn motion_finding(
 fn is_plunge(segment: &Segment) -> bool {
     let start = segment.start_machine;
     let end = segment.end_machine;
-    segment.arc.is_none()
-        && segment.start_machine_a == segment.end_machine_a
+    segment.interpolation.is_joint()
+        && segment.arc.is_none()
+        && segment.start_machine_rotary() == segment.end_machine_rotary()
         && (end[0] - start[0]).abs() <= POSITION_EPSILON
         && (end[1] - start[1]).abs() <= POSITION_EPSILON
         && end[2] < start[2] - POSITION_EPSILON
 }
 
 pub(crate) fn below_safe_z(segment: &Segment, safe_z: f64) -> Option<Xyz> {
+    if !segment.interpolation.is_joint() {
+        return None;
+    }
     let start = segment.start_machine;
     let end = segment.end_machine;
     let low = if start[2] <= end[2] { start } else { end };
     let lateral = (end[0] - start[0]).abs() > POSITION_EPSILON
         || (end[1] - start[1]).abs() > POSITION_EPSILON
-        || (segment.end_machine_a - segment.start_machine_a).abs() > POSITION_EPSILON;
+        || segment
+            .end_machine_rotary()
+            .into_iter()
+            .zip(segment.start_machine_rotary())
+            .any(|(end, start)| (end - start).abs() > POSITION_EPSILON);
     let straight_approach = segment.cycle.is_none() && end[2] < start[2] - POSITION_EPSILON;
     (low[2] < safe_z - POSITION_EPSILON && (lateral || straight_approach)).then_some(low)
 }
 
 fn check_rotary_travel(segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>) {
     const EPSILON_DEG: f64 = 1e-6;
-    let start = segment.start_machine_a;
-    let end = segment.end_machine_a;
-    let (min_point, max_point) = if start <= end {
-        (segment.start_machine, segment.end_machine)
-    } else {
-        (segment.end_machine, segment.start_machine)
-    };
-    for (angle, limit, direction, point) in [
-        (start.min(end), limits.a_min_deg, "below", min_point),
-        (start.max(end), limits.a_max_deg, "above", max_point),
-    ] {
-        if let Some(limit) = limit
-            && ((direction == "below" && angle < limit - EPSILON_DEG)
-                || (direction == "above" && angle > limit + EPSILON_DEG))
-        {
-            findings.push(motion_finding(
-                segment,
-                Severity::Error,
-                "a_travel_exceeded",
-                point,
-                format!("Machine A reaches {angle:.3}° {direction} the limit of {limit:.3}°."),
-            ));
+    let start = segment.start_machine_rotary();
+    let end = segment.end_machine_rotary();
+    for (axis, (name, code)) in [
+        ('A', "a_travel_exceeded"),
+        ('B', "b_travel_exceeded"),
+        ('C', "c_travel_exceeded"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (min, max) = limits.rotary_bounds()[axis];
+        let (start, end) = (start[axis], end[axis]);
+        let (min_point, max_point) = if start <= end {
+            (segment.start_machine, segment.end_machine)
+        } else {
+            (segment.end_machine, segment.start_machine)
+        };
+        for (angle, limit, direction, point) in [
+            (start.min(end), min, "below", min_point),
+            (start.max(end), max, "above", max_point),
+        ] {
+            if let Some(limit) = limit
+                && ((direction == "below" && angle < limit - EPSILON_DEG)
+                    || (direction == "above" && angle > limit + EPSILON_DEG))
+            {
+                findings.push(motion_finding(
+                    segment,
+                    Severity::Error,
+                    code,
+                    point,
+                    format!(
+                        "Machine {name} reaches {angle:.3}° {direction} the limit of {limit:.3}°."
+                    ),
+                ));
+            }
         }
     }
 }
 
 fn check_travel(segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>) {
-    if limits.travel_min.is_none() && limits.travel_max.is_none() {
+    if !segment.interpolation.is_joint()
+        || limits.travel_min.is_none() && limits.travel_max.is_none()
+    {
         return;
     }
     let start = segment.start_machine;
@@ -437,6 +493,11 @@ mod tests {
             end_a: 0.0,
             start_machine_a: 0.0,
             end_machine_a: 0.0,
+            start_bc: [0.0; 2],
+            end_bc: [0.0; 2],
+            start_machine_bc: [0.0; 2],
+            end_machine_bc: [0.0; 2],
+            interpolation: Default::default(),
             arc: None,
             feed_mm_min: Some(100.0),
             feed_deg_min: None,

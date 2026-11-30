@@ -1,6 +1,8 @@
 //! Lexical analysis and modal-group validation for a single RS274 block.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::contract::TcpCodes;
 
 #[derive(Debug)]
 pub(super) struct Problem {
@@ -68,33 +70,29 @@ impl Block {
         (*b"IJK").map(|letter| self.word(letter))
     }
 
-    fn insert(&mut self, letter: u8, value: f64) -> Result<(), Problem> {
+    pub fn rotaries(&self) -> [Option<f64>; 3] {
+        (*b"ABC").map(|letter| self.word(letter))
+    }
+
+    pub fn has_rotaries(&self) -> bool {
+        self.rotaries().into_iter().any(|word| word.is_some())
+    }
+
+    fn insert(&mut self, letter: u8, value: f64, tcp: Option<&TcpCodes>) -> Result<(), Problem> {
         let (slot, code) = match letter {
             b'G' => {
                 let code = numeric_code(letter, value, 10.0)?;
-                let group = match code {
-                    40 | 280 | 300 | 530 | 921 => NONMODAL,
-                    0 | 10 | 20 | 30 | 331 | 730 | 800 | 810 | 820 | 830 | 840 | 850 | 890 => {
-                        MOTION
-                    }
-                    170 | 180 | 190 => PLANE,
-                    900 | 910 => DISTANCE,
-                    901 | 911 => CENTER_DISTANCE,
-                    930 | 940 => FEED_MODE,
-                    200 | 210 => UNITS,
-                    400 => 7,
-                    430 | 490 => TOOL_LENGTH,
-                    980 | 990 => RETRACT,
-                    970 => SPINDLE_MODE,
-                    540 | 550 | 560 | 570 | 580 | 590..=593 => WORK_OFFSET,
-                    610 | 611 | 640 => PATH_CONTROL,
-                    410 | 411 | 420 | 421 => {
-                        return Err(Problem::new(
-                            "unsupported_code",
-                            format!("G{value} cutter radius compensation is unsupported"),
-                        ));
-                    }
-                    _ => return Err(unsupported_code(letter, value)),
+                let tcp_word =
+                    tcp.is_some_and(|codes| codes.on.contains(&code) || codes.off.contains(&code));
+                let group = if tcp_word {
+                    TOOL_LENGTH
+                } else if matches!(code, 410 | 411 | 420 | 421) {
+                    return Err(Problem::new(
+                        "unsupported_code",
+                        format!("G{value} cutter radius compensation is unsupported"),
+                    ));
+                } else {
+                    g_group(code).ok_or_else(|| unsupported_code(letter, value))?
                 };
                 (&mut self.g[group], code)
             }
@@ -132,6 +130,40 @@ impl Block {
         }
         Ok(())
     }
+}
+
+fn g_group(code: u16) -> Option<usize> {
+    Some(match code {
+        40 | 280 | 300 | 530 | 921 => NONMODAL,
+        0 | 10 | 20 | 30 | 331 | 730 | 800 | 810 | 820 | 830 | 840 | 850 | 890 => MOTION,
+        170 | 180 | 190 => PLANE,
+        900 | 910 => DISTANCE,
+        901 | 911 => CENTER_DISTANCE,
+        930 | 940 => FEED_MODE,
+        200 | 210 => UNITS,
+        400 => 7,
+        430 | 490 => TOOL_LENGTH,
+        980 | 990 => RETRACT,
+        970 => SPINDLE_MODE,
+        540 | 550 | 560 | 570 | 580 | 590..=593 => WORK_OFFSET,
+        610 | 611 | 640 => PATH_CONTROL,
+        _ => return None,
+    })
+}
+
+pub(super) fn validate_tcp_codes(codes: &TcpCodes) -> bool {
+    let mut seen = BTreeSet::new();
+    let private =
+        |code| code <= 999 && g_group(code).is_none() && !matches!(code, 410 | 411 | 420 | 421);
+    !codes.on.is_empty()
+        && !codes.off.is_empty()
+        && codes
+            .on
+            .iter()
+            .all(|&code| private(code) && seen.insert(code))
+        && codes.off.iter().all(|&code| {
+            (code == 490 || private(code) && !matches!(code, 434 | 435)) && seen.insert(code)
+        })
 }
 
 fn unsupported_code(letter: u8, value: f64) -> Problem {
@@ -282,7 +314,8 @@ fn last_message(comment: &str) -> Option<(&'static str, String)> {
 pub(super) fn parse_with_rotary(
     raw: &str,
     block_delete: bool,
-    allow_a: bool,
+    allow_rotary: [bool; 3],
+    tcp: Option<&TcpCodes>,
 ) -> Result<Line, Problem> {
     let raw = raw.trim_ascii();
     if raw == "%" {
@@ -318,7 +351,7 @@ pub(super) fn parse_with_rotary(
             body = &body[1..];
             continue;
         }
-        if !(allow_a && letter == b'A')
+        if !(matches!(letter, b'A'..=b'C') && allow_rotary[(letter - b'A') as usize])
             && !matches!(
                 letter,
                 b'G' | b'M'
@@ -345,7 +378,7 @@ pub(super) fn parse_with_rotary(
             ));
         }
         let (value, rest) = take_number(&body[1..], letter)?;
-        block.insert(letter, value)?;
+        block.insert(letter, value, tcp)?;
         body = rest;
     }
     block.message = comment.and_then(last_message);
@@ -357,7 +390,7 @@ mod tests {
     use super::*;
 
     fn parse(raw: &str, block_delete: bool) -> Result<Line, Problem> {
-        parse_with_rotary(raw, block_delete, false)
+        parse_with_rotary(raw, block_delete, [false; 3], None)
     }
 
     #[test]

@@ -171,7 +171,10 @@ impl ProgramVerification {
                         .transpose()?;
                     intended.motions.push(PlannedMotion {
                         kind,
+                        start: None,
                         end,
+                        end_bc: None,
+                        interpolation: Default::default(),
                         end_a: None,
                         center,
                         plane,
@@ -327,10 +330,17 @@ impl ProgramVerification {
     }
 
     pub fn verify(&self, source: &str) -> Report {
+        self.verify_with_interpreter(source, chipwise_gcode::linuxcnc::interpret)
+    }
+
+    pub fn verify_with_interpreter(
+        &self,
+        source: &str,
+        interpret: impl FnOnce(&str, &MachineConfig) -> chipwise_gcode::contract::InterpretedProgram,
+    ) -> Report {
         let source = linuxcnc_verification_source(source, self.digital_air);
-        let mut report = chipwise_gcode::verify(
-            &source,
-            &self.machine,
+        let mut report = chipwise_gcode::verify_program(
+            interpret(&source, &self.machine),
             &self.limits,
             Some(&self.intended),
             &self.tolerances,
