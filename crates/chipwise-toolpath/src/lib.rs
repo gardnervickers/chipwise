@@ -8,14 +8,17 @@
 #[cfg(feature = "camlib")]
 pub mod camlib_import;
 mod document;
-mod geom_shim;
 mod model;
-mod tolerance_serde;
 mod validation;
 
+// The WP-01 swap replaced the geom_shim re-export with the import below and
+// removed the tolerance_serde re-export, `mod geom_shim;`, and `mod tolerance_serde;`.
+// It removed `usage_serde` from model.rs's geometry import and
+// `#[serde(with = "usage_serde")]` from Toolpath::tolerance.
+// It also removed `#[serde(with = "crate::geometry::budget_serde")]` from
+// ValidateOptions::budget and the shim's direct glam dependency in Cargo.toml.
 mod geometry {
-    pub(crate) use crate::geom_shim::{Aabb3, Curve3, Point3, Unit3, Vec3};
-    pub(crate) use crate::tolerance_serde::{budget_serde, usage_serde};
+    pub(crate) use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3};
 }
 
 #[cfg(feature = "camlib")]

@@ -14,7 +14,6 @@ use crate::{
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub struct ValidateOptions {
     /// Stage limits and total deviation in mm.
-    #[serde(with = "crate::geometry::budget_serde")]
     pub budget: ToleranceBudget,
     /// Maximum tip gap in mm at motion boundaries and minimum allowed move length.
     pub continuity: f64,
@@ -918,114 +917,277 @@ mod tests {
                     continue;
                 }
                 let text = fs::read_to_string(file).unwrap();
-                let Ok(decoded) = ToolpathDocument::from_json_str(&text) else {
-                    continue;
-                };
-                for number in [
-                    f64::NAN,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::MAX,
-                    -f64::MAX,
-                ] {
-                    let mut mutated = decoded.clone();
-                    for path in &mut mutated.toolpaths {
-                        for span in &mut path.spans {
-                            mutate(span, number);
-                        }
-                    }
-                    let opts = ValidateOptions {
-                        axis_lever: 1.0,
-                        ..ValidateOptions::default()
-                    };
-                    let _ = mutated.validate(&opts);
-                    let _ = mutated.validate(&ValidateOptions {
-                        continuity: number,
-                        axis_continuity: number,
-                        axis_lever: number,
-                        ..opts
-                    });
+                if let Ok(decoded) = ToolpathDocument::from_json_str(&text) {
+                    exercise_hostile_numbers(decoded);
                 }
+            }
+        }
+
+        // The fixtures cover cylindrical clearance. Exercise the remaining
+        // clearance shapes with valid, stationary reposition requests.
+        let pose = Pose {
+            tip: Point3::ZERO,
+            axis: Unit3::Z,
+        };
+        let spans = [
+            Clearance::Plane {
+                point: Point3::Z,
+                normal: Unit3::Z,
+            },
+            Clearance::Sphere {
+                center: Point3::ZERO,
+                radius: 1.0,
+            },
+        ]
+        .into_iter()
+        .map(|via| Span::Reposition {
+            from: pose,
+            to: pose,
+            via,
+            reason: crate::RepositionReason::Start,
+        })
+        .collect();
+        exercise_hostile_numbers(ToolpathDocument::new(vec![Toolpath {
+            op: OpId("clearances".into()),
+            tool: ToolId("tool-1".into()),
+            spans,
+            tolerance: Default::default(),
+        }]));
+    }
+
+    fn exercise_hostile_numbers(mut document: ToolpathDocument) {
+        let opts = ValidateOptions {
+            axis_lever: 1.0,
+            ..ValidateOptions::default()
+        };
+        let slot_counts = numeric_slots(&mut document);
+        let floats = slot_counts.floats.len();
+        let integers = slot_counts.integers.len();
+        let directions = slot_counts.directions.len();
+        let mut whole = document.clone();
+
+        for value in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            -f64::MAX,
+            1e300,
+            0.0,
+            -1.0,
+            f64::MIN_POSITIVE,
+        ] {
+            // Stress interactions too, including differences of coordinates
+            // with opposite signs that can overflow.
+            for (index, slot) in numeric_slots(&mut whole).floats.into_iter().enumerate() {
+                *slot = if index.is_multiple_of(2) {
+                    value
+                } else {
+                    -value
+                };
+            }
+            let _ = whole.validate(&opts);
+            let _ = whole.validate(&ValidateOptions {
+                continuity: value,
+                axis_continuity: value,
+                axis_lever: value,
+                ..opts
+            });
+
+            // Restore the original field before advancing so an invalid
+            // coordinate cannot hide a later field behind an early return.
+            for index in 0..floats {
+                let original = std::mem::replace(numeric_slots(&mut document).floats[index], value);
+                let _ = document.validate(&opts);
+                *numeric_slots(&mut document).floats[index] = original;
+            }
+            for index in 0..directions {
+                for component in 0..3 {
+                    let mut slots = numeric_slots(&mut document);
+                    let slot = &mut *slots.directions[index];
+                    let original = *slot;
+                    let mut vector = original.get();
+                    vector[component] = value;
+                    // Directions rejected by Unit3 cannot reach validation.
+                    if let Some(direction) = Unit3::from_unit(vector) {
+                        *slot = direction;
+                        let _ = document.validate(&opts);
+                        *numeric_slots(&mut document).directions[index] = original;
+                    }
+                }
+            }
+
+            for settings in [
+                ValidateOptions {
+                    continuity: value,
+                    ..opts
+                },
+                ValidateOptions {
+                    axis_continuity: value,
+                    ..opts
+                },
+                ValidateOptions {
+                    axis_lever: value,
+                    ..opts
+                },
+            ] {
+                let _ = document.validate(&settings);
+            }
+        }
+
+        for value in [0, u32::MAX] {
+            for index in 0..integers {
+                let original =
+                    std::mem::replace(numeric_slots(&mut document).integers[index], value);
+                let _ = document.validate(&opts);
+                *numeric_slots(&mut document).integers[index] = original;
             }
         }
     }
 
-    fn mutate(span: &mut Span, value: f64) {
-        let feed = |feed: &mut Feed| match feed {
-            Feed::PerMinute(rate) | Feed::PerRevolution(rate) => *rate = value,
-            Feed::Rapid => {}
-        };
-        match span {
-            Span::ConstantAxis { moves, .. } => {
-                for motion in moves {
-                    match &mut motion.curve {
-                        Curve3::Line { from, to } => {
-                            from.x = value;
-                            to.y = value;
-                        }
-                        Curve3::Arc {
-                            from, to, center, ..
-                        }
-                        | Curve3::Helix {
-                            from, to, center, ..
-                        } => {
-                            from.x = value;
-                            to.y = value;
-                            center.z = value;
-                        }
-                    }
-                    feed(&mut motion.feed);
-                }
-            }
-            Span::Simultaneous { samples, .. } => {
-                for sample in samples {
-                    sample.tip.x = value;
-                    feed(&mut sample.feed);
-                    if let Some(contact) = &mut sample.contact {
-                        contact.point.x = value;
-                    }
-                }
-            }
-            Span::Cycle { cycle, holes, .. } => {
-                feed(&mut cycle.feed);
-                for param in [
-                    &mut cycle.dwell_s,
-                    &mut cycle.peck,
-                    &mut cycle.reentry,
-                    &mut cycle.lift,
-                    &mut cycle.shift,
-                    &mut cycle.shift_angle,
-                    &mut cycle.pitch,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    *param = value;
-                }
-                for hole in holes {
-                    hole.top.x = value;
-                    hole.depth = value;
-                    hole.retract = value;
-                }
-            }
-            Span::Reposition { from, to, via, .. } => {
-                from.tip.x = value;
-                to.tip.x = -value;
-                match via {
-                    Clearance::Plane { point, .. } => point.x = value,
-                    Clearance::Cylinder { point, radius, .. }
-                    | Clearance::Sphere {
-                        center: point,
-                        radius,
-                    } => {
-                        point.x = value;
-                        *radius = value;
-                    }
-                }
-            }
-            Span::Event(MachineEvent::Spindle { rpm, .. }) => *rpm = value,
-            Span::Event(MachineEvent::Dwell { seconds }) => *seconds = value,
-            Span::Event(_) => {}
+    #[derive(Default)]
+    struct NumericSlots<'a> {
+        floats: Vec<&'a mut f64>,
+        integers: Vec<&'a mut u32>,
+        directions: Vec<&'a mut Unit3>,
+    }
+
+    impl<'a> NumericSlots<'a> {
+        fn point(&mut self, point: &'a mut Point3) {
+            self.floats
+                .extend([&mut point.x, &mut point.y, &mut point.z]);
         }
+
+        fn feed(&mut self, feed: &'a mut Feed) {
+            if let Feed::PerMinute(rate) | Feed::PerRevolution(rate) = feed {
+                self.floats.push(rate);
+            }
+        }
+
+        fn tag(&mut self, tag: &'a mut MoveTag) {
+            self.integers.extend(tag.pass.iter_mut());
+            self.integers.extend(&mut tag.source);
+        }
+
+        fn curve(&mut self, curve: &'a mut Curve3) {
+            let (from, to, center) = match curve {
+                Curve3::Line { from, to } => (from, to, None),
+                Curve3::Arc {
+                    from,
+                    to,
+                    center,
+                    normal,
+                } => {
+                    self.directions.push(normal);
+                    (from, to, Some(center))
+                }
+                Curve3::Helix {
+                    from,
+                    to,
+                    center,
+                    normal,
+                    turns,
+                } => {
+                    self.directions.push(normal);
+                    self.integers.push(turns);
+                    (from, to, Some(center))
+                }
+            };
+            self.point(from);
+            self.point(to);
+            if let Some(center) = center {
+                self.point(center);
+            }
+        }
+    }
+
+    fn numeric_slots(document: &mut ToolpathDocument) -> NumericSlots<'_> {
+        let mut slots = NumericSlots::default();
+        for path in &mut document.toolpaths {
+            for span in &mut path.spans {
+                match span {
+                    Span::ConstantAxis { axis, moves } => {
+                        slots.directions.push(axis);
+                        for motion in moves {
+                            slots.curve(&mut motion.curve);
+                            slots.feed(&mut motion.feed);
+                            slots.tag(&mut motion.tag);
+                        }
+                    }
+                    Span::Simultaneous { samples, .. } => {
+                        for sample in samples {
+                            slots.point(&mut sample.tip);
+                            slots.directions.push(&mut sample.axis);
+                            slots.feed(&mut sample.feed);
+                            slots.tag(&mut sample.tag);
+                            if let Some(contact) = &mut sample.contact {
+                                slots.point(&mut contact.point);
+                                slots.directions.push(&mut contact.normal);
+                            }
+                        }
+                    }
+                    Span::Cycle { axis, cycle, holes } => {
+                        slots.directions.push(axis);
+                        slots.feed(&mut cycle.feed);
+                        slots.floats.extend(
+                            [
+                                &mut cycle.dwell_s,
+                                &mut cycle.peck,
+                                &mut cycle.reentry,
+                                &mut cycle.lift,
+                                &mut cycle.shift,
+                                &mut cycle.shift_angle,
+                                &mut cycle.pitch,
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        );
+                        for hole in holes {
+                            slots.point(&mut hole.top);
+                            slots.floats.extend([&mut hole.depth, &mut hole.retract]);
+                        }
+                    }
+                    Span::Reposition { from, to, via, .. } => {
+                        slots.point(&mut from.tip);
+                        slots.point(&mut to.tip);
+                        slots.directions.extend([&mut from.axis, &mut to.axis]);
+                        match via {
+                            Clearance::Plane { point, normal } => {
+                                slots.point(point);
+                                slots.directions.push(normal);
+                            }
+                            Clearance::Cylinder {
+                                point,
+                                axis,
+                                radius,
+                            } => {
+                                slots.point(point);
+                                slots.directions.push(axis);
+                                slots.floats.push(radius);
+                            }
+                            Clearance::Sphere { center, radius } => {
+                                slots.point(center);
+                                slots.floats.push(radius);
+                            }
+                        }
+                    }
+                    Span::Event(event) => match event {
+                        MachineEvent::ToolChange {
+                            number,
+                            length_register,
+                            ..
+                        } => {
+                            slots.integers.extend([number, length_register]);
+                        }
+                        MachineEvent::Spindle { rpm, .. } => slots.floats.push(rpm),
+                        MachineEvent::Dwell { seconds } => slots.floats.push(seconds),
+                        MachineEvent::SpindleStop
+                        | MachineEvent::Coolant(_)
+                        | MachineEvent::Stop { .. } => {}
+                    },
+                }
+            }
+        }
+        slots
     }
 }
