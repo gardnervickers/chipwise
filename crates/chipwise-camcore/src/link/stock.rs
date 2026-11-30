@@ -51,6 +51,7 @@ impl DistanceSource for BorrowedDistance<'_> {
 }
 
 pub(super) struct StockScenes<'a> {
+    pub(super) source: &'a dyn DistanceSource,
     pub(super) solid: ClearanceScene<'a>,
     pub(super) cuttable: ClearanceScene<'a>,
 }
@@ -73,6 +74,10 @@ impl<'a> StockScenes<'a> {
             0.0,
             0.0,
         )?;
-        Ok(Self { solid, cuttable })
+        Ok(Self {
+            source,
+            solid,
+            cuttable,
+        })
     }
 }
