@@ -112,6 +112,10 @@ impl Coupon {
             .unwrap()
     }
 
+    fn plan_final(&self, cache: &mut Planner, job: &Job) -> Planned {
+        crate::plan_inner(&self.part, job.clone(), cache, &self.registry, true).unwrap()
+    }
+
     fn assert_calls(&self, expected: &[&str]) {
         assert_eq!(
             std::mem::take(&mut *self.planner.0.lock().unwrap()),
@@ -216,36 +220,34 @@ fn corrupt_and_evicted_entries_are_misses() {
     let test = Coupon::new();
     let [first, second, third] = test.ids.each_ref().map(String::as_str);
     let mut cache = Planner::default();
-    let cold = test.plan(&mut cache, &test.job);
+    let cold = test.plan_final(&mut cache, &test.job);
     test.assert_calls(&[first, second, third]);
-    let warm = test.plan(&mut cache, &test.job);
+    let warm = test.plan_final(&mut cache, &test.job);
     test.assert_calls(&[]);
     assert_eq!(bytes(&cold), bytes(&warm));
-    let cached = cache.operations.entries[1].1.result.as_mut().unwrap();
+    let cached = cache.operations.paths.entries[1].1.as_mut().unwrap();
     cached.planned.allowance = 42.0;
-    let repaired = test.plan(&mut cache, &test.job);
+    let repaired = test.plan_final(&mut cache, &test.job);
     assert_eq!(bytes(&cold), bytes(&repaired));
     test.assert_calls(&[second]);
 
     // Fill the entry budget and verify the least recently used prefix left.
     for index in 0..(MAX_ENTRIES - 2) {
         let key = digest(index).unwrap();
-        cache.operations.insert(
+        cache.operations.paths.insert(
             key,
-            Entry {
-                result: Err(NextPlanError::UnsupportedKind {
-                    kind: index.to_string(),
-                }),
-                bytes: 1,
-            },
+            Err(NextPlanError::UnsupportedKind {
+                kind: index.to_string(),
+            }),
+            1,
         );
     }
-    assert_eq!(cache.operations.entries.len(), MAX_ENTRIES);
-    let oldest = &cache.operations.entries.front().unwrap().1;
-    assert_eq!(oldest.result.as_ref().unwrap().planned.path.op.0, second);
+    assert_eq!(cache.operations.paths.entries.len(), MAX_ENTRIES);
+    let oldest = &cache.operations.paths.entries.front().unwrap().1;
+    assert_eq!(oldest.as_ref().unwrap().planned.path.op.0, second);
     // Leave room to insert the rebuilt prefix without evicting the suffix.
-    cache.operations.bytes -= cache.operations.entries.pop_back().unwrap().1.bytes;
-    let reloaded = test.plan(&mut cache, &test.job);
+    cache.operations.paths.bytes -= cache.operations.paths.entries.pop_back().unwrap().2;
+    let reloaded = test.plan_final(&mut cache, &test.job);
     assert_eq!(bytes(&cold), bytes(&reloaded));
     test.assert_calls(&[first]);
     assert_eq!(
@@ -259,7 +261,7 @@ fn oversize_stock_is_refused_at_the_authored_tolerance() {
     let test = Coupon::new();
     let mut job = test.job.clone();
     job.finish_tolerance_mm = 0.001;
-    let refused = test.plan(&mut Planner::default(), &job);
+    let refused = test.plan_final(&mut Planner::default(), &job);
     test.assert_paths(&refused, &[]);
     assert!(refused.committed_stock().is_none());
     let reason = refused
@@ -282,7 +284,7 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
     let mut edited = test.job.clone();
     operation(&mut edited, second).enabled = false;
     let mut cache = Planner::default();
-    let control = test.plan(&mut cache, &edited);
+    let control = test.plan_final(&mut cache, &edited);
     test.assert_calls(&[first, third]);
     for (fault, diagnostic) in [
         (
@@ -295,7 +297,7 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
         let op = operation(&mut edited, second);
         op.enabled = true;
         op.overrides.insert(fault.into(), json!(true));
-        let refused = test.plan(&mut cache, &edited);
+        let refused = test.plan_final(&mut cache, &edited);
         test.assert_calls(&[second]);
         let outcome = refused
             .operation_outcomes
@@ -324,4 +326,41 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
             [first, third]
         );
     }
+}
+
+#[test]
+fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
+    let test = Coupon::new();
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut job = test.job.clone();
+    operation(&mut job, second).enabled = false;
+    operation(&mut job, third).enabled = false;
+    let mut cache = Planner::default();
+    test.assert_paths(&test.plan(&mut cache, &job), &[first]);
+    test.assert_calls(&[first]);
+    assert_eq!(cache.operations.commits.len(), 0);
+
+    operation(&mut job, third).enabled = true;
+    test.assert_paths(&test.plan(&mut cache, &job), &[first, third]);
+    test.assert_calls(&[third]);
+    assert_eq!(cache.operations.commits.len(), 1);
+
+    operation(&mut job, third)
+        .overrides
+        .insert("test_collision".into(), json!(true));
+    test.assert_paths(&test.plan(&mut cache, &job), &[first, third]);
+    test.assert_calls(&[third]);
+    assert_eq!(cache.operations.commits.len(), 1);
+
+    let final_plan = test.plan_final(&mut cache, &job);
+    test.assert_calls(&[]);
+    test.assert_paths(&final_plan, &[first]);
+    assert_eq!(cache.operations.commits.len(), 2);
+    assert_eq!(final_plan.committed_stock().unwrap().history().len(), 1);
+    assert!(
+        final_plan
+            .operation_outcomes
+            .iter()
+            .any(|outcome| { outcome["id"] == third && outcome["status"] == "refused" })
+    );
 }

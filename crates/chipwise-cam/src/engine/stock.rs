@@ -2,13 +2,15 @@
 //! then operation order. Refixturing leaves that frame unchanged. The first
 //! operation sees the analytic blank. Each successor sees the blank swept by
 //! every previously accepted canonical path with its own tool assembly.
-//! Disabled, unavailable and refused operations leave the state untouched.
+//! Replay is deferred until another operation needs its incoming stock or a
+//! caller requests final stock. Disabled, unavailable and refused operations
+//! leave the state untouched.
 //! A failed sweep or a reported collision refuses its producer and retains the
 //! last good stock. The server's independent simulation remains the oracle.
 //! The cache chains the canonical path bytes, with a parallel assembly
 //! fingerprint because the same tool ID and path can sweep a changed cutter.
 
-use std::cell::OnceCell;
+use std::{cell::OnceCell, sync::Arc};
 
 use chipwise_cutter::Assembly;
 use chipwise_geom::tolerance::ToleranceBudget;
@@ -16,13 +18,18 @@ use chipwise_stockview::{AnalyticStock, CommitOptions, DexelSettings, DexelStock
 use chipwise_toolpath::Toolpath;
 use serde::Serialize;
 
-use super::operation_cache::{Key, combine, digest};
+use super::{
+    operation_cache::{CommitCache, Key, combine, digest},
+    stock_error,
+};
 use crate::Bounds;
 
 pub(crate) struct JobStock {
     initial: OnceCell<Result<DexelStock, String>>,
+    bounds: Bounds,
+    pending: Option<(Toolpath, Arc<Sweep>)>,
     blank_key: Option<StockKey>,
-    pub(super) committed: Option<Committed>,
+    committed: Option<Committed>,
 }
 
 #[derive(Clone)]
@@ -31,16 +38,36 @@ pub(super) struct Committed {
     pub(super) dexels: DexelStock,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub(super) struct StockKey {
     pub(super) paths: Key,
     assemblies: Key,
+}
+
+pub(super) struct Sweep {
+    blank: AnalyticStock,
+    assembly: Assembly,
+    assembly_key: Option<Key>,
+    budget: ToleranceBudget,
+}
+
+impl Sweep {
+    pub(super) fn new(blank: AnalyticStock, assembly: Assembly, budget: ToleranceBudget) -> Self {
+        Self {
+            blank,
+            assembly_key: digest(assembly.components()),
+            assembly,
+            budget,
+        }
+    }
 }
 
 impl JobStock {
     pub(crate) fn new(bounds: Bounds, tolerance: f64) -> Self {
         Self {
             initial: OnceCell::new(),
+            bounds,
+            pending: None,
             blank_key: digest((bounds, tolerance)).map(|paths| StockKey {
                 paths,
                 assemblies: [0; 32],
@@ -56,9 +83,36 @@ impl JobStock {
         }
     }
 
-    pub(super) fn restore(&mut self, committed: Committed) {
-        self.committed = Some(committed);
+    pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>) {
+        debug_assert!(self.pending.is_none());
+        self.pending = Some((path, sweep));
+    }
+
+    pub(crate) fn settle(&mut self, cache: &mut CommitCache) -> Result<(), (String, String)> {
+        let Some((path, sweep)) = self.pending.take() else {
+            return Ok(());
+        };
+        let key = self.key().and_then(|before| {
+            Some(StockKey {
+                paths: combine(before.paths, digest(&path)?),
+                assemblies: combine(before.assemblies, sweep.assembly_key?),
+            })
+        });
+        let run = || {
+            self.commit(&path, &sweep)
+                .map(|dexels| Committed { key, dexels })
+        };
+        let next = match key {
+            Some(key) => cache.get_or_commit(key, run),
+            None => run(),
+        };
+        self.committed = Some(next.map_err(|error| {
+            let id = path.op.0;
+            let reason = stock_error(&id, error).to_string();
+            (id, reason)
+        })?);
         self.initial.take();
+        Ok(())
     }
 
     pub(crate) fn finish(self) -> Option<DexelStock> {
@@ -73,36 +127,23 @@ impl JobStock {
             .map(|stock| stock.dexels.fresh_query_view())
     }
 
-    pub(super) fn commit(
-        &mut self,
-        blank: &AnalyticStock,
-        bounds: Bounds,
-        path: &Toolpath,
-        assembly: Assembly,
-        budget: ToleranceBudget,
-    ) -> Result<(), String> {
+    fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
         let incoming = match &self.committed {
             Some(stock) => &stock.dexels,
             None => self
                 .initial
-                .get_or_init(|| discretize(blank, bounds, budget.total()))
+                .get_or_init(|| discretize(&sweep.blank, self.bounds, sweep.budget.total()))
                 .as_ref()
                 .map_err(Clone::clone)?,
         };
-        let key = self.key().and_then(|before| {
-            Some(StockKey {
-                paths: combine(before.paths, digest(path)?),
-                assemblies: combine(before.assemblies, digest(assembly.components())?),
-            })
-        });
         let mut tools = ToolTable::new();
-        tools.insert(path.tool.clone(), assembly);
+        tools.insert(path.tool.clone(), sweep.assembly.clone());
         let next = incoming
             .commit(
                 path,
                 &tools,
                 CommitOptions {
-                    budget,
+                    budget: sweep.budget,
                     ..CommitOptions::default()
                 },
             )
@@ -117,8 +158,7 @@ impl JobStock {
                 collision.component
             ));
         }
-        self.restore(Committed { key, dexels: next });
-        Ok(())
+        Ok(next)
     }
 }
 

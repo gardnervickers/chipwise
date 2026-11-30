@@ -29,7 +29,7 @@ pub(crate) mod stock;
 use environment::{
     ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
 };
-use stock::JobStock;
+use stock::{JobStock, Sweep};
 
 /// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
@@ -206,6 +206,7 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
 pub(crate) type ChainGeometry =
     OnceCell<Result<(ProgramGeometry, chipwise_tools::Library), String>>;
 
+#[derive(Clone, Copy)]
 pub(crate) struct JobInputs<'a> {
     pub part: &'a Part,
     pub job: &'a Job,
@@ -222,7 +223,7 @@ pub(crate) fn run(
     operation: &Operation,
     geometry: &Value,
     inputs: JobInputs<'_>,
-    stock: &mut JobStock,
+    stock: &JobStock,
 ) -> Result<PlannedOperation, NextPlanError> {
     let JobInputs {
         part,
@@ -296,7 +297,7 @@ pub(crate) fn run(
             .map_err(|message| invalid(message.clone()))
     };
     let stock_view = stock.query_view();
-    let result = planner.plan(input, &|op, link_options| {
+    planner.plan(input, &|op, link_options| {
         if op.op.0 != operation.id {
             return Err(invalid(format!(
                 "Pipeline input belongs to operation {}",
@@ -331,25 +332,43 @@ pub(crate) fn run(
             path: planned.path,
             allowance: op.allowance,
         })
-    })?;
-    let (env, library) = chain_environment()?;
-    let commit_error = |error| {
-        invalid(format!(
+    })
+}
+
+fn prepare_sweep(
+    inputs: &JobInputs<'_>,
+    operation: &Operation,
+    path: &Toolpath,
+) -> Result<Sweep, NextPlanError> {
+    let invalid = |error| stock_error(&operation.id, error);
+    if path.op.0 != operation.id {
+        return Err(invalid(format!(
+            "Toolpath belongs to operation {}",
+            path.op.0
+        )));
+    }
+    let (env, library) = inputs
+        .chain_geometry
+        .get_or_init(|| {
+            Ok((
+                ProgramGeometry::new(inputs.part, inputs.job)?,
+                import_library(inputs.library)?,
+            ))
+        })
+        .as_ref()
+        .map_err(|message| invalid(message.clone()))?;
+    let tool = tool_definition(library, operation, &path.tool.0).map_err(invalid)?;
+    let assembly = assembly(library, &tool).map_err(invalid)?;
+    Ok(Sweep::new(env.stock.clone(), assembly, env.tolerance))
+}
+
+fn stock_error(operation: &str, error: String) -> NextPlanError {
+    NextPlanError::Input {
+        operation: operation.into(),
+        message: format!(
             "Could not commit stock for this operation. {error}. Later operations use the last good stock."
-        ))
-    };
-    let tool = tool_definition(library, operation, &result.path.tool.0).map_err(commit_error)?;
-    let assembly = assembly(library, &tool).map_err(commit_error)?;
-    stock
-        .commit(
-            &env.stock,
-            stock_bounds,
-            &result.path,
-            assembly,
-            env.tolerance,
-        )
-        .map_err(commit_error)?;
-    Ok(result)
+        ),
+    }
 }
 
 #[cfg(test)]

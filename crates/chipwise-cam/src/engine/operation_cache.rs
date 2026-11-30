@@ -1,24 +1,25 @@
-//! In-memory LRU of operation results. A hit publishes the same canonical
-//! bytes and immutable successor as a fresh plan and sweep. Registry revisions
-//! isolate different strategy implementations. Ordering is determined by the
-//! job, independently of the cache or the number of worker threads.
+//! Cache canonical operation results separately from stock replays. Path
+//! entries use the resolved input key, including incoming stock. Replays use
+//! the successor stock key, so edits that generate identical paths and tool
+//! assemblies reuse the same sweep.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    JobInputs, NextPlanError, NextPlanner, PlannedOperation, run,
-    stock::{Committed, JobStock},
+    JobInputs, NextPlanError, NextPlanner, PlannedOperation, prepare_sweep, run,
+    stock::{Committed, JobStock, StockKey, Sweep},
 };
 use crate::{Job, Operation, Part};
 
 pub(crate) type Key = [u8; 32];
 
 const MAX_ENTRIES: usize = 24;
-const MAX_BYTES: usize = 384 * 1024 * 1024;
+const MAX_PATH_BYTES: usize = 32 * 1024 * 1024;
+const MAX_COMMIT_BYTES: usize = 352 * 1024 * 1024;
 
 pub(super) fn digest(value: impl Serialize) -> Option<Key> {
     Some(Sha256::digest(serde_json::to_vec(&value).ok()?).into())
@@ -51,21 +52,90 @@ pub(crate) fn scope(
     digest((&part.sha256, settings, inputs, machine, registry_revision))
 }
 
-#[derive(Default)]
+struct Lru<K, V> {
+    entries: VecDeque<(K, V, usize)>,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+impl<K: PartialEq, V> Lru<K, V> {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
+        }
+    }
+
+    fn take(&mut self, key: K) -> Option<(V, usize)> {
+        let index = self
+            .entries
+            .iter()
+            .position(|(candidate, _, _)| *candidate == key)?;
+        let (_, entry, bytes) = self.entries.remove(index)?;
+        self.bytes -= bytes;
+        Some((entry, bytes))
+    }
+
+    fn insert(&mut self, key: K, entry: V, bytes: usize) {
+        if bytes > self.max_bytes {
+            return;
+        }
+        while self.entries.len() >= MAX_ENTRIES || self.bytes + bytes > self.max_bytes {
+            let (_, _, oldest) = self.entries.pop_front().expect("cache budget exceeded");
+            self.bytes -= oldest;
+        }
+        self.bytes += bytes;
+        self.entries.push_back((key, entry, bytes));
+    }
+}
+
 pub(crate) struct OperationCache {
-    entries: VecDeque<(Key, Entry)>,
-    bytes: usize,
+    paths: Lru<Key, Result<CachedOperation, NextPlanError>>,
+    pub(crate) commits: CommitCache,
 }
 
-struct Entry {
-    result: Result<CachedOperation, NextPlanError>,
-    bytes: usize,
+impl Default for OperationCache {
+    fn default() -> Self {
+        Self {
+            paths: Lru::new(MAX_PATH_BYTES),
+            commits: CommitCache(Lru::new(MAX_COMMIT_BYTES)),
+        }
+    }
 }
 
+pub(crate) struct CommitCache(Lru<StockKey, Result<Committed, String>>);
+
+impl CommitCache {
+    pub(super) fn get_or_commit(
+        &mut self,
+        key: StockKey,
+        commit: impl FnOnce() -> Result<Committed, String>,
+    ) -> Result<Committed, String> {
+        if let Some((result, bytes)) = self.0.take(key) {
+            self.0.insert(key, result.clone(), bytes);
+            return result;
+        }
+        let result = commit();
+        let bytes = size_of::<(StockKey, Result<Committed, String>, usize)>()
+            + result
+                .as_ref()
+                .map_or_else(String::len, |stock| stock.dexels.estimated_bytes());
+        self.0.insert(key, result.clone(), bytes);
+        result
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.entries.len()
+    }
+}
+
+#[derive(Clone)]
 struct CachedOperation {
     planned: PlannedOperation,
-    fingerprint: Key,
-    stock: Committed,
+    fingerprint: Option<Key>,
+    sweep: Arc<Sweep>,
 }
 
 impl OperationCache {
@@ -88,108 +158,58 @@ impl OperationCache {
         }
         let key = operation_key(&inputs, &setup, operation, target, stock);
         if let Some(key) = key
-            && let Some(result) = self.hit(key, stock)
+            && let Some((result, bytes)) = self.paths.take(key)
+            && result.as_ref().map_or(true, |cached| cached.valid())
         {
-            return result;
+            self.paths.insert(key, result.clone(), bytes);
+            return publish(result, stock);
         }
-        let result = run(
-            planner,
-            operation,
-            target,
-            JobInputs {
-                setup: &setup,
-                ..inputs
-            },
-            stock,
-        );
-        if let Some(key) = key
-            && let Some(entry) = Entry::new(&result, stock)
-        {
-            self.insert(key, entry);
-        }
-        result
-    }
-
-    fn hit(
-        &mut self,
-        key: Key,
-        stock: &mut JobStock,
-    ) -> Option<Result<PlannedOperation, NextPlanError>> {
-        let position = self
-            .entries
-            .iter()
-            .position(|(candidate, _)| *candidate == key)?;
-        let (_, entry) = self.entries.remove(position)?;
-        let result = match &entry.result {
-            Ok(cached) => {
-                if !cached.valid(stock) {
-                    self.bytes -= entry.bytes;
-                    return None;
-                }
-                stock.restore(cached.stock.clone());
-                Ok(cached.planned.clone())
-            }
-            Err(error) => Err(error.clone()),
+        let inputs = JobInputs {
+            setup: &setup,
+            ..inputs
         };
-        self.entries.push_back((key, entry));
-        Some(result)
-    }
-
-    fn insert(&mut self, key: Key, entry: Entry) {
-        if entry.bytes > MAX_BYTES {
-            return;
-        }
-        while self.entries.len() >= MAX_ENTRIES || self.bytes + entry.bytes > MAX_BYTES {
-            if let Some((_, oldest)) = self.entries.pop_front() {
-                self.bytes -= oldest.bytes;
+        let result = run(planner, operation, target, inputs, stock).and_then(|planned| {
+            let sweep = Arc::new(prepare_sweep(&inputs, operation, &planned.path)?);
+            let fingerprint = digest((&planned.path, planned.allowance));
+            Ok(CachedOperation {
+                planned,
+                fingerprint,
+                sweep,
+            })
+        });
+        if let Some(key) = key {
+            let payload_bytes = match &result {
+                Ok(cached) => serde_json::to_vec(&cached.planned.path)
+                    .ok()
+                    .map(|bytes| bytes.len() * 2),
+                Err(error) => Some(error.to_string().len()),
+            };
+            if let Some(payload_bytes) = payload_bytes {
+                self.paths.insert(
+                    key,
+                    result.clone(),
+                    size_of::<(Key, Result<CachedOperation, NextPlanError>, usize)>()
+                        + payload_bytes,
+                );
             }
         }
-        self.bytes += entry.bytes;
-        self.entries.push_back((key, entry));
+        publish(result, stock)
     }
 }
 
-impl Entry {
-    fn new(result: &Result<PlannedOperation, NextPlanError>, stock: &JobStock) -> Option<Self> {
-        let (result, payload_bytes) = match result {
-            Ok(planned) => {
-                let stock = stock.committed.clone()?;
-                let bytes =
-                    serde_json::to_vec(&(&planned.path, planned.allowance, stock.key?)).ok()?;
-                let estimate = stock.dexels.estimated_bytes() + bytes.len() * 2;
-                (
-                    Ok(CachedOperation {
-                        planned: planned.clone(),
-                        fingerprint: Sha256::digest(bytes).into(),
-                        stock,
-                    }),
-                    estimate,
-                )
-            }
-            Err(error) => (Err(error.clone()), error.to_string().len()),
-        };
-        Some(Self {
-            result,
-            bytes: size_of::<(Key, Self)>() + payload_bytes,
-        })
-    }
+fn publish(
+    result: Result<CachedOperation, NextPlanError>,
+    stock: &mut JobStock,
+) -> Result<PlannedOperation, NextPlanError> {
+    let CachedOperation { planned, sweep, .. } = result?;
+    stock.stage(planned.path.clone(), sweep);
+    Ok(planned)
 }
 
 impl CachedOperation {
-    fn valid(&self, incoming: &JobStock) -> bool {
-        let path = &self.planned.path;
-        let (Some(before), Some(after), Some(path_key)) =
-            (incoming.key(), self.stock.key, digest(path))
-        else {
-            return false;
-        };
-        digest((path, self.planned.allowance, after)) == Some(self.fingerprint)
-            && combine(before.paths, path_key) == after.paths
-            && self
-                .stock
-                .dexels
-                .last_commit()
-                .is_some_and(|record| record.op == path.op && record.collisions.is_empty())
+    fn valid(&self) -> bool {
+        self.fingerprint.is_some()
+            && digest((&self.planned.path, self.planned.allowance)) == self.fingerprint
     }
 }
 
@@ -211,6 +231,8 @@ fn operation_key(
     digest((
         inputs.cache_scope?,
         stock.key()?,
+        &operation.id,
+        &operation.kind,
         authored_setup,
         setup,
         target,

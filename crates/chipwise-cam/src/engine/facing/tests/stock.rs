@@ -43,7 +43,7 @@ fn facing_committed_stock_matches_posted_replay() {
         }
     }
 
-    let planned = planner.plan_preview(&part, job.clone()).unwrap();
+    let planned = planner.plan_with_final_stock(&part, job.clone()).unwrap();
     let program = &planned.programs[0];
     let [rough, finish] = program.toolpaths.as_slice() else {
         panic!(
@@ -160,7 +160,7 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
         geometry: Some(json!({"floor_z": 0.0})),
         ..Operation::default()
     });
-    let planned = planner.plan_preview(&part, job).unwrap();
+    let planned = planner.plan_with_final_stock(&part, job).unwrap();
     let [top, empty, bottom] = planned.programs.as_slice() else {
         panic!("Expected three setups");
     };

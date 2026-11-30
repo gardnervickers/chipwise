@@ -136,7 +136,8 @@ pub struct Planned {
 pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
 
 impl Planned {
-    /// In-memory stock after the last accepted canonical toolpath.
+    /// In-memory stock after the last accepted canonical toolpath, when
+    /// requested with [Planner::plan_with_final_stock].
     pub fn committed_stock(&self) -> Option<&chipwise_stockview::DexelStock> {
         self.committed_stock.as_ref()
     }
@@ -411,7 +412,13 @@ impl Planner {
         job: Job,
         registry: &engine::NextRegistry,
     ) -> Result<Planned, String> {
-        plan_inner(part, job, self, registry)
+        plan_inner(part, job, self, registry, false)
+    }
+
+    /// Plan and replay through the last operation. A failed final sweep is
+    /// reflected in the operation outcome and the returned last good stock.
+    pub fn plan_with_final_stock(&mut self, part: &Part, job: Job) -> Result<Planned, String> {
+        plan_inner(part, job, self, engine::NextRegistry::production(), true)
     }
 
     fn geometry(&mut self, part: &Part, options: &plan::Options) -> Result<Arc<Value>, String> {
@@ -433,6 +440,7 @@ fn plan_inner(
     mut job: Job,
     cache: &mut Planner,
     registry: &engine::NextRegistry,
+    final_stock: bool,
 ) -> Result<Planned, String> {
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
@@ -540,6 +548,7 @@ fn plan_inner(
     let mut blocking_reasons = Vec::new();
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
+    let mut failed_sweeps = Vec::new();
     let chain_geometry = std::cell::OnceCell::new();
     let mut job_stock = engine::stock::JobStock::new(stock, job.finish_tolerance_mm);
     let cache_scope =
@@ -618,33 +627,38 @@ fn plan_inner(
                     outcome["reason"] = target["refusal"].clone();
                     None
                 }
-                Ok(planner) => match cache.operations.plan(
-                    planner,
-                    operation,
-                    target,
-                    engine::JobInputs {
-                        part,
-                        job: &job,
-                        stock_bounds: stock,
-                        library: &library,
-                        machine: &machine_profile,
-                        setup,
-                        chain_geometry: &chain_geometry,
-                        cache_scope,
-                    },
-                    &mut job_stock,
-                ) {
-                    Ok(result) => {
-                        outcome["status"] = json!("planned");
-                        allowances.insert(id.clone(), result.allowance);
-                        Some(result.path)
+                Ok(planner) => {
+                    if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
+                        failed_sweeps.push(error);
                     }
-                    Err(error) => {
-                        outcome["status"] = json!("refused");
-                        outcome["reason"] = json!(error.to_string());
-                        None
+                    match cache.operations.plan(
+                        planner,
+                        operation,
+                        target,
+                        engine::JobInputs {
+                            part,
+                            job: &job,
+                            stock_bounds: stock,
+                            library: &library,
+                            machine: &machine_profile,
+                            setup,
+                            chain_geometry: &chain_geometry,
+                            cache_scope,
+                        },
+                        &mut job_stock,
+                    ) {
+                        Ok(result) => {
+                            outcome["status"] = json!("planned");
+                            allowances.insert(id.clone(), result.allowance);
+                            Some(result.path)
+                        }
+                        Err(error) => {
+                            outcome["status"] = json!("refused");
+                            outcome["reason"] = json!(error.to_string());
+                            None
+                        }
                     }
-                },
+                }
             };
             let operation = &mut job.operations[operation_index];
             if let Some(path) = path {
@@ -711,6 +725,46 @@ fn plan_inner(
             operation_outcomes.push(outcome);
         }
     }
+    if final_stock && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
+        failed_sweeps.push(error);
+    }
+    for (id, reason) in failed_sweeps {
+        let operation = job
+            .operations
+            .iter_mut()
+            .find(|op| op.id == id)
+            .expect("stock producer belongs to the job");
+        let outcome = operation_outcomes
+            .iter_mut()
+            .find(|outcome| outcome["id"] == id)
+            .expect("stock producer has an outcome");
+        outcome["status"] = json!("refused");
+        outcome["reason"] = json!(reason);
+        operation.tool_ids.clear();
+        publish_operation(operation, outcome);
+        for setup in geometry["setups"].as_array_mut().into_iter().flatten() {
+            if let Some(target) = setup["operations"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .find(|target| target["id"] == id)
+            {
+                target["status"] = outcome["status"].clone();
+                target["reason"] = outcome["reason"].clone();
+                break;
+            }
+        }
+        if let Some(program) = programs
+            .iter_mut()
+            .find(|program| program.setup == operation.setup)
+        {
+            program.toolpaths.retain(|path| path.op.0 != id);
+            program.allowances.remove(&id);
+        }
+        cutting_operations.remove(&id);
+        blocking_reasons.push(format!("{id}: {reason}"));
+        blockers.push(json!({"kind":"refused","text":reason,"target":{"op":id}}));
+    }
     warnings.extend(feature_coverage::notes(
         &part.analysis,
         &mut geometry,
@@ -746,7 +800,11 @@ fn plan_inner(
         warnings,
         export,
         effective_post_options,
-        committed_stock: job_stock.finish(),
+        committed_stock: if final_stock {
+            job_stock.finish()
+        } else {
+            None
+        },
     })
 }
 
