@@ -1,10 +1,14 @@
 use std::{collections::BTreeMap, f64::consts::PI, fmt::Write as _, fs, path::Path};
 
-use chipwise_camcheck::{Case, sweep::Motion};
+use chipwise_camcheck::{
+    Case,
+    gate::{Gate, Location},
+    sweep::Motion,
+};
 use chipwise_geom::{Point2, Point3, Unit3};
 use chipwise_sim::{
     stock::{
-        Settings,
+        Settings, Simulation,
         planning::{self, EngagementReplay, ProfileSlab, SlabRadius},
     },
     tool::{Component, Tool, ToolKind},
@@ -512,6 +516,51 @@ pub(super) fn mold_wall(
         ));
     }
     wall
+}
+
+#[derive(Serialize)]
+pub(super) struct CavityCoverage {
+    pub gate: Gate,
+    pub leftover_volume_mm3: f64,
+}
+
+pub(super) fn mold_cavity_coverage(
+    case: &Case,
+    operation: &Operation,
+    job: &Job,
+    sim: &Simulation,
+    spacing: f64,
+) -> CavityCoverage {
+    let allowance = parameter(operation, "bottom_allowance_mm")
+        .unwrap_or(job.prefs.finish_allowance.values().1);
+    let limit = allowance + case.tolerance_mm + 2.0 * spacing;
+    let bounds = case.part.bounds();
+    let centre = bounds.center().truncate();
+    let spherical_recess = centre + Point2::new(25.0, 10.0);
+    let drafted_pocket = centre + Point2::new(30.0, -22.0);
+    // Inspect the central, upward-facing interior of each sample cavity.
+    // The mask excludes the unmachined stock skin above the mold's top face
+    // and keeps cavity residue even when it connects to a larger stock region.
+    let regions = sim.leftover_where(|point, hit| {
+        let xy = Point2::new(point[0], point[1]);
+        let inside_recess = xy.distance(spherical_recess) <= 7.0;
+        let inside_draft = (xy - drafted_pocket)
+            .abs()
+            .cmple(Point2::new(7.0, 2.0))
+            .all();
+        point[2] < bounds.max.z - spacing && hit.normal[2] > 0.5 && (inside_recess || inside_draft)
+    });
+    let worst = regions.iter().max_by(|a, b| a.max_mm.total_cmp(&b.max_mm));
+    CavityCoverage {
+        gate: Gate::at_most(
+            "mold-cavity-coverage",
+            "leftover_max_mm",
+            Some(worst.map_or(0.0, |region| region.max_mm)),
+            limit,
+            worst.map(|region| Location::at(Point3::from_array(region.location))),
+        ),
+        leftover_volume_mm3: regions.iter().map(|region| region.volume_mm3).sum(),
+    }
 }
 
 pub(super) fn write_level_plots(output: &Path, path: &Toolpath, levels: &[f64], stock: Bounds) {

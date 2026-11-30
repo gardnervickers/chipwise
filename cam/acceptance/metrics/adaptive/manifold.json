@@ -1,0 +1,262 @@
+{
+  "schema_version": 1,
+  "case_id": "wp22/manifold",
+  "tier": "full",
+  "level": "l4",
+  "spacing_mm": 0.25,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 8.875,
+    "leftover_p95_mm": 9.625,
+    "leftover_volume_mm3": 51155.5625,
+    "faces": {},
+    "per_operation": {
+      "top-roughing-94b94e787248beee": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 8.875,
+          "leftover_p95_mm": 9.625,
+          "leftover_volume_mm3": 51155.5625,
+          "leftover_location": {
+            "op_id": "top-roughing-94b94e787248beee",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -16.125,
+              -6.125,
+              -0.875
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 6475.724791
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "engagement_max_deg": 50.0,
+    "engagement_p95_deg": 43.0,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": 0.248354,
+    "removed_volume_mm3": 64040.997114,
+    "cycle_time_s": 6475.724791,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": 391.4533,
+    "tolerance_used": {
+      "top-roughing-94b94e787248beee": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": 159595,
+    "sweep_move_count": 159594,
+    "sim_spacing_mm": 0.25,
+    "validation": [],
+    "expectations": {},
+    "regions": [],
+    "region_summary": {
+      "count": 1,
+      "gouge_count": 0,
+      "max_mm": 8.875,
+      "volume_mm3": 51155.5625
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.6,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/tip",
+      "metric": "tip_deviation_mm",
+      "value": 7.9e-05,
+      "limit": 0.01,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis",
+      "metric": "axis_lever_deviation_mm",
+      "value": 0.0,
+      "limit": 0.01,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis_angle",
+      "metric": "axis_deviation_rad",
+      "value": 0.0,
+      "limit": 0.000213,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "planning-time",
+      "metric": "plan_seconds",
+      "value": 36.783358,
+      "limit": 3.0,
+      "pass": false,
+      "location": null
+    },
+    {
+      "name": "engagement",
+      "metric": "engagement_max_deg",
+      "value": 50.0,
+      "limit": 50.130296,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "lifts",
+      "metric": "lift_count",
+      "value": 21.0,
+      "limit": 42.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "lift-time",
+      "metric": "lift_time_s",
+      "value": 6.05935,
+      "limit": 12.5,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cutting-air-fraction",
+      "metric": "air_cut_fraction",
+      "value": 0.248354,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "engagement-p95-error",
+      "metric": "engagement_p95_absolute_error_deg",
+      "value": 2.572996,
+      "limit": 5.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "engagement-mean-error",
+      "metric": "engagement_mean_absolute_error_deg",
+      "value": 20.125455,
+      "limit": 25.0,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [],
+  "transforms": [],
+  "passed": false,
+  "planning": {
+    "profile": "ci",
+    "rayon_threads": 4,
+    "elapsed_s": 36.783358,
+    "operation_ms": 36665.625442,
+    "limit_s": 3.0,
+    "complete": true,
+    "posted_replay_complete": true,
+    "plan_sha256": "2f5e5231b5921f0efb3d9e8c62ae987cefa8f6100fa717cfae9f666f05e238fb",
+    "posted_bytes": 7046158,
+    "sections_per_level_ms": [
+      109.816,
+      177.242,
+      161.073,
+      92.1,
+      70.571,
+      4.856,
+      3.369,
+      7.012,
+      6.576
+    ],
+    "kernel_per_level_ms": [
+      1193.959,
+      2227.317,
+      2226.454,
+      2024.913,
+      1891.724,
+      69.47,
+      75.192,
+      64.114,
+      66.512
+    ],
+    "other_operation_ms": 26193.355442
+  },
+  "failures": [
+    "Gate { name: \"planning-time\", metric: \"plan_seconds\", value: Some(36.78335794), limit: 3.0, pass: false, location: None }"
+  ],
+  "geometry": {
+    "levels_mm": [
+      36.8,
+      32.6,
+      28.4,
+      24.2,
+      20.0,
+      15.8,
+      11.6,
+      7.4,
+      6.5
+    ],
+    "stepdown_mm": 4.2,
+    "cutter_radius_mm": 6.0,
+    "min_radius_mm": 3.000017,
+    "side_orbits": 0,
+    "min_first_air_mm": 6.703423,
+    "failures": []
+  },
+  "engagement": {
+    "target_deg": 45.572996,
+    "limit_deg": 50.130296,
+    "max_deg": 50.0,
+    "p95_deg": 43.0,
+    "mean_abs_error_deg": 20.125455,
+    "samples": 96067,
+    "worst_line": 16,
+    "lifts": 21,
+    "lift_time_s": 6.05935,
+    "air_cut_fraction": 0.248354,
+    "enclosed_ramps": 12,
+    "entry_violations": 0
+  }
+}

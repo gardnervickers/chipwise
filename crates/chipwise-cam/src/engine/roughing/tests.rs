@@ -85,8 +85,13 @@ fn roughing_mold_bytes_by_thread_count() {
         );
         return;
     }
+    // Cargo can replace the test executable during either cold plan. Keep
+    // both children on the same inode even when another check rebuilds it.
+    let executable = std::env::current_exe().unwrap();
+    let pinned = executable.with_file_name(format!(".wp22-determinism-{}", std::process::id()));
+    fs::hard_link(executable, &pinned).unwrap();
     let digests = |threads: &str| {
-        let output = Command::new(std::env::current_exe().unwrap())
+        let output = Command::new(&pinned)
             .args([
                 "engine::roughing::tests::roughing_mold_bytes_by_thread_count",
                 "--ignored",
@@ -109,7 +114,10 @@ fn roughing_mold_bytes_by_thread_count() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(digests("1"), digests("4"));
+    let single = digests("1");
+    let parallel = digests("4");
+    fs::remove_file(pinned).unwrap();
+    assert_eq!(single, parallel);
 }
 
 fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
@@ -282,6 +290,21 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
     } else {
         None
     };
+    let cavity = mold.then(|| {
+        oracles::mold_cavity_coverage(
+            &case,
+            operation,
+            &planned.job,
+            &replay.sweep.simulation,
+            REPLAY_SPACING,
+        )
+    });
+    if let Some(cavity) = &cavity {
+        if !cavity.gate.pass {
+            failures.push(format!("{:?}", cavity.gate));
+        }
+        gates.push(cavity.gate.clone());
+    }
     eprintln!(
         "WP-22 {sample}: {} levels, {} motions, peak {:.2}°, p95 {:.2}°, aim {:.2}°, {} lifts ({:.2} s), {} small orbits in the side band, {:.3} mm gouge, {} collisions",
         edges.len(),
@@ -295,32 +318,58 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
         metrics.gouge_max_mm,
         metrics.collisions.len(),
     );
-    if mold {
-        // The S2 Raster32 mold result used 919 lifts. Keep both this
-        // count and the decoded withdrawal time below its cycle budget.
-        if engagement.lifts > 919 || engagement.lift_time_s > 519.7 {
-            failures.push(format!(
-                "lift budget exceeded: {} lifts, {:.2} seconds",
-                engagement.lifts, engagement.lift_time_s
-            ));
-        }
-        gates.extend([
-            Gate::at_most(
-                "lifts",
-                "lift_count",
-                Some(engagement.lifts as f64),
-                919.0,
-                None,
-            ),
-            Gate::at_most(
-                "lift-time",
-                "lift_time_s",
-                Some(engagement.lift_time_s),
-                519.7,
-                None,
-            ),
-        ]);
-    }
+    // The sample regression ceilings allow roughly twice the first measured
+    // lift count and decoded time per case.
+    let (lift_limit, lift_time_limit_s) = match sample {
+        "bracket" => (20.0, 4.5),
+        "manifold" => (42.0, 12.5),
+        "mold" => (18.0, 4.0),
+        _ => unreachable!("unknown WP-22 sample"),
+    };
+    let quality = [
+        Gate::at_most(
+            "lifts",
+            "lift_count",
+            Some(engagement.lifts as f64),
+            lift_limit,
+            None,
+        ),
+        Gate::at_most(
+            "lift-time",
+            "lift_time_s",
+            Some(engagement.lift_time_s),
+            lift_time_limit_s,
+            None,
+        ),
+        Gate::at_most(
+            "cutting-air-fraction",
+            "air_cut_fraction",
+            Some(engagement.air_cut_fraction),
+            0.4,
+            None,
+        ),
+        Gate::at_most(
+            "engagement-p95-error",
+            "engagement_p95_absolute_error_deg",
+            Some((engagement.p95_deg - target).abs()),
+            5.0,
+            None,
+        ),
+        Gate::at_most(
+            "engagement-mean-error",
+            "engagement_mean_absolute_error_deg",
+            Some(engagement.mean_abs_error_deg),
+            25.0,
+            None,
+        ),
+    ];
+    failures.extend(
+        quality
+            .iter()
+            .filter(|gate| !gate.pass)
+            .map(|gate| format!("{gate:?}")),
+    );
+    gates.extend(quality);
     let summary = json!({
         "case":sample,
         "plan_seconds":plan_s,
@@ -341,6 +390,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
         "engagement_deg_target":target,
         "engagement_deg_limit":limit,
         "wall":wall,
+        "cavity":cavity,
         "gates":gates,
         "failures":failures,
     });
