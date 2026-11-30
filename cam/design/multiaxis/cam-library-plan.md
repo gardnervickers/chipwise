@@ -797,6 +797,21 @@ Each package is one Codex session's worth of work or a short chain of them, with
 | S3 | Does projected-normal rotary finishing meet tolerance on the lobe at useful cost? | Hand-built pattern through WP-10 and WP-04, simulated. | WP-32 scope, and whether rotary roughing joins T1. |
 | S4 | How much does local refinement buy for swarf on twisted rulings? | Two-point start versus refined, on the twisted coupon. | WP-42 design. |
 
+### Generality gate (before any wave 2 package starts)
+
+The risk with building 2.5D first is that the interfaces get shaped by the easy case and later strategies need new machinery. So breadth does not start until one thin strategy has run end to end at every axis count, through the same framework code, post and simulator:
+
+| Slice | What it forces the framework to get right |
+|---|---|
+| Lines on a plane with a ball cutter, at Z-up and at a tilted fixed axis | chart, contact at arbitrary orientation, linking |
+| The same lines at two A angles on the PM728 profile | shared stock, `Reposition`, lowering, A words |
+| A trace on the cylinder chart crossing the seam | chart metric, winding, linearization, G93 |
+| Rings on the lobe coupon with the projected-normal axis policy (spike S3) | axis policy on the great circle, contact with a moving axis |
+| Multi-axis contour on the sphere coupon, virtual trunnion (WP-40, pulled forward) | free axis policy, smoothing, two-solution IK, pole handling |
+| One ruled-wall pass with the tool along the rulings (start of spike S4) | a pose source that bypasses pattern and contact |
+
+All six must pass the standard gates with no slice-specific code outside its own pattern or policy. Any interface change they force is made here, while only the toy strategies depend on it. Ported camlib 2D code enters only as patterns in chart space, so it cannot shape the stages below it. This gate is owned by WP-14 and WP-15 and adds roughly two to three weeks before wave 2.
+
 ### Wave 2: fixed-axis strategies (parallel)
 
 | ID | Package | Owns | Depends on | Size |
@@ -894,7 +909,7 @@ M3 can be reached before M4. If the rotary matters more to Gardner than retiring
 
 ### 9.3 Decisions for Gardner
 
-1. **Order after the foundations.** Recommended: prismatic parity, then indexed on the PM728 (M2 then M3), then 3D parity. The alternative is to finish all 3-axis parity before any rotary work.
+1. **Order after the foundations.** Whatever the order, the generality gate in section 8 comes first: one thin strategy at every axis count before any breadth. After that, recommended: prismatic parity, then indexed on the PM728 (M2 then M3), then 3D parity. The alternative is to finish all 3-axis parity before any rotary work.
 2. **Port or rewrite the 2D code.** Decided by Gardner on 2026-11-30: port camlib's planar offset, pocket, contour, hole and entry code onto the new types, with MIT attribution. No clean-room rewrite.
 3. **How far to take five axis without a machine.** Recommended: build wave 4 as planned, verified in simulation only, after M5. The alternative is to stop at contracts (the types allow 5-axis, nothing produces it) and save roughly 8 to 14 weeks until a tilting axis exists.
 
