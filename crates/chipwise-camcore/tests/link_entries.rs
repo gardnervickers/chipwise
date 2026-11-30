@@ -6,7 +6,7 @@ use chipwise_camcore::{
         LinkOptions, LinkReport, StandardLinker,
     },
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, Stage, resolve},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, resolve},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
@@ -313,11 +313,7 @@ fn assert_entry_failure(err: &PlanError) {
     assert_eq!(err.op, OpId("entry coupon".into()));
     assert_eq!(err.stage, Stage::Linking);
     assert_eq!(err.location, Some(START));
-    let kind = format!("{:?}", err.kind);
-    assert!(
-        matches!(kind.as_str(), "CollisionUnresolved" | "NoAdmissibleEntry"),
-        "{err}"
-    );
+    assert!(matches!(err.kind, PlanErrorKind::NoAdmissibleEntry), "{err}");
     let message = err.message.to_ascii_lowercase();
     assert!(
         message.contains("entry") || message.contains("lead") || message.contains("approach"),

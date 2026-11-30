@@ -96,7 +96,7 @@ impl State {
         }
         let Some((lead, connection)) = selected else {
             return Err(checks.error(
-                pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
+                pass.samples[0].tip, PlanErrorKind::NoAdmissibleEntry,
                 "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
             ));
         };
