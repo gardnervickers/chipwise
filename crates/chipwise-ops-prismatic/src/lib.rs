@@ -8,4 +8,5 @@
 pub mod adaptive;
 pub mod contour;
 pub mod facing;
+pub mod pocket;
 pub mod trace;
