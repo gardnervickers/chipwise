@@ -16,6 +16,9 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
 
+DEFAULT_PORT = 8792
+
+
 def command(checkout, *args, capture=False):
     return subprocess.run(args, cwd=checkout, check=True, text=True,
                           stdout=subprocess.PIPE if capture else None).stdout
@@ -137,6 +140,12 @@ def wait_for_server(process, url, port, log):
     raise RuntimeError(f"New server did not answer at {url}. See {log}")
 
 
+def workspace_path(port, state, override):
+    if override is None:
+        override = Path.home() / "chipwise-jobs" if port == DEFAULT_PORT else state / "jobs"
+    return override.expanduser().resolve()
+
+
 def refresh(args, checkout, state):
     commit = update_checkout(checkout, args.ref)
     binary = build_server(checkout)
@@ -147,7 +156,7 @@ def refresh(args, checkout, state):
         "chipwise-tryout-%Y%m%dT%H%M%S.%fZ")
     output = output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
-    workspace = (args.workspace or state / "jobs").expanduser().resolve()
+    workspace = workspace_path(args.port, state, args.workspace)
     workspace.mkdir(parents=True, exist_ok=True)
     pid_path = state / "server.pid"
     log = output / "server.log"
@@ -179,14 +188,15 @@ def main():
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("--checkout", type=Path, default=Path("~/.claude/worktrees/chipwise-try"),
                         help="Git worktree to refresh")
-    parser.add_argument("--port", type=int, default=8792, help="server port")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="server port")
     parser.add_argument("--host", choices=("127.0.0.1", "localhost"), default="127.0.0.1",
                         help="bind address")
     parser.add_argument("--ref", default="origin/main", help="commit to serve after fetching origin")
     parser.add_argument("--screenshot-dir", type=Path,
                         help="screenshot and log directory (otherwise timestamped under /tmp)")
     parser.add_argument("--workspace", type=Path,
-                        help="directory for saved CAM jobs (otherwise checkout-local and per port)")
+                        help=f"saved CAM job directory (defaults to ~/chipwise-jobs on port {DEFAULT_PORT} "
+                             "and checkout-local per port elsewhere)")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")

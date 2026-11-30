@@ -83,6 +83,8 @@ The default clean checkout is `~/.claude/worktrees/chipwise-try`. The script
 fetches `origin/main`, builds before replacing the listener, and waits for
 `http://127.0.0.1:8792/`. It prints the commit, server log and 2× screenshots
 of the workbench and the Lab when present. Use `--checkout`, `--ref`,
-`--port`, `--host` and `--screenshot-dir` to override the defaults. Use
-`--workspace` for an existing saved-job directory. Playwright uses
+`--port`, `--host` and `--screenshot-dir` to override the defaults. Port
+`8792` defaults to `~/chipwise-jobs`. Other ports use
+`.cache/chipwise-tryout/<port>/jobs` in the chosen checkout. Pass
+`--workspace` to use a different job directory. Playwright uses
 `CHROMIUM_PATH`, Google Chrome on macOS when installed, or Playwright Chromium.
