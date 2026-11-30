@@ -110,6 +110,7 @@ pub(super) fn build() -> Result<Case, Error> {
         validation_budget: None,
         expectations: expectations(),
         cusp: Vec::new(),
+        benchmark: None,
         mutations: mutations(),
         transforms: vec![NamedTransform {
             name: "side-90-x".into(),

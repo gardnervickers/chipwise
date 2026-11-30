@@ -119,6 +119,25 @@ leftover volume, and maximum leftover against L3 at the same pitch. The
 positional limit is the post share plus twice the pitch. For volumes this
 distance is multiplied by the target surface area.
 
+Finishing cases can opt into `benchmark::Limits`. The benchmark gates
+bound maximum gouge by the case tolerance and measure the area-weighted
+mean positive deviation on each operation's target face sets using normal
+ray probes at that operation's stock checkpoint. In addition to the
+stock and fixture collision checks, the independent clearance sweep
+checks the non-cutting assembly against the finished part mesh. A
+`CuspTarget::AtMost` allows a crest limit plus a pitch allowance on a
+single-valued patch without requiring an analytic crest model.
+
+L4 calculates maximum part-frame axis change per decoded cut block and
+unwrapped per-joint travel per canonical cut move, summing the physical
+rotary travel of any decoded subdivisions. Its acceleration proxy is
+the largest change between neighboring cut-block mean rotary velocities
+divided by the time between their midpoints. It excludes leads, links and
+dwell gaps. Explicit rewinds are counted across the lowered program.
+These measurements detect large cutting-branch changes and unwinds in
+the command stream. Nominal L4 cycle time comes from the decoder's
+timing model, including event gaps. L3 cycle time uses canonical timing.
+
 For Lab integrations, use `run_case_with_l4` with `L4Options` for measurements,
 validation, gates and mutation witnesses. `posted::post_case` returns
 the checked text, tool-change and item line ranges, and decoded-to-lowered

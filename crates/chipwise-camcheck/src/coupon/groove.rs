@@ -120,6 +120,7 @@ pub(super) fn build() -> Result<Case, Error> {
         mutations: mutations(),
         transforms: vec![],
         cusp: vec![],
+        benchmark: None,
     })
 }
 

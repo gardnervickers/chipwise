@@ -1,4 +1,4 @@
-//! Fixture certificates for the emitted sweep moves.
+//! Fixed-fixture and part clearance certificates for the emitted sweep moves.
 
 use chipwise_contact::{
     ContactError, ToolPose,
@@ -30,6 +30,19 @@ pub struct FixtureCollision {
     pub component: String,
 }
 
+/// A non-cutting component collision with the finished part or an uncertified sweep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartCollision {
+    /// Simulator line, resolved through [Motion::origin].
+    pub line: usize,
+    /// Time of the witness in seconds.
+    pub time_s: f64,
+    /// Part witness, or tip at an unresolved interval midpoint, in mm.
+    pub point_mm: Point3,
+    /// Non-cutting component name, or "unresolved".
+    pub component: String,
+}
+
 pub(super) fn collisions(case: &Case, motion: &Motion) -> Result<Vec<FixtureCollision>, Error> {
     if case.fixtures.is_empty() {
         return Ok(Vec::new());
@@ -40,6 +53,32 @@ pub(super) fn collisions(case: &Case, motion: &Motion) -> Result<Vec<FixtureColl
             .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
             .map_err(oracle_error)?;
     }
+    scene_collisions(case, motion, &scene)
+}
+
+pub(super) fn part_collisions(case: &Case, motion: &Motion) -> Result<Vec<PartCollision>, Error> {
+    let mut scene = ClearanceScene::new();
+    // Part obstacles use only non-cutting assembly components for a
+    // swept-clearance query. The stock oracle measures cutter penetration.
+    scene
+        .add_part("finished part", &case.part, 0.0, 0.0)
+        .map_err(oracle_error)?;
+    Ok(scene_collisions(case, motion, &scene)?
+        .into_iter()
+        .map(|witness| PartCollision {
+            line: witness.line,
+            time_s: witness.time_s,
+            point_mm: witness.point_mm,
+            component: witness.component,
+        })
+        .collect())
+}
+
+fn scene_collisions(
+    case: &Case,
+    motion: &Motion,
+    scene: &ClearanceScene<'_>,
+) -> Result<Vec<FixtureCollision>, Error> {
     let options = SweepOptions {
         tolerance: (case.tolerance_mm * CHORD_FRACTION).min(0.003),
         ..SweepOptions::default()
@@ -47,7 +86,7 @@ pub(super) fn collisions(case: &Case, motion: &Motion) -> Result<Vec<FixtureColl
     let mut found = Vec::new();
     for definition in &case.tools {
         collect_collisions(
-            &scene,
+            scene,
             &definition.assembly()?,
             motion,
             definition.number(),

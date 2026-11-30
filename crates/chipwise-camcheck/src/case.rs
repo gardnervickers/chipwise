@@ -16,7 +16,7 @@ use chipwise_tools::{Holder, HolderSegment};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, cusp::CuspSpec, gate::Expected, mutation::Mutation};
+use crate::{Error, benchmark::Limits, cusp::CuspSpec, gate::Expected, mutation::Mutation};
 
 /// Mesh, setup, reference motion and gates for one reproducible run.
 #[derive(Clone)]
@@ -48,6 +48,8 @@ pub struct Case {
     pub expectations: Vec<Expected>,
     /// Optional inter-pass crest measurements.
     pub cusp: Vec<CuspSpec>,
+    /// Optional tighter deviation, assembly-clearance and posted-motion gates.
+    pub benchmark: Option<Limits>,
     /// Breaks and expected findings.
     pub mutations: Vec<Mutation>,
     /// Additional setups checked by the full tier.
@@ -284,6 +286,7 @@ impl Case {
             validation_budget: None,
             expectations: Vec::new(),
             cusp: Vec::new(),
+            benchmark: None,
             mutations: Vec::new(),
             transforms: Vec::new(),
         }
@@ -380,6 +383,9 @@ impl Case {
         }
         if !self.tolerance_mm.is_finite() || self.tolerance_mm <= 0.0 {
             return Err(invalid("tolerance must be finite and positive"));
+        }
+        if self.benchmark.is_some_and(|limits| !limits.valid()) {
+            return Err(invalid("benchmark limits must be finite and nonnegative"));
         }
         if !stock_volume(self.stock).is_finite() || stock_volume(self.stock) <= 0.0 {
             return Err(invalid("stock volume must be finite and positive"));
