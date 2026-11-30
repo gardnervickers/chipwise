@@ -212,7 +212,7 @@ pub(super) fn axial_approach(
     let Some(motion) = Motion::line(from.tip, to.tip, to.axis, MoveKind::Plunge) else {
         return Ok(Some(Vec::new()));
     };
-    if checks.approach_stock_clear(motion)? && checks.line_clear(motion)? {
+    if checks.stock_clear(motion, false, 0.0)? && checks.line_clear(motion)? {
         Ok(Some(vec![motion]))
     } else {
         Ok(None)
@@ -322,6 +322,14 @@ pub(super) fn candidates(
                         add(vec![motion]);
                     }
                 }
+            }
+            if checks.options.stock_linking == super::StockLinking::Incoming {
+                // Try the shortest station provably outside the enclosure
+                // before spending a sweep on ambiguous stations near stock.
+                // The ramp and its approach still get their normal checks.
+                choices.sort_by_key(|choice| {
+                    !checks.station_outside_bound(choice.start, checks.options.stock_margin)
+                });
             }
         }
         EntryStyle::Predrilled { points } => {

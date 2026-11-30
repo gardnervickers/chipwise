@@ -11,7 +11,10 @@ use chipwise_contact::{
     swept_clearance, swept_gouge,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
-use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
+use chipwise_geom::{
+    Aabb2, Aabb3, Curve3, Point2, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceStage,
+};
+use chipwise_stockview::{Grid2, StockView};
 use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -102,21 +105,6 @@ type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
 #[derive(Default)]
 pub(super) struct LineCertificates(Mutex<BTreeSet<LineKey>>);
 
-type StationKey = ([u64; 3], [u64; 3]);
-
-#[derive(Default)]
-pub(super) struct EntryCertificates {
-    pub(super) stations: BTreeMap<StationKey, Result<bool, PlanError>>,
-    pub(super) approaches: BTreeMap<(StationKey, StationKey), Result<bool, PlanError>>,
-}
-
-pub(super) fn station_key(pose: ToolPose) -> StationKey {
-    (
-        pose.tip.to_array().map(f64::to_bits),
-        pose.axis.get().to_array().map(f64::to_bits),
-    )
-}
-
 pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
@@ -125,13 +113,13 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) stock_support: &'a [Point3],
     pub(super) support_cache: &'a SupportCache,
     pub(super) line_certificates: &'a LineCertificates,
-    pub(super) entry_certificates: Option<&'a EntryCertificates>,
     pub(super) virtual_stock: bool,
     #[cfg(test)]
     pub(super) test_fault: super::TestFault,
     pub(super) fixed: &'a ClearanceChecker<'a>,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
+    pub(super) incoming_stock: Option<&'a dyn StockView>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
 }
@@ -139,6 +127,40 @@ pub(super) struct Checks<'a, 'job, 'env> {
 impl Checks<'_, '_, '_> {
     pub(super) fn error(&self, at: Point3, kind: PlanErrorKind, message: &str) -> PlanError {
         PlanError::new(&self.job.op, Stage::Linking, Some(at), kind, message)
+    }
+
+    pub(super) fn no_entry(&self, pose: ToolPose) -> PlanError {
+        let mut error = self.error(
+            pose.tip,
+            PlanErrorKind::NoAdmissibleEntry,
+            "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
+        );
+        if let Some(height) = self
+            .incoming_height_above(pose)
+            .filter(|&height| height >= 0.05)
+        {
+            error.message.push_str(&format!(
+                " Incoming stock stands {height:.1} mm above the tool tip at this entry point."
+            ));
+        }
+        error
+    }
+
+    fn incoming_height_above(&self, pose: ToolPose) -> Option<f64> {
+        let stock = self.incoming_stock?;
+        let (u, v) = pose.axis.any_orthonormal_pair();
+        let frame = Rigid::from_axes(pose.tip, u, v, 1e-9).ok()?;
+        let cell = Grid2::new(
+            Aabb2 {
+                min: -Point2::ONE,
+                max: Point2::ONE,
+            },
+            [1, 1],
+        )
+        .ok()?;
+        // Only the stock column through the failing tip. This is an aid to
+        // choosing a roughing approach, and is never used to certify links.
+        stock.heightfield(&frame, cell).ok()?.heights_mm[0]
     }
 
     pub(super) fn contact(&self, at: Point3, error: chipwise_contact::ContactError) -> PlanError {
@@ -360,12 +382,15 @@ impl Checks<'_, '_, '_> {
         Ok(matches!(result.status, SweepStatus::Clear))
     }
 
-    pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
+    pub(super) fn station_outside_bound(&self, pose: ToolPose, margin: f64) -> bool {
         let bounds = Aabb3::from_points([pose.tip]);
         let z_min = self.bands.iter().map(|band| band.z_low).fold(0.0, f64::min);
-        if z_min >= self.stock_top(pose) + margin
+        z_min >= self.stock_top(pose) + margin
             || self.bands_disjoint(bounds, pose.axis, margin, false)
-        {
+    }
+
+    pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
+        if self.station_outside_bound(pose, margin) {
             return Ok(true);
         }
         if self.virtual_stock
@@ -378,24 +403,6 @@ impl Checks<'_, '_, '_> {
         let path = LinearMove::new(pose, pose, self.env.assembly)
             .map_err(|e| self.contact(pose.tip, e))?;
         self.stock_sweep(&path, false, margin)
-    }
-
-    pub(super) fn entry_air(&self, pose: ToolPose) -> Result<bool, PlanError> {
-        self.entry_certificates
-            .and_then(|cache| cache.stations.get(&station_key(pose)))
-            .cloned()
-            .unwrap_or_else(|| self.station_air(pose, self.options.stock_margin))
-    }
-
-    pub(super) fn approach_stock_clear(&self, motion: Motion) -> Result<bool, PlanError> {
-        self.entry_certificates
-            .and_then(|cache| {
-                cache
-                    .approaches
-                    .get(&(station_key(motion.start()), station_key(motion.end())))
-            })
-            .cloned()
-            .unwrap_or_else(|| self.stock_clear(motion, false, 0.0))
     }
 
     pub(super) fn checked(

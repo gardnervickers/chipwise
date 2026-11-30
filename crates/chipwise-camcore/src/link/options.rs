@@ -26,6 +26,38 @@ pub enum OrderingMode {
     OutsideIn,
 }
 
+/// Stock snapshot used to certify cutting moves and their connections.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockLinking {
+    /// Replay batches and certify against the remaining stock.
+    #[default]
+    Rolling,
+    /// Certify against the incoming stock throughout this operation.
+    Incoming,
+}
+
+/// Records a refused entry in a prefix of an incoming-stock plan.
+#[derive(Clone, Debug, Default)]
+pub struct EntryProbe(Arc<AtomicBool>);
+
+impl EntryProbe {
+    /// Whether the full operation would encounter a refused entry.
+    pub fn refused(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn refuse(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for EntryProbe {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Shape of a fed stay-down connector.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -135,35 +167,17 @@ pub enum EntryStyle {
     Plunge,
 }
 
-/// Result of checking rolling stock on a prefix of a fixed-axis pattern.
-#[derive(Clone, Debug, Default)]
-pub struct StockBatchProbe(Arc<AtomicBool>);
-
-impl StockBatchProbe {
-    /// Maximum useful number of resolved pieces for the probe, including one
-    /// piece beyond the last replayed batch.
-    pub const PIECES: usize = super::PROBE_BATCHES * super::BATCH_PIECES + 1;
-
-    /// The production linker would fail to open a required rolling snapshot.
-    pub fn stock_refused(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn refuse(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-impl PartialEq for StockBatchProbe {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
 /// Shared linking parameters. Missing fields take the defaults documented here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinkOptions {
+    /// Stock policy for this operation. Default is rolling replay.
+    pub stock_linking: StockLinking,
+    /// Check entries in an initial prefix without returning motion. Use with
+    /// incoming stock and a fixed-axis pattern sorted by descending depth
+    /// and increasing pass ID throughout the full operation.
+    #[serde(skip)]
+    pub entry_probe: Option<EntryProbe>,
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
     /// Permit reversal of eligible passes. Default is false.
@@ -198,17 +212,14 @@ pub struct LinkOptions {
     pub stock_margin: f64,
     /// Permit rapids within the original stock bound when the stock is proved clear. Default is false.
     pub allow_rapids_inside_stock_bound: bool,
-    /// Probe an initial prefix without publishing motion. The caller must
-    /// supply an initial segment of a depth-descending pattern with monotone
-    /// pass IDs and the same fixed axis throughout the full operation.
-    #[serde(skip)]
-    pub stock_batch_probe: Option<StockBatchProbe>,
 }
 
 impl Default for LinkOptions {
     fn default() -> Self {
         let ramp_angle = 3.0_f64.to_radians();
         Self {
+            stock_linking: StockLinking::Rolling,
+            entry_probe: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
             lead_in: vec![LeadStyle::None],
@@ -234,7 +245,6 @@ impl Default for LinkOptions {
             reposition_axis_change: 10.0_f64.to_radians(),
             stock_margin: 0.4,
             allow_rapids_inside_stock_bound: false,
-            stock_batch_probe: None,
         }
     }
 }

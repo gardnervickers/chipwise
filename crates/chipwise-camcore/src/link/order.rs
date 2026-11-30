@@ -31,52 +31,51 @@ struct Piece {
     reversible: bool,
 }
 
-// A suffix with later IDs and no greater depth cannot displace this prefix.
-// For region ordering the prefix must already be connected to the region
-// with the least ID, even before adding any of the suffix's overlaps.
-pub(super) fn stable_prefix(
+// Appending pieces at lower depths and later IDs cannot displace an initial
+// input-order run in the first region. Any suffix that merges with that
+// region sorts after this run, and contributes no higher-depth predecessor.
+pub(super) fn stable_prefix_len(
     passes: &[ResolvedPass],
-    prefix: &[PieceOrder],
+    schedule: &[PieceOrder],
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     mode: OrderingMode,
-) -> bool {
+) -> Result<usize, PlanError> {
     let axis = passes[0].samples[0].axis;
-    if !prefix
-        .iter()
-        .enumerate()
-        .all(|(index, item)| item.index == index && !item.reversed)
-        || !passes.windows(2).all(|pair| {
-            pair[0].info.depth >= pair[1].info.depth && pair[0].info.id <= pair[1].info.id
-        })
+    if !passes
+        .windows(2)
+        .all(|pair| pair[0].info.depth >= pair[1].info.depth && pair[0].info.id <= pair[1].info.id)
         || !passes
             .iter()
             .flat_map(|pass| &pass.samples)
             .all(|s| s.axis == axis)
     {
-        return false;
+        return Ok(0);
     }
+    let given = schedule
+        .iter()
+        .enumerate()
+        .take_while(|(index, item)| item.index == *index && !item.reversed)
+        .count();
     match mode {
-        OrderingMode::AsGiven => true,
+        OrderingMode::AsGiven => Ok(given),
         OrderingMode::ByRegion => {
             let radius = env.assembly.cutter().profile().max_radius();
             let period = job.chart.period().unwrap_or(Vec2::ZERO);
-            let footprints = passes[..prefix.len()]
+            let footprints = passes
                 .iter()
                 .map(|pass| footprint(pass, job.chart, radius, period))
                 .collect::<Vec<_>>();
-            let mut regions = Regions::new(prefix.len());
-            for a in 0..prefix.len() {
-                for b in 0..a {
-                    if overlaps(footprints[a], footprints[b], period) {
-                        regions.join(a, b);
-                    }
-                }
-            }
+            let mut regions = Regions::new(passes.len());
+            visit_overlaps(&footprints, period, |a, b| {
+                env.cancellation.check(&job.op, Stage::Linking)?;
+                regions.join(a, b);
+                Ok(())
+            })?;
             let root = regions.root(0);
-            (1..prefix.len()).all(|i| regions.root(i) == root)
+            Ok((0..given).take_while(|&i| regions.root(i) == root).count())
         }
-        _ => false,
+        _ => Ok(0),
     }
 }
 

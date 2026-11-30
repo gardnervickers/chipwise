@@ -10,8 +10,8 @@ mod stock;
 
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use options::{
-    ClearanceChoice, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions, OrderingMode,
-    StockBatchProbe,
+    ClearanceChoice, EntryProbe, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions,
+    OrderingMode, StockLinking,
 };
 
 use std::sync::{
@@ -24,8 +24,7 @@ use chipwise_geom::{Aabb3, Point3, tolerance::ToleranceUse};
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, StockBlank, StockError, StockView, ToolTable,
 };
-use chipwise_toolpath::{Clearance, Move, MoveKind, MoveTag, Span, Toolpath};
-use rayon::prelude::*;
+use chipwise_toolpath::{Clearance, Move, MoveTag, Span, Toolpath};
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{
@@ -34,14 +33,13 @@ use crate::pipeline::{
 };
 
 use self::{
-    check::{Checks, EntryCertificates, LineCertificates, Motion, SupportCache, at, station_key},
-    clearance::{assembly_radius, clearance_surface, exit, raise},
+    check::{Checks, LineCertificates, Motion, SupportCache},
+    clearance::{assembly_radius, clearance_surface},
     order::{order, reverse_piece},
     stock::{StockScenes, corners},
 };
 
 const BATCH_PIECES: usize = 16;
-const PROBE_BATCHES: usize = 2;
 
 #[cfg(test)]
 #[path = "../../tests/link/mutations.rs"]
@@ -175,34 +173,29 @@ impl<'a> StandardLinker<'a> {
             .first()
             .and_then(|pass| pass.samples.first())
             .map(|s| s.tip);
-        let probe = self.options.stock_batch_probe.as_ref();
+        let probe = self.options.entry_probe.as_ref();
         let inconclusive = || {
             PlanError::new(
                 &job.op,
                 Stage::Linking,
                 witness,
                 PlanErrorKind::InvalidInput,
-                "The rolling stock probe was inconclusive.",
+                "The finishing entry probe was inconclusive.",
             )
         };
-        let probe_batches = if probe.is_some() {
-            let Some(batches) = (1..=((schedule.len() - 1) / BATCH_PIECES).min(PROBE_BATCHES))
-                .rev()
-                .find(|batches| {
-                    order::stable_prefix(
-                        passes,
-                        &schedule[..batches * BATCH_PIECES],
-                        job,
-                        env,
-                        self.options.ordering,
-                    )
-                })
-            else {
+        let rolling = self.options.stock_linking == StockLinking::Rolling;
+        let schedule = if probe.is_some() {
+            if rolling {
                 return Err(inconclusive());
-            };
-            batches
+            }
+            let prefix =
+                order::stable_prefix_len(passes, &schedule, job, env, self.options.ordering)?;
+            if prefix == 0 {
+                return Err(inconclusive());
+            }
+            &schedule[..prefix]
         } else {
-            usize::MAX
+            &schedule
         };
         let error = |error: StockError| {
             PlanError::new(
@@ -269,7 +262,12 @@ impl<'a> StandardLinker<'a> {
         let mut state = links::State::default();
         let mut snapshot: Option<Arc<dyn StockView>> = None;
         let mut stock_commits = 0;
-        let mut simulate = self.stock.is_some();
+        // Under fixed workholding and removal-only machining, remaining
+        // material is a subset of the incoming snapshot. Certifying the
+        // same motions against incoming stock therefore cannot hide a stock
+        // collision. Part and fixture checks and cutting-role rules still
+        // apply. Inter-operation and workbench replay are independent.
+        let mut simulate = self.stock.is_some() && rolling;
         #[cfg(test)]
         if self.test_fault == TestFault::SkipStockCommits {
             simulate = false;
@@ -279,22 +277,19 @@ impl<'a> StandardLinker<'a> {
             tools.insert(job.tool.clone(), env.assembly.clone());
         }
 
-        for (batch, chunk) in schedule.chunks(BATCH_PIECES).enumerate() {
+        let batch_size = if rolling {
+            BATCH_PIECES
+        } else {
+            schedule.len()
+        };
+        for chunk in schedule.chunks(batch_size) {
             let from = state.spans.len();
             {
                 let updated = snapshot
                     .as_deref()
                     .map(StockView::distance_source)
                     .transpose()
-                    .map_err(|err| {
-                        if let Some(probe) = probe {
-                            probe.refuse();
-                        }
-                        error(err)
-                    })?;
-                if batch == probe_batches {
-                    return Err(inconclusive());
-                }
+                    .map_err(error)?;
                 let source = updated
                     .as_ref()
                     .or(initial.as_ref())
@@ -311,21 +306,15 @@ impl<'a> StandardLinker<'a> {
                     stock_support: &stock_support,
                     support_cache: &support_cache,
                     line_certificates: &line_certificates,
-                    entry_certificates: None,
                     virtual_stock: self.stock.is_none(),
                     #[cfg(test)]
                     test_fault: self.test_fault,
                     fixed: &fixed,
                     stock_bounds,
                     stock: stock.as_ref(),
+                    incoming_stock: self.stock.filter(|_| !rolling),
                     count: &count,
                     radius,
-                };
-                let certificates =
-                    probe.map(|_| probe_outside_entries(&checks, surface, passes, chunk));
-                let checks = Checks {
-                    entry_certificates: certificates.as_ref(),
-                    ..checks
                 };
                 for item in chunk {
                     let pass = &passes[item.index];
@@ -336,7 +325,19 @@ impl<'a> StandardLinker<'a> {
                     } else {
                         pass
                     };
-                    state.piece(&checks, surface, pass, *item)?;
+                    state
+                        .piece(&checks, surface, pass, *item)
+                        .map_err(|error| {
+                            if let Some(probe) = probe
+                                && error.kind == PlanErrorKind::NoAdmissibleEntry
+                            {
+                                probe.refuse();
+                            }
+                            error
+                        })?;
+                }
+                if probe.is_some() {
+                    return Err(inconclusive());
                 }
                 if chunk.last() == schedule.last() {
                     state.finish(&checks, surface)?;
@@ -385,9 +386,6 @@ impl<'a> StandardLinker<'a> {
             }
         }
 
-        if probe.is_some() {
-            return Err(inconclusive());
-        }
         let path = Toolpath {
             op: job.op.clone(),
             tool: job.tool.clone(),
@@ -414,70 +412,6 @@ impl<'a> StandardLinker<'a> {
             },
         ))
     }
-}
-
-// These stock queries depend on the immutable batch stock alone. Keep
-// connector selection in its original order, consuming even query errors
-// only when the same candidate is reached.
-fn probe_outside_entries(
-    checks: &Checks<'_, '_, '_>,
-    surface: Clearance,
-    passes: &[ResolvedPass],
-    chunk: &[order::PieceOrder],
-) -> EntryCertificates {
-    let Some(index) = checks
-        .options
-        .entry
-        .iter()
-        .position(|style| matches!(style, EntryStyle::FromOutsideStock { .. }))
-    else {
-        return EntryCertificates::default();
-    };
-    let results: Vec<_> = chunk
-        .par_iter()
-        .map(|item| {
-            let pass = &passes[item.index];
-            if pass.split_before.is_some() {
-                return Vec::new();
-            }
-            entry::candidates(checks, pass, index)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|entry| {
-                    let start = entry.start;
-                    let air = checks.station_air(start, checks.options.stock_margin);
-                    let approach = matches!(&air, Ok(true))
-                        .then(|| {
-                            let top = if item.index == 0 {
-                                exit(raise(surface, checks.options.retract_distance), start)?
-                            } else if checks.options.lead_out == [LeadStyle::None] {
-                                let previous = at(passes[item.index - 1].samples.last()?);
-                                links::minimum_lift_poses(checks, previous, start).1
-                            } else {
-                                return None;
-                            };
-                            let motion =
-                                Motion::line(top.tip, start.tip, start.axis, MoveKind::Plunge)?;
-                            Some((
-                                (station_key(top), station_key(start)),
-                                checks.approach_stock_clear(motion),
-                            ))
-                        })
-                        .flatten();
-                    (station_key(start), air, approach)
-                })
-                .collect()
-        })
-        .flatten_iter()
-        .collect();
-    let mut certificates = EntryCertificates::default();
-    for (station, air, approach) in results {
-        certificates.stations.insert(station, air);
-        if let Some((route, clear)) = approach {
-            certificates.approaches.insert(route, clear);
-        }
-    }
-    certificates
 }
 
 impl Linker for StandardLinker<'_> {

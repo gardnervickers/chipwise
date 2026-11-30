@@ -96,10 +96,7 @@ impl State {
             }
         }
         let Some((lead, connection)) = selected else {
-            return Err(checks.error(
-                pass.samples[0].tip, PlanErrorKind::NoAdmissibleEntry,
-                "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
-            ));
+            return Err(checks.no_entry(at(&pass.samples[0])));
         };
 
         if !checks.explicit_links_clear(pass)? {
@@ -205,7 +202,7 @@ impl State {
                     continue;
                 }
                 for access in entry::candidates(checks, pass, index)? {
-                    if checks.entry_air(access.start)?
+                    if checks.station_air(access.start, checks.options.stock_margin)?
                         && checks.path(&access.moves, true, 0.0)?
                         && let Some(connection) = self.access(checks, surface, &access, tag)?
                     {
@@ -440,7 +437,21 @@ impl State {
     ) -> Result<Option<Connection>, PlanError> {
         let from = previous.pose();
         let to = access.start;
-        let (a, b) = minimum_lift_poses(checks, from, to);
+        let margin = checks.options.stock_margin + 4.0 * CURVE_EPS;
+        let height = checks.options.min_lift_height;
+        let axis = from.axis.get();
+        // A common local height covers both endpoints and the linear
+        // transfer. The scene sweep handles part or fixtures above it.
+        let rise = checks
+            .stock_top(from)
+            .max(checks.stock_top(to) + (to.tip - from.tip).dot(axis));
+        let a = raised(
+            from,
+            (rise + margin)
+                .max(height)
+                .max((to.tip - from.tip).dot(axis) + height),
+        );
+        let b = raised(to, (a.tip - to.tip).dot(axis).max(height));
         let shift = Motion::line(a.tip, b.tip, from.axis, MoveKind::Link);
         if let Some(motion) = shift
             && !checks.exterior_transfer(&[motion])?
@@ -503,23 +514,6 @@ impl State {
         Err(checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
             "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding."))
     }
-}
-
-pub(super) fn minimum_lift_poses(
-    checks: &Checks<'_, '_, '_>,
-    from: ToolPose,
-    to: ToolPose,
-) -> (ToolPose, ToolPose) {
-    let margin = checks.options.stock_margin + 4.0 * CURVE_EPS;
-    let height = checks.options.min_lift_height;
-    let axis = from.axis.get();
-    // A common local height covers both endpoints and the linear transfer.
-    // The scene sweep handles part or fixtures above it.
-    let delta = (to.tip - from.tip).dot(axis);
-    let rise = checks.stock_top(from).max(checks.stock_top(to) + delta);
-    let a = raised(from, (rise + margin).max(height).max(delta + height));
-    let b = raised(to, (a.tip - to.tip).dot(axis).max(height));
-    (a, b)
 }
 
 fn link_samples(checks: &Checks<'_, '_, '_>, from: ToolPose, to: ToolPose, tag: &MoveTag) -> Span {
