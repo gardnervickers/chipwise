@@ -463,21 +463,35 @@ impl<'a> Raster<'a> {
         let first = ((min - self.origin) / self.spacing).ceil().as_ivec2();
         let last = ((max - self.origin) / self.spacing).floor().as_ivec2();
         let mut removed = 0;
-        for y in first.y..=last.y {
-            for x in first.x.max(0)..=last.x.min(self.size[0] - 1) {
-                let Some(index) = self.index(x, y) else {
+        let x0 = first.x.max(0);
+        let x1 = last.x.min(self.size[0] - 1);
+        let roundoff = 16.0 * f64::EPSILON * (self.radius + band);
+        if x0 <= x1 {
+            for y in first.y..=last.y {
+                let Some(row) = self.index(x0, y) else {
                     continue;
                 };
-                if self.signed[index] <= -band {
-                    continue;
-                }
-                let distance = capsule
-                    .distance_squared(self.node(x, y) * self.scale)
-                    .sqrt();
-                let value = (distance - self.radius).max(-band);
-                if value < self.signed[index] {
-                    removed += usize::from(value <= 0.0 && self.signed[index] > 0.0);
-                    self.signed[index] = value;
+                let chart_height = (self.origin.y + f64::from(y) * self.spacing.y) * self.scale.y;
+                for x in x0..=x1 {
+                    let previous = &mut self.signed[row + (x - x0) as usize];
+                    if *previous <= -band {
+                        continue;
+                    }
+                    let chart_width =
+                        (self.origin.x + f64::from(x) * self.spacing.x) * self.scale.x;
+                    let distance_squared =
+                        capsule.distance_squared(Point2::new(chart_width, chart_height));
+                    // Skip the square root when the old distance wins,
+                    // with room for rounding around the comparison.
+                    let threshold = self.radius + *previous + roundoff;
+                    if distance_squared > threshold * threshold {
+                        continue;
+                    }
+                    let value = (distance_squared.sqrt() - self.radius).max(-band);
+                    if value < *previous {
+                        removed += usize::from(value <= 0.0 && *previous > 0.0);
+                        *previous = value;
+                    }
                 }
             }
         }
@@ -783,6 +797,7 @@ impl<'a> Raster<'a> {
             }
         }
         let factors = [1.0, 0.65, 0.45, 0.30, 0.20, 0.13, 0.08];
+        let mut candidates = Vec::new();
         for factor in factors {
             let length = length * factor;
             if length <= self.min_length {
@@ -794,7 +809,8 @@ impl<'a> Raster<'a> {
                     8,
                 )
             });
-            let mut candidates = Vec::with_capacity(count + 16);
+            candidates.clear();
+            candidates.reserve(count + 16);
             let mut last: Option<Candidate> = None;
             for i in 0..=count {
                 let turn = extent * (2.0 * i as f64 / count as f64 - 1.0);
@@ -825,7 +841,7 @@ impl<'a> Raster<'a> {
             }
             candidates.retain(|c| c.load > minimum / 2.0 && c.load < maximum + 0.14);
             candidates.sort_by(|a, b| a.score.total_cmp(&b.score));
-            for candidate in candidates {
+            for &candidate in &candidates {
                 if admissible(candidate) {
                     return Some(candidate.end);
                 }

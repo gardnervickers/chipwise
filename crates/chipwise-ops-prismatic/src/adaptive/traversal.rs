@@ -445,27 +445,38 @@ impl ComponentPass {
 
     fn follow_track(&mut self, stock: &Raster<'_>, target: usize) {
         let route = self.trail.route(target);
-        let from = self.trail.point();
-        let to = self.trail.nodes[target].at;
-        if route.len() >= 8
-            && let Some((frame, swept)) = &self.shortcut
-            && stock.legal(from, to)
-        {
-            let project = |at: Point2| {
-                frame
-                    .apply_point(PointIn::new(at.extend(self.depth)))
-                    .into_inner()
-                    .truncate()
-            };
-            if swept.contains(project(from), project(to)) {
-                self.append(to, self.depth, MoveKind::Link);
-                self.trail.current = target;
-                self.used_shortcuts = true;
-                return;
+        let mut station = self.trail.point();
+        let mut start = 0;
+        while start < route.len() {
+            let mut end = start;
+            if route.len() - start >= 8
+                && start.is_multiple_of(8)
+                && let Some((frame, swept)) = &self.shortcut
+            {
+                let project = |at: Point2| {
+                    frame
+                        .apply_point(PointIn::new(at.extend(self.depth)))
+                        .into_inner()
+                        .truncate()
+                };
+                let from = project(station);
+                // Try the destination first. On a long curved retrace, a
+                // bounded lookahead can still cross short, cleared bends.
+                // Keep exact historical chords where the proof fails.
+                let candidates = [route.len() - 1, start + 31, start + 11];
+                if let Some(index) = candidates.into_iter().find(|&index| {
+                    index < route.len() && index >= start + 7 && {
+                        let to = self.trail.nodes[route[index]].at;
+                        swept.contains(from, project(to)) && stock.legal(station, to)
+                    }
+                }) {
+                    end = index;
+                    self.used_shortcuts = true;
+                }
             }
-        }
-        for node in route {
-            self.append(self.trail.nodes[node].at, self.depth, MoveKind::Link);
+            station = self.trail.nodes[route[end]].at;
+            self.append(station, self.depth, MoveKind::Link);
+            start = end + 1;
         }
         self.trail.current = target;
     }
