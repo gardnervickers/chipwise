@@ -42,6 +42,159 @@ pub(super) fn canonical_point_count(path: &Toolpath) -> usize {
     moves(path).count() + 1
 }
 
+/// Try a fitting-share polyline against the exact level domains. The
+/// caller independently posts and replays the resulting complete schedule.
+pub(super) fn fit_sample_cuts(
+    raw: &Toolpath,
+    part: &Part,
+    job: &Job,
+    operation: &Operation,
+    bounds: Bounds,
+    budget: chipwise_geom::tolerance::ToleranceBudget,
+) -> (Toolpath, usize) {
+    use chipwise_camcore::{chart::PlaneChart, pattern::PatternCtx, pipeline::CancellationToken};
+    use chipwise_geom::{Aabb3, Curve3, Polyline3, Rigid, tolerance::ToleranceStage};
+    use chipwise_ops_prismatic::{
+        adaptive::{PlanarLevels, RoughingParams},
+        facing::CutDirection,
+    };
+    use chipwise_stockview::{AnalyticStock, StockBlank};
+
+    let library =
+        crate::engine::environment::import_library(&crate::effective_tool_library(job).unwrap())
+            .unwrap();
+    let definition =
+        crate::engine::environment::tool_definition(&library, operation, &raw.tool.0).unwrap();
+    let assembly = crate::engine::environment::assembly(&library, &definition).unwrap();
+    let mesh = crate::engine::environment::part_mesh(part).unwrap();
+    let stock = AnalyticStock::new(
+        StockBlank::Box(Aabb3 {
+            min: Point3::from_array(bounds.min),
+            max: Point3::from_array(bounds.max),
+        }),
+        budget.total(),
+    )
+    .unwrap();
+    let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.0).unwrap());
+    let ctx = PatternCtx {
+        op: &raw.op,
+        chart: &chart,
+        region: None,
+        cutter: assembly.cutter(),
+        tolerance: &budget,
+        stock: Some(&stock),
+        depth: 0.0,
+        cancellation: &CancellationToken::default(),
+    };
+    let params = RoughingParams {
+        floor: parameter(operation, "floor_z_mm").unwrap() + bounds.max[2],
+        stepdown: parameter(operation, "stepdown_mm").unwrap(),
+        stepover: parameter(operation, "stepover_mm").unwrap(),
+        radial_allowance: parameter(operation, "radial_allowance_mm")
+            .unwrap_or(job.prefs.finish_allowance.values().0),
+        bottom_allowance: parameter(operation, "bottom_allowance_mm")
+            .unwrap_or(job.prefs.finish_allowance.values().1),
+        max_engagement: 1.0,
+        cut_direction: CutDirection::Climb,
+    };
+    let levels = PlanarLevels { part: &mesh };
+    let mut domains = BTreeMap::new();
+    let mut fitted = raw.clone();
+    let mut rejected = 0;
+    let tolerance = budget.share(ToleranceStage::Fitting);
+    for span in &mut fitted.spans {
+        let Span::ConstantAxis { axis, moves } = span else {
+            continue;
+        };
+        assert_eq!(*axis, Unit3::Z);
+        let input = std::mem::take(moves);
+        let mut index = 0;
+        while index < input.len() {
+            let first = &input[index];
+            let depth = first.curve.start().z;
+            let same_run = |motion: &Move| {
+                motion.kind == MoveKind::Cut
+                    && motion.feed == first.feed
+                    && motion.tag == first.tag
+                    && matches!(motion.curve, Curve3::Line { from, to } if from.z == depth && to.z == depth)
+            };
+            let count = input[index..]
+                .iter()
+                .take_while(|motion| same_run(motion))
+                .count();
+            if count < 2 {
+                moves.push(first.clone());
+                index += 1;
+                continue;
+            }
+            let run = &input[index..index + count];
+            let source = Polyline3::new(
+                std::iter::once(first.curve.start())
+                    .chain(run.iter().map(|motion| motion.curve.end()))
+                    .collect(),
+            )
+            .unwrap();
+            let candidate = source.simplify(tolerance).unwrap();
+            let level = cut_levels_for_depth(depth, &mut domains, &levels, &ctx, &params);
+            if candidate.points().len() < source.points().len()
+                && candidate.points().windows(2).all(|p| {
+                    centre_segment(&level.centre_domain, p[0].truncate(), p[1].truncate(), 0)
+                })
+            {
+                moves.extend(candidate.points().windows(2).map(|p| Move {
+                    curve: Curve3::Line {
+                        from: p[0],
+                        to: p[1],
+                    },
+                    ..first.clone()
+                }));
+            } else {
+                rejected += usize::from(candidate.points().len() < source.points().len());
+                moves.extend_from_slice(run);
+            }
+            index += count;
+        }
+    }
+    fitted
+        .tolerance
+        .record(ToleranceStage::Fitting, tolerance)
+        .unwrap();
+    (fitted, rejected)
+}
+
+fn cut_levels_for_depth<'a>(
+    depth: f64,
+    domains: &'a mut BTreeMap<u64, chipwise_ops_prismatic::adaptive::AdaptiveSection>,
+    levels: &chipwise_ops_prismatic::adaptive::PlanarLevels<'_>,
+    ctx: &chipwise_camcore::pattern::PatternCtx<'_>,
+    params: &chipwise_ops_prismatic::adaptive::RoughingParams,
+) -> &'a chipwise_ops_prismatic::adaptive::AdaptiveSection {
+    use chipwise_ops_prismatic::adaptive::{LevelFamily, RoughingLevel};
+    domains.entry(depth.to_bits()).or_insert_with(|| {
+        levels
+            .section(
+                ctx,
+                RoughingLevel {
+                    depth,
+                    top: depth + params.stepdown,
+                },
+                params,
+            )
+            .unwrap()
+    })
+}
+
+fn centre_segment(region: &chipwise_geom::Region2, from: Point2, to: Point2, depth: usize) -> bool {
+    let midpoint = from.midpoint(to);
+    let margin = region.signed_clearance(midpoint);
+    // Signed distance is 1-Lipschitz in the exact chart domain.
+    margin >= from.distance(to) / 2.0
+        || (margin > 0.0
+            && depth < 16
+            && centre_segment(region, from, midpoint, depth + 1)
+            && centre_segment(region, midpoint, to, depth + 1))
+}
+
 pub(super) fn cut_levels(path: &Toolpath) -> Vec<f64> {
     let mut levels: Vec<f64> = Vec::new();
     for motion in moves(path).filter(|motion| motion.kind == MoveKind::Cut) {
@@ -552,9 +705,9 @@ pub(super) fn mold_wall(
 #[derive(Serialize)]
 pub(super) struct CavityCoverage {
     pub gate: Gate,
-    pub leftover_volume_mm3: f64,
-    spherical_recess_max_mm: f64,
-    drafted_pocket_max_mm: f64,
+    pub reachable_volume_mm3: f64,
+    pub rest_machining_volume_mm3: f64,
+    pub rest_machining_max_mm: f64,
 }
 
 pub(super) fn mold_cavity_coverage(
@@ -563,10 +716,12 @@ pub(super) fn mold_cavity_coverage(
     job: &Job,
     sim: &Simulation,
     spacing: f64,
+    radius: f64,
 ) -> CavityCoverage {
-    let allowance = parameter(operation, "bottom_allowance_mm")
-        .unwrap_or(job.prefs.finish_allowance.values().1);
-    let limit = allowance + case.tolerance_mm + 2.0 * spacing;
+    let (default_radial, default_bottom) = job.prefs.finish_allowance.values();
+    let bottom = parameter(operation, "bottom_allowance_mm").unwrap_or(default_bottom);
+    let radial = parameter(operation, "radial_allowance_mm").unwrap_or(default_radial);
+    let limit = bottom + case.tolerance_mm + 2.0 * spacing;
     let bounds = case.part.bounds();
     let centre = bounds.center().truncate();
     let spherical_recess = centre + Point2::new(25.0, 10.0);
@@ -577,40 +732,88 @@ pub(super) fn mold_cavity_coverage(
             .cmple(Point2::new(7.0, 2.0))
             .all()
     };
-    // Inspect the central, upward-facing interior of each sample cavity.
-    // The mask excludes the unmachined stock skin above the mold's top face
-    // and keeps cavity residue even when it connects to a larger stock region.
-    let regions = sim.leftover_where(|point, hit| {
+    // Inspect the central upward-facing faces below the top skin. Evaluate
+    // reachability at each native voxel, independently of the scheduled
+    // levels and the planner's raster. Both openings widen monotonically
+    // toward the top, so a legal flat-tip disk at this Z can reach it axially.
+    let scope = |point: [f64; 3], upward: f64| {
         let xy = Point2::new(point[0], point[1]);
-        let inside_recess = xy.distance(spherical_recess) <= 7.0;
         point[2] < bounds.max.z - spacing
-            && hit.normal[2] > 0.5
-            && (inside_recess || inside_draft(xy))
-    });
-    // The masks are disjoint, so each grouped region lies inside one cavity.
-    let mut drafted_pocket_max_mm = 0.0_f64;
-    let mut spherical_recess_max_mm = 0.0_f64;
-    for region in &regions {
-        let maximum = if inside_draft(Point3::from_array(region.location).truncate()) {
-            &mut drafted_pocket_max_mm
+            && upward > 0.5
+            && (xy.distance(spherical_recess) <= 7.0 || inside_draft(xy))
+    };
+    let reachable = |point: [f64; 3]| {
+        let xy = Point2::new(point[0], point[1]);
+        if inside_draft(xy) {
+            draft_reaches(
+                xy - drafted_pocket,
+                point[2] - (bounds.max.z - 12.0),
+                radius,
+                radial,
+            )
         } else {
-            &mut spherical_recess_max_mm
-        };
-        *maximum = maximum.max(region.max_mm);
-    }
-    let worst = regions.iter().max_by(|a, b| a.max_mm.total_cmp(&b.max_mm));
+            let height = bounds.max.z + 6.0 - point[2];
+            let opening = (14.0_f64.powi(2) - height.powi(2)).max(0.0).sqrt();
+            opening >= radius + radial && xy.distance(spherical_recess) <= opening - radial
+        }
+    };
+    let accessible =
+        sim.leftover_where(|point, hit| scope(point, hit.normal[2]) && reachable(point));
+    let inaccessible =
+        sim.leftover_where(|point, hit| scope(point, hit.normal[2]) && !reachable(point));
+    let worst = accessible
+        .iter()
+        .max_by(|a, b| a.max_mm.total_cmp(&b.max_mm));
     CavityCoverage {
         gate: Gate::at_most(
-            "mold-cavity-coverage",
-            "leftover_max_mm",
+            "mold-reachable-cavity-coverage",
+            "reachable_leftover_max_mm",
             Some(worst.map_or(0.0, |region| region.max_mm)),
             limit,
             worst.map(|region| Location::at(Point3::from_array(region.location))),
         ),
-        leftover_volume_mm3: regions.iter().map(|region| region.volume_mm3).sum(),
-        spherical_recess_max_mm,
-        drafted_pocket_max_mm,
+        reachable_volume_mm3: accessible.iter().map(|region| region.volume_mm3).sum(),
+        rest_machining_volume_mm3: inaccessible.iter().map(|region| region.volume_mm3).sum(),
+        rest_machining_max_mm: inaccessible
+            .iter()
+            .map(|region| region.max_mm)
+            .fold(0.0, f64::max),
     }
+}
+
+fn draft_reaches(xy: Point2, above_floor: f64, radius: f64, radial: f64) -> bool {
+    // Analytic mold fixture from make_samples.py. The rounded rectangle
+    // offsets inward at 8 degrees. At the bottom, the R2 fillet is tangent
+    // to both the floor and the sloping side.
+    let angle = 8_f64.to_radians();
+    let fillet = 2.0;
+    let run = angle.tan();
+    let inset = if above_floor < 0.0 {
+        return false;
+    } else if above_floor < fillet * (1.0 - angle.sin()) {
+        let centre_inset = (12.0 - fillet) * run + fillet / angle.cos();
+        centre_inset - (fillet.powi(2) - (above_floor - fillet).powi(2)).sqrt()
+    } else {
+        (12.0 - above_floor) * run
+    };
+    let distance = radius + radial;
+    let rounding = 4.0 - inset;
+    let core = Point2::new(11.0, 4.0);
+    if distance >= rounding {
+        let half_extent = core + Point2::splat(rounding - distance);
+        half_extent.min_element() >= 0.0
+            && (xy.abs() - half_extent).max(Point2::ZERO).length() <= radius
+    } else {
+        (xy.abs() - core).max(Point2::ZERO).length() <= rounding - radial
+    }
+}
+
+#[test]
+fn drafted_fixture_distinguishes_floor_fillet_from_reachable_residue() {
+    assert!(!draft_reaches(Point2::ZERO, 0.8, 6.0, 0.3));
+    assert!(draft_reaches(Point2::ZERO, 1.0, 6.0, 0.3));
+    assert!(draft_reaches(Point2::new(7.0, 2.0), 1.0, 6.0, 0.3));
+    assert!(!draft_reaches(Point2::new(15.0, 7.0), 1.0, 6.0, 0.3));
 }
 
 pub(super) fn write_level_plots(output: &Path, path: &Toolpath, levels: &[f64], stock: Bounds) {

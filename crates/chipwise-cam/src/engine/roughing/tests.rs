@@ -127,6 +127,7 @@ fn roughing_sample_bracket() {
         "bracket",
         include_bytes!("../../../../../cam/samples/bracket.step"),
         3.0,
+        false,
     );
 }
 
@@ -137,6 +138,7 @@ fn roughing_sample_manifold() {
         "manifold",
         include_bytes!("../../../../../cam/samples/manifold.step"),
         3.0,
+        false,
     );
 }
 
@@ -147,6 +149,37 @@ fn roughing_sample_mold() {
         "mold",
         include_bytes!("../../../../../cam/samples/mold.step"),
         5.0,
+        false,
+    );
+}
+
+#[test]
+#[ignore = "mold fit trial with complete independent posted replay"]
+fn roughing_mold_polyline_fit_trial() {
+    check_sample(
+        "mold",
+        include_bytes!("../../../../../cam/samples/mold.step"),
+        5.0,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "cold mold plan and adaptive stock commit profile"]
+fn roughing_mold_stock_commit() {
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/mold.step")).unwrap();
+    let (job, id) = sample_job("mold", &part);
+    let planned = Planner::default()
+        .plan_with_final_stock(&part, job)
+        .unwrap();
+    let stock = planned.committed_stock().expect("mold roughing committed");
+    let record = stock.last_commit().unwrap();
+    assert_eq!(record.op.0, id);
+    assert!(record.collisions.is_empty());
+    assert!(record.removed_mm3 > 0.0);
+    eprintln!(
+        "WP-22 mold committed {} moves, {:.6} mm³ removed",
+        record.move_count, record.removed_mm3,
     );
 }
 
@@ -212,12 +245,12 @@ fn roughing_mold_bytes_by_thread_count() {
     assert_eq!(single, parallel);
 }
 
-fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
+fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     let mold = sample == "mold";
     let part = analyse_step(step).unwrap();
     let (job, id) = sample_job(sample, &part);
 
-    let output = output_dir(sample);
+    let output = output_dir(if fit_trial { "mold-fit-trial" } else { sample });
     // Keep the job and refused-operation diagnostics available even when
     // a sample cannot yet produce a path.
     write_job(&output, sample, &job);
@@ -256,7 +289,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
         .unwrap();
         panic!("{sample} {stage}: {message}");
     };
-    let path = NextRegistry::production()
+    let raw = NextRegistry::production()
         .plan_operation(&planned, &id)
         .unwrap_or_else(|error| record_failure("planning", error.to_string()));
     assert!(
@@ -264,13 +297,6 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
         "{sample}: {:?}",
         planned.export.blocking_reasons
     );
-    path.validate(&ValidateOptions {
-        budget: ToleranceBudget::finishing()
-            .scaled_to(planned.job.finish_tolerance_mm)
-            .unwrap(),
-        ..ValidateOptions::default()
-    })
-    .unwrap_or_else(|errors| record_failure("validation", format!("{errors:?}")));
     let operation = planned
         .job
         .operations
@@ -278,6 +304,30 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
         .find(|op| op.id == id)
         .unwrap();
     let stock = planned.job.stock.bounds(part.bbox).unwrap();
+    let budget = ToleranceBudget::finishing()
+        .scaled_to(planned.job.finish_tolerance_mm)
+        .unwrap();
+    let fitted = fit_trial
+        .then(|| oracles::fit_sample_cuts(raw, &part, &planned.job, operation, stock, budget));
+    let path = fitted.as_ref().map_or(raw, |(path, _)| path);
+    let raw_blocks = oracles::canonical_point_count(raw) - 1;
+    if fit_trial {
+        eprintln!(
+            "WP-22 {sample} fit trial: {raw_blocks} raw blocks, {} trial blocks",
+            oracles::canonical_point_count(path) - 1,
+        );
+        assert!(oracles::canonical_point_count(path) - 1 < raw_blocks);
+        fs::write(
+            output.join("fitted-path.json"),
+            serde_json::to_vec(path).unwrap(),
+        )
+        .unwrap();
+    }
+    path.validate(&ValidateOptions {
+        budget,
+        ..ValidateOptions::default()
+    })
+    .unwrap_or_else(|errors| record_failure("validation", format!("{errors:?}")));
     let edges = oracles::cut_levels(path);
     if mold {
         oracles::write_level_plots(&output, path, &edges, stock);
@@ -310,13 +360,15 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
         .into_iter()
         .chain(replay.fidelity_gates)
         .collect::<Vec<_>>();
-    gates.push(Gate::at_most(
-        "planning-time",
-        "plan_seconds",
-        Some(plan_s),
-        limit_s,
-        None,
-    ));
+    if !fit_trial {
+        gates.push(Gate::at_most(
+            "planning-time",
+            "plan_seconds",
+            Some(plan_s),
+            limit_s,
+            None,
+        ));
+    }
     let mut failures = gates
         .iter()
         .filter(|gate| !gate.pass)
@@ -389,6 +441,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
             &planned.job,
             &replay.sweep.simulation,
             REPLAY_SPACING,
+            tool.diameter / 2.0,
         )
     });
     if let Some(cavity) = &cavity {
@@ -474,6 +527,9 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
         "removed_volume_mm3":metrics.removed_volume_mm3,
         "cycle_time_s":metrics.cycle_time_s,
         "sweep_move_count":metrics.sweep_move_count,
+        "canonical_motion_blocks":oracles::canonical_point_count(path) - 1,
+        "raw_canonical_motion_blocks":raw_blocks,
+        "fit_rejected_runs_outside_centre_domain":fitted.as_ref().map(|(_, rejected)| rejected),
         "levels_mm":edges,
         "stepdown_mm":parameter(operation, "stepdown_mm"),
         "cutter_radius_mm":tool.diameter / 2.0,
@@ -491,7 +547,11 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
         serde_json::to_vec_pretty(&summary).unwrap(),
     )
     .unwrap();
-    assert!(failures.is_empty(), "{sample}:\n{}", failures.join("\n"));
+    if fit_trial {
+        eprintln!("WP-22 {sample} fit trial gates: {failures:#?}");
+    } else {
+        assert!(failures.is_empty(), "{sample}:\n{}", failures.join("\n"));
+    }
 }
 
 fn sample_job(sample: &str, part: &Part) -> (Job, String) {
