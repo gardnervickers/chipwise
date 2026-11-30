@@ -1,0 +1,39 @@
+{
+  "samples": [
+    {
+      "sample": "bracket",
+      "status": "planned",
+      "cold_plan_ms": 983.535641,
+      "job_tolerance_mm": 0.1,
+      "skip_notes": 2,
+      "replay": {
+        "chamfer_cut_arcs": 4,
+        "chamfer_posted_cut_arcs": 4,
+        "posted_arcs": 10,
+        "gouge_mm": 0.0,
+        "collisions": 0,
+        "spacing_mm": 0.25,
+        "posted_bytes": 3139,
+        "width_error_mm": 0.09233196820935828,
+        "width_limit_mm": 0.35,
+        "width_probes": 24
+      }
+    },
+    {
+      "sample": "manifold",
+      "status": "skipped",
+      "cold_plan_ms": 0.09782500000000001,
+      "job_tolerance_mm": 0.1,
+      "skip_notes": 35,
+      "replay": null
+    },
+    {
+      "sample": "mold",
+      "status": "skipped",
+      "cold_plan_ms": 0.04226,
+      "job_tolerance_mm": 0.1,
+      "skip_notes": 3,
+      "replay": null
+    }
+  ]
+}

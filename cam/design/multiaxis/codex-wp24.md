@@ -146,3 +146,126 @@ focused tests and `nix develop /home/gvickers/src/github.com/gardnervickers/chip
 appending `## Status` (what passes, cold plan times, measured numbers against
 thresholds, mutations and where they failed, shared-crate changes) and
 `## Upstream gaps` to this brief.
+
+## Status
+
+This branch implements the fixed-axis strategy and registers `edge_chamfer`
+in the production planner. The strategy consumes directed B-rep lines and
+arcs, computes compensation from the cutter's conical meridian, and uses
+geom2d for offsets. The planner checks the full assembly and submits the
+checked pieces to `StandardLinker`. The app filters by incident B-rep face or
+resolved target, reads committed stock, and publishes location-bearing skip
+notes. The modeled-bevel adapter leaves a radial reserve of up to 0.04 mm at
+the sample tolerance to account for STEP tessellation. Chamfer diagnostics
+are cached in memory with their operation. The persistent path cache stores
+no diagnostics, so this adapter bypasses it.
+
+Ten focused strategy tests passed. The cold faced-boss test, with committed
+incoming stock, took 15.805 ms against a 100 ms limit. The upright straight
+boss, round boss, through hole, and radiused pocket each posted four cut arcs
+and registered zero gouge, collisions, and rapids through stock. The round
+boss took 115.250 ms with one Rayon thread. The through-hole and pocket plans
+against committed stock took 273.743 and 410.096 ms. These timings measure
+separate fixtures. The tests do not establish a combined coupon below 100 ms.
+One- and four-thread canonical and posted bytes match on the upright coupons.
+
+| Coupon | Maximum posted width error | Limit |
+| --- | ---: | ---: |
+| Straight and faced bosses | 0.000000 mm | 0.100000 mm |
+| Round boss | 0.029030 mm | 0.100000 mm |
+| Through hole | 0.042573 mm | 0.100000 mm |
+| Radiused pocket | 0.045616 mm | 0.100000 mm |
+| Compound tilt | 0.076642 mm | 0.100000 mm |
+
+The 25° X then 40° Z fixture preserved the inverse-mapped cut coordinates
+within `1e-8` mm and kept analytic canonical arcs. Lowering linearized the
+arcs in the oblique controller plane. Tilted stock replay measured 0.015296 mm
+of raw gouge at 0.04 mm dexel spacing, below the explicit 0.020000 mm raster
+bound. Collisions and rapids through stock were zero.
+
+| Mutation | Gate | Observed failure |
+| --- | --- | --- |
+| Offset at the tip radius | Width | 0.320000 mm against 0.100000 mm near (−1.12, −1.30, −0.16) mm |
+| Reverse offset side | Gouge | 0.445477 mm against 0.180000 mm near (−1.10, −0.80, −0.45) mm |
+| Skip assembly clearance | Adjacent obstruction | 132 collision samples against zero near (−0.20, −2.40, 0.51) mm |
+| Flatten cut arcs | Posted cut arcs | Zero against a minimum of two |
+
+App samples use a fresh planner and an enabled facing operation to commit
+incoming stock before chamfering. They keep the 0.10 mm default job tolerance.
+The bracket cuts the modeled bevel, posts four chamfer cut arcs, and passes
+canonical validation, lowering, independent posted decode, simulation, and
+setup-sheet checks. The final stock's maximum measured width error was
+0.092332 mm across 24 probes at 0.25 mm spacing and a 0.35 mm gate. Gouge,
+collisions, and rapids through stock all measured zero. The bracket skips two
+edge portions where the incoming wall still needs preparation. The manifold
+and mold return successful no-motion results with sharp-edge diagnostics.
+Their recorded times are for skip decisions.
+
+| Sample | Cold operation time | Outcome |
+| --- | ---: | --- |
+| Bracket | 983.536 ms | Cut, replay, and cold plan gate passed. |
+| Manifold | 0.098 ms | 35 sharp-edge skip notes. |
+| Mold | 0.042 ms | Three sharp-edge skip notes. |
+
+The bracket exceeded the 250 ms warning threshold. The app uses clearance
+links between disconnected pieces. The recorded run spent 337.299 ms resolving
+passes and 644.221 ms linking. Committed stock boundary construction accounted
+for 18.778 ms of resolve. An earlier run before the clearance-link change
+took 1054.806 ms, and host load varied between runs. The recorded timing
+has 16.464 ms of margin below the gate. These are fresh operation times,
+excluding STEP import, recognition, preceding stock commits, lowering, and
+posted replay.
+
+The focused app tests also validate spot-drill feeds, incident-face target
+resolution, and saved edge edits. `CHIPWISE_CHAMFER_SAMPLE_OUT` writes the
+Workbench jobs and operation metrics. The compact coupon baselines and
+sample measurements live under `cam/acceptance/metrics/chamfer/`.
+
+The fast check passed crate layers, formatting, 365 Rust tests, and 2072
+Python tests. All six fast CAM acceptance cases passed with zero failing
+baseline changes. Subsequent adapter changes passed the focused app unit
+tests and the cold sample replay.
+The branch started on `6cb0e96`. The local `origin/main` reference advanced to
+`3d31a80` during validation.
+
+The shared-planning commit exposes the existing environment and linker to
+callers that inspect resolved pieces before linking. The default pipeline
+still calls the same finish step. The opt-in cutting lead mode checks each
+outer endpoint in air, protects the retained part and fixtures over the
+entire lead, and restricts stock engagement to cutting surfaces. Existing
+link options serialize identically when the mode is off. No G1 extension
+files changed.
+
+## Upstream gaps
+
+- Sharp-edge app deburring needs a retained boundary with the authorized
+  bevel removed. The existing contact scene takes one complete part boundary
+  and applies part clearance to all cutting bands. The simulator also needs
+  the same independent retained target. The port-source bevel verification
+  relies on height-dependent planar sections. The new contact API has no
+  corresponding retained-section adapter. A geometry operation that builds
+  a closed, capped bevel subtraction with an error bound, or a complete
+  analytic boundary provider, would let the existing contact service use
+  that target. The app currently skips sharp cuts, including the manifold's
+  rims. The library coupons supply their retained bevel meshes directly.
+  The app also inherits the recognizer's restrictions to level edges on
+  axis-parallel walls and bore rims. General convex dihedral classification
+  across other planar edge types remains open.
+- The edge pattern makes local occupancy probes. The shared pipeline and
+  linker still call `StockView::distance_source()` to certify the stock
+  envelope and links. A committed nontrivial dexel snapshot materializes a
+  full boundary for these queries, even with incoming-only linking. The
+  stock and linker need a local swept-band certificate backed by dexel
+  exclusion queries. Linking accounts for most of the bracket plan time.
+- A chart avoid boundary constrains cut curves through the shared Selection
+  region. Linker-wide avoidance is available for physical volumes. The app
+  requires those volumes until the linker can also certify leads and links
+  against chart boundaries. The source-face
+  filter is applied before compensation so a free-side tip can lie outside
+  the face silhouette. An explicit `TargetSilhouette` alongside that source
+  filter currently projects the whole part.
+- The Workbench pass-through for native `tip_offset_mm` and per-pass width
+  needs parameter mappings. The strategy reports typed coordinates in the
+  native outcome and readouts. Browser per-edge annotation still consumes
+  legacy edge stop fields, and Lab registration still lacks a strategy case
+  provider. This branch keeps the server changes to registry test expectations.
