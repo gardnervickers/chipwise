@@ -373,6 +373,7 @@ pub(crate) struct CutContext<'a> {
     pub stickout_cap: Option<f64>,
     pub shortest_stickout: bool,
     pub preferences: &'a JobPreferences,
+    pub roughing_full_depth: bool,
 }
 
 impl CutContext<'_> {
@@ -473,6 +474,11 @@ impl CutContext<'_> {
         let top = target["top_z"].as_f64().unwrap_or(stock_top);
         let floor = target["selected_floor_z"]
             .as_f64()
+            .or_else(|| {
+                (kind == "roughing" && !self.roughing_full_depth)
+                    .then(|| target["feature_floor_z"].as_f64())
+                    .flatten()
+            })
             .or_else(|| target["floor_z"].as_f64())
             .or_else(|| target["bottom_z"].as_f64())
             .or_else(|| target["flat_levels"][0]["z"].as_f64());
@@ -547,11 +553,29 @@ impl CutContext<'_> {
                 json!("climb"),
             );
         }
-        let adaptive = matches!(kind, "roughing" | "slot")
-            && wanted["strategy"]
-                .as_str()
-                .or(self.preferences.pocket_roughing.as_deref())
-                == Some("adaptive");
+        if kind == "roughing" {
+            // Entry into solid stock favors the existing shallow roughing
+            // envelope. The solver still picks the stepdown and respects overrides.
+            cut["axial_step_limit_mm"] =
+                json!(diameter(tool) * cutting::SOLID_ENTRY_ROUGHING_STEP_RATIO);
+            let (walls, floors) = self.preferences.finish_allowance.values();
+            settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
+            settings.resolve("bottom_allowance_mm", wanted, &json!(floors), Value::Null);
+            settings.resolve(
+                "strategy",
+                wanted,
+                &json!(self.preferences.pocket_roughing),
+                json!("adaptive"),
+            );
+        }
+        // Both roughing patterns use stock-aware adaptive clearing. Match the
+        // feeds calculation to the cap consumed by the applicable pattern.
+        let adaptive = kind == "roughing"
+            || kind == "slot"
+                && wanted["strategy"]
+                    .as_str()
+                    .or(self.preferences.pocket_roughing.as_deref())
+                    == Some("adaptive");
         if adaptive {
             settings.resolve(
                 "max_engagement_pct",

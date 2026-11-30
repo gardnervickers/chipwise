@@ -772,7 +772,7 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
         .find(|op| op["kind"] == "rough3d")
         .expect("automatic roughing");
     let baseline_status = &roughing_op["status"];
-    assert_eq!(baseline_status, "unavailable", "{roughing_op}");
+    assert_eq!(baseline_status, "generated", "{roughing_op}");
     let roughing = roughing_op["id"].as_str().unwrap();
     let update = job
         .edit(
@@ -795,7 +795,7 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
         "Workholding cover"
     );
     assert_eq!(facing(&snapshot)["status"], "generated");
-    assert_eq!(op_by_id(&snapshot, roughing)["status"], "unavailable");
+    assert_eq!(op_by_id(&snapshot, roughing)["status"], "refused");
     assert_ne!(job.verify(rev(&snapshot)).await["programEmpty"], true);
     let bytes = response_bytes(
         request(

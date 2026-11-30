@@ -244,6 +244,7 @@ pub fn operation_catalog() -> Value {
                 "radial_allowance_mm",
                 "bottom_allowance_mm",
                 "max_engagement_pct",
+                "strategy",
                 "cut_direction",
             ],
         ),
@@ -635,10 +636,19 @@ fn plan_inner(
         let mut toolpaths = Vec::new();
         let mut allowances = BTreeMap::new();
         let mut setup_operations = std::mem::take(&mut setup["operations"]);
-        for target in setup_operations
+        let targets = setup_operations
             .as_array_mut()
-            .ok_or("setup has no operations")?
-        {
+            .ok_or("setup has no operations")?;
+        let last_finish = |kind: &str| {
+            targets.iter().rposition(|target| {
+                target["enabled"] == true
+                    && target["kind"] == kind
+                    && target.get("refusal").is_none()
+            })
+        };
+        let wall_finish = last_finish("wall_finish");
+        let outside_profile = last_finish("outside_profile");
+        for (index, target) in targets.iter_mut().enumerate() {
             let id = target["id"]
                 .as_str()
                 .ok_or("missing operation ID")?
@@ -659,6 +669,10 @@ fn plan_inner(
                 stickout_cap: job.tools.max_stickout,
                 shortest_stickout,
                 preferences: &job.prefs,
+                // A later wall finish needs exterior clearance to the full
+                // floor unless a profile will remove the lower stock.
+                roughing_full_depth: wall_finish.is_some_and(|finish| finish > index)
+                    && outside_profile.is_none_or(|profile| profile <= index),
             };
             inputs.update_operation(operation, target);
             operation.params["rigidTap"] = settings::rigid_tap_param(rigid_tap);
@@ -916,12 +930,7 @@ fn normalize_operations(
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
         if operation.targets.is_some() {
-            if operation.kind == "adaptive" {
-                operation
-                    .overrides
-                    .entry("strategy")
-                    .or_insert(json!("adaptive"));
-            }
+            operation_targets::roughing_alias(&operation.kind, &mut operation.overrides);
             if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
                 operation.kind = kind.into();
             }

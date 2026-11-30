@@ -1,0 +1,537 @@
+//! STEP sample planning and independent posted roughing acceptance.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Instant,
+};
+
+use chipwise_camcheck::{
+    Case, Fixture, L4Options, NamedTransform, ToolDefinition,
+    gate::{Gate, standard_gates},
+    posted::{PostedCase, post_case},
+};
+use chipwise_geom::{Rigid, Unit3, Vec3, tolerance::ToleranceBudget};
+use chipwise_sim::stock::StockShape;
+use chipwise_toolpath::{Toolpath, ValidateOptions};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    Job, Operation, Part, Planned, Planner, Setup, SetupFixture, Stock, analyse_step,
+    effective_tool_library,
+    engine::{NextRegistry, environment},
+};
+
+mod oracles;
+
+const REPLAY_SPACING: f64 = 0.25;
+
+#[test]
+#[ignore = "STEP roughing plan, wall-clock limit and volumetric posted replay"]
+fn roughing_sample_bracket() {
+    check_sample(
+        "bracket",
+        include_bytes!("../../../../../cam/samples/bracket.step"),
+        3.0,
+    );
+}
+
+#[test]
+#[ignore = "STEP roughing plan, wall-clock limit and volumetric posted replay"]
+fn roughing_sample_manifold() {
+    check_sample(
+        "manifold",
+        include_bytes!("../../../../../cam/samples/manifold.step"),
+        3.0,
+    );
+}
+
+#[test]
+#[ignore = "STEP roughing plan, wall-clock limit and volumetric posted replay"]
+fn roughing_sample_mold() {
+    check_sample(
+        "mold",
+        include_bytes!("../../../../../cam/samples/mold.step"),
+        5.0,
+    );
+}
+
+#[test]
+#[ignore = "cold mold planning and posting in independent one- and four-thread processes"]
+fn roughing_mold_bytes_by_thread_count() {
+    const WORKER: &str = "CHIPWISE_WP22_MOLD_DETERMINISM_WORKER";
+    const DIGEST_PREFIX: &str = "WP-22 digests ";
+    if std::env::var_os(WORKER).is_some() {
+        let sample = "mold";
+        let part = analyse_step(include_bytes!("../../../../../cam/samples/mold.step")).unwrap();
+        let (job, id) = sample_job(sample, &part);
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let path = NextRegistry::production()
+            .plan_operation(&planned, &id)
+            .unwrap();
+        let operation = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        let (_, posted) = post_sample(&part, &planned, operation, path).unwrap();
+        println!(
+            "{DIGEST_PREFIX}{:x} {:x}",
+            Sha256::digest(serde_json::to_vec(path).unwrap()),
+            Sha256::digest(posted.program.text),
+        );
+        return;
+    }
+    let digests = |threads: &str| {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "engine::roughing::tests::roughing_mold_bytes_by_thread_count",
+                "--ignored",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(WORKER, "1")
+            .env("RAYON_NUM_THREADS", threads)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "mold planning with {threads} threads failed\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(DIGEST_PREFIX))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(digests("1"), digests("4"));
+}
+
+fn check_sample(sample: &str, step: &[u8], limit_s: f64) {
+    let mold = sample == "mold";
+    let part = analyse_step(step).unwrap();
+    let (job, id) = sample_job(sample, &part);
+
+    let output = output_dir(sample);
+    // Keep the job and refused-operation diagnostics available even when
+    // a sample cannot yet produce a path.
+    write_job(&output, sample, &job);
+    let start = Instant::now();
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let plan_s = start.elapsed().as_secs_f64();
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == id);
+    let op_ms = outcome
+        .and_then(|outcome| outcome.planning)
+        .map(|planning| planning.time_ms);
+    let plan_bytes = serde_json::to_vec(&planned).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&plan_bytes));
+    eprintln!(
+        "WP-22 {sample}: cold plan {plan_s:.3} s, roughing {op_ms:?} ms, plan SHA-256 {digest}"
+    );
+    fs::write(output.join("plan.json"), plan_bytes).unwrap();
+
+    let record_failure = |stage: &str, message: String| -> ! {
+        let summary = json!({
+            "case":sample,
+            "plan_seconds":plan_s,
+            "plan_seconds_limit":limit_s,
+            "operation_ms":op_ms,
+            "plan_sha256":digest,
+            "plan_complete": stage != "planning",
+            "failure_stage": stage,
+            "failures":[message],
+        });
+        fs::write(
+            output.join("summary.json"),
+            serde_json::to_vec_pretty(&summary).unwrap(),
+        )
+        .unwrap();
+        panic!("{sample} {stage}: {message}");
+    };
+    let path = NextRegistry::production()
+        .plan_operation(&planned, &id)
+        .unwrap_or_else(|error| record_failure("planning", error.to_string()));
+    assert!(
+        planned.export.eligible,
+        "{sample}: {:?}",
+        planned.export.blocking_reasons
+    );
+    path.validate(&ValidateOptions {
+        budget: ToleranceBudget::finishing()
+            .scaled_to(planned.job.finish_tolerance_mm)
+            .unwrap(),
+        ..ValidateOptions::default()
+    })
+    .unwrap_or_else(|errors| record_failure("validation", format!("{errors:?}")));
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    let stock = planned.job.stock.bounds(part.bbox).unwrap();
+    let edges = oracles::cut_levels(path);
+    if mold {
+        oracles::write_level_plots(&output, path, &edges, stock);
+    }
+    let (case, posted) = post_sample(&part, &planned, operation, path)
+        .unwrap_or_else(|error| record_failure("lowering and posting", error.to_string()));
+    let text = &posted.program.text;
+    assert!(text.contains("M3") && !posted.program.decoded_moves.is_empty());
+    fs::write(output.join(format!("{sample}.ngc")), text).unwrap();
+    assert_setup_sheet(
+        &output,
+        &planned,
+        sample,
+        operation,
+        case.tools[0].number(),
+        &posted,
+    );
+    write_job(&output, sample, &planned.job);
+
+    let replay = posted
+        .replay(&case, REPLAY_SPACING)
+        .unwrap_or_else(|error| record_failure("posted replay", error.to_string()));
+    let mut metrics = replay
+        .measure(&case, REPLAY_SPACING)
+        .unwrap_or_else(|error| record_failure("posted measurement", error.to_string()));
+    metrics.point_count = Some(oracles::canonical_point_count(path));
+    let tool = case.tools[0].simulator().unwrap();
+
+    let mut gates = standard_gates(&case, &metrics)
+        .into_iter()
+        .chain(replay.fidelity_gates)
+        .collect::<Vec<_>>();
+    gates.push(Gate::at_most(
+        "planning-time",
+        "plan_seconds",
+        Some(plan_s),
+        limit_s,
+        None,
+    ));
+    let mut failures = gates
+        .iter()
+        .filter(|gate| !gate.pass)
+        .map(|gate| format!("{gate:?}"))
+        .collect::<Vec<_>>();
+    if mold && (tool.diameter - 12.0).abs() > 1e-8 {
+        failures.push(format!(
+            "mold fixture needs a 12 mm tool, resolved {}",
+            tool.diameter
+        ));
+    }
+    let geometry = oracles::geometry(
+        &planned.job,
+        operation,
+        stock,
+        path,
+        &edges,
+        tool.diameter / 2.0,
+        mold,
+    );
+    failures.extend(geometry.failures.iter().cloned());
+    let cap_pct = parameter(operation, "max_engagement_pct")
+        .or(planned.job.prefs.max_engagement_pct)
+        .unwrap_or(15.0);
+    let target = (1.0 - 2.0 * cap_pct / 100.0).acos().to_degrees();
+    let engagement = oracles::engagement(
+        &case,
+        &tool,
+        &replay.sweep.motion,
+        &replay.physical_lines,
+        stock,
+        target,
+    );
+    metrics.engagement_max_deg = Some(engagement.max_deg);
+    metrics.engagement_p95_deg = Some(engagement.p95_deg);
+    metrics.air_cut_fraction = Some(engagement.air_cut_fraction);
+    fs::write(
+        output.join("posted-metrics.json"),
+        serde_json::to_vec_pretty(&metrics).unwrap(),
+    )
+    .unwrap();
+    let limit = target * 1.10;
+    gates.push(Gate::at_most(
+        "engagement",
+        "engagement_max_deg",
+        (engagement.samples > 0).then_some(engagement.max_deg),
+        limit,
+        None,
+    ));
+    if engagement.max_deg > limit {
+        failures.push(format!(
+            "engagement {:.2}° exceeds {:.2}° at NC line {:?}",
+            engagement.max_deg, limit, engagement.worst_line
+        ));
+    }
+    if engagement.samples == 0 {
+        failures.push("posted replay measured no cutting engagement samples".into());
+    }
+    let wall = if mold {
+        let wall = oracles::mold_wall(&part, &planned.job, operation, stock, &edges, &engagement);
+        failures.extend(wall.failures.iter().cloned());
+        Some(wall)
+    } else {
+        None
+    };
+    eprintln!(
+        "WP-22 {sample}: {} levels, {} motions, peak {:.2}°, p95 {:.2}°, aim {:.2}°, {} lifts ({:.2} s), {} small orbits in the side band, {:.3} mm gouge, {} collisions",
+        edges.len(),
+        replay.sweep.motion.moves.len(),
+        engagement.max_deg,
+        engagement.p95_deg,
+        target,
+        engagement.lifts,
+        engagement.lift_time_s,
+        geometry.side_orbits,
+        metrics.gouge_max_mm,
+        metrics.collisions.len(),
+    );
+    if mold {
+        // The S2 Raster32 mold result used 919 lifts. Keep both this
+        // count and the decoded withdrawal time below its cycle budget.
+        if engagement.lifts > 919 || engagement.lift_time_s > 519.7 {
+            failures.push(format!(
+                "lift budget exceeded: {} lifts, {:.2} seconds",
+                engagement.lifts, engagement.lift_time_s
+            ));
+        }
+        gates.extend([
+            Gate::at_most(
+                "lifts",
+                "lift_count",
+                Some(engagement.lifts as f64),
+                919.0,
+                None,
+            ),
+            Gate::at_most(
+                "lift-time",
+                "lift_time_s",
+                Some(engagement.lift_time_s),
+                519.7,
+                None,
+            ),
+        ]);
+    }
+    let summary = json!({
+        "case":sample,
+        "plan_seconds":plan_s,
+        "plan_seconds_limit": limit_s,
+        "operation_ms":op_ms,
+        "plan_sha256":digest,
+        "posted_bytes":text.len(),
+        "gouge_max_mm":metrics.gouge_max_mm,
+        "collisions":metrics.collisions.len(),
+        "removed_volume_mm3":metrics.removed_volume_mm3,
+        "cycle_time_s":metrics.cycle_time_s,
+        "sweep_move_count":metrics.sweep_move_count,
+        "levels_mm":edges,
+        "stepdown_mm":parameter(operation, "stepdown_mm"),
+        "cutter_radius_mm":tool.diameter / 2.0,
+        "geometry":geometry,
+        "engagement":engagement,
+        "engagement_deg_target":target,
+        "engagement_deg_limit":limit,
+        "wall":wall,
+        "gates":gates,
+        "failures":failures,
+    });
+    fs::write(
+        output.join("summary.json"),
+        serde_json::to_vec_pretty(&summary).unwrap(),
+    )
+    .unwrap();
+    assert!(failures.is_empty(), "{sample}:\n{}", failures.join("\n"));
+}
+
+fn sample_job(sample: &str, part: &Part) -> (Job, String) {
+    let mut job = Job {
+        setups: vec![Setup::default()],
+        ..Job::default()
+    };
+    job.step.filename = format!("{sample}.step");
+    if sample == "mold" {
+        // The open-edge acceptance blank and vise from the WP-22 brief.
+        job.setups[0].fixture = Some(SetupFixture::Vise);
+        job.stock = Stock::Offsets {
+            min: [2.0, 2.0, 0.0],
+            max: [2.0, 2.0, 2.0],
+        };
+    }
+    let mut job = Planner::default()
+        .plan_preview_with_registry(part, job, &NextRegistry::default())
+        .unwrap()
+        .job;
+    let id = job
+        .operations
+        .iter()
+        .find(|op| op.kind == "roughing")
+        .unwrap_or_else(|| panic!("No default roughing operation on {sample}"))
+        .id
+        .clone();
+    for op in &mut job.operations {
+        op.enabled = op.id == id;
+    }
+    (job, id)
+}
+
+fn parameter(operation: &Operation, key: &str) -> Option<f64> {
+    operation.params[key]["value"]
+        .as_f64()
+        .or_else(|| {
+            operation
+                .overrides
+                .get(key)
+                .and_then(serde_json::Value::as_f64)
+        })
+        .or_else(|| operation.calculated.as_ref()?.get(key)?.as_f64())
+}
+
+fn post_sample(
+    part: &Part,
+    planned: &Planned,
+    operation: &Operation,
+    path: &Toolpath,
+) -> Result<(Case, PostedCase), chipwise_camcheck::Error> {
+    let setup = planned.plan["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["id"] == operation.setup)
+        .unwrap();
+    let stock = planned.job.stock.bounds(part.bbox).unwrap();
+    let mesh = environment::part_mesh(part).unwrap();
+    let mut case = Case::from_mesh(
+        "wp22/adaptive-sample",
+        &planned.job.step.filename,
+        mesh,
+        StockShape::Box {
+            min: stock.min,
+            max: stock.max,
+        },
+    );
+    case.tolerance_mm = planned.job.finish_tolerance_mm;
+    case.fixtures = environment::fixture_meshes(setup, &[&operation.id])
+        .unwrap()
+        .into_iter()
+        .map(|fixture| Fixture {
+            name: fixture.name,
+            mesh: fixture.mesh,
+        })
+        .collect();
+    let program = planned
+        .programs
+        .iter()
+        .find(|program| program.setup == operation.setup)
+        .unwrap();
+    case.operations.push(chipwise_camcheck::Operation {
+        path: path.clone(),
+        allowance_mm: program.allowances[&path.op.0],
+        target_faces: Vec::new(),
+    });
+
+    let library =
+        environment::import_library(&effective_tool_library(&planned.job).unwrap()).unwrap();
+    let definition = environment::tool_definition(&library, operation, &path.tool.0).unwrap();
+    case.tools.push(ToolDefinition {
+        tool_number: definition.number.unwrap(),
+        holder: library.holder_for(&definition).cloned(),
+        definition,
+    });
+    let mount = environment::setup_mount(setup).unwrap();
+    let [a, b, _, x, d, e, _, y, g, h, _, z, ..] = mount.work_from_part;
+    case.transforms.push(NamedTransform {
+        name: "sample".into(),
+        rigid: Rigid::from_axes(
+            Vec3::new(x, y, z),
+            Unit3::new(Vec3::new(a, d, g)).unwrap(),
+            Unit3::new(Vec3::new(b, e, h)).unwrap(),
+            1e-8,
+        )
+        .unwrap(),
+    });
+    let options = L4Options {
+        machine: "xyz",
+        dialect: "linuxcnc-tcp",
+        setup: Some("sample"),
+    };
+    let posted = post_case(&case, options)?;
+    Ok((case, posted))
+}
+
+fn assert_setup_sheet(
+    output: &Path,
+    planned: &Planned,
+    sample: &str,
+    op: &Operation,
+    number: u32,
+    posted: &PostedCase,
+) {
+    let file = format!("{sample}.ngc");
+    let program = &posted.program;
+    let first = program.decoded_moves.first().unwrap().line;
+    let last = program.decoded_moves.last().unwrap().line;
+    let input = json!({
+        "job": {"file": {"name": planned.job.step.filename, "sha256": planned.job.step.sha256},
+            "setups": [{"id":op.setup, "wcs":"G54", "ops":[{
+                "id":op.id, "name":op.name, "kind":op.kind, "status":op.status,
+                "enabled":op.enabled, "toolId":op.tool_ids[0], "toolNumber":number, "params":op.params,
+            }]}]},
+        "post": {"files":[{"name":file, "setup":op.setup, "lines":program.text.lines().count(), "bytes":program.text.len()}],
+            "sections":[{"op":op.id, "setup":op.setup, "file":file, "startLine":first, "endLine":last, "toolNumbers":[number]}]},
+        "programs": {(file):program.text},
+    });
+    let sheet = chipwise_report::build_model(&serde_json::from_value(input).unwrap());
+    assert_eq!(sheet.total_ops, 1);
+    let text = chipwise_report::render_text(&sheet);
+    assert!(text.contains(&op.name));
+    fs::write(output.join("setup-sheet.txt"), text).unwrap();
+}
+
+fn output_dir(sample: &str) -> PathBuf {
+    let target = option_env!("CARGO_TARGET_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"),
+        PathBuf::from,
+    );
+    let output = target.join("wp22").join(sample);
+    fs::create_dir_all(&output).unwrap();
+    output
+}
+
+fn write_job(output: &Path, sample: &str, job: &Job) {
+    let stock = match job.stock {
+        Stock::Offsets { min, max } => json!({
+            "mode":"offset", "sides":min[0], "top":max[2], "bottom":min[2],
+        }),
+        _ => panic!("The WP-22 samples use offset stock."),
+    };
+    let file = json!({"name":job.step.filename, "sha256":job.step.sha256});
+    let envelope = json!({
+        "format":"chipwise-workbench", "version":1, "file":file, "sample":sample,
+        "job": {
+            "engine":job,
+            "settings": {
+                "material":job.material, "machine":{"profileId":job.machine},
+                "post":job.postprocessor, "coolant":job.coolant, "wcs":"G54",
+                "origin":{"x":"min", "y":"min", "z":"stockTop"},
+                "stock":stock,
+                "prefs":job.prefs, "tools":job.tools,
+                "simulation":{"tolerance":job.finish_tolerance_mm},
+            },
+            "fixtures":{"items":[]},
+        },
+    });
+    fs::write(
+        output.join(format!("{sample}-roughing.chipwise.json")),
+        serde_json::to_vec_pretty(&envelope).unwrap(),
+    )
+    .unwrap();
+}
