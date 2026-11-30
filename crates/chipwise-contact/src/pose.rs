@@ -92,32 +92,67 @@ impl CandidateScratch {
             let b = pose.tip + axis * (sweep[1] + band.z_high);
             bvh.triangles_near_segment_cylinder(a, b, band.r_max + padding, &mut self.indices)
                 .map_err(|_| invalid())?;
-            self.union.extend_from_slice(&self.indices);
+            if bands.len() > 1 {
+                self.union.extend_from_slice(&self.indices);
+            }
         }
         if bands.len() > 1 {
             self.union.sort_unstable();
             self.union.dedup();
         }
+        let indices = if bands.len() == 1 {
+            &self.indices
+        } else {
+            &self.union
+        };
+        Self::transform(&mut self.triangles, bvh, pose, frame, indices).map_err(|_| invalid())?;
+        Ok(frame)
+    }
+
+    /// Transforms an ordered conservative candidate list for this pose.
+    pub(crate) fn gather_indices(
+        &mut self,
+        bvh: &Bvh<'_>,
+        pose: ToolPose,
+        indices: &[u32],
+    ) -> Result<Rigid<Part, Tool>, ContactError> {
+        let frame = pose.to_tool_frame()?;
+        self.triangles.clear();
+        Self::transform(&mut self.triangles, bvh, pose, frame, indices).map_err(|()| {
+            ContactError::NonFinite {
+                what: "Relative mesh coordinates",
+                location: Some(pose.tip),
+            }
+        })?;
+        Ok(frame)
+    }
+
+    fn transform(
+        triangles: &mut Vec<ToolTriangle>,
+        bvh: &Bvh<'_>,
+        pose: ToolPose,
+        frame: Rigid<Part, Tool>,
+        indices: &[u32],
+    ) -> Result<(), ()> {
         let mesh = bvh.mesh();
-        for &index in &self.union {
+        for &index in indices {
             let vertices = mesh.triangles()[index as usize];
-            // Subtract the guide before rotating to retain local precision on
-            // meshes whose origin is far from the machining region.
+            // Subtract the guide before rotating to retain local precision.
             let points = vertices.map(|v| {
                 frame
                     .apply_vec(VecIn::new(mesh.vertices()[v as usize] - pose.tip))
                     .into_inner()
             });
             if !points.iter().all(|p| p.is_finite()) {
-                return Err(invalid());
+                return Err(());
             }
-            self.triangles.push(ToolTriangle {
+            triangles.push(ToolTriangle {
                 index,
                 vertices,
                 points,
             });
         }
-        Ok(frame)
+        Ok(())
     }
 }
 

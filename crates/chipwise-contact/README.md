@@ -1,6 +1,6 @@
 # Chipwise contact
 
-## Axial locate
+## Locate
 
 For a part-frame guide point `g`, tool axis `u`, and unit projection
 direction `d`, the programmed tip follows `g + t d`. Locate starts at
@@ -12,10 +12,10 @@ including a tool grazing a vertical wall. The model is a triangle surface
 and can have open seams.
 
 Lengths are in millimetres. The tool axis points from the programmed tip
-toward the spindle. Axial locate uses `d = u` at any orientation, including
--Z. Directions differing beyond normalization roundoff return
-`ContactError::Unsupported`. `ToolPose::to_tool_frame` maps the tip to the
-origin and the axis to +Z. It uses the shortest rotation from part +Z as
+toward the spindle. Locate accepts any unit projection direction `d`.
+`d = u` uses the axial fast path at any orientation, `d = -u` pulls up into
+an overhang, and `d` perpendicular to `u` pushes at fixed tool height.
+`ToolPose::to_tool_frame` maps the tip to the origin and the axis to +Z. It uses the shortest rotation from part +Z as
 its roll convention, with a half turn about part +X at -Z. The cutter's
 surface of revolution makes the choice of tool X immaterial to contact
 height.
@@ -40,8 +40,12 @@ The locate result is `chipwise_contact::locate::Contact` (re-exported at the cra
 | `LocateQuery::axial(guide, axis, t_min, t_max)` | Construct a query with a validated `Unit3`. `LocateQuery::new` accepts raw vectors and checks lengths and finiteness. |
 | `Locator::locate(&query)` | Return the tip, parameter, source triangle, feature, mesh witness, normal and profile band role. |
 | `Locator::locate_batch(&queries)` | Parallel input-order results in the active Rayon pool, with per-task candidate scratch reuse. |
-| `Locator::locate_grid(&grid)` | Regular grid perpendicular to the tool axis. X advances fastest and Y is axis cross X. |
-| `Locator::numerical_tolerance()` | Axial bound for numeric refinement, in millimetres. |
+| `Locator::locate_grid(&grid)` | Regular axial grid perpendicular to the tool axis. X advances fastest and Y is axis cross X. |
+| `Locator::locate_directional(&query)` | Force the general solver, including for axial cross-checks. |
+| `Locator::locate_push_fibres(guides, axis, direction, [t_min, t_max])` | Cast transverse fibres in both directions, preserving guide order. |
+| `Locator::sample_guide(&guide, &options, &budget)` | Locate and certify intervals of a polyline guide. |
+| `Locator::sample_guides(guides, &options, &budget)` | Parallel adaptive guides in input order. |
+| `Locator::numerical_tolerance()` | Solver refinement bound in millimetres, capped at 1e-6 mm. |
 
 The contact witness is on the original mesh, in the part frame. Vertex
 and edge indices refer to mesh vertices. Normals follow mesh winding or
@@ -51,7 +55,7 @@ non-cutting. `SegmentRole::NonCutting` is a stop indication for a cutter
 flank or an assembly component outside the cutting envelope. Check
 `touched` before consuming witness or role fields.
 
-The reduction compares height, triangle index, feature, then band order.
+The reduction compares the travel parameter, triangle index, feature, then band order.
 Vertex precedes edge, then facet, for equal heights on one triangle.
 The returned witness is deterministic at any Rayon thread count.
 
@@ -61,6 +65,9 @@ A swept cylinder from the offset profile bounds supplies conservative
 part-frame BVH candidates. The shared gatherer takes explicit
 `BoundingCylinder` bands, reuses its buffers and returns transformed
 triangles with original indices and winding, sorted by triangle index.
+Axial grids gather an expanded set for a short block of adjacent points.
+A block-local planar bound discards distant triangles before applying the
+original per-query transform and narrow phase.
 
 Every current `Profile` consists of lines and circular arcs, including
 `CutterShape::Generic`. The solver dispatches by elementary band, splitting
@@ -110,34 +117,117 @@ bounds return `ContactError::Precision`. These are bounds on refinement
 against the supplied mesh in exact arithmetic, with floating-point
 roundoff and the mesh's separate tessellation error outside the bound.
 
-## Consumers and next increment
+## Directional solver
 
-- **WP-11** can use the axial locator to verify representative heights and
-  `ToolPose` for coordinate transforms. Horizontal level loops need the
-  push contact intervals in the level module.
-- **WP-12** can use `CandidateScratch::gather` with a stationary interval
-  and an explicit selection of non-cutting bands for assembly clearance
-  against the part, fixtures and stock.
-- **WP-14** can batch fixed-axis or rotary guide points with
-  `LocateQuery::axial`, keep returned part-frame tips, and handle misses
-  and non-cutting roles as strategy decisions.
+The broad phase encloses the complete tool extent along `u` and its
+translation along `d`. It uses the part-frame AABB of the swept bounding
+cylinder for nearly coordinate-aligned approaches, and a padded capsule
+for long diagonal approaches. A batch reuses expanded candidate sets
+and projection ranges for close neighbours with matching orientations
+and travel lengths. Push casts can reuse the same set from either end.
+Candidates are ordered by a conservative front bound along the cast
+direction. Projection range and facet-plane tests reject candidates
+before the feature calculations.
 
-For **WP-10b**, keep the general query shape. Directional locate needs a
-conservative sweep bound covering both translation along `d` and the
-cutter's extent along `u`. Its narrow phase needs entry and exit intervals
-in `t` for each solid band and mesh triangle. In a transverse projection
-the radial coordinate changes during travel, so using just the axial
-height graph would lose undercut events. Preserve clear-start, grazing
-and segment-boundary semantics.
+The narrow phase enumerates boundary events of each profile band
+against a triangle. A stationary check at the start distinguishes
+penetration from grazing. With a clear start, the largest in-range
+event determines the first contact. Concave meridians can produce
+disjoint occupied intervals. The implicit top-cap interior is an exit
+when descending with a positive axial component. Its rim is represented
+by the adjoining side band.
 
-Adaptive guide sampling needs a bound on deviation of the contact path
-from its tip chord and needs to account for contact/miss and role
-transitions. Midpoint distances can guide subdivision, but a midpoint
-alone can miss a narrow ridge. Use conservative candidate bounds across
-the guide interval to certify skipped regions. If the axis changes,
-include the linear effect of orientation within the orientation share
-of the tolerance budget. Reusing preceding candidates or ordered query
-batches can improve throughput without changing the geometric bounds.
+| Feature | Directional calculation |
+| --- | --- |
+| Vertex | Ray-circle and ray-sphere quadratics, plane intersections for caps, and bracketed intersections of the actual signed radial gap for cones and outer circular arcs. |
+| Facet | Solve its support plane against each band rim or a stationary meridian point, then check the witness against the triangle. |
+| Edge | Intersect the cutter with the sweep plane through the mesh edge. Use whichever of axial height and transverse distance gives a well-conditioned chart. Straight meridians give a quadratic aperture and quadratic stationarity equations. Spheres use a ray-cylinder intersection about the edge. For an outer arc the filled slab and its plane section are convex. The half-aperture is concave in the chart, so the two travel extrema have monotone derivative brackets. |
+
+For inner arcs and uncertain root brackets, axial subdivision bounds
+the profile by frusta. A chord and a tangent provide inner and outer
+radius envelopes, with their roles determined by the curvature of the
+meridian. Intersecting the enclosing frustum gives an upper bound in
+**travel distance**. An inscribed frustum or a disc sampled with
+`Profile::radius_at` supplies a feasible lower witness. The result is
+verified against the offset profile's signed distance. Unresolved
+travel bounds or witness errors return `ContactError::Precision`.
+The bounds cover refinement against the supplied mesh, with separate
+floating-point roundoff and tessellation terms.
+
+### Push-cutter fibres
+
+`locate_push_fibres` requires `d` perpendicular to `u`. For every input
+guide, `from_max` casts from `t_max` and `from_min` casts from `t_min` by
+reversing the direction and the range. Both return `t` in the original
+coordinate. Each result reports its own start collision. A miss returns
+the opposite endpoint. With two clear endpoints, the exterior free
+segments extend from each endpoint up to its first contact. Interior
+free gaps may exist between the two contacts. Use shorter search
+intervals to investigate gaps.
+
+## Adaptive sampling
+
+`Guide` accepts a `Polyline3`, either a fixed tool axis or one axis per
+retained vertex, and either a fixed projection direction or projection
+along the tool axis. Axis interpolation follows the shortest spherical
+arc on each segment. Supply an intermediate axis to resolve consecutive
+antipodes. The parameter `s` is guide arc length in millimetres. Every
+polyline corner appears in the result. A one-point guide returns one
+sample. Curved guides can be supplied as polylines, with separate
+accounting for the curve approximation.
+
+`AdaptiveOptions` defaults to 1 mm initial spacing, a 0.001 mm minimum
+step and 24 bisections per initial interval. Consecutive samples are
+paired with a status.
+
+- `Certified` bounds deviation of the located tip from the corresponding
+  point on its chord. The interval has a uniform touch state and band role.
+- `Transition` brackets a contact/miss or cutting/non-cutting change
+  within the minimum step. Same-phase jump brackets also use this status
+  and are indexed in `AdaptivePath::jump_intervals`. The jump classifier
+  uses a large height gap that persists through bisection.
+- `Unresolved` means the minimum step, maximum depth or parameter
+  precision was reached without a certificate or a bracket. Near-grazing
+  approaches can remain unresolved. Statistics count such intervals separately.
+
+For a fixed axial cast, translate each candidate triangle opposite the
+tip chord. The swept triangle is a convex prism, and its boundary bounds
+the first contact parameter over the interval. For arbitrary projections
+and varying axes, the upper bound encloses the full approach by the convex
+hull of the interval endpoint sweeps with a displacement margin. An
+explicit separating plane against this envelope certifies clearance.
+The role test also excludes opposite-role surfaces above the lower
+contact bound. Midpoint samples guide subdivision and report observed
+error. Swept bounds can detect a ridge between all of those samples.
+
+The lower certificate requires full chord coverage by feasible
+intersections within the locate limits. Strictly interior signed-distance
+witnesses supply neighbourhoods along the guide, and an affine witness
+inside one triangle can continue across the chord. Inscribed convex
+band pieces and an enclosed sphere contribute further occupied intervals.
+Their union can cover a chord across triangle and band boundaries,
+including flank contact on a ball cutter.
+
+For varying axes, the chord error of the rotating geometry is bounded by
+`R theta² / 8`, with `R` the maximum distance from the tip and `theta`
+the angle between interval endpoints. Projection along the axis adds the
+chord error of the endpoint products `t d` and their mixed variation.
+The lower test accounts for tool motion relative to its reference frame.
+Record `stats.max_chord_deviation` and `stats.max_orientation_deviation`
+with `ToleranceUse::record`. `max_observed_chord_deviation` reports the
+largest checked midpoint deviation. Strategy code handles brackets and
+unresolved intervals before emitting machining chords.
+
+## Consumers
+
+- **WP-11** uses `locate_push_fibres` for the two exterior boundaries of
+  each transverse fibre and `locate` for an individual cast.
+- **WP-12** uses `CandidateScratch::gather` with a stationary interval
+  and an explicit selection of non-cutting bands for assembly clearance.
+- **WP-14** uses `sample_guides` for fixed and rotary guide patterns and
+  records the Contact and Orientation bounds. It can keep the part-frame
+  tips and axes directly, then handle misses, transition brackets,
+  non-cutting stops and unresolved intervals as strategy decisions.
 
 ## Verification
 
@@ -159,19 +249,35 @@ difference 2.131628207280e-14 mm. The same grid produces identical
 serialized results with single-query, grid and batch APIs at 1, 2 and
 8 Rayon threads.
 
-Run the loose timing measurement in release mode.
+The directional tests cover analytic features and tall walls, 34
+review regression seeds, and 896 balanced random casts with varying
+cutter geometry and approach angles. The original 288-case reference
+test also checks rotation invariance to 1e-9 mm. The separate review
+probe reported zero bad directional casts across 14,312 and 71,602
+queries using different seed multipliers.
+
+Mold push ends agree with independent ball and cylinder probes. Adaptive
+tests cover the narrow ridge, cylinder tessellation, same-phase jumps,
+cap and flank role boundaries, and smooth oblique contact with fixed and
+30° varying axes. Outputs are byte-stable at 1, 2 and 8 threads.
+
+Run the mold regressions and loose timing measurements in release mode.
 
 ```sh
-nix develop -c cargo test -p chipwise-contact --release --test locate_mold locate_mold_timing -- --ignored --nocapture
+nix develop -c cargo test -p chipwise-contact --release --test locate_mold -- --ignored --nocapture --test-threads=1
 ```
 
-Measured on an Apple M4 Max with 14 Rayon threads. Each row uses a
-200,000-point grid at 0.24 mm spacing, with BVH construction excluded.
+Timings use a 6 mm ball and 14 Rayon threads on an Apple M4 Max.
+See the [timing fixture](tests/fixtures/locate/timing.md) for load averages,
+profile measurements, query counts and the four-grid byte comparison.
 
-| Tool axis | Time | Points/s | Start load average (1/5/15 min) |
-| --- | ---: | ---: | --- |
-| +Z | 1.431 s | 139,811 | 23.70 / 16.13 / 30.95 |
-| 30° about X | 1.913 s | 104,522 | 23.70 / 16.13 / 30.95 |
+| Workload | WP-10a | WP-10b |
+| --- | ---: | ---: |
+| Axial +Z | 153,102 points/s | 282,376 points/s |
+| Axial 30° tilt | 131,687 points/s | 238,226 points/s |
+| Directional 45° | | 73,993 points/s |
+| Push at Z = 8.75, 17.5 and 26.25 mm | | 3,699,138 / 220,731 / 54,407 fibres/s |
+| Adaptive, whole mold at 0.5 mm stepover | | 3.069 s, 54,065 samples |
 
 ## Clearance
 
