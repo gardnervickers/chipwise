@@ -474,3 +474,46 @@ in `target/wp22/`. The Round 2 baselines under
 `cam/acceptance/metrics/{adaptive,pocket}/` preserve failing gate statuses
 and recorded limits. The ignored sample and coupon acceptance runners
 report the remaining timing, coverage and coupon quality failures above.
+
+## Round 3 (reviewer follow-up)
+
+Round 2 cut planning time by about 4x and met the open-edge, orbit,
+engagement, wall, level, radius and mutation gates. What blocks landing is
+time (mold 13.7 s vs 5, manifold 7.8 vs 3, bracket 4.9 vs 3, coupons ~2-3 s
+vs 1) and the stock commit after roughing (21 s of stock sweeps when a later
+operation needs the roughed stock). Rebase onto `origin/main` first.
+
+1. **Per-level 2D clearance certificate.** At a fixed-axis planar level the
+   only fixed-scene question for a chord is whether every assembly band
+   (cutter above the cut, shank, holder) stays clear of part and fixtures.
+   Build once per level, for each distinct band radius and height range, the
+   2D region of legal centres (part and fixture sections over that height
+   range, offset by the band radius plus margin), intersect them, and certify
+   a chord by exact 2D containment of the segment (or a pass by containment
+   of its swept polyline). Fall back to the existing 3D check only where the
+   2D certificate cannot decide. This should remove most of the 9.3 s on the
+   mold. Small camcore hook in its own commit with tests, including a
+   mutation where a holder band would hit a fixture.
+2. **Stock commit of adaptive paths.** Profile `DexelStock::commit` on the
+   roughing path (77k sweep moves) and make it fast: merge collinear moves
+   for the sweep, batch moves per ray tile, skip rays the move's bounding box
+   cannot touch, use the job's roughing budget for replay where that is what
+   the consumer needs (state the bound). Target: under 1 s for the mold
+   roughing commit. Keep results deterministic.
+3. **Motion count.** Fit curved steered runs with arcs or a simplified
+   polyline within the fitting share of the tolerance budget, then re-verify
+   the whole level by the existing independent load replay and centre-domain
+   check; accept the fit only if every gate still passes, otherwise keep the
+   raw run. Report blocks before and after.
+4. **Kernel and arc joining.** Profile the remaining pattern time and the
+   2 s arc joining on the mold and take the obvious wins.
+5. **Coverage gate semantics.** Measure cavity leftover against stock the
+   tool can reach with the allowance (the reachability partition from S2's
+   replay), and report unreachable volume separately as rest-machining work
+   in the operation report. The drafted pocket's 6.17 mm half-opening
+   against a 6.3 mm requirement and the spherical floor's 1.351 mm flat-tool
+   bound are unreachable for this tool. Reachable residue must stay within
+   allowance plus budget; that remains a hard gate.
+6. Same timing gates. Same rules: focused tests and `check.sh --fast`,
+   `robo-git commit`, do not push, append a "Round 3 status" with a
+   round 1/2/3 table and the profile of whatever is still over budget.
