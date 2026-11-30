@@ -217,6 +217,8 @@ def rust_packages(names):
 def fast_plan(changes, metadata, all_checks=False):
     files = {path for path in changes if not docs_file(path)}
     changed, tests, camcheck_inputs = crate_changes(files, metadata) if metadata else (set(), set(), set())
+    camcheck_inputs.update(path for path in files if path == "scripts/acceptance.py"
+                           or path.startswith("cam/acceptance/metrics/"))
     fetch = all_checks or any(map(vendoring_input, files))
     dist = fetch or any(map(packaging_input, files))
     fixtures = all_checks or FEEDS in changed or any(

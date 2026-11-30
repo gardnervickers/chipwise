@@ -43,9 +43,27 @@ def test_sim_change_selects_transitive_reverse_dependents_and_camcheck(metadata)
     assert "Verify pinned CAM dependencies" not in plan
 
 
-@pytest.mark.parametrize("path", ["docs/planner.md", "crates/chipwise-camcheck/README.md", "cam/acceptance/README.md"])
+@pytest.mark.parametrize("path", [
+    "docs/planner.md",
+    "crates/chipwise-camcheck/README.md",
+    "cam/acceptance/README.md",
+    "cam/acceptance/metrics/README.md",
+])
 def test_documentation_only_selects_only_layer_check(path, metadata):
     assert plan_for(path, metadata) == {"Check crate layers": ("python", "scripts/check_crate_layers.py")}
+
+
+@pytest.mark.parametrize("path", [
+    "cam/acceptance/metrics/reference/coupon/pocket-box/flat6.fast.json",
+    "cam/acceptance/metrics/reference/coupon/pocket-box/flat6.full.json",
+    "cam/acceptance/metrics/bands.json",
+    "cam/acceptance/metrics/strategies.json",
+    "scripts/acceptance.py",
+])
+def test_acceptance_input_change_selects_baseline_diff_without_cargo_metadata(path):
+    plan = plan_for(path, None)
+    assert CAM_FAST_STEP in plan
+    assert "Rust tests" not in plan
 
 
 def test_unrelated_feeds_change_selects_fixtures_and_python_with_native_prerequisite(metadata):
