@@ -3,14 +3,14 @@
 mod build;
 mod primitive;
 mod section;
+mod winding;
 
 pub use section::SectionLoop;
 
-use crate::mesh::{checked_range, norm, normalized};
+use crate::mesh::{checked_range, norm};
 use crate::{Aabb3, FaceId, GeomError, Point3, TriMesh, Unit3};
 use rayon::prelude::*;
 use serde::Serialize;
-use std::f64::consts::PI;
 
 use build::{Children, Node, Primitive, build_node};
 use primitive::{Ray, SegmentBounds, box_distance_sq, closest_on_triangle, ray_box};
@@ -86,6 +86,7 @@ pub struct Bvh<'mesh> {
     mesh: &'mesh TriMesh,
     primitives: Vec<Primitive>,
     nodes: Vec<Node>,
+    winding: Vec<winding::Expansion>,
 }
 
 impl<'mesh> Bvh<'mesh> {
@@ -126,10 +127,12 @@ impl<'mesh> Bvh<'mesh> {
         if !primitives.is_empty() {
             build_node(&mut nodes, &mut primitives, 0, leaf_size, 0);
         }
+        let winding = winding::build_moments(mesh, &nodes, &primitives);
         Self {
             mesh,
             primitives,
             nodes,
+            winding,
         }
     }
 
@@ -389,70 +392,6 @@ impl<'mesh> Bvh<'mesh> {
                 }
             }
         }
-    }
-
-    /// Generalized winding number by compensated summation of signed solid
-    /// angles, in triangle index order. An outward-oriented closed shell
-    /// contributes one inside and zero outside, to floating-point accuracy.
-    ///
-    /// An open shell returns a fractional winding reflecting its coverage.
-    /// This is well defined off the surface. A query on a facet uses a zero
-    /// contribution from that facet when its determinant is exactly zero.
-    /// A non-finite query yields NaN.
-    pub fn winding_number(&self, p: Point3) -> f64 {
-        if !p.is_finite() {
-            return f64::NAN;
-        }
-        let mut sum = 0.0;
-        let mut correction = 0.0;
-        for (i, triangle) in self.mesh.triangles().iter().enumerate() {
-            if self.mesh.triangle_normal(i as u32).is_none() {
-                continue;
-            }
-            let units = triangle.map(|vertex| {
-                let v = self.mesh.vertices()[vertex as usize];
-                let delta = v - p;
-                if delta.is_finite() {
-                    normalized(delta)
-                } else {
-                    let scale = v.abs().max_element().max(p.abs().max_element());
-                    normalized(v / scale - p / scale)
-                }
-            });
-            if let [Some(a), Some(b), Some(c)] = units {
-                let [a, b, c] = [a.get(), b.get(), c.get()];
-                let determinant = a.dot(b.cross(c));
-                if determinant != 0.0 {
-                    let angle = 2.0 * determinant.atan2(1.0 + a.dot(b) + b.dot(c) + c.dot(a));
-                    let adjusted = angle - correction;
-                    let next = sum + adjusted;
-                    correction = (next - sum) - adjusted;
-                    sum = next;
-                }
-            }
-        }
-        sum / (4.0 * PI)
-    }
-
-    /// Returns generalized winding numbers in input order.
-    pub fn winding_number_batch(&self, points: &[Point3]) -> Vec<f64> {
-        points
-            .par_iter()
-            .map(|&point| self.winding_number(point))
-            .collect()
-    }
-
-    /// Tests whether generalized winding is at least one half.
-    pub fn is_inside(&self, p: Point3) -> bool {
-        self.winding_number(p) >= 0.5
-    }
-
-    /// Returns inside tests in input order.
-    pub fn is_inside_batch(&self, points: &[Point3]) -> Vec<bool> {
-        points
-            .par_iter()
-            .map(|&point| self.is_inside(point))
-            .collect()
     }
 
     /// Computes the nearest distance with sign from generalized winding.

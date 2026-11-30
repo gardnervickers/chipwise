@@ -1,3 +1,6 @@
+#[path = "mesh_queries/winding.rs"]
+mod winding;
+
 use chipwise_geom::{Bvh, TriMesh, Unit3, Vec3};
 use flate2::read::GzDecoder;
 use rayon::ThreadPoolBuilder;
@@ -40,9 +43,10 @@ impl Random {
 struct Timings {
     build: Duration,
     closest: Duration,
+    signed: Duration,
 }
 
-fn run(count: usize) -> Timings {
+fn run(count: usize, check_winding: bool) -> Timings {
     let mesh = mold();
     let triangle_count = mesh.triangles().len();
     assert!(triangle_count > 1_000);
@@ -82,14 +86,35 @@ fn run(count: usize) -> Timings {
 
         let started = Instant::now();
         let hits = bvh.closest_point_batch(&closest);
-        let closest = started.elapsed();
+        let closest_elapsed = started.elapsed();
+
+        let started = Instant::now();
+        let signed_distances = bvh.signed_distance_batch(&closest);
+        let signed = started.elapsed();
 
         let started = Instant::now();
         let candidate_sets = bvh.triangles_near_segment_cylinder_batch(&cylinders);
         let cylinder = started.elapsed();
 
         assert_eq!(hits.len(), count);
+        assert_eq!(signed_distances.len(), count);
         assert_eq!(candidate_sets.len(), count);
+        assert!(
+            hits.iter().zip(&signed_distances).all(|(hit, signed)| {
+                hit.as_ref().map(|hit| hit.distance) == signed.map(f64::abs)
+            })
+        );
+        if check_winding {
+            winding::assert_matches_exact(
+                &bvh,
+                closest
+                    .iter()
+                    .step_by(8)
+                    .map(|&(point, _)| point)
+                    .chain(winding::surface_probes(&mesh, 6))
+                    .chain([Vec3::new(1e5, 2e5, 3e5), Vec3::new(-1e5, 2e5, -3e5)]),
+            );
+        }
         assert!(hits.iter().all(|hit| {
             hit.as_ref().is_some_and(|hit| {
                 (hit.triangle as usize) < triangle_count && hit.distance.is_finite()
@@ -108,27 +133,35 @@ fn run(count: usize) -> Timings {
         println!("Mold, {triangle_count} triangles, one Rayon thread");
         println!("  BVH build {build:.2?}");
         println!(
-            "  {count} closest-point queries in {closest:.2?} ({:.0}/s)",
-            rate(closest)
+            "  {count} closest-point queries in {closest_elapsed:.2?} ({:.0}/s)",
+            rate(closest_elapsed)
+        );
+        println!(
+            "  {count} signed-distance queries in {signed:.2?} ({:.0}/s)",
+            rate(signed)
         );
         println!(
             "  {count} cylinder queries in {cylinder:.2?} ({:.0}/s)",
             rate(cylinder)
         );
         println!("  {nonempty} nonempty candidate sets, mean {mean:.1}, max {max}");
-        Timings { build, closest }
+        Timings {
+            build,
+            closest: closest_elapsed,
+            signed,
+        }
     })
 }
 
 #[test]
 fn mold_query_smoke() {
-    run(128);
+    run(128, true);
 }
 
 #[test]
 #[ignore = "single-threaded release timing gate"]
 fn mold_query_timing() {
-    let timings = run(100_000);
+    let timings = run(100_000, false);
     if !cfg!(debug_assertions) {
         assert!(
             timings.build < Duration::from_millis(200),
@@ -139,6 +172,11 @@ fn mold_query_timing() {
             timings.closest < Duration::from_secs(2),
             "closest point: {:?}",
             timings.closest
+        );
+        assert!(
+            timings.signed < Duration::from_secs(20),
+            "signed distance: {:?}",
+            timings.signed
         );
     }
 }

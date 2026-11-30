@@ -197,7 +197,26 @@ fn analytic_distance(hint: &SurfaceHint, point: Point3) -> f64 {
             minor_mm,
         } => {
             let (radial, axial) = radial_and_axial(point - center, axis);
-            ((radial - major_mm).hypot(axial) - minor_mm).abs()
+            let circle_distance = |signed_radius: f64| {
+                let distance = (signed_radius - major_mm).hypot(axial);
+                if distance.is_finite() {
+                    (distance - minor_mm).abs()
+                } else {
+                    // The distance to the center can overflow even when the
+                    // distance to the generating circle is representable.
+                    let quarter = (signed_radius * 0.25 - major_mm * 0.25).hypot(axial * 0.25);
+                    (quarter - minor_mm * 0.25).abs() * 4.0
+                }
+            };
+            let outer = circle_distance(radial);
+            if minor_mm > major_mm {
+                // Revolving the generating circle folds its negative-radius
+                // arc across the axis. In the meridian plane, consider both
+                // the query and its reflection against the full circle.
+                outer.min(circle_distance(-radial))
+            } else {
+                outer
+            }
         }
         SurfaceHint::Freeform => 0.0,
     }

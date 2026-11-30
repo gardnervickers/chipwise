@@ -154,6 +154,64 @@ fn analytic_deviations_measure_plane_cylinder_cone_and_torus() {
 }
 
 #[test]
+fn spindle_torus_accepts_mesh_hints_and_measures_both_generating_branches() {
+    let center = Point3::Z;
+    let hint = SurfaceHint::Torus {
+        center,
+        axis: Unit3::Y,
+        major_mm: 2.0,
+        minor_mm: 3.0,
+    };
+    let face = FaceInfo {
+        id: FaceId(17),
+        hint,
+    };
+    let mesh = TriMesh::new(
+        vec![center + Point3::X, center - Point3::X, center + Point3::Z],
+        vec![[0, 1, 2]],
+        vec![face.id],
+        vec![face],
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    let json = serde_json::to_string(&mesh).unwrap();
+    assert_eq!(
+        serde_json::from_str::<TriMesh>(&json).unwrap().faces(),
+        &[face]
+    );
+
+    for (radial, axial, expected) in [
+        (5.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (2.5, 0.0, 1.5),
+        (4.5, 0.0, 0.5),
+        (1.5, 0.0, 0.5),
+        (0.0, 5.0_f64.sqrt(), 0.0),
+        (0.4, 1.8, 0.0),
+    ] {
+        let point = center + radial * Point3::X + axial * Point3::Y;
+        let deviation = tessellation_deviation(&hint, [[point; 3]]).unwrap();
+        assert!(
+            (deviation - expected).abs() < 1e-12,
+            "{point:?}: {deviation}"
+        );
+    }
+}
+
+#[test]
+fn spindle_torus_distance_can_fit_when_the_meridian_center_distance_overflows() {
+    let hint = SurfaceHint::Torus {
+        center: Point3::ZERO,
+        axis: Unit3::Z,
+        major_mm: 1.0e308,
+        minor_mm: 1.6e308,
+    };
+    let point = 8.0e307 * Point3::X;
+    let deviation = tessellation_deviation(&hint, [[point; 3]]).unwrap();
+    assert!((deviation / 2.0e307 - 1.0).abs() < 1e-12);
+}
+
+#[test]
 fn uv_sphere_tessellation_deviation_agrees_with_analytic_sagitta() {
     let (bands, meridians, radius) = (24, 48, 8.0);
     let latitude_step = PI / f64::from(bands);

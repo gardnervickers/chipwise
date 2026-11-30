@@ -23,6 +23,12 @@ It has 86,069 vertices and 169,544 triangles. The gzip file is 1,984,694 bytes
 with SHA-256
 `bd8c24d919c98580cae724fc947633c924d9af4731f47c09434ea7a999a8cdef`.
 
+The exported face seams have gaps. Welding exactly equal coordinates and
+dropping zero-area triangles leaves 1,968 boundary edges. In the measured
+horizontal sections from Z = 28 mm through 34.9 mm, a section tolerance of 0 or
+0.001 mm left open chains with seam gaps up to 0.004 mm. The measured sections
+closed at 0.005 mm.
+
 To regenerate, run `python3 cam/scripts/fetch_camlib.py` from the source
 checkout to materialize or verify the pins. In a temporary Rust 2024 crate
 outside the checkout, depend on the checkout's `cam/vendor/specify-core`
